@@ -5,11 +5,13 @@
 //!
 //! A vault process is PLAYED on the home's socket: it takes the stop and
 //! turns it away as the real one turns away a peer that is not its own
-//! program. (The real refusal, from a real process to a psicl at another
-//! path, needs a second program file: that is a run by hand.)
+//! program; in a second test it refuses in words psicl does not know.
+//! (The real refusal, from a real process to a psicl at another path,
+//! needs a second program file: that is a run by hand.)
 //!
-//! FAULT CAUGHT: the command printing a line and ending with status 0
-//! whatever the stop came to.
+//! FAULTS CAUGHT: the command printing a line and ending with status 0
+//! whatever the stop came to; no way on said of a refusal psicl does not
+//! know.
 use psio::{PsszPack, PsszUnpack};
 use std::io::{Read, Write};
 use std::os::unix::net::UnixListener;
@@ -86,15 +88,24 @@ fn a_home_that_is_already_there_is_refused_in_words_and_left_as_it_is() {
     );
 }
 
-#[test]
-fn psicl_vault_stop_fails_in_words_where_the_vault_process_refuses_the_stop() {
+/// What `psicl vault stop` comes to (its status, what it prints, what it
+/// says) in a home of this test's making (`tag` is in its name) where a
+/// PLAYED process has written the pid 4242, takes the stop off the home's
+/// socket and refuses it in `words`.
+fn stop_refused_in(tag: &str, words: &str) -> (Option<i32>, String, String) {
     // (A short path: a socket's name is at most about a hundred bytes.)
     let home = Home::made(PathBuf::from(format!(
-        "/tmp/psicl-vst-{}",
+        "/tmp/psicl-vst-{tag}-{}",
         std::process::id()
     )));
     std::fs::write(home.0.join("vault.pid"), "4242").unwrap();
     let listener = UnixListener::bind(home.0.join("vault.sock")).unwrap();
+    let refusal = psio::to_pssz(&Answer {
+        error: Some(words.to_string()),
+        // (The stop's answer is taken whatever its version.)
+        version: Some(2),
+        ..Answer::default()
+    });
     std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
         // The stop is taken off the socket (its length, then that many
@@ -103,12 +114,6 @@ fn psicl_vault_stop_fails_in_words_where_the_vault_process_refuses_the_stop() {
         let _ = stream.read_exact(&mut length);
         let mut stop = vec![0u8; u32::from_le_bytes(length) as usize];
         let _ = stream.read_exact(&mut stop);
-        let refusal = psio::to_pssz(&Answer {
-            error: Some("the vault process answers psicl only: the program that asked is not this process's program file".to_string()),
-            // (The stop's answer is taken whatever its version.)
-            version: Some(2),
-            ..Answer::default()
-        });
         let _ = stream
             .write_all(&(refusal.len() as u32).to_le_bytes())
             .and_then(|_| stream.write_all(&refusal));
@@ -120,17 +125,41 @@ fn psicl_vault_stop_fails_in_words_where_the_vault_process_refuses_the_stop() {
         .stdin(Stdio::null())
         .output()
         .unwrap();
+    (
+        stopped.status.code(),
+        String::from_utf8_lossy(&stopped.stdout).into_owned(),
+        String::from_utf8_lossy(&stopped.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn psicl_vault_stop_fails_in_words_where_the_vault_process_refuses_the_stop() {
     // (What it says, whole: psicl's own words for the sentence the process wrote, and what ends such a process.)
     assert_eq!(
-        (
-            stopped.status.code(),
-            String::from_utf8_lossy(&stopped.stdout).as_ref(),
-            String::from_utf8_lossy(&stopped.stderr).as_ref(),
+        stop_refused_in(
+            "known",
+            "the vault process answers psicl only: the program that asked is not this process's program file"
         ),
         (
             Some(1),
-            "",
-            "psicl: the vault process did not end: it still runs (pid 4242), and its keys are as they were. It refused the stop: a vault process answers only the psicl program file that started it, and this psicl is another file (another build, or a psicl that an update put into another folder). End it with the psicl that started it (`vault stop`), or end the process 4242 itself. The keys' files stay\n"
+            String::new(),
+            "psicl: the vault process did not end: it still runs (pid 4242), and its keys are as they were. It refused the stop: a vault process answers only the psicl program file that started it, and this psicl is another file (another build, or a psicl that an update put into another folder). End it with the psicl that started it (`vault stop`), or end the process 4242 itself. The keys' files stay\n".to_string()
+        )
+    );
+}
+
+/// A REFUSAL psicl DOES NOT KNOW is printed as the process's own words, in
+/// quotes, with no cause of psicl's and the one way on that holds of
+/// every refusal: to end it as a process.
+/// FAULT CAUGHT: no way on said of a refusal psicl does not know.
+#[test]
+fn psicl_vault_stop_names_the_way_on_of_a_refusal_it_does_not_know() {
+    assert_eq!(
+        stop_refused_in("unknown", "THE PROCESS'S WORDS"),
+        (
+            Some(1),
+            String::new(),
+            "psicl: the vault process did not end: it still runs (pid 4242), and its keys are as they were. It refused the stop (\"THE PROCESS'S WORDS\"). End the process 4242 itself. The keys' files stay\n".to_string()
         )
     );
 }

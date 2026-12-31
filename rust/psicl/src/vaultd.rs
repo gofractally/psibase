@@ -598,7 +598,9 @@ impl Turning<'_> {
     /// reason. The psicl that started it is answered by it where the
     /// reason is which FILE this psicl is, and may be where none was said.
     /// Where the system told the process too little, the one sure way is
-    /// to end it as a process. Of words psicl does not know it names none.
+    /// to end it as a process. Of words psicl does not know it names none
+    /// (a stop, and a request to a process of another number, say there
+    /// the way that holds of every refusal: [`end_it_as_a_process`]).
     fn ends(&self, pid: Option<u32>) -> Option<String> {
         match self {
             Turning::Unsaid | Turning::For(TurnedAway::AnotherFile) => Some(format!(
@@ -1898,22 +1900,22 @@ impl Stopped {
             Stopped::NoProcess => Ok("no vault process runs"),
             Stopped::Ended => Ok("the vault process ended: its keys are locked"),
             // WHY IT REFUSED: psicl's words for a turning away it knows, with what ends such a process
-            // ([`Turning::why`], [`Turning::ends`]). Any other refusal is the process's words, in quotes, and
-            // psicl adds no cause and no way on to words it does not know.
+            // ([`Turning::why`], [`Turning::ends`]). Any other refusal is the process's words, in quotes:
+            // psicl adds no cause to words it does not know, and names the one way on that holds of every
+            // refusal, which is to end it as a process.
             Stopped::Refused(why) => {
                 let runs = match pid {
                     Some(pid) => format!("it still runs (pid {pid})"),
                     None => "it still runs".to_string(),
                 };
                 let turning = turning_away(why).unwrap_or(Turning::InWords(why));
-                let said = format!(
-                    "the vault process did not end: {runs}, and its keys are as they were. It refused the stop{}",
+                let ends = turning
+                    .ends(pid)
+                    .unwrap_or_else(|| end_it_as_a_process(pid));
+                Err(format!(
+                    "the vault process did not end: {runs}, and its keys are as they were. It refused the stop{}. {ends}. The keys' files stay",
                     turning.why()
-                );
-                Err(match turning.ends(pid) {
-                    Some(ends) => format!("{said}. {ends}. The keys' files stay"),
-                    None => said,
-                })
+                ))
             }
             Stopped::NoAnswer => Err(
                 "the stop was not answered in a way this psicl can read: whether the vault process ended is not known. `psicl vault status` says whether one runs"
@@ -5853,10 +5855,11 @@ pub(crate) mod tests {
     /// `vault.pid` could be read, and never that its keys are locked. WHY
     /// IT REFUSED is psicl's words for the sentence of a turning away the
     /// process wrote, with what ends such a process; any other refusal is
-    /// the process's own words in quotes, and psicl adds nothing to those.
+    /// the process's own words in quotes, with no cause of psicl's and the
+    /// one way on that holds of every refusal: to end it as a process.
     /// FAULTS CAUGHT: a process that refused said to hold locked keys; the
     /// cause of another program file said of every refusal, whatever the
-    /// process wrote.
+    /// process wrote; no way on said of a refusal psicl does not know.
     #[test]
     fn what_vault_stop_says_of_each_outcome() {
         use super::Stopped;
@@ -5872,6 +5875,7 @@ pub(crate) mod tests {
                 refused(SELF_NOT_SAID, Some(7)),
                 refused(NOT_KNOWN, Some(7)),
                 refused("THE PROCESS'S WORDS", Some(7)),
+                refused("THE PROCESS'S WORDS", None),
                 Stopped::NoAnswer.said(Some(7)),
             ],
             [
@@ -5882,8 +5886,9 @@ pub(crate) mod tests {
                 Err("the vault process did not end: it still runs (pid 7), and its keys are as they were. It refused the stop without saying for which of its reasons: a vault process answers only the psicl program file that started it, and turns away another build, or a psicl that an update put into another folder. End it with the psicl that started it (`vault stop`), or end the process 7 itself. The keys' files stay".to_string()),
                 Err("the vault process did not end: it still runs (pid 7), and its keys are as they were. It refused the stop: a vault process answers only the psicl program file that started it, and the system did not tell it which program asked. End the process 7 itself. The keys' files stay".to_string()),
                 Err("the vault process did not end: it still runs (pid 7), and its keys are as they were. It refused the stop: a vault process answers only the psicl program file that started it, and it could not find out which file that is. End the process 7 itself. The keys' files stay".to_string()),
-                Err("the vault process did not end: it still runs (pid 7), and its keys are as they were. It refused the stop (\"the vault process answers psicl only. All is well\")".to_string()),
-                Err("the vault process did not end: it still runs (pid 7), and its keys are as they were. It refused the stop (\"THE PROCESS'S WORDS\")".to_string()),
+                Err("the vault process did not end: it still runs (pid 7), and its keys are as they were. It refused the stop (\"the vault process answers psicl only. All is well\"). End the process 7 itself. The keys' files stay".to_string()),
+                Err("the vault process did not end: it still runs (pid 7), and its keys are as they were. It refused the stop (\"THE PROCESS'S WORDS\"). End the process 7 itself. The keys' files stay".to_string()),
+                Err("the vault process did not end: it still runs, and its keys are as they were. It refused the stop (\"THE PROCESS'S WORDS\"). End that process itself. The keys' files stay".to_string()),
                 Err("the stop was not answered in a way this psicl can read: whether the vault process ended is not known. `psicl vault status` says whether one runs".to_string()),
             ]
         );
