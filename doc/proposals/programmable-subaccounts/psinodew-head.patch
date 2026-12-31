@@ -1,0 +1,36 @@
+--- a/tools/psinodew/prepare.py
++++ b/tools/psinodew/prepare.py
+@@ -8,7 +8,7 @@
+ import sys
+ 
+ HERE = Path(__file__).resolve().parent
+-PIN = '7bcb9f233ad3e6ac648e6627c89936587731245c'
++PIN = '2a384709f0e3a5e78e26756a0abf499eed9758c0'
+ source, out = (Path(p).resolve() for p in sys.argv[1:])
+ PSIO = 'c9504032f069cdb49c6d6b7f6cf6a7add4a0413d'
+ native = out / 'psinode-native/src'
+--- a/tools/psinodew/src/sandbox.rs
++++ b/tools/psinodew/src/sandbox.rs
+@@ -195,19 +195,19 @@
+             &[],
+             StatedGas::Held,
+         );
+-        bc.proofs_checked(checked.map_err(msg)?);
++        let checked = checked.map_err(msg)?;
+         result["id"] = json!(hex(&psibase::sha256(tx.transaction.bytes())));
+         // The signed transaction alone omits its producer's subjective
+         // observations (including billed time). Native replay consumes
+         // exactly those recorded observations and rechecks all proofs.
+         let (trace, ran) = if restoring {
+             bc.is_producing.set(false);
+-            let run = bc.replay_transaction(tx);
++            let run = bc.replay_transaction(tx, Some(checked));
+             bc.is_producing.set(true);
+             run
+         } else {
+             let mut journal = tx.clone();
+-            let run = bc.push_transaction(tx, true, true);
++            let run = bc.push_transaction_checked(tx, checked, true, true);
+             if run.1.is_ok() {
+                 journal.subjectiveData = Some(
+                     bc.current

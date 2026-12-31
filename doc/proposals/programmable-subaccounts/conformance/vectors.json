@@ -1,0 +1,385 @@
+{
+  "format": 2,
+  "cases": [
+    {
+      "id": "N01",
+      "input": "label 5c5dc00000000002 0 pit",
+      "expected": "2cd2ecefb3ef385adf6fc9a8e5200000 00 0b1f639e7d0000000004005c5dc000000000002cd2ecefb3ef385adf6fc9a8e5200000 02"
+    },
+    {
+      "id": "N02",
+      "input": "label 5c5dc00000000002 1 pit",
+      "expected": "2cd2ecefb3ef385adf6fc9a8e5200000 02 0b1f639e7d0000000004005c5dc000000000002cd2ecefb3ef385adf6fc9a8e5200000 02"
+    },
+    {
+      "id": "N03",
+      "input": "label 5c5dc00000000001 0 invites",
+      "expected": "21a6a54b3a438aafa4bf13df063c0000 00 0b1f639e7d0000000004005c5dc0000000000021a6a54b3a438aafa4bf13df063c0000 01"
+    },
+    {
+      "id": "N04",
+      "input": "label 5c5dc00000000001 0 welcome",
+      "expected": "3808b4be920b9953e348a179b9300000 00 0b1f639e7d0000000004005c5dc000000000003808b4be920b9953e348a179b9300000 01"
+    },
+    {
+      "id": "N05",
+      "input": "label 09178f00000000ff 0 pit",
+      "expected": "2cd2ecefb3ef385adf6fc9a8e5200000 00 0b1f639e7d00000000040009178f00000000002cd2ecefb3ef385adf6fc9a8e5200000 ff"
+    },
+    {
+      "id": "N06",
+      "input": "label 8d08d2bc72ddb3ff 1 zzzzzzzzzzzzzzzzzzzzzzzz",
+      "expected": "3dd4c1b8d3f5da736073899d60ffffff 02 0b1f639e7d0000000004008d08d2bc72ddb3003dd4c1b8d3f5da736073899d60ffffff ff"
+    },
+    {
+      "id": "N07",
+      "input": "label 5c5dc00000000002 1 ~",
+      "expected": "00000000000000000000000000000000 02 ~ ~"
+    },
+    {
+      "id": "N08",
+      "input": "label 5c5dc00000000002 0 ~",
+      "expected": "00000000000000000000000000000000 00 ~ ~"
+    },
+    {
+      "id": "N09",
+      "input": "label 5c5dc00000000000 0 pit",
+      "expected": "error expected subaccount"
+    },
+    {
+      "id": "N10",
+      "input": "label 5c5dc00000000002 0 0",
+      "expected": "034117ab6978baa7c1b53d233b000000 00 0b1f639e7d0000000004005c5dc00000000000034117ab6978baa7c1b53d233b000000 02"
+    },
+    {
+      "id": "N11",
+      "input": "label 5c5dc00000000002 0 ab-10",
+      "expected": "14155e7a48bdb6cff43e5ea713800000 00 0b1f639e7d0000000004005c5dc0000000000014155e7a48bdb6cff43e5ea713800000 02"
+    },
+    {
+      "id": "NB0",
+      "input": "label 5c5dc00000000002 0 -a",
+      "expected": "error invalid subaccount label"
+    },
+    {
+      "id": "NB1",
+      "input": "label 5c5dc00000000002 0 ab-",
+      "expected": "error invalid subaccount label"
+    },
+    {
+      "id": "NB2",
+      "input": "label 5c5dc00000000002 0 a--b",
+      "expected": "error invalid subaccount label"
+    },
+    {
+      "id": "NB3",
+      "input": "label 5c5dc00000000002 0 a/pit",
+      "expected": "error invalid subaccount label"
+    },
+    {
+      "id": "NB4",
+      "input": "label 5c5dc00000000002 0 a+b",
+      "expected": "error invalid subaccount label"
+    },
+    {
+      "id": "NB5",
+      "input": "label 5c5dc00000000002 0 Pit",
+      "expected": "error invalid subaccount label"
+    },
+    {
+      "id": "NB6",
+      "input": "label 5c5dc00000000002 0 aaaaaaaaaaaaaaaaaaaaaaaaa",
+      "expected": "error invalid subaccount label"
+    },
+    {
+      "id": "S00",
+      "input": "move 0 0 install",
+      "expected": "1 0 1"
+    },
+    {
+      "id": "S01",
+      "input": "move 1 0 assign",
+      "expected": "2 0 1"
+    },
+    {
+      "id": "S02",
+      "input": "move 2 0 rename",
+      "expected": "2 0 0"
+    },
+    {
+      "id": "S03",
+      "input": "move 2 0 same",
+      "expected": "2 0 0"
+    },
+    {
+      "id": "S04",
+      "input": "move 2 0 replace",
+      "expected": "3 0 1"
+    },
+    {
+      "id": "S05",
+      "input": "move 3 0 replace",
+      "expected": "4 0 1"
+    },
+    {
+      "id": "S06",
+      "input": "move 4 0 signout",
+      "expected": "5 0 1"
+    },
+    {
+      "id": "S07",
+      "input": "move 7 1 remove",
+      "expected": "8 0 1"
+    },
+    {
+      "id": "S08",
+      "input": "move 7 1 assign",
+      "expected": "8 0 1"
+    },
+    {
+      "id": "S09",
+      "input": "move 7 1 signout",
+      "expected": "8 1 1"
+    },
+    {
+      "id": "S10",
+      "input": "move 7 1 rename",
+      "expected": "7 1 0"
+    },
+    {
+      "id": "S11",
+      "input": "move 7 0 enable",
+      "expected": "8 1 1"
+    },
+    {
+      "id": "S12",
+      "input": "move 7 1 enable",
+      "expected": "7 1 0"
+    },
+    {
+      "id": "S13",
+      "input": "move 7 1 disable",
+      "expected": "8 0 1"
+    },
+    {
+      "id": "S14",
+      "input": "move 7 0 disable",
+      "expected": "7 0 0"
+    },
+    {
+      "id": "S15",
+      "input": "move 7 0 upstream",
+      "expected": "7 0 0"
+    },
+    {
+      "id": "S16",
+      "input": "move 7 1 freeze",
+      "expected": "7 1 0"
+    },
+    {
+      "id": "S17",
+      "input": "move 7 0 restore",
+      "expected": "7 0 0"
+    },
+    {
+      "id": "S18",
+      "input": "move 7 0 authInc",
+      "expected": "8 0 1"
+    },
+    {
+      "id": "S19",
+      "input": "move 7 0 otherInc",
+      "expected": "7 0 0"
+    },
+    {
+      "id": "S20",
+      "input": "move 7 0 stage",
+      "expected": "7 0 0"
+    },
+    {
+      "id": "S21",
+      "input": "move 7 0 hold",
+      "expected": "7 0 0"
+    },
+    {
+      "id": "S22",
+      "input": "move 7 0 stagedSame",
+      "expected": "7 0 0"
+    },
+    {
+      "id": "S23",
+      "input": "move 7 1 stagedChange",
+      "expected": "8 0 1"
+    },
+    {
+      "id": "S24",
+      "input": "move 7 1 rollback",
+      "expected": "7 1 0"
+    },
+    {
+      "id": "S25",
+      "input": "move 18446744073709551615 0 assign",
+      "expected": "error auth sequence exhausted"
+    },
+    {
+      "id": "S26",
+      "input": "move 18446744073709551615 0 same",
+      "expected": "18446744073709551615 0 0"
+    },
+    {
+      "id": "D00",
+      "input": "dispatch 5c5dc00000000002 root 0 1 1",
+      "expected": "5c5dc00000000002"
+    },
+    {
+      "id": "D01",
+      "input": "dispatch 5c5dc00000000002 root 1 1 1",
+      "expected": "5c5dc00000000000"
+    },
+    {
+      "id": "D02",
+      "input": "dispatch 5c5dc00000000002 root 1 0 1",
+      "expected": "error delegation unavailable"
+    },
+    {
+      "id": "D03",
+      "input": "dispatch 5c5dc00000000002 root 1 1 0",
+      "expected": "deny"
+    },
+    {
+      "id": "D04",
+      "input": "dispatch 5c5dc00000000002 runAs 1 1 1",
+      "expected": "5c5dc00000000002"
+    },
+    {
+      "id": "D05",
+      "input": "dispatch 5c5dc00000000002 staged 1 1 1",
+      "expected": "5c5dc00000000002"
+    },
+    {
+      "id": "D06",
+      "input": "dispatch 5c5dc00000000002 callback 1 1 1",
+      "expected": "5c5dc00000000002"
+    },
+    {
+      "id": "D07",
+      "input": "dispatch 5c5dc00000000002 precheck 1 1 1",
+      "expected": "no-dispatch"
+    },
+    {
+      "id": "D08",
+      "input": "dispatch 5c5dc00000000002 login 1 1 1",
+      "expected": "no-dispatch"
+    },
+    {
+      "id": "R00",
+      "input": "grant 7 7 100 110 100 0 1",
+      "expected": "allow"
+    },
+    {
+      "id": "R01",
+      "input": "grant 7 7 100 110 100 0 0",
+      "expected": "deny"
+    },
+    {
+      "id": "R02",
+      "input": "grant 7 7 100 110 100 1 1",
+      "expected": "deny"
+    },
+    {
+      "id": "R03",
+      "input": "grant 7 7 100 110 100 1 0",
+      "expected": "deny"
+    },
+    {
+      "id": "R04",
+      "input": "grant 7 8 100 110 100 0 1",
+      "expected": "deny"
+    },
+    {
+      "id": "R05",
+      "input": "grant 7 7 100 110 99 0 1",
+      "expected": "deny"
+    },
+    {
+      "id": "R06",
+      "input": "grant 7 7 100 110 110 0 1",
+      "expected": "deny"
+    },
+    {
+      "id": "R07",
+      "input": "grant 7 7 100 110 109 0 1",
+      "expected": "allow"
+    },
+    {
+      "id": "H00",
+      "input": "state 6264400000000001 0 read",
+      "expected": "0 6264400000000001"
+    },
+    {
+      "id": "H01",
+      "input": "state 6264400000000001 1 read",
+      "expected": "1 0b1f639e7d000000"
+    },
+    {
+      "id": "H02",
+      "input": "state 6264400000000001 2 read",
+      "expected": "2 6264400000000001"
+    },
+    {
+      "id": "H03",
+      "input": "state 6264400000000001 3 read",
+      "expected": "3 0b1f639e7d000000"
+    },
+    {
+      "id": "H04",
+      "input": "state 6264400000000001 2 freeze",
+      "expected": "3 0b1f639e7d000000"
+    },
+    {
+      "id": "H05",
+      "input": "state 6264400000000001 3 freeze",
+      "expected": "3 0b1f639e7d000000"
+    },
+    {
+      "id": "H06",
+      "input": "state 6264400000000001 3 restore",
+      "expected": "2 6264400000000001"
+    },
+    {
+      "id": "H07",
+      "input": "state 6264400000000001 2 restore",
+      "expected": "2 6264400000000001"
+    },
+    {
+      "id": "H08",
+      "input": "state 6264400000000001 1 restore",
+      "expected": "0 6264400000000001"
+    },
+    {
+      "id": "H09",
+      "input": "state 6264400000000001 3 rename",
+      "expected": "3 0b1f639e7d000000"
+    },
+    {
+      "id": "H10",
+      "input": "state 6264400000000001 3 install",
+      "expected": "1 0b1f639e7d000000"
+    },
+    {
+      "id": "H11",
+      "input": "state 6264400000000001 2 assign",
+      "expected": "0 6264400000000001"
+    },
+    {
+      "id": "H12",
+      "input": "state 6264400000000001 4 read",
+      "expected": "error invalid account state"
+    },
+    {
+      "id": "H13",
+      "input": "state 6264400000000001 128 read",
+      "expected": "error invalid account state"
+    }
+  ]
+}

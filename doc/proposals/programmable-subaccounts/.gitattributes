@@ -1,0 +1,3 @@
+*.pdf binary
+*.patch -whitespace
+*.md whitespace=-blank-at-eof
