@@ -16,6 +16,7 @@
 //!   memory
 //!   alloc(len) -> ptr                  where the host writes what it passes in
 //!   sent(ptr, len)                     during `deliver` only: one packed envelope the module sent
+//!                                      (ptr from `alloc(len)`, len; this module keeps it)
 //!   start(user, chain)                 (each a ptr, len of text) once, first
 //!   add_plugin(app, member, schema, now) -> out     the app's client plugin was instantiated as
 //!                                      `member`; `schema` is what its `schema` export gave.
@@ -613,11 +614,12 @@ pub extern "C" fn alloc(len: usize) -> *mut u8 {
     ptr
 }
 
-/// During the import `deliver`: one envelope the module sent.
+/// During the import `deliver`: one envelope the module sent. `ptr` is from
+/// `alloc(len)` and is this module's from here on: every row a plugin
+/// writes comes this way, and what is copied here and left is never freed.
 #[no_mangle]
-pub unsafe extern "C" fn sent(ptr: *const u8, len: usize) {
-    let bytes = std::slice::from_raw_parts(ptr, len).to_vec();
-    SENT.with(|s| s.borrow_mut().push(bytes));
+pub unsafe extern "C" fn sent(ptr: *mut u8, len: usize) {
+    SENT.with(|s| s.borrow_mut().push(taken(ptr, len)));
 }
 
 #[no_mangle]
