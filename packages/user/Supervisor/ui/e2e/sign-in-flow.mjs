@@ -65,10 +65,11 @@ import {
 // random about one in four is such a name. In the tree the coder is taken from where it is; run from a flat copy,
 // names.mjs is beside this script AS A LINK to the tree's file (not a copy: it reads the tree's coder).
 /**
- * THE FILE BESIDE THE SCRIPT IS TAKEN ONLY WHERE THE TREE'S IS NOT THERE: what an import of the tree's file failed
- * with is handed on (thrown again) unless it is the import's own code for a module that is not found. With every
- * failure taken for that, a file that is there and could not be read as a module was reported as a file missing
- * beside the script.
+ * THE FILE BESIDE THE SCRIPT IS TAKEN ONLY WHERE THE TREE'S IS NOT THERE (the import's own code for a module that is
+ * not found): any other failure of the first import is thrown as it came. With every failure taken for that code, a
+ * file that is there and could not be read as a module was reported as a file missing beside the script.
+ * (A file that names.mjs imports itself, where not found, gives that same code: the one beside is tried then too.
+ * storage-keys.ts, the other file taken so below, imports nothing.)
  */
 const notThere = (e) => {
     if (e?.code !== "ERR_MODULE_NOT_FOUND") throw e;

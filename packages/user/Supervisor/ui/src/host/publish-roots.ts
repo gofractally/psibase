@@ -217,10 +217,13 @@ export const keyRowsAsked = async (account: string, remove: string | undefined, 
     // known not to hold this device's key is removed as one. Where that cannot be told, it is not.
     // THE MARK OF AN APP THAT IS NAMED IS READ BY ITS OWN KEY (`markFor`), here and at the press on a removed app
     // below, never looked up in a list: the lists are one page, and what a press does to an app does not turn on them.
-    // A MARK THAT CANNOT BE READ IS NOT "NO MARK": THE PRESS FAILS THEN, in the store's words, before anything is
-    // written or sent. (Taken for none, the Remove of a row that holds another passkey's key was made as that of
-    // this device's own key, and held.) What the chain and the vault say now is another matter: where THAT cannot
-    // be told the row is not removed as a wrong one, as said above.
+    // AN APP'S MARK THAT CANNOT BE READ IS NOT "NO MARK": THE PRESS ON AN APP'S ROW FAILS THEN, in the store's words,
+    // before anything is written or sent. (Taken for none, the Remove of a row that holds another passkey's key was
+    // made as that of this device's own key, and held.) What the chain and the vault say now is another matter:
+    // where THAT cannot be told the row is not removed as a wrong one, as said above.
+    // The press on THE ACCOUNT'S OWN ROW, below, does not read its mark so: it looks for it in the list (`others`),
+    // where a read that fails is an empty list, so at an unread mark that press removes nothing, sends nothing and
+    // does not fail for it, and the rows answered show the account's own row only where the list could be read by then.
     const wrongNow = async (app: string) => (await doors.markFor(account, app)) === "other" && (await doors.mine(account, app).catch(() => undefined)) === false;
     if (remove === ACCOUNT_ROW && press === true) {
         // THE ACCOUNT'S OWN ROW goes only where it holds a key this device's passkey does not make, and it is there.
