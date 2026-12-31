@@ -1,5 +1,44 @@
 //! Every list is a connection: the GraphQL pagination protocol, the same in
 //! a plugin's methods, in a table's ranges and toward the node.
+//!
+//! # Every most of a table call, in one list
+//!
+//! Nothing a module hands a host is without a bound, and nothing a host
+//! hands back. Each most is a constant of this module, with the function
+//! that says in fixed words when it is passed:
+//!
+//! - A table's NAME: at most 64 bytes. [`MAX_TABLE_NAME`];
+//!   [`name_out_of_bounds`].
+//! - A KEY: at most 1024 bytes. [`MAX_KEY`]; [`key_out_of_bounds`].
+//! - A ROW's value: at most 8,388,608 bytes. [`MAX_VALUE`];
+//!   [`value_out_of_bounds`].
+//! - The WRITES of one `table_apply`: at most 1024. [`MAX_WRITES`];
+//!   [`crate::store::writes_out_of_bounds`], which holds a whole group:
+//!   its count, each write's name, key, value and expected value, and
+//!   what the group packs to.
+//! - One CALL's packed arguments: at most 33,554,432 bytes.
+//!   [`MAX_TABLE_CALL`]; [`table_call_too_long`], which takes a length.
+//! - The rows of one PAGE, their values together: at most 33,554,432
+//!   bytes. [`MAX_PAGE_BYTES`]; no words, because a page is not refused
+//!   for it: it ENDS before the row that would pass it
+//!   ([`crate::store::Store::scan`]).
+//!
+//! (And the rows of one page are at most [`MAX_PAGE`], 100, whatever is
+//! asked.)
+//!
+//! WHO HOLDS THEM. [`crate::Table`] before anything is sent, and
+//! [`crate::store::Store`] before anything is read or written, so a host
+//! that answers `table_get`, `table_scan` and `table_apply` from a `Store`
+//! refuses unasked. A host that keeps its rows otherwise calls the
+//! functions, and refuses in their words. The name, the key and the value
+//! are of a table of EITHER kind (a table that changes kind takes the same
+//! rows). The count and the call's most are of one `table_apply`, the host
+//! call: a group for a transient table never leaves the module's own
+//! memory and is held to neither.
+//!
+//! WHAT ONLY A HOST CAN HOLD: the call's most BEFORE the arguments are
+//! unpacked. This crate does not see a body arrive at a host; the host
+//! calls [`table_call_too_long`] on the length that came, first.
 
 use crate::{Error, Result};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
@@ -9,47 +48,7 @@ use std::ops::Bound;
 /// The most rows of one page, whatever is asked for.
 pub const MAX_PAGE: u32 = 100;
 
-// ---------------------------------------------------------------------
-// EVERY MOST OF A MODULE'S TABLE CALLS, IN ONE LIST. Nothing a module
-// hands a host is without a bound, and nothing a host hands back. Each
-// most is a constant here, with the function that says in fixed words
-// when it is passed:
-//
-//   a table's NAME        64 bytes          MAX_TABLE_NAME
-//                                           name_out_of_bounds
-//   a KEY                 1024 bytes        MAX_KEY
-//                                           key_out_of_bounds
-//   a ROW's value         8,388,608 bytes   MAX_VALUE
-//                                           value_out_of_bounds
-//   the WRITES of one     1024 writes       MAX_WRITES
-//   `table_apply`                           crate::store::writes_out_of_bounds,
-//                                           which holds a whole group: its
-//                                           count, each write's name, key,
-//                                           value and expected value, and
-//                                           what the group packs to
-//   one CALL's packed     33,554,432 bytes  MAX_TABLE_CALL
-//   arguments                               table_call_too_long, on a length
-//   the rows of one PAGE  33,554,432 bytes  MAX_PAGE_BYTES
-//   (their values,                          no words: a page is not refused
-//   together)                               for it, it ENDS before the row
-//                                           that would pass it
-//                                           (crate::store::Store::scan)
-//
-// (And the rows of one page are at most MAX_PAGE, 100, whatever is asked.)
-//
-// WHO HOLDS THEM. `crate::Table` before anything is sent, and
-// `crate::store::Store` before anything is read or written, so a host
-// that answers `table_get`, `table_scan` and `table_apply` from a `Store`
-// refuses unasked. A host that keeps its rows otherwise calls the
-// functions, and refuses in their words. The name, the key and the value
-// are of a table of EITHER kind (a table that changes kind takes the same
-// rows). The count and the call's most are of one `table_apply`, the host
-// call: a group for a transient table never leaves the module's own
-// memory and is held to neither.
-//
-// WHAT ONLY A HOST CAN HOLD: the call's most BEFORE the arguments are
-// unpacked. This crate does not see a body arrive at a host; the host
-// calls `table_call_too_long` on the length that came, first.
+// (Every most of a table call is listed in this module's doc, at the top.)
 
 /// The most bytes of a table's NAME.
 pub const MAX_TABLE_NAME: usize = 64;
