@@ -34,6 +34,7 @@ import { type Environment, makeDeps } from "./deps";
 import { type Channel, ClientHost, type HostDeps, type Payload, toHex } from "./host";
 import { type FromHost, type Port, type ToHost, remoteHost, serveHost } from "./remote";
 import { memorySubscribed } from "./subscribed";
+import { channelOf } from "../test/named";
 
 /** The sign as the node writes it (packages/local/XHttp/src/XHttp.cpp `passedOverValue`). */
 const SIGN = 'Bearer error="invalid_token"';
@@ -294,7 +295,7 @@ const tab = async (store: () => string | undefined, file: "made here" | "asked o
         () => undefined,
     );
     const said: Payload[] = [];
-    const wallet: Channel = { app: "tokens", send: (payload) => void said.push(payload) };
+    const wallet: Channel = channelOf({ app: "tokens", send: (payload) => void said.push(payload) });
     const states = () => said.flatMap((p) => (p.kind === "state" ? [`${p.state.status}${p.state.reason ? `: ${p.state.reason}` : ""}`] : []));
     frame.attach(wallet);
     await turns();

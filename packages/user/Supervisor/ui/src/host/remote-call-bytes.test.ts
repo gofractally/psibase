@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import type { Beside } from "./beside";
 import type { Channel, ClientHost, Payload } from "./host";
 import { type FromHost, type Port, type ToHost, remoteHost, serveHost, transferOf } from "./remote";
+import { channelOf } from "../test/named";
 
 const pair = () => {
     let toHost: ((m: ToHost) => void) | undefined;
@@ -52,7 +53,7 @@ const setup = () => {
     connect(ports.host);
     const frame = remoteHost(ports.frame, { t: "hello", user: "alice", token: "t", chain: "c", siblingTemplate: "https://x-app-placeholder.example/", lock: "L" }, async () => ({}), async () => "t", () => undefined);
     const got: Payload[] = [];
-    const page: Channel = { app: "shop", send: (payload) => void got.push(payload) };
+    const page: Channel = channelOf({ app: "shop", send: (payload) => void got.push(payload) });
     frame.attach(page);
     return { frame, page, got, called, crossed: ports.crossed };
 };

@@ -11,18 +11,21 @@ import type { HostCall } from "./broker";
 import { type Claims, type ConsentStores, checkHostTransaction } from "./consent";
 import { type Channel, ClientHost, type HostDeps, type Payload, UNKNOWN_METHOD } from "./host";
 import { type FromHost, type ToHost, memoryPorts, serveHost } from "./remote";
-import { isShell, viewOf } from "./shell";
+import { isShell, markOf, shellOf, viewOf } from "./shell";
 import { accountNumber, packTransaction } from "./transaction";
-import { named } from "../test/named";
+import { type ClaimsNamed, channelOf, claimsNamed, named, pageNamed } from "../test/named";
+
+// (An origin's app as whoever read the origin holds it, the name with its number: ../test/named.ts `pageNamed`.)
+const of = pageNamed;
 
 describe("which app a channel is the view of", () => {
     it("is the origin's own app, with no mark, when the page names none: every page, one of the reserved name `cli` too", () => {
-        expect(viewOf("tokens", undefined)).toEqual({ app: "tokens", shell: undefined });
-        expect(viewOf("cli", undefined)).toEqual({ app: "cli", shell: undefined });
+        expect(viewOf(of("tokens"), undefined)).toEqual({ app: of("tokens"), shell: undefined });
+        expect(viewOf(of("cli"), undefined)).toEqual({ app: of("cli"), shell: undefined });
     });
     it("REFUSED: a page of any origin but the dock's that names a view, its own app's included; nothing is opened for it", () => {
         for (const origin of ["tokens", "shop", "supervisor", "www", "vault", "cli", "cli2", "clis", "x-cli", "cli-x", ""])
-            for (const named of ["tokens", origin, "cli"]) expect(viewOf(origin, named), `${origin} names ${named}`).toBeUndefined();
+            for (const named of ["tokens", origin, "cli"]) expect(viewOf(of(origin), named), `${origin} names ${named}`).toBeUndefined();
     });
     it("only the dock's name is the mark", () => {
         expect(isShell("home")).toBe(true);
@@ -30,12 +33,24 @@ describe("which app a channel is the view of", () => {
     });
     // (gofractally/psibase#2444): the dock holds one frame for every app it shows, and names the app.
     it("the dock's page names the app a channel is the view of, and is the mark; a channel of its own is an ordinary page's", () => {
-        expect(viewOf("home", "tokens")).toEqual({ app: "tokens", shell: "home" });
-        expect(viewOf("home", undefined)).toEqual({ app: "home", shell: undefined });
+        // THE VIEW'S APP COMES WITH ITS OWN NUMBER, made where the dock's word for it is read. (The fault: the origin's.)
+        expect(viewOf(of("home"), "tokens")).toEqual({ app: { name: "tokens", number: accountNumber("tokens") }, shell: "home" });
+        expect(viewOf(of("home"), undefined)).toEqual({ app: of("home"), shell: undefined });
         expect(isShell("home")).toBe(true);
         // (A name that cannot be an app's is refused from the dock too.)
-        for (const named of ["tokens/view", "", "Tokens", "x-admin", "a--b", "a".repeat(25), 7, null, {}, ["tokens"]]) expect(viewOf("home", named), JSON.stringify(named)).toBeUndefined();
-        for (const origin of ["homes", "home2", "x-home", "www"]) expect(viewOf(origin, "tokens"), origin).toBeUndefined();
+        for (const named of ["tokens/view", "", "Tokens", "x-admin", "a--b", "a".repeat(25), 7, null, {}, ["tokens"]]) expect(viewOf(of("home"), named), JSON.stringify(named)).toBeUndefined();
+        for (const origin of ["homes", "home2", "x-home", "www"]) expect(viewOf(of(origin), "tokens"), origin).toBeUndefined();
+    });
+    it("WHETHER AN ORIGIN IS THE DOCK'S IS A COMPARE OF NUMBERS; the mark is the dock's name, and stands for the dock's name with its number", () => {
+        const home = accountNumber("home")!;
+        expect([shellOf(of("home")), shellOf(of("tokens")), shellOf(of(""))]).toEqual([{ name: "home", number: home }, undefined, undefined]);
+        // (Two pairs no reader of an origin makes, written so that the member that is compared shows.)
+        // THE FAULT: the names are compared, and each of the two answers the other's.
+        expect(shellOf({ name: "tokens", number: home })).toEqual({ name: "home", number: home });
+        expect(shellOf({ name: "home", number: accountNumber("tokens")! })).toBeUndefined();
+        expect(viewOf({ name: "home", number: accountNumber("tokens")! }, "shop")).toBeUndefined();
+        // The mark: known by its letters, and what it stands for holds the number the list was loaded with.
+        expect([markOf("home"), markOf("cli"), markOf(""), markOf(undefined), markOf(home)]).toEqual([{ name: "home", number: home }, undefined, undefined, undefined, undefined]);
     });
 });
 
@@ -45,8 +60,9 @@ const stores = (entered: Record<string, string | undefined>, asked: string[] = [
     enteredAs: async (app) => (asked.push(app), entered[app]),
     verifiers: async () => ["verify-x"],
 });
-const claims = (change: Partial<Claims> = {}): Claims => ({ user: "alice", page: "tokens", opener: "tokens", under: undefined, confirm: false, ...change });
-const check = async (actions: ReturnType<typeof act>[], change: Partial<Claims>, entered: Record<string, string | undefined>, asked: string[] = []) => {
+// (Written by name; handed to the check as it holds them, each account a number: ../test/named.ts.)
+const claims = (change: Partial<ClaimsNamed> = {}): Claims => claimsNamed({ user: "alice", page: "tokens", opener: "tokens", under: undefined, confirm: false, ...change });
+const check = async (actions: ReturnType<typeof act>[], change: Partial<ClaimsNamed>, entered: Record<string, string | undefined>, asked: string[] = []) => {
     const result = await checkHostTransaction(packed(actions), claims(change), stores(entered, asked));
     return result.ok ? result.checked.branch : result.why;
 };
@@ -94,7 +110,7 @@ describe("THE CHECK for a page that names the app it shows", () => {
 });
 
 describe("a host learns of a channel from a frame, and takes only the dock's mark", () => {
-    it("`attach` with a mark that is not the dock's, or with `terminal`, makes NO channel", async () => {
+    it("`attach` with a mark that is not the dock's, or with `terminal`, or for a text that is no account's name, makes NO channel; a channel that is made holds its app's NUMBER, made where the frame's word is read", async () => {
         const attached: Channel[] = [];
         const ports = memoryPorts();
         serveHost(async () => ({ attach: (c: Channel) => void attached.push(c), detach: () => undefined, notBelow: () => undefined }) as unknown as ClientHost, () => undefined)(ports.host);
@@ -105,11 +121,15 @@ describe("a host learns of a channel from a frame, and takes only the dock's mar
         post({ t: "attach", ch: "2", app: "tokens", shell: "shop" });
         post({ t: "attach", ch: "3", app: "tokens", shell: "home", terminal: true } as ToHost);
         post({ t: "attach", ch: "4", app: "tokens", terminal: false } as ToHost);
+        // (No account's literal name: it has no number, so there is no channel to hold one.)
+        post({ t: "attach", ch: "7", app: "Not An Account" });
+        post({ t: "attach", ch: "8", app: "" });
         post({ t: "attach", ch: "5", app: "tokens" });
         post({ t: "attach", ch: "6", app: "tokens", shell: "home" });
-        // (The two that are taken come last: when they are here, the four before them have been read.)
+        // (The two that are taken come last: when they are here, the six before them have been read.)
         for (let i = 0; i < 20 && attached.length < 2; ++i) await new Promise((r) => setTimeout(r, 1));
-        expect(attached.map((c) => [c.app, c.shell])).toEqual([["tokens", undefined], ["tokens", "home"]]);
+        const tokens = accountNumber("tokens");
+        expect(attached.map((c) => [c.app, c.number, c.shell])).toEqual([["tokens", tokens, undefined], ["tokens", tokens, "home"]]);
     });
 });
 
@@ -121,7 +141,7 @@ const made = () => {
     inner.answer = (id, method, json) => void answers.push({ id, method, json });
     const page = (app: string) => {
         const got: Payload[] = [];
-        const channel: Channel = { app, send: (payload) => void got.push(payload) };
+        const channel: Channel = channelOf({ app, send: (payload) => void got.push(payload) });
         inner.channels.add(channel);
         return { channel, got };
     };

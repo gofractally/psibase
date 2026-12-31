@@ -20,6 +20,7 @@ import type { HostCall } from "./broker";
 import { type Channel, ClientHost, type HostDeps, KEPT_MS, toHex } from "./host";
 import { DOCK_APP } from "./origin";
 import { memorySubscribed } from "./subscribed";
+import { channelOf } from "../test/named";
 
 const turns = () => new Promise((r) => setTimeout(r, 5));
 
@@ -124,7 +125,7 @@ const made = (user: string) => {
         sockets[sockets.length - 1].onmessage!({ data });
     };
     /** A page of `app`, not yet connected. */
-    const page = (app: string): Channel => ({ app, page: true, send: () => undefined });
+    const page = (app: string): Channel => channelOf({ app, page: true, send: () => undefined });
     let numbers = 0;
     /** A number of a page's own for its next call or live query. */
     const number = () => ++numbers;
@@ -363,7 +364,7 @@ describe.each([
     it("THE DOCK'S CHANNEL TO AN APP'S PLUGIN is a channel of its own: a moment of another app's page asks nothing for that app, and a call on that channel does", async () => {
         const h = made(user);
         const chat = await addressed(h);
-        const dock: Channel = { app: "profiles", shell: DOCK_APP, send: () => undefined };
+        const dock: Channel = channelOf({ app: "profiles", shell: DOCK_APP, send: () => undefined });
         h.host.attach(dock);
         await h.pass(2000);
         h.host.call(chat, h.number(), "names", "{}");

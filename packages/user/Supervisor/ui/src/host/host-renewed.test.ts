@@ -24,6 +24,7 @@ import { describe, expect, it } from "vitest";
 import type { HostCall } from "./broker";
 import { type Channel, ClientHost, type HostDeps, type Payload, toHex } from "./host";
 import { memorySubscribed } from "./subscribed";
+import { channelOf } from "../test/named";
 
 const turns = () => new Promise((r) => setTimeout(r, 10));
 
@@ -95,7 +96,7 @@ const made = () => {
         }, 2);
     const page = (app: string) => {
         const said: Payload[] = [];
-        const channel: Channel = { app, send: (payload) => void said.push(payload) };
+        const channel: Channel = channelOf({ app, send: (payload) => void said.push(payload) });
         const states = () => said.flatMap((p) => (p.kind === "state" ? [`${p.state.status}${p.state.reason ? `: ${p.state.reason}` : ""}`] : []));
         return { channel, states };
     };

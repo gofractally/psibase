@@ -10,7 +10,7 @@ import { type Channel, ClientHost, type HostDeps, type SubmitRequest } from "./h
 import { MARKS_TABLE, MARK_FOR_MS, MAX_ACTIONS, NO_VAULT, OTHER_KIND, OTHER_PASSKEY, PENDING, PUBLISHED, REMOVED, ROOTS_MARK_KEY, UNREAD_FOR_MS, appOfMarkKey, chainRefused, isOtherMark, isRemovedMark, markKey, removedMark, rootsQuery, rootsRowOf, rowsOf, rowsQuery } from "./publications";
 import { KEY_EXTENDED, KEY_PLAIN, accountNumber, methodNumber, packPublishAccount, packPublishAppKey, packSetRoots } from "./transaction";
 import { type WrittenHostCall, appliedOf, handedOut } from "../test/handed-out";
-import { byNumber, writtenWith } from "../test/named";
+import { byNumber, channelOf, writtenWith } from "../test/named";
 
 /** The directory and its three methods as a transaction the host holds names them: by number. */
 const KEY_ROOTS = accountNumber("key-roots")!;
@@ -133,7 +133,7 @@ const made = (options: { vault?: "none" | string; passkey?: string; roots?: bool
     /** A page of `app` (its one channel here), with a call open at a root of its own. */
     const page = (app: string, change: Partial<Channel> = {}) => {
         const name = `${app} ${JSON.stringify(change)}`;
-        if (!pages.has(name)) pages.set(name, { app, send: () => undefined, ...change });
+        if (!pages.has(name)) pages.set(name, channelOf({ app, send: () => undefined, ...change }));
         return pages.get(name)!;
     };
     const answerOf = async (id: number) => {

@@ -57,7 +57,7 @@ import { noteKeyMissing, noteVaultLocked } from "./vault-locked";
 import { aboutTo, progressFor, progressOver, waitingOn } from "./progress";
 import { type VaultAnswer, vaultPage, vaultRequest } from "./vault-client";
 import { asksVault, placedLast, signed, signedButApart, takenUpKey, vaultSaid } from "./signed-mark";
-import { DOCK_APP, SUPERVISOR_APP, underDock } from "./host/origin";
+import { type App, DOCK_APP, SUPERVISOR_APP, appOf, underDock } from "./host/origin";
 import { MAY_ONLY_READ, markKeyNeeded, markSent } from "./host/failure";
 import { answersOfPushReply } from "./host/answers";
 import { HEAD_PATH, type HeadAnswer, NO_HEAD_READ, Signing, askNode, whyNoHead, whyNotForHead, whyTooLate } from "./host/signing-head";
@@ -1760,7 +1760,7 @@ export class Supervisor implements AppInterface {
     // it is given are this frame's own. `guard`: the open host transaction, which is told what left and for whom.
     // `id`: the id of the transaction that was applied, as the maker gave it for the one pushed last (32 bytes).
     private async hostMakesIt(
-        app: string,
+        page: App,
         user: string,
         transaction: HostTransaction,
         shell: string | undefined,
@@ -1777,7 +1777,7 @@ export class Supervisor implements AppInterface {
             maker,
             check: async () => {
                 if (!entered()) throw new Error(`not-signed-in: this app is no longer entered as ${user}`);
-                const checked = await this.checkHostSubmit(app, user, transaction, shell, own);
+                const checked = await this.checkHostSubmit(page, user, transaction, shell, own);
                 // (The bound the legacy signer had is kept: what is served does not change with who makes it.)
                 const tooMuch = signerOutOfBounds(checked.evidence);
                 if (tooMuch) throw new Error(`host: evidence: ${tooMuch}`);
@@ -1904,11 +1904,12 @@ export class Supervisor implements AppInterface {
     // before `start-tx`. (When signing moves to the vault's origin this is
     // what moves: the vault makes the same check on the bytes it signs.)
     // Rejects with why it is not signed; resolves to exactly what may be.
-    // `shell`: set for the dock's page only (host/shell.ts): then `app` is the app its channel is the
+    // `page`: the page's app, its name with its number, as `hostSubmit` made them where it read the origin.
+    // `shell`: set for the dock's page only (host/shell.ts): then `page` is the app its channel is the
     // view of, and the session that is checked, and asked of the key store, is the dock's own.
     // `own`: the user's keys as their vault said them ONCE, before the first round (`ownKeysOfSubmit`): a round is
     // inside the transaction's lock, where the vault is not waited for.
-    private async checkHostSubmit(app: string, user: string, transaction: HostTransaction, shell?: string, own?: OwnKeys): Promise<Checked> {
+    private async checkHostSubmit(page: App, user: string, transaction: HostTransaction, shell?: string, own?: OwnKeys): Promise<Checked> {
         const [{ checkSubmit }, { readSession }, { browserEnv }, { readVerifiers }] = await Promise.all([
             import("./host/consent"),
             import("./host/session-reader"),
@@ -1917,7 +1918,9 @@ export class Supervisor implements AppInterface {
         ]);
         const chain = await chainIdPromise;
         const { ask, askPrepared } = this;
-        return checkSubmit(transaction, app, user, {
+        // (The stores are asked by name: the page's is the pair's.)
+        const app = page.name;
+        return checkSubmit(transaction, page, user, {
             // Which verify services the page's app may name in evidence: the chain's word, read
             // here again (host/verifiers.ts). Asked only for a transaction that carries evidence.
             verifiers: (other) => readVerifiers(other, ask),
@@ -1948,12 +1951,12 @@ export class Supervisor implements AppInterface {
     // could not say answers its code (`unsaid`), and the check refuses: SHOWN to the person, not retried here. The
     // host adds a suffix only after this browser's vault said the keys (host/publications.ts), so that is a vault
     // that was locked or lost in the moment between.
-    private async ownKeysOfSubmit(app: string, user: string, transaction: HostTransaction): Promise<OwnKeys | undefined> {
+    private async ownKeysOfSubmit(page: App, user: string, transaction: HostTransaction): Promise<OwnKeys | undefined> {
         // (Found by the check's own walk, `publicationSuffix`, of the same numbers: the two never read a suffix differently.)
         const { publicationSuffix } = await import("./host/consent");
-        if (publicationSuffix(transaction.actions, app) === 0) return undefined;
+        if (publicationSuffix(transaction.actions, page.number) === 0) return undefined;
         const [{ ownKeysOf }, { vaultRequest }] = await Promise.all([import("./host/app-keys"), import("./vault-client")]);
-        return ownKeysOf((request) => vaultRequest("host", "host", { ...request, account: user }), app);
+        return ownKeysOf((request) => vaultRequest("host", "host", { ...request, account: user }), page.name);
     }
 
     // For host/frame.ts only: ONE transaction of `transaction.actions`, as
@@ -2043,18 +2046,27 @@ export class Supervisor implements AppInterface {
                 // only when the origin recorded just now is the dock's; then the check is made for that
                 // app with the dock as the session (consent.ts, `shell`). From any other origin a
                 // transaction that names a view is refused.
-                const { isShell } = await import("./host/shell");
-                if (transaction.view !== undefined && !isShell(originApp))
+                // EACH OF THE TWO NAMES WITH ITS NUMBER, made here, where this frame reads them for itself (host/origin.ts
+                // `appOf`): the origin's app, and the app the frame's word names as the view. WHETHER THE ORIGIN IS THE
+                // DOCK'S IS A COMPARE OF NUMBERS (`shellOf`). A name that gives no number: the send is refused (an origin
+                // with no number is not the dock's, and is no app's page).
+                const { shellOf } = await import("./host/shell");
+                const origin = appOf(originApp);
+                const mark = origin && transaction.view !== undefined ? shellOf(origin) : undefined;
+                if (transaction.view !== undefined && !mark)
                     throw new Error("host: only the dock speaks for an app it names");
-                const shell = transaction.view !== undefined ? originApp : undefined;
-                const app = transaction.view ?? originApp;
+                const shell = mark?.name;
+                const page = transaction.view === undefined ? origin : appOf(transaction.view);
+                if (!page) throw new Error("host: the page that asked is not an app's");
+                // (The page's app by its name: for the stack, the log's line and the words.)
+                const app = page.name;
                 // Refused before any plugin is loaded: an empty list, and
                 // what needs the user's confirmation (nothing here asks).
                 if (actions.length === 0) throw new Error("host: a transaction with no action");
                 if (transaction.confirm) throw new Error("declined: this needs your confirmation, which this client cannot ask for yet");
                 const { whyNotSigned, signerOutOfBounds, signerClaim } = await import("./host/consent");
                 // (Before the rounds and outside their lock: see `checkHostSubmit`.)
-                const own = await this.ownKeysOfSubmit(app, user, transaction);
+                const own = await this.ownKeysOfSubmit(page, user, transaction);
                 await this.preload([pluginId("transact", "plugin")]);
                 await this.plugins.instantiateAll();
                 // From here until this submit is over, every round of it
@@ -2103,7 +2115,7 @@ export class Supervisor implements AppInterface {
                 // nothing below this runs for it. An account that signs any other way is its auth service's plugin's
                 // to sign for, through the legacy `transact` plugin and the door, as before.
                 const how = await this.readSigner(user, this.ask, this.askPrepared);
-                if (how.is !== "other") return await this.hostMakesIt(app, user, transaction, shell, own, how, guard);
+                if (how.is !== "other") return await this.hostMakesIt(page, user, transaction, shell, own, how, guard);
                 // ONE SIGNING: its head is read where `finish-tx` first asks for it, which in every round is after
                 // that round's check has answered (the check is the first thing a round does, `finish-tx` the
                 // last), and is held for every round that follows.
@@ -2142,7 +2154,7 @@ export class Supervisor implements AppInterface {
                             guard.block = 0;
                             guard.floor = 0;
                             guard.made.length = 0;
-                            checked = await this.checkHostSubmit(app, user, transaction, shell, own);
+                            checked = await this.checkHostSubmit(page, user, transaction, shell, own);
                             // EVIDENCE (the plugin's `submit_with`): the legacy `transact` plugin, which signs here, takes
                             // less than the contract allows (one proof 262,144 bytes; claims and proofs together
                             // 1,048,576: its `add-evidence`). More is refused HERE in the host's words, before the

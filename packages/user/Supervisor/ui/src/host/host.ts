@@ -33,7 +33,7 @@
 //     says of a block (a query's answer at a block, a block's events).
 //   - Nothing here blocks: a plugin never waits inside a call, the host
 //     never makes a synchronous request.
-import { accountName, accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
+import { accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import { ownAnswers } from "./answers";
 import { type Beside, CALL_BYTES_MAX, isBeside } from "./beside";
 import { appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
@@ -254,7 +254,12 @@ export type RequestWaiting = {
  * plugin (`dock/<app>`: no page of the app is behind it). Absent: not known to be one.
  * Only a background transaction and a wake ask it (`appPage`).
  */
-export type Channel = { app: string; shell?: string; page?: boolean; send(payload: Payload): void };
+/**
+ * `number`: `app` BY ITS NUMBER, made with the name by whoever made the channel, where the page's origin (or the
+ * dock's word for a view) was read (./origin.ts `appOf`). The name is what the app's stores are asked by and what a
+ * sentence says; whether a transaction's record is of this page's app is a compare with the number.
+ */
+export type Channel = { app: string; number: bigint; shell?: string; page?: boolean; send(payload: Payload): void };
 /** Whether `channel` is an APP'S PAGE in the dock: another app's view is shown for its requests. */
 const isDocked = (channel: { shell?: string }) => channel.shell === DOCK_APP;
 
@@ -301,10 +306,10 @@ export type SubmitRequest = {
     /** The plugin that submits, and the app whose view started it (the broker's word). */
     app: string;
     origin: string;
-    /** The service whose own plugin built the actions and said its standing permission covers them (the broker's word); none: not under one. */
-    under: string | undefined;
-    /** The services whose own plugins said the user allowed their actions (the broker's word); none: absent. */
-    joined?: { service: string; how: string }[];
+    /** The service, BY ITS NUMBER, whose own plugin built the actions and said its standing permission covers them (the broker's word); none: not under one. */
+    under: bigint | undefined;
+    /** The services, each BY ITS NUMBER, whose own plugins said the user allowed their actions, and how as the library numbers it (the broker's word); none: absent. */
+    joined?: { service: bigint; how: number }[];
     /**
      * The evidence the plugin's `submit_with` carries (the broker's
      * `Submit.evidence`), in its order; absent: none. The plugin's bytes:
@@ -512,13 +517,13 @@ const CALL_NOT_OPEN = `the call this transaction answers is no longer open`;
 /**
  * `origin`: the app the broker names as the origin, as its routing writes it: for the sentence. `same`: whether a
  * page's app IS that origin. A call whose arguments are JSON has the origin as that text and no other way, so the
- * two texts are compared; A TRANSACTION hands in the compare with the NUMBER its record holds (`transaction`).
+ * two texts are compared; A TRANSACTION hands in the compare of the page's NUMBER with the number its record holds.
  */
 export const pageThatAsked = (
     open: ReadonlyMap<number, { channel: Channel; reads?: true }>,
     root: number,
     origin: string,
-    same: (page: string) => boolean = (page) => page === origin,
+    same: (page: Channel) => boolean = (page) => page.app === origin,
 ): Channel | string => {
     if (!root) return `no page asked for this transaction`;
     const asked = open.get(root);
@@ -527,7 +532,7 @@ export const pageThatAsked = (
     // every path that acts for the page that asked comes through (a transaction on every branch of the check; an
     // outside host; the app's own keys; an answer made with the person's key; the file chooser).
     if (asked.reads) return MAY_ONLY_READ;
-    if (!same(asked.channel.app)) return `a page of ${asked.channel.app} asked, and the transaction is said to start at ${origin}`;
+    if (!same(asked.channel)) return `a page of ${asked.channel.app} asked, and the transaction is said to start at ${origin}`;
     return asked.channel;
 };
 
@@ -1969,9 +1974,9 @@ export class ClientHost {
                 // A transaction no page's open call accounts for (one a
                 // plugin starts from an event or a timer) is refused,
                 // unless it is one that is SENT IN THE BACKGROUND.
-                // (The page's app is the origin BY NUMBER: the page's name, which is this host's own, numbered here.
-                // This turn leaves when a channel holds its app's number beside the name.)
-                const asked = pageThatAsked(this.open, root, call.origin, (page) => accountNumber(page) === record.origin);
+                // (The page's app is the origin BY NUMBER: the channel's own number, made where the page's origin was
+                // read, compared with the record's.)
+                const asked = pageThatAsked(this.open, root, call.origin, (page) => page.number === record.origin);
                 // NO PAGE'S CALL IS AT ITS ROOT AT ALL (`root` 0; not a call that has closed since): IN THE BACKGROUND
                 // (`inBackground`, ../../../BACKGROUND-SEND.md), signed through a page of the app that is attached
                 // now, or refused with which condition failed. A transaction with a page behind it is as it was.
@@ -1986,18 +1991,9 @@ export class ClientHost {
                 // The host adds AFTER them and nowhere else, so place i of the broker's list is place i of the transaction
                 // that is pushed: the places the broker names (`Submit.own`) need no shifting (./answers.ts `ownAnswers`).
                 const handed = actions.length;
-                // WHAT THE CHECK STILL READS AS A NAME (./consent.ts: `under`, a joined service) is handed to it as THE
-                // TEXT OF THE RECORD'S NUMBER, by the tree's one codec. The
-                // page's own app, and a sub-account of it, is written with the page's own name, which is this host's
-                // (the page's origin) and not the record's: the same text for a name its number spells, and the only
-                // name there is for one numbered by a hash. Every other number with no spelling is its `#` text, which
-                // the check takes for no app. THESE LINES LEAVE as the check comes to read each of them as a number.
-                const page = accountNumber(channel.app);
-                const written = (account: bigint) =>
-                    page !== undefined && (account & ~0xffn) === page ? `${channel.app}${account & 0xffn ? `+${account & 0xffn}` : ""}` : accountName(account);
-                // (How a joined service was allowed, as the library numbers it: 1 once, 2 standing. Another number is
-                // handed on as its digits, which the check knows as no way.)
-                const how = (allowed: number) => (allowed === 1 ? "once" : allowed === 2 ? "standing" : String(allowed));
+                // WHAT THE CHECK DECIDES BY (./consent.ts) IS HANDED TO IT AS THE RECORD HOLDS IT: `under`, each joined
+                // service and how it was allowed, each verify service and who attached each piece, every one a number.
+                // No name is made of one on the way.
                 // The evidence, if the plugin's `submit_with` carries any, in the record's order: each verify service
                 // and who attached each piece BY THEIR NUMBERS, as the record holds them and as the check reads them.
                 let evidence: Evidence[] | undefined;
@@ -2015,8 +2011,8 @@ export class ClientHost {
                     // (The two names of the routing, each held to the record's number: for words, and decided by nowhere.)
                     app: call.app,
                     origin: call.origin,
-                    under: record.under === null ? undefined : written(record.under),
-                    ...(record.joined.length > 0 ? { joined: record.joined.map((j) => ({ service: written(j.service), how: how(j.how) })) } : {}),
+                    under: record.under === null ? undefined : record.under,
+                    ...(record.joined.length > 0 ? { joined: record.joined.map((j) => ({ service: j.service, how: j.how })) } : {}),
                     ...(evidence ? { evidence } : {}),
                     ...(background ? { background: { words: background.words } } : {}),
                     channel,
@@ -2047,7 +2043,7 @@ export class ClientHost {
                             actions.push(...suffix.actions.map((a) => ({ ...a, data: Uint8Array.from(a.data) })));
                         })
                         .then(() => {
-                            const checked = checkSubmit({ ...request, opener: call.app }, channel.app, this.deps.user, this.stores(channel), channel.shell);
+                            const checked = checkSubmit({ ...request, opener: call.app }, { name: channel.app, number: channel.number }, this.deps.user, this.stores(channel), channel.shell);
                             // (What the check refuses of a background transaction is told as every refusal of one is.)
                             return background
                                 ? checked.catch((e) => {

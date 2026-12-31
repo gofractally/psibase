@@ -10,7 +10,7 @@ import { describe, expect, it } from "vitest";
 import { keyNeededOf, markKeyNeeded } from "./failure";
 import type { Channel, ClientHost, Payload, SubmitRequest, Submitted } from "./host";
 import { type FromHost, type Port, type ToHost, remoteHost, serveHost } from "./remote";
-import { byNumber } from "../test/named";
+import { byNumber, channelOf } from "../test/named";
 
 /** Two ends that deliver to each other in order, a turn later (as ports do). What the host posts is also kept (`toFrameSeen`). */
 const pair = () => {
@@ -47,7 +47,7 @@ const setup = (sign: (r: SubmitRequest) => Promise<Submitted>) => {
     const host = remoteHost(ports.frame, { t: "hello", user: "alice", token: "t", chain: "c", siblingTemplate: "https://x-app-placeholder.example/", lock: "lock-a" }, sign, async () => undefined, () => undefined);
     const got = new Map<Channel, Payload[]>();
     const channel = (app: string, rest: Partial<Channel> = {}): Channel => {
-        const made: Channel = { app, send: (payload: Payload) => void got.get(made)!.push(payload), ...rest };
+        const made: Channel = channelOf({ app, send: (payload: Payload) => void got.get(made)!.push(payload), ...rest });
         got.set(made, []);
         return made;
     };

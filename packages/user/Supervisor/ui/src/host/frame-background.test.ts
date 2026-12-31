@@ -12,7 +12,7 @@ import { idbBackground } from "./background-store";
 import type { Channel, SubmitRequest } from "./host";
 import { fakeIndexedDb } from "./idb-fake";
 import { actionsOf, packTransaction, sentBy } from "./transaction";
-import { byNumber } from "../test/named";
+import { byNumber, numberNamed } from "../test/named";
 
 type Seen = { deps: { submit(request: SubmitRequest): Promise<unknown>; user: string }; attached: Channel[]; answered: [Channel, number, string][] };
 const hosts = vi.hoisted(() => ({ made: [] as unknown[] }));
@@ -138,7 +138,7 @@ const background = (channel: Channel, more: Partial<SubmitRequest> = {}): Submit
     confirm: false,
     app: "ex",
     origin: "ex",
-    under: "ex",
+    under: numberNamed("ex"),
     background: { words: WORDS },
     channel,
     ...more,
@@ -156,6 +156,24 @@ describe("WHICH CHANNELS ARE A PAGE OF THEIR APP (the frame's word, from the ori
         expect([carried.app, carried.shell, carried.page]).toEqual(["ex", "home", true]);
         const plugin = await opened(DOCK, dock.window, "dock/ex", { view: "ex" });
         expect([plugin.app, plugin.shell, plugin.page]).toEqual(["ex", "home", undefined]);
+    });
+
+    it("REFUSED WHOLE: an origin whose first label is no account's name has no number, and the frame says so in place of opening a channel for it", async () => {
+        const said = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        try {
+            const held = aWindow();
+            // (A label longer than a name is; and one with a character no name has.)
+            const [long, odd] = [`https://${"a".repeat(25)}.${NETWORK}`, `https://a_b.${NETWORK}`];
+            say(long, held.window, { channel: "c", action: "open" });
+            say(odd, held.window, { channel: "c", action: "open" });
+            // THE FAULT: the open goes on with the number of no account in place of the app's, and nothing is said.
+            expect(said.mock.calls.map((c) => c[0])).toEqual([
+                `client host: a page at ${long} is the page of no account: no channel is opened`,
+                `client host: a page at ${odd} is the page of no account: no channel is opened`,
+            ]);
+        } finally {
+            said.mockRestore();
+        }
     });
 
     it("REFUSED WHOLE, no channel: an `open` that says `terminal`, true or false, from the dock's origin and from an app's", async () => {
@@ -204,7 +222,7 @@ describe("THE FRAME'S OWN CHECK of a transaction sent in the background, where t
         await hostOf(page).deps.submit(background(page));
         expect(submits).toHaveLength(before + 1);
         expect(submits.at(-1)!.user).toBe("alice");
-        expect(submits.at(-1)!.transaction).toMatchObject({ under: "ex", confirm: false, opener: "ex", view: "ex", background: { words: WORDS } });
+        expect(submits.at(-1)!.transaction).toMatchObject({ under: numberNamed("ex"), confirm: false, opener: "ex", view: "ex", background: { words: WORDS } });
     });
 
     it("REFUSED: the switch is off in this origin's record, whatever the host found; and it is read at each one", async () => {
@@ -226,7 +244,7 @@ describe("THE FRAME'S OWN CHECK of a transaction sent in the background, where t
         const plugin = await opened(DOCK, dock.window, "dock/chat", { view: "chat" });
         await switches.set(CHAIN, "alice", "chat", true, REASON);
         const before = submits.length;
-        const chat = { app: "chat", origin: "chat", under: "chat", actions: [byNumber({ service: "chat", method: "send", data: new Uint8Array([1]) })] };
+        const chat = { app: "chat", origin: "chat", under: numberNamed("chat"), actions: [byNumber({ service: "chat", method: "send", data: new Uint8Array([1]) })] };
         await expect(hostOf(plugin).deps.submit(background(plugin, chat))).rejects.toThrow("host: no page asked for this transaction: no page of chat is open");
         expect(submits).toHaveLength(before);
         // The same transaction through a page of chat is signed.
@@ -265,7 +283,7 @@ describe("THE FRAME'S OWN CHECK of a transaction sent in the background, where t
 
     it("REFUSED WHILE A ROLE IS IN USE, also through a page that is still the person's (the role's own sign-in service's)", async () => {
         const page = await opened(DOCK, dock.window, "guild:1:main", { view: "guild" });
-        const guild = { app: "guild", origin: "guild", under: "guild", actions: [byNumber({ service: "guild", method: "tally", data: new Uint8Array([1]) })] };
+        const guild = { app: "guild", origin: "guild", under: numberNamed("guild"), actions: [byNumber({ service: "guild", method: "tally", data: new Uint8Array([1]) })] };
         await switches.set(CHAIN, "alice", "guild", true, REASON);
         const before = submits.length;
         await hostOf(page).deps.submit(background(page, guild));

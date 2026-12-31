@@ -15,7 +15,7 @@ import type { AppKeyRequest, AppKeySaid } from "./app-keys";
 import type { HostCall } from "./broker";
 import { type Channel, ClientHost, type HostDeps, type SubmitRequest } from "./host";
 import { type WrittenHostCall, appliedOf, handedOut } from "../test/handed-out";
-import { writtenWith } from "../test/named";
+import { channelOf, writtenWith } from "../test/named";
 
 const turns = () => new Promise((r) => setTimeout(r, 5));
 const hexOf = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
@@ -110,7 +110,7 @@ const made = (options: { vault?: boolean } = {}) => {
      */
     const submit = async (app: string, actions: string[], own: unknown, extra: Partial<WrittenHostCall> = {}) => {
         const root = ++roots;
-        inner.open.set(root, { channel: { app, send: () => undefined }, id: 1 });
+        inner.open.set(root, { channel: channelOf({ app, send: () => undefined }), id: 1 });
         const id = ++last;
         const json = JSON.stringify({
             actions: actions.map((name, i) => ({ service: name.split(".")[0], method: name.split(".")[1], data: hexOf(Uint8Array.of(1, 2, i)) })),

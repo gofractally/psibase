@@ -15,7 +15,7 @@
 //   - EXACTLY ONE of:
 //     OWN        `confirm` false, no `under`: every action's
 //                service is `p`, or a service whose FRONT is `p` (below).
-//     STANDING   `confirm` false, `under` = s (an app's name, not `p`):
+//     STANDING   `confirm` false, `under` = s (an app, not `p`):
 //                every action's service is s; s is not on the
 //                DENYLIST; s is not the file store (its `under` is AN
 //                APP'S FOLDER, below, and nothing else); and the key store
@@ -35,9 +35,9 @@
 //                not on the DENYLIST, except the ONE guarded service that
 //                may join (`JOINABLE_GUARDED`: `accounts`); the key
 //                store has every listed s entered as `u` too (the user
-//                decided on s's own page as `u`). `how` is `once` or
-//                `standing`, and both are signed alike; a `how` this code
-//                does not know is refused. WHAT IS NOT CHECKED HERE,
+//                decided on s's own page as `u`). `how` is the library's
+//                NUMBER for it, 1 (`once`) or 2 (`standing`), and both are
+//                signed alike; any other number is refused. WHAT IS NOT CHECKED HERE,
 //                because nothing here could check it: that s's plugin
 //                really consulted the user's approval, or its own kept
 //                permission, before it said so. `joined` is the broker's
@@ -65,6 +65,44 @@
 //                = `p` is refused as it always was.
 //   The branches are exclusive on the broker's fields: `under` with
 //   `confirm` true, and `joined` with either, is refused, not resolved.
+//
+// EVERY ACCOUNT OF THE RULE IS A NUMBER, AND EVERY COMPARE OF THE RULE IS OF
+// NUMBERS: each action's sender and service (from the bytes), `under`, each
+// joined service, each piece's verify service and who attached it (the
+// broker's record holds them as numbers, and no name is made of one on the
+// way here). TWO ACCOUNTS COME WITH A NAME BESIDE THE NUMBER, because this
+// host read the name itself: `p` (the page's origin's; ./origin.ts `appOf`,
+// where the origin is read) and `u` (who the host runs as; numbered once
+// for the check, `checkSubmit`). The name is what a store is asked by and
+// what a sentence says; nothing is compared on it. A name a store answers
+// (who an app is entered as; an app's verify services) is numbered where it
+// is read, and the number is compared.
+// A NAME IS MADE OF A NUMBER IN THREE FUNCTIONS AND NO OTHER (`text`):
+// `denied` (the `auth-` beginning), `isApp` (whether it is an app's name:
+// asked of `under`, of a joined service, of who attached a piece, of what a
+// piece names) and `nameOf` (a sentence; the name a store is asked by).
+// A NUMBER THAT SPELLS NO NAME (a name too long for the code is numbered by
+// a hash of it; some numbers are no name's code) IS NO APP (`isApp`) AND IS
+// AN ACCOUNT-CONTROL SERVICE (`denied`): the name cannot be got back from
+// such a number, and a name handed over beside the number proves nothing,
+// because another name with the same number can be found by search. So the
+// refusing side is the only side such a number can be held to: an app whose
+// name is numbered so is no STANDING and no JOINED service on another app's
+// page.
+// THE PAGE'S OWN APP IS COMPARED BY NUMBER, whatever its name is: where the
+// rule asks whether an account IS `p` (an action's service in OWN and
+// BACKGROUND, who attached a piece, `under` = `p`) it asks whether it is the
+// same account and asks no name of it, so two numbers are compared and the
+// number is handed to neither `isApp` nor `denied`. What the rule asks of
+// `p`'s NAME (that it is an app's; the `auth-` beginning) is asked of the
+// name this host read from the origin. So an app whose name is numbered by a
+// hash sends its own actions, attaches its own evidence and sends in the
+// background from its own page as any app does.
+// THE LISTS (the DENYLIST, FRONT, `JOINABLE_GUARDED`, the key verifiers, the
+// file store, `key-roots`, the dock) ARE WRITTEN AS NAMES AND COMPARED AS
+// NUMBERS, each numbered once when its module loads (./origin.ts `listed`):
+// a name there that gives no number, or whose number does not give the name
+// back, stops the module loading.
 //
 // SENT IN THE BACKGROUND (../../../BACKGROUND-SEND.md; the owner's ruling:
 // "the user can authorize an app to do background transactions, off by
@@ -216,7 +254,7 @@
 // front has NO CLIENT PLUGIN OF ITS OWN, and no page: the front's plugin
 // builds its actions. So wherever this check asks WHOSE an action is (OWN,
 // STANDING, JOINED, the DENYLIST), an action of a service that names a
-// front is judged as an action of its front (`ownerOf`). STEP 0 IS ONE
+// front is judged as an action of its front (`ownerNumber`). STEP 0 IS ONE
 // HARD-CODED PAIR, `setcode` names `accounts` (`FRONT`): a value read from
 // the chain replaces it later. What follows:
 //   - on a page of `accounts`, accounts' actions and setcode's are OWN;
@@ -257,8 +295,9 @@ import { hashText } from "../stored-checker";
 import type { OwnKeys } from "./app-keys";
 import { WORDS_MAX, notTold, switchOff, wordsFault } from "./background";
 import { type NotEntered, failure, markNotEntered } from "./failure";
-import { isShell } from "./shell";
-import { KEY_EXTENDED, KEY_PLAIN, KEY_ROOTS_APP, KEY_ROOTS_NUMBER, PUBLISH_ACCOUNT_METHOD, PUBLISH_APP_KEY_METHOD, SET_ROOTS_METHOD, packPublishAccount, packPublishAppKey, packSetRoots, type PackedAction, type PackedClaim, accountNumber, actionsOf, claimsOf, methodNumber, packTransaction, sentBy, setAppPathIfOf, setAppPathOf, signedOf } from "./transaction";
+import { type App, listed } from "./origin";
+import { markOf } from "./shell";
+import { KEY_EXTENDED, KEY_PLAIN, KEY_ROOTS_NUMBER, PUBLISH_ACCOUNT_METHOD, PUBLISH_APP_KEY_METHOD, SET_ROOTS_METHOD, packPublishAccount, packPublishAppKey, packSetRoots, type PackedAction, type PackedClaim, accountNumber, actionsOf, claimsOf, methodNumber, numberOf, packTransaction, setAppPathIfOf, setAppPathOf, signedOf } from "./transaction";
 
 /**
  * One piece of evidence as the host hands it on from the broker's record (`Submit.evidence`,
@@ -346,16 +385,12 @@ export const signerClaim = (piece: Checked["evidence"][number]): { checker: Uint
  */
 export const KEY_VERIFIERS: readonly string[] = checkerAccounts();
 /**
- * The number of a name WRITTEN ON A LIST OF THIS FILE, made once, when the module loads. A name that gives no number,
- * or whose number does not give the name back, is no entry of a list: THE MODULE DOES NOT LOAD.
+ * The number of a name WRITTEN ON A LIST OF THIS FILE, made once, when the module loads (./origin.ts `listed`). A name
+ * that gives no number, or whose number does not give the name back, is no entry of a list: THE MODULE DOES NOT LOAD.
  */
-const listed = (name: string): bigint => {
-    const number = accountNumber(name);
-    if (number === undefined || accountName(number) !== name) throw new Error(`consent: ${JSON.stringify(name)} stands on a list and is not an account's spelled name`);
-    return number;
-};
+const numbered = (name: string): bigint => listed(name).number;
 /** The same accounts BY NUMBER: what a piece's verify service, a number, is compared with. */
-const KEY_VERIFIER_NUMBERS: readonly bigint[] = KEY_VERIFIERS.map(listed);
+const KEY_VERIFIER_NUMBERS: readonly bigint[] = KEY_VERIFIERS.map(numbered);
 const keyVerifier = (service: bigint) => KEY_VERIFIER_NUMBERS.includes(service);
 
 /**
@@ -384,24 +419,35 @@ export const evidenceOutOfBounds = (evidence: Evidence[]): string | undefined =>
 };
 
 /**
- * A service whose own plugin added actions to another app's transaction and said the user allowed them
- * (the broker's `HostCall::joined`; psibase_client_plugin::host::Allowed). `how` is `once` (a one-time approval
- * the plugin used up) or `standing` (a standing permission it counted against).
+ * A service whose own plugin added actions to another app's transaction and said the user allowed them (the
+ * broker's `SubmitCall.joined`; psibase_client_plugin::host::Allowed): the service BY ITS NUMBER, and `how` AS THE
+ * LIBRARY NUMBERS IT: 1, a one-time approval the plugin used up (`once`); 2, a standing permission it counted
+ * against (`standing`).
  */
-export type Joined = { service: string; how: string };
-/** The ways this host knows. Another is refused: a later way is not taken for one of these. */
-export const ALLOWED_HOW = ["once", "standing"] as const;
+export type Joined = { service: bigint; how: number };
+/** The ways this host knows, by the library's numbers (`Allowed`: 1 once, 2 standing). Another is refused: a later way is not taken for one of these. */
+export const ALLOWED_HOW: readonly number[] = [1, 2];
+
+/**
+ * WHO SIGNS, as the check holds them: the account's NAME (what a store is asked by and what a sentence says) and its
+ * NUMBER (what every action's sender, and who an app is entered as, are compared with). The number is made of the
+ * name once for a check, by `checkSubmit`.
+ */
+export type Signer = { name: string; number: bigint };
 
 /** What the caller knows of the transaction beside its bytes. Each is somebody's word; whose is said. */
 export type Claims = {
     /** Who signs: who the host that asks is running as. */
-    user: string;
-    /** The page's app `p`: from the ORIGIN the browser recorded for the page that asked, never from a message. */
-    page: string;
+    user: Signer;
+    /**
+     * The page's app `p`: from the ORIGIN the browser recorded for the page that asked, never from a message. Its
+     * name with its number, as whoever read the origin made them (./origin.ts `appOf`).
+     */
+    page: App;
     /** The plugin that submitted (the broker's word). Not decided on; kept for the consent page. */
     opener: string;
-    /** The broker's `under`: the service whose own plugin built the actions and said its standing permission covers them. */
-    under: string | undefined;
+    /** The broker's `under`: the service, BY ITS NUMBER, whose own plugin built the actions and said its standing permission covers them. */
+    under: bigint | undefined;
     /** The broker's `confirm`: the user is to be asked. */
     confirm: boolean;
     /**
@@ -504,65 +550,95 @@ export type CheckResult = { ok: true; checked: Checked } | { ok: false; why: str
 
 /** The file store: the one service whose grant for an app is on the chain (AN APP'S FOLDER, above). */
 export const FILES_APP = "ipfs";
+/** The same BY NUMBER, made once when the module loads: what `under` and an action's service are compared with. */
+const FILES_NUMBER = numbered(FILES_APP);
+/** The file store's three methods of a write into an app's folder, by their numbers, each made once when the module loads. */
+const SET_APP_PATH = methodNumber("setAppPath");
+const SET_APP_PATH_IF = methodNumber("setAppPathIf");
+const PUT_CHUNKS = methodNumber("putChunks");
 /** The most `putChunks` actions before the `setAppPath` of a write into an app's folder. */
 export const APP_FOLDER_CHUNK_ACTIONS = 1;
 
-/** Why `rest` is not a write into `page`'s own folder in the pinned shape; undefined: it is. From the bytes alone. */
-const appFolderShape = (rest: PackedAction[], page: string): string | undefined => {
-    const files = number(FILES_APP);
-    const app = number(page);
-    if (files === undefined || app === undefined) return "the file store or the page's app is not an account";
+/** Why `rest` is not a write into `page`'s own folder in the pinned shape; undefined: it is. From the bytes alone, and the page's app by its number. */
+const appFolderShape = (rest: PackedAction[], page: App): string | undefined => {
     if (rest.length < 1 || rest.length > APP_FOLDER_CHUNK_ACTIONS + 1) return `a write into an app's folder is at most ${APP_FOLDER_CHUNK_ACTIONS} putChunks and one setAppPath`;
-    if (rest.some((a) => a.service !== files)) return "an action of another service is not a write into an app's folder";
+    if (rest.some((a) => a.service !== FILES_NUMBER)) return "an action of another service is not a write into an app's folder";
     const last = rest[rest.length - 1];
     // The conditional form (`setAppPathIf`) is the same write, refused by the chain where the file changed: held to the same shape.
-    const conditional = last.method === methodNumber("setAppPathIf");
-    if (!conditional && last.method !== methodNumber("setAppPath")) return "a write into an app's folder ends in setAppPath";
-    if (rest.slice(0, -1).some((a) => a.method !== methodNumber("putChunks"))) return "before setAppPath a write into an app's folder only stores the file's bytes";
+    const conditional = last.method === SET_APP_PATH_IF;
+    if (!conditional && last.method !== SET_APP_PATH) return "a write into an app's folder ends in setAppPath";
+    if (rest.slice(0, -1).some((a) => a.method !== PUT_CHUNKS)) return "before setAppPath a write into an app's folder only stores the file's bytes";
     const write = conditional ? setAppPathIfOf(last.data) : setAppPathOf(last.data);
     if (!write) return "setAppPath's arguments are not a write into an app's folder";
-    if (write.app !== app) return `a page of ${page} writes ${page}'s own folder, not another app's`;
+    if (write.app !== page.number) return `a page of ${page.name} writes ${page.name}'s own folder, not another app's`;
     return undefined;
 };
 
-/**
- * The account-control services: see DENYLIST above. `auth-` is matched at the
- * name's beginning, so an account anybody creates as `auth-foo` is denied
- * STANDING too: the safe side (its own pages still send its own actions).
- */
+/** The account-control services BY NAME: see DENYLIST above, and `denied` below for what else is one. */
 // (`key-roots`: what an account's keys in every app are found by. Its actions are sent by this origin's own code
 // only: the publication suffix below, which the host adds from the vault's own word, and the person's remove in the
 // dock, ./publish-roots.ts; never for a page or a plugin.)
 // (`setcode` is not named here: it names a front, `accounts`, and is on the list as its front is. `denied`, below.)
 export const DENIED: ReadonlySet<string> = new Set(["accounts", "staged-tx", "packages", "transact", "key-roots"]);
+/** The same BY NUMBER, made once when the module loads. */
+const DENIED_NUMBERS: ReadonlySet<bigint> = new Set([...DENIED].map(numbered));
 /**
  * A FRONT, above: service -> the app whose client plugin builds its actions. THE STEP-0 SPECIAL CASE, said here only:
  * one hard-coded pair. A value the chain says (the service's own row naming its front) replaces this map later.
  */
 export const FRONT: Readonly<Record<string, string>> = { setcode: "accounts" };
-/** Whose an action of `service` is, for every rule of this check: its front's, or its own. */
-export const ownerOf = (service: string): string => (Object.prototype.hasOwnProperty.call(FRONT, service) ? FRONT[service] : service);
+/** The same pairs BY NUMBER, made once when the module loads: a service's number -> its front's. */
+const FRONT_NUMBERS: ReadonlyMap<bigint, bigint> = new Map(Object.entries(FRONT).map(([service, front]) => [numbered(service), numbered(front)]));
+/** Whose an action of `service` is, for every rule of this check: its front's, or its own. BY NUMBER, as an action is read from the bytes. */
+const ownerNumber = (service: bigint): bigint => FRONT_NUMBERS.get(service) ?? service;
 /** Whether `service` names a front (so it has no client plugin and no page of its own). */
-const fronted = (service: string) => ownerOf(service) !== service;
-/** A service on the DENYLIST, judged as its front where it names one. */
+const fronted = (service: bigint): boolean => ownerNumber(service) !== service;
+/** The same BY NAME, FOR THE DOCK'S WIRE ALONE, which carries names (./roles-handed.ts). The check asks `ownerNumber`. */
+export const ownerOf = (service: string): string => (Object.prototype.hasOwnProperty.call(FRONT, service) ? FRONT[service] : service);
 /** The beginning of an account-control service's name that is matched (DENYLIST, above). */
 export const DENIED_PREFIX = "auth-";
-export const denied = (service: string) => ownerOf(service).startsWith(DENIED_PREFIX) || DENIED.has(ownerOf(service));
 /** The DENYLIST services that may be a JOINED service on another app's page (DENYLIST, above): one, and no pattern. */
 export const JOINABLE_GUARDED: ReadonlySet<string> = new Set(["accounts"]);
+/** The same BY NUMBER, made once when the module loads. */
+const JOINABLE_GUARDED_NUMBERS: ReadonlySet<bigint> = new Set([...JOINABLE_GUARDED].map(numbered));
 
 /** A psibase account's name in the form an app has (host.ts `validApp`, the broker's `valid_app`). */
 const APP = appNamePattern;
-const isApp = (name: unknown): name is string => typeof name === "string" && APP.test(name) && !name.startsWith("x-");
+/** Whether `name` is a name an app has: a letter first, not `x-`, no sub-account. Of a NAME: the page's own, which this host read itself, and what `isApp` gets from a number. */
+const appName = (name: unknown): name is string => typeof name === "string" && APP.test(name) && !name.startsWith("x-");
 
 /**
- * THE TEXT OF AN ACCOUNT'S NUMBER, as the codec writes it: the name it spells (with `+N` for a sub-account), or the
- * `#` form of a number that spells none. NO COMPARE OF THE RULE IS MADE ON IT: it is what a sentence says, what a
- * store is asked by, and what `spellsApp` asks a name of.
+ * THE TEXT OF AN ACCOUNT'S NUMBER, as the codec writes it: the name it spells (with `+N` for a sub-account), the `#`
+ * form of a number that spells none, nothing for the null account. CALLED BY THREE FUNCTIONS AND NO OTHER: `denied`,
+ * `isApp` and `nameOf`. NO COMPARE OF THE RULE IS MADE ON WHAT IT GIVES: it is what the `auth-` beginning and an app's
+ * name are asked of, what a sentence says and what a store is asked by.
  */
 const text = (account: bigint): string => accountName(account);
-/** Whether `account` is a number that SPELLS AN APP'S NAME (`isApp`: a letter first, not `x-`, no sub-account). A number that spells no name is none. */
-const spellsApp = (account: bigint): boolean => isApp(text(account));
+/** Whether `account` is a number that SPELLS AN APP'S NAME (`appName`). A number that spells no name is none: the refusing side. */
+const isApp = (account: bigint): boolean => appName(text(account));
+/**
+ * Whether `service` is AN ACCOUNT-CONTROL SERVICE (DENYLIST, above), judged as its front where it names one: it is on
+ * the list, or its name begins `DENIED_PREFIX`, or ITS NUMBER SPELLS NO NAME. The beginning is a rule about a name,
+ * and this is the one place a number is turned to its text for it. A NUMBER THAT SPELLS NO NAME IS GUARDED: a name
+ * cannot be got back from such a number, and a name handed over beside the number proves nothing, because another
+ * name with the same number can be found by search. So it cannot be shown not to begin so, and the refusing side is
+ * the only side it can be held to: the broker's answer (`guarded`), from the number alone.
+ * (`auth-` is matched at the name's beginning, so an account anybody creates as `auth-foo` is denied STANDING too:
+ * the safe side. Its own pages still send its own actions.)
+ */
+export const denied = (service: bigint): boolean => {
+    const owner = ownerNumber(service);
+    if (DENIED_NUMBERS.has(owner)) return true;
+    const name = text(owner);
+    return name === "" || name.startsWith("#") || name.startsWith(DENIED_PREFIX);
+};
+/**
+ * THE SAME ASKED OF THE PAGE'S OWN APP, whose name this host read itself (its origin's; ./origin.ts `appOf`): it is on
+ * the list, by its number; or its NAME begins `DENIED_PREFIX`. The page's number is handed to neither `denied` nor
+ * `isApp`: the page's name does not come with the broker's record, it is this host's own word, so nothing is asked
+ * of the text of its number. (A page whose app names a front is refused before this is asked: it has no page.)
+ */
+const deniedPage = (page: App): boolean => DENIED_NUMBERS.has(page.number) || page.name.startsWith(DENIED_PREFIX);
 /**
  * Whether `service` is WHAT A PIECE OF EVIDENCE MAY NAME as its verify service, in a piece the plugin of the app `by`
  * attached. By number, and the broker's sentence (`valid_verifier`): an account, or an account's sub-account
@@ -574,18 +650,13 @@ const spellsApp = (account: bigint): boolean => isApp(text(account));
 const mayName = (service: bigint, by: bigint): boolean => {
     const sub = service & 0xffn;
     const primary = service - sub;
-    return (sub === 0n || sub === VALIDATOR_SUB) && (primary === by || spellsApp(primary));
+    return (sub === 0n || sub === VALIDATOR_SUB) && (primary === by || isApp(primary));
 };
 /** Whether `service` (what a piece may name) is a validator and NOT `by`'s own: by number, as every account is compared (the broker's `anothers_validator`). */
 const anothersValidator = (service: bigint, by: bigint) => (service & 0xffn) !== 0n && service - (service & 0xffn) !== by;
 
 const same = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((x, i) => x === b[i]);
 const no = (why: string, notEntered?: NotEntered): CheckResult => ({ ok: false, why, ...(notEntered ? { notEntered } : {}) });
-
-const number = (name: string) => accountNumber(name);
-/** `ownerOf` of an action as it is read from the bytes: by the service's number. */
-const FRONT_NUMBERS = new Map(Object.entries(FRONT).map(([service, front]) => [accountNumber(service)!, accountNumber(front)!]));
-const ownerNumber = (service: bigint) => FRONT_NUMBERS.get(service) ?? service;
 
 // THE PUBLICATION SUFFIX (packages/user/KeyRoots/APP-KEYS-DESIGN.md, section 6A). The owner's ruling: a key is
 // published "with something the user is already doing", never by a transaction of its own that nobody asked for. So
@@ -615,25 +686,24 @@ const keyBytes = (hex: string | undefined, length: number): Uint8Array | undefin
 /** The methods a publication suffix has, by their numbers, IN THE ORDER THEY COME; each at most once. Nothing is added here without the rule above being written again. */
 const SUFFIX_ORDER: readonly bigint[] = [SET_ROOTS_METHOD, PUBLISH_ACCOUNT_METHOD, PUBLISH_APP_KEY_METHOD];
 /**
- * How many actions at the end of `actions` are a publication's, for a page of `page`. From the actions' numbers
- * alone: as the check reads them from the bytes, and as a transaction that is handed on holds them (./supervisor.ts,
- * before its rounds). The one walk, so that who asks the vault and who checks never read a suffix differently.
+ * How many actions at the end of `actions` are a publication's, for a page of the app whose NUMBER is `page`. From
+ * numbers alone: the actions' as the check reads them from the bytes, and as a transaction that is handed on holds
+ * them (./supervisor.ts, before its rounds). The one walk, so that who asks the vault and who checks never read a
+ * suffix differently.
  */
-export const publicationSuffix = (actions: readonly { service: bigint; method: bigint }[], page: string): number => {
-    if (page === KEY_ROOTS_APP) return 0;
+export const publicationSuffix = (actions: readonly { service: bigint; method: bigint }[], page: bigint): number => {
+    if (page === KEY_ROOTS_NUMBER) return 0;
     let count = 0;
     while (count < actions.length && actions[actions.length - 1 - count].service === KEY_ROOTS_NUMBER && SUFFIX_ORDER.includes(actions[actions.length - 1 - count].method)) ++count;
     return count;
 };
-/** The pinned shape of a publication suffix; a sentence if it does not conform. `own`: the vault's answer. */
-const publicationShape = (suffix: PackedAction[], page: string, own: OwnKeys | undefined): string | undefined => {
+/** The pinned shape of a publication suffix; a sentence if it does not conform. `page`: the page's app, whose number the app's row is built with. `own`: the vault's answer. */
+const publicationShape = (suffix: PackedAction[], page: App, own: OwnKeys | undefined): string | undefined => {
     if (suffix.length > SUFFIX_ORDER.length) return "a publication is at most the account's older key roots, its first-contact key and one key of the page's app";
     // ONLY A LOCKED VAULT is cured by opening it. A vault this page cannot reach (kept apart by the browser, not on
     // this device, not answering) is a plain refusal: nobody is sent to unlock what unlocking does not help.
     if (own?.unsaid === "locked") return "vault-locked: your vault is locked on this device: open it with your passkey";
     if (!own || own.unsaid !== undefined) return "your vault could not say your keys on this device";
-    const app = accountNumber(page);
-    if (app === undefined) return "the page that asked is not an app's";
     const roots = suffix.filter((a) => a.method === SET_ROOTS_METHOD);
     const account = suffix.filter((a) => a.method === PUBLISH_ACCOUNT_METHOD);
     const key = suffix.filter((a) => a.method === PUBLISH_APP_KEY_METHOD);
@@ -652,8 +722,8 @@ const publicationShape = (suffix: PackedAction[], page: string, own: OwnKeys | u
     }
     if (key.length === 1) {
         const [plain, extended] = [keyBytes(own.plain, 33), keyBytes(own.extended, 65)];
-        const expected = [plain && packPublishAppKey(app, KEY_PLAIN, plain), extended && packPublishAppKey(app, KEY_EXTENDED, extended)];
-        if (!expected.some((data) => data && sameBytes(key[0].data, data))) return `the key in the publication is not your key in ${page} as your vault makes it`;
+        const expected = [plain && packPublishAppKey(page.number, KEY_PLAIN, plain), extended && packPublishAppKey(page.number, KEY_EXTENDED, extended)];
+        if (!expected.some((data) => data && sameBytes(key[0].data, data))) return `the key in the publication is not your key in ${page.name} as your vault makes it`;
     }
     return undefined;
 };
@@ -665,17 +735,18 @@ const publicationShape = (suffix: PackedAction[], page: string, own: OwnKeys | u
  */
 export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, stores: ConsentStores): Promise<CheckResult> => {
     try {
-        const { user, page, under, confirm } = claims;
+        const { user, page, confirm } = claims;
         // THE PAGE'S OWN APP BY ITS NUMBER (a page that is no app's is refused below, and has none): the one app this
         // check can name whose number spells no name, since the page's name is the origin's and not a number's text.
-        const own = isApp(page) ? accountNumber(page) : undefined;
+        // WHAT IS ASKED OF THE PAGE'S NAME (that it is an app's, here; `deniedPage`) is asked of the pair's name.
+        const own = page && appName(page.name) && typeof page.number === "bigint" && page.number !== 0n ? page.number : undefined;
         /**
          * How an account is SAID IN A SENTENCE AND ASKED OF A STORE: the page's own app, and a sub-account of it, by
          * the page's own name; every other account by the text of its number. Never compared.
          */
         const nameOf = (account: bigint): string => {
             const sub = account & 0xffn;
-            return account - sub === own ? `${page}${sub ? `+${sub}` : ""}` : text(account);
+            return own !== undefined && account - sub === own ? `${page.name}${sub ? `+${sub}` : ""}` : text(account);
         };
         // EVIDENCE IS COPIED FIRST, before the first await: every test below, and what is answered,
         // is of these copies. (A piece that is not two numbers and two byte strings is refused here.)
@@ -692,33 +763,48 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
             // an app's name, or the page's own app's number. Anything else (not said, an account that is no app, a
             // number that spells no name and is not the page's): refused, not guessed.
             const by: unknown = piece?.by;
-            if (typeof by !== "bigint" || !(spellsApp(by) || by === own)) return no("evidence: who attached a piece is not said");
+            if (typeof by !== "bigint" || !(isApp(by) || by === own)) return no("evidence: who attached a piece is not said");
             evidence.push({ verifyService, claim: piece.claim.slice(), proof: piece.proof.slice(), by });
         }
-        const sender = user ? accountNumber(user) : undefined;
-        if (sender === undefined) return no("nobody is signed in");
-        if (!isApp(page)) return no("the page that asked is not an app's");
-        // THE DOCK'S MARK: the one name or none (./shell.ts). Whose session is checked follows from it.
-        const shell = claims.shell;
-        if (shell !== undefined && !isShell(shell)) return no("only the dock speaks for an app it names");
-        if (shell !== undefined && page === shell) return no("the dock has no actions of its own");
-        const session = shell ?? page;
+        // WHO SIGNS, BY NUMBER: what every action's sender, and who an app is entered as, are compared with.
+        const sender: unknown = user?.number;
+        if (typeof sender !== "bigint" || sender === 0n || typeof user.name !== "string") return no("nobody is signed in");
+        if (own === undefined) return no("the page that asked is not an app's");
+        // THE DOCK'S MARK: the one name or none, looked up to the dock's pair (./shell.ts `markOf`); whether the page's
+        // app IS the dock is a compare of numbers. Whose session is checked follows from the mark.
+        const mark = claims.shell === undefined ? undefined : markOf(claims.shell);
+        if (claims.shell !== undefined && !mark) return no("only the dock speaks for an app it names");
+        if (mark && own === mark.number) return no("the dock has no actions of its own");
+        const session = mark ? mark.name : page.name;
         if (typeof confirm !== "boolean") return no("whether the user is asked is not said");
-        if (under !== undefined && !isApp(under)) return no("what keeps the standing permission is not an app");
-        // JOINED, copied before the first await as the evidence is: what is tested is what was handed in.
+        // (Read here and copied below: whether the host says no page asked decides what is asked of `under`.)
+        const marked: unknown = claims.background;
+        // `under` IS ONE OF TWO THINGS, DECIDED BY NUMBER FIRST.
+        // THE PAGE'S OWN NUMBER: it is the page's own app. The page's own app is compared by number, since the rule
+        // asks whether it is the same account and asks no name of it: neither `isApp` nor `denied` is asked of the
+        // number, and wherever a branch says its name it is the page's (`nameOf`).
+        // ANY OTHER NUMBER: what keeps a standing permission, an app only if the number spells an app's name
+        // (`isApp`); `keeper` is that number, and there is none for anything else.
+        // (Where the host says no page asked, `under` is asked one thing alone, in BACKGROUND's own words below:
+        // whether it is the page's own number.)
+        const under: unknown = claims.under;
+        const underOwn = under === own;
+        const keeper = typeof under === "bigint" && !underOwn && isApp(under) ? under : undefined;
+        if (under !== undefined && !underOwn && keeper === undefined && marked === undefined) return no("what keeps the standing permission is not an app");
+        // JOINED, copied before the first await as the evidence is: what is tested is what was handed in. (A joined
+        // service is an app by `isApp` alone: the page's own app is never one, and has no arm here.)
         const said: unknown = claims.joined ?? [];
         if (!Array.isArray(said)) return no("the joined services are not a list");
         const joined: Joined[] = [];
         for (const one of said) {
             const service: unknown = one?.service;
             const how: unknown = one?.how;
-            if (typeof service !== "string" || !isApp(service)) return no("a joined service is not an app");
-            if (typeof how !== "string" || !(ALLOWED_HOW as readonly string[]).includes(how)) return no(`how the user allowed ${service}'s actions is not a way this host knows`);
-            if (joined.some((j) => j.service === service)) return no(`${service} is named twice among the joined services`);
+            if (typeof service !== "bigint" || !isApp(service)) return no("a joined service is not an app");
+            if (typeof how !== "number" || !ALLOWED_HOW.includes(how)) return no(`how the user allowed ${nameOf(service)}'s actions is not a way this host knows`);
+            if (joined.some((j) => j.service === service)) return no(`${nameOf(service)} is named twice among the joined services`);
             joined.push({ service, how });
         }
         // BACKGROUND's mark, copied before the first await as the rest is: a mark that is there is words.
-        const marked: unknown = claims.background;
         if (marked !== undefined && (marked === null || typeof marked !== "object" || typeof (marked as { words?: unknown }).words !== "string"))
             return no("what a background transaction is sent under is not said");
         const background = marked === undefined ? undefined : { words: (marked as { words: string }).words };
@@ -730,10 +816,10 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
             return no(`the transaction cannot be read: ${(e as Error).message}`);
         }
         if (actions.length === 0) return no("a transaction with no action");
-        if (actions.some((a) => a.sender !== sender)) return no(`an action sent by another account is not signed as ${user}`);
+        if (actions.some((a) => a.sender !== sender)) return no(`an action sent by another account is not signed as ${user.name}`);
 
         // THE PUBLICATION SUFFIX, found from the bytes (above). What is before it is what the plugins built.
-        const published = publicationSuffix(actions, page);
+        const published = publicationSuffix(actions, own);
         if (published >= actions.length) return no("a publication rides a transaction the user is making: it is not sent alone");
         const rest = actions.slice(0, actions.length - published);
         const suffix = actions.slice(actions.length - published);
@@ -745,7 +831,7 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
             if (confirm) return no("a transaction the person would be asked about is not sent in the background");
             if (joined.length > 0) return no("a transaction several apps' plugins built is not sent in the background");
             if (evidence.length > 0) return no("a transaction with evidence is not sent in the background");
-            if (under !== page) return no(`only ${page}'s own plugin sends ${page}'s transactions in the background`);
+            if (!underOwn) return no(`only ${page.name}'s own plugin sends ${page.name}'s transactions in the background`);
         }
 
         // The branches, exclusive on the broker's fields.
@@ -759,14 +845,23 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
         if (confirm) return no("declined: this needs your confirmation, which this client cannot ask for yet");
         // (THE THREE REFUSALS OF THIS KIND, here and in JOINED and STANDING below, say beside their sentence WHOSE
         // SESSION WAS ASKED and for which account: `CheckResult.notEntered`. The sentences are as they were.)
-        if ((await stores.enteredAs(session)) !== user) return no(`not-signed-in: ${session} is not entered as ${user} in this browser`, { app: session, account: user, why: "page" });
+        /**
+         * Whether the key store has `app` ENTERED AS THE SIGNER. The store answers a NAME: it is numbered here, where
+         * it is read, and the number is compared with the signer's. (A text that is no account's literal name is
+         * the number of none.)
+         */
+        const entered = async (app: string): Promise<boolean> => {
+            const as = await stores.enteredAs(app);
+            return typeof as === "string" && accountNumber(as) === sender;
+        };
+        if (!(await entered(session))) return no(`not-signed-in: ${session} is not entered as ${user.name} in this browser`, { app: session, account: user.name, why: "page" });
         // THE DOCK (`home`) is where an app's page RUNS: what an app's own page may have signed, its page in
         // the dock may (a standing permission, a transaction several apps' plugins built, evidence), under the
         // dock's one session for every app; an account-control service's own page too, as from its own address.
         // (NOT `key-roots` in the dock: its actions are this origin's own code's only, ./publish-roots.ts.)
-        if (shell !== undefined && page === KEY_ROOTS_APP && denied(page)) return no(`an action of ${page} is sent from its own page only, not from the dock`);
+        if (mark && own === KEY_ROOTS_NUMBER && deniedPage(page)) return no(`an action of ${page.name} is sent from its own page only, not from the dock`);
         // A SERVICE THAT NAMES A FRONT HAS NO PAGE: nothing is signed for one, at any address.
-        if (fronted(page)) return no(`${page} has no page of its own: the plugin of ${ownerOf(page)} builds its actions, and they are sent from a page of ${ownerOf(page)}`);
+        if (fronted(own)) return no(`${page.name} has no page of its own: the plugin of ${nameOf(ownerNumber(own))} builds its actions, and they are sent from a page of ${nameOf(ownerNumber(own))}`);
         // THE PUBLICATION SUFFIX: the pinned shape, with the keys the user's own vault says now.
         // THE VAULT IS ASKED LAST: only for a transaction every other rule of its branch has passed (`signed`).
         if (suffix.length > 0) {
@@ -792,19 +887,19 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
          */
         let keyHashesRead: Promise<readonly string[] | string> | undefined;
         const keyHashesNow = () =>
-            (keyHashesRead ??= (async (): Promise<readonly string[]> => [...(await stores.keyHashes!(user))])().catch((e: unknown) => `${(e as Error)?.message ?? e}: nothing is signed`));
+            (keyHashesRead ??= (async (): Promise<readonly string[]> => [...(await stores.keyHashes!(user.name))])().catch((e: unknown) => `${(e as Error)?.message ?? e}: nothing is signed`));
         /** The branch's own rules passed: what is left is the hashes a key's claim may carry, and the suffix's shape, with the vault's answer. */
         const signed = async (checked: Checked): Promise<CheckResult> => {
             const read = await withKeyHashes(checked);
             if (!read.ok) return read;
             if (suffix.length > 0) {
-                const wrong = publicationShape(suffix, page, await stores.ownKeys!(user, page));
+                const wrong = publicationShape(suffix, page, await stores.ownKeys!(user.name, page.name));
                 if (wrong) return no(/^vault-locked: /.test(wrong) ? wrong : `publication: ${wrong}`);
             }
             return read;
         };
-        /** Whose session says that `app` is the user's here: the app's own; in the dock (the one mark there is), the dock's one session. */
-        const sessionOf = (app: string) => (shell !== undefined ? session : app);
+        /** Whose session says that `app` is the user's here, by the name the key store is asked by: the app's own; in the dock (the one mark there is), the dock's one session. */
+        const sessionOf = (app: bigint) => (mark ? session : nameOf(app));
 
         // EVIDENCE, for the two branches that carry it: the bounds again, then whose word each verify service is.
         // Answers the checked pieces, or the words of the refusal.
@@ -812,10 +907,11 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
             if (evidence.length === 0) return [];
             const out = evidenceOutOfBounds(evidence);
             if (out) return `evidence: ${out}`;
-            // WHAT A PIECE MAY NAME, by number (`mayName`), in the broker's words: the account is said by the text of its number.
+            // WHAT A PIECE MAY NAME, by number (`mayName`), in the broker's sentence: the account is said as every
+            // sentence says one (`nameOf`: the page's own app and its sub-accounts by the page's name).
             for (const piece of evidence)
                 if (!mayName(piece.verifyService, piece.by))
-                    return `evidence: ${JSON.stringify(text(piece.verifyService))} is not what a piece of evidence may name: an app's name, or an app's name and +255 (its validator)`;
+                    return `evidence: ${JSON.stringify(nameOf(piece.verifyService))} is not what a piece of evidence may name: an app's name, or an app's name and +255 (its validator)`;
             if (evidence.some((piece) => keyVerifier(piece.verifyService))) return "evidence: a key verifier checks signatures, not evidence";
             // WHOSE LIST: the app whose plugin ATTACHED the piece (`by`), which is the page's own app for
             // `submit_with` and may be another's for a piece attached to a shared transaction (`tx_prove`:
@@ -885,41 +981,46 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
         // above). Everything that is read from the bytes and the names first; THE SWITCH LAST, read now.
         if (background) {
             // ONLY FROM A PAGE THE DOCK CARRIES (the one mark there is): the dock is where the person is told of it (host.ts `toldOf`).
-            if (shell === undefined) return no(notTold(page));
-            if (denied(page)) return no(`an action of ${page} is sent from its own page with the person there, never in the background`);
+            if (!mark) return no(notTold(page.name));
+            if (deniedPage(page)) return no(`an action of ${page.name} is sent from its own page with the person there, never in the background`);
             if (suffix.length > 0) return no("a publication rides a transaction the person is making, never one sent in the background");
-            if (rest.some((a) => ownerNumber(a.service) !== number(page))) return no(`an action of another service is not sent in the background for ${page}`);
+            if (rest.some((a) => ownerNumber(a.service) !== own)) return no(`an action of another service is not sent in the background for ${page.name}`);
             const words = wordsFault(background.words, WORDS_MAX);
             if (words) return no(`the words a background transaction is sent under: ${words}`);
-            if (!stores.background || (await stores.background(user, page)) !== true)
-                return no(switchOff(page, user));
+            if (!stores.background || (await stores.background(user.name, page.name)) !== true)
+                return no(switchOff(page.name, user.name));
             return withKeyHashes({ branch: "background", actions, evidence: [] });
         }
 
         // JOINED: several apps' plugins built it, and each other app's plugin said the user allowed its actions.
         if (joined.length > 0) {
-            if (joined.some((j) => j.service === page)) return no(`${page}'s own actions are its own page's: it is not a joined service there`);
+            if (joined.some((j) => j.service === own)) return no(`${page.name}'s own actions are its own page's: it is not a joined service there`);
             // (A service that names a front has no plugin that could have joined: its front joins, with its actions.)
             const front = joined.find((j) => fronted(j.service));
-            if (front) return no(`${front.service} has no client plugin of its own: the plugin of ${ownerOf(front.service)} builds its actions, and it is ${ownerOf(front.service)} that joins`);
-            const named = new Set([number(page), ...joined.map((j) => number(j.service))]);
+            if (front)
+                return no(`${nameOf(front.service)} has no client plugin of its own: the plugin of ${nameOf(ownerNumber(front.service))} builds its actions, and it is ${nameOf(ownerNumber(front.service))} that joins`);
+            const named = new Set([own, ...joined.map((j) => j.service)]);
             const stray = rest.find((a) => !named.has(ownerNumber(a.service)));
-            if (stray) return no(`an action of a service that is neither ${page} nor one whose plugin said the user allowed it is not signed for a page of ${page}`);
+            if (stray) return no(`an action of a service that is neither ${page.name} nor one whose plugin said the user allowed it is not signed for a page of ${page.name}`);
             for (const j of joined) {
-                if (!rest.some((a) => ownerNumber(a.service) === number(j.service))) return no(`${j.service} is said to have joined, and no action is its`);
-                if (denied(j.service) && !JOINABLE_GUARDED.has(j.service)) return no(`an action of ${j.service} is sent from its own page only, never from another app's`);
+                if (!rest.some((a) => ownerNumber(a.service) === j.service)) return no(`${nameOf(j.service)} is said to have joined, and no action is its`);
+                if (denied(j.service) && !JOINABLE_GUARDED_NUMBERS.has(j.service)) return no(`an action of ${nameOf(j.service)} is sent from its own page only, never from another app's`);
             }
-            // (`once` or `standing`: the plugin's word either way, WHOSE THE DECISION IS. No record of this host's is read.)
+            // (1, `once`, or 2, `standing`: the plugin's word either way, WHOSE THE DECISION IS. No record of this host's is read.)
             for (const j of joined)
-                if ((await stores.enteredAs(sessionOf(j.service))) !== user)
-                    return no(`not-signed-in: ${j.service}, whose plugin allowed its action, is not entered as ${user} in this browser`, { app: sessionOf(j.service), account: user, why: "joined" });
+                if (!(await entered(sessionOf(j.service))))
+                    return no(`not-signed-in: ${nameOf(j.service)}, whose plugin allowed its action, is not entered as ${user.name} in this browser`, {
+                        app: sessionOf(j.service),
+                        account: user.name,
+                        why: "joined",
+                    });
             const pieces = await checkedEvidence();
             if (typeof pieces === "string") return no(pieces);
             return signed({ branch: "joined", actions, evidence: pieces });
         }
 
         if (under === undefined) {
-            if (rest.some((a) => ownerNumber(a.service) !== number(page))) return no(`an action of another service is not signed for a page of ${page} unasked`);
+            if (rest.some((a) => ownerNumber(a.service) !== own)) return no(`an action of another service is not signed for a page of ${page.name} unasked`);
             const pieces = await checkedEvidence();
             if (typeof pieces === "string") return no(pieces);
             return signed({ branch: "own", actions, evidence: pieces });
@@ -928,24 +1029,31 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
         // No evidence under a standing permission: it is the app's own transaction's alone.
         if (evidence.length > 0) return no("evidence: a transaction with evidence is not signed under a standing permission");
 
-        if (under === page) return no("a standing permission is another app's");
+        if (underOwn) return no("a standing permission is another app's");
+        // (What is left is a number that spells an app's name: the test above, which only a transaction with the
+        // host's mark passes by, and BACKGROUND has answered every one of those.)
+        if (keeper === undefined) return no("what keeps the standing permission is not an app");
         // (The DENYLIST first: nothing is signed under an account-control service, or a service whose front is one, whatever the actions are.)
-        if (denied(under)) return no(`an action of ${under} is never signed under a standing permission`);
-        if (rest.some((a) => ownerNumber(a.service) !== number(under))) return no(`an action of another service is not signed under a standing permission of ${under}`);
+        if (denied(keeper)) return no(`an action of ${nameOf(keeper)} is never signed under a standing permission`);
+        if (rest.some((a) => ownerNumber(a.service) !== keeper)) return no(`an action of another service is not signed under a standing permission of ${nameOf(keeper)}`);
         // AN APP'S FOLDER: the grant is on the chain and the chain checks it; the shape is the protection, and it is
         // ALL that is signed under the file store. (Nothing of it is kept on this device: not Files being entered
         // as the user in this browser, which a standing permission needs because its keeper's own session gave it.
         // Here the user's signature as themselves, for this app's own folder, is all there is, and a device that
         // never opened Files writes too.)
-        if (under === FILES_APP) {
+        if (keeper === FILES_NUMBER) {
             const wrong = appFolderShape(rest, page);
             if (wrong) return no(`app-folder: ${wrong}`);
             return signed({ branch: "app-folder", actions, evidence: [] });
         }
         // STANDING: the plugin of `under` built these actions and said its permission covers them (the broker's
         // word). The decision is that plugin's, from its own saved rows; no record of this host's is read.
-        if ((await stores.enteredAs(sessionOf(under))) !== user)
-            return no(`not-signed-in: ${under}, which keeps the permission, is not entered as ${user} in this browser`, { app: sessionOf(under), account: user, why: "standing" });
+        if (!(await entered(sessionOf(keeper))))
+            return no(`not-signed-in: ${nameOf(keeper)}, which keeps the permission, is not entered as ${user.name} in this browser`, {
+                app: sessionOf(keeper),
+                account: user.name,
+                why: "standing",
+            });
         return signed({ branch: "standing", actions, evidence: [] });
     } catch (e) {
         return no(`unexpected: ${(e as Error)?.message ?? e}`);
@@ -1098,9 +1206,9 @@ export const sameSigned = (signed: Uint8Array, checked: Checked, made: readonly 
 export type HostTransaction = {
     /** Each action's service and method BY THEIR NUMBERS, as the chain reads them: what is packed is these, and no name is numbered on the way to the check. */
     actions: { service: bigint; method: bigint; data: Uint8Array }[];
-    /** The broker's words: see `Claims`. */
+    /** The broker's words: see `Claims`. `under` BY ITS NUMBER, as the broker's record holds it. */
     confirm: boolean;
-    under: string | undefined;
+    under: bigint | undefined;
     /** The broker's `joined`: see `Claims`. Absent: none. */
     joined?: Joined[];
     /** The plugin that submitted. */
@@ -1115,19 +1223,26 @@ export type HostTransaction = {
     /** See `Claims.background`: set by the host for a transaction no page asked for. Absent: a page asked. */
     background?: { words: string };
 };
-/** `shell`: see `Claims.shell`. */
-export const checkSubmit = async (request: HostTransaction, page: string, user: string, stores: ConsentStores, shell?: string) => {
+/**
+ * `page`: the page's app, its name with its number, as whoever read the page's origin made them (./origin.ts
+ * `appOf`). `user`: who signs, by name. `shell`: see `Claims.shell`.
+ */
+export const checkSubmit = async (request: HostTransaction, page: App, user: string, stores: ConsentStores, shell?: string) => {
     let packed: Uint8Array;
+    let signer: Signer;
     try {
-        // (The one name numbered here is the signer's, once for the list: `sentBy`.)
-        packed = packTransaction(sentBy(user, request.actions));
+        // THE SIGNER'S NAME IS NUMBERED ONCE FOR THE CHECK, here: the number every action is packed with is the one
+        // the check compares every sender, and who an app is entered as, with.
+        const sender = numberOf(user);
+        signer = { name: user, number: sender };
+        packed = packTransaction(request.actions.map((a) => ({ sender, service: a.service, method: a.method, data: a.data })));
     } catch (e) {
         throw new Error(failure("host", `the transaction cannot be packed: ${(e as Error).message}`));
     }
     const result = await checkHostTransaction(
         packed,
         {
-            user,
+            user: signer,
             page,
             opener: request.opener,
             under: request.under,

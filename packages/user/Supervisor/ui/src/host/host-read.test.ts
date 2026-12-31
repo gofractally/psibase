@@ -12,6 +12,7 @@ import { ASK_AGAIN as READ_AGAIN } from "./floor";
 import { ASK_AGAIN, type Channel, ClientHost, type HostDeps, type Stamped, type SubmitRequest, type Submitted, UNKNOWN_METHOD, toHex } from "./host";
 import { memorySubscribed } from "./subscribed";
 import { appliedOf, handedOut } from "../test/handed-out";
+import { channelOf } from "../test/named";
 
 const turns = () => new Promise((r) => setTimeout(r, 5));
 const text = (s: string) => new TextEncoder().encode(s);
@@ -66,7 +67,7 @@ const made = (answers: Stamped[], submitted: Submitted = { block: 0 }) => {
         const found = replies.find((a) => a.id === id)!;
         return { method: found.method, value: JSON.parse(found.json) };
     };
-    const page = (app: string, root: number) => inner.open.set(root, { channel: { app, send: () => undefined }, id: 1 });
+    const page = (app: string, root: number) => inner.open.set(root, { channel: channelOf({ app, send: () => undefined }), id: 1 });
     return { call, answerTo, reads, waits, page, extra, host };
 };
 const request = { content_type: "application/graphql", body: toHex(text("{ balances }")) };

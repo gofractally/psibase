@@ -4,6 +4,7 @@
 import { describe, expect, it } from "vitest";
 
 import { type Channel, ClientHost, type HostDeps, type Payload, TOKEN_ASKED_MS } from "./host";
+import { channelOf } from "../test/named";
 
 const turns = () => new Promise((r) => setTimeout(r, 5));
 const made = (answers: ("refused" | "broken" | "none")[]) => {
@@ -29,7 +30,7 @@ const made = (answers: ("refused" | "broken" | "none")[]) => {
     (host as unknown as { start(): Promise<void> }).start = () => Promise.resolve();
     const page = (app: string) => {
         const said: Payload[] = [];
-        const channel: Channel = { app, send: (payload) => void said.push(payload) };
+        const channel: Channel = channelOf({ app, send: (payload) => void said.push(payload) });
         const states = () => said.flatMap((p) => (p.kind === "state" ? [`${p.state.status}${p.state.reason ? `: ${p.state.reason}` : ""}`] : []));
         return { channel, states };
     };

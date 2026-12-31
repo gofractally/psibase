@@ -11,6 +11,7 @@ import { OUTSIDE_CAP, OUTSIDE_TIMEOUT_MS, type OutsideRequest, type OutsideRespo
 import type { OutsideFor } from "./outside-client";
 import { memoryOutside } from "./outside-store";
 import { type FromHost, type Port, type ToHost, memoryPorts, remoteHost, serveHost } from "./remote";
+import { channelOf } from "../test/named";
 
 const turns = () => new Promise((r) => setTimeout(r, 5));
 const bytes = (text: string) => new TextEncoder().encode(text);
@@ -41,7 +42,7 @@ const made = (user = "alice") => {
     inner.answer = (id, method, json) => void answers.push({ id, method, json });
     /** A page of `app`, attached, whose own call `root` is open. */
     const page = (app: string, root: number) => {
-        const channel: Channel = { app, send: () => undefined };
+        const channel: Channel = channelOf({ app, send: () => undefined });
         inner.channels.add(channel);
         inner.open.set(root, { channel, id: 1 });
         return channel;
@@ -308,8 +309,8 @@ describe("from a host in the worker to the page that makes the request", () => {
         };
         const a = frame("alice");
         const b = frame("alice");
-        a.host.attach({ app: "bridge", send: () => undefined });
-        b.host.attach({ app: "shop", send: () => undefined });
+        a.host.attach(channelOf({ app: "bridge", send: () => undefined }));
+        b.host.attach(channelOf({ app: "shop", send: () => undefined }));
         await turns();
         expect(attached.map((c) => c.app)).toEqual(["bridge", "shop"]);
         const request: OutsideRequest = { host: H, method: "POST", path: "/p", contentType: "application/octet-stream", body: Uint8Array.of(1, 2) };
@@ -318,12 +319,12 @@ describe("from a host in the worker to the page that makes the request", () => {
         expect(a.asked).toEqual([{ request, who: { chain: "c0ffee", user: "alice", app: "bridge", via: "relay" } }]);
         expect(b.asked).toEqual([]);
         // A page no frame has: nobody makes the request.
-        await expect(services.outside(request, { app: "bridge", send: () => undefined }, "bridge")).rejects.toThrow(/^host: the page that asked for this is gone$/);
+        await expect(services.outside(request, channelOf({ app: "bridge", send: () => undefined }), "bridge")).rejects.toThrow(/^host: the page that asked for this is gone$/);
         // A frame that was given no door makes none.
         const ports = memoryPorts();
         connect(ports.host as Port<ToHost, FromHost>);
         const plain = remoteHost(ports.frame, { t: "hello", user: "alice", token: "t", chain: "c0ffee", siblingTemplate: "", lock: "" }, async () => ({}), async () => "t", () => undefined);
-        plain.attach({ app: "tokens", send: () => undefined });
+        plain.attach(channelOf({ app: "tokens", send: () => undefined }));
         await turns();
         await expect(services.outside(request, attached[2], "tokens")).rejects.toThrow(/^host: this client makes no outside requests$/);
     });

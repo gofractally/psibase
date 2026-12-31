@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 
 import type { Channel, ClientHost, Payload } from "./host";
 import { type FromHost, type Port, type ToHost, remoteHost, serveHost, transferOf } from "./remote";
+import { channelOf } from "../test/named";
 
 /** Two ends that deliver to each other as ports do: a copy of the message (what cannot be copied throws), a turn later, in order. */
 const pair = () => {
@@ -57,7 +58,7 @@ const setup = () => {
     connect(ports.host);
     const frame = remoteHost(ports.frame, { t: "hello", user: "alice", token: "t", chain: "c", siblingTemplate: "https://x-app-placeholder.example/", lock: "L" }, async () => ({}), async () => "t", () => undefined);
     const got: Payload[] = [];
-    const page: Channel = { app: "board", send: (payload) => void got.push(payload) };
+    const page: Channel = channelOf({ app: "board", send: (payload) => void got.push(payload) });
     frame.attach(page);
     return { frame, page, got, opened, stopped, detached, fronts, gone, crossed: ports.crossed, toHost: ports.frame };
 };
@@ -116,7 +117,7 @@ describe("a page's live query between a frame and the shared host (remote.ts)", 
         connect(ports.host);
         const frame = remoteHost(ports.frame, { t: "hello", user: "alice", token: "t", chain: "c", siblingTemplate: "https://x-app-placeholder.example/", lock: "L" }, async () => ({}), async () => "t", () => undefined);
         const got: Payload[] = [];
-        const page: Channel = { app: "board", send: (payload) => void got.push(payload) };
+        const page: Channel = channelOf({ app: "board", send: (payload) => void got.push(payload) });
         frame.attach(page);
         frame.live(page, 3, BYTES);
         frame.liveStop(page, 4);
@@ -131,7 +132,7 @@ describe("a page's window that came to the front, between a frame and the shared
         s.frame.live(s.page, 3, BYTES);
         s.frame.pageFront(s.page);
         // (A channel this frame never attached is not named to the host at all.)
-        s.frame.pageFront({ app: "board", send: () => undefined });
+        s.frame.pageFront(channelOf({ app: "board", send: () => undefined }));
         await turns();
         expect(s.crossed.toHost.filter((m) => m.t === "front")).toEqual([{ t: "front", ch: (s.crossed.toHost.find((m) => m.t === "attach") as { ch: string }).ch }]);
         expect(s.fronts).toEqual([s.opened[0].channel]);

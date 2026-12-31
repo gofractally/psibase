@@ -24,6 +24,7 @@ import type { HostCall, Outcome } from "./broker";
 import { type NotEntered, asNotEntered, markKeyNeeded, markNotEntered, notEnteredOf } from "./failure";
 import { type Channel, ClientHost, type HostDeps, type Payload, type SubmitRequest, type Submitted, notEnteredWords } from "./host";
 import { appliedOf, handedOut } from "../test/handed-out";
+import { channelOf } from "../test/named";
 
 const CHAIN = "c0ffee";
 /** The check's three sentences (./consent.ts), for the account `alice`: what the plugin is told. */
@@ -86,7 +87,7 @@ const made = (options: { enteredAs?: (app: string) => Promise<string | undefined
     /** A page of `app` the host has attached: carried by Home, or at the app's own address. */
     const page = (app: string, at: "home" | "own address" = "home") => {
         const sent: Payload[] = [];
-        const channel: Channel = { app, ...(at === "own address" ? {} : { shell: "home" }), page: true, send: (p) => void sent.push(p) };
+        const channel: Channel = channelOf({ app, ...(at === "own address" ? {} : { shell: "home" }), page: true, send: (p) => void sent.push(p) });
         inner.channels.add(channel);
         return { channel, sent };
     };

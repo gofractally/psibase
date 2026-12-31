@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 
 import type { Channel, ClientHost, Payload, SubmitRequest, Submitted } from "./host";
 import { type FromHost, type Port, type ToHost, remoteHost, serveHost } from "./remote";
-import { byNumber } from "../test/named";
+import { byNumber, channelOf, numberNamed } from "../test/named";
 
 /** Two ends that deliver to each other in order, a turn later (as ports do). */
 const pair = () => {
@@ -52,7 +52,7 @@ const setup = (sign: (r: SubmitRequest) => Promise<Submitted> = async () => ({})
     /** What each of the frame's channels was sent by the host. */
     const got = new Map<Channel, Payload[]>();
     const channel = (app: string, rest: Partial<Channel> = {}): Channel => {
-        const made: Channel = { app, send: (payload: Payload) => void got.get(made)!.push(payload), ...rest };
+        const made: Channel = channelOf({ app, send: (payload: Payload) => void got.get(made)!.push(payload), ...rest });
         got.set(made, []);
         return made;
     };
@@ -123,7 +123,7 @@ describe("a transaction sent in the background", () => {
         const page = s.channel("ex", { shell: "home", page: true });
         s.host.attach(page);
         const at = await until(() => s.attached[0]);
-        const request: SubmitRequest = { actions: [byNumber({ service: "ex", method: "cancel", data: new Uint8Array([1]) })], confirm: false, app: "ex", origin: "ex", under: "ex", channel: at };
+        const request: SubmitRequest = { actions: [byNumber({ service: "ex", method: "cancel", data: new Uint8Array([1]) })], confirm: false, app: "ex", origin: "ex", under: numberNamed("ex"),channel: at };
         expect(await s.services().submit({ ...request, background: { words: "cancel order 7 at its time" } })).toMatchObject({ block: 7 });
         expect(await s.services().submit({ ...request, under: undefined })).toMatchObject({ block: 7 });
         expect(signed.map((r) => [r.channel === page, r.background])).toEqual([[true, { words: "cancel order 7 at its time" }], [true, undefined]]);
@@ -137,7 +137,7 @@ describe("a transaction sent in the background", () => {
         });
         s.host.attach(s.channel("ex", { shell: "home", page: true }));
         const at = await until(() => s.attached[0]);
-        const request: SubmitRequest = { actions: [byNumber({ service: "ex", method: "cancel", data: new Uint8Array([1]) })], confirm: false, app: "ex", origin: "ex", under: "ex", background: { words: "cancel order 7 at its time" }, channel: at };
+        const request: SubmitRequest = { actions: [byNumber({ service: "ex", method: "cancel", data: new Uint8Array([1]) })], confirm: false, app: "ex", origin: "ex", under: numberNamed("ex"),background: { words: "cancel order 7 at its time" }, channel: at };
         const failedWith = () => s.services().submit(request).then(() => undefined, (e: Error & { sent?: unknown }) => [e.message, e.sent]);
         expect(await failedWith()).toEqual(["chain: the order is gone", true]);
         expect(await failedWith()).toEqual([REFUSED, undefined]);

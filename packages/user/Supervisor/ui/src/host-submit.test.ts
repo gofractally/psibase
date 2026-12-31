@@ -23,7 +23,7 @@ import { heldPluginClock } from "./component-loading/loader";
 import { methodNumber } from "./host/transaction";
 import { chainMoved, queryRoundsOpen } from "./plugin/plugin-host";
 import { hashText } from "./stored-checker";
-import { byNumber, named, spelt } from "./test/named";
+import { byNumber, named, numberNamed, spelt } from "./test/named";
 
 vi.mock("./plugin/plugin-loader", () => ({
     PluginLoader: class {
@@ -336,14 +336,14 @@ const node = {
 
 const action = (service: string, method = "transfer") => ({ service, method, data: new Uint8Array([1, 2, 3]) });
 const txCalls = (calls: Call[]) => calls.filter((c) => c.plugin.startsWith("transact")).map((c) => c.method);
-/** A transaction as the host hands it over: the broker's words with the actions, each written by name here and held by its two numbers there. */
+/** A transaction as the host hands it over: the broker's words with the actions, each written by name here and held by its two numbers there; `under` likewise, by its number. */
 const tx = (
     actions: { service: string; method: string; data: Uint8Array }[],
     words: { confirm?: boolean; under?: string; evidence?: Evidence[] } = {},
 ) => ({
     actions: actions.map(byNumber),
     confirm: words.confirm ?? false,
-    under: words.under,
+    under: words.under === undefined ? undefined : numberNamed(words.under),
     opener: "tokens",
     ...(words.evidence ? { evidence: words.evidence } : {}),
 });
@@ -1931,6 +1931,27 @@ describe("Supervisor.hostSubmit: a transaction no page asked for (sent in the ba
         const plain = supervisorWith("alice");
         await expect(plain.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens", "burn")], { under: "tokens" }))).rejects.toThrow(/a standing permission is another app's/);
         expect(plain.pushed).toEqual([]);
+    });
+
+    it("A VIEW IS TAKEN FROM THE DOCK'S ORIGIN ALONE (the origin's app is the dock's BY NUMBER), and the page's app is an account's name: refused before anything is checked, though the switch is on", async () => {
+        await switches.set("chain-id", "alice", "tokens", true);
+        /** What the submit failed with, and how many transactions left. */
+        const refused = async (origin: string, transaction: Parameters<Supervisor["hostSubmit"]>[2]) => {
+            const { supervisor, pushed } = supervisorWith("alice");
+            const said = await failedWith(supervisor.hostSubmit(origin, "alice", transaction));
+            return [said?.[0], pushed.length];
+        };
+        // THE FAULT: the view is taken from any origin, and the transaction is signed for the app it names.
+        expect(await refused(ORIGIN, background())).toEqual(["host: only the dock speaks for an app it names", 0]);
+        // THE FAULT: an origin is the dock's by how its name begins.
+        expect(await refused("http://homes.psibase.localhost:8080", background())).toEqual(["host: only the dock speaks for an app it names", 0]);
+        // AN ORIGIN WHOSE FIRST LABEL IS NO ACCOUNT'S NAME has no number: it is not the dock's, and it is no app's page.
+        // THE FAULT: an origin with no number is turned away before the view is looked at, in the other sentence.
+        expect(await refused("http://a_b.psibase.localhost:8080", background())).toEqual(["host: only the dock speaks for an app it names", 0]);
+        // THE FAULT: the origin's app is not looked at where no view is named, and what follows reads the name of no app.
+        expect(await refused("http://a_b.psibase.localhost:8080", tx([action("tokens", "burn")]))).toEqual(["host: the page that asked is not an app's", 0]);
+        // THE DOCK NAMES WHAT IS NO ACCOUNT'S NAME: it has no number either. THE FAULT: the same, where a view is named.
+        expect(await refused(HOME, { ...background(), view: "Not An App" })).toEqual(["host: the page that asked is not an app's", 0]);
     });
 
     it("THE LOG OF WHAT IS SENT is told it is one, with its host's words and the app it is for (`sendingFor`, which the push reads: plugin/plugin-host.ts); a transaction a page asked for is told neither", async () => {

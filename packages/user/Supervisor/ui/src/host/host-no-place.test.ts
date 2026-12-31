@@ -28,6 +28,7 @@ import type { HostCall } from "./broker";
 import { NO_PLACE_FLOOR_MS } from "./events";
 import { type Channel, ClientHost, type HostDeps, type Payload, toHex } from "./host";
 import { memorySubscribed } from "./subscribed";
+import { channelOf } from "../test/named";
 
 const turns = () => new Promise((r) => setTimeout(r, 10));
 
@@ -97,7 +98,7 @@ const made = () => {
     /** A page of `app`, not yet connected: what it is told, as the states' words. */
     const page = (app: string) => {
         const said: Payload[] = [];
-        const channel: Channel = { app, page: true, send: (payload) => void said.push(payload) };
+        const channel: Channel = channelOf({ app, page: true, send: (payload) => void said.push(payload) });
         const states = () => said.flatMap((p) => (p.kind === "state" ? [`${p.state.status}${p.state.reason ? `: ${p.state.reason}` : ""}`] : []));
         return { channel, states };
     };

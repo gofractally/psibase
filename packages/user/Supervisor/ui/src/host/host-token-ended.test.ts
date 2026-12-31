@@ -22,6 +22,7 @@ import { type Environment, makeDeps } from "./deps";
 import { type Channel, ClientHost, type HostDeps, type Payload, toHex } from "./host";
 import { type FromHost, type Port, type ToHost, remoteHost, serveHost } from "./remote";
 import { memorySubscribed } from "./subscribed";
+import { channelOf } from "../test/named";
 
 /** What the node closes a socket with whose token it no longer takes. */
 const ENDED = { code: 4401, reason: "invalid_token" };
@@ -127,7 +128,7 @@ const hostWith = (time: ReturnType<typeof faked>, services: { token(): string | 
 
 const page = (app: string) => {
     const said: Payload[] = [];
-    const channel: Channel = { app, send: (payload) => void said.push(payload) };
+    const channel: Channel = channelOf({ app, send: (payload) => void said.push(payload) });
     const states = () => said.flatMap((p) => (p.kind === "state" ? [`${p.state.status}${p.state.reason ? `: ${p.state.reason}` : ""}`] : []));
     return { channel, states, said };
 };

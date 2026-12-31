@@ -34,6 +34,7 @@
 import { type Beside, transferOfBeside } from "./beside";
 import { type KeyNeeded, type NotEntered, asKeyNeeded, asNotEntered, failure, keyNeededOf, markKeyNeeded, markNotEntered, markSent, notEnteredOf, wasSent } from "./failure";
 import { statedBlock } from "./floor-record";
+import { appOf } from "./origin";
 import { isShell } from "./shell";
 import type { OutsideRequest, OutsideResponse } from "./outside";
 import type { OutsideDoor } from "./outside-client";
@@ -674,9 +675,14 @@ export const serveHost = (
                 // says another mark, or says `terminal` (whatever it says), makes NO CHANNEL. It is not made without
                 // the mark either: that would be a page's own channel of the app the frame named.
                 if ((message.shell !== undefined && !isShell(message.shell)) || "terminal" in message) return;
+                // THE CHANNEL'S APP WITH ITS NUMBER, made HERE, where the worker reads the frame's word for it
+                // (./origin.ts `appOf`). A text that is no account's name has no number: no channel is made for it.
+                const app = appOf(message.app);
+                if (!app) return;
                 const ch = message.ch;
                 const channel: Channel = {
-                    app: message.app,
+                    app: app.name,
+                    number: app.number,
                     ...(message.shell !== undefined ? { shell: message.shell } : {}),
                     ...(message.page === true ? { page: true } : {}),
                     send: (payload) => port.post({ t: "payload", ch, payload }),

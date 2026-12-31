@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 import type { AppKeyRequest, AppKeySaid } from "./app-keys";
 import type { HostCall } from "./broker";
 import { type Channel, ClientHost, type HostDeps } from "./host";
+import { channelOf } from "../test/named";
 
 const turns = () => new Promise((r) => setTimeout(r, 5));
 const H = 0x80000000;
@@ -67,7 +68,7 @@ const made = (told: string | undefined) => {
         answer(id: number, method: string, json: string): void;
     };
     inner.answer = (id, method, json) => void answers.push({ id, method, json });
-    const channel: Channel = { app: "btc", send: () => undefined };
+    const channel: Channel = channelOf({ app: "btc", send: () => undefined });
     inner.channels.add(channel);
     inner.open.set(7, { channel, id: 1 });
     let last = 100;

@@ -11,6 +11,7 @@
 import { accountNumber as encodeAccount } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import * as psio from "../../../../../../external/psio/js/src/index";
 import { actionMethod, methodNumber } from "../method-number";
+import { listed } from "./origin";
 
 const { record, list, optional, nested, variant } = psio;
 const { bool, bytes, fixedBytes, utf8, u8, u16, u32, u64, i64 } = psio;
@@ -56,7 +57,7 @@ export const accountNumber = (name: string): bigint | undefined => encodeAccount
 export { methodNumber };
 
 /** An account's literal name as its number; thrown (`not an account: <name>`) where it is none. */
-const numberOf = (name: string): bigint => {
+export const numberOf = (name: string): bigint => {
     const n = accountNumber(name);
     if (n === undefined) throw new Error(`not an account: ${name}`);
     return n;
@@ -439,10 +440,11 @@ export const SET_ROOTS = "set";
 export const ROOTS_SUITE = 1;
 /**
  * `key-roots` and the three methods of a publication AS THE CHAIN READS THEM: each of the names above numbered once,
- * here, when this module loads (a name that gave no number stops it loading). What adds a publication
- * (./publications.ts) and what finds one (./consent.ts) hold these numbers, and compare no name.
+ * here, when this module loads (a name that gave no number stops it loading; and so does `key-roots` if its number
+ * did not give the name back: ./origin.ts `listed`). What adds a publication (./publications.ts) and what finds one
+ * (./consent.ts) hold these numbers, and compare no name.
  */
-export const KEY_ROOTS_NUMBER = numberOf(KEY_ROOTS_APP);
+export const KEY_ROOTS_NUMBER = listed(KEY_ROOTS_APP).number;
 export const SET_ROOTS_METHOD = actionMethod(SET_ROOTS);
 export const PUBLISH_ACCOUNT_METHOD = actionMethod(PUBLISH_ACCOUNT);
 export const PUBLISH_APP_KEY_METHOD = actionMethod(PUBLISH_APP_KEY);

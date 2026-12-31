@@ -25,7 +25,7 @@ import {
     whyNotSigned,
 } from "./consent";
 import { type PackedClaim, accountNumber, claimsOf, packSignedTransaction, packTransaction, signedOf } from "./transaction";
-import { byNumber, named } from "../test/named";
+import { type ClaimsNamed, byNumber, claimsNamed, named, pageNamed } from "../test/named";
 import { accountName, accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import * as psio from "../../../../../../external/psio/js/src/index";
 import { hashText } from "../stored-checker";
@@ -98,9 +98,10 @@ const stores = (
               },
           }),
 });
-const claims = (change: Partial<Claims> = {}): Claims => ({ user: "alice", page: "bridge", opener: "bridge", under: undefined, confirm: false, ...change });
+// (Written by name; handed to the check as it holds them, each account a number: ../test/named.ts.)
+const claims = (change: Partial<ClaimsNamed> = {}): Claims => claimsNamed({ user: "alice", page: "bridge", opener: "bridge", under: undefined, confirm: false, ...change });
 const packed = (actions: Act[]) => packTransaction(named(actions.map((a) => ({ sender: "alice", ...a }))));
-const check = async (actions: Act[], change: Partial<Claims> = {}, s: ConsentStores = stores()) => {
+const check = async (actions: Act[], change: Partial<ClaimsNamed> = {}, s: ConsentStores = stores()) => {
     const result = await checkHostTransaction(packed(actions), claims(change), s);
     return result.ok ? result.checked : result.why;
 };
@@ -360,8 +361,8 @@ describe("EVIDENCE: carried by the app's own transaction, with verify services t
     });
     it("`checkSubmit` hands the broker's evidence to the check", async () => {
         const request = { actions: [act("bridge")].map(byNumber), confirm: false, under: undefined, opener: "bridge" };
-        expect((await checkSubmit({ ...request, evidence: [piece()] }, "bridge", "alice", stores())).evidence).toHaveLength(1);
-        await expect(checkSubmit({ ...request, evidence: [piece("tokens")] }, "bridge", "alice", stores())).rejects.toThrow(/tokens is not a verify service of bridge's/);
+        expect((await checkSubmit({ ...request, evidence: [piece()] }, pageNamed("bridge"), "alice", stores())).evidence).toHaveLength(1);
+        await expect(checkSubmit({ ...request, evidence: [piece("tokens")] }, pageNamed("bridge"), "alice", stores())).rejects.toThrow(/tokens is not a verify service of bridge's/);
     });
 });
 
@@ -418,8 +419,8 @@ describe("WHICH ACCOUNTS ARE A KEY'S CHECKERS IS THE ONE TABLE'S WORD (common-li
         // (A name of 24 characters is numbered by a hash, as every name that long is.)
         expect([await loads(["verify-k1", "verify-new"]), await loads(["verify-k1", "abcdefghijklmnopqrstuvwx"]), await loads(["verify-k1", "Not A Name"])]).toEqual([
             "LOADED",
-            'consent: "abcdefghijklmnopqrstuvwx" stands on a list and is not an account\'s spelled name',
-            'consent: "Not A Name" stands on a list and is not an account\'s spelled name',
+            'host: "abcdefghijklmnopqrstuvwx" stands on a list and is not an account\'s spelled name',
+            'host: "Not A Name" stands on a list and is not an account\'s spelled name',
         ]);
     });
     it("the check before signing: a piece that names an account the table has is refused by its name; one the table has not is held to the list and the code it holds, as any account's", async () => {
@@ -1243,7 +1244,9 @@ describe("the host's list of an app's verify services (verifiers.ts; one rule wi
             expect(c.got).toEqual(c.want);
         });
         it("NO OTHER SUB-ACCOUNT is what a piece may name, though a list has that very account: of an app whose number spells its name, and of one numbered by a hash, whose own primary does not open its other sub-accounts", async () => {
-            const notNamed = (name: string) => `evidence: ${JSON.stringify(accountName(numberOf(name)))} is not what a piece of evidence may name: an app's name, or an app's name and +255 (its validator)`;
+            // (Each case is on the app's own page: the account is said by the page's own name and the sub-account's
+            // number, also where the app's number spells no name. THE FAULT: it is said by the text of its number.)
+            const notNamed = (name: string) => `evidence: ${JSON.stringify(name)} is not what a piece of evidence may name: an app's name, or an app's name and +255 (its validator)`;
             const c = cases();
             for (const user of USERS)
                 for (const app of APPS)

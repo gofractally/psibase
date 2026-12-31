@@ -5,13 +5,18 @@ import { readFileSync } from "node:fs";
 
 import { describe, expect, it } from "vitest";
 
+import { accountName } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import { type Claims, type ConsentStores, DENIED, DENIED_PREFIX, type OwnKeys, FRONT, JOINABLE_GUARDED, checkHostTransaction, checkSubmit, denied, ownerOf, publicationSuffix, sameActions } from "./consent";
 import { fromHex } from "./host";
 import writeIf from "./set-app-path-if.vectors.json";
 import { KEY_EXTENDED, KEY_PLAIN, accountNumber, actionsOf, packSetRoots, packPublishAccount, packPublishAppKey, packSetAppPath, packSetAppPathIf, packSignedTransaction, packTransaction, setAppPathIfOf, setAppPathOf } from "./transaction";
-import { byNumber, named } from "../test/named";
+import { type ClaimsNamed, byNumber, claimsNamed, named, pageNamed } from "../test/named";
 
 const n = (name: string) => accountNumber(name)!;
+/** A name of 23 letters and hyphens: the code does not fit, so its number is a hash of it and spells no name. */
+const LONG = "an-app-with-a-long-name";
+/** A number that is no spelling's code and is not marked as a hash either: the codec writes it with `#` (held below, where it is first used). */
+const NO_SPELLING = 0x100n;
 type Act = { sender?: string; service: string; method: string; data: Uint8Array };
 const act = (service: string, method = "act", data: Uint8Array = Uint8Array.of(1, 2, 3)): Act => ({ service, method, data });
 
@@ -54,16 +59,18 @@ const world = async (options: { entered?: Record<string, string | undefined>; ow
     };
     return { stores, asked };
 };
-const claims = (_actions: Act[], change: Partial<Claims> = {}): Claims => ({
-    user: "alice",
-    page: "shop",
-    opener: "shop",
-    under: undefined,
-    confirm: false,
-    ...change,
-});
+// (Written by name, as a person reads them; handed to the check as it holds them, each account a number: ../test/named.ts.)
+const claims = (_actions: Act[], change: Partial<ClaimsNamed> = {}): Claims =>
+    claimsNamed({
+        user: "alice",
+        page: "shop",
+        opener: "shop",
+        under: undefined,
+        confirm: false,
+        ...change,
+    });
 const packed = (actions: Act[], user = "alice") => packTransaction(named(actions.map((a) => ({ sender: user, ...a }))));
-const check = async (actions: Act[], change: Partial<Claims> = {}, options: Parameters<typeof world>[0] = {}) => {
+const check = async (actions: Act[], change: Partial<ClaimsNamed> = {}, options: Parameters<typeof world>[0] = {}) => {
     const { stores } = await world(options);
     const result = await checkHostTransaction(packed(actions), claims(actions, change), stores);
     return result.ok ? result.checked.branch : result.why;
@@ -95,6 +102,23 @@ describe("OWN: a page's own app's actions, unasked", () => {
         expect(!r.ok && r.why).toMatch(/sent by another account is not signed as alice/);
         expect(await check([act("shop")], { user: "" })).toMatch(/nobody is signed in/);
         for (const page of ["", "Shop", "shop/view", "x-admin", "a".repeat(25)]) expect(await check([act("shop")], { page })).toMatch(/not an app's/);
+        // WHO SIGNS AND THE PAGE ARE A NAME WITH ITS NUMBER: one with no number (the number of no account, or none
+        // at all) is nobody, and no app's page, whatever name stands beside it.
+        const handed = claims([act("shop")]);
+        const said = async (change: Partial<Claims>) => {
+            const r = await checkHostTransaction(packed([act("shop")]), { ...handed, ...change }, stores);
+            return r.ok ? r.checked.branch : r.why;
+        };
+        // (With nothing changed these claims are signed as shop's own: "are signed", above.)
+        // THE FAULT (each line): that one test is not made (for the first: the name beside a number that is none is
+        // numbered again), and the transaction is judged for a signer or a page that is none.
+        expect(await said({ user: { name: "alice", number: 0n } })).toBe("nobody is signed in");
+        expect(await said({ user: { name: "alice", number: undefined as unknown as bigint } })).toBe("nobody is signed in");
+        expect(await said({ user: undefined as unknown as Claims["user"] })).toBe("nobody is signed in");
+        expect(await said({ user: { name: undefined as unknown as string, number: n("alice") } })).toBe("nobody is signed in");
+        expect(await said({ page: { name: "shop", number: 0n } })).toBe("the page that asked is not an app's");
+        expect(await said({ page: { name: "shop", number: 5 as unknown as bigint } })).toBe("the page that asked is not an app's");
+        expect(await said({ page: undefined as unknown as Claims["page"] })).toBe("the page that asked is not an app's");
     });
     it("refused: bytes that are not a transaction, and one with no action", async () => {
         const { stores } = await world();
@@ -185,16 +209,46 @@ describe("STANDING: under a permission its own plugin keeps and decides on", () 
     });
     it("refused: under the page's own app, and under what is not an app", async () => {
         expect(await check([act("shop")], { under: "shop" })).toMatch(/another app's/);
-        for (const under of ["", "Tokens", "tokens/view", "x-admin"]) expect(await check(pay, { under })).toMatch(/what keeps the standing permission is not an app/);
+        // WHAT IS NOT AN APP, BY NUMBER: the number of no account (what a text that is no name gives), a name that is
+        // no app's (`x-`), an app's sub-account, a number that spells no name (a hash of a name; no spelling's code),
+        // and what is no number at all.
+        expect(accountName(NO_SPELLING)).toMatch(/^#/);
+        expect(accountName(n(LONG))).toMatch(/^#/);
+        for (const under of [0n, n("x-admin"), n("tokens") + 1n, n("tokens") + 255n, n(LONG), NO_SPELLING, 7 as unknown as bigint, null as unknown as bigint])
+            expect(await check(pay, { under }), String(under)).toBe("what keeps the standing permission is not an app");
+        // (A text is no number: the app's own name, handed in where its number belongs, is refused as any other.)
+        const { stores } = await world();
+        const named = await checkHostTransaction(packed(pay), { ...claims(pay), under: "tokens" as unknown as bigint }, stores);
+        expect(named).toEqual({ ok: false, why: "what keeps the standing permission is not an app" });
+    });
+    it("AN APP WHOSE NAME IS NUMBERED BY A HASH keeps no standing permission on another app's page: its number is the same account on its own page, and no app's anywhere else", async () => {
+        const mine = [act(LONG, "tidy")];
+        // On its own page its own actions are its own, and `under` its own number is refused as every page's own is.
+        expect(await check(mine, { page: LONG, opener: LONG })).toBe("own");
+        expect(await check(mine, { page: LONG, opener: LONG, under: LONG })).toBe("a standing permission is another app's");
+        // ON ANOTHER APP'S PAGE the same number is no app's. THE FAULT: the arm for the page's own number is taken for
+        // any number that spells no name, not compared with the page's: it is then judged as the page's own app.
+        expect(await check(mine, { under: LONG })).toBe("what keeps the standing permission is not an app");
     });
     it("DENYLIST: never for an account-control service, whatever its plugin said", async () => {
         for (const service of ["auth-sig", "auth-any", "auth-delg", "auth-dyn", "auth-none", "auth-rcovr", "auth-new", "accounts", "setcode", "staged-tx", "packages", "transact"]) {
-            expect(denied(service)).toBe(true);
+            expect(denied(n(service))).toBe(true);
             expect(await check([act(service, "setKey")], { under: service })).toMatch(
                 new RegExp(`an action of ${service} is never signed under a standing permission`),
             );
         }
-        for (const service of ["tokens", "symbol", "authority", "vserver", "profiles"]) expect(denied(service)).toBe(false);
+        for (const service of ["tokens", "symbol", "authority", "vserver", "profiles"]) expect(denied(n(service))).toBe(false);
+    });
+    it("DENYLIST, FROM THE NUMBER ALONE: a number that spells no name is an account-control service (its name cannot be got back, so it cannot be shown not to begin `auth-`)", () => {
+        // A name the code holds, with the prefix and without: decided by the name the number spells.
+        expect([denied(n("auth-x")), denied(n("authx")), denied(n("xauth-sig"))]).toEqual([true, false, false]);
+        // A NAME NUMBERED BY A HASH, with the prefix and without: both guarded. THE FAULT: the prefix is tested on
+        // the text of the number (`#` and thirteen letters, which begins with no `auth-`), and neither is.
+        const [guardedLong, plainLong] = ["auth-with-a-long-name-1", LONG];
+        expect([accountName(n(guardedLong)), accountName(n(plainLong))].every((text) => text.startsWith("#"))).toBe(true);
+        expect([denied(n(guardedLong)), denied(n(plainLong))]).toEqual([true, true]);
+        // No spelling's code, and the number of no account (which spells nothing at all).
+        expect([denied(NO_SPELLING), denied(0n)]).toEqual([true, true]);
     });
 });
 
@@ -356,14 +410,32 @@ describe("JOINED: a transaction several apps' plugins built, each other app's pl
         expect(await check(both, { joined: [...once, { service: "nft", how: "once" }] })).toMatch(/nft is said to have joined, and no action is its/);
         expect(await check(both, { joined: [...once, { service: "shop", how: "once" }] })).toMatch(/shop's own actions are its own page's/);
         expect(await check(both, { joined: [...once, ...once] })).toMatch(/tokens is named twice/);
-        for (const service of ["", "Tokens", "tokens/view", "x-admin"]) expect(await check(both, { joined: [{ service, how: "once" }] })).toMatch(/a joined service is not an app/);
-        for (const how of ["", "Once", "by-rule", "harmless"]) expect(await check(both, { joined: [{ service: "tokens", how }] })).toMatch(/is not a way this host knows/);
+        // WHAT IS NOT AN APP, BY NUMBER: the number of no account, a name that is no app's (`x-`), an app's
+        // sub-account, a number that spells no name (a hash of a name; no spelling's code), what is no number at all.
+        for (const service of [0n, n("x-admin"), n("tokens") + 255n, n(LONG), NO_SPELLING, 7 as unknown as bigint, null as unknown as bigint])
+            expect(await check(both, { joined: [{ service, how: "once" }] }), String(service)).toBe("a joined service is not an app");
+        // HOW IS THE LIBRARY'S NUMBER, 1 OR 2, and nothing else is a way: another number (a later way is not taken for
+        // one of these), no number, and the two words themselves, which no record holds.
+        // THE FAULT: any number is taken for a way (and then any value), and the transaction is signed as JOINED.
+        const { stores } = await world();
+        for (const how of [0, 3, 255, 1.5, -1, NaN, 1n, "1", "once", "standing", "", undefined, null]) {
+            const said = await checkHostTransaction(packed(both), { ...claims(both), joined: [{ service: n("tokens"), how: how as unknown as number }] }, stores);
+            expect(said, String(how)).toEqual({ ok: false, why: "how the user allowed tokens's actions is not a way this host knows" });
+        }
         expect(await check(both, { joined: "tokens" as unknown as [] })).toMatch(/not a list/);
         expect(await check(both, { joined: [null] as unknown as [] })).toMatch(/a joined service is not an app/);
     });
+    it("AN APP WHOSE NAME IS NUMBERED BY A HASH is no joined service: on another app's page, and on its own page as every page's own app is none", async () => {
+        const theirs = [act("shop", "order"), act(LONG, "tidy")];
+        expect(await check(theirs, { joined: [{ service: LONG, how: "once" }] })).toBe("a joined service is not an app");
+        // (The page's own app is never a joined service, whatever its name: no arm passes its number here.)
+        // THE FAULT: a joined service that is the page's own number is taken for an app without `isApp`; it is then
+        // refused in the words of a page's own app that is said to have joined.
+        expect(await check([act(LONG, "tidy")], { page: LONG, opener: LONG, joined: [{ service: LONG, how: "once" }] })).toBe("a joined service is not an app");
+    });
     it("refused: an account-control service's action, whoever's word it has; all of them but the one that may join", async () => {
         for (const service of ["auth-sig", "auth-any", "auth-delg", "staged-tx", "packages", "transact"]) {
-            expect(denied(service)).toBe(true);
+            expect(denied(n(service))).toBe(true);
             for (const how of ["once", "standing"])
                 expect(await check([act("shop"), act(service, "setKey")], { joined: [{ service, how }] }), service).toMatch(
                     new RegExp(`an action of ${service} is sent from its own page only, never from another app's`),
@@ -433,9 +505,10 @@ describe("JOINED: a transaction several apps' plugins built, each other app's pl
     });
     it("what was handed in is copied first: changing the list afterwards changes nothing", async () => {
         const { stores } = await world({ entered: { shop: "alice", tokens: "alice" } });
-        const handed = [{ service: "tokens", how: "once" }];
-        const slow: ConsentStores = { ...stores, enteredAs: async (app) => (await Promise.resolve(), (handed[0].service = "symbol"), stores.enteredAs(app)) };
-        const result = await checkHostTransaction(packed(both), claims(both, { joined: handed }), slow);
+        // (The very list the check is handed, by number, is the one changed while it waits.)
+        const handed = [{ service: n("tokens"), how: 1 }];
+        const slow: ConsentStores = { ...stores, enteredAs: async (app) => (await Promise.resolve(), (handed[0].service = n("symbol")), stores.enteredAs(app)) };
+        const result = await checkHostTransaction(packed(both), { ...claims(both), joined: handed }, slow);
         expect(result.ok && result.checked.branch).toBe("joined");
     });
 });
@@ -459,8 +532,8 @@ describe("NOTHING LEADS A TRANSACTION BY A RULE OF ITS OWN: two actions of other
     // What each branch signs by itself, and the same with the two in front of it: a transfer of one other service
     // and a refill of another. `marked`: handed on with a count of leading actions, as a caller might still say one;
     // the count is no part of what the check reads.
-    const marked = (change: Partial<Claims> = {}) => ({ ...change, fuel: 2 }) as Partial<Claims>;
-    const three = async (rest: Act[], change: Partial<Claims>, run: typeof check = check) => ({
+    const marked = (change: Partial<ClaimsNamed> = {}) => ({ ...change, fuel: 2 }) as Partial<ClaimsNamed>;
+    const three = async (rest: Act[], change: Partial<ClaimsNamed>, run: typeof check = check) => ({
         alone: await run(rest, change),
         led: await run([...lead(), ...rest], change),
         marked: await run([...lead(), ...rest], marked(change)),
@@ -527,7 +600,7 @@ describe("THE PUBLICATION SUFFIX: the user's keys, published by the host at the 
         expect(sameActions(packed([...own, pubAccount(), pubKey("shop", KEY_EXTENDED)]), result.checked)).toBe(false);
     });
     it("THE VAULT IS ASKED LAST: a transaction its branch refuses anyway asks it nothing", async () => {
-        const refusedFirst: [Act[], Partial<Claims>][] = [
+        const refusedFirst: [Act[], Partial<ClaimsNamed>][] = [
             [[...own, act("tokens", "transfer"), pubKey()], {}],
             [[act("symbol", "buy"), pubKey()], { under: "tokens", opener: "tokens" }],
             [[act("shop", "order"), act("symbol", "buy"), pubKey()], { joined: [{ service: "tokens", how: "once" }] }],
@@ -553,9 +626,9 @@ describe("THE PUBLICATION SUFFIX: the user's keys, published by the host at the 
         for (const [list, count] of lists) {
             const held = list.map(byNumber);
             const read = actionsOf(packed(list));
-            expect([publicationSuffix(held, "shop"), publicationSuffix(read, "shop")], JSON.stringify(list.map((a) => `${a.service}.${a.method}`))).toEqual([count, count]);
+            expect([publicationSuffix(held, n("shop")), publicationSuffix(read, n("shop"))], JSON.stringify(list.map((a) => `${a.service}.${a.method}`))).toEqual([count, count]);
             // (A page of the directory itself has no suffix: its own actions are its own.)
-            expect([publicationSuffix(held, "key-roots"), publicationSuffix(read, "key-roots")]).toEqual([0, 0]);
+            expect([publicationSuffix(held, n("key-roots")), publicationSuffix(read, n("key-roots"))]).toEqual([0, 0]);
         }
         // A NAME THAT IS THE DIRECTORY'S BUT FOR A CAPITAL is no account's: it is refused where a name is numbered, so
         // no number of it reaches the walk.
@@ -659,7 +732,7 @@ describe("THE PUBLICATION SUFFIX: the user's keys, published by the host at the 
         expect(await check([...own, pubRoots(), pubAccount()])).toBe("own");
         expect(await check([...own, pubRoots(), pubKey()])).toBe("own");
         expect(await check([...own, pubRoots(), pubAccount(), pubKey("shop", KEY_EXTENDED)])).toBe("own");
-        expect(publicationSuffix([...own, pubRoots(), pubAccount(), pubKey()].map(byNumber), "shop")).toBe(3);
+        expect(publicationSuffix([...own, pubRoots(), pubAccount(), pubKey()].map(byNumber), n("shop"))).toBe(3);
         // What was checked is the whole list, the roots too.
         const actions = [...own, pubRoots(), pubAccount()];
         const { stores, asked } = await world();
@@ -753,8 +826,8 @@ describe("THE PUBLICATION SUFFIX: the user's keys, published by the host at the 
         const result = await checkHostTransaction(packed(mine), claims(mine), stores);
         expect(result.ok && result.checked.branch).toBe("own");
         expect(asked.filter((a) => a.startsWith("ownKeys"))).toEqual([]);
-        expect(publicationSuffix(actionsOf(packed(mine)), "shop")).toBe(0);
-        expect(publicationSuffix(actionsOf(packed([...mine, pubKey()])), "shop")).toBe(1);
+        expect(publicationSuffix(actionsOf(packed(mine)), n("shop"))).toBe(0);
+        expect(publicationSuffix(actionsOf(packed([...mine, pubKey()])), n("shop"))).toBe(1);
         // The host's suffix after them is still the host's, held to the vault's key.
         expect(await check([...mine, pubKey()])).toBe("own");
         expect(await check([...mine, pubKey("chat")])).toMatch(/^publication: /);
@@ -766,7 +839,7 @@ describe("THE PUBLICATION SUFFIX: the user's keys, published by the host at the 
         const result = await checkHostTransaction(packed(alone), claims(alone, at), stores);
         expect(result.ok && result.checked.branch).toBe("own");
         expect(asked.filter((a) => a.startsWith("ownKeys"))).toEqual([]);
-        expect(publicationSuffix(actionsOf(packed(alone)), "key-roots")).toBe(0);
+        expect(publicationSuffix(actionsOf(packed(alone)), n("key-roots"))).toBe(0);
         expect(await check([act("key-roots", "removeAppKey", Uint8Array.of(1)), pubAccount(), pubKey("key-roots")], at)).toBe("own");
         // From the dock a page of key-roots is refused, as it was: the one account-control service whose own
         // page the dock does not send for (./publish-roots.ts: its actions are the host's own).
@@ -824,16 +897,29 @@ describe("the check as each place that hands a transaction on makes it (`checkSu
     it("packs what the host was given, with the user as every sender, and rejects with a failure's text", async () => {
         const { stores } = await world();
         const tx = { actions: [act("shop")].map(byNumber), confirm: false, under: undefined, opener: "shop" };
-        const checked = await checkSubmit(tx, "shop", "alice", stores);
+        const shop = pageNamed("shop");
+        const checked = await checkSubmit(tx, shop, "alice", stores);
         expect(checked.branch).toBe("own");
         expect(checked.actions.every((a) => a.sender === n("alice"))).toBe(true);
-        await expect(checkSubmit({ ...tx, actions: [act("tokens")].map(byNumber) }, "shop", "alice", stores)).rejects.toThrow(/^host: an action of another service/);
-        await expect(checkSubmit({ ...tx, confirm: true }, "shop", "alice", stores)).rejects.toThrow(/^declined: /);
+        await expect(checkSubmit({ ...tx, actions: [act("tokens")].map(byNumber) }, shop, "alice", stores)).rejects.toThrow(/^host: an action of another service/);
+        await expect(checkSubmit({ ...tx, confirm: true }, shop, "alice", stores)).rejects.toThrow(/^declined: /);
         // (The actions are numbers here, and the signer is the one name left to number: one that is no account's is said so.)
-        await expect(checkSubmit(tx, "shop", "Not An App", stores)).rejects.toThrow(/^host: the transaction cannot be packed: not an account: Not An App$/);
+        await expect(checkSubmit(tx, shop, "Not An App", stores)).rejects.toThrow(/^host: the transaction cannot be packed: not an account: Not An App$/);
         // Two of other services in front, handed on with a count of them: judged as any action is.
         const led = { ...tx, actions: [...lead(), act("shop")].map(byNumber), fuel: 2 };
-        await expect(checkSubmit(led, "shop", "alice", stores)).rejects.toThrow(/^host: an action of another service is not signed for a page of shop unasked$/);
+        await expect(checkSubmit(led, shop, "alice", stores)).rejects.toThrow(/^host: an action of another service is not signed for a page of shop unasked$/);
+    });
+    it("WHO SIGNS IS NUMBERED ONCE, and who an app is entered as is compared BY NUMBER with that: a text that is only the text of the signer's number is nobody", async () => {
+        // A signer whose name is numbered by a hash: the number's own text is `#` and thirteen letters, another text
+        // than the name.
+        const tx = { actions: [act("shop")].map(byNumber), confirm: false, under: undefined, opener: "shop" };
+        const text = accountName(n(LONG));
+        expect(text).toMatch(/^#/);
+        const entered = (as: string | undefined): ConsentStores => ({ enteredAs: async () => as });
+        expect((await checkSubmit(tx, pageNamed("shop"), LONG, entered(LONG))).branch).toBe("own");
+        // THE FAULT: the compare is made on the text of the signer's number (what a sentence says of it), and a store
+        // that answers that text passes.
+        await expect(checkSubmit(tx, pageNamed("shop"), LONG, entered(text))).rejects.toThrow(`not-signed-in: shop is not entered as ${LONG} in this browser`);
     });
 });
 

@@ -318,7 +318,7 @@ describe("the account's own published keys, for the dock's panel (`key-rows`)", 
         expect(rootsWhose("chat", { app: "chat" }, "bob", { as: "bob", press: true }).ok).toBe(false);
         expect(rootsWhose("home", { app: "chat", shell: "home" }, "bob", { as: "bob", press: true }).ok).toBe(false);
         expect(rootsWhose("home", dock, "bob", { as: "alice", press: true }).ok).toBe(false);
-        expect(denied("key-roots")).toBe(true);
+        expect(denied(accountNumber("key-roots")!)).toBe(true);
         // The frame answers `key-rows` with that same test and calls the reader nowhere else.
         const frame = readFileSync(new URL("./frame.ts", import.meta.url), "utf8");
         expect(frame.match(/legacy\.keyRows\(/g)?.length).toBe(1);

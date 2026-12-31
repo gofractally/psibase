@@ -8,7 +8,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { HostCall } from "./broker";
 import { type Channel, ClientHost, type HostDeps } from "./host";
 import { handedOut } from "../test/handed-out";
-import { byNumber } from "../test/named";
+import { byNumber, channelOf } from "../test/named";
 
 // (The check of the bytes is consent.ts's own and has its own tests: here it lets the transaction through.)
 vi.mock("./consent", async (original) => ({ ...(await original<typeof import("./consent")>()), checkSubmit: async () => undefined }));
@@ -61,7 +61,7 @@ const made = (told: string | undefined) => {
         },
         failed: () => undefined,
     };
-    const channel: Channel = { app: "shop", send: () => undefined };
+    const channel: Channel = channelOf({ app: "shop", send: () => undefined });
     inner.channels.add(channel);
     inner.open.set(7, { channel, id: 1 });
     let last = 100;

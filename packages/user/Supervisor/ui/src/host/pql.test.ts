@@ -17,6 +17,7 @@ import * as psio from "../../../../../../external/psio/js/src/index";
 import { GRAPHQL, OWN_NAMES, type PqlDeps, createPql, leafTypes, schemaHoldOff } from "./pql";
 import fixture from "./pql-fixture.json";
 import { memorySubscribed } from "./subscribed";
+import { channelOf } from "../test/named";
 
 type Case = (typeof fixture.cases)[number];
 const bytes = (text: string) => new TextEncoder().encode(text);
@@ -633,7 +634,7 @@ describe("an app whose subscriptions or reads keep failing (host.ts)", () => {
         };
         /** A page of the app, connected, its plugin started. */
         const page = async (): Promise<Channel> => {
-            const channel: Channel = { app: "vserver", page: true, send: () => undefined };
+            const channel: Channel = channelOf({ app: "vserver", page: true, send: () => undefined });
             host.attach(channel);
             await new Promise((r) => setTimeout(r, 10));
             return channel;

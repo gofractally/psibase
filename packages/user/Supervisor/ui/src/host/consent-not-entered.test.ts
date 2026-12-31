@@ -13,12 +13,13 @@ import { describe, expect, it } from "vitest";
 import { type Claims, type ConsentStores, checkHostTransaction, checkSubmit } from "./consent";
 import { notEnteredOf } from "./failure";
 import { packTransaction } from "./transaction";
-import { byNumber, named } from "../test/named";
+import { type ClaimsNamed, byNumber, claimsNamed, named, numberNamed, pageNamed } from "../test/named";
 
 type Act = { service: string; method: string; data: Uint8Array };
 const act = (service: string, method = "act"): Act => ({ service, method, data: Uint8Array.of(1, 2, 3) });
 const packed = (actions: Act[]) => packTransaction(named(actions.map((a) => ({ sender: "alice", ...a }))));
-const claims = (change: Partial<Claims> = {}): Claims => ({ user: "alice", page: "shop", opener: "shop", under: undefined, confirm: false, ...change });
+// (Written by name; handed to the check as it holds them, each account a number: ../test/named.ts.)
+const claims = (change: Partial<ClaimsNamed> = {}): Claims => claimsNamed({ user: "alice", page: "shop", opener: "shop", under: undefined, confirm: false, ...change });
 /**
  * The key store of a browser: `entered[app]` is who `app` is entered as (none: nobody). A LIST is what the key store
  * answers for that app at each read IN TURN (the last of it from then on): a record that changes between two reads
@@ -36,16 +37,17 @@ const stores = (entered: Record<string, string | undefined | (string | undefined
         },
     };
 };
-const refused = async (actions: Act[], change: Partial<Claims>, entered: Parameters<typeof stores>[0]) => {
+const refused = async (actions: Act[], change: Partial<ClaimsNamed>, entered: Parameters<typeof stores>[0]) => {
     const result = await checkHostTransaction(packed(actions), claims(change), stores(entered));
     if (result.ok) throw new Error(`it was signed (${result.checked.branch})`);
     return result as { ok: false; why: string; notEntered?: unknown };
 };
 
 /** A transaction two apps' plugins built: the page's own action, and one the wallet's plugin added and said the user allowed. */
-const JOINED = { actions: [act("shop", "buy"), act("tokens", "transfer")], claims: { joined: [{ service: "tokens", how: "once" }] } };
+// (`claims`: by name, for the check's claims; `sent`: the same as a transaction that is handed on holds it, by number.)
+const JOINED = { actions: [act("shop", "buy"), act("tokens", "transfer")], claims: { joined: [{ service: "tokens", how: "once" }] }, sent: { joined: [{ service: numberNamed("tokens"), how: 1 }] } };
 /** A transaction the wallet's plugin built under a standing permission it keeps. */
-const STANDING = { actions: [act("tokens", "transfer")], claims: { under: "tokens", opener: "tokens" } };
+const STANDING = { actions: [act("tokens", "transfer")], claims: { under: "tokens", opener: "tokens" }, sent: { under: numberNamed("tokens"), opener: "tokens" } };
 
 describe("THE PAGE'S OWN SESSION is not the account's (`why` \"page\")", () => {
     it("AT THE PAGE'S OWN ADDRESS: the page's app and the account, and the sentence as it was", async () => {
@@ -96,7 +98,7 @@ describe("THE APP THAT KEEPS A STANDING PERMISSION is not entered as the account
 describe("NO OTHER ANSWER OF THE CHECK carries the field", () => {
     it("a refusal for another reason has none: nobody signed in, another service's action, a question nobody asks, a page that is no app's, a plugin that names itself, a way of allowing this host does not know", async () => {
         const everywhere = { shop: "alice", tokens: "alice", home: "alice" };
-        const others: [Act[], Partial<Claims>][] = [
+        const others: [Act[], Partial<ClaimsNamed>][] = [
             [[act("shop")], { user: "" }],
             [[act("tokens")], {}],
             [[act("shop")], { confirm: true }],
@@ -122,11 +124,12 @@ describe("`checkSubmit` THROWS THE REFUSAL WITH THE FIELD ON IT AS A MARK", () =
             (e: Error) => e,
         );
     it("each of the three, and the page's own in the dock: the mark is the check's field, and the Error's text is the sentence as it was", async () => {
-        const page = await thrown(checkSubmit(request([act("shop")]), "shop", "alice", stores({})));
-        const joined = await thrown(checkSubmit(request(JOINED.actions, JOINED.claims), "shop", "alice", stores({ shop: "alice" })));
-        const standing = await thrown(checkSubmit(request(STANDING.actions, STANDING.claims), "shop", "alice", stores({ shop: "alice", tokens: "bob" })));
+        const shop = pageNamed("shop");
+        const page = await thrown(checkSubmit(request([act("shop")]), shop, "alice", stores({})));
+        const joined = await thrown(checkSubmit(request(JOINED.actions, JOINED.sent), shop, "alice", stores({ shop: "alice" })));
+        const standing = await thrown(checkSubmit(request(STANDING.actions, STANDING.sent), shop, "alice", stores({ shop: "alice", tokens: "bob" })));
         // (In the dock: the page's app is handed in, and the dock is said beside it, as the frame says it.)
-        const dock = await thrown(checkSubmit(request([act("shop")]), "shop", "alice", stores({ shop: "alice" }), "home"));
+        const dock = await thrown(checkSubmit(request([act("shop")]), shop, "alice", stores({ shop: "alice" }), "home"));
         expect([page, joined, standing, dock].map((e) => [e.message, notEnteredOf(e)])).toEqual([
             ["not-signed-in: shop is not entered as alice in this browser", { app: "shop", account: "alice", why: "page" }],
             ["not-signed-in: tokens, whose plugin allowed its action, is not entered as alice in this browser", { app: "tokens", account: "alice", why: "joined" }],
@@ -135,7 +138,7 @@ describe("`checkSubmit` THROWS THE REFUSAL WITH THE FIELD ON IT AS A MARK", () =
         ]);
     });
     it("a refusal for another reason is thrown with no mark", async () => {
-        const other = await thrown(checkSubmit(request([act("tokens")]), "shop", "alice", stores({ shop: "alice" })));
+        const other = await thrown(checkSubmit(request([act("tokens")]), pageNamed("shop"), "alice", stores({ shop: "alice" })));
         expect("notEntered" in other, other.message).toBe(false);
     });
 });

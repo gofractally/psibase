@@ -15,6 +15,7 @@ import { FLOOR_STATED_MS } from "./floor-record";
 import { type Channel, ClientHost, type HostDeps, type Payload, type Stamped, type SubmitRequest, type Submitted, toHex } from "./host";
 import { memorySubscribed } from "./subscribed";
 import { appliedOf, handedOut } from "../test/handed-out";
+import { channelOf } from "../test/named";
 
 const turns = async (n = 6) => {
     for (let i = 0; i < n; ++i) await new Promise((r) => setTimeout(r, 0));
@@ -131,7 +132,7 @@ const made = (node: ReturnType<typeof playedNode>, user = "alice", submitted: Su
     /** A page view of `app`: what a page load attaches. */
     const page = (app: string) => {
         const got: Payload[] = [];
-        const channel: Channel = { app, send: (p) => void got.push(p) };
+        const channel: Channel = channelOf({ app, send: (p) => void got.push(p) });
         host.attach(channel);
         return { channel, got };
     };

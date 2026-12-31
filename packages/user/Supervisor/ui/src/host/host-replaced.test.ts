@@ -19,6 +19,7 @@ import { describe, expect, it } from "vitest";
 import type { HostCall, Outcome } from "./broker";
 import { type Channel, ClientHost, type HostDeps, KEPT_MS, type Payload, fromHex, toHex } from "./host";
 import { memorySubscribed } from "./subscribed";
+import { channelOf } from "../test/named";
 
 const turns = () => new Promise((r) => setTimeout(r, 5));
 
@@ -160,7 +161,7 @@ const made = ({ compiler = false } = {}) => {
     /** A page of the app, attached, that keeps what it is sent. */
     const page = async () => {
         const got: Payload[] = [];
-        const channel: Channel = { app: APP, page: true, send: (payload) => void got.push(payload) };
+        const channel: Channel = channelOf({ app: APP, page: true, send: (payload) => void got.push(payload) });
         host.attach(channel);
         await turns();
         return { channel, got, lives: () => got.filter((p) => p.kind === "live") };

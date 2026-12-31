@@ -18,7 +18,7 @@ import { type NotEntered, keyNeededOf, markKeyNeeded, markNotEntered, markSent, 
 import { type Channel, ClientHost, type HostDeps, type Payload, type SubmitRequest, type Submitted } from "./host";
 import { type FromHost, type Port, type ToHost, remoteHost, serveHost } from "./remote";
 import { handedOut } from "../test/handed-out";
-import { byNumber } from "../test/named";
+import { byNumber, channelOf } from "../test/named";
 
 /** Two ends that deliver to each other in order, a turn later (as ports do). What each end posts is also kept. */
 const pair = () => {
@@ -57,7 +57,7 @@ const setup = (sign: (r: SubmitRequest) => Promise<Submitted>, host?: (attached:
     const frame = remoteHost(ports.frame, { t: "hello", user: "alice", token: "t", chain: "c", siblingTemplate: "https://x-app-placeholder.example/", lock: "lock-a" }, sign, async () => undefined, () => undefined);
     const got = new Map<Channel, Payload[]>();
     const channel = (app: string, rest: Partial<Channel> = {}): Channel => {
-        const made: Channel = { app, send: (payload: Payload) => void got.get(made)!.push(payload), ...rest };
+        const made: Channel = channelOf({ app, send: (payload: Payload) => void got.get(made)!.push(payload), ...rest });
         got.set(made, []);
         return made;
     };
@@ -128,7 +128,7 @@ describe("THE WHOLE WAY, as near to a browser as this folder's tests get", () =>
         /** As frame.ts `sign` makes the check again, where the key is reached: the page's app from the page's channel, this side's own stores. */
         const sign = async (request: SubmitRequest): Promise<Submitted> => {
             const transaction: HostTransaction = { actions: request.actions, confirm: request.confirm, under: request.under, ...(request.joined?.length ? { joined: request.joined } : {}), opener: request.app };
-            await checkSubmit(transaction, request.channel.app, "alice", frameStores, request.channel.shell);
+            await checkSubmit(transaction, { name: request.channel.app, number: request.channel.number }, "alice", frameStores, request.channel.shell);
             return { block: 12, floor: 12 };
         };
         /** (The host is made after the two ends it signs through: where it is, once it is.) */

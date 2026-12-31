@@ -16,6 +16,7 @@ import type { HostCall, Outcome } from "./broker";
 import { type Channel, ClientHost, HELD_REASON, type HostDeps, type Payload, toHex } from "./host";
 import { DOCK_APP } from "./origin";
 import { memorySubscribed } from "./subscribed";
+import { channelOf } from "../test/named";
 
 const turns = () => new Promise((r) => setTimeout(r, 5));
 
@@ -153,7 +154,7 @@ const made = ({ user = "alice", compiler = false } = {}) => {
     /** A channel of the app, attached, that keeps what it is sent; `states`: each state it was told, with its reason where it has one. */
     const attached = async (more: Partial<Channel>) => {
         const got: Payload[] = [];
-        const channel: Channel = { app: APP, ...more, send: (payload) => void got.push(payload) };
+        const channel: Channel = channelOf({ app: APP, ...more, send: (payload) => void got.push(payload) });
         host.attach(channel);
         await turns();
         return { channel, states: () => got.flatMap((p) => (p.kind === "state" ? [p.state.reason ? `${p.state.status}: ${p.state.reason}` : p.state.status] : [])) };

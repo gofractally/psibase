@@ -10,6 +10,7 @@ import { describe, expect, it } from "vitest";
 
 import type { HostCall, Outcome } from "./broker";
 import { type Channel, ClientHost, type HostDeps, type Payload, REQUEST_WAITING } from "./host";
+import { channelOf } from "../test/named";
 
 const made = () => {
     const answers: { id: number; method: string; json: string }[] = [];
@@ -35,7 +36,7 @@ const made = () => {
     /** A page of `app`, attached (no plugin is started for it here); what it was sent. */
     const page = (app: string) => {
         const got: Payload[] = [];
-        const channel: Channel = { app, send: (payload) => void got.push(payload) };
+        const channel: Channel = channelOf({ app, send: (payload) => void got.push(payload) });
         inner.channels.add(channel);
         return { channel, got };
     };
@@ -183,7 +184,7 @@ describe("present, for a request made through THE DOCK (gofractally/psibase#2444
      */
     const docked = (h: ReturnType<typeof made>, app: string) => {
         const got: Payload[] = [];
-        const channel: Channel = { app, shell: "home", page: true, send: (payload) => void got.push(payload) };
+        const channel: Channel = channelOf({ app, shell: "home", page: true, send: (payload) => void got.push(payload) });
         h.inner.channels.add(channel);
         return { channel, got };
     };
@@ -352,7 +353,7 @@ describe("ON A PAGE OF ITS OWN: the hop to the owning app's approval page, and b
         expect(wallet.got).toHaveLength(1);
         // In the dock nobody navigates: answered, and the page is told nothing.
         const docked: Payload[] = [];
-        const channel: Channel = { app: "tokens", shell: "home", send: (payload) => void docked.push(payload) };
+        const channel: Channel = channelOf({ app: "tokens", shell: "home", send: (payload) => void docked.push(payload) });
         h.inner.channels.add(channel);
         h.inner.open.set(8, { channel, id: 1 });
         expect(h.answerTo(h.call("dismiss_to", { ...OWN, root: 8 }, { request: ID, asker: "shop", back: "/" }))[0].method).toBe("ok");

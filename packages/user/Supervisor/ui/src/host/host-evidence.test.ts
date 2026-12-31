@@ -13,7 +13,7 @@ import { accountName, accountNumberFromString } from "../../../../CommonApi/comm
 import type { HostCall } from "./broker";
 import { type Channel, ClientHost, type HostDeps, type SubmitRequest } from "./host";
 import { type WrittenHostCall, type WrittenSend, appliedOf, handedOut, verifiersOf } from "../test/handed-out";
-import { spelt } from "../test/named";
+import { channelOf, spelt } from "../test/named";
 
 const turns = () => new Promise((r) => setTimeout(r, 5));
 /**
@@ -91,7 +91,7 @@ const made = (reachable = true, user = "alice", validators: Validators = {}) => 
     inner.broker = { setVerifiers: (app: string, packed: Uint8Array) => (listed.push({ app, list: verifiersOf(packed)?.map((number) => accountName(number)) }), "outcome") };
     inner.process = () => undefined;
     const page = (app: string, root: number) => {
-        const channel: Channel = { app, send: () => undefined };
+        const channel: Channel = channelOf({ app, send: () => undefined });
         inner.open.set(root, { channel, id: 1 });
         return channel;
     };
@@ -344,13 +344,14 @@ describe("a transaction several apps' plugins built (`submit` with the broker's 
         const id = h.call("submit", OWN, receive, { joined });
         expect((await h.answerTo(id))?.method).toBe("applied");
         expect(h.submitted).toHaveLength(1);
-        expect(h.submitted[0].joined).toEqual(joined);
+        // (Handed on as the record holds it: the service by its number, how by the library's number.)
+        expect(h.submitted[0].joined).toEqual([{ service: accountNumberFromString("tokens"), how: 1 }]);
         // (Each action is its two numbers by now: read here by what they spell.)
         expect(h.submitted[0].actions.map((a) => `${spelt(a).service}.${spelt(a).method}`)).toEqual(["bridge.receive", "tokens.transfer"]);
         // `standing` as `once`: the wallet's plugin's word, from its own kept row; the host has no record to look in.
         const kept = [{ service: "tokens", how: "standing" as const }];
         expect((await h.answerTo(h.call("submit", OWN, receive, { joined: kept })))?.method).toBe("applied");
-        expect(h.submitted.pop()?.joined).toEqual(kept);
+        expect(h.submitted.pop()?.joined).toEqual([{ service: accountNumberFromString("tokens"), how: 2 }]);
         // And with relay's proof beside it: the piece is read from the chain's list as ever.
         const withProof = h.call("submit", OWN, { ...receive, evidence: [{ verify_service: "bridgev", claim: "07", proof: "09" }], evidence_by: ["bridge"] }, { joined });
         expect((await h.answerTo(withProof))?.method).toBe("applied");

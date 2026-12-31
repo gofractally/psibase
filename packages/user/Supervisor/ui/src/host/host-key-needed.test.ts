@@ -24,7 +24,7 @@ import type { HostCall, Outcome } from "./broker";
 import { asKeyNeeded, keyNeededOf, markKeyNeeded, markSent } from "./failure";
 import { type Channel, ClientHost, type HostDeps, type Payload, type SubmitRequest, type Submitted, keyNeededWords } from "./host";
 import { appliedOf, handedOut } from "../test/handed-out";
-import { spelt } from "../test/named";
+import { channelOf, spelt } from "../test/named";
 
 const CHAIN = "c0ffee";
 /** The supervisor's own sentences (../supervisor.ts, the signing step), for the account `alice`: what the plugin is told. */
@@ -94,7 +94,7 @@ const made = () => {
     /** A page of `app` the host has attached: carried by Home, or at the app's own address. */
     const page = (app: string, at: "home" | "own address" = "home") => {
         const sent: Payload[] = [];
-        const channel: Channel = { app, ...(at === "own address" ? {} : { shell: "home" }), page: true, send: (p) => void sent.push(p) };
+        const channel: Channel = channelOf({ app, ...(at === "own address" ? {} : { shell: "home" }), page: true, send: (p) => void sent.push(p) });
         inner.channels.add(channel);
         return { channel, sent };
     };

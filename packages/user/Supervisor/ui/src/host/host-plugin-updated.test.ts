@@ -17,6 +17,7 @@ import type { HostCall, Outcome, Outside } from "./broker";
 import { type SocketRequest, socketCodec } from "./codec";
 import { type Channel, ClientHost, HELD_REASON, type HostDeps, type Payload, reloadWords, toHex } from "./host";
 import { memorySubscribed } from "./subscribed";
+import { channelOf } from "../test/named";
 
 const { record, field, list, nested, variant, bytes, fixedBytes, utf8, u8, u16, u32, u64, i64 } = psio;
 
@@ -208,7 +209,7 @@ const made = (user = "alice") => {
     /** A page of `app` (its channel, as the frame makes it for the app's own page). */
     const page = (app: string, over: Partial<Channel> = { page: true }) => {
         const said: Payload[] = [];
-        const channel: Channel = { app, ...over, send: (payload) => void (said.push(payload), told.push(`${app}: ${payload.kind}`)) };
+        const channel: Channel = channelOf({ app, ...over, send: (payload) => void (said.push(payload), told.push(`${app}: ${payload.kind}`)) });
         let calls = 0;
         const replies = () => said.flatMap((p) => (p.kind === "reply" ? [p.ok ? `${p.id} ok ${p.json}` : `${p.id} ${p.source} ${p.code ?? "-"} ${p.message}`] : []));
         return {

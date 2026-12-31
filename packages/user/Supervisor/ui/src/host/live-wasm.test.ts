@@ -14,7 +14,7 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { accountName, accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
-import { byNumber, writtenWith } from "../test/named";
+import { byNumber, channelOf, writtenWith } from "../test/named";
 import type { AppKeyRequest, AppKeySaid } from "./app-keys";
 import { memoryBackground } from "./background-store";
 import type { HostCall } from "./broker";
@@ -60,7 +60,7 @@ const made = (plugin: string, more: Partial<HostDeps> = {}) => {
     } as unknown as HostDeps);
     const page = async () => {
         const got: Payload[] = [];
-        const channel: Channel = { app: "board", send: (payload) => void got.push(payload) };
+        const channel: Channel = channelOf({ app: "board", send: (payload) => void got.push(payload) });
         host.attach(channel);
         for (let i = 0; i < 100 && !got.some((p) => p.kind === "state" && p.state.status === "live"); ++i) await turns();
         const of = <K extends Payload["kind"]>(kind: K) => got.filter((p): p is Extract<Payload, { kind: K }> => p.kind === kind);
@@ -320,7 +320,7 @@ describe.skipIf(!built)("sending in the background through the real supervisor.w
             log: () => undefined,
         } as unknown as HostDeps);
         const got: Payload[] = [];
-        const channel: Channel = { app: "board", shell: "home", page: true, send: (payload) => (got.push(payload), happened()) };
+        const channel: Channel = channelOf({ app: "board", shell: "home", page: true, send: (payload) => (got.push(payload), happened()) });
         host.attach(channel);
         await until(() => got.some((p) => p.kind === "state" && p.state.status === "live"));
         const of = <K extends Payload["kind"]>(kind: K) => got.filter((p): p is Extract<Payload, { kind: K }> => p.kind === kind);
@@ -380,7 +380,7 @@ describe.skipIf(!built)("sending in the background through the real supervisor.w
                 confirm: false,
                 app: "board",
                 origin: "board",
-                under: "board",
+                under: accountNumberFromString("board"),
                 background: { words: WORDS },
                 channel: h.channel,
             },
@@ -650,7 +650,7 @@ describe.skipIf(!built)("what a plugin's own actions answered, through the real 
             if (call.method === "submit") owns.push(callOf(call.packed!).submit.own);
             hostCall(call);
         };
-        const channel: Channel = { app: "board", send: (payload) => (got.push(payload), looks.splice(0).forEach((look) => look())) };
+        const channel: Channel = channelOf({ app: "board", send: (payload) => (got.push(payload), looks.splice(0).forEach((look) => look())) });
         host.attach(channel);
         await until(() => got.some((p) => p.kind === "state" && p.state.status === "live"));
         let last = 100;

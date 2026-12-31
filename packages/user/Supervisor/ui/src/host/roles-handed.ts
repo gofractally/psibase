@@ -34,9 +34,9 @@
 
 import { accountName } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import { methodName } from "../method-number";
-import { type Checked, type Joined, ownerOf, sameActions } from "./consent";
+import { type Checked, ownerOf, sameActions } from "./consent";
 import { whyNotHanded } from "./roles-submit";
-import { numbered, packTransaction, sentBy } from "./transaction";
+import { accountNumber, numbered, packTransaction, sentBy } from "./transaction";
 
 /** What a role's send is refused with where it is not what the door passed, or its list does not fit its actions. Reached by a fault only. */
 export const NOT_THE_CHECKED = "what was to be sent is not what was checked";
@@ -49,17 +49,37 @@ type Action = { service: string; method: string; data: Uint8Array };
 type Numbered = { service: bigint; method: bigint; data: Uint8Array };
 /** The transaction in the wire's form: what is read of it here. */
 export type SentInRole = { actions: readonly Action[]; under?: string | undefined; joined?: readonly { service?: unknown; how?: unknown }[]; evidence?: unknown[] };
-/** The transaction as the frame holds it (./consent.ts `HostTransaction`): what is read of it here. */
-export type Sent = Omit<SentInRole, "actions"> & { actions: readonly Numbered[] };
+/**
+ * The transaction as the frame holds it (./consent.ts `HostTransaction`): what is read of it here. Its actions, `under`
+ * and each joined service BY NUMBER, and how a service joined as the library numbers it (1 once, 2 standing).
+ */
+export type Sent = { actions: readonly Numbered[]; under?: bigint | undefined; joined?: readonly { service?: unknown; how?: unknown }[]; evidence?: unknown[] };
+
+/** How a service joined, on the wire: the library's number as its word. Another number is no word: `undefined`. */
+const HOW_WORD: Readonly<Record<number, string>> = { 1: "once", 2: "standing" };
 
 /**
- * NUMBERS -> THE WIRE: `t` with each action's service and method as the NAME ITS NUMBER SPELLS; or why nothing of it
- * is handed over (`no`: `NOT_SPELLED`). A NAME IS A TEXT THAT `sendOfWire` NUMBERS BACK (the codec has one text for
- * a number, so back to the very number) AND THAT IS NOT THE NUMBER'S OWN DIGITS:
+ * An account's number as the NAME IT SPELLS, for the wire; undefined where it spells none. A name is a text the codec
+ * numbers back to the very number: the `#` text of a number that is no name's, a numbered sub-account (`relay+255`)
+ * and no text at all are none.
+ */
+const spelled = (account: bigint): string | undefined => {
+    const name = accountName(account);
+    return accountNumber(name) === account ? name : undefined;
+};
+
+/**
+ * NUMBERS -> THE WIRE: `t` with each action's service and method, `under` and each joined service as the NAME ITS
+ * NUMBER SPELLS, and how each service joined as the wire's word (`once`, `standing`); or why nothing of it is handed
+ * over (`no`). A NAME IS A TEXT THAT `sendOfWire` NUMBERS BACK (the codec has one text for a number, so back to the
+ * very number) AND THAT IS NOT THE NUMBER'S OWN DIGITS:
  *   a service   the codec numbers a literal name and nothing else: the `#` text of a number that is no name's, a
  *               numbered sub-account (`relay+255`) and no text at all are refused by it, and so here;
  *   a method    the codec reads a method's `#` text back as its number, so that text is refused here by its first
  *               character; no text at all (the number 0) is refused by the codec.
+ * `under` and a joined service are services of the send's actions, and are held to the same: one that spells no name
+ * is `NOT_SPELLED`. What is no number at all, and a way of joining the library has no number for, is not what the
+ * door passed (`NOT_THE_CHECKED`: the door refuses both).
  */
 export const wireOfSend = (t: Sent): SentInRole | { no: string } => {
     const actions: Action[] = [];
@@ -74,7 +94,21 @@ export const wireOfSend = (t: Sent): SentInRole | { no: string } => {
         if (name.method.startsWith("#")) return { no: NOT_SPELLED };
         actions.push(name);
     }
-    return { ...t, actions };
+    let under: string | undefined;
+    if (t.under !== undefined) {
+        if (typeof t.under !== "bigint") return { no: NOT_THE_CHECKED };
+        under = spelled(t.under);
+        if (under === undefined) return { no: NOT_SPELLED };
+    }
+    const joined: { service: string; how: string }[] = [];
+    for (const one of t.joined ?? []) {
+        const how = typeof one?.how === "number" ? HOW_WORD[one.how] : undefined;
+        if (typeof one?.service !== "bigint" || how === undefined) return { no: NOT_THE_CHECKED };
+        const service = spelled(one.service);
+        if (service === undefined) return { no: NOT_SPELLED };
+        joined.push({ service, how });
+    }
+    return { actions, ...(under !== undefined ? { under } : {}), ...(t.joined !== undefined ? { joined } : {}), ...(t.evidence !== undefined ? { evidence: t.evidence } : {}) };
 };
 
 /**
@@ -88,8 +122,10 @@ export const sendOfWire = (actions: readonly Action[]): Numbered[] | { no: strin
         return { no: String((e as Error)?.message ?? e) };
     }
 };
+/** An app that joined, ON THE WIRE: its service by name, and how as the wire's word (`once`, `standing`). */
+type JoinedByName = { service: string; how: string };
 /** `by`: the app whose plugin added the action. `joined`: the apps other than the page's that added; none: the page's app's own send. */
-export type Handed = { actions: (Action & { by: string })[]; joined: Joined[] };
+export type Handed = { actions: (Action & { by: string })[]; joined: JoinedByName[] };
 
 /**
  * What of `t`, sent from a page of `page`, is handed to the dock; or why nothing is (`no`).
@@ -100,7 +136,7 @@ export const handedInRole = (t: SentInRole, page: string, passed: (actions: read
     const no = whyNotHanded(t);
     if (no) return { no };
     const all = t.actions.map((a) => ({ service: a.service, method: a.method, data: a.data.slice() }));
-    const joined: Joined[] = [];
+    const joined: JoinedByName[] = [];
     for (const one of t.joined ?? []) {
         if (typeof one?.service !== "string" || typeof one.how !== "string") return { no: NOT_THE_CHECKED };
         joined.push({ service: one.service, how: one.how });

@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 
 import type { Outcome, Outside } from "./broker";
 import { type Channel, ClientHost, type HostDeps, MAX_LIVE_PER_PAGE, type Payload } from "./host";
+import { channelOf } from "../test/named";
 
 const turns = () => new Promise((r) => setTimeout(r, 0));
 const none = (more: Partial<Outcome> = {}): Outcome => ({ error: null, request: 0, hostCalls: [], outside: [], log: [], nextDeadline: 0, ...more });
@@ -43,7 +44,7 @@ const made = () => {
     /** A page of `app`, attached, whose app's plugin is started (of `there`: whether it has one). */
     const page = (app: string, there: boolean | Promise<boolean> = true) => {
         const got: Payload[] = [];
-        const channel: Channel = { app, send: (payload) => void got.push(payload) };
+        const channel: Channel = channelOf({ app, send: (payload) => void got.push(payload) });
         inner.plugins.set(app, Promise.resolve(there));
         inner.channels.add(channel);
         return { channel, got };

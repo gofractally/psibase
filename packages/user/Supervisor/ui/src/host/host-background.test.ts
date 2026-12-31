@@ -17,7 +17,7 @@ import { type Channel, ClientHost, type HostDeps, type Payload, type SubmitReque
 import { accountNumber, methodNumber } from "./transaction";
 import { accountName } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import { type Account, type WrittenHostCall, type WrittenSend, appliedOf, handedOut } from "../test/handed-out";
-import { spelt } from "../test/named";
+import { channelOf, spelt } from "../test/named";
 
 const CHAIN = "c0ffee";
 /** The host's clock at the start (ms). */
@@ -95,7 +95,7 @@ const made = (options: { user?: string; told?: string; store?: BackgroundStore |
     const page = (app: string, change: Partial<Channel> = {}, at: "dock" | "own address" = "dock") => {
         const sent: Payload[] = [];
         const told: (() => void)[] = [];
-        const channel: Channel = { app, ...(at === "dock" ? { shell: "home" } : {}), page: true, send: (p) => (sent.push(p), told.splice(0).forEach((run) => run())), ...change };
+        const channel: Channel = channelOf({ app, ...(at === "dock" ? { shell: "home" } : {}), page: true, send: (p) => (sent.push(p), told.splice(0).forEach((run) => run())), ...change });
         if (channel.page !== true) delete channel.page;
         inner.channels.add(channel);
         const of = <K extends Payload["kind"]>(kind: K) => sent.filter((p): p is Extract<Payload, { kind: K }> => p.kind === kind);
@@ -164,14 +164,14 @@ describe("A TRANSACTION IS READ FROM ITS ONE PACKED RECORD, each account and met
         expect((await h.answerTo(h.callIn(ex.channel, 9, "submit", send("ex", "setPrice")))).method).toBe("applied");
         expect(h.submitted[1].actions.map((a) => [a.service, a.method])).toEqual([[accountNumber("ex"), methodNumber("setprice")]]);
     });
-    // THE FAULT: what the check reads as a name is written by the text of the record's number for the page's own app
-    // too: an app numbered by a hash is then no app to the check, and what its own plugin sends in the background is refused.
-    it("an app numbered by a hash sends in the background as any app does: `under` is its own number, handed on under the page's own name", async () => {
+    // THE FAULT: `under` is asked whether its number spells an app's name before it is compared with the page's own
+    // number: an app numbered by a hash is then no app to the check, and what its own plugin sends in the background is refused.
+    it("an app numbered by a hash sends in the background as any app does: `under` is its own number, compared with the page's and handed on as that number", async () => {
         const h = made();
         await h.store!.set(CHAIN, "alice", LONG, true, REASON);
         const p = h.page(LONG);
         const id = h.call("submit", undefined, { from: LONG, app: LONG, origin: LONG, under: LONG, joined: [], permission: WORDS, send: send(LONG, "cancel") });
-        expect([await h.answerTo(id), h.submitted.map((s) => [s.channel === p.channel, s.under, s.background])]).toEqual([{ method: "applied", value: { block: { number: 12, id: "" } } }, [[true, LONG, { words: WORDS }]]]);
+        expect([await h.answerTo(id), h.submitted.map((s) => [s.channel === p.channel, s.under, s.background])]).toEqual([{ method: "applied", value: { block: { number: 12, id: "" } } }, [[true, accountNumber(LONG), { words: WORDS }]]]);
     });
     // THE FAULT: a method that is none is handed on to be signed; or it is refused in another place's words.
     it("a method that is none (the number 0) is refused in the host's words and nothing is handed on: for a page's send, and for one no page asked for (said as every refusal of such a one is)", async () => {
@@ -242,7 +242,7 @@ describe("A TRANSACTION NO PAGE ASKED FOR: sent in the background only by the ru
         // Signed through the app's open page, marked with the words, and as the broker said it: nobody is asked.
         expect(sent.channel).toBe(h.p.channel);
         expect(sent.background).toEqual({ words: WORDS });
-        expect({ app: sent.app, origin: sent.origin, under: sent.under, confirm: sent.confirm }).toEqual({ app: "ex", origin: "ex", under: "ex", confirm: false });
+        expect({ app: sent.app, origin: sent.origin, under: sent.under, confirm: sent.confirm }).toEqual({ app: "ex", origin: "ex", under: accountNumber("ex"), confirm: false });
         // (Each action is its two numbers by now: read here by what they spell.)
         expect(sent.actions.map((a) => [spelt(a).service, spelt(a).method, [...a.data]])).toEqual([["ex", "cancel", [1, 2, 3]], ["ex", "cancel", [1, 2, 3]]]);
     });
@@ -446,7 +446,7 @@ describe("EVERY TRANSACTION SENT IN THE BACKGROUND IS TOLD TO THE PERSON, ONCE, 
         wait.applied();
         expect((await h.answerTo(id)).method).toBe("applied");
         expect(h.p.of("dock-background-acted")).toEqual([acted(true, { at: T0 + 4000 })]);
-        for (const other of rest) expect(other.of("dock-background-acted"), `${other.channel.app} ${JSON.stringify(other.channel)}`).toEqual([]);
+        for (const other of rest) expect(other.of("dock-background-acted"), `${other.channel.app} ${JSON.stringify({ shell: other.channel.shell, page: other.channel.page })}`).toEqual([]);
         // A second one is told as a second one.
         h.clock.now = T0 + 9000;
         await h.answerTo(h.call("submit", tx("ex"), UNDER));

@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { type Channel, type ClientHost, type Payload, type SubmitRequest, type Submitted, pageThatAsked, validApp } from "./host";
 import { type FromHost, type Port, type ToHost, remoteHost, serveHost } from "./remote";
-import { byNumber } from "../test/named";
+import { byNumber, channelOf } from "../test/named";
 
 /** Two ends that deliver to each other in order, a turn later (as ports do). */
 const pair = () => {
@@ -95,7 +95,7 @@ const setup = (stillTaken?: Parameters<typeof serveHost>[3]) => {
     };
     const page = (app: string) => {
         const got: Payload[] = [];
-        return { channel: { app, send: (p: Payload) => void got.push(p) } as Channel, got };
+        return { channel: channelOf({ app, send: (p: Payload) => void got.push(p) }), got };
     };
     /** The host's own channel object for the n-th page attached. */
     const hostChannel = (n: number) => fake.attached[n];
@@ -116,7 +116,7 @@ describe("an app's name", () => {
 });
 
 describe("who a transaction is signed for", () => {
-    const channel = (app: string) => ({ app, send: () => undefined }) as Channel;
+    const channel = (app: string) => channelOf({ app, send: () => undefined });
     const open = (...calls: [number, Channel][]) => new Map(calls.map(([n, c]) => [n, { channel: c }]));
     it("is the page whose own open call is at the root, also when another page of the app has a call open", () => {
         const [a, b] = [channel("tokens"), channel("tokens")];
@@ -203,7 +203,7 @@ describe("a shared host", () => {
         const s = setup();
         s.frame(hello("alice", "lock-a")).host.attach(s.page("tokens").channel);
         await turns();
-        const stranger = { app: "tokens", send: () => undefined } as Channel;
+        const stranger = channelOf({ app: "tokens", send: () => undefined });
         await expect(s.fake().services.submit(request(stranger))).rejects.toThrow(/is gone/);
     });
 

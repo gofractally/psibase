@@ -24,6 +24,7 @@ import type { HostCall } from "./broker";
 import { KIND_UI } from "./codec";
 import { type Channel, ClientHost, type HostDeps, toHex } from "./host";
 import { memorySubscribed } from "./subscribed";
+import { channelOf } from "../test/named";
 
 const turns = () => new Promise((r) => setTimeout(r, 5));
 
@@ -101,7 +102,7 @@ const made = () => {
         sockets[sockets.length - 1].onmessage!({ data });
     };
     /** A page of `app`. */
-    const page = (app: string): Channel => ({ app, page: true, send: () => undefined });
+    const page = (app: string): Channel => channelOf({ app, page: true, send: () => undefined });
     return { host, call, said, page, sockets, replies };
 };
 

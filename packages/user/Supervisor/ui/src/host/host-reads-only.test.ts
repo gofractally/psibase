@@ -22,7 +22,7 @@ import type { OutsideRequest, OutsideResponse } from "./outside";
 import { memoryOutside } from "./outside-store";
 import { accountNumber as n, packSetAppPath } from "./transaction";
 import { type WrittenHostCall, appliedOf, handedOut } from "../test/handed-out";
-import { spelt } from "../test/named";
+import { channelOf, spelt } from "../test/named";
 
 const CHAIN = "c0ffee";
 // WHO IS SIGNED IN: a name whose number reads back as the name, and one whose number is a hash of it (the tree's own
@@ -163,7 +163,7 @@ const made = (person: string) => {
     /** A channel the host has attached, whose app's plugin is started; what it was sent. */
     const channel = (app: string, as: Partial<Channel>) => {
         const sent: Payload[] = [];
-        const made: Channel = { app, ...as, send: (payload) => void sent.push(payload) };
+        const made: Channel = channelOf({ app, ...as, send: (payload) => void sent.push(payload) });
         inner.plugins.set(app, Promise.resolve(true));
         inner.channels.add(made);
         return { channel: made, sent };

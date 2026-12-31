@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 
 import type { HostCall, Outcome, Outside } from "./broker";
 import { type Channel, ClientHost, type HostDeps, type Payload } from "./host";
+import { channelOf } from "../test/named";
 
 const turns = () => new Promise((r) => setTimeout(r, 0));
 const none = (more: Partial<Outcome> = {}): Outcome => ({ error: null, request: 0, hostCalls: [], outside: [], log: [], nextDeadline: 0, ...more });
@@ -37,7 +38,7 @@ const made = () => {
     inner.broker = broker;
     const page = (app: string) => {
         const got: Payload[] = [];
-        const channel: Channel = { app, send: (payload) => void got.push(payload) };
+        const channel: Channel = channelOf({ app, send: (payload) => void got.push(payload) });
         inner.plugins.set(app, Promise.resolve(true));
         inner.channels.add(channel);
         return { channel, got };
