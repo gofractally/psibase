@@ -2135,8 +2135,9 @@ psibase_service_form_module(Producers
     TARGET PRODUCERS_TARGET
     UI_EVENTS PRODUCERS_UI_EVENTS
 )
-# Its query service is Rust too (the crate beside the service's): pql and
-# nothing else. The package carries the schema of its queries as text.
+# Its query service is Rust too (the crate beside the service's): pql, and
+# the page for an address of its own. The package carries the schema of its
+# queries as text.
 cargo_psibase_service(ProducersQueryRust
     MANIFEST packages/system/Producers/query-service/Cargo.toml
     CRATE r-producers
