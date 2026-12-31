@@ -2,9 +2,13 @@
 //! test's own program is NOT psicl, so it is "another program of the same
 //! user that opens the socket itself".
 //!
+//! It is told WHICH OF THE PROCESS'S REASONS turned it away (its program
+//! is another file than the process's own), in that reason's one sentence.
+//!
 //! FAULTS CAUGHT: the peer's program not looked at in `serve` (the check
 //! taken out of the accept loop, or made to say yes: this program is then
-//! answered); every peer refused (psicl itself is then refused too).
+//! answered); every peer refused (psicl itself is then refused too); the
+//! peer told the standing words with no reason.
 //! What it does NOT show: that a program which RUNS psicl is stopped. It
 //! is not; the lock is the bar. Nor what Linux says of an undumpable
 //! peer: this test's program is dumpable, on every system.
@@ -14,6 +18,7 @@
 //!
 //! It needs `vault.wasm` beside the psicl that cargo built, or named by
 //! `PSICL_VAULT_WASM` (rust/psicl/dev-build.sh makes it).
+use psio::{PsszPack, PsszUnpack};
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -21,6 +26,17 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 const PSICL: &str = env!("CARGO_BIN_EXE_psicl");
+
+/// The vault process's answer, as it packs it.
+#[derive(Default, PsszPack, PsszUnpack)]
+struct Answer {
+    error: Option<String>,
+    text: String,
+    bytes: Vec<u8>,
+    names: Vec<String>,
+    flag: bool,
+    version: Option<u32>,
+}
 
 /// The process is ended, and the test's home taken away file by file (nothing is removed by a tree), whatever the test does.
 struct Served(Child, PathBuf);
@@ -92,10 +108,15 @@ fn the_vault_process_refuses_a_program_that_is_not_psicl_and_answers_psicl() {
         .expect("the vault process said nothing to a program that is not psicl");
     let mut answer = vec![0u8; u32::from_le_bytes(length) as usize];
     stream.read_exact(&mut answer).unwrap();
-    let said = String::from_utf8_lossy(&answer);
-    assert!(
-        said.contains("the vault process answers psicl only"),
-        "another program was answered: {said}"
+    // WHICH OF ITS REASONS IS SAID, in the one sentence a vault process has for a program that is another
+    // file than its own: the standing words, the reason, and nothing more (no path, no pid: the log has
+    // those, below).
+    let answer: Answer =
+        psio::from_pssz(&answer).expect("what the vault process wrote is an answer");
+    assert_eq!(
+        answer.error.as_deref(),
+        Some("the vault process answers psicl only: the program that asked is not this process's program file"),
+        "another program was answered, or told something else"
     );
     // And nothing more comes: the connection is closed.
     assert_eq!(

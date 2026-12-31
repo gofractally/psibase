@@ -59,7 +59,7 @@ fn psicl_vault_stop_fails_in_words_where_the_vault_process_refuses_the_stop() {
         let mut stop = vec![0u8; u32::from_le_bytes(length) as usize];
         let _ = stream.read_exact(&mut stop);
         let refusal = psio::to_pssz(&Answer {
-            error: Some("the vault process answers psicl only".to_string()),
+            error: Some("the vault process answers psicl only: the program that asked is not this process's program file".to_string()),
             // (The stop's answer is taken whatever its version.)
             version: Some(2),
             ..Answer::default()
@@ -75,17 +75,17 @@ fn psicl_vault_stop_fails_in_words_where_the_vault_process_refuses_the_stop() {
         .stdin(Stdio::null())
         .output()
         .unwrap();
-    let said = String::from_utf8_lossy(&stopped.stderr).to_string();
+    // (What it says, whole: psicl's own words for the sentence the process wrote, and what ends such a process.)
     assert_eq!(
         (
             stopped.status.code(),
             String::from_utf8_lossy(&stopped.stdout).as_ref(),
-            said.starts_with(
-                "psicl: the vault process did not end: it still runs (pid 4242), and its keys are as they were. It refused the stop (\"the vault process answers psicl only\")"
-            ),
-            said.contains("locked"),
+            String::from_utf8_lossy(&stopped.stderr).as_ref(),
         ),
-        (Some(1), "", true, false),
-        "{said}"
+        (
+            Some(1),
+            "",
+            "psicl: the vault process did not end: it still runs (pid 4242), and its keys are as they were. It refused the stop: a vault process answers only the psicl program file that started it, and this psicl is another file (another build, or a psicl that an update put into another folder). End it with the psicl that started it (`vault stop`), or end the process 4242 itself. The keys' files stay\n"
+        )
     );
 }
