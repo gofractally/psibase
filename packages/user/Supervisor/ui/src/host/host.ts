@@ -3494,7 +3494,16 @@ export class ClientHost {
                 passing.push([id, held.pass]);
             }
         // (Each if it is still waited for when its turn comes: a plugin that is answered may let go of another in the same turn.)
-        for (const [id, pass] of passing) if (this.passedOn.has(id)) pass();
+        let next = 0;
+        try {
+            for (; next < passing.length; ++next) if (this.passedOn.has(passing[next][0])) passing[next][1]();
+        } finally {
+            // A PASS THAT THROWS (in the turn where the call it replaced is failed: the plugin's module traps, or a
+            // channel's send throws) STOPS THE PASSING ON, AND THOSE AFTER IT ARE HELD AGAIN, as they were: each that
+            // is still waited for goes back with what passes it on, and the person's next moment passes it on. Left
+            // as passed on, it is never sent, and the app's pages are told "not live" for as long as the host lives.
+            for (const [id, pass] of passing.slice(next + 1)) if (this.passedOn.delete(id)) this.held.set(id, { app, pass });
+        }
         this.saysHeld();
     }
 

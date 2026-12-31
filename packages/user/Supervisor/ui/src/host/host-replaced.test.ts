@@ -874,6 +874,23 @@ describe("what ends an app's record of subscriptions that came to nothing", () =
         expect([h.asked(), held(h), answersOf(h, same), answersOf(h, second)]).toEqual([[2, 4, 3], [], ["the list, again"], []]);
     });
 
+    it("A PASS THAT THROWS IN THE MOMENT'S OWN TURN DOES NOT LOSE THE CALLS AFTER IT: three calls are held; the first that is passed on takes the place of the kept one, and what the plugin does on hearing of that throws. The first was sent; the two after it are held again, in their order, and the page is still told that updates are on hold. The person's next moment passes them on, and the last is answered", async () => {
+        const h = made();
+        const { view, wider } = await rowThenWider(h, KEPT_MS, true);
+        const second = h.call("subscribe", LIST);
+        const third = h.call("subscribe", LIST);
+        h.plugin.heard = (reply) => {
+            // (At the kept one's end. What it throws comes up through the pass that sent the first.)
+            if (reply.id === wider && reply.method === "error") throw new Error("the plugin's module trapped");
+        };
+        await h.pass(999);
+        expect(() => h.host.pageFront(view.channel)).toThrow("the plugin's module trapped");
+        const thrown = [h.asked(), held(h), view.states().at(-1)];
+        h.host.pageFront(view.channel);
+        h.answers(6, 11, "the list, again");
+        expect([thrown, h.asked(), held(h), answersOf(h, third)]).toEqual([[[2, 4, 3], [second, third], "not live: updates are on hold: act here after a short wait"], [2, 4, 3, 5, 6], [], ["the list, again"]]);
+    });
+
     it("THE NODE NO LONGER KEEPS THE BLOCKS SINCE ITS ANSWER, another of the socket's ends: one that was answered after the record and kept ends the record then too, its call is failed in the socket's words, and the row's query asked again is asked of the node at once", async () => {
         const h = made();
         const { at, wider, sub } = await rowThenWider(h, KEPT_MS);
