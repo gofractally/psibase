@@ -1,6 +1,6 @@
 // @vitest-environment node
-// A KEPT KEY'S PLAIN DATA IS ONE PACKED RECORD, AND A RECORD THAT DOES NOT OPEN IS NOT A KEY (keystore.ts `seal`,
-// `unseal`, `opened`).
+// A KEPT KEY'S PLAIN DATA IS ONE PACKED RECORD, AND WHAT A RECORD SAYS AT ITS OPENING DECIDES WHAT BECOMES OF IT
+// (keystore.ts `seal`, `unseal`, `opened`).
 //
 // The store is the real one over a stand-in for the browser's database (browser.testkit.ts), and keys are kept and
 // read by the real functions. The two signing keys are made up for tests, one on each curve: the ones
@@ -11,9 +11,15 @@
 //     of the three readers of a kept record, each curve;
 //   - THE FORM, FROM OUTSIDE: a record this test seals itself, with the format library's types and under the label
 //     that names the form, is a key the store signs with;
-//   - A RECORD THAT DOES NOT OPEN (another label, another key, a changed byte, plain data that is not the record) IS
-//     REMOVED as it is read, and the reader answers what it answers where no key is kept;
-//   - A STORE THAT FAILS removes nothing: the failure is the call's.
+//   - A RECORD THAT SAYS ITSELF THAT IT IS NO KEY IS REMOVED as it is read, and the reader answers what it answers
+//     where no key is kept: one the browser refuses to open (another label, another key, another record's id, a
+//     changed byte), and one that opens and whose plain data the format's reader refuses;
+//   - A RECORD OF A CURVE THIS BUILD DOES NOT KNOW STAYS IN THE STORE, and each reader answers as where no key is kept;
+//   - WHATEVER ELSE IS THROWN AT THE OPENING IS THE CALL'S OWN FAILURE, and nothing is removed: another error of the
+//     browser's `decrypt`, another error of the format's reader, a store that cannot be reached;
+//   - WHERE THE VAULT IS HANDED THE SECRET ITSELF, WHAT IT KEEPS IS SEALED FROM THAT SECRET (`keepGivenKey`,
+//     `keepBroughtKey`): kept over a record, whether or not that record opens, the key signs at once, and the record
+//     keeps what else it says.
 import { readFileSync } from "node:fs";
 
 import { bytesToHex, concatBytes, hexToBytes } from "@noble/hashes/utils";
@@ -73,7 +79,10 @@ beforeEach(async () => {
     vi.stubGlobal("fetch", async () => new Response(JSON.stringify(hex(CHAIN))));
     await load(true);
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+});
 
 /** How `run` ended: what it answered, or the code, the words and the detail it was refused with. */
 const ending = (run: Promise<unknown>) =>
@@ -81,8 +90,10 @@ const ending = (run: Promise<unknown>) =>
         (answered) => ({ answered }),
         (e: { code?: unknown; message?: unknown; detail?: unknown }) => ({ code: e.code, message: e.message, detail: e.detail }),
     );
-/** The recorded digest signed by the key store, asked as Supervisor's `host` asks it (`ks/sign`); `epochs`: where the frame's storage is kept apart. */
-const signed = (curve: Curve, epochs?: Record<string, number>) => ending(answer("host", "host", { op: "ks/sign", digest: bytes(recorded[curve].digest), publicKey: publicSpki(keyOf(curve)) } as never, epochs));
+/** The recorded digest asked to be signed by the key store, as Supervisor's `host` asks it (`ks/sign`); `epochs`: where the frame's storage is kept apart. */
+const asked = (curve: Curve, epochs?: Record<string, number>) => answer("host", "host", { op: "ks/sign", digest: bytes(recorded[curve].digest), publicKey: publicSpki(keyOf(curve)) } as never, epochs);
+/** And how that ended. */
+const signed = (curve: Curve, epochs?: Record<string, number>) => ending(asked(curve, epochs));
 
 const V1 = "psibase/vault/keystore/v1";
 const V2 = "psibase/vault/keystore/v2";
@@ -138,22 +149,34 @@ describe("THE FORM, FROM OUTSIDE: the label `psibase/vault/keystore/v2` and the 
         ["k1", 1],
         ["r1", 2],
     ] as const)("a record sealed here under the origin's key, the curve %s written as %i, is a key the store signs with", async (curve, number) => {
-        const id = idOf(curve);
-        rows.set(id, { id, ...(await sealedAs(await originKey(), V2, id, packedForm(number, keyOf(curve).secret))) });
+        const at = idOf(curve);
+        rows.set(at, { id: at, ...(await sealedAs(await originKey(), V2, at, packedForm(number, keyOf(curve).secret))) });
         expect(await signed(curve)).toEqual({ answered: { signature: signatureOf(curve) } });
     });
 });
 
-describe("A RECORD THAT DOES NOT OPEN IS NOT A KEY: it is removed as it is read, and the answer is the one for a key that is not kept", () => {
-    const id = idOf("k1");
-    const secret = keyOf("k1").secret;
-    /** Records under the k1 key's id that do not open, each by what makes it so: sealed under `origin`, the origin's own key, or not. */
-    const NOT_OPENING: [string, (origin: CryptoKey) => Promise<{ iv: Uint8Array; data: Uint8Array }>][] = [
+/** The id of the k1 key's record, and that key's secret. */
+const id = idOf("k1");
+const secret = keyOf("k1").secret;
+/** What `ks/sign` is answered for the k1 key WHERE NO KEY IS KEPT: the code that has the caller ask for the key again, and no more than the public key's name. */
+const NO_KEY = { code: "no-key", message: `no key is kept for the public key ${idOfPrivate(keyOf("k1"))}`, detail: { publicKey: idOfPrivate(keyOf("k1")) } };
+/** An account's own record under the k1 key's id, placed in the storage: bob's, on this chain, at epoch 3, `plain` sealed under a key of the record's own and bound to `label`. */
+const ownRecord = async (label: string, plain: Uint8Array) => {
+    const key = await sealingKey();
+    const placed = { id, account: "bob", chain: hex(CHAIN), key, epoch: 3, ...(await sealedAs(key, label, id, plain)) };
+    rows.set(id, placed);
+    return placed;
+};
+
+it("WHERE NO KEY IS KEPT, `ks/sign` is answered `no-key` with the public key's name and no more: the answer the cases below hold a record's to", async () => {
+    expect(await signed("k1")).toEqual(NO_KEY);
+});
+
+describe("A RECORD THAT SAYS ITSELF THAT IT IS NO KEY is removed as it is read, and the answer is the one for a key that is not kept", () => {
+    type Sealing = (origin: CryptoKey) => Promise<{ iv: Uint8Array; data: Uint8Array }>;
+    /** Records under the k1 key's id THE BROWSER REFUSES TO OPEN, each by what makes it so: sealed under `origin`, the origin's own key, or not. */
+    const BROWSER_REFUSES: [string, Sealing][] = [
         ["the form the label `v1` names: JSON text with the secret as hex, bound to that label", async (origin) => sealedAs(origin, V1, id, textForm(keyOf("k1")))],
-        ["that JSON text under this form's label", async (origin) => sealedAs(origin, V2, id, textForm(keyOf("k1")))],
-        ["the packed record with a byte after it", async (origin) => sealedAs(origin, V2, id, concatBytes(packedForm(1, secret), Uint8Array.of(0)))],
-        ["the packed record cut short by a byte", async (origin) => sealedAs(origin, V2, id, packedForm(1, secret).subarray(0, -1))],
-        ["a curve's number the vault does not know (3)", async (origin) => sealedAs(origin, V2, id, packedForm(3, secret))],
         ["this form, sealed under another key than the origin's", async () => sealedAs(await sealingKey(), V2, id, packedForm(1, secret))],
         ["this form, sealed for another record's id", async (origin) => sealedAs(origin, V2, idOf("r1"), packedForm(1, secret))],
         [
@@ -165,21 +188,28 @@ describe("A RECORD THAT DOES NOT OPEN IS NOT A KEY: it is removed as it is read,
             },
         ],
     ];
+    /** Records that open, sealed under the origin's key and this form's label, WHOSE PLAIN DATA THE FORMAT'S READER REFUSES. */
+    const READER_REFUSES: [string, Sealing][] = [
+        ["JSON text with the secret as hex", async (origin) => sealedAs(origin, V2, id, textForm(keyOf("k1")))],
+        ["the packed record with a byte after it", async (origin) => sealedAs(origin, V2, id, concatBytes(packedForm(1, secret), Uint8Array.of(0)))],
+        ["the packed record cut short by a byte", async (origin) => sealedAs(origin, V2, id, packedForm(1, secret).subarray(0, -1))],
+    ];
+    /** `ks/sign` for the k1 key over the record `sealed` makes, and whether the record is there afterwards. */
+    const signedOver = async (sealed: Sealing) => {
+        rows.set(id, { id, ...(await sealed(await originKey())) });
+        return { said: await signed("k1"), kept: rows.has(id) };
+    };
 
-    it.each(NOT_OPENING)("`ks/sign`, %s: answered as for a key that was never kept, and the record is gone", async (_what, sealed) => {
-        const origin = await originKey();
-        const neverKept = await signed("k1");
-        rows.set(id, { id, ...(await sealed(origin)) });
-        expect({ said: await signed("k1"), kept: rows.has(id) }).toEqual({ said: neverKept, kept: false });
-        // (What a key that was never kept is answered: the code that has the caller ask for the key again, and no more than the public key's name.)
-        expect(neverKept).toEqual({ code: "no-key", message: `no key is kept for the public key ${idOfPrivate(keyOf("k1"))}`, detail: { publicKey: idOfPrivate(keyOf("k1")) } });
+    it.each(BROWSER_REFUSES)("`ks/sign`, THE BROWSER REFUSES TO OPEN IT, %s: answered as where no key is kept, and the record is gone", async (_what, sealed) => {
+        expect(await signedOver(sealed)).toEqual({ said: NO_KEY, kept: false });
     });
 
-    /** An account's own record under the k1 key's id, in the form the label `v1` names: bob's, on this chain, at epoch 3, sealed under a key of the record's own. */
-    const ownInTextForm = async () => {
-        const key = await sealingKey();
-        rows.set(id, { id, account: "bob", chain: hex(CHAIN), key, epoch: 3, ...(await sealedAs(key, V1, id, textForm(keyOf("k1")))) });
-    };
+    it.each(READER_REFUSES)("`ks/sign`, THE FORMAT'S READER REFUSES ITS PLAIN DATA, %s: answered as where no key is kept, and the record is gone", async (_what, sealed) => {
+        expect(await signedOver(sealed)).toEqual({ said: NO_KEY, kept: false });
+    });
+
+    /** An account's own record in the form the label `v1` names. */
+    const ownInTextForm = () => ownRecord(V1, textForm(keyOf("k1")));
 
     it("the statement's signer (`signAsAccount`), an account's own record in the form the label `v1` names: nothing, as where no key is kept for the account, and the record is gone", async () => {
         await ownInTextForm();
@@ -224,9 +254,117 @@ describe("A RECORD THAT DOES NOT OPEN IS NOT A KEY: it is removed as it is read,
     });
 });
 
+describe("A RECORD THAT OPENS AND READS, OF A CURVE THIS BUILD DOES NOT KNOW (the number 3), STAYS IN THE STORE, and each reader answers as where no key is kept", () => {
+    const unknownCurve = () => packedForm(3, secret);
+
+    it("`ks/sign`: answered as where no key is kept, and the record is still there, unchanged", async () => {
+        const placed = { id, ...(await sealedAs(await originKey(), V2, id, unknownCurve())) };
+        rows.set(id, placed);
+        expect({ said: await signed("k1"), left: rows.get(id) }).toEqual({ said: NO_KEY, left: placed });
+    });
+
+    it("the statement's signer (`signAsAccount`), an account's own record: nothing, and the record is still there, unchanged", async () => {
+        const placed = await ownRecord(V2, unknownCurve());
+        expect({ said: await ending(keystore.signAsAccount("bob", bytes(recorded.k1.digest))), left: rows.get(id) }).toEqual({ said: { answered: undefined }, left: placed });
+    });
+
+    it("the one that reads a key out for a frame of the vault's (`signingKeyForGrant`), the same record: nothing, and the record is still there, unchanged", async () => {
+        const placed = await ownRecord(V2, unknownCurve());
+        expect({ said: await ending(keystore.signingKeyForGrant("bob", { bob: 3 })), left: rows.get(id) }).toEqual({ said: { answered: undefined }, left: placed });
+    });
+});
+
+describe("WHATEVER ELSE IS THROWN AT THE OPENING IS THE CALL'S OWN FAILURE: it goes up as it is, nothing is removed, and the key signs once the fault is gone", () => {
+    /** The very thing `run` was refused with; nothing where it answered. */
+    const thrownBy = (run: Promise<unknown>) =>
+        run.then(
+            () => undefined,
+            (e: unknown) => e,
+        );
+    /** `ks/sign` for the k1 key, kept a moment ago, while `fault` is thrown once at the opening: whether what went up is `fault` itself, whether the record is there, and the next `ks/sign`. */
+    const signedThrough = async (fault: unknown) => {
+        const thrown = await thrownBy(asked("k1"));
+        return { wentUp: thrown === fault, kept: rows.has(id), after: await signed("k1") };
+    };
+    const UNTOUCHED = { wentUp: true, kept: true, after: { answered: { signature: signatureOf("k1") } } };
+
+    it("the browser's `decrypt` fails with another error than its refusal to open (an `InvalidAccessError`)", async () => {
+        await keystore.keepGivenKey(pemOf(keyOf("k1")));
+        const fault = new DOMException("the key is not one for this", "InvalidAccessError");
+        vi.spyOn(crypto.subtle, "decrypt").mockRejectedValueOnce(fault);
+        expect(await signedThrough(fault)).toEqual(UNTOUCHED);
+    });
+
+    it("the format's reader fails with another error than its refusal of the bytes (a `PsszError` of the kind `internal`)", async () => {
+        await keystore.keepGivenKey(pemOf(keyOf("k1")));
+        // (The library as the key store holds it now: the modules were loaded anew for this test.)
+        const [{ TypeDef }, { PsszError }] = [await import("../../../../../external/psio/js/src/types"), await import("../../../../../external/psio/js/src/pssz")];
+        const fault = new PsszError("internal", "TypeError: the reader itself failed");
+        vi.spyOn(TypeDef.prototype, "decode").mockImplementationOnce(() => {
+            throw fault;
+        });
+        expect(await signedThrough(fault)).toEqual(UNTOUCHED);
+    });
+});
+
+describe("WHERE THE VAULT IS HANDED THE SECRET ITSELF, WHAT IT KEEPS IS SEALED FROM THAT SECRET: the next `ks/sign` signs, and the record keeps what else it says", () => {
+    const pem = pemOf(keyOf("k1"));
+    const SIGNS = { answered: { signature: signatureOf("k1") } };
+    /** What the k1 key's record says now besides its sealed data, and what `ks/sign` is answered next. */
+    const afterwards = async () => {
+        const { iv: _iv, data: _data, ...members } = rows.get(id) as Record<string, unknown>;
+        return { members, signed: await signed("k1") };
+    };
+
+    describe("OVER AN ACCOUNT'S OWN RECORD THAT DOES NOT OPEN: bob's, kept at epoch 3 under a key of the record's own, in the form the label `v1` names", () => {
+        const OWN = { id, account: "bob", chain: hex(CHAIN), key: expect.any(CryptoKey), epoch: 3 };
+        beforeEach(async () => void (await ownRecord(V1, textForm(keyOf("k1")))));
+
+        it("the same key handed in (`keepGivenKey`): it signs, and the record is bob's own as before, with its own key", async () => {
+            await keystore.keepGivenKey(pem);
+            expect(await afterwards()).toEqual({ members: OWN, signed: SIGNS });
+        });
+
+        it("the same key brought in for that account (`keepBroughtKey`): it signs, and the record is bob's own as before, nobody added", async () => {
+            await keystore.keepBroughtKey("bob", pem, 5);
+            expect(await afterwards()).toEqual({ members: OWN, signed: SIGNS });
+        });
+
+        it("the same key brought in for another account (`keepBroughtKey`): it signs, and the record is bob's own as before and names the other", async () => {
+            await keystore.keepBroughtKey("carol", pem, 5);
+            expect(await afterwards()).toEqual({ members: { ...OWN, broughtFor: [{ account: "carol", epoch: 5 }] }, signed: SIGNS });
+        });
+    });
+
+    describe("OVER AN ACCOUNT'S OWN RECORD THAT OPENS: bob's, kept at epoch 3 apart from its vault, and brought in for carol at epoch 4", () => {
+        const OWN = { id, account: "bob", chain: hex(CHAIN), key: expect.any(CryptoKey), epoch: 3, apart: true, broughtFor: [{ account: "carol", epoch: 4 }] };
+        beforeEach(async () => {
+            await keystore.keepAccountKey("bob", keyOf("k1"), 3, true);
+            await keystore.keepBroughtKey("carol", pem, 4);
+        });
+
+        it("the same key handed in (`keepGivenKey`): every other member is the one it had, and it signs", async () => {
+            await keystore.keepGivenKey(pem);
+            expect(await afterwards()).toEqual({ members: OWN, signed: SIGNS });
+        });
+
+        it("the same key brought in for that account (`keepBroughtKey`): every other member is the one it had, its epoch too, and it signs", async () => {
+            await keystore.keepBroughtKey("bob", pem, 9);
+            expect(await afterwards()).toEqual({ members: OWN, signed: SIGNS });
+        });
+
+        it("the same key brought in for a third account (`keepBroughtKey`): every other member is the one it had, the third is named too, and it signs", async () => {
+            await keystore.keepBroughtKey("dave", pem, 6);
+            expect(await afterwards()).toEqual({
+                members: { ...OWN, broughtFor: [...OWN.broughtFor, { account: "dave", epoch: 6 }] },
+                signed: SIGNS,
+            });
+        });
+    });
+});
+
 describe("A STORE THAT CANNOT BE REACHED REMOVES NOTHING", () => {
     it("the origin's key cannot be read: the call fails with the store's own failure, the record stays, and it signs once the store answers again", async () => {
-        const id = idOf("k1");
         await keystore.keepGivenKey(pemOf(keyOf("k1")));
         failsAt = "keystore-key";
         const said = await signed("k1");

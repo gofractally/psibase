@@ -126,10 +126,49 @@ const REQUESTS = Object.entries(TABLE).flatMap(([op, fields]) => (fields.request
 const ANSWERS = Object.entries(TABLE).flatMap(([op, fields]) => (fields.answer ? [[op, fields.answer] as const] : []));
 
 describe("THE TABLE: which member of which message is bytes or the child's number", () => {
-    it("names 52 members: 32 of a request and 20 of an answer; 2 of them are the child's number, the others bytes", () => {
-        const leaves = (field: Field): string[] => (field.is === "list" ? leaves(field.of) : field.is === "members" ? Object.values(field.of).flatMap(leaves) : [field.is]);
-        const of = (side: (readonly [string, Record<string, Field>])[]) => side.flatMap(([, fields]) => Object.values(fields).flatMap(leaves));
-        expect({ request: of(REQUESTS).length, answer: of(ANSWERS).length, child: [...of(REQUESTS), ...of(ANSWERS)].filter((is) => is === "child").length }).toEqual({ request: 32, answer: 20, child: 2 });
+    it("names THESE MEMBERS, each by its operation and its place in the message: bytes, but for the two that are the child's number", () => {
+        /** The members a field names, by their place: a list's items as `[]`, a member of members after a dot. */
+        const places = (field: Field, at: string): string[] =>
+            field.is === "list" ? places(field.of, `${at}[]`) : field.is === "members" ? Object.entries(field.of).flatMap(([name, of]) => places(of, `${at}.${name}`)) : [field.is === "child" ? `${at}: the child's number` : at];
+        const of = (side: (readonly [string, Record<string, Field>])[]) => Object.fromEntries(side.map(([op, fields]) => [op, Object.entries(fields).flatMap(([name, field]) => places(field, name))]));
+        expect({ request: of(REQUESTS), answer: of(ANSWERS) }).toEqual({
+            request: {
+                "ks/sign": ["digest", "publicKey"],
+                "ks/seal": ["data"],
+                "ks/open": ["sealed"],
+                "ks/app-public": ["roots.enc", "roots.sig"],
+                "ks/app-decap": ["expected", "key.child: the child's number", "items[].eph", "items[].context"],
+                "ks/key-ask": ["firstContact", "nonce"],
+                "ks/key-answer": ["ask"],
+                "ks/key-answer-open": ["firstContact", "answer"],
+                "ks/child-public": ["xpub", "child: the child's number"],
+                "ks/app-sign": ["expected", "items[].digest", "items[].context"],
+                "ks/sealed-run": ["hash", "records[]", "args"],
+                "ks/delete": ["publicKey"],
+                "public-key": ["key.tweak", "key.expected"],
+                "extended-public": ["key.tweak", "key.expected"],
+                sign: ["items[].key.tweak", "items[].key.expected", "items[].digest", "items[].message"],
+            },
+            answer: {
+                "ks/sign": ["signature"],
+                "ks/seal": ["sealed"],
+                "ks/open": ["data"],
+                "ks/roots": ["enc", "sig"],
+                "ks/app-public": ["enc", "sig"],
+                "ks/app-decap": ["secrets[]"],
+                "ks/account-keys": ["firstContact"],
+                "ks/key-ask": ["ask"],
+                "ks/key-answer": ["answer"],
+                "ks/key-answer-open": ["key"],
+                "ks/app-pub": ["key"],
+                "ks/app-xpub": ["key"],
+                "ks/child-public": ["key"],
+                "ks/app-sign": ["signatures[]"],
+                "ks/sealed-run": ["result", "sealed[]"],
+                "public-key": ["publicKey"],
+                sign: ["signatures[]"],
+            },
+        });
     });
 });
 
@@ -322,47 +361,11 @@ describe("THE DOOR'S TEXT: an answer is read as strictly as the vault reads a re
 
 // ---------------------------------------------------- a wallet's requests
 //
-// What an app asks about the keys under its own sub-seeds (answer.ts): three requests that are no `ks/` message, and
-// `ks/own`, which carries one of them for the app's client plugin.
+// What an app asks about the keys under its own sub-seeds (answer.ts): three requests that are no `ks/` message.
 
 const WALLET_KEY = { seed: "bitcoin", suite: "bip39-bip32-k1-v1", path: [1, 2] };
-const TWEAK = some(32, 3);
-const EXPECTED = some(33, 5);
-const SIGNED = [some(32, 9), some(32, 11)];
-/** A signing request with every byte member a wallet's request has, as text and as it is carried. */
-const signing = (text: boolean) => {
-    const as = (bytes: Uint8Array) => (text ? hex(bytes) : bytes);
-    return {
-        op: "sign",
-        items: [
-            { kind: "ecdsa", key: { ...WALLET_KEY, tweak: as(TWEAK), expected: as(EXPECTED) }, digest: as(SIGNED[0]) },
-            { kind: "schnorr", key: WALLET_KEY, message: as(SIGNED[1]) },
-        ],
-    };
-};
 
-describe("A WALLET'S REQUESTS, and `ks/own` that carries one", () => {
-    it("`ks/own` IS READ BY THE REQUEST IT CARRIES, one level in: its bytes are made there and nowhere else, and its answer is that request's", () => {
-        const own = (request: Record<string, unknown>) => ({ op: "ks/own", account: "bob", app: "btc", request });
-        expect(toWire(own(signing(true)))).toEqual(own(signing(false)));
-        const signatures = [some(64, 1), some(64, 2)];
-        expect(fromWire(own(signing(true)), { signatures })).toEqual({ signatures: signatures.map(hex) });
-        // THE EXTENDED KEY: `ks/own` answers its 78 bytes (`key`); the app itself is answered its text, which is no bytes.
-        const extended = { op: "extended-public", key: { ...WALLET_KEY, expected: hex(EXPECTED) } };
-        expect(toWire(own(extended))).toEqual(own({ op: "extended-public", key: { ...WALLET_KEY, expected: EXPECTED } }));
-        expect(fromWire(own(extended), { key: some(78) })).toEqual({ key: hex(some(78)) });
-        expect(fromWire(own(extended), { key: some(77) })).toEqual({});
-        expect(fromWire(extended, { extendedPublic: "xpub6C" })).toEqual({ extendedPublic: "xpub6C" });
-    });
-
-    it("`ks/own` carries a wallet's request and no other: one of the key store's inside it, or none, is not read by any row", () => {
-        for (const inner of [{ op: "ks/sign", digest: "ab".repeat(32), publicKey: "ab".repeat(88) }, { op: "status" }, null, "sign"]) {
-            const request = { op: "ks/own", account: "bob", app: "btc", request: inner };
-            expect(toWire(request)).toEqual(request);
-            expect(fromWire(request, { signature: some(64), signatures: [some(64)], key: some(78) })).toEqual({ signature: some(64), signatures: [some(64)], key: some(78) });
-        }
-    });
-
+describe("A WALLET'S REQUESTS", () => {
     it("`isWalletRequest`: the three that hold bytes, and nothing of the key store's", () => {
         const asked = (op: unknown) => isWalletRequest({ op });
         expect(["public-key", "extended-public", "sign"].map(asked)).toEqual([true, true, true]);

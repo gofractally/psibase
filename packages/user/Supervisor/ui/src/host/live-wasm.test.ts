@@ -42,6 +42,8 @@ const turns = (ms = 30) => new Promise((r) => setTimeout(r, ms));
 /** A query that is no text, and what the board answers it with while its text is `text`. */
 const QUERY = new Uint8Array([0, 0xff, 0x80, 0xc3, 0x28]);
 const answerOf = (text: string) => new Uint8Array([...QUERY, ...new TextEncoder().encode(text)]);
+/** The bytes a hex text stands for. The vault's messages carry bytes; a page's call and the board's answers say bytes as hex. */
+const fromHex = (hex: string) => Uint8Array.from(hex.match(/../g) ?? [], (byte) => parseInt(byte, 16));
 
 /** A host for nobody (no socket) whose app `board` has the plugin at `plugin`. `more`: what a test's host has besides. */
 const made = (plugin: string, more: Partial<HostDeps> = {}) => {
@@ -558,11 +560,11 @@ describe.skipIf(!built)("a plugin's sealed run through the real supervisor.wasm 
         ["built without streams", PLUGIN_NO_STREAMS],
     ] as const)
         it(`a plugin ${name} has its own app's module run: the vault is asked with the plugin's bytes as they are, and the plugin reads the answer's bytes as they are`, async () => {
-            const h = sealing(plugin, holdsNothingYet({ ok: true, value: { result: EVERY_BYTE, sealed: ["01" + "ab".repeat(40), "", "00ff"] } }));
+            const h = sealing(plugin, holdsNothingYet({ ok: true, value: { result: fromHex(EVERY_BYTE), sealed: [fromHex("01" + "ab".repeat(40)), fromHex(""), fromHex("00ff")] } }));
             const board = await h.page();
             expect(await board.call("sealed", { method: "sum", count: 3, args: "00ff7f80" })).toEqual(["declined 0", `result ${EVERY_BYTE}`, `sealed 01${"ab".repeat(40)}`, "sealed ", "sealed 00ff"]);
             expect(h.fetched).toEqual(["board/amounts"]);
-            const request = { op: "ks/sealed-run", app: "board", hash: HASH, method: "sum", records: ["0000ff", "0100ff", "0200ff"], args: "00ff7f80" };
+            const request = { op: "ks/sealed-run", app: "board", hash: fromHex(HASH), method: "sum", records: [fromHex("0000ff"), fromHex("0100ff"), fromHex("0200ff")], args: fromHex("00ff7f80") };
             expect(h.asked).toEqual([request, { ...request, module: MODULE }]);
             h.host.end();
         });
@@ -580,11 +582,11 @@ describe.skipIf(!built)("a plugin's sealed run through the real supervisor.wasm 
     });
 
     it("a plugin has ANOTHER PACKAGE's module run for its own app, named by the hash of its bytes: the package's site is fetched, the vault is told the plugin's app, and the real broker refuses a hash that is not one", async () => {
-        const h = sealing(PLUGIN, holdsNothingYet({ ok: true, value: { result: "2a", sealed: ["00ff"] } }));
+        const h = sealing(PLUGIN, holdsNothingYet({ ok: true, value: { result: fromHex("2a"), sealed: [fromHex("00ff")] } }));
         const board = await h.page();
         expect(await board.call("sealed_shared", { hash: HASH, method: "sum", count: 1, args: "07" })).toEqual(["declined 0", "result 2a", "sealed 00ff"]);
         expect(h.fetched).toEqual(["tools/prove"]);
-        const request = { op: "ks/sealed-run", app: "board", hash: HASH, method: "sum", records: ["0000ff"], args: "07" };
+        const request = { op: "ks/sealed-run", app: "board", hash: fromHex(HASH), method: "sum", records: [fromHex("0000ff")], args: fromHex("07") };
         expect(h.asked).toEqual([request, { ...request, module: MODULE }]);
         await expect(board.call("sealed_shared", { hash: "0".repeat(64), method: "sum", count: 0, args: "" })).rejects.toThrow(/tools's sealed module prove is not the build that is named/);
         await expect(board.call("sealed_shared", { hash: HASH.toUpperCase(), method: "sum", count: 0, args: "" })).rejects.toThrow(/the hash is the SHA-256 of the module's bytes: 64 of 0-9 and a-f/);
@@ -593,11 +595,11 @@ describe.skipIf(!built)("a plugin's sealed run through the real supervisor.wasm 
     });
 
     it("the real broker refuses what is no sealed run, and a run with nobody signed in, before any host is asked", async () => {
-        const h = sealing(PLUGIN, holdsNothingYet({ ok: true, value: { result: "", sealed: [] } }));
+        const h = sealing(PLUGIN, holdsNothingYet({ ok: true, value: { result: fromHex(""), sealed: [] } }));
         await expect((await h.page()).call("sealed", { method: "Sum", count: 0, args: "" })).rejects.toThrow(/a method is 1 to 64 of a-z, 0-9 and `_`, the first a letter/);
         expect([h.asked, h.fetched]).toEqual([[], []]);
         h.host.end();
-        const nobody = sealing(PLUGIN, holdsNothingYet({ ok: true, value: { result: "", sealed: [] } }), "");
+        const nobody = sealing(PLUGIN, holdsNothingYet({ ok: true, value: { result: fromHex(""), sealed: [] } }), "");
         await expect((await nobody.page()).call("sealed", { method: "sum", count: 0, args: "" })).rejects.toThrow(/not-signed-in/);
         expect([nobody.asked, nobody.fetched]).toEqual([[], []]);
         nobody.host.end();
@@ -621,11 +623,12 @@ describe.skipIf(!built)("what a plugin's own actions answered, through the real 
     const u32 = (n: number) => Uint8Array.of(n & 0xff, (n >>> 8) & 0xff, (n >>> 16) & 0xff, n >>> 24);
     /** Every action of the pushed transaction answered a u32: the first NUMBER, each next one more. */
     const numbers = (request: SubmitRequest) => request.actions.map((_, place) => u32(NUMBER + place));
-    const hexOf = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-    /** The account's first-contact key and the user's keys in an app as this vault makes them (made up; the check compares bytes: host-answers.test.ts). */
-    const FIRST = "03" + hexOf(new TextEncoder().encode("first this".padEnd(64, ".")));
-    const PLAIN = "02" + hexOf(new TextEncoder().encode("plain this".padEnd(32, ".")));
-    const EXTENDED = "03" + hexOf(new TextEncoder().encode("extended this".padEnd(64, ".")));
+    /** A made-up key as this vault answers it: bytes, the first `first` and then `text` filled up to `length`. */
+    const keyOf = (first: number, text: string, length: number) => Uint8Array.of(first, ...new TextEncoder().encode(text.padEnd(length, ".")));
+    /** The account's first-contact key (65 bytes) and the user's keys in an app (33 and 65): the check compares bytes (host-answers.test.ts). */
+    const FIRST = keyOf(3, "first this", 64);
+    const PLAIN = keyOf(2, "plain this", 32);
+    const EXTENDED = keyOf(3, "extended this", 64);
 
     /**
      * A host for alice (no node) whose app `board` has the plugin, with the board's own page open.
