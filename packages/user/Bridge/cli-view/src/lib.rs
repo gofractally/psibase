@@ -443,6 +443,94 @@ fn before_links(ui: &Ui) -> usize {
     ui.deposits.len()
 }
 
+/// The number of the first screen's mark where NO ROW IS MARKED: the list
+/// its row was in has no row left. No row has this number, so Enter and
+/// the other keys of a row do nothing; ↑ and ↓ mark a row again.
+const NO_ROW: usize = usize::MAX;
+
+/// WHAT A SCREEN'S MARK IS ON, by what the row is and not by its number:
+/// a read replaces the lists, and the mark has to stay with its row.
+enum Marked {
+    /// A deposit: its token, and its place among the deposits.
+    Deposit(u32, usize),
+    /// A transfer given: its chain and its number, and its place among
+    /// the transfers.
+    Transfer(String, u64, usize),
+    /// A wrapped token, on the tokens' screen, and its place there.
+    Wrapped(u32, usize),
+    /// No row of either of these screens.
+    Nothing,
+}
+
+fn marked(ui: &Ui) -> Marked {
+    match &ui.mode {
+        // (While a network's address is typed, the mark is the one the
+        // screen goes back to.)
+        Mode::Waiting(selected) | Mode::Provider { back: selected, .. } => {
+            let given = selected
+                .checked_sub(ui.deposits.len())
+                .and_then(|place| waiting_rows(ui).get(place).map(|row| (*row, place)));
+            match (ui.deposits.get(*selected), given) {
+                (Some(deposit), _) => Marked::Deposit(deposit.token, *selected),
+                (None, Some((row, place))) => {
+                    Marked::Transfer(row.from_chain.clone(), row.seq, place)
+                }
+                (None, None) => Marked::Nothing,
+            }
+        }
+        Mode::Holdings(selected) => ui
+            .holdings
+            .wrapped
+            .get(*selected)
+            .map_or(Marked::Nothing, |token| {
+                Marked::Wrapped(token.token, *selected)
+            }),
+        _ => Marked::Nothing,
+    }
+}
+
+/// WHERE THE MARK IS AFTER A READ, for what it was on before (`was`): on
+/// THE SAME ROW where that row is still shown. Where it is not, the mark
+/// stays IN THE SAME LIST: at the place it had there if that place still
+/// has a row, else on that list's last row. It never moves into the
+/// other list of the first screen: where its list has no row left, no row
+/// is marked ([`NO_ROW`]). None: the mark was on no row of these lists.
+fn mark_after(ui: &Ui, was: Marked) -> Option<usize> {
+    let kept = |same: Option<usize>, place: usize, rows: usize| match (same, rows) {
+        (Some(same), _) => same,
+        (None, 0) => NO_ROW,
+        (None, rows) => place.min(rows - 1),
+    };
+    match was {
+        Marked::Deposit(token, place) => Some(kept(
+            ui.deposits.iter().position(|row| row.token == token),
+            place,
+            ui.deposits.len(),
+        )),
+        Marked::Transfer(chain, seq, place) => {
+            let given = waiting_rows(ui);
+            let same = given
+                .iter()
+                .position(|row| row.seq == seq && row.from_chain == chain);
+            Some(match kept(same, place, given.len()) {
+                NO_ROW => NO_ROW,
+                place => before_links(ui) + place,
+            })
+        }
+        Marked::Wrapped(token, place) => {
+            let rows = &ui.holdings.wrapped;
+            let same = rows.iter().position(|row| row.token == token);
+            // (One list on that screen: where it has no row left, the
+            // mark is its first place, which has no row.)
+            Some(match kept(same, place, rows.len()) {
+                NO_ROW => 0,
+                place => place,
+            })
+        }
+        Marked::Nothing => None,
+    }
+}
+
 /// A link's three parts: the sending chain, the number, the body (which
 /// may be missing). `/receive?from=<chain>&n=<seq>&body=<body>`, with or
 /// without what comes before the `?`.
@@ -747,6 +835,8 @@ async fn load() -> Result<()> {
                 .as_ref()
                 .and_then(|(_, _, deposits, _)| next_of(&deposits.page_info));
             with(|ui| {
+                // (What the mark is on, before the lists are replaced.)
+                let was = marked(ui);
                 ui.loaded = true;
                 ui.reads += 1;
                 // (Each list from its start: nothing is said of a press for more of the list as it was.)
@@ -769,14 +859,26 @@ async fn load() -> Result<()> {
                 if ui.signed_in {
                     ui.shown = None;
                 }
+                // THE MARK STAYS WITH ITS ROW, by what the row is (`mark_after`). A read shows the first page of
+                // each list again, and a take, a receive, a cancel or a forget takes a row away: held to its number,
+                // the mark would stand on another row, and Enter would act on that one. Where it was on no row, it
+                // is held within the rows as before (and where nothing is marked, nothing is).
+                let same = mark_after(ui, was);
                 let rows = ui.waiting.len() + ui.shown.iter().count() + before_links(ui);
                 match &mut ui.mode {
                     Mode::Sent(selected) => {
                         *selected = (*selected).min(ui.sent.len().saturating_sub(1))
                     }
-                    Mode::Waiting(selected) => *selected = (*selected).min(rows.saturating_sub(1)),
+                    Mode::Waiting(selected) | Mode::Provider { back: selected, .. } => {
+                        *selected = match same {
+                            Some(same) => same,
+                            None if *selected == NO_ROW => NO_ROW,
+                            None => (*selected).min(rows.saturating_sub(1)),
+                        }
+                    }
                     Mode::Holdings(selected) => {
-                        *selected = (*selected).min(ui.holdings.wrapped.len().saturating_sub(1))
+                        *selected = same
+                            .unwrap_or((*selected).min(ui.holdings.wrapped.len().saturating_sub(1)))
                     }
                     _ => {}
                 }
@@ -854,11 +956,15 @@ async fn more(deposits: bool) {
                 ui.more_deposits = next_of(&next.page_info);
                 ui.deposits.extend(next.edges.into_iter().map(|e| e.node));
                 // (The transfers given are listed under the deposits:
-                // one of them that is selected stays selected.)
+                // one of them that is marked stays marked. Where no row
+                // is marked, none is.)
                 let added = ui.deposits.len() - before;
                 let given = waiting_rows(ui).len();
                 if let Mode::Waiting(selected) = &mut ui.mode {
-                    if given > 0 && *selected >= before {
+                    if selected
+                        .checked_sub(before)
+                        .is_some_and(|place| place < given)
+                    {
                         *selected += added;
                     }
                 }
@@ -898,10 +1004,14 @@ fn typed(text: &mut String, key: &Key) -> bool {
     }
 }
 
-/// A row chosen with the keys or by a click.
+/// A row chosen with the keys or by a click. Where no row is marked
+/// (`selected` is no row's number), ↑ marks the screen's last row and ↓
+/// its first.
 fn moved(code: &str, selected: usize, rows: usize) -> Option<usize> {
     let last = rows.saturating_sub(1);
     match code {
+        "Up" | "k" if selected >= rows => Some(last),
+        "Down" | "j" if selected >= rows => Some(0),
         "Up" | "k" => Some(selected.saturating_sub(1)),
         "Down" | "j" => Some((selected + 1).min(last)),
         row if row.starts_with("row:") => row[4..].parse::<usize>().ok().map(|row| row.min(last)),

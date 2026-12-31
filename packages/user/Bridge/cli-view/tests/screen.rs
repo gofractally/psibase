@@ -1310,6 +1310,10 @@ fn enter_takes_what_arrived_or_receives_with_the_kept_link_and_v_voids_and_f_for
     assert_eq!(played.asked(), [said("take", "12")]);
     assert_eq!(played.green, "10.00 #12 is in your balance.");
     assert!(played.screen.contains("  Nothing."), "{}", played.screen);
+    // (The deposits have no row left: nothing is marked. The mark does
+    // not move down to the transfers by itself; ↓ marks the first.)
+    assert!(!played.screen.contains('▸'), "{}", played.screen);
+    played.key("Down");
     // THE TRANSFER: Enter receives it, by its chain and number, WITH NO
     // BODY: the plugin has the link's.
     assert_eq!(played.row_with("▸"), "▸ 10.00 #12 for bob number 4");
@@ -2568,6 +2572,267 @@ fn an_answer_that_comes_after_the_list_was_read_again_is_dropped() {
         played.screen
     );
     assert_eq!(listed(&played.screen, SEND_BACK).len(), 100);
+}
+
+// ---- the mark across a read ----
+
+/// The rows of the screen that carry the mark, with their spaces as one.
+fn marked(screen: &str) -> Vec<String> {
+    screen
+        .lines()
+        .filter(|line| line.starts_with('▸'))
+        .map(words)
+        .collect()
+}
+
+#[test]
+fn after_m_and_a_take_the_mark_is_on_a_deposit_not_on_a_transfer_given() {
+    let mut played = Played {
+        deposits: deposits_of(250),
+        waiting: vec![waiting(4, state::READY)],
+        ..Default::default()
+    }
+    .open_at(120, 400);
+    // THE MARK FOLLOWS ITS ROW BY WHAT IT IS: the third deposit is
+    // marked, the first is taken elsewhere, and everything is read again.
+    played.key("row:2");
+    assert_eq!(
+        marked(&played.screen),
+        ["▸ 1.00 #3 Enter take into balance"]
+    );
+    played.deposits.remove(0);
+    played.key("r");
+    assert_eq!(
+        marked(&played.screen),
+        ["▸ 1.00 #3 Enter take into balance"]
+    );
+    // Enter takes it, and it is gone: the mark stays among the deposits,
+    // at the place it had, which is the next deposit's now.
+    played.key("Enter");
+    assert_eq!(played.asked(), [said("take", "3")]);
+    assert_eq!(
+        marked(&played.screen),
+        ["▸ 1.00 #4 Enter take into balance"]
+    );
+    // THE READER'S ROAD: m twice (all 248 are shown), the 150th deposit
+    // is marked, and Enter takes it.
+    played.key("m");
+    played.key("m");
+    let shown = listed(&played.screen, TAKE);
+    assert_eq!(shown.len(), 248);
+    let taken = shown[149].clone();
+    played.key("row:149");
+    assert_eq!(
+        marked(&played.screen),
+        [format!("▸ 1.00 {taken} Enter take into balance")]
+    );
+    played.asked();
+    played.key("Enter");
+    assert_eq!(played.asked(), [said("take", &taken[1..])]);
+    // The screen was read again: the first hundred are shown, and the
+    // place that was marked is not among them. The mark is on a deposit,
+    // the last one shown: NOT on the transfer given, which stands under
+    // the deposits.
+    let shown = listed(&played.screen, TAKE);
+    assert_eq!(shown.len(), 100);
+    assert_eq!(
+        marked(&played.screen),
+        [format!("▸ 1.00 {} Enter take into balance", shown[99])]
+    );
+    // Enter takes that deposit. It does not receive the transfer.
+    played.key("Enter");
+    assert_eq!(played.asked(), [said("take", &shown[99][1..])]);
+}
+
+#[test]
+fn a_marked_transfer_keeps_its_mark_after_a_read_that_shortens_the_deposits() {
+    let mut played = Played {
+        deposits: deposits_of(150),
+        waiting: vec![waiting(4, state::READY), waiting(5, state::READY)],
+        ..Default::default()
+    }
+    .open_at(120, 400);
+    played.key("m");
+    assert_eq!(listed(&played.screen, TAKE).len(), 150);
+    // The first of the two transfers given is marked: it stands under
+    // the 150 deposits.
+    played.key("row:150");
+    let on = |played: &Played, seq: u64| {
+        let rows = marked(&played.screen);
+        assert!(
+            rows.len() == 1 && rows[0].ends_with(&format!("number {seq}")),
+            "the mark is on {rows:?}, not on transfer number {seq}"
+        );
+    };
+    on(&played, 4);
+    // Read again: the first hundred deposits are shown, fifty rows fewer
+    // above it. The mark is on the same transfer.
+    played.key("r");
+    assert_eq!(listed(&played.screen, TAKE).len(), 100);
+    on(&played, 4);
+    // By what it is, not by its place among the transfers: another was
+    // given, and is listed before it.
+    played.waiting.insert(0, waiting(3, state::READY));
+    played.key("r");
+    on(&played, 4);
+    // Enter receives it, and it is gone from the list. The mark stays
+    // among the transfers, at the place it had: on the one after it.
+    played.asked();
+    played.key("Enter");
+    let asked = played.asked();
+    assert_eq!(asked[0].0, "receive", "{asked:?}");
+    assert!(asked[0].1.contains("|4|"), "{asked:?}");
+    on(&played, 5);
+}
+
+#[test]
+fn the_transfer_whose_address_is_typed_is_marked_again_after_a_read_meanwhile() {
+    let mut played = Played {
+        deposits: deposits_of(150),
+        waiting: vec![waiting(4, state::READY), waiting(5, state::READY)],
+        ..Default::default()
+    }
+    .open_at(120, 400);
+    // After m, the first transfer given is marked (under 150 deposits),
+    // and p opens the address of its network to be typed.
+    played.key("m");
+    played.key("row:150");
+    played.key("p");
+    assert!(
+        played.screen.contains("Where that network is"),
+        "{}",
+        played.screen
+    );
+    // Something changed meanwhile: everything is read again, and the
+    // first hundred deposits are shown.
+    client::request(view, PLUGIN, 0, "transfers_changed", psio::to_pssz(&()));
+    played.serve();
+    assert_eq!(listed(&played.screen, TAKE).len(), 100);
+    // Esc goes back to the row it was opened from: the same transfer.
+    played.key("Esc");
+    let rows = marked(&played.screen);
+    assert!(
+        rows.len() == 1 && rows[0].ends_with("number 4"),
+        "the mark is on {rows:?}"
+    );
+}
+
+#[test]
+fn a_list_emptied_leaves_nothing_marked_and_enter_does_nothing() {
+    let mut played = Played {
+        deposits: vec![deposit()],
+        waiting: vec![waiting(4, state::READY)],
+        ..Default::default()
+    }
+    .open();
+    // The one transfer given is marked, and forgotten: the transfers
+    // have no row left. Nothing is marked: the mark does not move to the
+    // deposit above. Enter does nothing.
+    played.key("Down");
+    assert!(marked(&played.screen)[0].ends_with("number 4"));
+    played.key("f");
+    assert_eq!(played.asked()[0].0, "forget_link");
+    assert!(played.screen.contains(TAKE), "{}", played.screen);
+    assert_eq!(marked(&played.screen), Vec::<String>::new());
+    played.key("Enter");
+    assert!(played.asked().is_empty(), "no row is marked");
+    // ↑ marks a row again: the screen's last, which is the deposit.
+    played.key("Up");
+    assert_eq!(
+        marked(&played.screen),
+        ["▸ 10.00 #12 Enter take into balance"]
+    );
+    // Enter takes it, and the deposits have no row left either.
+    played.key("Enter");
+    assert_eq!(played.asked(), [said("take", "12")]);
+    assert_eq!(marked(&played.screen), Vec::<String>::new());
+    played.key("Enter");
+    assert!(played.asked().is_empty());
+}
+
+#[test]
+fn where_nothing_is_marked_m_brings_rows_and_marks_none() {
+    // The first page of the deposits comes with no row and says there
+    // may be more; m brings the one deposit.
+    let mut played = Played {
+        deposits: vec![deposit()],
+        deposits_empty_at: vec![0],
+        waiting: vec![waiting(4, state::READY)],
+        ..Default::default()
+    }
+    .open();
+    // (No deposit row: it opened on the menu.) The transfer given is the
+    // one row, and is marked; m puts the deposit above it, and the mark
+    // stays on the transfer.
+    played.key("w");
+    played.key("m");
+    assert_eq!(listed(&played.screen, TAKE), ["#12"]);
+    assert!(marked(&played.screen)[0].ends_with("number 4"));
+    // The deposit is marked; a read shows the first page again, which
+    // has no row: the deposits have none left, and nothing is marked.
+    played.key("Up");
+    assert_eq!(
+        marked(&played.screen),
+        ["▸ 10.00 #12 Enter take into balance"]
+    );
+    played.key("r");
+    assert!(listed(&played.screen, TAKE).is_empty());
+    assert_eq!(marked(&played.screen), Vec::<String>::new());
+    // m brings the deposit again: still nothing is marked.
+    played.asked();
+    played.key("m");
+    assert_eq!(played.asked(), [said("deposits", "after C-1x")]);
+    assert_eq!(listed(&played.screen, TAKE), ["#12"]);
+    assert_eq!(marked(&played.screen), Vec::<String>::new());
+}
+
+#[test]
+fn the_mark_of_the_tokens_screen_stays_on_its_token_after_a_read() {
+    let mut played = Played {
+        holdings: wrapped_of(150),
+        ..Default::default()
+    }
+    .open_at(120, 400);
+    played.key("h");
+    played.key("row:49");
+    assert_eq!(
+        marked(&played.screen),
+        ["▸ #50 token 50 at home b send back"]
+    );
+    // A token before it is no longer here; everything is read again.
+    // The mark is on the same token, one place up.
+    played.holdings.wrapped.edges.remove(0);
+    played.key("r");
+    assert_eq!(
+        marked(&played.screen),
+        ["▸ #50 token 50 at home b send back"]
+    );
+    // The marked token itself is no longer here: the mark is at the
+    // place it had, which is the next token's now.
+    played.holdings.wrapped.edges.remove(48);
+    played.key("r");
+    assert_eq!(
+        marked(&played.screen),
+        ["▸ #51 token 51 at home b send back"]
+    );
+    // After m, a token past the first hundred is marked; a read shows
+    // the first hundred again, and the mark is on the last of them.
+    played.key("m");
+    let shown = listed(&played.screen, SEND_BACK);
+    assert_eq!(shown.len(), 148);
+    played.key("row:120");
+    assert!(
+        marked(&played.screen)[0].starts_with(&format!("▸ {} token", shown[120])),
+        "{:?}",
+        marked(&played.screen)
+    );
+    played.key("r");
+    assert_eq!(listed(&played.screen, SEND_BACK), shown[..100]);
+    assert!(
+        marked(&played.screen)[0].starts_with(&format!("▸ {} token", shown[99])),
+        "{:?}",
+        marked(&played.screen)
+    );
 }
 
 // ---- reading again ----
