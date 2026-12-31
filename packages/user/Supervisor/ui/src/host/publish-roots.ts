@@ -200,7 +200,8 @@ export const packRemove = (app: string): Uint8Array | undefined => {
  * held app with no row is listed with `kind` 0. The same press on such an app LIFTS THE HOLD and sends nothing.
  * Without a press nothing is sent and nothing changes, whatever is named. The vault is
  * asked only to sign. (A key published again from the same passkey is the same key: removing makes no new one.)
- * Throws where the rows could not be read, the vault did not sign (`vault-locked`), its answer was not understood, or
+ * Throws where the rows could not be read, this device's mark of the pressed app could not be read (the store's
+ * words: nothing is written or sent then), the vault did not sign (`vault-locked`), its answer was not understood, or
  * the chain refused.
  */
 export const keyRowsAsked = async (account: string, remove: string | undefined, press: boolean, doors: RootsDoors, marked = false): Promise<KeyRow[]> => {
@@ -216,7 +217,11 @@ export const keyRowsAsked = async (account: string, remove: string | undefined, 
     // known not to hold this device's key is removed as one. Where that cannot be told, it is not.
     // THE MARK OF AN APP THAT IS NAMED IS READ BY ITS OWN KEY (`markFor`), here and at the press on a removed app
     // below, never looked up in a list: the lists are one page, and what a press does to an app does not turn on them.
-    const wrongNow = async (app: string) => (await doors.markFor(account, app).catch(() => undefined)) === "other" && (await doors.mine(account, app).catch(() => undefined)) === false;
+    // A MARK THAT CANNOT BE READ IS NOT "NO MARK": THE PRESS FAILS THEN, in the store's words, before anything is
+    // written or sent. (Taken for none, the Remove of a row that holds another passkey's key was made as that of
+    // this device's own key, and held.) What the chain and the vault say now is another matter: where THAT cannot
+    // be told the row is not removed as a wrong one, as said above.
+    const wrongNow = async (app: string) => (await doors.markFor(account, app)) === "other" && (await doors.mine(account, app).catch(() => undefined)) === false;
     if (remove === ACCOUNT_ROW && press === true) {
         // THE ACCOUNT'S OWN ROW goes only where it holds a key this device's passkey does not make, and it is there.
         // NO HOLD: the person removed a WRONG key, and this device's goes with the next thing they do.

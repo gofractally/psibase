@@ -282,6 +282,23 @@ describe("the account's own published keys, for the dock's panel (`key-rows`)", 
         expect(await keyRowsAsked("bob", undefined, false, gone.doors)).toEqual([{ app: "notes-x", kind: 1 }]);
     });
 
+    it("A PRESS ON A ROW WHOSE MARK CANNOT BE READ FAILS IN THE STORE'S WORDS: nothing is written (no hold), the vault is not asked and nothing is sent, so a row that holds another passkey's key is not removed as this device's own and held; read again, its Remove does not hold", async () => {
+        const h = made({ rows: ROWS, others: ["chat"] });
+        // The door that reads a named app's mark fails in these words (a store that cannot be read just now), then does not.
+        const WORDS = "the tables of this test could not be read";
+        const { markFor } = h.doors;
+        let unread = true;
+        h.doors.markFor = (...named) => (unread ? Promise.reject(new Error(WORDS)) : markFor(...named));
+        const marks = () => h.asked.filter((a) => a.startsWith("hold") || a.startsWith("release") || a.startsWith("sign"));
+        const failed = [await keyRowsAsked("bob", "chat", true, h.doors).then(() => "answered", (e: Error) => e.message), marks(), h.pushed.length, [...h.held], [...h.others]];
+        unread = false;
+        const read = [await keyRowsAsked("bob", "chat", true, h.doors), marks().map((a) => a.split(" ")[0]), h.pushed.length, [...h.held], [...h.others]];
+        expect([failed, read]).toEqual([
+            [WORDS, [], 0, [], ["chat"]],
+            [[{ app: "notes-x", kind: 1 }], ["sign", "release"], 1, [], []],
+        ]);
+    });
+
     it("THE ACCOUNT'S OLDER KEY ROOTS OF ANOTHER PASSKEY are listed (no app's name, kind 4), and only where the host marked them AND the chain and the vault say so now; a press on that row sends nothing", async () => {
         const ROOTS = { app: "", kind: 4, other: true };
         const wrong = made({ rows: ROWS, rootsMarked: true, rootsMine: false });
