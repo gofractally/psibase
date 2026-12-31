@@ -65,6 +65,14 @@ describe("a table store", () => {
         expect(await store.get("app", "U", "02")).toBe(null);
         expect(nodes(await store.range("app", "T", first(10)))).toEqual(["aa", "ee"]);
     });
+    it("rejects a batch across independent adapters before either one is written", async () => {
+        const store = createTableStore("alice", memoryBackend());
+        const other = memoryBackend()("app", "Bound");
+        store.bind("app", "Bound", other);
+        await expect(store.apply("app", [write("T", "01", "aa"), write("Bound", "02", "bb")])).rejects.toThrow(/atomic/);
+        expect(await store.get("app", "T", "01")).toBeNull();
+        expect(await other.get("02")).toBeNull();
+    });
     it("keeps one app's tables from another's, and a bound table where its adapter says", async () => {
         const store = createTableStore("alice", memoryBackend());
         await store.apply("one", [write("T", "01", "aa")]);
