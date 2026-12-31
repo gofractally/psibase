@@ -3302,14 +3302,18 @@ export class ClientHost {
      */
     private letGo(sub: Sub) {
         if (sub.head || sub.first === undefined) return;
-        if (this.recordEnds(sub) || keptLong(sub, this.deps.now())) return;
+        // ONE READING OF THE CLOCK JUDGES THE WHOLE LET-GO: whether it ends the record, whether it was kept, and when
+        // the record is made. (Read once for each, the kept time could be over between two readings: such a one was
+        // then kept, so not counted, and yet had not ended the record it was answered after.)
+        const now = this.deps.now();
+        if (this.recordEnds(sub, now) || keptLong(sub, now)) return;
         const before = this.failedSubs.get(sub.app);
         const short = (before?.short ?? 0) + 1;
         const all = short >= SHORT_ROW || (before !== undefined && !before.passed && before.same === undefined);
         const grows = before === undefined || before.same === undefined || before.same.has(sub.request);
         this.failedSubs.set(sub.app, {
             count: (before?.count ?? 0) + (grows ? 1 : 0),
-            at: this.deps.now(),
+            at: now,
             short,
             ...(all ? {} : { same: new Set(before?.same).add(sub.request) }),
         });
@@ -3323,11 +3327,12 @@ export class ClientHost {
      *     asked for yet. Every call in `held` is open: one its plugin let go of, and those of an instance that is
      *     over, are taken out of it where that happens. Once it is passed on, or let go of, the next look ends the
      *     record.
+     * `now`: the reading of the clock it is judged by, where whoever asks has one already (`letGo`); else read here.
      * Whether it ended.
      */
-    private recordEnds(sub: Sub): boolean {
+    private recordEnds(sub: Sub, now?: number): boolean {
         const failed = this.failedSubs.get(sub.app);
-        if (!failed || !endsRecord(sub, failed.at, this.deps.now())) return false;
+        if (!failed || !endsRecord(sub, failed.at, now ?? this.deps.now())) return false;
         for (const held of this.held.values()) if (held.app === sub.app) return false;
         return this.failedSubs.delete(sub.app);
     }

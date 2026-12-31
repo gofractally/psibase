@@ -61,10 +61,12 @@ const UNREADY = "{ unready }";
  * (`call`, `dropped`), says what it does when a call of its is answered (`plugin.heard`), and has it answer a page's
  * live query (`shows`), which is how a plugin shows a page what it was told. `compiler`: the host has a compiler of
  * queries, which makes nothing of a text (it goes to the node as it is) and fails `UNREADY`; `compiled`: the texts
- * it was given. `head`: the node tells of a head. `clock`: the host's clock.
+ * it was given. `head`: the node tells of a head. `clock`: the host's clock. `ticking`: from now the clock moves on
+ * by so many ms AT EVERY READING the host makes of it (0, as it starts: it stands until the test moves it).
  */
 const made = ({ compiler = false } = {}) => {
     let now = 1_000_000;
+    let tick = 0;
     const timers: { at: number; run: () => void }[] = [];
     const messages = new WeakMap<ArrayBuffer, unknown>();
     const sockets: { onopen: ((e: unknown) => void) | null; onmessage: ((e: unknown) => void) | null; sent: any[] }[] = [];
@@ -117,7 +119,11 @@ const made = ({ compiler = false } = {}) => {
                 return socket;
             },
         },
-        now: () => now,
+        now: () => {
+            const read = now;
+            now += tick;
+            return read;
+        },
         setTimeout: (run: () => void, ms: number) => timers.push({ at: now + ms, run }),
         clearTimeout: () => undefined,
         log: () => undefined,
@@ -197,7 +203,7 @@ const made = ({ compiler = false } = {}) => {
         sockets[0].onopen!({});
         said({ type: "subscribed", block: 10 });
     };
-    return { host, call, dropped, shows, asked, stops, pass, said, answers, head, clock: () => now, compiled, page, up, plugin, sockets, timers, replies, opened };
+    return { host, call, dropped, shows, asked, stops, pass, said, answers, head, clock: () => now, ticking: (ms: number) => void (tick = ms), compiled, page, up, plugin, sockets, timers, replies, opened };
 };
 type Made = ReturnType<typeof made>;
 
@@ -808,5 +814,19 @@ describe("what ends an app's record of subscriptions that came to nothing", () =
             [],
             { count: 1, short: 0, at: 1001, passed: false },
         ]);
+    });
+
+    // A LET-GO IS JUDGED BY ONE READING OF THE CLOCK (host.ts `letGo`): whether the one let go of ends the record,
+    // whether it was kept, and when the record is made. Read once for each, the kept time could be over between two
+    // readings: such a one was then kept, so not counted, and yet had not ended the record it was answered after.
+    it("ONE THAT WAS ANSWERED AFTER THE RECORD IS LET GO OF 1 ms BEFORE THE KEPT TIME, WHILE THE CLOCK MOVES ON BY 1 ms AT EVERY READING: by the one reading it was not kept. It is counted as short-lived, the record made at that reading, and its query asked again is held, the node not asked", async () => {
+        const h = made();
+        const { at, wider } = await rowThenWider(h, KEPT_MS - 1);
+        h.ticking(1);
+        h.dropped(wider);
+        h.ticking(0);
+        const again = h.call("subscribe", WIDER);
+        await turns();
+        expect([record(h, at), h.asked(), held(h), answersOf(h, again)]).toEqual([{ count: 1, short: 2, at: 1000, passed: false }, [2, 3], [again], []]);
     });
 });
