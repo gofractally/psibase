@@ -317,8 +317,29 @@ export const indexedDbBackend = (chain: string, user: string, idb: IDBFactory = 
             const request = idb.open(HOST_TABLES_DB, HOST_TABLES_VERSION);
             // Made, or brought to this version, as every opener does it (storage-keys.ts).
             request.onupgradeneeded = (event) => upgradeHostTables(request, event.oldVersion);
+            // HELD UP: the database is at an older version, and another
+            // connection to it does not close. The browser does not end
+            // such an open: it says `blocked` once and goes on waiting, for
+            // as long as that connection lives. THE OPEN FAILS IN WORDS, AT
+            // ONCE, for the call that made it and for every table call that
+            // comes while it is held up (they are answered by this same
+            // refusal: an open of their own would only wait behind this
+            // one, without a word). THE CONNECTION THAT ARRIVES when the
+            // other one closes IS CLOSED AT ONCE (below): nobody waits for
+            // it any more. The step has run by then, and the next table
+            // call opens the database again.
+            let refused = false;
+            request.onblocked = () => {
+                refused = true;
+                reject(new Error("the plugins' tables could not be opened: another connection holds them at an older version and does not close"));
+            };
             request.onsuccess = () => {
                 const made = request.result;
+                if (refused) {
+                    made.close();
+                    opened = undefined;
+                    return;
+                }
                 // Somebody is deleting the database (`eraseHostKept`: the
                 // person erases what this browser kept) or changing it: this
                 // connection is closed AT ONCE, so that they are not held
