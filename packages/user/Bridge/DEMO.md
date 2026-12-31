@@ -192,7 +192,7 @@ Then, as carol on chain B:
 C call bridge provider '{"chain":"'$ID_A'"}'          # "brga.lvh.me:8831": entered already, and its two hosts allowed
 C call bridge transfer '{"from_chain":"'$ID_A'","seq":N,"body":"'$BODY'"}'   # what the link says, and "state":"ready"
 C call bridge receive  '{"from_chain":"'$ID_A'","seq":N,"body":"'$BODY'"}' --yes
-C call bridge deposits '{}'
+C call bridge deposits '{"page":{"first":20}}'
 C call bridge send '{"token":"3","amount":"1.00","to_chain":"'$ID_A'","receiver":"dave","days":1}' --yes
 C call bridge sent '{"page":{"first":20}}'
 ```

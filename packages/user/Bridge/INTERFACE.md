@@ -130,7 +130,7 @@ are decimal text.
 | `relayBody(toChain, seq)` | The body of a message `bridge` sent, or null: the name and arguments every service that sends over relay answers |
 | `wrapped(homeChain, homeToken)` | The local token that stands for a token of another chain, if one has arrived |
 | `home(localToken) { homeChain homeToken token }` | Where a wrapped token comes from; null for a token of this chain |
-| `wrappedTokens { homeChain homeToken token }` | Every wrapped token here |
+| `wrappedTokens(first?, after?) { homeChain homeToken token }` | The wrapped tokens here, in the order of their numbers: those with a number above `after`, at most `first` of them and never more than 101 (101 where no `first` is given). An answer shorter than was asked for is the end of the list. A reader that wants pages of 100 asks for 101: a 101st row says there is a next page, asked with `after`: the number of the 100th |
 | `supply(localToken)` | A wrapped token's supply: issued less retired less the pool. Null for a token that is not wrapped |
 | `vault(token, chain)` | What is locked of a token of this chain for a chain |
 | `opened(token)` | Whether deposits of a token are open at `bridge` |
@@ -138,7 +138,8 @@ are decimal text.
 | `channel(chain)` | That channel's id; null if none |
 | `voided(channel?, first?) { channel toChain seq bodyHash refunded }` | The transfers of this chain voided where they were for, on one channel or on all, the lowest first, at most 50 |
 | `judged(fromChain, fromService, body) { would reason why kind homeChain homeToken token amount receiver sender }` | What `receive` WOULD do now with that body from that chain's service: "received", "recorded" (a notice), "refused" with the reason, or "no-channel". The rules' reads, nothing moved. It says nothing of the record's proof, expiry or whether relay has processed it |
-| `deposit(user, token)`, `deposits(user)` | What `bridge` holds for an account. The account only, on bridge's own host |
+| `deposit(user, token)` | What `bridge` holds of one token for an account. The account only, on bridge's own host |
+| `deposits(user, first?, after?) { rows { token amount wrapped } hasNextPage endCursor }` | What `bridge` holds for an account, ONE PAGE of it, in the order of the tokens' numbers: the tokens with a number above `after`, at most `first` rows and never more than 100 (100 where no `first` is given). There is no list of deposits by account: a request asks about each token `bridge` can hold, at most 400 of them, and then stops. So a page may hold fewer rows than were asked for, or none, and still say `hasNextPage`; the next page is asked with `after: endCursor` (the last token the request looked at, which need not be a row's). `hasNextPage` false is the end. The account only, on bridge's own host |
 | `sentBy(user, first)` | The transfers an account sent from this chain, the newest first, with their bodies, from the stored `sent` events. The account only |
 
 ## The invariant

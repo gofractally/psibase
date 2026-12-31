@@ -3,6 +3,21 @@
 Choices made while building, where the owner had not answered. Each is
 one place to change. Newest first. (gofractally/psibase#2449)
 
+## The two lists that are read by pages, 2026-12-31
+
+gofractally/psibase#3656: the plugin's `deposits` and `holdings` answer
+one page, and ask the wallet once for each token of a page. The
+builder's:
+
+| | Decision | Why | Where to change it |
+|---|---|---|---|
+| L1 | Both lists are read from their start only (`first`, `after`); `last` and `before` are refused. With no size a page is the first 100 | The chain's two lists are walked upward from a token's number; nothing reads them from the end | `client-plugin/src/lib.rs` `forward` |
+| L2 | What is locked comes with the FIRST page of `holdings` only | It is not a part of the paged list: a later page would ask for it and give it again | `client-plugin/src/lib.rs` `holdings` |
+| L3 | `wrappedTokens` is still a plain list, with `first` and `after` and 101 rows at most; `deposits` answers `{ rows hasNextPage endCursor }` | What reads `wrappedTokens` as a list still does. `deposits` has to be able to say "more may follow" with no row (L4) | `query-service/src/lib.rs` |
+| L4 | One `deposits` request asks about at most 400 tokens, then answers what it found and where to go on | An account's deposits are found by asking about each token the bridge can hold: the token service has no list of a holder's rows by the account they are for. A list by account needs one there, or a table of the bridge's own | `query-service/src/lib.rs` `MAX_SCAN` |
+| L5 | The page shows the first 100 rows of each list and "Show more" under a list that goes on. When something changes, each list is read again from its start | Nothing is asked on a timer, and a change costs one call a list however far the person had read | `ui/src/hooks/use-bridge.ts` `showMore` |
+| L6 | The terminal view shows the first 100 rows of each list and does not say when there are more | As it does for transfers (20). A line for it is the view's to add | `cli-view/src/lib.rs` `LISTED` |
+
 ## The front page (the portal), 2026-12-10
 
 The coordinator's, where the owner's sketch left it open:
