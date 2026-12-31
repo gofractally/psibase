@@ -223,6 +223,45 @@ export const pushedOf = (packed: Uint8Array): { ok: Uint8Array } | { refused: st
     return said.type === "Refused" ? { refused: said.value } : { ok: said.value };
 };
 
+// WHAT A PLUGIN SENDS, AS THE BROKER HANDS IT ON TO BE SIGNED: the records of rust/psibase_broker/src/broker.rs
+// (`TxAction`, `Submit`) and of rust/psibase_client_plugin/src/host.rs (`Evidence`), member for member in those
+// crates' order, held to the broker's own cases (rust/psibase_broker/tests/data/packed-submits.json, `submits`;
+// submit-record.test.ts). An action's service and method, a piece's verify service and the app whose plugin attached
+// it are NUMBERS, the eight bytes the chain reads each by: no name stands in the record, and none is turned into one
+// here. The three members after `actions` are trailing optionals, and ABSENT IS NOT EMPTY: `own` absent is a broker
+// that does not say which actions are the submitting plugin's own, `own` empty is its word that none is.
+const SubmitAction = record("TxAction", { service: account, method, data: bytes });
+const SubmitEvidence = record("Evidence", { verifyService: account, claim: bytes, proof: bytes });
+const Submit = record("Submit", { actions: list(SubmitAction), evidence: optional(list(SubmitEvidence)), evidenceBy: optional(list(account)), own: optional(list(u32)) });
+
+/** One send as the broker packed it. `null`: the record has no such member (which is not the member, empty). */
+export type Submit = {
+    /** In order. Each service and method by its number. */
+    actions: { service: bigint; method: bigint; data: Uint8Array }[];
+    /** The pieces of evidence, in order: each verify service by its account's number. */
+    evidence: { verifyService: bigint; claim: Uint8Array; proof: Uint8Array }[] | null;
+    /** For each piece, the app whose plugin attached it, by its number. */
+    evidenceBy: bigint[] | null;
+    /** The places in `actions` of the submitting plugin's own actions. */
+    own: number[] | null;
+};
+type ReadSubmit = {
+    actions: { service: bigint; method: bigint; data: Uint8Array }[];
+    evidence?: { verifyService: bigint; claim: Uint8Array; proof: Uint8Array }[] | null;
+    evidenceBy?: bigint[] | null;
+    own?: number[] | null;
+};
+/** The broker's packed `Submit`, read strictly. Throws on bytes that are not exactly one (`exactly`). */
+export const submitOf = (packed: Uint8Array): Submit => {
+    const read = exactly(Submit, packed, "a send as the broker packs it") as ReadSubmit;
+    return {
+        actions: read.actions.map((a) => ({ service: a.service, method: a.method, data: a.data })),
+        evidence: read.evidence?.map((piece) => ({ verifyService: piece.verifyService, claim: piece.claim, proof: piece.proof })) ?? null,
+        evidenceBy: read.evidenceBy ? [...read.evidenceBy] : null,
+        own: read.own ? [...read.own] : null,
+    };
+};
+
 /**
  * The file store's `setAppPath(app, path, id)` (packages/user/Ipfs/service/src/lib.rs): a write into the folder
  * `apps/<app>` of the sender's files, which the chain holds to the sender's grant for that app and its quota.
