@@ -4790,7 +4790,8 @@ fn the_small_services_answer() {
 /// `ownWord`: the file states each service's answer, and this is where a
 /// service is held to it. Then the transaction, with no key: it answers
 /// who the service saw as its sender (`who`), or is refused with the
-/// words, and neither account's row is another.
+/// words, and neither account's row is another. Every case whose
+/// transaction ends otherwise is named, not the first alone.
 ///
 /// (Of the actions that are refused here, `auth-sig`'s two and
 /// `auth-multi`'s three look at the keys of the transaction themselves and
@@ -4827,6 +4828,7 @@ fn a_sub_account_acts_as_its_primary_for_what_each_auth_service_lets_its_own_wor
     const OTHER: &str = "mallory";
     let mut used = std::collections::BTreeSet::new();
     let (mut run, mut refused) = (0, 0);
+    let mut wrong: Vec<String> = Vec::new();
 
     for case in cases {
         let id = text(case, "case");
@@ -5036,18 +5038,27 @@ fn a_sub_account_acts_as_its_primary_for_what_each_auth_service_lets_its_own_wor
                 && same(&owner_before, &stored_account_row(&chain, primary).unwrap()),
             "{id}: a row is another"
         );
-        if let Some(words) = case.get("refused") {
-            assert!(!enough, "{id}");
-            assert_eq!(words, refusal, "{id}");
-            assert_eq!(answer, Err(refusal.to_string()), "{id}");
-            refused += 1;
-            continue;
+        // (a case that is not as the file says is named with the others
+        // that are not, at the end)
+        let expected = match case.get("refused") {
+            Some(words) => {
+                assert!(!enough, "{id}");
+                assert_eq!(words, refusal, "{id}");
+                refused += 1;
+                Err(refusal.to_string())
+            }
+            None => {
+                assert!(enough && service == "who", "{id}");
+                assert_eq!(account(&text(case, "runsAs")), primary, "{id}");
+                run += 1;
+                Ok(seen(primary))
+            }
+        };
+        if answer != expected {
+            wrong.push(format!("{id} ({under}; {service}::{method}): {answer:?}"));
         }
-        assert!(enough && service == "who", "{id}");
-        assert_eq!(account(&text(case, "runsAs")), primary, "{id}");
-        assert_eq!(answer, Ok(seen(primary)), "{id}");
-        run += 1;
     }
+    assert!(wrong.is_empty(), "not as the file says: {wrong:#?}");
     assert_eq!(
         used.len(),
         unders.len(),
