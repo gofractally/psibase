@@ -22,6 +22,25 @@ time. With one way in and one way out, and every message packed by psio, the mod
 does not need separate WebAssembly Interface Types (WIT) declarations, `cargo component`
 or browser transpilation. The [legacy plugin loader](migration.md) uses components.
 
+A host takes what a module hands to `send` only within two mosts, which it asks by
+lengths alone before it copies anything out of the module's memory
+(`rust/psibase_broker/src/send_bounds.rs`). One packed envelope is at most 34,603,008 bytes
+(33 MiB: the largest thing a module sends is a table call's arguments, 32 MiB, and the
+envelope adds its own fields). The envelopes one delivery leaves are together at most
+67,108,864 bytes (64 MiB: two table calls of the most). An envelope over either is refused
+whole and nothing of it is copied: the delivery fails, the broker ends the instance, each
+call the module was to answer ends in words (`instance-ended: the module stopped`), and the
+log says which most (`an envelope is at most 34603008 bytes`,
+`the envelopes of one delivery are together at most 67108864 bytes`). No module is relied
+on to hold them: a module need not be built on the library, so the broker's check is the
+check. Both hosts ask the same two figures: the terminal's `send` names the broker crate's
+function, and the browser's has its one declaration of them (`host/wasm-module.ts`), held
+to the broker's by the cases of `rust/psibase_broker/tests/data/send-mosts.json`.
+`supervisor.wasm` asks the first figure once more where its host hands it an envelope.
+What has a most and what has none: what a module sends has these two, and a table call
+has its own ([browser status](browser-status.md#plugin-tables)); a host's own answer to a
+module's `read` and `query` does not come by `send` and has none here.
+
 The runtime entry points are in `rust/psibase_client_plugin/src/rt.rs` and
 `lib.rs`. The client plugins that pack a service's actions are built for `wasm32-wasip1` with
 six inert WASI imports (`fd_write`, `environ_get`, `environ_sizes_get`,
@@ -41,11 +60,26 @@ for the other. So:
   export is of version 1). From 3 on an action a module adds to a transaction is numbers and
   bytes (`host::Action`: its method by its number and, where it names one, its service by
   its account's number); a module of 1 or 2 hands its method as text, which no client reads,
-  and no client runs one. A module that answers a request more than once (a live query), or
+  and no client runs one. 5 is one step from 3 (4 was the number of `CONTRACT_STREAMS`,
+  which went to 6 in the same step): a table's page is read with `table_scan`, whose
+  cursors are the rows' keys as bytes, and `table_range` is gone; and the envelope's last
+  member is `lends`. A client of 5 runs modules of 5 and of 6 and refuses an older one whole
+  (`CONTRACTS` in `rust/psicl/src/wasm.rs`, `OLDEST_CONTRACT` in `host/wasm-module.ts`).
+  A module that answers a request more than once (a live query), or
   asks another module such a request, is of contract 6 (`CONTRACT_STREAMS`): everything of 5,
   one more answer to a request being served, and the host's word that the asker let go. A
   client carries more than one answer only from such a module and only to one. A host checks it once, right after instantiating the module and
   before anything is delivered to it.
+- **What the step names and no client acts on yet is refused in words.** A request or a
+  notification whose envelope lends accounts (`lends`) is refused where it comes in, until
+  lending is built (`a request that lends accounts is refused: this client does not carry
+  what is lent`), and a reply lends nothing: every envelope a module is handed is built by
+  the broker and lends none. From contract 5 and 6 on the method name `last_say` is the
+  host's alone: a module's request or notification by that name is delivered to no module
+  (`last_say: only the client asks a sign-in service its last say, and this client does not
+  ask it`), so no module can be called it by another module. A module's host call `show`,
+  `shown` or `who_signs` is answered `no such method`, as by a host without it, and no host
+  is handed it (`rust/psibase_broker/src/broker.rs`).
 - **A host refuses what it does not know, in words.** A module of a version the host does not
   run is not started. Where the app would have been shown the host says, in its own words
   and its own region, which side is behind ("built for a newer client: update the client" /
