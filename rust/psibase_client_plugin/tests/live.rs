@@ -1,4 +1,4 @@
-//! A live query in a module of contract 4, without a host: requests are
+//! A live query in a module of contract 6, without a host: requests are
 //! delivered by hand and what the module sends is read from the outbox.
 
 use pcp::envelope::{Envelope, CANCEL, ERROR, HOST, NEXT, OK};
@@ -95,7 +95,7 @@ impl ApiHandler for Plugin {
 }
 
 pcp::export! {
-    contract: 4,
+    contract: 6,
     interfaces: [api::Tag],
     tables: [],
     dispatch: |m: pcp::Incoming| async move { api_dispatch(&Plugin, &m.method, &m.body).await },
@@ -132,9 +132,11 @@ fn item(envelope: &Envelope) -> Live {
 
 #[test]
 fn the_module_says_the_contract_it_was_exported_with() {
-    assert_eq!(__CONTRACT, 4);
-    assert_eq!(pcp::CONTRACT_STREAMS, 4);
-    assert_eq!(pcp::CONTRACT, 3, "what a module that names none is of");
+    // What the module's export `contract` answers (`export!` makes it
+    // from this, for a client to read before it runs anything of it).
+    assert_eq!(__CONTRACT, 6);
+    assert_eq!(pcp::CONTRACT_STREAMS, 6);
+    assert_eq!(pcp::CONTRACT, 5, "what a module that names none is of");
 }
 
 #[test]

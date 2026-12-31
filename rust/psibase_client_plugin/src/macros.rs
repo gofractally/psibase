@@ -112,14 +112,18 @@ macro_rules! __result {
 ///
 /// ```ignore
 /// export! {
-///     contract: 4,
+///     contract: 6,
 ///     interfaces: [api::Tag],
 ///     tables: [],
 ///     dispatch: |message| async move { api_dispatch(&Plugin, &message.method, &message.body).await },
 /// }
 /// ```
 ///
-/// Without `contract` a module is of [`CONTRACT`](crate::CONTRACT).
+/// Without `contract` a module is of [`CONTRACT`](crate::CONTRACT). The
+/// number written is [`CONTRACT_STREAMS`](crate::CONTRACT_STREAMS), as a
+/// literal: any other number does not compile, so a source written for an
+/// older contract is not built as a module of this one by being built
+/// again.
 #[macro_export]
 macro_rules! export {
     (
@@ -139,7 +143,7 @@ macro_rules! export {
         }
     };
     (
-        contract: 4,
+        contract: 6,
         interfaces: [$($interface:ty),* $(,)?],
         tables: [$($table:ty),* $(,)?],
         dispatch: $dispatch:expr $(,)?
@@ -158,6 +162,16 @@ macro_rules! export {
             interfaces: [$($interface),*],
             tables: [$($table),*],
         }
+    };
+    (
+        contract: $other:literal,
+        $($rest:tt)*
+    ) => {
+        ::core::compile_error!(
+            "export!: a module that answers more than once says `contract: 6` \
+             (psibase_client_plugin::CONTRACT_STREAMS); no other number is a \
+             contract of this library, and a module that does not names none"
+        );
     };
 }
 

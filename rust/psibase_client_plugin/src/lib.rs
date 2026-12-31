@@ -87,9 +87,25 @@ pub use psibase_names::{account, method};
 /// From 3 on an action a module adds to a transaction is two numbers and
 /// bytes ([`host::Action`]): a module of 1 or 2 hands its method as text,
 /// which no client reads.
-pub const CONTRACT: u32 = 3;
+///
+/// 5 is ONE STEP from 3 (4 was the number of [`CONTRACT_STREAMS`], which
+/// went to 6 in the same step). What an older reader cannot ignore in it:
+/// - a persistent table is read with `table_scan`, whose cursors are the
+///   rows' keys as bytes ([`page::ScanPage`], [`page::ScanConnection`]).
+///   `table_range`, whose cursors were text, is gone: a client of 5 does
+///   not answer it, and a module of 3 asks a table's page no other way.
+/// - the envelope's last member is [`Envelope::lends`], and the records
+///   [`host::Stored`], [`signin::Sending`] and [`signin::Said`] are this
+///   contract's names for a stored action and for a sign-in service's
+///   last say. The step carries their SHAPES. A client that knows a shape
+///   and does not yet act on it refuses it in words: it never reads one
+///   and passes it by.
+///
+/// A client of 5 runs modules of 5 and of 6 and refuses an older one
+/// whole, as it refuses any number it does not know.
+pub const CONTRACT: u32 = 5;
 /// The contract of a module that answers a request more than once, or is
-/// answered so by another module (`export!` with `contract: 4`): everything
+/// answered so by another module (`export!` with `contract: 6`): everything
 /// of [`CONTRACT`], and
 /// - [`rt::next`]: one more answer to the request a task is serving;
 /// - a notification `cancel` from the host, whose body is the number of a
@@ -97,7 +113,10 @@ pub const CONTRACT: u32 = 3;
 ///   drops the tasks that serve it ([`live::withdrawn`]).
 /// A client carries a stream only from a module of this contract and only
 /// to one; a module of [`CONTRACT`] is run as before.
-pub const CONTRACT_STREAMS: u32 = 4;
+///
+/// It was 4 while [`CONTRACT`] was 3: the two moved in one step, and a
+/// source that still says `contract: 4` does not compile.
+pub const CONTRACT_STREAMS: u32 = 6;
 pub use page::{Connection, Edge, Page, PageInfo};
 pub use rt::{log, now_ms, spawn, Incoming, LocalFuture};
 pub use table::{Batch, Row, Table};
