@@ -416,20 +416,32 @@ describe("a press that names an app the lists do not reach (more marks than thei
         };
         return { marks: { hold, release, held, others, markFor, rootsMarked }, kind };
     };
+    /** WHAT THE PANEL IS GIVEN for each of `apps`: the rows of an answer of `keyRowsAsked` that name it (none: `[]`). */
+    const shownFor = (answer: KeyRow[], ...apps: string[]) => apps.map((app) => answer.filter((row) => row.app === app));
 
     it("THE REMOVE OF A ROW THAT HOLDS ANOTHER PASSKEY'S KEY DOES NOT HOLD, past the page exactly as inside it: one removeAppKey each, and the mark goes", async () => {
         const d = await device();
         const [inside, past] = [name(2), name(MAX_PAGE + 4)];
         const h = made({ rows: [{ app: inside, kind: 1 }, { app: past, kind: 1 }], mine: false, marks: d.marks });
         const before = [await d.kind(inside), await d.kind(past)];
-        await keyRowsAsked("bob", inside, true, h.doors);
-        await keyRowsAsked("bob", past, true, h.doors);
+        // (The answers: of a look without a press, then of each press.)
+        const shown = [shownFor(await keyRowsAsked("bob", undefined, false, h.doors), inside, past)];
+        shown.push(shownFor(await keyRowsAsked("bob", inside, true, h.doors), inside, past));
+        shown.push(shownFor(await keyRowsAsked("bob", past, true, h.doors), inside, past));
         const sent = h.pushed.map((signed) => actionsOf(signedOf(signed).transaction).map((a) => [a.method, hex(a.data)]));
         expect([before, sent, await d.kind(inside), await d.kind(past)]).toEqual([
             ["other", "other"],
             [[[methodNumber("removeAppKey"), hex(packRemove(inside)!)]], [[methodNumber("removeAppKey"), hex(packRemove(past)!)]]],
             "none",
             "none",
+        ]);
+        // WHAT THE PANEL IS GIVEN: the row inside the page is said to hold another key; THE ROW PAST THE PAGE IS NOT
+        // (it is given as a row like any other, though its Remove is that of a wrong key). Each is gone from the
+        // answer of its own Remove, and no row is listed in its place.
+        expect(shown).toEqual([
+            [[{ app: inside, kind: 1, other: true }], [{ app: past, kind: 1 }]],
+            [[], [{ app: past, kind: 1 }]],
+            [[], []],
         ]);
     });
 
@@ -438,13 +450,26 @@ describe("a press that names an app the lists do not reach (more marks than thei
         const [inside, past, own] = [name(1), name(MAX_PAGE + 5), name(MAX_PAGE + 20)];
         const h = made({ rows: [{ app: own, kind: 1 }], marks: d.marks });
         const before = [await d.kind(inside), await d.kind(past), await d.kind(own)];
-        await keyRowsAsked("bob", inside, true, h.doors);
-        await keyRowsAsked("bob", past, true, h.doors);
+        // (The answers: of a look without a press, then of each press.)
+        const shown = [shownFor(await keyRowsAsked("bob", undefined, false, h.doors), inside, past, own)];
+        shown.push(shownFor(await keyRowsAsked("bob", inside, true, h.doors), inside, past, own));
+        shown.push(shownFor(await keyRowsAsked("bob", past, true, h.doors), inside, past, own));
         const lifted = [await d.kind(inside), await d.kind(past), h.pushed.length];
         // (An app past the page with no mark, whose row holds this device's key: its Remove sends one transaction and holds.)
-        await keyRowsAsked("bob", own, true, h.doors);
+        shown.push(shownFor(await keyRowsAsked("bob", own, true, h.doors), inside, past, own));
         const held = [await d.kind(own), h.pushed.length];
-        await keyRowsAsked("bob", own, true, h.doors);
+        shown.push(shownFor(await keyRowsAsked("bob", own, true, h.doors), inside, past, own));
         expect([before, lifted, held, await d.kind(own), h.pushed.length]).toEqual([["removed", "removed", "none"], ["none", "none", 0], ["removed", 1], "none", 1]);
+        // WHAT THE PANEL IS GIVEN: the removed app inside the page is listed (`kind` 0) until its hold is lifted. THE
+        // REMOVED APP PAST THE PAGE HAS NO ROW, before its press as after it. And the app past the page whose own key
+        // is removed has its row until then and NO ROW FROM THEN ON, while it is held as once the hold is lifted.
+        const row = [{ app: own, kind: 1 }];
+        expect(shown).toEqual([
+            [[{ app: inside, kind: 0 }], [], row],
+            [[], [], row],
+            [[], [], row],
+            [[], [], []],
+            [[], [], []],
+        ]);
     });
 });

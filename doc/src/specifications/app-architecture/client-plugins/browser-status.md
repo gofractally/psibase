@@ -199,6 +199,16 @@ runs the older host closes its connection when another tab takes that step, and 
 call after that asks for version 1 again, which the browser refuses (`VersionError`): the
 table calls of that tab's plugins fail until the tab is loaded again.
 
+The tab that takes the step: its open cannot run the step while a connection of another tab
+has not closed yet, and the browser tells it so (`blocked`) and goes on waiting. Whether
+that connection will close is not known then: one that closes is closed only when its own
+transactions have ended, and one that does not listen stays. The host does not wait. The
+table call that made the open fails at once, and so does each table call that comes while
+the open is held up, in words: the plugins' tables are open in another tab that has not
+closed them yet, and the person can close the other tabs or try again. So a call can be
+refused that a moment's wait would have answered. Once the other connection has closed the
+step runs, and the tab's next table call opens the database anew and is answered.
+
 Reads of one app that are started in the same turn share one read-only IndexedDB
 transaction, point reads and pages alike, up to 64 of them; the 65th starts another, and so
 does a read of another app. A write is a transaction of its own. In the backend, a read
@@ -207,11 +217,15 @@ the store does not start the write where it calls `apply`: the store hands the w
 lock for the user and app, and the browser grants a lock in a later turn. As the store is
 built, reads asked of it in the same turn as an `apply`, before the call or after it, share
 one transaction that is made before the write's, and are answered from the rows as they
-were. For a read asked after the call in that turn this is how the store is built and not a
-rule: neither order is promised, and such a read may be answered from the rows as they were
-or with the write in them. What is promised: a read asked once the `apply` was answered
-sees the write. If a shared transaction aborts, every read in it fails, and the next read
-opens a new one.
+were. That is how the store is built and not a rule, for a read asked before the call as
+for one asked after it: between an `apply` and a read asked in the same turn no order is
+promised, and such a read may be answered from the rows as they were or with the write in
+them. What is promised: a read asked once the `apply` was answered sees the write. What the
+lock is for: two `apply` calls of one user and app do not cross. The second begins when the
+first is done, so each sees the other's result or is refused by its check, and no write is
+lost; also in a table that is bound to an adapter, where a check and its write are two
+calls of the adapter and nothing else makes them one. If a shared transaction aborts, every
+read in it fails, and the next read opens a new one.
 
 In such a transaction the pages of one table share one probe of the table's first key and
 one of its last key, for the flag of the side a page does not read. Point reads and bounded

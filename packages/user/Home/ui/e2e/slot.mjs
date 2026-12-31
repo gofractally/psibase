@@ -621,12 +621,13 @@ await each(`A PAGE WITH A SLOW PICTURE (answered after ${SLOW_MS} ms) is uncover
 // THE LAST STEP: after it nothing the walk's account saved on this device is left. It reads no request's headers, and
 // the step before it has taken its own answering of requests away.
 /**
- * The tables' database of the supervisor's host (Supervisor host/storage-keys.ts `HOST_TABLES_DB`), and its one store.
- * Its version (`HOST_TABLES_VERSION`): every open below asks for it and, where the browser calls for an upgrade, does
- * what the host does (`upgradeHostTables`: the store is made where it lacks; below version 2 it is emptied).
+ * The tables' database of the supervisor's host, its version and its one store, as the host names them: THE HOST'S OWN
+ * CONSTANTS (Supervisor host/storage-keys.ts, which imports nothing), handed into the frame's document as values. In
+ * the tree the file is taken from where it is; run from a flat copy, storage-keys.ts is beside this script as a link
+ * to the tree's file (as Supervisor's first-contact.mjs is, lib.mjs). Every open below asks for that version.
  */
-const TABLES = "psibase-client-plugin-tables";
-const TABLES_VERSION = 2;
+const { HOST_TABLES_DB, HOST_TABLES_VERSION, HOST_TABLES_ROWS } = await import("../../../Supervisor/ui/src/host/storage-keys.ts").catch(() => import("./storage-keys.ts"));
+const TABLES = [HOST_TABLES_DB, HOST_TABLES_VERSION, HOST_TABLES_ROWS];
 /** A host of files that is nobody's: the line the walk puts in the supervisor's list for the test app. */
 const WALK_HOST = `x-files.slot-walk-${A}.example`;
 /** The one frame of the supervisor's host that the dock's page holds (Home carry.ts `startCarrier`), by the element's own id, once it has said hello. */
@@ -643,48 +644,49 @@ const hostFrame = async () => {
  */
 const keptIn = (f) =>
     f.evaluate(
-        async ([who, tables, version]) => {
+        async ([who, tables, version, storeName]) => {
             const rows = !(await indexedDB.databases()).some((d) => d.name === tables)
                 ? 0
                 : await new Promise((resolve, reject) => {
                       const open = indexedDB.open(tables, version);
-                      open.onupgradeneeded = (event) => (!open.result.objectStoreNames.contains("rows") ? open.result.createObjectStore("rows") : event.oldVersion < 2 ? open.transaction.objectStore("rows").clear() : undefined);
+                      // (THE STEP IS A COPY of the host's, Supervisor host/storage-keys.ts `upgradeHostTables` (the store made where it lacks, emptied below version 2): it runs inside the frame's document, where only text and values reach.)
+                      open.onupgradeneeded = (event) => (!open.result.objectStoreNames.contains(storeName) ? open.result.createObjectStore(storeName) : event.oldVersion < 2 ? open.transaction.objectStore(storeName).clear() : undefined);
                       open.onerror = () => reject(open.error);
                       open.onsuccess = () => {
                           const db = open.result;
                           db.onversionchange = () => db.close();
-                          const count = db.transaction("rows", "readonly").objectStore("rows").count();
+                          const count = db.transaction(storeName, "readonly").objectStore(storeName).count();
                           count.onsuccess = () => (db.close(), resolve(count.result));
                           count.onerror = () => (db.close(), reject(count.error));
                       };
                   });
             return { rows, hosts: (await window.outsideHosts.list(who)).map((l) => `${l.app}: ${l.host}`), switches: (await window.backgroundSends.list(who)).map((s) => s.app) };
         },
-        [A, TABLES, TABLES_VERSION],
+        [A, ...TABLES],
     );
 /** The walk's own three things, put in the frame's storage by the frame's document: a line, a switch, and a row as a plugin's table holds one ([chain id, user, app, table, the key's bytes]; the row's bytes). */
 const putIn = (f) =>
     f.evaluate(
-        async ([who, app, host, tables, version]) => {
+        async ([who, app, host, tables, version, storeName]) => {
             await window.outsideHosts.set(who, app, app, host, true);
             await window.backgroundSends.set(who, app, true);
             const chain = await fetch("/common/chainid", { credentials: "same-origin" }).then((r) => r.json());
             await new Promise((resolve, reject) => {
                 const open = indexedDB.open(tables, version);
-                // (The host's step, Supervisor host/storage-keys.ts `upgradeHostTables`: the store made where it lacks, emptied below version 2.)
-                open.onupgradeneeded = (event) => (!open.result.objectStoreNames.contains("rows") ? open.result.createObjectStore("rows") : event.oldVersion < 2 ? open.transaction.objectStore("rows").clear() : undefined);
+                // (THE STEP, A COPY as in `keptIn`: it runs inside the frame's document.)
+                open.onupgradeneeded = (event) => (!open.result.objectStoreNames.contains(storeName) ? open.result.createObjectStore(storeName) : event.oldVersion < 2 ? open.transaction.objectStore(storeName).clear() : undefined);
                 open.onerror = () => reject(open.error);
                 open.onsuccess = () => {
                     const db = open.result;
                     db.onversionchange = () => db.close();
-                    const tx = db.transaction("rows", "readwrite");
-                    tx.objectStore("rows").put(new TextEncoder().encode("put there by the slot walk"), [chain, who, app, "slot-walk", new Uint8Array([0]).buffer]);
+                    const tx = db.transaction(storeName, "readwrite");
+                    tx.objectStore(storeName).put(new TextEncoder().encode("put there by the slot walk"), [chain, who, app, "slot-walk", new Uint8Array([0]).buffer]);
                     tx.oncomplete = () => (db.close(), resolve());
                     tx.onerror = tx.onabort = () => (db.close(), reject(tx.error));
                 };
             });
         },
-        [A, APP, WALK_HOST, TABLES, TABLES_VERSION],
+        [A, APP, WALK_HOST, ...TABLES],
     );
 /**
  * THE RIG THAT SHOWS "ERASED" COMES ONLY AFTER: the frame's tables are held in ONE TRANSACTION OF THE WALK'S, kept
@@ -694,16 +696,17 @@ const putIn = (f) =>
  */
 const holdTables = (f) =>
     f.evaluate(
-        ([tables, version]) =>
+        ([tables, version, storeName]) =>
             new Promise((resolve, reject) => {
                 const open = indexedDB.open(tables, version);
-                open.onupgradeneeded = (event) => (!open.result.objectStoreNames.contains("rows") ? open.result.createObjectStore("rows") : event.oldVersion < 2 ? open.transaction.objectStore("rows").clear() : undefined);
+                // (THE STEP, A COPY as in `keptIn`: it runs inside the frame's document.)
+                open.onupgradeneeded = (event) => (!open.result.objectStoreNames.contains(storeName) ? open.result.createObjectStore(storeName) : event.oldVersion < 2 ? open.transaction.objectStore(storeName).clear() : undefined);
                 open.onerror = () => reject(open.error);
                 open.onsuccess = () => {
                     const db = open.result;
                     db.onversionchange = () => db.close();
-                    const tx = db.transaction("rows", "readwrite");
-                    const store = tx.objectStore("rows");
+                    const tx = db.transaction(storeName, "readwrite");
+                    const store = tx.objectStore(storeName);
                     const held = (window.__slotHold = { on: true, turns: 0, rows: -1, over: false });
                     const turn = () => {
                         const count = store.count();
@@ -718,7 +721,7 @@ const holdTables = (f) =>
                     resolve();
                 };
             }),
-        [TABLES, TABLES_VERSION],
+        TABLES,
     );
 const heldNow = (f) => f.evaluate(() => ({ ...window.__slotHold }));
 

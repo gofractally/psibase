@@ -471,10 +471,11 @@ describe("IndexedDB binary tables", () => {
         ]);
     });
 
-    // AN OPEN THAT IS HELD UP: the database is at an older version, and another connection to it does not close. A
+    // AN OPEN THAT IS HELD UP: the database is at an older version, and another connection to it has not closed yet. A
     // browser says `blocked` to such an open and goes on waiting; it ends the open only when that connection closes.
+    // THE WORDS SAY WHAT IS KNOWN THEN (not closed YET: whether it will close is not) AND WHAT A PERSON CAN DO.
     // On the tests' fake of IndexedDB (idb-fake.ts `holdUp`, `connections`).
-    it("an open that is held up fails in words, at once, for its call and for one that comes while it is held up, with no second open; the connection that arrives later is closed, and the next call opens the database again", async () => {
+    it("an open that is held up fails in words that say what is known and what to do, at once, for its call and for one that comes while it is held up, with no second open; the connection that arrives later is closed, and the next call opens the database anew", async () => {
         const { backend, fake } = device();
         /** Turns of the microtask queue, which is all the fake answers on: no clock. */
         const turns = async () => {
@@ -503,7 +504,7 @@ describe("IndexedDB binary tables", () => {
         await turns();
         const arrived = [fake.version(HOST_TABLES_DB), fake.connections(HOST_TABLES_DB), opens.mock.calls.length];
         const after = await t.put([[bytes(1), bytes(2)]]).then(() => t.get(bytes(1))).catch((e: Error) => e.message);
-        const words = "the plugins' tables could not be opened: another connection holds them at an older version and does not close";
+        const words = "the plugins' tables could not be opened: they are open in another tab that has not closed them yet (close the other tabs, or try again)";
         expect([heldUp, arrived, after, opens.mock.calls.length, fake.connections(HOST_TABLES_DB)]).toEqual([
             [[words, words], 1, 1, 1], [2, 0, 1], bytes(2), 2, 1,
         ]);

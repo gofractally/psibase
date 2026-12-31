@@ -37,8 +37,8 @@ describe("the byte values of a page's call through the dock", () => {
         const args = `{"image":"${MARK}00000000","thumb":"${MARK}00000001"}`;
         carry.from(1, "profiles", ask("call", { id: 4, method: "set_picture", args, beside, app: "chat", view: "chat" }));
         expect(posted.slice(1)).toEqual([{ type: REQUEST, channel: "profiles:1:c1", action: "call", id: 4, method: "set_picture", args, beside }]);
-        // (The same bytes, not a text or a list of them.)
-        expect((posted[1].beside as typeof beside).bytes[0]).toBe(BYTES);
+        // (THOSE arrays, each in its place: not a text, a list or a copy of one. `toEqual` finds any two arrays of the same bytes equal.)
+        expect((posted[1].beside as typeof beside).bytes.map((sent, at) => sent === beside.bytes[at])).toEqual([true, true]);
     });
 
     it("a call without byte values is carried as the message it was", () => {
@@ -84,7 +84,8 @@ describe("the byte values of a page's call through the dock", () => {
         expect(told).toHaveLength(1);
         expect(told[0].page).toBe(1);
         expect(told[0].message).toEqual({ type: MESSAGE, channel: "c1", payload });
-        expect((told[0].message.payload.beside as typeof beside).bytes[0]).toBe(first);
+        // (THOSE arrays, the second as the first, each in its place: no copy of one.)
+        expect((told[0].message.payload.beside as typeof beside).bytes.map((sent, at) => sent === beside.bytes[at])).toEqual([true, true]);
         // (THOSE buffers and no others, each in its place: `toEqual` finds any two ArrayBuffers equal.)
         expect(told[0].transfer?.map((handed, at) => handed === beside.bytes[at].buffer)).toEqual([true, true]);
         carry.back(back("profiles:1:c1", { kind: "reply", id: 5, ok: true, json: "1" }));
