@@ -1852,8 +1852,11 @@ Then, on each event:
 | `synced(block)` | `summary`, `home` |
 | `stale(reason)`, `answered(block, reason)` | `summary`, `home` (they say it is not live) |
 | `balance_changed(line)` | the token list; that token's `groups` if shown |
+| `many_balances_changed()` | the token list; `sub_accounts`; the `groups` of the token that is shown |
 | `escrow_changed(token)` | `waiting_rows`; `sub_accounts`; that token's `groups` |
+| `many_escrows_changed()` | `waiting_rows`; `sub_accounts`; the `groups` of the token that is shown |
 | `token_changed(token)` | nothing: replace the details held |
+| `many_tokens_changed()` | the token list; `token` for the token that is shown |
 | `history_changed(since, moves)` | the page of `activity` that is shown |
 | `request_changed(request)` | nothing: update the row of that command |
 | `issued_changed()` | `issued_tokens` |
@@ -1867,6 +1870,15 @@ complete: `synced` is the last event of a step. Second, `groups` is read from th
 kept current, so the view asks it again on `balance_changed` or `escrow_changed` for that token
 and after its own commands. Third, a page read past the first hundred rows of a list is not kept
 current either; the view reads it again on `history_changed` or `escrow_changed`.
+
+A fourth rule is the plugin's own: one step says at most 64 single events of a kind
+(`events::MAX_OF_A_KIND`). Where more balances than that changed or went in one step, the step
+says `many_balances_changed()` once and no `balance_changed`; in the same way
+`many_tokens_changed()` stands for more than 64 `token_changed`, and `many_escrows_changed()` for
+the escrows of more than 64 tokens. Each kind is counted for itself. These three name no row, so a
+view cannot apply them: it reads again, with the calls it read with at its start. A view that
+keeps rows from `balance_changed` or `token_changed` and passes these three by goes on showing
+old figures, and nothing tells it so.
 
 (The terminal view does exactly this: `packages/user/Tokens/cli-view/src/lib.rs`, `impl
 EventsHandler for View`. The events of a step and their order:
@@ -8241,7 +8253,22 @@ the wallet took a movement that names the user); `token_changed` for each token 
 changed; `balance_changed` for each line that is new or changed, then for each line that is gone;
 `escrow_changed` for each token whose waiting transfers or held rows changed; and `synced(block)`
 last. A `notice` for a block is sent before that step. A step that changes nothing sends only
-`synced`. The code gives no order for `issued_changed`, `request_changed`, `permission_changed`,
+`synced`.
+
+**The most of a step.** A step says at most 64 single events of a kind (`events::MAX_OF_A_KIND`,
+`packages/user/Tokens/client-plugin/api/src/lib.rs`). Where the details of more than 64 tokens
+changed in one step, `many_tokens_changed` is sent once in the place of the `token_changed`
+events and none of those is sent; `many_balances_changed` in the same way for more than 64 lines
+that changed or went (the two are counted together), and `many_escrows_changed` for more than 64
+tokens whose waiting transfers or held rows changed. Each kind is counted for itself: a step may
+send `many_balances_changed` and two `token_changed`. `issued_changed` is sent at most once in a
+step. So a step sends at most 196 events (`events::MOST_OF_A_STEP`: three kinds at 64, and
+`issued_changed`, `history_changed`, `synced` and `liveness_changed` once each), whatever
+changed. The reason: whoever carries the events to a view may refuse to begin more than a set
+number for one view at a time, and an event that is not carried is not sent again. Not counted in
+that figure, because they are sent before the step: the `notice`s of a block, one for each thing
+in it that concerns the user, for which no most is set; and the `issued_changed` for a token the
+user created and the one for a token that was removed. The code gives no order for `issued_changed`, `request_changed`, `permission_changed`,
 `decisions_changed` and `liveness_changed` relative to these, except that `liveness_changed`, when
 a step causes it, follows that step's `synced`. A node may send a block's events in several
 messages; each message is one step.
@@ -8252,8 +8279,11 @@ messages; each message is one step.
 | `stale` | not kept current; reading again | say so; keep showing |
 | `answered` | a snapshot; no events now | say "not live" |
 | `balance_changed` | one line changed or went | replace or drop the line |
+| `many_balances_changed` | more than 64 lines changed or went in one step | read the lines again |
 | `escrow_changed` | a token's waiting or held rows changed | read those lists again |
+| `many_escrows_changed` | the waiting or held rows of more than 64 tokens changed in one step | read those lists again |
 | `token_changed` | a token's details changed | replace the details |
+| `many_tokens_changed` | the details of more than 64 tokens changed in one step | read the details it holds again |
 | `request_changed` | a command's row was written | update the list of commands |
 | `issued_changed` | the user's issued tokens changed | read `issued_tokens` again |
 | `history_changed` | a movement was taken | read the history page again |
@@ -8338,6 +8368,30 @@ Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:3017`;
 `packages/user/Tokens/client-plugin/src/state.rs:644`; test
 `packages/user/Tokens/client-plugin/tests/wallet.rs:177`
 
+##### `many_balances_changed` (plugin event)
+
+`many_balances_changed()`
+
+More than 64 of the user's lines appeared, changed or went in one step.
+
+Emitted once in a step in which more lines of `balances` are new, different or gone than the
+most of a kind (64, `events::MAX_OF_A_KIND`; the lines that changed and the lines that went are
+counted together). No `balance_changed` is sent in that step. Up to 64, each line is sent as
+`balance_changed` and this event is not.
+
+- Fields: none. The event names no line.
+- A view should: read again what it shows of the balances, with the calls it read them with at
+  its start (`balances`, `figures`, `accounts`, and `groups` for the token whose screen it
+  shows). A view that keeps lines from `balance_changed` drops what it keeps and reads.
+- Ordering: where the step's `balance_changed` events would be: after its `token_changed`, before
+  its `escrow_changed`.
+
+Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:4043`;
+`packages/user/Tokens/client-plugin/src/state.rs:847`; tests
+`more_balances_than_the_most_in_one_block_are_one_event_and_the_other_kinds_are_said_as_before`
+and `lines_that_went_are_counted_with_lines_that_changed`,
+`packages/user/Tokens/client-plugin/tests/wallet.rs:6950`, `:7008`
+
 ##### `escrow_changed` (plugin event)
 
 `escrow_changed(token_id: u32)`
@@ -8358,6 +8412,28 @@ Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:3023`;
 `packages/user/Tokens/client-plugin/src/state.rs:644`;
 `packages/user/Tokens/client-plugin/src/state.rs:1246`
 
+##### `many_escrows_changed` (plugin event)
+
+`many_escrows_changed()`
+
+Waiting transfers or escrows of more than 64 tokens appeared, changed or went in one step.
+
+Emitted once in a step in which the rows of `waiting` or `held_for_me` changed for more tokens
+than the most of a kind (64, `events::MAX_OF_A_KIND`). No `escrow_changed` is sent in that step.
+Up to 64 tokens, each is sent as `escrow_changed` and this event is not. (`accept_all`, outside a
+step, sends `escrow_changed` for each token of its rows as before.)
+
+- Fields: none. The event names no token.
+- A view should: read `waiting` (or `waiting_rows`), `held_for_me`, `sub_accounts` and, for the
+  token whose screen it shows, `groups` again: what it does for `escrow_changed`, for every token.
+- Ordering: where the step's `escrow_changed` events would be: after its balances, before
+  `synced`.
+
+Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:4055`;
+`packages/user/Tokens/client-plugin/src/state.rs:870`; test
+`escrows_of_more_tokens_than_the_most_in_one_block_are_one_event`,
+`packages/user/Tokens/client-plugin/tests/wallet.rs:7041`
+
 ##### `token_changed` (plugin event)
 
 `token_changed(token: TokenInfo)`
@@ -8374,6 +8450,28 @@ that leaves the tables.
 
 Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:3027`;
 `packages/user/Tokens/client-plugin/src/state.rs:644`
+
+##### `many_tokens_changed` (plugin event)
+
+`many_tokens_changed()`
+
+The details of more than 64 tokens the wallet mentions appeared or changed in one step.
+
+Emitted once in a step in which the details of more tokens are new to the tables or different
+than the most of a kind (64, `events::MAX_OF_A_KIND`): the first answer of a wallet of more than
+64 tokens is such a step. No `token_changed` is sent in that step. Up to 64, each token is sent
+as `token_changed` and this event is not.
+
+- Fields: none. The event carries no token's details.
+- A view should: read again the details it holds (`token` for the token whose screen it shows)
+  and the lists that show a token's name or icon.
+- Ordering: where the step's `token_changed` events would be: after its `history_changed`, before
+  its balances.
+
+Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:4065`;
+`packages/user/Tokens/client-plugin/src/state.rs:838`; test
+`the_first_answer_says_each_token_and_each_balance_up_to_the_most_of_a_kind_and_one_event_a_kind_past_it`,
+`packages/user/Tokens/client-plugin/tests/wallet.rs:6898`
 
 ##### `request_changed` (plugin event)
 
@@ -8402,8 +8500,9 @@ Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:3031`;
 The tokens the user issues changed, or one's details did.
 
 Emitted when the service said the user created a token and it was put into the list; when a token
-of the list was removed from the chain; when the details of a token in the list changed; and when
-the list was read from the node and differs.
+of the list was removed from the chain; when the details of a token in the list changed (once in a
+step, with every changed row written, however many changed); and when the list was read from the
+node and differs.
 
 - Fields: none.
 - A view should: read `issued_tokens` again.

@@ -3972,6 +3972,36 @@ interface! {
 /// The events of the wallet's plugin: the interface `tokens.events`.
 pub mod events {
     use super::*;
+
+    /// THE MOST EVENTS OF ONE KIND THAT ONE STEP SAYS ONE BY ONE: the
+    /// count named by `many_balances_changed`, `many_tokens_changed` and
+    /// `many_escrows_changed`, each of which is one event in place of
+    /// more single ones than this.
+    ///
+    /// WHY THERE IS A MOST: whoever carries the events to a view may
+    /// refuse to begin more than a set number for one view at a time, and
+    /// an event that is not carried leaves a view that folds events
+    /// showing an old figure with nothing said. WHY 64: a transaction
+    /// made through the plugins' library has at most 64 actions
+    /// (`psibase_client_plugin::host::MAX_ACTIONS`), so a transaction
+    /// whose every action changes one row of a kind is still told row by
+    /// row; and it is under the rows of one page
+    /// (`psibase_client_plugin::page::MAX_PAGE`, 100).
+    pub const MAX_OF_A_KIND: usize = 64;
+
+    /// THE MOST EVENTS OF ONE STEP, whatever changed in it: the three
+    /// kinds that are counted, each at `MAX_OF_A_KIND` single events (past
+    /// that a kind is ONE event), and the four a step says at most once:
+    /// `issued_changed`, `history_changed`, `synced` and
+    /// `liveness_changed`.
+    ///
+    /// NOT COUNTED HERE, because they are said before the step and not by
+    /// it: the `notice`s of a block (one for each thing in it that
+    /// concerns the user: no most is set for them), and the
+    /// `issued_changed` for a token the user created and the one for a
+    /// token that was removed (once each).
+    pub const MOST_OF_A_STEP: usize = 3 * MAX_OF_A_KIND + 4;
+
     interface! {
         /// What the plugin tells its views. A view applies an event to the
         /// page it shows, or asks for that page again.
@@ -3983,6 +4013,15 @@ pub mod events {
         /// `escrow_changed` for each token, then `synced(block)` last.
         /// A `notice` for a block comes before that step. The other
         /// events have no fixed place among these.
+        ///
+        /// A STEP SAYS AT MOST `MOST_OF_A_STEP` EVENTS. Where more than
+        /// `MAX_OF_A_KIND` tokens changed in it, `many_tokens_changed`
+        /// stands ONCE where the `token_changed` events would, and none
+        /// of those is said; so `many_balances_changed` for the balances
+        /// and `many_escrows_changed` for the escrows, each kind counted
+        /// for itself. Those three name nothing: a view reads again, by
+        /// the calls it read with at its start. `issued_changed`, which
+        /// names nothing either, is said at most once in a step.
         pub trait Api = "tokens.events" {
             /// The tables are current as of `block`: every change of that
             /// block was told before this. Sent after every block the
@@ -3996,16 +4035,34 @@ pub mod events {
             /// A balance appeared or changed (`balance`: the line as it is
             /// now); all its amounts 0: it is gone.
             fn balance_changed(balance: BalanceLine);
+            /// More than `MAX_OF_A_KIND` balances appeared, changed or went
+            /// in one step: said ONCE for the step, in place of a
+            /// `balance_changed` for each. It names none: a view reads
+            /// again what it shows of the balances (`balances`,
+            /// `figures`, `accounts`, `groups`), as it read at its start.
+            fn many_balances_changed();
             /// A waiting transfer or an escrow of the token `token_id`
             /// appeared, changed or went; or the plugin put its pending
             /// mark (`settling`) on a waiting transfer or took it off.
             /// The event names the token only: a view reads the list
             /// again (`waiting`, `held_for_me`, `groups`).
             fn escrow_changed(token_id: u32);
+            /// Waiting transfers or escrows of more than `MAX_OF_A_KIND`
+            /// tokens appeared, changed or went in one step: said ONCE for
+            /// the step, in place of an `escrow_changed` for each token.
+            /// It names none: a view reads its lists again (`waiting`,
+            /// `held_for_me`, `groups`), as for `escrow_changed`.
+            fn many_escrows_changed();
             /// The details of a token the wallet mentions appeared or
             /// changed (`token`: as they are now): its totals, its
             /// name, its icon, a setting.
             fn token_changed(token: TokenInfo);
+            /// The details of more than `MAX_OF_A_KIND` tokens appeared or
+            /// changed in one step: said ONCE for the step, in place of a
+            /// `token_changed` for each. It carries none: a view that
+            /// holds a token's details reads them again (`token`), and
+            /// its lists that show any.
+            fn many_tokens_changed();
             /// A command was recorded, or its outcome is known
             /// (`request`: the row as it is now). Twice for every
             /// command: `asked`, then `confirmed` or `failed`.

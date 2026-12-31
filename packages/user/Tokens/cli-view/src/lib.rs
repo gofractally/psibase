@@ -2092,6 +2092,22 @@ async fn token_changed_under() -> Result<()> {
     Ok(())
 }
 
+/// A balance changed, or many did: the lists that show balances are read
+/// again, and the token that is open.
+async fn balances_changed() -> Result<()> {
+    changed(Tab::Balances).await?;
+    changed(Tab::Subs).await?;
+    token_changed_under().await
+}
+
+/// A token's waiting transfers or escrows changed, or those of many.
+async fn escrows_changed() -> Result<()> {
+    changed(Tab::Waiting).await?;
+    changed(Tab::Balances).await?;
+    changed(Tab::Subs).await?;
+    token_changed_under().await
+}
+
 // What the plugin says changed. The view reads again what it shows of it;
 // it never computes what the plugin holds, nor folds an event into a list.
 impl EventsHandler for View {
@@ -2131,16 +2147,21 @@ impl EventsHandler for View {
     }
 
     async fn balance_changed(&self, _balance: api::BalanceLine) -> Result<()> {
-        changed(Tab::Balances).await?;
-        changed(Tab::Subs).await?;
-        token_changed_under().await
+        balances_changed().await
+    }
+
+    // (The event for many names none, and the one for one is not folded
+    // in here either: the same reads for both.)
+    async fn many_balances_changed(&self) -> Result<()> {
+        balances_changed().await
     }
 
     async fn escrow_changed(&self, _token_id: u32) -> Result<()> {
-        changed(Tab::Waiting).await?;
-        changed(Tab::Balances).await?;
-        changed(Tab::Subs).await?;
-        token_changed_under().await
+        escrows_changed().await
+    }
+
+    async fn many_escrows_changed(&self) -> Result<()> {
+        escrows_changed().await
     }
 
     async fn token_changed(&self, token: api::TokenInfo) -> Result<()> {
@@ -2151,6 +2172,31 @@ impl EventsHandler for View {
                 }
             }
         });
+        changed(Tab::Balances).await?;
+        redraw();
+        Ok(())
+    }
+
+    async fn many_tokens_changed(&self) -> Result<()> {
+        // The event carries no token's details: those of the token that
+        // is open are asked of the plugin again, by the call that opened
+        // it. (A token the plugin no longer knows stays as it is shown.)
+        let open = with(|w| match &w.mode {
+            Mode::Token(shown) => Some(shown.id),
+            _ => None,
+        });
+        if let Some(id) = open {
+            if let Some(token) = plugin().token(id).await? {
+                with(|w| {
+                    // (Answered for the token that is open still.)
+                    if let Mode::Token(shown) = &mut w.mode {
+                        if shown.id == id {
+                            *shown = token;
+                        }
+                    }
+                });
+            }
+        }
         changed(Tab::Balances).await?;
         redraw();
         Ok(())

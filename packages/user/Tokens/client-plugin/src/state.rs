@@ -804,14 +804,21 @@ async fn publish(block: u32) -> Result<()> {
     // (The list of the tokens the user issues changes only when the user
     // creates one, `issued_set`; a token's changed details are put into
     // its row here, with no read.)
+    let mut issued = false;
     for token in &tokens_changed {
         if let Some(mut row) = Table::<Issued>::new().get(&token.id).await? {
             if row.info != token.info {
                 row.info = token.info.clone();
                 Table::<Issued>::new().put(&row).await?;
-                emit().issued_changed();
+                issued = true;
             }
         }
+    }
+    // (Said ONCE, with every row written: the event names no token and a
+    // view reads the list again for it, however many rows changed. So
+    // `issued_set`, `issued_gone` and `refresh_issued` say it.)
+    if issued {
+        emit().issued_changed();
     }
     let _ = moved;
     if moved && old.block != 0 {
@@ -820,21 +827,38 @@ async fn publish(block: u32) -> Result<()> {
         crate::live::announce_moves();
         tell().history_changed(new.since, new.moves);
     }
-    for token in tokens_changed {
-        emit().token_changed(crate::names::called(token.info));
+    // THE MOST OF A KIND (`events::MAX_OF_A_KIND`): where more of a kind
+    // changed in this step than that, ONE event that names none is said
+    // in place of the single ones of that kind, and a view reads again;
+    // up to it, each is said. So the step says at most
+    // `events::MOST_OF_A_STEP` events however much changed: whoever
+    // carries them to a view may refuse to begin more than a set number
+    // at a time, and what is not carried is not said again.
+    if tokens_changed.len() > events::MAX_OF_A_KIND {
+        emit().many_tokens_changed();
+    } else {
+        for token in tokens_changed {
+            emit().token_changed(crate::names::called(token.info));
+        }
     }
-    for balance in &balances_changed {
-        emit().balance_changed(balance_line(balance, info(balance.token_id)));
-    }
-    for balance in &balances_gone {
-        let zero = Balance {
-            amount: "0".into(),
-            held_for_me: "0".into(),
-            held_for_others: "0".into(),
-            frozen: false,
-            ..balance.clone()
-        };
-        emit().balance_changed(balance_line(&zero, info(balance.token_id)));
+    // (A line that changed and a line that went are the same event: one
+    // count for both.)
+    if balances_changed.len() + balances_gone.len() > events::MAX_OF_A_KIND {
+        emit().many_balances_changed();
+    } else {
+        for balance in &balances_changed {
+            emit().balance_changed(balance_line(balance, info(balance.token_id)));
+        }
+        for balance in &balances_gone {
+            let zero = Balance {
+                amount: "0".into(),
+                held_for_me: "0".into(),
+                held_for_others: "0".into(),
+                frozen: false,
+                ..balance.clone()
+            };
+            emit().balance_changed(balance_line(&zero, info(balance.token_id)));
+        }
     }
     let escrow_tokens: BTreeSet<u32> = waiting_changed
         .iter()
@@ -842,8 +866,12 @@ async fn publish(block: u32) -> Result<()> {
         .map(|w| w.token_id)
         .chain(held_changed.iter().chain(&held_gone).map(|h| h.token_id))
         .collect();
-    for token_id in escrow_tokens {
-        emit().escrow_changed(token_id);
+    if escrow_tokens.len() > events::MAX_OF_A_KIND {
+        emit().many_escrows_changed();
+    } else {
+        for token_id in escrow_tokens {
+            emit().escrow_changed(token_id);
+        }
     }
     let synced = STATE.with(|s| {
         let mut s = s.borrow_mut();

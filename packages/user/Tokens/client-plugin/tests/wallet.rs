@@ -6817,3 +6817,406 @@ fn the_record_of_transfers_is_kept_from_creation_and_turned_on_and_off_by_one_ac
             .to_vec()
     );
 }
+
+// ---------------------------------------------------------------------
+// THE MOST OF A KIND, AND OF A STEP (`api::events::MAX_OF_A_KIND`,
+// `MOST_OF_A_STEP`). A step says a token, a balance and a token's escrows
+// one by one up to the most of a kind; where more of a kind changed, ONE
+// event that names none stands where its single ones would, and none of
+// them is said. Each kind is counted for itself.
+
+const MOST: u32 = api::events::MAX_OF_A_KIND as u32;
+
+/// A plugin of its own for one case: what a plugin holds is its thread's.
+fn fresh<R: Send>(case: impl FnOnce() -> R + Send) -> R {
+    std::thread::scope(|scope| scope.spawn(case).join())
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
+/// A token's record as the node answers it: `issuer`'s, called `t<id>`.
+fn token_of(id: u32, issuer: &str) -> String {
+    format!(
+        r#"{{"id":{id},"precision":4,"flags":0,"issuer":"{issuer}","issued":"10000000","retired":"0","maxIssued":"1000000000","icon":null,"name":"t{id}"}}"#
+    )
+}
+
+/// What the node answers the wallet query for alice with these balances of
+/// her own (a token, its units), every token `issuer`'s.
+fn wallet_of(issuer: &str, rows: impl IntoIterator<Item = (u32, u64)>) -> String {
+    let edges: Vec<String> = rows
+        .into_iter()
+        .map(|(id, units)| {
+            format!(
+                r#"{{"node":{{"tokenId":{id},"trustee":"alice","beneficiary":"alice","kind":0,"tag":"0","amount":"{units}","terms":3,"orders":0,"token":{}}}}}"#,
+                token_of(id, issuer)
+            )
+        })
+        .collect();
+    format!(
+        r#"{{"data":{{"mine":{{"edges":[{}],"pageInfo":{{"hasNextPage":false}}}},"heldByMe":{{"edges":[],"pageInfo":{{"hasNextPage":false}}}},"tokens":[],"billingService":"fuel"}}}}"#,
+        edges.join(",")
+    )
+}
+
+/// 100.0000 of each of the tokens 1 to `n`, every one psi's.
+fn wallet_of_tokens(n: u32) -> String {
+    wallet_of("psi", (1..=n).map(|id| (id, 1_000_000)))
+}
+
+/// How often `event` is among what was said to the views.
+fn count_of(sent: &[Envelope], event: &str) -> usize {
+    events_of(sent).into_iter().filter(|e| *e == event).count()
+}
+
+/// bob pays alice 2.5000 of `token` (the transfer `n` of its second).
+fn paid(token: u32, n: u64) -> Event {
+    let (alice, bob) = (account("alice"), account("bob"));
+    Event::Transferred {
+        token,
+        seq: (1_800_000_000 << 32) | n,
+        from: Addr::own(bob),
+        from_terms: 0,
+        to: Addr::own(alice),
+        amount: 25000,
+        to_terms: 0,
+        flags: 0,
+        memo: String::new(),
+        data: vec![],
+        by: bob,
+    }
+}
+
+fn settings(token: u32, flags: u8) -> Event {
+    Event::TokenFlagsSet { token, flags }
+}
+
+fn balances_held() -> Connection<api::BalanceLine> {
+    call("balances", psio::to_pssz(&(Page::first(100),))).unwrap()
+}
+
+#[test]
+fn the_first_answer_says_each_token_and_each_balance_up_to_the_most_of_a_kind_and_one_event_a_kind_past_it(
+) {
+    // Exactly the most of each kind: every token and every line is said.
+    fresh(|| {
+        let subscription = start();
+        let out = answer_with(subscription, 40, &wallet_of_tokens(MOST));
+        assert_eq!(
+            [
+                "token_changed",
+                "many_tokens_changed",
+                "balance_changed",
+                "many_balances_changed",
+                "synced"
+            ]
+            .map(|event| count_of(&out, event)),
+            [MOST as usize, 0, MOST as usize, 0, 1]
+        );
+        assert_eq!(events_of(&out).len(), 2 * MOST as usize + 1);
+    });
+
+    // One more of each: one event a kind, where its single ones stood,
+    // and none of them.
+    let subscription = start();
+    let out = answer_with(subscription, 40, &wallet_of_tokens(MOST + 1));
+    assert_eq!(
+        events_of(&out),
+        ["many_tokens_changed", "many_balances_changed", "synced"]
+    );
+    // The two carry nothing: they are read as the interface declares them.
+    psio::from_pssz::<api::events::api::args::many_tokens_changed>(
+        &one(out.clone(), "many_tokens_changed").body,
+    )
+    .unwrap();
+    psio::from_pssz::<api::events::api::args::many_balances_changed>(
+        &one(out, "many_balances_changed").body,
+    )
+    .unwrap();
+    // What a view reads anew, by the call it read with at its start, is
+    // every line the plugin holds.
+    let held = balances_held();
+    assert_eq!(held.edges.len(), MOST as usize + 1);
+    assert!(
+        held.edges.iter().all(|e| e.node.amount == "100.0000"),
+        "{:?}",
+        held.edges
+            .iter()
+            .map(|e| &e.node.amount)
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn more_balances_than_the_most_in_one_block_are_one_event_and_the_other_kinds_are_said_as_before() {
+    let subscription = start();
+    answer_with(subscription, 40, &wallet_of_tokens(MOST + 1));
+    let counts = |out: &[Envelope]| {
+        [
+            "balance_changed",
+            "many_balances_changed",
+            "token_changed",
+            "many_tokens_changed",
+        ]
+        .map(|event| count_of(out, event))
+    };
+
+    // bob pays alice in exactly the most tokens, and two tokens' settings
+    // change: each line is said, and each of the two tokens.
+    let mut events: Vec<Event> = (1..=MOST).map(|token| paid(token, token as u64)).collect();
+    events.extend([settings(1, 16), settings(2, 16)]);
+    let out = block(subscription, 41, events);
+    assert_eq!(counts(&out), [MOST as usize, 0, 2, 0]);
+
+    // In one token more: ONE event for the balances and no line; the two
+    // tokens are said one by one as before, each kind in its place.
+    let mut events: Vec<Event> = (1..=MOST + 1)
+        .map(|token| paid(token, 1000 + token as u64))
+        .collect();
+    events.extend([settings(1, 24), settings(2, 24)]);
+    let out = block(subscription, 42, events);
+    assert_eq!(counts(&out), [0, 1, 2, 0]);
+    // (Before the step, a notice for each payment: no most is set for those.)
+    let step: Vec<&str> = events_of(&out)
+        .into_iter()
+        .filter(|event| *event != "notice")
+        .collect();
+    assert_eq!(
+        step,
+        [
+            "history_changed",
+            "token_changed",
+            "token_changed",
+            "many_balances_changed",
+            "synced"
+        ]
+    );
+    // Read anew, every line is as the plugin holds it: paid twice, and
+    // the last token once.
+    let held = balances_held();
+    let amounts: Vec<(u32, &str)> = held
+        .edges
+        .iter()
+        .map(|e| (e.node.token.id, e.node.amount.as_str()))
+        .collect();
+    let expected: Vec<(u32, &str)> = (1..=MOST + 1)
+        .map(|id| (id, if id <= MOST { "105.0000" } else { "102.5000" }))
+        .collect();
+    assert_eq!(amounts, expected);
+}
+
+#[test]
+fn lines_that_went_are_counted_with_lines_that_changed() {
+    // The wallet is read anew and holds its first token only, as it was:
+    // the most lines went, and each is said.
+    fresh(|| {
+        let subscription = start();
+        answer_with(subscription, 40, &wallet_of_tokens(MOST + 1));
+        let out = answer_with(subscription, 41, &wallet_of_tokens(1));
+        assert_eq!(
+            ["balance_changed", "many_balances_changed"].map(|event| count_of(&out, event)),
+            [MOST as usize, 0]
+        );
+    });
+
+    // The same, and the line that stayed changed too: one more than the
+    // most of the one kind, so the one event.
+    let subscription = start();
+    answer_with(subscription, 40, &wallet_of_tokens(MOST + 1));
+    let out = answer_with(subscription, 41, &wallet_of("psi", [(1, 2_000_000)]));
+    assert_eq!(
+        ["balance_changed", "many_balances_changed"].map(|event| count_of(&out, event)),
+        [0, 1]
+    );
+    let held = balances_held();
+    assert_eq!(
+        held.edges
+            .iter()
+            .map(|e| (e.node.token.id, e.node.amount.as_str()))
+            .collect::<Vec<_>>(),
+        [(1, "200.0000")]
+    );
+}
+
+#[test]
+fn escrows_of_more_tokens_than_the_most_in_one_block_are_one_event() {
+    // alice sends carol 1.0000 of each of `n` tokens, to be acknowledged.
+    let sent_to_wait = |n: u32| -> Vec<Event> {
+        (1..=n)
+            .map(|token| waits(token, "alice", "carol", 0x100 + token as u64, 10_000))
+            .collect()
+    };
+    let counts = |out: &[Envelope]| {
+        [
+            "escrow_changed",
+            "many_escrows_changed",
+            "token_changed",
+            "many_tokens_changed",
+        ]
+        .map(|event| count_of(out, event))
+    };
+
+    // In exactly the most tokens: each token's escrows are said.
+    fresh(|| {
+        let subscription = start();
+        answer_with(subscription, 40, &wallet_of_tokens(MOST + 1));
+        let mut events = sent_to_wait(MOST);
+        events.push(settings(1, 16));
+        let out = block(subscription, 41, events);
+        assert_eq!(counts(&out), [MOST as usize, 0, 1, 0]);
+    });
+
+    // In one more: the one event, and no token's own. (The balances are
+    // one more than the most too; the token whose setting changed is said
+    // as before.)
+    let subscription = start();
+    answer_with(subscription, 40, &wallet_of_tokens(MOST + 1));
+    let mut events = sent_to_wait(MOST + 1);
+    events.push(settings(1, 16));
+    let out = block(subscription, 41, events);
+    assert_eq!(
+        events_of(&out),
+        [
+            "history_changed",
+            "token_changed",
+            "many_balances_changed",
+            "many_escrows_changed",
+            "synced"
+        ]
+    );
+    // Read anew, by the call a view has: every transfer that waits.
+    let waiting: Connection<api::PendingTransfer> =
+        call("waiting", psio::to_pssz(&(Page::first(100),))).unwrap();
+    assert_eq!(waiting.edges.len(), MOST as usize + 1);
+}
+
+/// Answers the read of the tokens alice issues, asked at the first look:
+/// the tokens 1 to `n`, as the wallet has them.
+fn issued_list_read(n: u32) {
+    broker::request(
+        plugin,
+        VIEW,
+        930,
+        "issued_tokens",
+        psio::to_pssz(&(Page::first(10),)),
+    );
+    let asked = one(sent(), "read_at");
+    let edges: Vec<String> = (1..=n)
+        .map(|id| format!(r#"{{"node":{}}}"#, token_of(id, "alice")))
+        .collect();
+    let list = psibase_client_plugin::stamp::Stamped {
+        body: format!(
+            r#"{{"data":{{"issuedTokens":{{"edges":[{}],"pageInfo":{{"hasNextPage":false}}}}}}}}"#,
+            edges.join(",")
+        )
+        .into_bytes(),
+        block: Some(psibase_client_plugin::stamp::Stamp {
+            number: 40,
+            id: "ab".repeat(32),
+        }),
+    };
+    broker::reply(plugin, asked.request, OK, psio::to_pssz(&list));
+    sent();
+}
+
+/// `issued_changed` names no token: a step in which the details of several
+/// of the tokens the user issues changed says it ONCE, with every row
+/// written before it.
+#[test]
+fn a_step_that_changes_several_of_the_users_issued_tokens_says_so_once() {
+    let subscription = start();
+    answer_with(
+        subscription,
+        40,
+        &wallet_of("alice", (1..=3).map(|id| (id, 1_000_000))),
+    );
+    issued_list_read(3);
+    let out = block(
+        subscription,
+        41,
+        (1..=3).map(|token| settings(token, 16)).collect(),
+    );
+    assert_eq!(
+        events_of(&out),
+        [
+            "issued_changed",
+            "token_changed",
+            "token_changed",
+            "token_changed",
+            "synced"
+        ]
+    );
+    let list: Connection<api::TokenInfo> =
+        call("issued_tokens", psio::to_pssz(&(Page::first(10),))).unwrap();
+    assert_eq!(
+        list.edges
+            .iter()
+            .map(|e| (e.node.id, e.node.issuer_sees_all))
+            .collect::<Vec<_>>(),
+        [(1, true), (2, true), (3, true)]
+    );
+}
+
+/// THE MOST OF A STEP IS FAR UNDER WHAT IS CARRIED TO ONE VIEW AT A TIME.
+/// The broker of the contract line begins at most 4096 messages for one
+/// address in one pass (its `broker::MAX_IN_A_PASS`) and does not deliver
+/// one more notification. That figure is in no file of this tree: it is
+/// written here, and where the two trees are one this constant is that
+/// one's name.
+#[test]
+fn the_most_one_step_says_is_far_under_what_is_carried_to_one_view_at_a_time() {
+    const CARRIED_IN_A_PASS: usize = 4096;
+    let most = api::events::MOST_OF_A_STEP;
+    assert_eq!(most, 3 * MOST as usize + 4);
+    // Far under: a sixteenth at most.
+    assert!(most * 16 <= CARRIED_IN_A_PASS, "{most}");
+
+    // A step in which each of the three kinds is at its most and every
+    // event that is said once is said (but the liveness, whose state
+    // changes in no step played here): alice issues the tokens, sends
+    // carol 1.0000 of each of the most of them to wait, and the settings
+    // of each of those change.
+    let said = |out: &[Envelope]| out.iter().filter(|e| e.to == VIEWS).count();
+    let subscription = start();
+    answer_with(
+        subscription,
+        40,
+        &wallet_of("alice", (1..=MOST + 1).map(|id| (id, 1_000_000))),
+    );
+    issued_list_read(MOST + 1);
+    let step = |n: u32, flags: u8, tag: u64| -> Vec<Event> {
+        (1..=n)
+            .map(|token| settings(token, flags))
+            .chain((1..=n).map(|token| waits(token, "alice", "carol", tag + token as u64, 10_000)))
+            .collect()
+    };
+    let out = block(subscription, 41, step(MOST, 16, 0x100));
+    assert_eq!(
+        [
+            "issued_changed",
+            "history_changed",
+            "token_changed",
+            "balance_changed",
+            "escrow_changed",
+            "synced"
+        ]
+        .map(|event| count_of(&out, event)),
+        [1, 1, MOST as usize, MOST as usize, MOST as usize, 1]
+    );
+    assert_eq!(said(&out), 3 * MOST as usize + 3);
+    assert!(said(&out) <= most);
+
+    // And one in which each kind is one over its most says six.
+    let out = block(subscription, 42, step(MOST + 1, 24, 0x1000));
+    assert_eq!(
+        events_of(&out),
+        [
+            "issued_changed",
+            "history_changed",
+            "many_tokens_changed",
+            "many_balances_changed",
+            "many_escrows_changed",
+            "synced"
+        ]
+    );
+    assert_eq!(said(&out), 6);
+}

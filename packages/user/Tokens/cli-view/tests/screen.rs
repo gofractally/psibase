@@ -311,6 +311,129 @@ fn the_tokens_are_listed_with_their_three_figures_and_an_event_reads_them_again(
         .contains("Stalled · no news since 10:00:01 UTC"));
 }
 
+/// One of the three events that name no row (`events::MAX_OF_A_KIND`),
+/// delivered as the plugin says it: with nothing in it.
+fn many(event: &str) -> Vec<Envelope> {
+    client::request(view, PLUGIN, 0, event, psio::to_pssz(&()));
+    sent().1
+}
+
+/// THE EVENTS THAT NAME NO ROW. Where more of a kind changed in one step
+/// than the plugin tells one by one, it says so once and names none. The
+/// view holds only what the plugin answered, so it reads again the page
+/// it shows, and shows that: a view that let such an event pass would go
+/// on showing the figures it has.
+#[test]
+fn an_event_that_says_many_changed_reads_the_list_that_is_shown_again() {
+    let mut shown = "100.0000".to_string();
+    open(
+        vec![balance(1, "psi", &shown), balance(7, "", "3.0000")],
+        false,
+    );
+    for (event, now) in [
+        ("many_balances_changed", "125.0000"),
+        ("many_escrows_changed", "90.0000"),
+        ("many_tokens_changed", "64.0000"),
+    ] {
+        let asked = many(event);
+        assert_eq!(asked.len(), 1, "{event}: {asked:?}");
+        assert_eq!(asked[0].method, "figures", "{event}");
+        // (The page it shows, of the size it shows: as at its start.)
+        assert_eq!(
+            psio::from_pssz::<args::figures>(&asked[0].body)
+                .unwrap()
+                .page,
+            Page::first(6),
+            "{event}"
+        );
+        let (frame, asked) = reply(
+            &asked[0],
+            &page(
+                vec![balance(1, "psi", now), balance(7, "", "3.0000")],
+                false,
+            ),
+        );
+        assert!(asked.is_empty(), "{event}: {asked:?}");
+        let screen = frame.unwrap();
+        assert!(
+            screen.contains(now) && !screen.contains(shown.as_str()),
+            "{event}: {screen}"
+        );
+        shown = now.to_string();
+    }
+}
+
+/// The same with a token open: its details are what the view was answered
+/// when it opened the token, and `many_tokens_changed` carries none, so
+/// they are asked for again; its groups are read at a block, and are read
+/// again for the two other events.
+#[test]
+fn an_event_that_says_many_changed_reads_the_token_that_is_open_again() {
+    let cases = cases();
+    let groups: api::Groups = of(&cases["groups"][0]["groups"]);
+    let list = || page(vec![balance(1, "psi", "0.0000")], false);
+    open_with(WIDE, &home(), vec![balance(1, "psi", "0.0000")], false);
+    open_token(&groups.token, &groups);
+    // Its facts, over its balances: what the plugin answered of it.
+    let (frame, _) = key("i");
+    let facts = frame.unwrap();
+    assert!(
+        facts.contains(&format!("issued        {}", groups.token.issued)),
+        "{facts}"
+    );
+
+    // The details of many tokens changed: this one's are asked for again,
+    // then the list behind it, and the facts are the answer's.
+    let asked = many("many_tokens_changed");
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(asked[0].method, "token");
+    assert_eq!(
+        psio::from_pssz::<args::token>(&asked[0].body).unwrap().id,
+        groups.token.id
+    );
+    let now = api::TokenInfo {
+        issued: "1000777.0000".into(),
+        ..groups.token.clone()
+    };
+    let (_, asked) = reply(&asked[0], &Some(now));
+    assert_eq!(asked[0].method, "figures", "the list behind it");
+    let (frame, asked) = reply(&asked[0], &list());
+    assert!(asked.is_empty(), "{asked:?}");
+    let facts = frame.unwrap();
+    assert!(
+        facts.contains("issued        1000777.0000")
+            && !facts.contains(&format!("issued        {}", groups.token.issued)),
+        "{facts}"
+    );
+    key("Esc");
+
+    // Many balances, then many escrows: the list behind it, and the
+    // token's groups, which are drawn as they are answered.
+    for (event, amount) in [
+        ("many_balances_changed", "42.4242"),
+        ("many_escrows_changed", "24.2424"),
+    ] {
+        let asked = many(event);
+        assert_eq!(asked[0].method, "figures", "{event}: the list behind it");
+        let (_, asked) = reply(&asked[0], &list());
+        assert_eq!(asked[0].method, "groups", "{event}: the token that is open");
+        assert_eq!(
+            psio::from_pssz::<args::groups>(&asked[0].body)
+                .unwrap()
+                .token,
+            groups.token.id,
+            "{event}"
+        );
+        // (The user's own group's total: the plugin's word, drawn as it is.)
+        let mut read = groups.clone();
+        read.yours.total = amount.to_string();
+        let (frame, asked) = reply(&asked[0], &read);
+        assert!(asked.is_empty(), "{event}: {asked:?}");
+        let screen = frame.unwrap();
+        assert!(screen.contains(amount), "{event}: {screen}");
+    }
+}
+
 #[test]
 fn scrolling_to_the_end_of_a_page_asks_for_the_next() {
     let first: Vec<api::TokenFigures> = (1..=9).map(|i| balance(i, "", "1.0000")).collect();
