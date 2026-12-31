@@ -1165,10 +1165,11 @@ fn nobody_signed_in_is_said_before_the_host_is_asked_for_a_name() {
 }
 
 #[test]
-fn nobody_signed_in_is_said_before_a_text_of_the_call_is_read() {
+fn nobody_signed_in_is_said_before_a_text_of_the_call_is_read_to_its_number_at_the_edge() {
     let mut host = Host::start_as("");
-    // A TEXT THAT IS NO ACCOUNT'S (with somebody signed in it is refused as that), handed to the app's two calls
-    // with nobody signed in: each says that nobody is signed in, and nothing of the text.
+    // A TEXT THAT IS NO ACCOUNT'S (with somebody signed in it is refused as that, at the call's edge), handed to the
+    // app's two calls with nobody signed in, by the app's own plugin about its own app: each says that nobody is
+    // signed in, and nothing of the text. (The APP'S text was read before: who may ask comes first, the next case.)
     let said = [
         host.key_of("Not A Name").map(|_| ()).unwrap_err(),
         host.review_key("Not A Name").map(|_| ()).unwrap_err(),
@@ -1176,6 +1177,28 @@ fn nobody_signed_in_is_said_before_a_text_of_the_call_is_read() {
     assert!(
         said.iter().all(|words| words.starts_with("not-signed-in")),
         "{said:?}"
+    );
+}
+
+#[test]
+fn a_plugin_that_names_another_app_is_told_who_may_ask_with_nobody_signed_in_too() {
+    let mut host = Host::start_as("");
+    // AN APP'S PLUGIN THAT NAMES ANOTHER APP, with nobody signed in, in the two calls that answer an app about its
+    // own app.
+    let named = ("bob".to_string(), "chat".to_string());
+    let said = [
+        host.call::<_, KeyOf>(APP, "key_of", named.clone())
+            .map(|_| ()),
+        host.call::<_, bool>(APP, "review_key", named).map(|_| ()),
+    ];
+    // EACH IS TOLD THAT THE APP MUST BE ITS OWN, in the words it is told with somebody signed in, and not that
+    // nobody is signed in: who may ask is said first.
+    assert_eq!(
+        said,
+        [(); 2].map(|_| Err(
+            "an app's plugin is answered for its own app: the app is the one whose plugin calls"
+                .to_string()
+        ))
     );
 }
 

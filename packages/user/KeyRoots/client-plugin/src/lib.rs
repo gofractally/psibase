@@ -1035,8 +1035,11 @@ impl KeyRoots {
 
 impl ApiHandler for KeyRoots {
     async fn key_of(&self, account: String, app: String) -> Result<KeyOf> {
+        // WHO MAY ASK, FIRST. (For an app's plugin this check reads the app's text already: against the app whose
+        // plugin calls, and as an app's name.)
         asked_about(&app)?;
-        // SOMEBODY IS SIGNED IN: asked here, before a text is read and before the host is asked for a name.
+        // SOMEBODY IS SIGNED IN: asked here, before a text is read to its number at the edge and before the host is
+        // asked for a name.
         signed_in()?;
         // THE CALL'S EDGE: the account, whichever of its texts the app's plugin handed over, and the app, are read
         // to their numbers here, once. Everything below is by the two numbers; no text of either is read again.
