@@ -405,14 +405,21 @@ mod service {
     /// moves its number when it likes (`incAuthSeq`), and a number that
     /// had to be named would let a sub-account keep the bit for as long
     /// as its number never stood still between the primary's reading
-    /// and its action. And A PRIMARY IS NEVER LOCKED BY A SUB-ACCOUNT'S
-    /// ROW: where the sub-account's number is at its end the bit is
-    /// cleared and the number is left (nobody is told of a number), here
-    /// and at every move of the primary's own number. Refused there, the
-    /// primary could not take the bit back, nor change its keys, its
-    /// auth service or its code, nor sign out. Nothing signed for the
-    /// sub-account's last number is made good by it: whether an action
-    /// is run as the primary is read from the bit, which is gone. WHAT
+    /// and its action. SO AN OLD WORD TO CLEAR TAKES A LATER BIT: a
+    /// word of the primary to clear that lay unsent (an approved
+    /// proposal of a shared account, an accepted staged transaction)
+    /// takes, when it is run, a bit the primary gave after it. That is
+    /// meant; whoever approves such a word and leaves it unsent has
+    /// approved it for every later bit of that sub-account, for as long
+    /// as the word can be run. And A PRIMARY IS NEVER LOCKED BY A
+    /// SUB-ACCOUNT'S ROW: where the sub-account's number is at its end
+    /// the bit is cleared and the number is left (nobody is told of a
+    /// number), here and at every move of the primary's own number.
+    /// Refused there, the primary could not take the bit back, nor
+    /// change its keys, its auth service or its code, nor sign out.
+    /// Nothing signed for the sub-account's last number is made good by
+    /// it: whether an action is run as the primary is read from the
+    /// bit, which is gone. WHAT
     /// THE SUB-ACCOUNT ITSELF MADE AT THAT NUMBER IS NOT ENDED THERE,
     /// as it is below the end: its own sign-ins stay good and its own
     /// answers to staged transactions still count (both are the

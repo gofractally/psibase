@@ -824,7 +824,11 @@ pub mod service {
     // number that had to be named would let a sub-account keep the bit
     // for as long as its number never stands still between the primary's
     // reading and its action. To take the bit back from whatever account
-    // the sub-account is now is always what the primary means.
+    // the sub-account is now is always what the primary means. SO AN OLD
+    // WORD OF THE PRIMARY TO CLEAR THAT LAY UNSENT (an approved proposal
+    // of a shared account, an accepted staged transaction) TAKES A BIT
+    // THE PRIMARY GAVE AFTER IT, when it is run. That is meant, and held
+    // as what is so (the case B25 of the vector file).
     //
     // The bit and the number move in one write, by one, and the
     // sub-account is told: what was signed for it before was signed for

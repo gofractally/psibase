@@ -304,6 +304,10 @@ A_SUB, A_SUB_NO_ROW, A_PRIMARY, A_SUB_NO_PRIMARY = (
     "a sub-account whose primary has no row")
 # The auth service and the number named
 THE_ROWS, OTHER_AUTH, OTHER_NUMBER = "the row's", "another auth service", "another number"
+# ... and what an OLD WORD of the primary names: the row's while a bit the primary gave before
+# stood. The word lay unsent (an approved proposal of a shared account, an accepted staged
+# transaction); the bit was taken back and given again since; and the word is run now
+THE_ROWS_BEFORE = "the row's while the bit stood before"
 # What the sub-account's auth service does with `canActAsSys`. An auth service may not have
 # accounts change a row while accounts asks it: the call it makes is refused, and it fails.
 TAKES, TAKES_NOT, NO_SUCH_ACTION, TAKES_HAVING_MOVED = (
@@ -864,6 +868,12 @@ ACTS = [
     ("B23", BY_PRIMARY, A_SUB, 0, OTHER_NUMBER, 0, 0, TAKES),
     # ... and nobody but the primary clears it by naming something else
     ("B24", BY_ANOTHER, A_SUB, 0, OTHER_NUMBER, ACTS_AS_PRIMARY, 0, TAKES),
+    # A WORD TO CLEAR THAT LAY UNSENT TAKES A BIT THE PRIMARY GAVE AFTER IT. What is so, and
+    # meant: to clear looks at neither name, so that the primary takes its name back from
+    # whatever account the sub-account is now, and an old word of the primary to clear is
+    # such a word still. Whoever has it run then (anybody may, for an approved proposal of a
+    # shared account and for an accepted staged transaction) ends a bit given later
+    ("B25", BY_PRIMARY, A_SUB, 0, THE_ROWS_BEFORE, ACTS_AS_PRIMARY, 0, TAKES),
 ]
 
 # A sub-account from its making on: (case, the steps). A step is a move of the sub-account
@@ -1089,7 +1099,14 @@ NOTE = [
     "primary and 0 to have it act as itself; `named` says whether `expectedAuth` and "
     "`expectedSeq` are the auth service and the `authSequence` of the sub-account's row, or "
     "which of the two is another (they are held to the row only where `enabled` is 1: to "
-    "clear the bit looks at neither). Before the call the sub-account's row has the "
+    "clear the bit looks at neither), or that they are the row's while the bit stood before "
+    "(B25): the auth service and the number the row had while an earlier bit of the "
+    "primary's stood, two moves of the number ago, that bit having been taken back and the "
+    "bit given again since. That is what an old word of the primary to clear names which lay "
+    "unsent meanwhile (an approved proposal of a shared account, an accepted staged "
+    "transaction) and is run now. It takes the later bit: what is so, and meant, since the "
+    "primary takes its name back from whatever account the sub-account is now. Before the "
+    "call the sub-account's row has the "
     "`authSequence` 7 and the byte `state`, and its primary's row the byte `primaryState` (1: "
     "held). `authService` is what the sub-account's auth service does when the accounts "
     "service asks it whether it takes it (canActAsSys). After a call that is taken the "

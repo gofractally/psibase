@@ -965,8 +965,13 @@ fn acc(chain: &mut Chain, sender: &str, method: &str, args: Vec<u8>) -> Result<V
 /// action's block, in order. Each is the event of bit 3 (`AuthSeqMoved`),
 /// names one account and is for that account alone.
 fn auth_seq_moved(chain: &Chain) -> Vec<AccountNumber> {
-    chain
-        .events
+    auth_seq_moved_in(&chain.events)
+}
+
+/// [`auth_seq_moved`] of these events: the ones of a block a transaction
+/// ran in
+fn auth_seq_moved_in(events: &[psinode_native::block_context::EmittedEvent]) -> Vec<AccountNumber> {
+    events
         .iter()
         // (a UI event: kind 0)
         .filter(|e| e.service == account("accounts") && e.kind == 0)
@@ -4900,7 +4905,11 @@ fn an_action_sent_as_a_sub_account_is_run_or_refused_as_the_vectors_say() {
 /// `auth-any`; the one that acts while it is asked has `accounts` add one
 /// to the sub-account's number (`incAuthSeq`), which the accounts service
 /// refuses while it is itself in an action: so no row moves under the
-/// question, and the auth service fails with what it was told.
+/// question, and the auth service fails with what it was told. "The row's
+/// while the bit stood before" (B25) is named as the number two below the
+/// row's: here the one call; the road on which such a word lies unsent and
+/// is run later is
+/// `a_word_to_clear_that_lay_unsent_takes_a_bit_given_after_it`.
 #[test]
 fn a_sub_account_is_let_act_as_its_primary_as_the_vectors_say() {
     let file = sub_account_vectors();
@@ -4914,7 +4923,8 @@ fn a_sub_account_is_let_act_as_its_primary_as_the_vectors_say() {
             .collect::<Vec<_>>(),
         [
             "B01", "B02", "B03", "B04", "B05", "B06", "B07", "B08", "B09", "B10", "B11", "B12",
-            "B13", "B14", "B15", "B16", "B17", "B18", "B19", "B20", "B21", "B22", "B23", "B24"
+            "B13", "B14", "B15", "B16", "B17", "B18", "B19", "B20", "B21", "B22", "B23", "B24",
+            "B25"
         ],
         "the cases this test is known to run"
     );
@@ -5038,6 +5048,10 @@ fn a_sub_account_is_let_act_as_its_primary_as_the_vectors_say() {
             "another auth service" => (account("bob"), vec![7]),
             "another number" if is_refused => (auth, vec![6, 8]),
             "another number" => (auth, vec![6]),
+            // (the number while an earlier bit stood: that bit was taken
+            // back at 5, which made it 6, and the bit given again at 6,
+            // which made it 7)
+            "the row's while the bit stood before" => (auth, vec![5]),
             other => panic!("{id}: what is named, this test does not know: {other}"),
         };
         for number in numbers {
@@ -5089,7 +5103,185 @@ fn a_sub_account_is_let_act_as_its_primary_as_the_vectors_say() {
             taken += 1;
         }
     }
-    assert_eq!((taken, refused, failed), (8, 14, 2));
+    assert_eq!((taken, refused, failed), (9, 14, 2));
+}
+
+/// A WORD OF THE PRIMARY TO CLEAR THAT LAY UNSENT TAKES A BIT THE PRIMARY
+/// GAVE AFTER IT (the case B25 of the vector file, by a road on which such
+/// a word lies unsent). WHAT IS SO, AND MEANT: to clear looks at neither
+/// name, so that the primary takes its name back from whatever account
+/// the sub-account is now (`setActAs` of `accounts`), and an old word of
+/// the primary to clear is such a word still.
+///
+/// The primary is a shared account under the stored module of
+/// `auth-multi`: three members that are accounts, two of them needed for
+/// a send and for a change of control, which `setActAs` is. The members'
+/// keys give `sharedhere+2` the bit, in a transaction of the account's
+/// own. A member proposes to take it back and a second member approves:
+/// the proposal has the approvals of a change of control, and is not
+/// sent. The members' keys then take the bit back themselves and give it
+/// again. THE OLD PROPOSAL IS SENT AFTER THAT, by the account's own send,
+/// which no key signs and anybody may push: it names the number the row
+/// had two moves ago, it is run, and the bit given after it was approved
+/// is gone. The numbers are the case's: the row has 7 and the bit before
+/// the old word runs, and what the file says after it.
+///
+/// So whoever approves that a bit be taken back, and leaves the proposal
+/// unsent, has approved the taking back of every later bit of that
+/// sub-account for as long as the proposal lives: to the safe side for
+/// the primary, and nobody gains its name by it.
+#[test]
+fn a_word_to_clear_that_lay_unsent_takes_a_bit_given_after_it() {
+    let file = sub_account_vectors();
+    let case = file["actsAs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["case"] == "B25")
+        .expect("the case B25");
+    assert_eq!(
+        (
+            case["sender"].as_str(),
+            case["enabled"].as_u64(),
+            case["named"].as_str(),
+            case["state"].as_u64()
+        ),
+        (
+            Some("the primary account"),
+            Some(0),
+            Some("the row's while the bit stood before"),
+            Some(2)
+        )
+    );
+    let after = (
+        case["after"]["authSequence"]
+            .as_str()
+            .unwrap()
+            .parse::<u64>()
+            .unwrap(),
+        u8::try_from(case["after"]["state"].as_u64().unwrap()).unwrap(),
+        usize::try_from(case["after"]["told"].as_u64().unwrap()).unwrap(),
+    );
+
+    let (first, one, two, three) = (k1_key(131), k1_key(132), k1_key(133), k1_key(134));
+    let (mut chain, mut now) = multi_chain(
+        "acts-old-word",
+        vec![("yea", 0, policy("checkAuthSys", 1, None))],
+    );
+    let mut nonce = 0u32;
+    let k1 = genesis_hash(VERIFY_K1_WASM);
+    const TEAM: &str = "sharedhere";
+    const ONE: &str = "memberone";
+    const TWO: &str = "membertwo";
+    const THREE: &str = "memberthree";
+    team_of_three(
+        &mut chain,
+        &mut now,
+        &mut nonce,
+        TEAM,
+        &first,
+        [
+            (ONE, key_member(k1, &one.spki)),
+            (TWO, key_member(k1, &two.spki)),
+            (THREE, key_member(k1, &three.spki)),
+        ],
+    );
+    let (team, sub, yea) = (account(TEAM), account("sharedhere+2"), account("yea"));
+    let made = action(
+        TEAM,
+        "accounts",
+        "newAccount",
+        psio::to_pssz(&(sub, yea, NewAccountMode::RequireNew)),
+    );
+    assert_eq!(
+        by_itself(&mut chain, &mut now, made),
+        Ok(psio::to_pssz(&true))
+    );
+    // (the number the case counts from: 7 before the old word runs)
+    let mut row = stored_account_row(&chain, sub).unwrap();
+    assert_eq!((row.authService, row.state), (yea, 0));
+    row.authSequence = 4;
+    put_account_row_started(&mut chain, &mut now, &row);
+    let row_of = |chain: &Chain| {
+        let row = stored_account_row(chain, sub).unwrap();
+        (row.authSequence, row.state)
+    };
+    let sets = |enabled: bool, number: u64| {
+        action(
+            TEAM,
+            "accounts",
+            "setActAs",
+            psio::to_pssz(&(sub, enabled, yea, number)),
+        )
+    };
+    let done = (Ok(()), Ok(Vec::new()));
+
+    // The members' keys give the bit: a change of control, two of three
+    assert_eq!(
+        run_naming(
+            &mut chain,
+            &mut now,
+            &mut nonce,
+            k1,
+            sets(true, 4),
+            &[&one, &two]
+        ),
+        done
+    );
+    assert_eq!(row_of(&chain), (5, 2));
+
+    // THE WORD TO CLEAR: proposed by one member, approved by a second, and
+    // not sent. It names the row as it lies now.
+    let proposes = action(
+        ONE,
+        "auth-multi",
+        "propose",
+        psio::to_pssz(&(
+            team,
+            vec![sets(false, 5)],
+            String::from("take the name back"),
+            None::<u32>,
+        )),
+    );
+    let (proofs, id) = run_naming(&mut chain, &mut now, &mut nonce, k1, proposes, &[&one]);
+    assert_eq!(proofs, Ok(()));
+    let id: u64 = psio::from_pssz(&id.expect("the proposal")).unwrap();
+    let approves = action(TWO, "auth-multi", "approve", psio::to_pssz(&(id,)));
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, k1, approves, &[&two]),
+        (Ok(()), Ok(psio::to_pssz(&true))),
+        "the approvals it needs are there"
+    );
+    let approved = proposal_row(&chain, id);
+    let proposal: MultiProposal = psio::from_pssz(approved.as_ref().unwrap()).unwrap();
+    assert!(proposal.control, "a change of control");
+    assert!(psio::to_pssz(&proposal.actions) == psio::to_pssz(&vec![sets(false, 5)]));
+    assert_eq!(seats_of(&approved), Some(vec![account(ONE), account(TWO)]));
+    assert_eq!(row_of(&chain), (5, 2), "nothing was sent");
+
+    // The members' keys take the bit back themselves, and GIVE IT AGAIN
+    for (act, becomes) in [(sets(false, 5), (6, 0)), (sets(true, 6), (7, 2))] {
+        assert_eq!(
+            run_naming(&mut chain, &mut now, &mut nonce, k1, act, &[&one, &two]),
+            done
+        );
+        assert_eq!(row_of(&chain), becomes);
+    }
+    assert_eq!(
+        proposal_row(&chain, id),
+        approved,
+        "the old word lies there"
+    );
+
+    // THE OLD WORD IS RUN: the account's own send, which no key signs. It
+    // takes the bit that was given after it was approved.
+    let sends = action(TEAM, "auth-multi", "sendPreApproved", psio::to_pssz(&(id,)));
+    let (proofs, answer, events) = run_emitting(&mut chain, &mut now, &mut nonce, k1, sends, &[]);
+    assert_eq!((proofs, answer), done);
+    assert_eq!(row_of(&chain), (after.0, after.1), "as the file says");
+    assert_eq!(auth_seq_moved_in(&events), vec![sub; after.2]);
+    assert_eq!((after.0, after.1, after.2), (8, 0, 1));
+    assert_eq!(proposal_row(&chain, id), None, "sent, and gone");
 }
 
 /// THE PRIMARY TAKES ITS NAME BACK FROM A SUB-ACCOUNT WHOSE NUMBER NEVER
