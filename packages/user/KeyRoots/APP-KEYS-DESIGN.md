@@ -423,9 +423,11 @@ G. `Cross-Origin-Opener-Policy` for the sign-in page is NOT set: neither site se
    The page's own check of `window.opener` is the only bar there until one can.
 H. LINUX: THE HAND-OFF WAS REFUSED THERE AS PREDICTED (one run of `sign_in_phase.py` on Ubuntu 25.10: the
    sign-in is undumpable, the vault process could not read its program and told it "the vault process answers
-   psicl only"), AND THE MENDED CHECK (3A item 8) HAS NOT BEEN RUN OR EVEN COMPILED ON LINUX: it is written
-   from proc(5) and ptrace(2), and its rules are held by unit tests that run anywhere, but what the kernel
-   answers is not among them. DO NOT USE ON LINUX before `sign_in_phase.py` has run there again.
+   psicl only"), AND THE MENDED CHECK (3A item 8) HAS NOT BEEN RUN THERE AGAINST AN UNDUMPABLE PEER. It is
+   compiled in the Linux build, and ctest's `rs-test-terminal` runs psicl's tests there, the unit tests of
+   the check's rules among them. Those run on any system, and what the kernel answers of an undumpable peer
+   is not among them: that part is written from proc(5) and ptrace(2). DO NOT USE ON LINUX before
+   `sign_in_phase.py` has run there again.
 I. A VAULT PROCESS OUTLIVES THE psicl THAT STARTED IT. After psicl is replaced, the process of before still
    runs with the rules of before (one from before the export rule answers an export without the password).
    Every answer of the process carries the number of what it speaks (`vaultd.rs` `VERSION`), and psicl uses no
