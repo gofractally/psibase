@@ -285,7 +285,7 @@ fn an_account_is_one_number_under_its_name_and_under_the_text_of_its_number() {
     assert_eq!(keys.scope.account, value);
     assert_eq!(by_text.keys("notes", &CHAIN), Ok(keys));
     // WHAT IS SEALED TO A CHILD of the account's extended key in an app is the same box under either text, and
-    // another account's is another box.
+    // another account's is A BOX, and another one.
     let key = |account: &str| KeyOf {
         account: account.into(),
         app: "notes".into(),
@@ -297,5 +297,6 @@ fn an_account_is_one_number_under_its_name_and_under_the_text_of_its_number() {
     let seal = |account: &str| key(account).seal_child(7, &CHAIN, b"room/1", b"hello", &[9; 32]);
     let sealed = seal(name).expect("a box");
     assert_eq!(seal(text).as_ref(), Ok(&sealed));
-    assert_ne!(seal("bob"), Ok(sealed));
+    let to_bob = seal("bob").expect("a box for the other account");
+    assert_ne!(to_bob, sealed);
 }
