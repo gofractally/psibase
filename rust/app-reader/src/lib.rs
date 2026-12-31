@@ -120,15 +120,25 @@
 //! account it is sent to, the app's own where the key is left out.
 //! `arguments` is a table of the action's arguments by name, where it has
 //! any: a text, a whole number, yes or no, and lists and tables of those,
-//! at most [`MOST_NESTING`] one inside another. A number with a fraction
-//! and a date are refused there: such an argument is said as a text. A
-//! step is at most [`MOST_STEP_BYTES`] bytes as `psibase.json` says it.
+//! at most [`MOST_NESTING`] one inside another. A number that is not
+//! whole, a whole number of 2^53 or more either side of nought (a script
+//! that reads `psibase.json` cannot hold one), a date and a time are
+//! refused there:
+//! such an argument is said as a text. A step is at most
+//! [`MOST_STEP_BYTES`] bytes as `psibase.json` says it.
 //! The sender is the app's account in every step and no key names
-//! another, so an app with no account has no step. A step is done again
-//! at the next install: it is written so that doing it twice changes
-//! nothing. The reader takes `service` and `method` as texts that are not
-//! empty; that one names an account and the other a method is held where
-//! `psibase.json` is read for a deploy, by the chain's own rules.
+//! another, so an app with no account has no step. A step sent to the
+//! app's own account, or to a sub-account of it, is sent to code the app
+//! has: it is refused where no part of the app is that account's code. A
+//! step is done again at the next install: it is written so that doing
+//! it twice changes nothing. The reader takes `service` and `method` as
+//! texts that are not empty; that one names an account and the other a
+//! method is held where `psibase.json` is read for a deploy, by the
+//! chain's own rules.
+//!
+//! HOW LONG. A description is at most [`MOST_DESCRIPTION_BYTES`] bytes,
+//! and the `psibase.json` it comes to at most [`MOST_MANIFEST_BYTES`],
+//! which is what the App Store reads of one.
 //!
 //! A key or table that is not known is refused, never passed over.
 //! Nothing here is about tests: an app has tests when its folder has the
@@ -226,10 +236,48 @@ impl fmt::Display for Fault {
 
 impl core::error::Error for Fault {}
 
+/// Whether `c` does something where it is printed other than be shown:
+/// it moves the cursor, ends the line or turns the reading order. Such a
+/// character is written as its number wherever the reader writes a text,
+/// in what it says to a person and in `psibase.json`.
+pub(crate) fn moves(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{061c}'
+                | '\u{200e}'
+                | '\u{200f}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2066}'..='\u{2069}'
+        )
+}
+
+/// `text` as a terminal can be given it: a character that [`moves`] is
+/// written as its number (`\u{1b}`).
+pub(crate) fn shown(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        if moves(c) {
+            out.extend(c.escape_unicode());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Whether a script's number says `whole` exactly: under 2^53 either side
+/// of nought.
+pub(crate) fn a_script_says(whole: i64) -> bool {
+    whole.unsigned_abs() < 1 << 53
+}
+
 fn fault<T>(line: Option<usize>, text: impl Into<String>) -> Result<T, Fault> {
     Err(Fault {
         line,
-        text: text.into(),
+        text: shown(&text.into()),
     })
 }
 
@@ -455,6 +503,15 @@ pub const MOST_STEP_BYTES: usize = 4096;
 /// an install step.
 pub const MOST_NESTING: usize = 8;
 
+/// The most bytes a description is.
+pub const MOST_DESCRIPTION_BYTES: usize = 64 * 1024;
+
+/// The most bytes the `psibase.json` of a description comes to. It is
+/// what the App Store reads of one: `MAX_MANIFEST` of
+/// `packages/user/AppStore/query-service/src/listing.rs`, and
+/// `tests/store.rs` holds the two to one number.
+pub const MOST_MANIFEST_BYTES: usize = 16 * 1024;
+
 /// An install step: an action the app's account sends each time the app
 /// is installed. One `[[install]]` table.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -596,6 +653,15 @@ fn read_given<'a>(
     names: impl IntoIterator<Item = &'a str>,
     text_of: Option<&dyn Fn(&str) -> Option<Vec<u8>>>,
 ) -> Result<App, Fault> {
+    if description.len() > MOST_DESCRIPTION_BYTES {
+        return fault(
+            None,
+            format!(
+                "it is {} bytes, and a description is at most {MOST_DESCRIPTION_BYTES}",
+                description.len()
+            ),
+        );
+    }
     let text = core::str::from_utf8(description).map_err(|not| Fault {
         line: Some(lines_before(&description[..not.valid_up_to()]) + 1),
         text: "it is not UTF-8 text".to_string(),
@@ -605,6 +671,7 @@ fn read_given<'a>(
         files: &files,
         text_of,
         text,
+        breaks: text.match_indices('\n').map(|(at, _)| at).collect(),
         used: Vec::new(),
     }
     .read()
@@ -675,6 +742,8 @@ struct Reader<'a> {
     /// None: there is no text to ask for.
     text_of: Option<&'a dyn Fn(&str) -> Option<Vec<u8>>>,
     text: &'a str,
+    /// Where each line of `text` ends.
+    breaks: Vec<usize>,
     /// A table's `uses`: the part or module, the line, the names.
     used: Vec<(User, Option<usize>, Vec<String>)>,
 }
@@ -881,11 +950,22 @@ impl Reader<'_> {
                 method,
                 arguments,
             };
+            let own = step
+                .service
+                .strip_prefix(account.as_str())
+                .filter(|sub| sub.is_empty() || sub.starts_with('+'));
+            if own.is_some_and(|sub| !app.code().iter().any(|(_, of)| of == sub)) {
+                return fault(line, format!("this install step is sent to {}, which is read as an account of this app, and no part of the app is that account's code ([service] is the app's own account, [query] is +1, [index.N] is +<N+1>, [validate] is +255)", step.service));
+            }
             let bytes = manifest::step_bytes(&step);
             if bytes > MOST_STEP_BYTES {
                 return fault(line, format!("this install step comes to {bytes} bytes as psibase.json says it, and a step is at most {MOST_STEP_BYTES}"));
             }
             app.install.push(step);
+        }
+        let bytes = manifest::manifest(&app).len();
+        if bytes > MOST_MANIFEST_BYTES {
+            return fault(None, format!("the psibase.json of this description comes to {bytes} bytes, and one is at most {MOST_MANIFEST_BYTES}, which is what the App Store reads of it. What makes it long: the pages' policy, the reasons of [dependencies] and the [[install]] steps"));
         }
         Ok(app)
     }
@@ -922,7 +1002,7 @@ impl Reader<'_> {
     // ---- where a thing is in the file ------------------------------------
 
     fn line(&self, span: Option<Range<usize>>) -> Option<usize> {
-        span.map(|span| self.text[..span.start].matches('\n').count() + 1)
+        span.map(|span| self.breaks.partition_point(|at| *at < span.start) + 1)
     }
 
     /// The line `key` of `table` is written on.
@@ -943,15 +1023,15 @@ impl Reader<'_> {
         {
             return Fault {
                 line,
-                text: format!("`{name}` is written twice: an app has one of each part, and a table has each key once. Put everything of it in one place"),
+                text: shown(&format!("`{name}` is written twice: an app has one of each part, and a table has each key once. Put everything of it in one place")),
             };
         }
         Fault {
             line,
-            text: format!(
+            text: shown(&format!(
                 "this is not TOML ({})",
                 message.lines().collect::<Vec<_>>().join("; ")
-            ),
+            )),
         }
     }
 
@@ -1480,8 +1560,8 @@ impl Reader<'_> {
             for (key, value) in table.iter() {
                 let line = self.line_of(table, key).or(line);
                 match key {
-                    "method" => method = Some(string(value, line, "[[install]] method")?),
-                    "service" => service = Some(string(value, line, "[[install]] service")?),
+                    "method" => method = Some(step_text(value, line, "[[install]] method", "name the action the step sends")?),
+                    "service" => service = Some(step_text(value, line, "[[install]] service", "name the account the step is sent to, or take the line out and it is the app's own")?),
                     "arguments" => {
                         let Some(members) = value.as_table_like() else {
                             return fault(line, "[[install]] arguments is a table of the action's arguments by name: arguments = { name = \"value\" }");
@@ -1548,7 +1628,12 @@ impl Reader<'_> {
         let line = self.line(value.span()).or(line);
         Ok(match value {
             Value::String(text) => Argument::Text(text.value().clone()),
-            Value::Integer(whole) => Argument::Whole(*whole.value()),
+            Value::Integer(whole) if a_script_says(*whole.value()) => {
+                Argument::Whole(*whole.value())
+            }
+            Value::Integer(_) => {
+                return fault(line, format!("[[install]] arguments: `{name}` holds a whole number of 2^53 or more either side of nought, which a script that reads psibase.json cannot hold: write it as a text in quotes"));
+            }
             Value::Boolean(yes) => Argument::Bool(*yes.value()),
             Value::Array(values) => {
                 may_nest(name, line, inside)?;
@@ -1563,8 +1648,11 @@ impl Reader<'_> {
                 may_nest(name, line, inside)?;
                 Argument::Table(self.members(members, line, inside + 1)?)
             }
-            Value::Float(_) | Value::Datetime(_) => {
-                return fault(line, format!("[[install]] arguments: `{name}` holds a number with a fraction or a date, which a step does not say as such: write it as a text in quotes"));
+            Value::Float(_) => {
+                return fault(line, format!("[[install]] arguments: `{name}` holds a number that is not written as a whole number, which a step does not say as such: write a whole number with no point and no exponent, and any other as a text in quotes"));
+            }
+            Value::Datetime(_) => {
+                return fault(line, format!("[[install]] arguments: `{name}` holds a date or a time, which a step does not say as such: write it as a text in quotes"));
             }
         })
     }
@@ -1662,6 +1750,15 @@ fn bytes_of_a_stack(item: &Item, line: Option<usize>, table: &str) -> Result<u32
             line,
             format!("[{table}] stack-size is a number of bytes: stack-size = 32768"),
         ),
+    }
+}
+
+/// A step's `method` or `service`: a text that says something.
+fn step_text(item: &Item, line: Option<usize>, what: &str, instead: &str) -> Result<String, Fault> {
+    match item.as_str() {
+        Some("") => fault(line, format!("{what} is empty: {instead}")),
+        Some(text) => Ok(text.to_string()),
+        None => fault(line, format!("{what} is a text in quotes")),
     }
 }
 
