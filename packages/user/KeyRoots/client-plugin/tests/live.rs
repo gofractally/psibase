@@ -372,6 +372,50 @@ fn a_note_outlives_an_adopt_key_under_the_numbers_text_while_the_host_has_no_nam
     assert_eq!(listed, noted);
 }
 
+// FAULT: the host says, for a noted account's number, a text that is no
+// name of that number (another account's name). The directory is asked
+// by that name and the note is judged, and erased, by another account's
+// keys; or the list is said whole and shorter, with no word that an
+// account could not be asked about; or the note is erased.
+#[test]
+fn a_list_fails_in_words_where_the_host_says_another_accounts_name_and_the_note_stays() {
+    let mut host = Host::start();
+    let number = account(NAME).value;
+    host.registry.insert(number, NAME.to_string());
+    let (a, b) = (published(0), published(1));
+    host.chain.insert(NAME.into(), a.clone());
+    key_of(&mut host, APP, NAME, APP);
+    host.chain.insert(NAME.into(), b.clone());
+    key_of(&mut host, APP, NAME, APP);
+    let changed = Prepared::new(CHANGED);
+    let query = host.watch(&changed);
+    host.item(query);
+
+    // THE HOST SAYS THE NUMBER IS CALLED WHAT ANOTHER ACCOUNT IS CALLED, and the person has the list read again.
+    // THE FIELD FAILS, in the words for it: the account could not be asked about.
+    host.registry.insert(number, "bob".to_string());
+    host.refresh().unwrap();
+    let failed = host.item(query);
+    assert_eq!(
+        changed.failure(&failed.answer),
+        Some(
+            "the key roots directory could not be read: what the host said is not what the account is called"
+                .to_string()
+        )
+    );
+
+    // THE NOTE IS LEFT: the host says the name again, the list is read again, and the key is listed as it was.
+    host.registry.insert(number, NAME.to_string());
+    host.refresh().unwrap();
+    let healed = host.item(query);
+    assert_eq!(
+        changed.field(&healed.answer, "changedKeys"),
+        list(
+            json!([{"account": NAME, "app": "", "was": fingerprint(&a), "now": fingerprint(&b), "answer": false}])
+        )
+    );
+}
+
 // FAULT: an app that became full is not said until something else
 // happens; the list reads the node while an app only makes the device
 // remember keys.

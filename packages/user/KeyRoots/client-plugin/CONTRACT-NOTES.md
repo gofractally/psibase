@@ -117,10 +117,30 @@ in the app's place (`NO_APP`: no account has it).
 These tables were kept before under the names `AccountKey`, `AppKey`,
 `ChangedKey`, `AskedBy`, `Answer`, `DifferingAnswer`, `DismissedAnswer` and
 `Ask`, with a text in the key. No code reads, turns or removes a row under
-one of those names. So on a device that ran the plugin before, what it
-remembered about other accounts' keys and what the person had not yet
-answered starts anew; and a host's store that is not emptied by a version
-step keeps the old rows, unread.
+one of those names: a host's store that is not emptied by a version step
+keeps the old rows, unread.
+
+SO ON A DEVICE THAT RAN THE PLUGIN BEFORE, EVERYTHING IT HELD STARTS ANEW,
+and the person is asked nothing about it. That is all of the following:
+
+- WHAT IT REMEMBERED of other accounts' keys. The key an account has
+  published now is used as a first contact, and so is its row in an app.
+- A CHANGED KEY THE PERSON HAD NOT YET ANSWERED ABOUT. The note is not
+  listed, and the key the chain holds now is used.
+- A CHANGED KEY THE PERSON REFUSED ("Do not use the new key"), the
+  account's own or its row in an app. The refusal wrote nothing: it was
+  the remembered key and its note, and both are old rows. The key the
+  chain holds now is used.
+- AN ACCOUNT'S OWN ANSWER THE PERSON DISMISSED. Where the app has no
+  published row, `key_of` answers the first-contact child with a new ask;
+  when the account answers it with the key that was dismissed, that key is
+  the key in use.
+- AN ANSWER THAT DIFFERED AND WAS SHOWN, not yet chosen. `key_of` answered
+  `changed` with no key while it waited; it answers the first-contact
+  child now, and the account's next answer is used as in the case before.
+- THE ASKS, of which a new one is made for each account and app, and THE
+  COUNTS of what each app made the device remember: an app that was said
+  to be full is no longer said so.
 
 ## The schema
 
