@@ -2292,8 +2292,8 @@ pub(crate) mod tests {
         use crate::config::Home;
         let dir = std::env::temp_dir().join(format!("psicl-vault-aside-{}", std::process::id()));
         let elsewhere = dir.join("elsewhere");
-        std::fs::create_dir_all(dir.join("keys")).unwrap();
-        std::fs::create_dir_all(&elsewhere).unwrap();
+        made_with_keys(&dir);
+        std::fs::create_dir(&elsewhere).unwrap();
         let home = Home(dir.clone());
         let keys = |name: &str| dir.join("keys").join(name);
         for file in ["alice.key", "bob.key"] {
@@ -2517,7 +2517,7 @@ pub(crate) mod tests {
         use psibase_app_keys as keys;
         use psibase_vault::roots::{key, Item, Use};
         let dir = std::env::temp_dir().join(format!("psicl-vault-export-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("keys")).unwrap();
+        made_with_keys(&dir);
         let (handed, mut secrets, enc) = root_secrets();
         let app = psibase::AccountNumber::from_exact("notes-x").unwrap().value;
         // A sealed module of notes-x, and the key of what it seals for alice (Vault sealed/records.ts
@@ -2961,7 +2961,7 @@ pub(crate) mod tests {
         use psibase_app_keys as keys;
         use psibase_vault::roots::{fault, Item, Use};
         let dir = std::env::temp_dir().join(format!("psicl-vault-roots-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("keys")).unwrap();
+        made_with_keys(&dir);
         let (handed, secrets, enc) = root_secrets();
         let app = psibase::AccountNumber::from_exact("notes-x").unwrap().value;
         let named = |op: &str| Ask {
@@ -3430,7 +3430,7 @@ pub(crate) mod tests {
     ) {
         use psibase_app_keys as keys;
         use psibase_vault::roots::{key, Item, Use};
-        std::fs::create_dir_all(dir.join("keys")).unwrap();
+        made_with_keys(dir);
         let (handed, secrets, enc) = root_secrets();
         let app = psibase::AccountNumber::from_exact("notes-x").unwrap().value;
         let scope = keys::Scope {
@@ -3591,7 +3591,7 @@ pub(crate) mod tests {
         );
         // And a home with no password: every one of them refused, saying so.
         let bare = std::env::temp_dir().join(format!("psicl-vault-bare-{}", std::process::id()));
-        std::fs::create_dir_all(bare.join("keys")).unwrap();
+        made_with_keys(&bare);
         let mut none = started(&bare);
         for op in OPS.iter().filter(|op| !WHILE_LOCKED.contains(op)) {
             assert_eq!(
@@ -3807,11 +3807,12 @@ pub(crate) mod tests {
             eprintln!("NOT RUN: PSICL_VAULT_WASM names no vault.wasm");
             return;
         }
-        let dir =
-            std::env::temp_dir().join(format!("psicl-vault-sealed-wasm-{}", std::process::id()));
+        let dir = made(
+            std::env::temp_dir().join(format!("psicl-vault-sealed-wasm-{}", std::process::id())),
+        );
         let (built, natively) = (dir.join("built"), dir.join("natively"));
         let (mut native, _, handed, _) = with_alice(&natively);
-        std::fs::create_dir_all(built.join("keys")).unwrap();
+        made_with_keys(&built);
         let mut wasm = super::Server::new(
             crate::config::Home(built.clone()),
             super::Module::Wasm(super::Wasm::load().unwrap()),
@@ -3961,8 +3962,10 @@ pub(crate) mod tests {
             return;
         }
         // (A short path: a socket's name is at most about a hundred bytes.)
-        let dir = std::path::PathBuf::from(format!("/tmp/psicl-vr-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = made(std::path::PathBuf::from(format!(
+            "/tmp/psicl-vr-{}",
+            std::process::id()
+        )));
         let home = crate::config::Home(dir.clone());
         let process = {
             let home = home.clone();
@@ -4672,6 +4675,12 @@ pub(crate) mod tests {
         }
     }
 
+    /// A home of a test's own making at `dir` ([`made`]), with the folder
+    /// of its keys.
+    fn made_with_keys(dir: &std::path::Path) {
+        std::fs::create_dir(made(dir.to_path_buf()).join("keys")).unwrap();
+    }
+
     /// A FOLDER THAT IS ALREADY THERE IS NOT OF A TEST'S MAKING ([`made`]):
     /// it is refused in words that name it, and left. (The folder here is
     /// this test's own: made a line before, and removed by this test.)
@@ -4802,9 +4811,10 @@ pub(crate) mod tests {
             turn: impl FnOnce(&mut std::os::unix::net::UnixStream) + Send + 'static,
         ) -> Played {
             // (A short path: a socket's name is at most about a hundred bytes.)
-            let dir =
-                std::path::PathBuf::from(format!("/tmp/psicl-vs-{tag}-{}", std::process::id()));
-            std::fs::create_dir_all(&dir).unwrap();
+            let dir = made(std::path::PathBuf::from(format!(
+                "/tmp/psicl-vs-{tag}-{}",
+                std::process::id()
+            )));
             let home = crate::config::Home(dir);
             let listener =
                 std::os::unix::net::UnixListener::bind(super::socket_path(&home)).unwrap();
@@ -5317,8 +5327,8 @@ pub(crate) mod tests {
     #[test]
     fn the_peer_of_a_connection_is_known_by_its_program() {
         use super::PeerProgram;
-        let dir = std::env::temp_dir().join(format!("psicl-vault-peer-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir =
+            made(std::env::temp_dir().join(format!("psicl-vault-peer-{}", std::process::id())));
         let path = dir.join("s");
         let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
         // This process connects to itself: the peer is this program.
