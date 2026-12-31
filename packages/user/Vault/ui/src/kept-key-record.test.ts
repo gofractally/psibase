@@ -16,7 +16,10 @@
 //     changed byte), and one that opens and whose plain data the format's reader refuses;
 //   - A RECORD OF A CURVE THIS BUILD DOES NOT KNOW STAYS IN THE STORE, and each reader answers as where no key is kept;
 //   - WHATEVER ELSE IS THROWN AT THE OPENING IS THE CALL'S OWN FAILURE, and nothing is removed: another error of the
-//     browser's `decrypt`, another error of the format's reader, a store that cannot be reached.
+//     browser's `decrypt`, another error of the format's reader, a store that cannot be reached;
+//   - WHERE THE VAULT IS HANDED THE SECRET ITSELF, WHAT IT KEEPS IS SEALED FROM THAT SECRET (`keepGivenKey`,
+//     `keepBroughtKey`): kept over a record, whether or not that record opens, the key signs at once, and the record
+//     keeps what else it says.
 import { readFileSync } from "node:fs";
 
 import { bytesToHex, concatBytes, hexToBytes } from "@noble/hashes/utils";
@@ -301,6 +304,62 @@ describe("WHATEVER ELSE IS THROWN AT THE OPENING IS THE CALL'S OWN FAILURE: it g
             throw fault;
         });
         expect(await signedThrough(fault)).toEqual(UNTOUCHED);
+    });
+});
+
+describe("WHERE THE VAULT IS HANDED THE SECRET ITSELF, WHAT IT KEEPS IS SEALED FROM THAT SECRET: the next `ks/sign` signs, and the record keeps what else it says", () => {
+    const pem = pemOf(keyOf("k1"));
+    const SIGNS = { answered: { signature: signatureOf("k1") } };
+    /** What the k1 key's record says now besides its sealed data, and what `ks/sign` is answered next. */
+    const afterwards = async () => {
+        const { iv: _iv, data: _data, ...members } = rows.get(id) as Record<string, unknown>;
+        return { members, signed: await signed("k1") };
+    };
+
+    describe("OVER AN ACCOUNT'S OWN RECORD THAT DOES NOT OPEN: bob's, kept at epoch 3 under a key of the record's own, in the form the label `v1` names", () => {
+        const OWN = { id, account: "bob", chain: hex(CHAIN), key: expect.any(CryptoKey), epoch: 3 };
+        beforeEach(async () => void (await ownRecord(V1, textForm(keyOf("k1")))));
+
+        it("the same key handed in (`keepGivenKey`): it signs, and the record is bob's own as before, with its own key", async () => {
+            await keystore.keepGivenKey(pem);
+            expect(await afterwards()).toEqual({ members: OWN, signed: SIGNS });
+        });
+
+        it("the same key brought in for that account (`keepBroughtKey`): it signs, and the record is bob's own as before, nobody added", async () => {
+            await keystore.keepBroughtKey("bob", pem, 5);
+            expect(await afterwards()).toEqual({ members: OWN, signed: SIGNS });
+        });
+
+        it("the same key brought in for another account (`keepBroughtKey`): it signs, and the record is bob's own as before and names the other", async () => {
+            await keystore.keepBroughtKey("carol", pem, 5);
+            expect(await afterwards()).toEqual({ members: { ...OWN, broughtFor: [{ account: "carol", epoch: 5 }] }, signed: SIGNS });
+        });
+    });
+
+    describe("OVER AN ACCOUNT'S OWN RECORD THAT OPENS: bob's, kept at epoch 3 apart from its vault, and brought in for carol at epoch 4", () => {
+        const OWN = { id, account: "bob", chain: hex(CHAIN), key: expect.any(CryptoKey), epoch: 3, apart: true, broughtFor: [{ account: "carol", epoch: 4 }] };
+        beforeEach(async () => {
+            await keystore.keepAccountKey("bob", keyOf("k1"), 3, true);
+            await keystore.keepBroughtKey("carol", pem, 4);
+        });
+
+        it("the same key handed in (`keepGivenKey`): every other member is the one it had, and it signs", async () => {
+            await keystore.keepGivenKey(pem);
+            expect(await afterwards()).toEqual({ members: OWN, signed: SIGNS });
+        });
+
+        it("the same key brought in for that account (`keepBroughtKey`): every other member is the one it had, its epoch too, and it signs", async () => {
+            await keystore.keepBroughtKey("bob", pem, 9);
+            expect(await afterwards()).toEqual({ members: OWN, signed: SIGNS });
+        });
+
+        it("the same key brought in for a third account (`keepBroughtKey`): every other member is the one it had, the third is named too, and it signs", async () => {
+            await keystore.keepBroughtKey("dave", pem, 6);
+            expect(await afterwards()).toEqual({
+                members: { ...OWN, broughtFor: [...OWN.broughtFor, { account: "dave", epoch: 6 }] },
+                signed: SIGNS,
+            });
+        });
     });
 });
 

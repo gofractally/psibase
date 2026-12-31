@@ -509,18 +509,31 @@ export const signAsAccount = async (account: string, digest: Uint8Array): Promis
     return undefined;
 };
 
+/**
+ * WHERE THE VAULT IS HANDED THE SECRET ITSELF, WHAT IT KEEPS IS SEALED FROM THAT SECRET (`keepGivenKey`,
+ * `keepBroughtKey`). The record to write: `members`, which is all the record goes on saying besides its sealed data,
+ * and `secret` sealed anew, under the record's own key where it has one and under this origin's where it has none
+ * (as `opened` reads it). Whatever sealed data was kept under the id is written over and is not asked whether it
+ * opens: the key signs from this moment.
+ */
+const sealedFrom = async (members: Omit<Kept, "iv" | "data">, secret: PrivateKey): Promise<Kept> => ({
+    ...members,
+    ...(await seal(members.key ?? (await originKey()), members.id, secret)),
+});
+
 /** Keeps a key a caller handed in. Returns the name it is kept under. */
 export const keepGivenKey = async (pem: string): Promise<string> => {
     const secret = parsePkcs8(pemBody(pem));
     try {
         const publicId = idOfPrivate(secret);
         const id = recordId(publicId);
-        // An account's own key that is already here under its vault stays as it is.
+        // An account's own key that is already here under its vault keeps all its record says: whose it is, the
+        // record's own key, its epoch.
         const there = await store.getRecord<Kept>(id);
         // (And a key the sign-in page brought in for an account, which the plugins hand in once they have checked the
         // name and the key, KEEPS THE ACCOUNTS IT NAMES: written over without them, no sign-out would reach it.)
         const broughtFor = broughtOf(there);
-        if (!there?.account) await store.putRecord({ id, ...(broughtFor.length ? { broughtFor } : {}), ...(await seal(await originKey(), id, secret)) } satisfies Kept);
+        await store.putRecord(await sealedFrom(there?.account ? there : { id, ...(broughtFor.length ? { broughtFor } : {}) }, secret));
         return publicId;
     } finally {
         secret.secret.fill(0);
@@ -546,7 +559,8 @@ export class NotAKey extends Error {
  * for another account (it then names both, and goes when either leaves), an account's own key derived from its
  * passkey (still that account's own, under the record's own key). Brought in again for the same account, the
  * account is named once, at the epoch it has now. Where the key is that very account's own already, nothing is
- * added: its record is forgotten by that name.
+ * added: its record is forgotten by that name. IN EACH CASE THE KEY IS SEALED ANEW FROM THE ONE BROUGHT IN
+ * (`sealedFrom`).
  */
 export const keepBroughtKey = async (account: string, pem: string, epoch: number): Promise<string> => {
     let secret: PrivateKey;
@@ -560,11 +574,12 @@ export const keepBroughtKey = async (account: string, pem: string, epoch: number
         const publicId = idOfPrivate(secret);
         const id = recordId(publicId);
         const there = await store.getRecord<Kept>(id);
-        if (there?.account === account) return publicId;
         const broughtFor = [...broughtOf(there).filter((b) => b.account !== account), { account, epoch }];
-        // (An account's own record stays sealed under its own key. Anything else is sealed anew under this origin's,
-        // as a key that is handed in is.)
-        await store.putRecord((there?.key ? { ...there, broughtFor } : { id, broughtFor, ...(await seal(await originKey(), id, secret)) }) satisfies Kept);
+        // (The account's own record gains nothing. Another account's own record keeps all it says, its own key too,
+        // and gains the name. Anything else says whom it was brought in for and is sealed under this origin's key, as
+        // a key that is handed in is.)
+        const members = there?.account === account ? there : there?.key ? { ...there, broughtFor } : { id, broughtFor };
+        await store.putRecord(await sealedFrom(members, secret));
         return publicId;
     } finally {
         secret.secret.fill(0);
