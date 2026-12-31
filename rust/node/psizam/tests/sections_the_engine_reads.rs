@@ -527,6 +527,7 @@ fn no_road_to_the_compiler_goes_round_the_one_place() {
         "psinode-native",
         "psinode-replay",
         "psitest",
+        "psitest-chain",
         "psizam",
     ] {
         assert!(

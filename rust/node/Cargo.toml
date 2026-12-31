@@ -24,6 +24,7 @@ members = [
     "psinode-storage",
     "psinode-vault",
     "psitest",
+    "psitest-chain",
     "psizam",
 ]
 # Two wasm tools, each a workspace of its own with its own lock file; and

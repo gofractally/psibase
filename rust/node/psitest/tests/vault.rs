@@ -1,4 +1,4 @@
-//! `testerVault` (`psitest/src/host.rs`): a chain has no vault until a
+//! `testerVault` (`psitest-chain/src/host.rs`): a chain has no vault until a
 //! test asks for one; mode 1 makes it and unlocks it with the tester's
 //! fixed secret, mode 2 locks it, and anything else ends the program.
 
