@@ -742,6 +742,18 @@ pub(crate) mod tests {
         m
     }
 
+    /// [`a_bank`], AND THE BANK'S OWN SUBSCRIPTION WAS REFUSED AND ITS
+    /// PLUGIN'S NEXT ONE IS HELD: the hold is of the app a command of
+    /// these tests is sent to. (What the socket was sent for it is taken
+    /// here: a test reads what came after.)
+    fn a_bank_at_its_own_hold(name: &str, answers: Answers) -> crate::driver::tests::Live {
+        let mut m = a_bank(name, answers);
+        poked(&mut m, "bank");
+        m.refuses(1);
+        m.sent();
+        m
+    }
+
     /// The host pokes `app`'s plugin: one that keeps a subscription up
     /// subscribes.
     fn poked(m: &mut crate::driver::tests::Live, app: &str) {
@@ -1101,6 +1113,78 @@ pub(crate) mod tests {
         assert_eq!((waited, answered), (true, Some(Ok("null".to_string()))));
     }
 
+    /// A PAUSE THAT COMES AFTER A CONNECTION THAT WAS BEING MADE IS A PAUSE
+    /// AGAIN. The bank's own subscription is held. The connection had
+    /// dropped; the socket said that its pause is over and that it
+    /// connects; that connection came to nothing too, and the socket
+    /// pauses once more. The market's plugin subscribes: the socket keeps
+    /// that for its next connection, and nothing is on its way. The
+    /// command asks the bank's plugin and ends at the hold, in the words,
+    /// with no time passed. THE FAULT: the socket's word that it connects
+    /// kept through its later states: a subscription with no answer is
+    /// owed one through every later pause, and the command waits on.
+    #[tokio::test]
+    async fn a_command_does_not_wait_through_a_pause_that_follows_a_connection_being_made() {
+        use crate::driver::tests::LIST;
+        use crate::events::{Connection, Event};
+        let mut m = a_bank_at_its_own_hold("command-pause-again", Answers::WhenLive);
+        let lost = psibase_client_plugin::failure(
+            psibase_client_plugin::kind::LOST,
+            "the connection dropped",
+        );
+        m.socket_says(Event::State(Connection::Reconnecting(lost.clone())));
+        m.socket_says(Event::Connects);
+        m.socket_says(Event::State(Connection::Reconnecting(lost)));
+        m.subscribes(LIST);
+        let plugin = plugin_of("bank");
+        let mut events = VecDeque::new();
+        let ended = at_once(std::pin::pin!(plugin.call(
+            &mut m.driver,
+            "other",
+            r#"{"x":7}"#,
+            &mut events
+        )))
+        .await;
+        assert_eq!(
+            (ended, m.sent()),
+            (not_live("bank"), lines(&["ask 2 { markets }"]))
+        );
+    }
+
+    /// A SOCKET THAT HAS SAID NO WORD YET IS BEING MADE: WHAT IT WAS GIVEN
+    /// IS WAITED FOR. The socket has said nothing: its first connection is
+    /// being made. The bank's own subscription is held, and the market's
+    /// plugin subscribes: that one is given the socket. The command asks
+    /// the bank's plugin: THE COMMAND WAITS, for the node owes that
+    /// subscription its first answer. The socket lives and the node
+    /// answers it; nothing is on its way any more, and the command ends
+    /// at the hold, in the words. THE FAULT: a socket that has said no
+    /// word taken for one that brings nothing: the command ends at once,
+    /// while the first connection is being made.
+    #[tokio::test]
+    async fn a_command_waits_while_the_sockets_first_connection_is_being_made() {
+        use crate::driver::tests::{Live, LIST};
+        use crate::events::{Connection, Event};
+        let mut m = Live::of("command-first-connection", "alice", false);
+        let bank = keeps_up(ACCOUNTS, Answers::WhenLive);
+        m.driver.broker.add_plugin("bank", Box::new(bank));
+        m.driver.settle();
+        poked(&mut m, "bank");
+        m.refuses(1);
+        m.subscribes(LIST);
+        let (plugin, wire) = (plugin_of("bank"), m.wire());
+        let mut events = VecDeque::new();
+        let (waited, ended) = waits_until(
+            std::pin::pin!(plugin.call(&mut m.driver, "other", r#"{"x":7}"#, &mut events)),
+            || {
+                wire.says(Event::State(Connection::Live));
+                wire.answers(2);
+            },
+        )
+        .await;
+        assert_eq!((waited, ended), (true, not_live("bank")));
+    }
+
     /// A SUBSCRIPTION THAT WAS ANSWERED IS NOT WAITED FOR. The bank's
     /// subscription was answered and stands; the market's is held. The
     /// command asks the bank's plugin something it never answers: nothing
@@ -1157,6 +1241,69 @@ pub(crate) mod tests {
         )))
         .await;
         assert_eq!(ended, not_live("market"));
+    }
+
+    /// THE BANK'S PLUGIN, PLAYED, WITH A CLOCK OF ITS OWN. It subscribes
+    /// when the host pokes it, and again at once when its subscription
+    /// fails. Asked by a command (the probe's `other`) it asks the host
+    /// `clock`, with `body`, while it serves the command, and does not
+    /// answer the command.
+    fn a_bank_with_a_clock(
+        clock: &'static str,
+        body: Vec<u8>,
+    ) -> impl psibase_broker::ModuleIo + 'static {
+        use crate::driver::tests::{a_subscription_to, to_the_host, Acting};
+        // (Its last subscription's request.)
+        let mut number = 200u64;
+        Acting::of(move |instance, heard| {
+            match (heard.in_reply_to, heard.method.as_str()) {
+                (None, "other") => {
+                    let serving = Some(heard.request);
+                    vec![to_the_host(instance, serving, 21, clock, body.clone())]
+                }
+                // Poked, or its subscription failed: it subscribes.
+                (None, "poke") => {
+                    number += 1;
+                    vec![a_subscription_to(instance, number, ACCOUNTS)]
+                }
+                (of, ERROR) if of == Some(number) => {
+                    number += 1;
+                    vec![a_subscription_to(instance, number, ACCOUNTS)]
+                }
+                _ => Vec::new(),
+            }
+        })
+    }
+
+    /// NOR IS A WAKE ITS PLUGIN ASKED FOR. The bank's own subscription is
+    /// held. Asked by the command, the bank's plugin asks the host to wake
+    /// it in a minute (`wake_at`) and does not answer: the command ends in
+    /// the words, and the wake is still the plugin's (two calls to the
+    /// host are open: the held one and the wake). THE FAULT: a wake
+    /// counted as something owed: the command waits for the minute.
+    #[tokio::test]
+    async fn a_command_does_not_wait_for_a_wake_its_plugin_asked_for() {
+        let mut m = crate::driver::tests::Live::of("command-wake", "alice", false);
+        m.live();
+        // (A wake is kept while a view of the app is open: a command of
+        // this run stands in for the bank's.)
+        m.driver.stand_in("bank");
+        let in_a_minute = crate::driver::now_ms() / 1000 + 60;
+        let bank = a_bank_with_a_clock("wake_at", psio::to_pssz(&(in_a_minute,)));
+        m.driver.broker.add_plugin("bank", Box::new(bank));
+        m.driver.settle();
+        poked(&mut m, "bank");
+        m.refuses(1);
+        let plugin = plugin_of("bank");
+        let mut events = VecDeque::new();
+        let ended = at_once(std::pin::pin!(plugin.call(
+            &mut m.driver,
+            "other",
+            r#"{"x":7}"#,
+            &mut events
+        )))
+        .await;
+        assert_eq!((ended, open(&m)), (not_live("bank"), (2, 2)));
     }
 
     /// A HELD CALL WHOSE ASKER ENDED ENDS NO COMMAND. The market's
