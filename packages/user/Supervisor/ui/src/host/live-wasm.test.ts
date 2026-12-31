@@ -1,5 +1,5 @@
 // @vitest-environment node
-// A PAGE'S LIVE QUERY THROUGH THE REAL `supervisor.wasm` AND A REAL CLIENT PLUGIN OF CONTRACT 2, driven by the host
+// A PAGE'S LIVE QUERY THROUGH THE REAL `supervisor.wasm` AND A REAL CLIENT PLUGIN OF CONTRACT 4, driven by the host
 // (host.ts) as a page's frame drives it. No node and no chain: the plugin (rust/psibase_broker/tests/live-plugin)
 // keeps one text in memory and answers a live query with the query's bytes and that text.
 //
@@ -7,7 +7,7 @@
 //
 //   (cd rust && cargo build --release -p psibase_broker --target wasm32-unknown-unknown)
 //   (cd rust/psibase_broker/tests/live-plugin && cargo build --release --target wasm32-unknown-unknown \
-//      && cargo build --release --target wasm32-unknown-unknown --features contract-1 --target-dir target/contract-1)
+//      && cargo build --release --target wasm32-unknown-unknown --features no-streams --target-dir target/no-streams)
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -27,12 +27,13 @@ const ROOT = resolve(import.meta.dirname, "../../../../../..");
 // A build names its own files (the ctest entry `Supervisor-live-wasm-test` of rust/CMakeLists.txt: the
 // `supervisor.wasm` the build ships, and the plugin as that entry's two set-up entries build it). Where a file
 // is named, nothing is skipped: a named file that is not there fails the test.
-const NAMED = [process.env.LIVE_WASM_SUPERVISOR, process.env.LIVE_WASM_PLUGIN, process.env.LIVE_WASM_PLUGIN_OF_CONTRACT_1];
+const NAMED = [process.env.LIVE_WASM_SUPERVISOR, process.env.LIVE_WASM_PLUGIN, process.env.LIVE_WASM_PLUGIN_NO_STREAMS];
 const SUPERVISOR = NAMED[0] ?? `${ROOT}/rust/target/wasm32-unknown-unknown/release/psibase_broker.wasm`;
 const PLUGIN = NAMED[1] ?? `${ROOT}/rust/psibase_broker/tests/live-plugin/target/wasm32-unknown-unknown/release/live_plugin.wasm`;
-const PLUGIN_OF_CONTRACT_1 =
-    NAMED[2] ?? `${ROOT}/rust/psibase_broker/tests/live-plugin/target/contract-1/wasm32-unknown-unknown/release/live_plugin.wasm`;
-const built = NAMED.some((file) => file !== undefined) || [SUPERVISOR, PLUGIN, PLUGIN_OF_CONTRACT_1].every((file) => existsSync(file));
+/** The same plugin built without streams: of contract 3, the oldest this host runs. */
+const PLUGIN_NO_STREAMS =
+    NAMED[2] ?? `${ROOT}/rust/psibase_broker/tests/live-plugin/target/no-streams/wasm32-unknown-unknown/release/live_plugin.wasm`;
+const built = NAMED.some((file) => file !== undefined) || [SUPERVISOR, PLUGIN, PLUGIN_NO_STREAMS].every((file) => existsSync(file));
 
 const turns = (ms = 30) => new Promise((r) => setTimeout(r, ms));
 /** A query that is no text, and what the board answers it with while its text is `text`. */
@@ -76,7 +77,7 @@ const made = (plugin: string, more: Partial<HostDeps> = {}) => {
     return { host, page };
 };
 
-describe.skipIf(!built)("a page's live query through the real supervisor.wasm and a plugin of contract 2", () => {
+describe.skipIf(!built)("a page's live query through the real supervisor.wasm and a plugin of contract 4", () => {
     it("is answered at once and again after a change, in the plugin's own bytes; stopped, the plugin evaluates no more; a page that goes is stopped at the plugin too", async () => {
         const h = made(PLUGIN);
         const board = await h.page();
@@ -141,13 +142,13 @@ describe.skipIf(!built)("a page's live query through the real supervisor.wasm an
         h.host.end();
     });
 
-    it("of a plugin exported without a contract is refused in words, and the plugin is not asked; its calls are answered as ever", async () => {
-        const h = made(PLUGIN_OF_CONTRACT_1);
+    it("of a plugin built without streams is refused in words, and the plugin is not asked; its calls are answered as ever", async () => {
+        const h = made(PLUGIN_NO_STREAMS);
         const board = await h.page();
         h.host.live(board.channel, 1, QUERY);
         await turns();
         expect(board.of("live-end")).toEqual([
-            { kind: "live-end", id: 1, message: "board's client plugin answers no live query: it is of contract 1, and only a module of contract 2 answers more than once" },
+            { kind: "live-end", id: 1, message: "board's client plugin answers no live query: it is of contract 3, and only a module of contract 4 answers more than once" },
         ]);
         expect(await board.call("evaluated")).toBe(0);
         h.host.end();
@@ -171,8 +172,8 @@ describe.skipIf(!built)("the byte values of a page's call through the real super
     };
 
     for (const [name, plugin] of [
-        ["of contract 2", PLUGIN],
-        ["exported without a contract", PLUGIN_OF_CONTRACT_1],
+        ["of contract 4", PLUGIN],
+        ["built without streams", PLUGIN_NO_STREAMS],
     ] as const)
         it(`a plugin ${name} is given the bytes the page gave and its answer's bytes come back as bytes, each one as it is`, async () => {
             const { unpackBeside } = await import("@psibase/common-lib/messaging");
@@ -429,8 +430,8 @@ describe.skipIf(!built)("a plugin's account_names and account_of through the rea
     };
 
     for (const [name, plugin] of [
-        ["of contract 2", PLUGIN],
-        ["exported without a contract", PLUGIN_OF_CONTRACT_1],
+        ["of contract 4", PLUGIN],
+        ["built without streams", PLUGIN_NO_STREAMS],
     ] as const)
         it(`a plugin ${name} is answered the names in the order it asked, and the number of a typed name, each 64 bits whole`, async () => {
             const h = named(plugin);
@@ -489,8 +490,8 @@ describe.skipIf(!built)("a plugin's sealed run through the real supervisor.wasm 
     const holdsNothingYet = (answer: AppKeySaid) => (request: SealedRunRequest): AppKeySaid => (request.module ? answer : { ok: false, code: "invalid-input", detail: { reason: "module-needed" } });
 
     for (const [name, plugin] of [
-        ["of contract 2", PLUGIN],
-        ["exported without a contract", PLUGIN_OF_CONTRACT_1],
+        ["of contract 4", PLUGIN],
+        ["built without streams", PLUGIN_NO_STREAMS],
     ] as const)
         it(`a plugin ${name} has its own app's module run: the vault is asked with the plugin's bytes as they are, and the plugin reads the answer's bytes as they are`, async () => {
             const h = sealing(plugin, holdsNothingYet({ ok: true, value: { result: EVERY_BYTE, sealed: ["01" + "ab".repeat(40), "", "00ff"] } }));
