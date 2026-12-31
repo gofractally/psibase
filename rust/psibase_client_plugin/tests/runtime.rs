@@ -159,7 +159,7 @@ fn a_module_exported_without_a_contract_is_of_contract_5() {
 /// The function is the one `export!` calls in a `const`: where it panics
 /// here, a module with that override DOES NOT BUILD.
 #[test]
-fn a_builds_override_of_the_contract_is_a_number_no_client_knows() {
+fn a_builds_override_of_the_contract_is_a_number_and_neither_of_this_librarys_two() {
     let said = |own: u32, text: Option<&'static str>| {
         std::panic::catch_unwind(move || pcp::__said_contract(own, text))
             .map_err(|why| *why.downcast::<&'static str>().expect("fixed words"))
@@ -170,8 +170,13 @@ fn a_builds_override_of_the_contract_is_a_number_no_client_knows() {
     // A number no client knows, over either contract.
     assert_eq!(said(pcp::CONTRACT, Some("99")), Ok(99));
     assert_eq!(said(pcp::CONTRACT_STREAMS, Some("99")), Ok(99));
-    assert_eq!(said(pcp::CONTRACT, Some("4")), Ok(4));
     assert_eq!(said(pcp::CONTRACT, Some("4294967295")), Ok(u32::MAX));
+    // AN OLDER CONTRACT'S NUMBER IS TAKEN TOO: the rule refuses this
+    // library's two and knows of no other. Whether a client still runs 4
+    // is not something it can see; whoever sets the variable chooses a
+    // number that none does.
+    assert_eq!(said(pcp::CONTRACT, Some("4")), Ok(4));
+    assert_eq!(said(pcp::CONTRACT_STREAMS, Some("3")), Ok(3));
     // Text that is no number.
     for text in ["", "abc", "9x", " 99", "99 ", "+99", "-1", "0x63", "9.0"] {
         for own in [pcp::CONTRACT, pcp::CONTRACT_STREAMS] {

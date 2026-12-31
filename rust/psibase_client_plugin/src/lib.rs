@@ -135,6 +135,11 @@ pub const CONTRACT_STREAMS: u32 = 6;
 ///   not drop a request its asker withdrew; one that says `contract: 6`
 ///   and is built to say 5 is the other way round. A module says which
 ///   contract it is of in its source, and there only.
+///
+/// NOT REFUSED: any other number, an OLDER contract's (4 and below) among
+/// them. The rule knows this library's two contracts and cannot see which
+/// numbers a client still runs: whoever sets the variable chooses one
+/// that no client does.
 #[doc(hidden)]
 pub const fn __said_contract(own: u32, in_its_place: Option<&str>) -> u32 {
     let Some(text) = in_its_place else {
