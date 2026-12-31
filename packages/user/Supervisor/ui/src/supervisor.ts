@@ -1996,9 +1996,9 @@ export class Supervisor implements AppInterface {
         // (Found by the check's own walk, `publicationSuffix`, of the same numbers: the two never read a suffix differently.)
         const { publicationSuffix } = await import("./host/consent");
         if (publicationSuffix(transaction.actions, page.number) === 0) return undefined;
-        // (`ownKeysOf` reads the keys as hex, to be compared with what the transaction publishes: the door turns the answers' bytes, ./vault-door.ts.)
-        const [{ ownKeysOf }, { hostAsksInText }] = await Promise.all([import("./host/app-keys"), import("./vault-door")]);
-        return ownKeysOf((request) => hostAsksInText({ ...request, account: user }), page.name);
+        // (`ownKeysOf` reads the keys as the bytes the vault answers, to be compared with what the transaction publishes.)
+        const { ownKeysOf } = await import("./host/app-keys");
+        return ownKeysOf((request) => vaultRequest("host", "host", { ...request, account: user }), page.name);
     }
 
     // For host/frame.ts only: ONE transaction of `transaction.actions`, as

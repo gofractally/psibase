@@ -63,10 +63,11 @@ const made = (options: { vault?: "none" | string; passkey?: string; roots?: bool
                   appKeys: async (request: AppKeyRequest, page?: Channel): Promise<AppKeySaid> => {
                       vaultAsked.push({ op: request.op, ...(page ? { page } : {}) });
                       if (world.vault) return { ok: false, code: world.vault };
-                      if (request.op === "ks/account-keys") return { ok: true, value: { firstContact: firstOf(passkey) } };
-                      if (request.op === "ks/app-pub") return { ok: true, value: { key: plainOf(passkey, request.app) } };
-                      if (request.op === "ks/app-xpub") return { ok: true, value: { key: extendedOf(passkey, request.app) } };
-                      if (request.op === "ks/roots" && world.roots) return { ok: true, value: rootsOf(passkey) };
+                      // (The vault answers BYTES; the directory's rows below are the chain's hex.)
+                      if (request.op === "ks/account-keys") return { ok: true, value: { firstContact: bytesOf(firstOf(passkey)) } };
+                      if (request.op === "ks/app-pub") return { ok: true, value: { key: bytesOf(plainOf(passkey, request.app)) } };
+                      if (request.op === "ks/app-xpub") return { ok: true, value: { key: bytesOf(extendedOf(passkey, request.app)) } };
+                      if (request.op === "ks/roots" && world.roots) return { ok: true, value: { enc: bytesOf(rootsOf(passkey).enc), sig: bytesOf(rootsOf(passkey).sig) } };
                       return { ok: false, code: "invalid-input" };
                   },
               }),

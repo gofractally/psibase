@@ -93,16 +93,11 @@ const seal = async (op: "ks/seal" | "ks/open", account: string, app: string, nam
 
 /**
  * The vault's frame beside this one uses `account`'s key in an app for that app's plugin (host/app-keys.ts decided
- * the app; the account is this frame's user). Asked as Supervisor's own `host`; it asks the person nothing. A
- * request for an app's own sub-seed keys (`ks/own`, host/vault-keys.ts) holds its bytes as bytes and is handed to
- * the vault's frame as it is, and so is its answer. The others are written with bytes as hex and a child's number
- * in decimal: turned by the door (./vault-door.ts), as the answer is.
+ * the app; the account is this frame's user). Asked as Supervisor's own `host`; it asks the person nothing. The
+ * request holds its bytes as bytes (the host made them of the call's arguments) and is handed to the vault's frame
+ * as it is, and so is its answer.
  */
-const appKeys = async (account: string, request: import("./host/app-keys").AppKeyRequest) => {
-    if (request.op === "ks/own") return (await import("./vault-client")).vaultRequest("host", "host", { ...request, account });
-    const { hostAsksInText } = await import("./vault-door");
-    return hostAsksInText({ ...request, account });
-};
+const appKeys = async (account: string, request: import("./host/app-keys").AppKeyRequest) => (await import("./vault-client")).vaultRequest("host", "host", { ...request, account });
 
 /** The account's preferences from its own files (host/user-preferences.ts): the file fetched, opened by the vault's frame. */
 const preferencesOfAccount = async (account: string, token: () => Promise<string | undefined>) => {
@@ -137,11 +132,11 @@ const learn = (account: string, token: () => Promise<string | undefined>) => {
 /** THE ACCOUNT'S OWN PUBLISHED KEYS (host/publish-roots.ts `keyRowsAsked`), for the dock's `key-rows` request and for nothing else. */
 const keyRows = async (account: string, token: () => Promise<string | undefined>, remove: string | undefined, press: boolean, marked: boolean) => {
     const chain = await chainId;
-    const [{ keyRowsAsked }, { rootsDoors }, { vaultRequest }, { hostAsksInText }] = await Promise.all([import("./host/publish-roots"), import("./host/publish-roots-doors"), import("./vault-client"), import("./vault-door")]);
-    // TWO DOORS TO THE VAULT'S FRAME. The account's keys as the vault says them are compared with the chain's, which
-    // are hex: asked through the door that turns the answers' bytes (./vault-door.ts). The signing holds its digest
-    // and the account's key as bytes and hands them as they are.
-    return keyRowsAsked(account, remove, press, rootsDoors(chain, token, hostAsksInText, (request) => vaultRequest("host", "host", request)), marked);
+    const [{ keyRowsAsked }, { rootsDoors }, { vaultRequest }] = await Promise.all([import("./host/publish-roots"), import("./host/publish-roots-doors"), import("./vault-client")]);
+    // (The vault's frame is asked as Supervisor's own `host`, and its answers' bytes are handed on as they are: the
+    // account's keys to be compared with the chain's, and the signature.)
+    const vault = (request: Record<string, unknown>) => vaultRequest("host", "host", request);
+    return keyRowsAsked(account, remove, press, rootsDoors(chain, token, vault, vault), marked);
 };
 
 const host = createClientPluginHost(

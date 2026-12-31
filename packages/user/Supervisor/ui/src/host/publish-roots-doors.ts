@@ -4,6 +4,8 @@ import { siblingUrl } from "@psibase/common-lib/rpc";
 import { fetchHead } from "@psibase/common-lib/tapos";
 
 import { AUTH_SERVICE, RECORD_PATH, RECORD_TYPE, type RecordKey, recordOf, recordRequest } from "../auth-record";
+import { answeredBytes, sameBytes } from "./app-keys";
+import { bytesOfCall } from "./call-bytes";
 import { failure } from "./failure";
 import { GRAPHQL, createPql } from "./pql";
 import { ACCOUNT_MARK, MARKS_TABLE, ROOTS_MARK_KEY, appOfMarkKey, isOtherMark, isRemovedMark, markKey, removedMark, rootsQuery, rootsRowOf } from "./publications";
@@ -12,6 +14,11 @@ import { indexedDbBackend } from "./tables";
 import { KEY_ROOTS, NO_DIRECTORY, type KeyRow, type RootsDoors } from "./publish-roots";
 
 const text = new TextEncoder();
+/** Whether the key the chain holds (its hex, of either case, made bytes here) is `own`, the vault's bytes. */
+const sameAsChain = (own: Uint8Array, chain: string): boolean => {
+    const held = bytesOfCall(chain);
+    return held !== undefined && sameBytes(own, held);
+};
 
 export const rootsDoors = (chain: string, token: () => Promise<string | undefined>, vault: RootsDoors["vault"], sign: RootsDoors["sign"]): RootsDoors => {
     const who = async (): Promise<Record<string, string>> => {
@@ -99,22 +106,22 @@ export const rootsDoors = (chain: string, token: () => Promise<string | undefine
         },
         mine: async (account, app) => {
             const said = async (query: string) => (JSON.parse(new TextDecoder().decode((await pql.post(KEY_ROOTS, GRAPHQL, text.encode(query), false)).body)) as { data?: Record<string, unknown> }).data;
+            // (The vault's key as it answered it, bytes of any size: what is compared is the bytes.)
             const own = async (request: Parameters<RootsDoors["vault"]>[0], member: string) => {
                 const answer = await vault(request);
-                const key = answer.ok ? (answer.value as Record<string, unknown> | undefined)?.[member] : undefined;
-                return typeof key === "string" ? key.toLowerCase() : undefined;
+                return answer.ok ? answeredBytes((answer.value as Record<string, unknown> | undefined)?.[member]) : undefined;
             };
             if (app === ACCOUNT_MARK) {
                 const row = (await said(`query { account(account: ${JSON.stringify(account)}) { account state firstContact } }`))?.account as { account?: unknown; state?: unknown; firstContact?: unknown } | undefined;
                 if (row?.account !== account || row.state !== "first-contact" || typeof row.firstContact !== "string") return undefined;
                 const key = await own({ op: "ks/account-keys", account }, "firstContact");
-                return key === undefined ? undefined : key === row.firstContact.toLowerCase();
+                return key === undefined ? undefined : sameAsChain(key, row.firstContact);
             }
             const rows = (await said("query { myAppKeys { app kind key } }"))?.myAppKeys;
             const row = Array.isArray(rows) ? (rows as { app?: unknown; kind?: unknown; key?: unknown }[]).find((r) => r?.app === app) : undefined;
             if (!row || typeof row.key !== "string" || (row.kind !== 1 && row.kind !== 2)) return undefined;
             const key = await own({ op: row.kind === 1 ? "ks/app-pub" : "ks/app-xpub", account, app, label: "enc" }, "key");
-            return key === undefined ? undefined : key === row.key.toLowerCase();
+            return key === undefined ? undefined : sameAsChain(key, row.key);
         },
         others: async (account) =>
             (await indexedDbBackend(chain, account)(KEY_ROOTS, MARKS_TABLE).rows())
@@ -127,8 +134,9 @@ export const rootsDoors = (chain: string, token: () => Promise<string | undefine
             if (!row) return undefined;
             const answer = await vault({ op: "ks/roots", account });
             const own = answer.ok ? (answer.value as { enc?: unknown; sig?: unknown } | undefined) : undefined;
-            if (typeof own?.enc !== "string" || typeof own.sig !== "string") return undefined;
-            return own.enc.toLowerCase() === row.enc && own.sig.toLowerCase() === row.sig;
+            const [enc, sig] = [answeredBytes(own?.enc), answeredBytes(own?.sig)];
+            if (!enc || !sig) return undefined;
+            return sameAsChain(enc, row.enc) && sameAsChain(sig, row.sig);
         },
         now: () => Date.now(),
     };

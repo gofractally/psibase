@@ -9,9 +9,9 @@
 //   THE READER      bytes are taken as bytes and held to their size. TEXT WHERE BYTES BELONG IS REFUSED IN WORDS,
 //                   NEVER CONVERTED: no hex is read at this door.
 //   THE TABLE       which member of which message is bytes, and of which sizes.
-//   THE DOOR'S TEXT `toWire` and `fromWire`, for the one who makes a `ks/` request out of ANOTHER protocol's text (a
-//                   plugin's arguments, a page's request, a key read from the chain as hex): turned once, there, and
-//                   text that is not that protocol's is refused there, before anything is posted.
+//   THE DOOR'S TEXT `toWire` and `fromWire`, for the one who makes a request out of ANOTHER protocol's text (a
+//                   page's request, the older plugin interface's JSON): turned once, there, and text that is not
+//                   that protocol's is refused there, before anything is posted.
 //   THE WAY OUT     `forPost`: what a frame posts to the other origin holds no typed array that is a window onto a
 //                   larger buffer.
 

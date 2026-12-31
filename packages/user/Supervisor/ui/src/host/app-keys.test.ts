@@ -21,6 +21,8 @@ const SIGNATURE = "cd".repeat(64);
 const ROOT = { kind: 0, label: "", child: 0 };
 const PUB = "02" + "44".repeat(32);
 const XPUB = "03" + "55".repeat(64);
+/** The bytes a hex text stands for: what the vault's frame is asked with, and what it answers. */
+const b = (hex: string) => Uint8Array.from(hex.match(/../g) ?? [], (byte) => parseInt(byte, 16));
 
 const made = (user: string, vault: (request: AppKeyRequest) => AppKeySaid, withDoor = true) => {
     const asked: AppKeyRequest[] = [];
@@ -48,35 +50,44 @@ const made = (user: string, vault: (request: AppKeyRequest) => AppKeySaid, withD
     return { asked, ask };
 };
 
+/** A stand-in for the vault's frame: it answers as the vault does, its bytes as bytes. */
 const opens = (request: AppKeyRequest): AppKeySaid =>
-    request.op === "ks/app-pub" ? { ok: true, value: { key: PUB } } : request.op === "ks/app-xpub" ? { ok: true, value: { key: XPUB } } : request.op === "ks/app-decap" ? { ok: true, value: { secrets: request.items.map(() => SECRET) } } : { ok: true, value: { signatures: request.items.map(() => SIGNATURE) } };
+    request.op === "ks/app-pub"
+        ? { ok: true, value: { key: b(PUB) } }
+        : request.op === "ks/app-xpub"
+          ? { ok: true, value: { key: b(XPUB) } }
+          : request.op === "ks/app-decap"
+            ? { ok: true, value: { secrets: request.items.map(() => b(SECRET)) } }
+            : { ok: true, value: { signatures: request.items.map(() => b(SIGNATURE)) } };
 
 describe("the host calls `app_decap` and `app_sign`", () => {
-    it("ask the vault for the app WHOSE PLUGIN ASKS, by the broker's word: an argument that names an app or an account is not read", async () => {
+    // FAULT CAUGHT: a byte argument leaves this host as text (the vault is asked with hex), or the vault's bytes are
+    // handed to the plugin as they are (a typed array written as JSON is a list of indices).
+    it("ask the vault for the app WHOSE PLUGIN ASKS, by the broker's word, WITH BYTES: an argument that names an app or an account is not read", async () => {
         const h = made("bob", opens);
         const said = await h.ask("notes", "app_decap", { key: ROOT, expected: KEY, items: [{ eph: EPH, context: CONTEXT }], app: "chat", account: "alice" });
         expect(said).toEqual({ method: "ok", value: [SECRET] });
-        expect(h.asked).toEqual([{ op: "ks/app-decap", app: "notes", expected: KEY, items: [{ eph: EPH, context: CONTEXT }] }]);
+        expect(h.asked).toEqual([{ op: "ks/app-decap", app: "notes", expected: b(KEY), items: [{ eph: b(EPH), context: b(CONTEXT) }] }]);
         // (No account crosses from the host: the frame that asks the vault says its own user. See below.)
         expect(Object.keys(h.asked[0]).sort()).toEqual(["app", "expected", "items", "op"]);
         const signed = await h.ask("chat", "app_sign", { expected: "", items: [{ digest: DIGEST, context: CONTEXT }] });
         expect(signed).toEqual({ method: "ok", value: [SIGNATURE] });
-        expect(h.asked[1]).toEqual({ op: "ks/app-sign", app: "chat", items: [{ digest: DIGEST, context: CONTEXT }] });
+        expect(h.asked[1]).toEqual({ op: "ks/app-sign", app: "chat", items: [{ digest: b(DIGEST), context: b(CONTEXT) }] });
     });
 
-    it("say WHICH KEY of the app the boxes were sealed to as the plugin said it, and nothing that is not one of the kinds reaches the vault", async () => {
+    it("say WHICH KEY of the app the boxes were sealed to as the plugin said it, a child by its number itself, and nothing that is not one of the kinds reaches the vault", async () => {
         const h = made("bob", opens);
         const items = [{ eph: EPH, context: CONTEXT }];
         for (const [key, told] of [
             [ROOT, undefined],
             [{ kind: 1, label: "enc", child: 0 }, { kind: "plain", label: "enc" }],
-            [{ kind: 2, label: "room", child: 7 }, { kind: "child", label: "room", child: "7" }],
+            [{ kind: 2, label: "room", child: 7 }, { kind: "child", label: "room", child: 7n }],
             // (A 64-bit number that JSON cannot carry as a number comes as its decimal text.)
-            [{ kind: 2, label: "room", child: "18446744073709551615" }, { kind: "child", label: "room", child: "18446744073709551615" }],
+            [{ kind: 2, label: "room", child: "18446744073709551615" }, { kind: "child", label: "room", child: 18446744073709551615n }],
             [{ kind: 3, label: "", child: 0 }, { kind: "first-contact" }],
         ] as const) {
             expect(await h.ask("notes", "app_decap", { key, expected: "", items })).toEqual({ method: "ok", value: [SECRET] });
-            expect(h.asked.pop()).toEqual({ op: "ks/app-decap", app: "notes", ...(told ? { key: told } : {}), items });
+            expect(h.asked.pop()).toEqual({ op: "ks/app-decap", app: "notes", ...(told ? { key: told } : {}), items: [{ eph: b(EPH), context: b(CONTEXT) }] });
         }
         for (const key of [
             undefined,
@@ -107,20 +118,25 @@ describe("the host calls `app_decap` and `app_sign`", () => {
         ]);
         for (const label of ["", "Enc", ".enc", "a b", "a".repeat(33), 7, undefined]) expect((await h.ask("notes", "app_pub", { label }))?.value).toMatch(/^host: app_pub: a label is 1 to 32/);
         expect(h.asked.length).toBe(2);
-        // The vault's answer of another size, or with a private member beside it: a failure, or only the key.
-        for (const value of [{ key: XPUB }, { key: PUB.slice(2) }, { key: 7 }, {}, { secrets: [SECRET] }])
+        // The vault's answer of another size, AS TEXT (the hex of the very key: it is not converted), or with a private
+        // member beside it: a failure, or only the key.
+        for (const value of [{ key: b(XPUB) }, { key: b(PUB).subarray(1) }, { key: PUB }, { key: b(PUB).buffer }, { key: 7 }, {}, { secrets: [b(SECRET)] }])
             expect((await made("bob", () => ({ ok: true, value })).ask("notes", "app_pub", { label: "enc" }))?.value).toMatch(/^host: the vault's answer was not understood$/);
-        expect(await made("bob", () => ({ ok: true, value: { key: PUB, scalar: "ff".repeat(32) } })).ask("notes", "app_pub", { label: "enc" })).toEqual({ method: "ok", value: PUB });
+        expect(await made("bob", () => ({ ok: true, value: { key: b(PUB), scalar: "ff".repeat(32) } })).ask("notes", "app_pub", { label: "enc" })).toEqual({ method: "ok", value: PUB });
+        // (A key that is a window onto a larger buffer is answered as its own bytes' hex.)
+        expect(await made("bob", () => ({ ok: true, value: { key: Uint8Array.of(0xee, ...b(PUB), 0xee).subarray(1, 34) } })).ask("notes", "app_pub", { label: "enc" })).toEqual({ method: "ok", value: PUB });
         expect((await made("bob", () => ({ ok: false, code: "locked", message: "x" }) as AppKeySaid).ask("notes", "app_xpub", { label: "room" }))?.value).toMatch(/^vault-locked: /);
     });
 
-    it("take bytes as a plugin's arguments carry them, hex (of either case: a plugin's JSON writes capitals) or numbers", async () => {
+    it("MAKE BYTES of a call's byte arguments at once, written as hex (of either case: the broker writes capitals) or as numbers", async () => {
         const h = made("bob", opens);
         expect(await h.ask("notes", "app_decap", { key: ROOT, expected: KEY.toUpperCase(), items: [{ eph: "02" + "AB".repeat(32), context: CONTEXT.toUpperCase() }] })).toEqual({ method: "ok", value: [SECRET] });
-        expect(h.asked.pop()).toEqual({ op: "ks/app-decap", app: "notes", expected: KEY, items: [{ eph: "02" + "ab".repeat(32), context: CONTEXT }] });
+        const first = h.asked.pop() as Extract<AppKeyRequest, { op: "ks/app-decap" }>;
+        expect([first.expected instanceof Uint8Array, first.items[0].eph instanceof Uint8Array, first.items[0].context instanceof Uint8Array]).toEqual([true, true, true]);
+        expect(first).toEqual({ op: "ks/app-decap", app: "notes", expected: b(KEY), items: [{ eph: b("02" + "ab".repeat(32)), context: b(CONTEXT) }] });
         const numbers = (hex: string) => Array.from(Buffer.from(hex, "hex"));
         expect(await h.ask("notes", "app_decap", { key: ROOT, expected: [], items: [{ eph: numbers(EPH), context: numbers(CONTEXT) }] })).toEqual({ method: "ok", value: [SECRET] });
-        expect(h.asked[0]).toEqual({ op: "ks/app-decap", app: "notes", items: [{ eph: EPH, context: CONTEXT }] });
+        expect(h.asked[0]).toEqual({ op: "ks/app-decap", app: "notes", items: [{ eph: b(EPH), context: b(CONTEXT) }] });
     });
 
     it("refuse, before the vault is asked, what is not a request: nobody signed in, no items, too many, a wrong size, no context", async () => {
@@ -150,22 +166,26 @@ describe("the host calls `app_decap` and `app_sign`", () => {
     it("pass on ONLY secrets or signatures of the right size and count: any other answer of the vault's is a failure, and no other member is carried", async () => {
         const item = { eph: EPH, context: CONTEXT };
         const request = appKeyRequest("app_decap", "notes", { key: ROOT, expected: "", items: [item, item] }) as AppKeyRequest;
-        expect(appKeyAnswer(request, { ok: true, value: { secrets: [SECRET, SECRET], scalar: "ff".repeat(32), root: "x" } })).toEqual([SECRET, SECRET]);
-        for (const value of [
-            { secrets: [SECRET] },
-            { secrets: [SECRET, SECRET, SECRET] },
-            { secrets: [SECRET, SECRET.slice(2)] },
-            { secrets: [SECRET, SECRET + "00"] },
-            { secrets: [SECRET, 7] },
-            { signatures: [SIGNATURE, SIGNATURE] },
-            { secrets: "abcd" },
-            undefined,
-        ])
-            expect(() => appKeyAnswer(request, { ok: true, value }), JSON.stringify(value)).toThrow(/^host: the vault's answer was not understood$/);
+        expect(appKeyAnswer(request, { ok: true, value: { secrets: [b(SECRET), b(SECRET)], scalar: "ff".repeat(32), root: "x" } })).toEqual([SECRET, SECRET]);
+        const bad: [string, unknown][] = [
+            ["one too few", { secrets: [b(SECRET)] }],
+            ["one too many", { secrets: [b(SECRET), b(SECRET), b(SECRET)] }],
+            ["a byte short", { secrets: [b(SECRET), b(SECRET).subarray(1)] }],
+            ["a byte long", { secrets: [b(SECRET), Uint8Array.of(...b(SECRET), 0)] }],
+            ["a number", { secrets: [b(SECRET), 7] }],
+            ["signatures for secrets", { signatures: [b(SIGNATURE), b(SIGNATURE)] }],
+            ["no list", { secrets: "abcd" }],
+            // TEXT, the hex of the very bytes: it is not converted.
+            ["text", { secrets: [SECRET, SECRET] }],
+            ["one of them text", { secrets: [b(SECRET), SECRET] }],
+            ["a bare buffer", { secrets: [b(SECRET), b(SECRET).buffer] }],
+            ["nothing", undefined],
+        ];
+        for (const [what, value] of bad) expect(() => appKeyAnswer(request, { ok: true, value }), what).toThrow(/^host: the vault's answer was not understood$/);
         // (A signature is not taken for a secret, nor a secret for a signature.)
         const sign = appKeyRequest("app_sign", "notes", { expected: "", items: [{ digest: DIGEST, context: CONTEXT }] }) as AppKeyRequest;
-        expect(() => appKeyAnswer(sign, { ok: true, value: { signatures: [SECRET] } })).toThrow(/not understood/);
-        expect(appKeyAnswer(sign, { ok: true, value: { signatures: [SIGNATURE] } })).toEqual([SIGNATURE]);
+        expect(() => appKeyAnswer(sign, { ok: true, value: { signatures: [b(SECRET)] } })).toThrow(/not understood/);
+        expect(appKeyAnswer(sign, { ok: true, value: { signatures: [b(SIGNATURE)] } })).toEqual([SIGNATURE]);
     });
 
     it("say each refusal of the vault's as a kind a plugin can branch on, in the host's words and never the vault's", async () => {
@@ -212,11 +232,11 @@ describe("from a host in the worker to a frame's vault", () => {
             () => undefined,
             undefined,
             // (What a vault's frame may say beside its answer is not carried to the host: only the four members.)
-            async (account, r) => (asked.push({ account, request: r }), { ok: true, value: { secrets: [SECRET] }, extra: "dropped" } as AppKeySaid),
+            async (account, r) => (asked.push({ account, request: r }), { ok: true, value: { secrets: [b(SECRET)] }, extra: "dropped" } as AppKeySaid),
         );
         host.attach(channelOf({ app: "notes", send: () => undefined }));
         await turns();
-        expect(await services.appKeys(request)).toEqual({ ok: true, value: { secrets: [SECRET] }, code: undefined });
+        expect(await services.appKeys(request)).toEqual({ ok: true, value: { secrets: [b(SECRET)] }, code: undefined });
         expect(asked).toEqual([{ account: "bob", request }]);
     });
 
@@ -240,9 +260,12 @@ describe("from a host in the worker to a frame's vault", () => {
 });
 
 describe("the user's own public keys, for the check of a publication (`ownKeysOf`)", () => {
-    const FIRST = "03" + "66".repeat(64);
+    /** (Each key as the vault answers it, bytes; `TEXT`: the hex of the very keys, which is not what it answers.) */
+    const TEXT = { first: "03" + "66".repeat(64), enc: "02" + "77".repeat(64), sig: "03" + "88".repeat(64) };
+    const FIRST = b(TEXT.first);
+    const [PLAIN, EXTENDED] = [b(PUB), b(XPUB)];
     /** The account's two older key roots, as the vault says them. */
-    const ROOTS = { enc: "02" + "77".repeat(64), sig: "03" + "88".repeat(64) };
+    const ROOTS = { enc: b(TEXT.enc), sig: b(TEXT.sig) };
     const says = (change: Partial<Record<VaultKeyRequest["op"], AppKeySaid>> = {}) => {
         const asked: VaultKeyRequest[] = [];
         const ask = async (request: VaultKeyRequest): Promise<AppKeySaid> =>
@@ -251,25 +274,38 @@ describe("the user's own public keys, for the check of a publication (`ownKeysOf
                 (request.op === "ks/account-keys"
                     ? { ok: true, value: { firstContact: FIRST } }
                     : request.op === "ks/app-pub"
-                      ? { ok: true, value: { key: PUB } }
+                      ? { ok: true, value: { key: PLAIN } }
                       : request.op === "ks/roots"
                         ? { ok: true, value: ROOTS }
-                        : { ok: true, value: { key: XPUB } }));
+                        : { ok: true, value: { key: EXTENDED } }));
         return { asked, ask };
     };
-    it("asks the vault three keys, for the app named and the ONE label a published key is made under, and the account's two older roots beside them; and answers what it said", async () => {
+    it("asks the vault three keys, for the app named and the ONE label a published key is made under, and the account's two older roots beside them; and answers what it said, AS THE BYTES IT SAID", async () => {
         const v = says();
-        expect(await ownKeysOf(v.ask, "notes")).toEqual({ firstContact: FIRST, plain: PUB, extended: XPUB, roots: ROOTS });
+        const own = await ownKeysOf(v.ask, "notes");
+        expect(own).toEqual({ firstContact: FIRST, plain: PLAIN, extended: EXTENDED, roots: ROOTS });
+        expect([own.firstContact, own.plain, own.extended, own.roots?.enc, own.roots?.sig].map((key) => key instanceof Uint8Array)).toEqual([true, true, true, true, true]);
         expect(v.asked).toEqual([{ op: "ks/account-keys" }, { op: "ks/app-pub", app: "notes", label: "enc" }, { op: "ks/app-xpub", app: "notes", label: "enc" }, { op: "ks/roots" }]);
     });
     it("THE ROOTS ARE NOT ONE OF THE THREE: a vault that says no roots (it makes none, it refuses, the door fails for them) still says the keys; and what is no pair of two different roots is absent", async () => {
-        const keys = { firstContact: FIRST, plain: PUB, extended: XPUB };
+        const keys = { firstContact: FIRST, plain: PLAIN, extended: EXTENDED };
         expect(await ownKeysOf(says({ "ks/roots": { ok: false, code: "no-portable" } }).ask, "notes")).toEqual(keys);
         expect(await ownKeysOf(says({ "ks/roots": { ok: false, code: "locked" } }).ask, "notes")).toEqual(keys);
         const failing = says();
         expect(await ownKeysOf((request) => (request.op === "ks/roots" ? Promise.reject(new Error("gone")) : failing.ask(request)), "notes")).toEqual(keys);
-        for (const value of [undefined, {}, { enc: ROOTS.enc }, { enc: ROOTS.enc, sig: ROOTS.enc }, { enc: "02" + "AB".repeat(64), sig: ROOTS.sig }, { enc: "04" + "77".repeat(64), sig: ROOTS.sig }, { enc: ROOTS.enc.slice(2), sig: ROOTS.sig }, { enc: 7, sig: ROOTS.sig }])
-            expect(await ownKeysOf(says({ "ks/roots": { ok: true, value } as AppKeySaid }).ask, "notes"), JSON.stringify(value)).toEqual(keys);
+        const not: [string, unknown][] = [
+            ["nothing", undefined],
+            ["no member", {}],
+            ["one of the two", { enc: ROOTS.enc }],
+            ["one root twice", { enc: ROOTS.enc, sig: Uint8Array.from(ROOTS.enc) }],
+            ["a first byte that is no compressed point's", { enc: b("04" + "77".repeat(64)), sig: ROOTS.sig }],
+            ["a byte short", { enc: ROOTS.enc.subarray(1), sig: ROOTS.sig }],
+            ["a number", { enc: 7, sig: ROOTS.sig }],
+            // TEXT, the hex of the very roots: it is not converted.
+            ["text", { enc: TEXT.enc, sig: TEXT.sig }],
+            ["one of them text", { enc: ROOTS.enc, sig: TEXT.sig }],
+        ];
+        for (const [what, value] of not) expect(await ownKeysOf(says({ "ks/roots": { ok: true, value } as AppKeySaid }).ask, "notes"), what).toEqual(keys);
         // (Nothing else of the vault's answer is carried.)
         expect(await ownKeysOf(says({ "ks/roots": { ok: true, value: { ...ROOTS, secret: SECRET } } }).ask, "notes")).toEqual({ ...keys, roots: ROOTS });
     });
@@ -280,11 +316,13 @@ describe("the user's own public keys, for the check of a publication (`ownKeysOf
         expect(await ownKeysOf(says({ "ks/app-pub": { ok: false, code: "Locked: open <it>", message: "secret" } as AppKeySaid }).ask, "notes")).toEqual({ unsaid: "unavailable" });
         expect(await ownKeysOf(() => Promise.reject(new Error("gone")), "notes")).toEqual({ unsaid: "unavailable" });
     });
-    it("what is not a key of exactly its size is absent, and nothing else of the vault's answer is carried", async () => {
-        expect(await ownKeysOf(says({ "ks/app-pub": { ok: true, value: { key: XPUB } } }).ask, "notes")).toEqual({ firstContact: FIRST, extended: XPUB, roots: ROOTS });
-        expect(await ownKeysOf(says({ "ks/app-xpub": { ok: true, value: { key: PUB } } }).ask, "notes")).toEqual({ firstContact: FIRST, plain: PUB, roots: ROOTS });
-        expect(await ownKeysOf(says({ "ks/account-keys": { ok: true, value: { firstContact: "zz".repeat(65), secret: SECRET } } }).ask, "notes")).toEqual({ plain: PUB, extended: XPUB, roots: ROOTS });
-        expect(await ownKeysOf(says({ "ks/account-keys": { ok: true, value: { firstContact: ("03" + "ab".repeat(64)).toUpperCase() } }, "ks/app-pub": { ok: true }, "ks/app-xpub": { ok: true, value: { key: 7 } } }).ask, "notes")).toEqual({ roots: ROOTS });
+    it("what is not a key of exactly its size, AS BYTES, is absent (the hex of the very key too), and nothing else of the vault's answer is carried", async () => {
+        expect(await ownKeysOf(says({ "ks/app-pub": { ok: true, value: { key: EXTENDED } } }).ask, "notes")).toEqual({ firstContact: FIRST, extended: EXTENDED, roots: ROOTS });
+        expect(await ownKeysOf(says({ "ks/app-xpub": { ok: true, value: { key: PLAIN } } }).ask, "notes")).toEqual({ firstContact: FIRST, plain: PLAIN, roots: ROOTS });
+        expect(await ownKeysOf(says({ "ks/account-keys": { ok: true, value: { firstContact: FIRST.subarray(1), secret: SECRET } } }).ask, "notes")).toEqual({ plain: PLAIN, extended: EXTENDED, roots: ROOTS });
+        // THE FAULT: text in a key's place is made bytes of.
+        expect(await ownKeysOf(says({ "ks/account-keys": { ok: true, value: { firstContact: TEXT.first } }, "ks/app-pub": { ok: true, value: { key: PUB } }, "ks/app-xpub": { ok: true, value: { key: XPUB } } }).ask, "notes")).toEqual({ roots: ROOTS });
+        expect(await ownKeysOf(says({ "ks/account-keys": { ok: true, value: { firstContact: FIRST.buffer } }, "ks/app-pub": { ok: true }, "ks/app-xpub": { ok: true, value: { key: 7 } } }).ask, "notes")).toEqual({ roots: ROOTS });
     });
     it("the host's check asks through THE FRAME THAT HAS THE PAGE, for the user the host is for and nobody else", async () => {
         const through: (Channel | undefined)[] = [];
@@ -292,7 +330,7 @@ describe("the user's own public keys, for the check of a publication (`ownKeysOf
         const host = new ClientHost({ user: "bob", chain: "c0ffee", appKeys: async (request: VaultKeyRequest, channel?: Channel) => (through.push(channel), v.ask(request)), now: () => 0, setTimeout: () => undefined, clearTimeout: () => undefined, log: () => undefined } as unknown as HostDeps);
         const page = channelOf({ app: "notes", send: () => undefined });
         const stores = (host as unknown as { stores(channel: Channel): { ownKeys(user: string, app: string): Promise<unknown> } }).stores(page);
-        expect(await stores.ownKeys("bob", "notes")).toEqual({ firstContact: FIRST, plain: PUB, extended: XPUB, roots: ROOTS });
+        expect(await stores.ownKeys("bob", "notes")).toEqual({ firstContact: FIRST, plain: PLAIN, extended: EXTENDED, roots: ROOTS });
         expect(through).toEqual([page, page, page, page]);
         // ANOTHER ACCOUNT than the host's: nothing is said (no key, no roots) and the vault is not asked.
         expect(await stores.ownKeys("alice", "notes")).toBeUndefined();

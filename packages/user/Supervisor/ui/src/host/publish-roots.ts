@@ -72,8 +72,8 @@ export type RootsDoors = {
     chain: string;
     /**
      * The vault's frame beside this one, asked as Supervisor's own `host` FOR THE ACCOUNT'S PUBLIC KEYS AS IT MAKES
-     * THEM NOW, to be compared with the chain's: the keys of its answer are hex, as the chain's are (../vault-door.ts
-     * turns the answer's bytes).
+     * THEM NOW, to be compared with the chain's: the keys of its answer are bytes, as the vault answered them
+     * (../vault-client.ts), and the chain's hex is made bytes where it is read.
      */
     vault(request: { op: "ks/account-keys"; account: string } | { op: "ks/roots"; account: string } | { op: "ks/app-pub" | "ks/app-xpub"; account: string; app: string; label: string }): Promise<AppKeySaid>;
     /**

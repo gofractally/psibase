@@ -22,6 +22,9 @@ const EXTENDED = "03" + "77".repeat(64);
 const answerOf = (kind: 1 | 2, nonce = NONCE, fill = "ee") => nonce + fill.repeat(kind === 1 ? 50 : 82);
 /** Another ask: other random bytes. */
 const other = (n: number) => n.toString(16).padStart(2, "0").repeat(16) + "02" + "11".repeat(32);
+/** The bytes a hex text stands for (what the vault's frame is asked with, and what it answers), and the hex of bytes. */
+const b = (text: string) => Uint8Array.from(text.match(/../g) ?? [], (byte) => parseInt(byte, 16));
+const hex = (bytes: Uint8Array) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 
 const made = (options: { user?: string; door?: boolean } = {}) => {
     const world = { now: 1_000_000, first: FIRST as string | undefined, queryFails: false, tablesFail: false, vault: undefined as string | undefined, opened: true };
@@ -43,12 +46,13 @@ const made = (options: { user?: string; door?: boolean } = {}) => {
             ? {}
             : {
                   appKeys: async (request: AppKeyRequest): Promise<AppKeySaid> => {
-                      if (request.op !== "ks/key-ask" && request.op !== "ks/key-answer" && request.op !== "ks/key-answer-open") return { ok: true, value: { key: request.op === "ks/app-pub" ? PLAIN : EXTENDED, firstContact: FIRST } };
+                      // (As the vault's frame answers: its bytes as bytes.)
+                      if (request.op !== "ks/key-ask" && request.op !== "ks/key-answer" && request.op !== "ks/key-answer-open") return { ok: true, value: { key: b(request.op === "ks/app-pub" ? PLAIN : EXTENDED), firstContact: b(FIRST) } };
                       asked.push(request);
                       if (world.vault) return { ok: false, code: world.vault };
-                      if (request.op === "ks/key-ask") return { ok: true, value: { ask: request.nonce + "02" + "11".repeat(32), master: "ff".repeat(32) } };
-                      if (request.op === "ks/key-answer") return { ok: true, value: { answer: answerOf(request.kind, request.ask.slice(0, 32)) } };
-                      return { ok: true, value: world.opened ? { opened: true, kind: request.answer.length === 132 ? 1 : 2, key: request.answer.length === 132 ? PLAIN : EXTENDED } : { opened: false } };
+                      if (request.op === "ks/key-ask") return { ok: true, value: { ask: b(hex(request.nonce) + "02" + "11".repeat(32)), master: "ff".repeat(32) } };
+                      if (request.op === "ks/key-answer") return { ok: true, value: { answer: b(answerOf(request.kind, hex(request.ask.subarray(0, 16)))) } };
+                      return { ok: true, value: world.opened ? { opened: true, kind: request.answer.length === 66 ? 1 : 2, key: b(request.answer.length === 66 ? PLAIN : EXTENDED) } : { opened: false } };
                   },
               }),
         query: async (service: string, _type: string, body: Uint8Array) => {
@@ -98,14 +102,16 @@ describe("`key_ask`: the user's vault makes an ask for another account", () => {
         expect(h.asked).toHaveLength(1);
         const request = h.asked[0] as Extract<KeyAskRequest, { op: "ks/key-ask" }>;
         expect(Object.keys(request).sort()).toEqual(["app", "firstContact", "nonce", "op", "to"]);
-        expect(request).toMatchObject({ op: "ks/key-ask", to: "bob", app: "chat", firstContact: FIRST });
-        expect(request.nonce).toMatch(/^[0-9a-f]{32}$/);
-        expect(request.nonce).not.toBe("00".repeat(16));
-        // The plugin is told the ask and the key it was made for, and nothing else of the vault's answer.
-        expect(said?.value).toEqual({ ask: request.nonce + "02" + "11".repeat(32), first_contact: FIRST });
+        expect(request).toMatchObject({ op: "ks/key-ask", to: "bob", app: "chat" });
+        // THE FAULT: the chain's key or the host's random bytes leave this host as text (their hex).
+        expect(request.firstContact).toEqual(b(FIRST));
+        expect([request.firstContact instanceof Uint8Array, request.nonce instanceof Uint8Array, request.nonce.length]).toEqual([true, true, 16]);
+        expect(hex(request.nonce)).not.toBe("00".repeat(16));
+        // The plugin is told the ask and the key it was made for, as hex, and nothing else of the vault's answer.
+        expect(said?.value).toEqual({ ask: hex(request.nonce) + "02" + "11".repeat(32), first_contact: FIRST });
         // A second ask has other random bytes.
         await h.ask("key_ask", { to: "bob", app: "chat" });
-        expect((h.asked[1] as typeof request).nonce).not.toBe(request.nonce);
+        expect(hex((h.asked[1] as typeof request).nonce)).not.toBe(hex(request.nonce));
     });
 
     it("an account that has published no key, or a directory that does not answer: no ask, and the vault is not asked", async () => {
@@ -139,10 +145,10 @@ describe("`key_answer`: the user's vault answers an ask", () => {
         const h = made();
         await h.declare("chat", 1);
         expect(await h.ask("key_answer", { from: "bob", app: "chat", ask: ASK, kind: 2 }, "chat")).toEqual({ method: "ok", value: answerOf(1) });
-        expect(h.asked).toEqual([{ op: "ks/key-answer", app: "chat", kind: 1, ask: ASK }]);
+        expect(h.asked).toEqual([{ op: "ks/key-answer", app: "chat", kind: 1, ask: b(ASK) }]);
         await h.declare("rooms", 2);
         expect(await h.ask("key_answer", { from: "bob", app: "rooms", ask: ASK }, "rooms")).toEqual({ method: "ok", value: answerOf(2) });
-        expect(h.asked[1]).toEqual({ op: "ks/key-answer", app: "rooms", kind: 2, ask: ASK });
+        expect(h.asked[1]).toEqual({ op: "ks/key-answer", app: "rooms", kind: 2, ask: b(ASK) });
         // (The chain is not read for an answer: nothing of the asker is checked.)
         expect(h.queries.filter((q) => q.includes("account(account"))).toEqual([]);
     });
@@ -157,7 +163,7 @@ describe("`key_answer`: the user's vault answers an ask", () => {
         // Once the app has said it: answered, with that kind.
         await h.declare("rooms", 2);
         expect(await h.ask("key_answer", { from: "bob", app: "rooms", ask: ASK }, "rooms")).toEqual({ method: "ok", value: answerOf(2) });
-        expect(h.asked).toEqual([{ op: "ks/key-answer", app: "rooms", kind: 2, ask: ASK }]);
+        expect(h.asked).toEqual([{ op: "ks/key-answer", app: "rooms", kind: 2, ask: b(ASK) }]);
         // ANOTHER NEW HOST, where this device's mark says the app's extended key is published: that kind, before any
         // declaration. And a plain one's.
         const again = made();
@@ -274,7 +280,7 @@ describe("`key_answer_open`: the user's vault opens another account's answer", (
         const h = made();
         const said = await h.ask("key_answer_open", { from: "bob", app: "chat", ask: ASK, answer: answerOf(1), first_contact: OTHER_FIRST });
         expect(said).toEqual({ method: "ok", value: { opened: true, kind: 1, key: PLAIN, first_contact: FIRST } });
-        expect(h.asked).toEqual([{ op: "ks/key-answer-open", from: "bob", firstContact: FIRST, app: "chat", answer: answerOf(1) }]);
+        expect(h.asked).toEqual([{ op: "ks/key-answer-open", from: "bob", firstContact: b(FIRST), app: "chat", answer: b(answerOf(1)) }]);
         // An extended key's answer (another sender: the minute's bound is per sender).
         expect((await h.ask("key_answer_open", { from: "carol", app: "chat", ask: ASK, answer: answerOf(2) }))?.value).toEqual({ opened: true, kind: 2, key: EXTENDED, first_contact: FIRST });
         // AN ANSWER TO ANOTHER ASK (other first 16 bytes): not taken to the vault.
@@ -299,42 +305,48 @@ describe("`key_answer_open`: the user's vault opens another account's answer", (
         h.world.now += ASK_EVERY_MS;
         await h.ask("key_answer_open", { from: "bob", app: "chat", ask: ASK, answer: answerOf(1) });
         expect(h.asked).toHaveLength(2);
-        expect((h.asked[1] as { firstContact?: string }).firstContact).toBe(OTHER_FIRST);
+        expect((h.asked[1] as { firstContact?: Uint8Array }).firstContact).toEqual(b(OTHER_FIRST));
     });
 });
 
 describe("the pure parts", () => {
-    it("the vault's answer is passed on only where it is exactly what the operation makes", () => {
-        const ask: KeyAskRequest = { op: "ks/key-ask", to: "bob", firstContact: FIRST, app: "chat", nonce: NONCE };
-        expect(keyAskAnswer(ask, { ok: true, value: { ask: ASK } })).toEqual({ ask: ASK, first_contact: FIRST });
-        // (An ask with other random bytes than the host's, or of another size, is not one.)
-        for (const value of [{}, { ask: ASK.replace("5a", "5b") }, { ask: ASK + "00" }, { ask: 7 }]) expect(() => keyAskAnswer(ask, { ok: true, value })).toThrow(/not understood/);
-        const answer: KeyAskRequest = { op: "ks/key-answer", app: "chat", kind: 1, ask: ASK };
-        expect(keyAskAnswer(answer, { ok: true, value: { answer: answerOf(1) } })).toBe(answerOf(1));
+    it("the vault's answer is passed on, AS HEX OF ITS BYTES, only where it is exactly what the operation makes; text in its place (the hex of the very bytes) is not understood", () => {
+        const ask: KeyAskRequest = { op: "ks/key-ask", to: "bob", firstContact: b(FIRST), app: "chat", nonce: b(NONCE) };
+        expect(keyAskAnswer(ask, { ok: true, value: { ask: b(ASK) } })).toEqual({ ask: ASK, first_contact: FIRST });
+        // (An ask with other random bytes than the host's, or of another size, is not one; neither is TEXT.)
+        for (const value of [{}, { ask: b(ASK.replace("5a", "5b")) }, { ask: b(ASK + "00") }, { ask: 7 }, { ask: ASK }, { ask: b(ASK).buffer }]) expect(() => keyAskAnswer(ask, { ok: true, value })).toThrow(/not understood/);
+        const answer: KeyAskRequest = { op: "ks/key-answer", app: "chat", kind: 1, ask: b(ASK) };
+        expect(keyAskAnswer(answer, { ok: true, value: { answer: b(answerOf(1)) } })).toBe(answerOf(1));
         // (Of the kind asked for, naming the ask.)
-        for (const value of [{ answer: answerOf(2) }, { answer: answerOf(1, "5b".repeat(16)) }, {}]) expect(() => keyAskAnswer(answer, { ok: true, value })).toThrow(/not understood/);
-        const open: KeyAskRequest = { op: "ks/key-answer-open", from: "bob", firstContact: FIRST, app: "chat", answer: answerOf(1) };
+        for (const value of [{ answer: b(answerOf(2)) }, { answer: b(answerOf(1, "5b".repeat(16))) }, {}, { answer: answerOf(1) }]) expect(() => keyAskAnswer(answer, { ok: true, value })).toThrow(/not understood/);
+        const open: KeyAskRequest = { op: "ks/key-answer-open", from: "bob", firstContact: b(FIRST), app: "chat", answer: b(answerOf(1)) };
+        expect(keyAskAnswer(open, { ok: true, value: { opened: true, kind: 1, key: b(PLAIN), secret: "x" } })).toEqual({ opened: true, kind: 1, key: PLAIN, first_contact: FIRST });
         // (The kind is the answer's length's, and the key that kind's size.)
-        for (const value of [{ opened: true, kind: 2, key: EXTENDED }, { opened: true, kind: 1, key: EXTENDED }, { opened: true, kind: 1 }, { opened: "yes" }, {}]) expect(() => keyAskAnswer(open, { ok: true, value })).toThrow(/not understood/);
+        for (const value of [{ opened: true, kind: 2, key: b(EXTENDED) }, { opened: true, kind: 1, key: b(EXTENDED) }, { opened: true, kind: 1 }, { opened: "yes" }, {}, { opened: true, kind: 1, key: PLAIN }]) expect(() => keyAskAnswer(open, { ok: true, value })).toThrow(/not understood/);
         for (const code of ["locked", "not-here"]) expect(() => keyAskAnswer(ask, { ok: false, code })).toThrow(/^vault-locked: /);
         expect(() => keyAskAnswer(ask, { ok: false, code: "invalid-input" })).toThrow(/^host: the vault refused the request as malformed$/);
     });
 
-    it("a request is made only from what the host itself gives: a key it read, a kind it knows, bytes it made", () => {
+    it("a request is made only from what the host itself gives, as bytes: a key it read, a kind it knows, bytes it made", () => {
         expect(keyAskRequest("key_ask", { to: "bob", app: "chat" }, {})).toBe("a published first-contact key is 65 bytes");
-        expect(keyAskRequest("key_ask", { to: "bob", app: "chat" }, { firstContact: FIRST })).toBe("no random bytes");
-        expect(keyAskRequest("key_ask", { to: "bob", app: "chat" }, { firstContact: FIRST, nonce: "5a".repeat(15) })).toBe("no random bytes");
+        expect(keyAskRequest("key_ask", { to: "bob", app: "chat" }, { firstContact: b(FIRST) })).toBe("no random bytes");
+        expect(keyAskRequest("key_ask", { to: "bob", app: "chat" }, { firstContact: b(FIRST), nonce: b("5a".repeat(15)) })).toBe("no random bytes");
+        // (What the host gives is bytes: text of the very size is not taken.)
+        expect(keyAskRequest("key_ask", { to: "bob", app: "chat" }, { firstContact: "f".repeat(65) as never, nonce: b(NONCE) })).toBe("a published first-contact key is 65 bytes");
+        expect(keyAskRequest("key_ask", { to: "bob", app: "chat" }, { firstContact: b(FIRST), nonce: "f".repeat(16) as never })).toBe("no random bytes");
+        expect(keyAskRequest("key_ask", { to: "bob", app: "chat" }, { firstContact: b(FIRST), nonce: b(NONCE) })).toEqual({ op: "ks/key-ask", to: "bob", firstContact: b(FIRST), app: "chat", nonce: b(NONCE) });
         expect(keyAskRequest("key_answer", { from: "bob", app: "chat", ask: ASK }, {})).toBe("no kind of key");
         expect(keyAskRequest("key_answer_open", { from: "bob", app: "chat", ask: ASK, answer: answerOf(1) }, {})).toBe("a published first-contact key is 65 bytes");
-        // (Bytes come as hex of either case or as a list of numbers.)
+        // (A call's bytes come as hex of either case or as a list of numbers, and are made bytes at once.)
         const bytes = Array.from({ length: 49 }, (_, i) => (i < 16 ? 0x5a : i === 16 ? 2 : 0x11));
-        expect(keyAskRequest("key_answer", { from: "bob", app: "chat", ask: bytes }, { kind: 1 })).toEqual({ op: "ks/key-answer", app: "chat", kind: 1, ask: ASK });
-        expect(keyAskRequest("key_answer", { from: "bob", app: "chat", ask: ASK.toUpperCase() }, { kind: 2 })).toEqual({ op: "ks/key-answer", app: "chat", kind: 2, ask: ASK });
+        expect(keyAskRequest("key_answer", { from: "bob", app: "chat", ask: bytes }, { kind: 1 })).toEqual({ op: "ks/key-answer", app: "chat", kind: 1, ask: b(ASK) });
+        expect(keyAskRequest("key_answer", { from: "bob", app: "chat", ask: ASK.toUpperCase() }, { kind: 2 })).toEqual({ op: "ks/key-answer", app: "chat", kind: 2, ask: b(ASK) });
     });
 
-    it("an account's published key is read only from an answer about that very account", async () => {
+    it("an account's published key is read only from an answer about that very account, and is made bytes where it is read", async () => {
         const says = (row: unknown) => async () => JSON.stringify({ data: { account: row } });
-        expect(await firstContactOf(says({ account: "bob", state: "first-contact", firstContact: FIRST }), "bob")).toBe(FIRST);
+        const read = await firstContactOf(says({ account: "bob", state: "first-contact", firstContact: FIRST }), "bob");
+        expect([read instanceof Uint8Array, read]).toEqual([true, b(FIRST)]);
         for (const row of [{ account: "carol", state: "first-contact", firstContact: FIRST }, { account: "bob", state: "no-keys", firstContact: "" }, { account: "bob", state: "first-contact", firstContact: PLAIN }, null])
             expect(await firstContactOf(says(row), "bob")).toBeUndefined();
         let asked = false;
@@ -345,13 +357,13 @@ describe("the pure parts", () => {
     it("an ask of the user's own making is not bounded; what is kept is bounded", () => {
         let now = 0;
         const bounds = new AskBounds(() => now);
-        const ask: KeyAskRequest = { op: "ks/key-ask", to: "bob", firstContact: FIRST, app: "chat", nonce: NONCE };
+        const ask: KeyAskRequest = { op: "ks/key-ask", to: "bob", firstContact: b(FIRST), app: "chat", nonce: b(NONCE) };
         for (let i = 0; i < 200; i++) expect(bounds.allow(ask, "bob")).toBe(true);
         bounds.keep(ask, { ask: ASK, first_contact: FIRST });
         expect(bounds.said(ask)).toBeUndefined();
         for (let i = 0; i < 2000; i++) {
             now += ASK_EVERY_MS;
-            const request: KeyAskRequest = { op: "ks/key-answer", app: "chat", kind: 1, ask: i.toString(16).padStart(32, "0") + "02" + "11".repeat(32) };
+            const request: KeyAskRequest = { op: "ks/key-answer", app: "chat", kind: 1, ask: b(i.toString(16).padStart(32, "0") + "02" + "11".repeat(32)) };
             bounds.allow(request, `s${i}`);
             bounds.keep(request, "aa");
         }
