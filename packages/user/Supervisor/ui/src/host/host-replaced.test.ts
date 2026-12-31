@@ -15,11 +15,14 @@
 // was answered after the row's last and kept ends the row, while no call of the app's is held (host.ts
 // `recordEnds`). One the node refused, and one whose query could not be made ready, hold the app's next ones
 // whatever they ask, as before. No timer asks for anything.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { HostCall, Outcome } from "./broker";
 import { BLOCK_EVENT_BIT, KIND_UI, eventOf } from "./codec";
+import { NO_LIVE_UPDATES, SIGN_IN_REFUSED } from "./failure";
 import { type Channel, ClientHost, type HostDeps, KEPT_MS, type Payload, fromHex, toHex } from "./host";
+import { CLOSE_BETWEEN_HOSTS, CLOSE_BRANCH_SWITCHED } from "../socket-closes";
+import { CLOSE_TOKEN_ENDED } from "../token-ended";
 import * as psio from "../../../../../../external/psio/js/src/index";
 import { memorySubscribed } from "./subscribed";
 import { channelOf } from "../test/named";
@@ -69,7 +72,7 @@ const made = ({ compiler = false } = {}) => {
     let tick = 0;
     const timers: { at: number; run: () => void }[] = [];
     const messages = new WeakMap<ArrayBuffer, unknown>();
-    const sockets: { onopen: ((e: unknown) => void) | null; onmessage: ((e: unknown) => void) | null; sent: any[] }[] = [];
+    const sockets: { onopen: ((e: unknown) => void) | null; onmessage: ((e: unknown) => void) | null; onclose: ((e: unknown) => void) | null; sent: any[] }[] = [];
     const replies: Reply[] = [];
     const compiled: string[] = [];
     const plugin: { heard?: (reply: Reply) => void } = {};
@@ -833,6 +836,53 @@ describe("what ends an app's record of subscriptions that came to nothing", () =
         h.call("subscribe", LIST);
         await turns();
         expect([over, answersOf(h, wider), h.asked(), held(h)]).toEqual(["none", ["the list and my orders", "reset: the node no longer keeps the blocks since the answer"], [2, 3, 4], []]);
+    });
+
+    // AN END OF ALL AT ONCE: the socket ends every subscription it has, of every app, one after the other (events.ts
+    // `endAll`), and the host asks EACH of them, in its turn, of ITS OWN APP's record. TWO APPS here, each with a
+    // record (its list, answered and let go of at once) and a wider query that was answered 1 ms after it and kept.
+    // THE FIRST APP ASKED ITS LIST AGAIN, which is held: a call of its is held, so its record STAYS. Nothing of THE
+    // OTHER APP's is held: its record is OVER. The first app's is ended first: what it is asked ends nothing for
+    // the one that follows.
+    it.each([
+        ["the connection dropped", (h: Made) => h.sockets[0].onclose!({ code: 1006, reason: "gone" }), "lost: the connection dropped (1006 gone)"],
+        ["the node has no place for this host", (h: Made) => h.sockets[0].onclose!({ code: 1013, reason: "full" }), "no-place: the node is busy (full): what is shown is not live"],
+        ["the node says the chain switched forks", (h: Made) => h.said({ type: "reset", block: 9 }), "reset: the chain switched forks"],
+        ["the node closed the connection for another branch", (h: Made) => h.sockets[0].onclose!({ code: CLOSE_BRANCH_SWITCHED, reason: "" }), "reset: the chain switched forks"],
+        ["the node no longer takes the sign-in", (h: Made) => h.sockets[0].onclose!({ code: CLOSE_TOKEN_ENDED, reason: "" }), SIGN_IN_REFUSED],
+        ["the node sends this page no live updates", (h: Made) => h.sockets[0].onclose!({ code: CLOSE_BETWEEN_HOSTS, reason: "" }), NO_LIVE_UPDATES],
+    ] as const)("AN END OF ALL AT ONCE (%s) ASKS EACH APP'S SUBSCRIPTION IN ITS TURN: the app that has a call held keeps its record, the other app's record is over, each of the two calls is failed in the socket's words, and of the row's query asked again by both, only the first app's is held", async (_end, ends, words) => {
+        const h = made();
+        await h.page();
+        await h.page(OTHER);
+        const lists = [h.call("subscribe", LIST), h.call("subscribe", LIST, OTHER)];
+        await h.up();
+        h.answers(1, 10, "the list");
+        h.answers(2, 10, "the other list");
+        h.dropped(lists[0]);
+        h.dropped(lists[1], OTHER);
+        const at = h.clock();
+        const same = h.call("subscribe", LIST);
+        await h.pass(1);
+        const wider = [h.call("subscribe", WIDER), h.call("subscribe", WIDER, OTHER)];
+        h.answers(4, 10, "the list and my orders");
+        h.answers(5, 10, "the other list and my orders");
+        await h.pass(KEPT_MS);
+        const before = [record(h, at), record(h, at, OTHER), h.asked()];
+        // (Of a page the node sends no live updates, the socket says so on the console: kept out of the run's output.)
+        const warned = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+        ends(h);
+        warned.mockRestore();
+        const over =[record(h, at), record(h, at, OTHER), answersOf(h, wider[0]), answersOf(h, wider[1]), answersOf(h, same)];
+        const more = h.call("subscribe", LIST);
+        const again = h.call("subscribe", LIST, OTHER);
+        await turns();
+        expect([before, over, held(h), answersOf(h, again)]).toEqual([
+            [{ count: 1, short: 1, at: 0, passed: false }, { count: 1, short: 1, at: 0, passed: false }, [1, 2, 4, 5]],
+            [{ count: 1, short: 1, at: 0, passed: false }, "none", ["the list and my orders", words], ["the other list and my orders", words], []],
+            [same, more],
+            [],
+        ]);
     });
 
     // THE LIMIT OF THE RULE, ON ITS OWN ROAD. What ends a record is a FIRST ANSWER after it, whenever the
