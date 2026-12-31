@@ -587,9 +587,12 @@ set(rs_tests_softhsm)
 if(LIBSOFTHSM2 AND SOFTHSM2_UTIL)
     set(rs_tests_softhsm PSIBASE_TEST_SOFTHSM2=${LIBSOFTHSM2} PSIBASE_TEST_SOFTHSM2_UTIL=${SOFTHSM2_UTIL})
 endif()
+# `burst-transfer` is named here because nothing else compiles it: the
+# build names its programs one by one and this is none of them, and its
+# test stopped compiling unseen when the checker id became 32 bytes.
 add_test(
     NAME rs-tests
-    COMMAND env PSIBASE_DATADIR=${CMAKE_BINARY_DIR}/share/psibase ${rs_tests_softhsm} cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} -p psibase -p psibase_checker_list -p psibase-cli -p cargo-psibase -p psibase-macros-lib -p psibase-macros-derive -p psibase_plugin
+    COMMAND env PSIBASE_DATADIR=${CMAKE_BINARY_DIR}/share/psibase ${rs_tests_softhsm} cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} -p psibase -p psibase_checker_list -p psibase-cli -p cargo-psibase -p psibase-macros-lib -p psibase-macros-derive -p psibase_plugin -p burst-transfer
 )
 
 # The terminal's own tests (psicl: its driver, vault process, hand-over, views' host) and the crates the keys
