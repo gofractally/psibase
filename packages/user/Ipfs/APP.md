@@ -643,13 +643,19 @@ never read two ways. What a build then WRITES is held to this list:
 2. **`psibase.json`, byte for byte.** It is the text the reader gives
    (`app_reader::manifest`: four spaces a level; `account`, `code`,
    `site`, `dependencies`, `install` in that order, each only where the
-   app has what it says; in a text, a quote, a backslash, a control
-   character and a character that turns the reading order are written
-   as their escapes, and every other character as it is; one line break
-   at the end). A build writes that text and makes none of its own. The text is at most 16,384 bytes
-   (`MOST_MANIFEST_BYTES`), which is what the App Store reads of the
-   file: the reader refuses a description that comes to more, and one
-   test holds its number to the store's (`rust/app-reader/tests/store.rs`).
+   app has what it says; one line break at the end). In a text a quote
+   and a backslash have a backslash before them; a line break, a
+   carriage return and a tab are `\n`, `\r` and `\t`; every other
+   control character (U+0000 to U+001F, so U+0008 and U+000C too, and
+   U+007F to U+009F), the separators U+2028 and U+2029, and a character
+   that turns the reading order (U+061C, U+200E, U+200F, U+202A to
+   U+202E, U+2066 to U+2069) are `\u` and four hex digits in lower
+   case; every other character is written as it is, one beyond U+FFFF
+   too. A build writes that text and makes none of its own. The text is
+   at most 16,384 bytes (`MOST_MANIFEST_BYTES`), which is what the App
+   Store reads of the file: the reader refuses a description that comes
+   to more, and one test holds its number to the store's
+   (`rust/app-reader/tests/store.rs`).
    The description itself is at most 65,536 bytes
    (`MOST_DESCRIPTION_BYTES`).
 3. **Each schema in the one fixed layout** (`schema_layout`,

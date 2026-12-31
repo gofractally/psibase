@@ -595,7 +595,9 @@ fn the_manifest_is_at_most_so_many_bytes() {
 /// (`tests/step-at-the-most/`): the description of one step of exactly
 /// [`MOST_STEP_BYTES`] bytes whose arguments go [`MOST_NESTING`] deep, and
 /// its `psibase.json`, byte for byte. Whoever else measures a step reads
-/// the same two files, so the measures cannot part unseen.
+/// the same two files, so the measures cannot part unseen: the step's
+/// first text holds one of each kind of character that this reader writes
+/// in a way of its own.
 #[test]
 fn a_step_at_the_most_is_written_as_the_file_beside_it() {
     const DESCRIPTION: &str = include_str!("step-at-the-most/app.toml");
@@ -611,14 +613,23 @@ fn a_step_at_the_most_is_written_as_the_file_beside_it() {
     assert_eq!(step.len(), MOST_STEP_BYTES);
     assert!(step.chars().count() < step.len());
     assert!(step.starts_with('{') && step.ends_with("        }"));
+    // (U+0008 and U+000C by their numbers, never `\b` and `\f`; U+007F
+    // to U+009F and what turns the reading order escaped; lower-case hex;
+    // a character of four bytes as it is)
+    assert!(
+        step.contains(
+            "\"C:\\\\rooms\\t\\u0001\\u0008\\u000c\\u007f\\u0085\\u202e\\u2028 sch\u{f6}n, \u{4f60}\u{597d} \u{1f600}\","
+        ),
+        "{step}"
+    );
 
     assert_eq!(
         refused(&DESCRIPTION.replacen("fill = \"m", "fill = \"mm", 1)),
-        "app.toml line 13: this install step comes to 4097 bytes as psibase.json says it, and a step is at most 4096"
+        "app.toml line 19: this install step comes to 4097 bytes as psibase.json says it, and a step is at most 4096"
     );
     for (innermost, deeper, line, name) in [
-        ("[1, \"x\"]", "[[1, \"x\"]]", 23, "deep"),
-        ("[\"eight\"]", "[[\"eight\"]]", 24, "d"),
+        ("[1, \"x\"]", "[[1, \"x\"]]", 29, "deep"),
+        ("[\"eight\"]", "[[\"eight\"]]", 30, "d"),
     ] {
         assert_eq!(DESCRIPTION.matches(innermost).count(), 1);
         assert_eq!(
