@@ -144,7 +144,7 @@
 //     page refused and a kept connection's 1012, or one that could not be
 //     made): the next one, after a pause that grows to 10 s. A connection
 //     that was lost is being made again; it is no poll of a node that said
-//     no.
+//     no. ONE SUCH TIMER AT A TIME: a drop while one is set sets no second.
 //   - after THE TOKEN'S END: none; unless the holder did not ask, then the
 //     pause of a drop.
 //   - after THE PAGE REFUSED: none, and none that was set before makes a
@@ -378,6 +378,12 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
     /** Counts the probes scheduled: a timer that is not the last one scheduled does nothing. */
     let probes = 0;
     /**
+     * A DROP'S RETRY IS SET AND HAS NOT RUN (`lost`). While it is so, another drop sets none: two attempts can fail
+     * in one turn (the making of each throws), and with two timers the later one's connection takes the place of the
+     * earlier one's, which nothing closes.
+     */
+    let retrying = false;
+    /**
      * WHAT THE NODE WAS ASKED AND DID NOT KEEP, by service (the last query a service): every query sent on a
      * connection the node had not said is subscribed, and whatever a close for having no place ended (sent or not,
      * and also on a connection it had kept till then). Emptied when the node says a connection is subscribed and
@@ -532,7 +538,14 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
             // then, and a moment asks only a node that said it has no place.)
             failures += 1;
             on.state({ status: "stale", reason });
-            deps.setTimeout(connect, pause());
+            // (ONE RETRY AT A TIME: the one that is set makes the next attempt for this drop too.)
+            if (!retrying) {
+                retrying = true;
+                deps.setTimeout(() => {
+                    retrying = false;
+                    connect();
+                }, pause());
+            }
         }
     };
 

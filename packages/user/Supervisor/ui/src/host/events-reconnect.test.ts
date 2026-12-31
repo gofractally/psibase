@@ -786,6 +786,22 @@ describe("the event socket at a node that has no place (it answers, then closes 
         expect(s.states).toEqual(NOT_LIVE);
     });
 
+    it("the same turn where no connection can be made: TWO ATTEMPTS FAIL IN IT (the new query's, and the one for the new token), and ONE retry is set, with the pause after a first failure; when it runs and its attempt fails too, the next one is set, with the pause after a third", () => {
+        const s = setup();
+        s.turnedAway();
+        s.socket.subscribe(2, "tokens", "{ q }");
+        s.clock.now += NO_PLACE_FLOOR_MS;
+        s.socket.moment();
+        s.made[1].onopen!({});
+        s.then.onEnded = (sub) => sub === 2 && s.socket.subscribe(3, "symbol", "{ q }");
+        s.network.down = true;
+        s.socket.reconnect("the sign-in was renewed");
+        // (The first timer is the probe's, set at the node's close.)
+        expect(s.pauses()).toEqual([PROBE, 1000]);
+        s.timers[1].run();
+        expect(s.pauses()).toEqual([PROBE, 1000, 4000]);
+    });
+
     it("after `stop` neither a moment nor a new query makes a connection", () => {
         const s = setup();
         s.turnedAway();
