@@ -245,8 +245,8 @@ export class Publications<Page = unknown> {
     /** An app's row that is to ride that app's next transaction, and of which kind. */
     private readonly pending = new Map<string, PublishKind>();
     /**
-     * THE APPS WHOSE WISH IS KEPT (`pending`) THOUGH IT HAS NOT MET ITS MARK: `app_publish` could not read the app's
-     * mark and failed (`asked`). Whoever reads that mark next has the wish meet it: `suffix` at the app's next
+     * THE APPS WHOSE WISH IS KEPT (`pending`) THOUGH IT HAS NOT MET ITS MARK: `app_publish` could not read a mark
+     * and failed (`asked`). Whoever reads the app's mark next has the wish meet it: `suffix` at the app's next
      * transaction, or `asked` when the plugin asks again.
      */
     private readonly unmet = new Set<string>();
@@ -304,8 +304,8 @@ export class Publications<Page = unknown> {
     }
     /**
      * REJECTS WHERE THE READ FAILS, in the store's words: A MARK THAT COULD NOT BE READ IS NOT "NO MARK" (the row may
-     * be one the person removed). So `asked` fails as its call's failure, keeping the wish for the next read of that
-     * mark (`unmet`), and `suffix` adds nothing and says nothing, whichever of its reads of a mark it was. THE
+     * be one the person removed). So `asked` fails as its call's failure, keeping the wish for the next read of the
+     * app's mark (`unmet`), and `suffix` adds nothing and says nothing, whichever of its reads of a mark it was. THE
      * FAILURE IS KNOWN AS A MARK'S READ (`MarkUnread`): every read of a mark for a publication is made here.
      */
     private async markAt(key: Uint8Array): Promise<Mark | undefined> {
@@ -446,10 +446,12 @@ export class Publications<Page = unknown> {
     /**
      * `app_publish(kind)` of `app`'s own plugin: queues the app's row and answers what is true NOW. Never sends.
      * (The broker decided who may ask and that `kind` is one of the two.)
-     * REJECTS, in the store's words, where the device's mark for the app could not be read. THE WISH IS KEPT THEN
-     * (`unmet`): the app's plugin asks once, at its start, and with the wish dropped its row rode no transaction
-     * until its next start. Nothing is published by keeping it: `suffix` reads the app's mark at the start of every
-     * transaction that has a queued row, and adds no row where a mark is there or where it cannot be read. The wish
+     * REJECTS, in the store's words, where a mark of the device's could not be read: the app's own, read first, or
+     * one the call reads later (the account's, or the app's again, before what the directory holds is marked). THE
+     * WISH IS KEPT THEN (`unmet`), whichever read it was: the app's plugin asks once, at its start, and with the wish
+     * dropped its row rode no transaction until its next start. Nothing is published by keeping it: `suffix` reads
+     * the app's mark at the start of every transaction that has a queued row, and adds no row where a mark is there
+     * or where it cannot be read. The wish
      * MEETS ITS MARK where that read is made, and is then what a wish is that `asked` met with that mark: dropped
      * where the person removed the key, where the row holds another passkey's key and where it holds this device's
      * own; queued and not added where two transactions running were refused with it, while that mark lasts; and
@@ -458,14 +460,19 @@ export class Publications<Page = unknown> {
     async asked(app: string, kind: PublishKind): Promise<PublishAnswer> {
         if (accountNumber(app) !== undefined) this.declared.set(app, kind);
         if (!this.deps.user || !this.deps.appKeys || app === KEY_ROOTS_APP || accountNumber(app) === undefined) return NO_VAULT;
-        let mark: Mark | undefined;
         try {
-            mark = await this.mark(app);
+            return await this.answered(app, kind);
         } catch (e) {
-            this.pending.set(app, kind);
-            this.unmet.add(app);
+            if (e instanceof MarkUnread) {
+                this.pending.set(app, kind);
+                this.unmet.add(app);
+            }
             throw e;
         }
+    }
+    /** What `asked` answers. Rejects as `asked` does, and keeps nothing for it: that is `asked`'s. */
+    private async answered(app: string, kind: PublishKind): Promise<PublishAnswer> {
+        const mark = await this.mark(app);
         // (READ: a wish kept before this meets its mark here, as any wish does in what follows.)
         if (this.unmet.delete(app)) this.pending.delete(app);
         if (mark?.what === "same") return mark.kind === kind ? PUBLISHED : OTHER_KIND;

@@ -245,13 +245,14 @@ describe("the device's marks of published keys (`hold`, `release`, `held`, `othe
      * did not ride ("<why> <app>"; why "": one rides now). `unadded`: the log's lines of a transaction that was given
      * nothing for a failure's sake. `added`: the methods a transaction of `app`'s page is given to carry.
      * `world`: what a test changes. `firstContact`: the key the directory holds for the account. `other`: the words
-     * in which the host's own telling of a key that is not this device's fails, where it is to fail.
+     * in which the host's own telling of a key that is not this device's fails, where it is to fail. `key`: the key
+     * the directory holds for an app, of the plain kind, where it is to hold one.
      */
     const hostOver = (tables: Pick<TableStore, "get" | "apply">) => {
         const vault: string[] = [];
         const waited: string[] = [];
         const unadded: string[] = [];
-        const world: { firstContact: string; other?: string } = { firstContact: FIRST };
+        const world: { firstContact: string; other?: string; key?: string } = { firstContact: FIRST };
         const publications = new Publications({
             user: "alice",
             appKeys: async (request: AppKeyRequest): Promise<AppKeySaid> => {
@@ -265,7 +266,7 @@ describe("the device's marks of published keys (`hold`, `release`, `held`, `othe
             query: async (_service, query) =>
                 JSON.stringify(query.includes("roots(account:")
                     ? { data: { roots: { account: "alice", state: "roots", roots: { encRoot: ENC, sigRoot: SIG } } } }
-                    : { data: { keysOf: [{ account: "alice", state: "first-contact", kind: 0, key: "", firstContact: world.firstContact }] } }),
+                    : { data: { keysOf: [{ account: "alice", state: "first-contact", kind: world.key === undefined ? 0 : KEY_PLAIN, key: world.key ?? "", firstContact: world.firstContact }] } }),
             tables,
             now: () => 1_000_000,
             other: () => {
@@ -422,6 +423,59 @@ describe("the device's marks of published keys (`hold`, `release`, `held`, `othe
             [[], ["failed shop"]],
             [PENDING, [PUBLISH_APP_KEY_METHOD], ["failed shop", " shop"], [], ["failed shop", " shop"]],
         ]);
+    });
+
+    // `app_publish` READS A MARK LATER IN ITS CALL TOO, once the directory has answered: the account's, and then the
+    // app's again, each before what the directory holds is marked. A READ THAT FAILS THERE KEEPS THE WISH as one that
+    // fails at the start does, and the wish meets its mark at the next asking.
+    const ONE_UNREAD = "one read of the tables of this test failed";
+    /**
+     * `hostOver` a device's store, of which ONE READ FAILS in `ONE_UNREAD`: the `nth` read of the mark kept under
+     * `key` (the key's text). `written`: every row the host wrote, as "<the key's text> <the mark's bytes>".
+     */
+    const oneUnread = (key: string, nth: number) => {
+        const store = device().store("alice");
+        const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
+        const written: string[] = [];
+        let reads = 0;
+        const h = hostOver({
+            get: (...read) => (text(read[2]) === key && ++reads === nth ? Promise.reject(new Error(ONE_UNREAD)) : store.get(...read)),
+            apply: (...write) => (written.push(...write[1].map((row) => `${text(row.key)} ${row.value ? hexOf(row.value) : "none"}`)), store.apply(...write)),
+        });
+        return { ...h, written };
+    };
+    // (The marks the host writes here: the row holds this device's key. The account's, the app's, the older roots'.)
+    const ACCOUNT_SAME = `row: ${hexOf(markBytes({ what: "same", kind: 0, at: 1_000_000 }))}`;
+    const APP_SAME = `row:shop ${hexOf(markBytes({ what: "same", kind: KEY_PLAIN, at: 1_000_000 }))}`;
+    const ROOTS_SAME = `older-roots ${hexOf(markBytes({ what: "same", kind: 0, at: 1_000_000 }))}`;
+    it.each([
+        // THE ACCOUNT'S MARK, the first the call reads after the app's: nothing was marked before it. The directory
+        // has no row for the app: the kept wish's row rides.
+        ["the account's, before anything is marked", "the app's next transaction", undefined, "row:", 1, false, [], [PUBLISH_APP_KEY_METHOD], [ACCOUNT_SAME, ROOTS_SAME]],
+        ["the account's, before anything is marked", "its plugin's next ask", undefined, "row:", 1, true, [], PENDING, [ACCOUNT_SAME]],
+        // THE APP'S MARK, READ AGAIN (its first read, at the start, found none): the account's was marked before it.
+        // The directory holds this device's key for the app: the kept wish's row is marked as that, and none rides.
+        ["the app's, read again once the account's is marked", "the app's next transaction", PLAIN, "row:shop", 2, false, [ACCOUNT_SAME], [], [ACCOUNT_SAME, APP_SAME, ROOTS_SAME]],
+        ["the app's, read again once the account's is marked", "its plugin's next ask", PLAIN, "row:shop", 2, true, [ACCOUNT_SAME], PUBLISHED, [ACCOUNT_SAME, APP_SAME]],
+    ] as [string, string, string | undefined, string, number, boolean, string[], unknown, string[]][])(
+        "`app_publish` WHOSE LATER READ OF A MARK FAILS (%s) fails in the store's words AND KEEPS THE WISH: %s has it meet its mark, and the app's row is marked or rides ONCE",
+        async (_road, _by, key, unread, nth, asks, marked, answer, then) => {
+            const h = oneUnread(unread, nth);
+            h.world.key = key;
+            const failed = [await ended(h.publications.asked("shop", KEY_PLAIN)), [...h.written]];
+            h.written.length = 0;
+            const next = [asks ? await h.publications.asked("shop", KEY_PLAIN) : await h.added("shop"), [...h.written]];
+            expect([failed, next]).toEqual([[["failed", ONE_UNREAD], marked], [answer, then]]);
+        },
+    );
+
+    it("`app_publish` THAT FAILS LATER IN ITS CALL FOR ANOTHER REASON THAN A MARK'S READ keeps no wish, as before: the app's next transaction carries no row of its", async () => {
+        const d = device();
+        const h = hostOver(d.store("alice"));
+        // (The directory holds for the account a key this vault does not make, and the host's own telling of that fails.)
+        h.world.firstContact = hexOf(another(FIRST));
+        h.world.other = "the host could not tell it";
+        expect([await ended(h.publications.asked("shop", KEY_PLAIN)), await h.added("shop")]).toEqual([["failed", "the host could not tell it"], []]);
     });
 
     // A MARK IS READ AGAIN LATER IN A TRANSACTION'S CALL: the account's, once the directory has answered, before
