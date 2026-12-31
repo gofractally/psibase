@@ -54,7 +54,7 @@ namespace UserService
                   result.kind = ColumnKind::boolean;
                else if (custom->id == "string" || custom->id == "utf8")
                   result.kind = ColumnKind::text;
-               else if (custom->id == "hex")
+               else if (custom->id == "hex" || custom->id == "Checksum256")
                   result.kind = ColumnKind::blob;
                else if (custom->id == "AccountNumber")
                   result.kind = ColumnKind::account;

@@ -4,6 +4,7 @@
 #include <psibase/TokenName.hpp>
 #include <psibase/TokenNumbers.hpp>
 #include <psibase/check.hpp>
+#include <psibase/crypto.hpp>
 
 namespace st = psio::schema_types;
 
@@ -140,6 +141,7 @@ psio::pssz_ir::CustomHandlers psibase::psibase_types()
    result.add<Volume>();
    result.add<Tag>();
    result.add<Seq>();
+   result.add<Checksum256>();
    result.add("Decimal", psio::pssz_ir::CustomHandlers::Handler{
                              .to_text = decimalToText, .from_text = decimalFromText, .check = decimalCheck});
    return result;

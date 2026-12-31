@@ -2,6 +2,7 @@
 #include <string>
 #include <psibase/AccountNumber.hpp>
 #include <psibase/Service.hpp>
+#include <psibase/crypto.hpp>
 
 struct TestService : psibase::Service
 {
@@ -13,6 +14,7 @@ struct TestService : psibase::Service
    void sendString(const std::string& s);
    void sendAccount(psibase::AccountNumber account);
    void sendTime(psibase::TimePointSec t);
+   void sendHash(psibase::Checksum256 hash);
    // An event whose arguments are named as words of SQL are (`on`, `order`)
    void sendSwitch(psibase::AccountNumber account, std::uint32_t on, std::uint32_t order);
    // Rows [first, first + count) of the activity table (activityRow)
@@ -239,6 +241,7 @@ struct TestService : psibase::Service
          void str(std::string s);
          void account(psibase::AccountNumber a);
          void time(psibase::TimePointSec t);
+         void hashed(psibase::Checksum256 hash);
          void switched(psibase::AccountNumber account, std::uint32_t on, std::uint32_t order);
          void activity(std::uint32_t          token_id,
                        std::uint8_t           kind,
@@ -280,6 +283,7 @@ PSIO_REFLECT(TestService,
              method(sendString, s),
              method(sendAccount, a),
              method(sendTime, t),
+             method(sendHash, hash),
              method(sendSwitch, account, on, order),
              method(fillActivity, first, count),
              method(fillLedger, first, count),
@@ -293,6 +297,7 @@ PSIBASE_REFLECT_HISTORY_EVENTS(TestService,
                                method(str, s),
                                method(account, a),
                                method(time, t),
+                               method(hashed, hash),
                                method(switched, account, on, order),
                                method(activity, token_id, kind, a, b, c, d, memo),
                                method(ledger,

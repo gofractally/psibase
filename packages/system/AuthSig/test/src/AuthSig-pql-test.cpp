@@ -1333,6 +1333,30 @@ TEST_CASE("auth-sig's /graphql over HTTP answers a text as the service's own tex
    CHECK(psio::to_ijson(at(nodeResponse, {"data"})) == psio::to_ijson(at(ownResponse, {"data"})));
 }
 
+TEST_CASE("auth-sig's /graphql over HTTP answers checker as its 64 hex digits, as the own text door does")
+{
+   Fixture f;
+   f.store(aliceRow(f.bob));
+
+   const std::string_view query =
+       "query { account(name: \"alice\") { owner { key seq checker } active { checker } "
+       "priorOwners { checker } } }";
+
+   auto own  = f.ownText(query);
+   auto node = f.nodeText(query);
+   INFO("the service's own text door: " << text(own));
+   INFO("/graphql over HTTP:           " << text(node));
+   REQUIRE(node.status == HttpStatus::ok);
+   auto ownResponse  = parse(text(own));
+   auto nodeResponse = parse(text(node));
+   CHECK(!hasErrors(ownResponse));
+   CHECK(!hasErrors(nodeResponse));
+   const auto& checker = at(nodeResponse, {"data", "account", "owner", "checker"});
+   REQUIRE(checker.as_string() != nullptr);
+   CHECK(*checker.as_string() == hex(bytesOf(ownerHash), true));
+   CHECK(psio::to_ijson(at(nodeResponse, {"data"})) == psio::to_ijson(at(ownResponse, {"data"})));
+}
+
 // Who is signed in is http-server's word, at BOTH doors. Fails when the pql
 // door is answered before the rule is applied (a caller that is not
 // http-server names a user of its choosing and is believed), when the

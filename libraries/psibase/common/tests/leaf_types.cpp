@@ -835,6 +835,41 @@ TEST_CASE("Checksum256: optional and in a list, and under a strict table")
    CHECK(written(schema, root, false, bytes, &without).starts_with("ERROR"));
 }
 
+// The value and texts of the Rust test of `psibase::schema_handlers()`
+// (rust/psibase/tests/service_schema.rs,
+// `a_checksum256_is_its_64_hex_digits_through_a_schema`).
+TEST_CASE("Checksum256: its 64 hex digits through psibase_types()")
+{
+   static_assert(psio::schema_custom_id<Checksum256>() == "Checksum256");
+   const Bytes32      array = digest<32>();
+   const HashAndArray value{array, array};
+   const auto         schema = psio::SchemaBuilder{}.insert<HashAndArray>("HashAndArray").build();
+   const st::AnyType  root{st::Type{"HashAndArray"}};
+   std::vector<char>  bytes;
+   REQUIRE(psio::encode_pssz_checked(psio::pssz{}, value, bytes).ok());
+
+   auto              handlers = psibase_types();
+   const std::string text     = "\"" + digestUpper + "\"";
+   const std::string numbers  = numbersOf(array);
+   const std::string plain    = R"({"hash":)" + text + R"(,"array":)" + numbers + "}";
+   const std::string strict   = R"({"hash":)" + text + R"(,"array":)" + text + "}";
+   CHECK(written(schema, root, false, bytes, &handlers) == plain);
+   CHECK(written(schema, root, true, bytes, &handlers) == strict);
+   CHECK(psio::to_json(value) == plain);
+   CHECK(ijson(value) == strict);
+   CHECK(readBack(schema, root, false, plain, &handlers) == hex(bytes));
+   CHECK(readBack(schema, root, true, strict, &handlers) == hex(bytes));
+   CHECK(readBack(schema, root, false,
+                  R"({"hash":")" + digestLower + R"(","array":)" + numbers + "}", &handlers) ==
+         hex(bytes));
+   CHECK(readBack(schema, root, false, R"({"hash":)" + numbers + R"(,"array":)" + numbers + "}",
+                  &handlers)
+             .starts_with("REFUSED"));
+
+   handlers.require_all = true;
+   CHECK(written(schema, root, false, bytes, &handlers) == plain);
+}
+
 // ── Schema ──────────────────────────────────────────────────────────────────
 
 TEST_CASE("Leaf types: the schema IR names each presentation")

@@ -152,34 +152,17 @@ namespace
                       std::span<const char>{reinterpret_cast<const char*>(key.data()), key.size()});
    }
 
-   // A hash as the text door writes it in JSON: an array of 32 numbers,
-   // one for each of its bytes in their order, not a string. The bytes
-   // are what is compared.
-   Checksum256 hashOfNumbers(const std::vector<std::uint32_t>& numbers)
-   {
-      INFO("checker has " << numbers.size() << " numbers");
-      REQUIRE(numbers.size() == Checksum256{}.size());
-      Checksum256 hash{};
-      for (std::size_t i = 0; i < hash.size(); ++i)
-      {
-         INFO("number " << i << " is " << numbers[i]);
-         REQUIRE(numbers[i] <= 255);
-         hash[i] = static_cast<std::uint8_t>(numbers[i]);
-      }
-      return hash;
-   }
-
    // The part of auth-sig's account that these tests ask for: with each key
    // the hash of the code that checks its signatures (`checker`; the record
    // hands out no account for it)
    struct StoredAuthKey
    {
-      std::vector<std::uint32_t> checker;
-      SubjectPublicKeyInfo       key;
-      std::uint64_t              seq = 0;
+      Checksum256          checker;
+      SubjectPublicKeyInfo key;
+      std::uint64_t        seq = 0;
       PSIO_REFLECT(StoredAuthKey, checker, key, seq)
 
-      Checksum256 hash() const { return hashOfNumbers(checker); }
+      Checksum256 hash() const { return checker; }
    };
    struct StoredKeys
    {
