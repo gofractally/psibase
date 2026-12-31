@@ -3716,6 +3716,74 @@ fn a_change_of_code_while_accounts_runs_fails_whole() {
     );
 }
 
+/// AN AUTH SERVICE THAT HAS NO ROW IS REFUSED BEFORE IT IS ASKED ANYTHING.
+/// `alice+3`, which nobody made, runs the service of the test above: asked
+/// anything, it has `setcode` give it other code, which no action of
+/// `accounts` outlives. So what `setAuthServ` answers says whether the
+/// service was asked: the words of the file for an auth service that has
+/// no row (texts.unknownAuthService) where it was not, the words of the
+/// guard where it was.
+///
+/// And the service is not idle: called while no action of `accounts` runs
+/// it has its code changed. It has no row, so no number moves for that.
+#[test]
+fn an_auth_service_that_has_no_row_is_refused_before_it_is_asked() {
+    let mut chain = entries_chain("accounts-no-row-not-asked", Vec::new());
+    let nothing: Result<Vec<u8>, String> = Ok(Vec::new());
+    let words = sub_account_vectors()["texts"]["unknownAuthService"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (alice, bare) = (account("alice"), account("alice+3"));
+    let other = module(2);
+    let two = psibase::compress_code(&other);
+    let set =
+        |size: usize, code: &[u8]| psio::to_pssz(&(bare, 0u8, 0u8, size as u32, code.to_vec()));
+    let asks = has_setcode_set_code("alice+3", &set(other.len(), &two));
+    let first = psibase::compress_code(&asks);
+    let (h1, h2) = (psibase::sha256(&first), psibase::sha256(&two));
+    assert_eq!(sc(&mut chain, "alice", "init", Vec::new()), nothing);
+    assert_eq!(
+        sc_as(&mut chain, bare, "setCode", set(asks.len(), &first)),
+        nothing
+    );
+    assert_eq!(code_tuple(&chain, bare), Some((h1, 0, 1, 0)));
+    assert!(account_row(&mut chain, bare).is_none());
+    let had = psio::to_pssz(&account_row(&mut chain, alice).unwrap());
+
+    // NOT ASKED: the refusal is of the row, and the service ran nothing
+    refused_by(
+        "accounts",
+        acc_as(&mut chain, alice, "setAuthServ", psio::to_pssz(&(bare,))),
+        &words,
+    );
+    assert_eq!(auth_seq_moved(&chain), []);
+    assert_eq!(code_changes(&chain), []);
+    assert_eq!(code_tuple(&chain, bare), Some((h1, 0, 1, 0)));
+    assert_eq!((refs(&chain, &h1), refs(&chain, &h2)), (Some(1), None));
+    assert!(
+        psio::to_pssz(&account_row(&mut chain, alice).unwrap()) == had,
+        "a refused action changed the row"
+    );
+    assert!(account_row(&mut chain, bare).is_none());
+
+    // ASKED, while no action of `accounts` runs: it has its code changed
+    let called = chain.act(
+        DbMode::transaction(),
+        Action {
+            sender: alice,
+            service: bare,
+            method: MethodNumber::from("canAuthUserSys"),
+            rawData: psio::to_pssz(&(alice,)).into(),
+        },
+    );
+    assert_eq!(called, nothing);
+    assert_eq!(code_changes(&chain), [(bare, h2, 0, 1)]);
+    assert_eq!(code_tuple(&chain, bare), Some((h2, 0, 1, 0)));
+    assert_eq!(auth_seq_moved(&chain), []);
+    assert!(account_row(&mut chain, bare).is_none());
+}
+
 #[test]
 fn the_small_services_answer() {
     let mut chain = Chain::new("small-services");
