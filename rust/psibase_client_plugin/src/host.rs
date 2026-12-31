@@ -381,7 +381,8 @@ pub const MAX_SHOWN: usize = 16;
 /// the plugin to the host, which is the list with each action's four
 /// members and their places, and not the arguments (`data`) alone. A host
 /// holds a show to it by the length of what came, before it unpacks
-/// anything ([`show_too_long`]).
+/// anything ([`show_too_long`]). The envelope around it is not counted,
+/// and whatever carries an envelope must carry a body of that length.
 ///
 /// ONE ITEM HAS NO SMALLER BOUND OF ITS OWN. A stored action is shown
 /// whatever it is (a stored `setCode` carries a whole program), so one
