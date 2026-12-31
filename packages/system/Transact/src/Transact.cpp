@@ -1,3 +1,11 @@
+// TODO(cpp-catch-up): this C++ form lacks what the Rust form
+// (../service-rs/src) has: wherever it asks an account's auth service for
+// a decision it asks `Accounts::getAuthOf`, where the Rust form asks who
+// decides for the account (`accounts::decider`, which is `accounts` itself
+// while the account is held). Three places: the check of an action's
+// sender, the requester `runAs` takes unasked, and the walk of delegates.
+// And `runAs` takes the base of a numbered sub-account unasked whatever
+// the hold, where the Rust form asks while the sub-account is held.
 #include <algorithm>
 #include <optional>
 #include <psibase/UiEvent.hpp>
@@ -933,6 +941,7 @@ namespace SystemService
             {
                if (item->second.authService == psibase::AccountNumber{})
                {
+                  // TODO(cpp-catch-up): asks `accounts::decider`
                   item->second.authService = to<Accounts>().getAuthOf(item->first.account);
                   getDelegates(*item);
                }
@@ -998,6 +1007,8 @@ namespace SystemService
 
       if (transactStatus && transactStatus->enforceAuth)
       {
+         // TODO(cpp-catch-up): asks `accounts::decider`; the base of a
+         // held sub-account is not taken unasked
          auto authService = to<Accounts>().getAuthOf(action.sender);
 
          if (requester != authService && requester != action.sender &&
@@ -1305,6 +1316,7 @@ namespace SystemService
                      const std::optional<Gateway>& gateway,
                      std::optional<AccountNumber>  knownAuthService = {})
       {
+         // TODO(cpp-catch-up): asks `accounts::decider`
          auto authService =
              knownAuthService ? *knownAuthService : to<Accounts>().getAuthOf(act.sender());
 

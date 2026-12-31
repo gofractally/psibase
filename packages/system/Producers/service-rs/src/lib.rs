@@ -377,9 +377,8 @@ pub mod tables {
     /// decision unfreezes the account: `Unfreeze` is for an account
     /// that has this record and for no other. (That nobody can act as
     /// an account is not this: an account may have been made so, and no
-    /// decision gives it an auth service.) The auth service that was
-    /// taken from the account is kept once, by the accounts service,
-    /// which puts it back; who wants to know it reads it there.
+    /// decision gives it an auth service.) The hold itself is the
+    /// accounts service's, in the account's row there.
     #[table(name = "FrozenTable", index = 8)]
     #[derive(
         Debug,
@@ -1309,30 +1308,31 @@ pub mod service {
         }
     }
 
-    // The auth service of `account`; `Err` where it is no account. Asked
-    // of the accounts service (no service reads another's rows).
-    fn auth_of(account: AccountNumber) -> Result<AccountNumber, String> {
-        match accounts::Wrapper::call().getAccount(account) {
-            Some(row) => Ok(row.authService),
-            None => Err(format!("{account} is not an account")),
+    // Whether nobody can act as `account`: the service that decides for
+    // it (`accounts::decider`) takes no transaction. That is `accounts`
+    // itself while the account is held (a decision that froze it, which
+    // then has a record here, or another hold), and `auth-none` where
+    // the account was made so. `Err` where it is no account. Asked of
+    // the accounts service (no service reads another's rows).
+    fn nobody_acts_as(account: AccountNumber) -> Result<bool, String> {
+        let accounts = accounts::Wrapper::call();
+        if !accounts.exists(account) {
+            return Err(format!("{account} is not an account"));
         }
+        Ok([ACCOUNTS, AUTH_NONE].contains(&accounts.decider(account)))
     }
 
-    // NOBODY CAN ACT AS an account whose auth service is the one that
-    // takes no transaction. That is what is true of it, whoever made it
-    // so: a decision that froze it (it then has a record here), or its
-    // making. `Err` where nobody can act as `account`, or it is none.
+    // `Err` where nobody can act as `account`, or it is none.
     //
     // Asked of whoever would become a producer: such a seat is a vote
     // nobody can give, in a decision (the account sends nothing) and in
-    // the producers' joint account (its auth service answers no). It
-    // stops nothing: auth-none answers no and does not abort, so the
-    // others carry what they carry without it. What does stop every
-    // joint act is an account whose auth service ABORTS when it is
-    // asked, and this check does not see that
-    // (gofractally/psibase#3450).
+    // the producers' joint account (its decider answers no). It stops
+    // nothing: the answer is a no and not an abort, so the others carry
+    // what they carry without it. What does stop every joint act is an
+    // account whose auth service ABORTS when it is asked, and this check
+    // does not see that (gofractally/psibase#3450).
     fn somebody_acts_as(account: AccountNumber) -> Result<(), String> {
-        if auth_of(account)? == AUTH_NONE {
+        if nobody_acts_as(account)? {
             return Err(format!("nobody can act as {account}"));
         }
         Ok(())
@@ -1356,7 +1356,7 @@ pub mod service {
         if [ROOT, STRONG, get_service(), ACCOUNTS].contains(&account) {
             return Err(format!("{account} is not frozen by a decision"));
         }
-        if auth_of(account)? == AUTH_NONE {
+        if nobody_acts_as(account)? {
             return Err(match frozen_by_decision(account) {
                 Some(_) => format!("{account} is frozen already"),
                 None => format!("nobody can act as {account} already"),
@@ -1463,20 +1463,8 @@ pub mod service {
             Change::MaxUiEvents(count) => {
                 as_owned(transact::Wrapper::pack_from(transact::SERVICE).setMaxUiEvents(*count));
             }
-            // What is taken from the account is not kept here: the
-            // accounts service keeps its own record of it, and puts it
-            // back from that when the account is unfrozen.
             Change::Freeze(account) => {
                 as_owned(accounts::Wrapper::pack_from(ACCOUNTS).freeze(vec![*account], None));
-                // What was asked for is held to what is true after it:
-                // the accounts service changes nothing of an account it
-                // has a record of, and no decision ends as made that
-                // left somebody acting as the account.
-                if auth_of(*account) != Ok(AUTH_NONE) {
-                    abort_message(&format!(
-                        "{account} was not frozen: somebody still acts as it"
-                    ))
-                }
                 FrozenTable::read_write()
                     .put(&Frozen { account: *account })
                     .unwrap();
@@ -2298,10 +2286,12 @@ pub mod service {
 
     // The producers' authority over a transaction is proven by the
     // producers' ACCOUNTS (gofractally/psibase#2536). Each producer of the
-    // consensus in force is asked through its own account's auth service,
-    // with the transaction's claims, as transact asks the auth service of
-    // any sender; those that say yes are counted against the threshold of
-    // `sender` (the producers' joint account).
+    // consensus in force is asked through the service that decides for
+    // its own account (`accounts::decider`: its auth service, or the
+    // accounts service while the account is held, which answers no), with
+    // the transaction's claims, as transact asks about any sender; those
+    // that say yes are counted against the threshold of `sender` (the
+    // producers' joint account).
     //
     // - A key that signs blocks signs nothing else: a producer's claim
     //   (`Producer::auth`) is not looked at, and neither is its absence
@@ -2342,10 +2332,11 @@ pub mod service {
         {
             let _reentry = recurse();
             for prod in &producers {
-                let Some(account) = accounts::Wrapper::call().getAccount(prod.name) else {
+                if !accounts::Wrapper::call().exists(prod.name) {
                     continue;
-                };
-                if AuthWrapper::call_to(account.authService).checkAuthSys(
+                }
+                let decider = accounts::Wrapper::call().decider(prod.name);
+                if AuthWrapper::call_to(decider).checkAuthSys(
                     flags,
                     prod.name,
                     action.clone(),

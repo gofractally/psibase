@@ -13,7 +13,6 @@ site-store = "files"
 # ../client-plugin/dist).
 data = [{ src = "../client-plugin/dist", dst = "/" }]
 server = "r-nft"
-plugins = ["nft-plugin"]
 postinstall = [{ sender = "nft", service = "nft", method = "init", data = {} }]
 
 [dependencies]

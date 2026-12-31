@@ -49,6 +49,13 @@ namespace SystemService
       std::uint32_t txSequence = 0;
       /// Canonical primary spelling, including for IDs which encode directly.
       psio::uint128 fullName = 0;
+      /// Bit 0 (`held`): the account is held by administration (`freeze`
+      /// sets it and `unfreeze` clears it). Nothing can be done as the
+      /// account while it is set; its auth service, its `authSequence` and
+      /// its sign-ins stay. The other bits are reserved and 0.
+      std::uint8_t state = 0;
+
+      static constexpr std::uint8_t held = 1;
 
       std::string displayName() const
       {
@@ -58,7 +65,7 @@ namespace SystemService
          return result;
       }
    };
-   PSIO_REFLECT(Account, accountNum, authService, authSequence, txSequence, fullName)
+   PSIO_REFLECT(Account, accountNum, authService, authSequence, txSequence, fullName, state)
    using AccountTable = psibase::Table<Account, &Account::accountNum>;
 
    /// UI EVENT: `account`'s `authSequence` MOVED (gofractally/psibase#3381).
@@ -97,6 +104,9 @@ namespace SystemService
              ": this or a later transaction of the account was applied";
    }
 
+   // TODO(cpp-catch-up): the service that is packed (service-rs) has no
+   // FrozenTable: a hold is bit 0 of `Account::state`. This table is what
+   // Accounts.cpp alone still writes.
    /// An account that is currently frozen.
    /// `authService` is the auth service to restore on unfreeze.
    struct FrozenAccount
@@ -231,11 +241,13 @@ namespace SystemService
       /// Aborts if the sender is not an account.
       void signOut();
 
-      /// Freeze each account. Records its auth service and switches it to `auth-none`.
+      /// Holds each account: sets `Account::held` in its row. Nothing can
+      /// be done as a held account until it is released; its auth service
+      /// and its `authSequence` are left as they are.
       /// Sender must be the accounts service.
       void freeze(std::vector<psibase::AccountNumber> accounts, std::optional<std::string> memo);
 
-      /// Unfreeze each account. Restores the auth service recorded by `freeze`.
+      /// Releases each account that is held.
       /// Sender must be the accounts service.
       void unfreeze(std::vector<psibase::AccountNumber> accounts, std::optional<std::string> memo);
 

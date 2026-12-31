@@ -362,7 +362,7 @@ pub struct Escrow {
     /// Whether a row is stored at the address at all.
     pub exists: bool,
 }
-
+#[cfg(not(psibase_sdk))]
 /// WHAT A TOKEN IS CALLED, read from the token service by a service that
 /// shows one (one call of `getName`): the rule is
 /// [`label`](crate::services::token_types::label). `issuer` is the
@@ -881,7 +881,7 @@ pub fn address_key(token_id: u32, address: &Address) -> Vec<u8> {
     )));
     key
 }
-
+#[cfg(not(psibase_sdk))]
 #[crate::service(name = "tokens", dispatch = false, psibase_mod = "crate")]
 #[allow(unused_variables)]
 pub mod Service {
@@ -1301,12 +1301,12 @@ pub mod Service {
         unimplemented!()
     }
 }
-
+#[cfg(not(psibase_sdk))]
 #[test]
 fn verify_schema() {
     crate::assert_schema_matches_package::<Wrapper>();
 }
-
+#[cfg(not(psibase_sdk))]
 /// WHAT A TOKEN'S ISSUER SERVICE IMPLEMENTS for the groups of actions its
 /// token proxies (`setProxies`). The token service calls these on the
 /// issuer's ACCOUNT, with the token's number (one account may issue

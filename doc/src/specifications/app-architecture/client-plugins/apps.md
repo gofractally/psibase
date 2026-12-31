@@ -116,8 +116,8 @@ amount_units, memo)` (the mirror of `deposit_into`: out of what the CALLING app 
   `clientPlugin()`) is built, with `/approve.html` and `/welcome.html`; the layout mock is
   `packages/user/Contacts/ui/MOCK.md`. _Not built:_ a way for an app's page in a browser to send the
   user to Contacts for a `pick` and back (the general gap of `present` across apps'
-  pages; see [consent](browser-status.md#consent)); carrying over the legacy Profiles plugin's list (a client plugin cannot
-  read the legacy store).
+  pages; see [consent](browser-status.md#consent)); carrying over the list the legacy Profiles plugin kept (that plugin
+  is no longer in the tree, and a client plugin cannot read the legacy store).
 
 ## Forum
 
