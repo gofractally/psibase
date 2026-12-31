@@ -11,7 +11,7 @@ use psibase::services::transact::auth_interface::{
     AuthWrapper, FIRST_AUTH_FLAG, GATEWAY_FLAG, READ_ONLY_FLAG,
 };
 use psibase::services::transact::Gateway;
-use psibase::services::{accounts, cpu_limit, events};
+use psibase::services::{accounts, cpu_limit, events, setcode};
 use psibase::*;
 use psio::PsszView;
 use std::collections::BTreeMap;
@@ -935,11 +935,34 @@ pub fn check_auth(
 }
 
 /// What an action is refused with where its sender, a sub-account, is not
-/// the account that its decider was asked about ([`check_sender`])
+/// the account that its decider was asked about, or acts as a primary
+/// account that is not the one it was ([`check_sender`])
 const AUTHORITY_CHANGED: &str = "subaccount authority changed";
+/// ... where its sender, a sub-account, acts as its primary, and the
+/// primary account has no row or is held
+const NOT_AVAILABLE: &str = "delegation unavailable";
+/// ... where its sender, a sub-account, acts as its primary, and the action
+/// is one of a service that says who controls an account
+const NOT_THIS_SERVICE: &str =
+    "a sub-account that acts as its primary cannot call accounts, setcode or transact";
 
-/// THE CHECK OF THE SENDER OF AN ACTION OF A TRANSACTION. For a primary
-/// account it is the one question to who decides for it ([`check_auth`]).
+// Whether two readings of an account's row are of the same account for a
+// question of authority: its auth service, its `authSequence` and its
+// `state`. No row is nobody.
+fn same_authority(before: &Option<accounts::Account>, after: &Option<accounts::Account>) -> bool {
+    match (before, after) {
+        (Some(before), Some(after)) => {
+            before.authService == after.authService
+                && before.authSequence == after.authSequence
+                && before.state == after.state
+        }
+        _ => false,
+    }
+}
+
+/// THE CHECK OF THE SENDER OF AN ACTION OF A TRANSACTION, and the account
+/// the action is then run as. For a primary account it is the one question
+/// to who decides for it ([`check_auth`]), and the action is run as it.
 ///
 /// A SUB-ACCOUNT IS HELD TO THE ACCOUNT IT WAS WHEN THE QUESTION WAS
 /// ASKED. Who decides for a sub-account is code somebody chose for it, and
@@ -953,6 +976,30 @@ const AUTHORITY_CHANGED: &str = "subaccount authority changed";
 /// was, the action is refused: a decider that changes the account while it
 /// is asked has decided nothing about the account that is there now.
 ///
+/// A SUB-ACCOUNT THAT ACTS AS ITS PRIMARY (bit 1 of `state`, which the
+/// primary sets: `accounts::setActAs`) HAS THE ACTION RUN WITH THE PRIMARY
+/// ACCOUNT AS ITS SENDER. Whoever decides for the sub-account then does
+/// what the primary may do, so, before that decider is asked anything:
+///
+/// - the primary has a row and is not held, or the action is refused. A
+///   hold of the primary stops what is done as it, by whatever road;
+/// - the action is not one of `accounts`, `setcode` or `transact`: the
+///   services that say who decides for an account, what code it runs and
+///   who may act as whom. What the primary has can be used; who controls
+///   the primary is not changed this way.
+///
+/// And after the question the primary's row is read again, and held to
+/// what it was as the sub-account's is.
+///
+/// Who is asked is the sub-account's decider, about the sub-account: the
+/// primary's auth service is not asked. Everything else of the transaction
+/// stays with the account that sent: who pays, the sequence, who is told
+/// that it was applied, the transaction as a service reads it.
+///
+/// ONLY HERE. An action that `runAs` runs, an action another service
+/// calls, and a question (`checkFirstAuth`) name the sub-account and are
+/// of the sub-account.
+///
 /// `known`: as for [`check_auth`], and used for a primary account only. A
 /// sub-account's decider is asked for here, between the two readings.
 fn check_sender(
@@ -961,26 +1008,46 @@ fn check_sender(
     first: bool,
     known: Option<AccountNumber>,
     gateway: Option<&Gateway>,
-) {
+) -> AccountNumber {
     if !act.sender.is_subaccount() {
         check_auth(act, claims, first, false, known, gateway);
-        return;
+        return act.sender;
     }
     let before = accounts().getAccount(act.sender);
     // (An account with no row: the accounts service refuses here, in its
     // own words.)
     let decider = accounts().decider(act.sender);
+    let primary = act.sender.base();
+    let acts = before
+        .as_ref()
+        .is_some_and(|row| row.state & accounts::ACTS_AS_PRIMARY != 0);
+    let mut owner = None;
+    if acts {
+        owner = accounts().getAccount(primary);
+        check(
+            owner
+                .as_ref()
+                .is_some_and(|row| row.state & accounts::HELD == 0),
+            NOT_AVAILABLE,
+        );
+        check(
+            ![accounts::SERVICE, setcode::SERVICE, TRANSACT].contains(&act.service),
+            NOT_THIS_SERVICE,
+        );
+    }
     check_auth(act, claims, first, false, Some(decider), gateway);
-    let after = accounts().getAccount(act.sender);
-    let same = match (&before, &after) {
-        (Some(before), Some(after)) => {
-            before.authService == after.authService
-                && before.authSequence == after.authSequence
-                && before.state == after.state
-        }
-        _ => false,
-    };
-    check(same, AUTHORITY_CHANGED);
+    check(
+        same_authority(&before, &accounts().getAccount(act.sender)),
+        AUTHORITY_CHANGED,
+    );
+    if !acts {
+        return act.sender;
+    }
+    check(
+        same_authority(&owner, &accounts().getAccount(primary)),
+        AUTHORITY_CHANGED,
+    );
+    primary
 }
 
 // Asks the event indexer for the merkle root of the events and writes it
@@ -1134,7 +1201,10 @@ pub fn process_transaction(
 
     for (index, act) in actions.iter().enumerate() {
         let named = without_data(act);
-        if enforce_auth {
+        // (Where authority is not checked, in the node's own start of a
+        // block and at a chain's boot, the action is run as the account
+        // that sent it.)
+        let run_as = if enforce_auth {
             let first = index == 0;
             check_sender(
                 &named,
@@ -1142,11 +1212,13 @@ pub fn process_transaction(
                 first,
                 if first { first_auth_service } else { None },
                 gateway,
-            );
-        }
+            )
+        } else {
+            named.sender
+        };
 
         let result = call_or_abort(
-            named.sender,
+            run_as,
             named.service,
             named.method,
             act.rawData().bytes(),

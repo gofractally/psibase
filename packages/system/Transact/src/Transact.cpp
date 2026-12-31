@@ -12,6 +12,15 @@
 // action (`subaccount authority changed`) where the auth service, the
 // `authSequence` or the `state` of the row is other than it was. This
 // form asks once and reads nothing.
+// And a sub-account that acts as its primary account (bit 1 of the
+// `state` of its row, gofractally/psibase#3612): the Rust form runs an
+// action of a transaction that such a sub-account sends with the primary
+// account as its sender. It refuses the action, before it asks who
+// decides for the sub-account, where the primary has no row or is held
+// (`delegation unavailable`) and where the action is one of `accounts`,
+// `setcode` or `transact`; and after it has asked, where the primary's
+// row is other than it was. This form runs every action as the account
+// that sent it.
 #include <algorithm>
 #include <optional>
 #include <psibase/UiEvent.hpp>

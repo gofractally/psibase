@@ -24,7 +24,13 @@
 // - the action `codeChanged(account)`, by which `setcode` says that the
 //   code an account runs changed: the account's `authSequence` moves by
 //   one and bit 1 of `state` (the sub-account acts as its primary) is
-//   cleared, as `setAuthServ` clears it; an account with no row is left.
+//   cleared, as `setAuthServ` clears it; an account with no row is left;
+// - the action `setActAs(child, enabled, expectedAuth, expectedSeq)`
+//   (gofractally/psibase#3612), by which a primary account lets one of
+//   its sub-accounts act as it, or no more: it sets and clears bit 1 of
+//   `state`, with the number, for the account whose auth service and
+//   `authSequence` the primary names, and to set it asks the
+//   sub-account's auth service (`canActAsSys`). Nothing sets the bit here.
 #include <services/system/Accounts.hpp>
 #include <services/system/AccountIndex.hpp>
 

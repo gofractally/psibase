@@ -63,6 +63,20 @@ pub struct Gateway {
 /// changes the account it decides for while it is asked has decided
 /// nothing.
 ///
+/// A top-level action whose sender is a sub-account that acts as its
+/// primary account (bit 1 of the `state` of its row, set by the primary:
+/// `accounts::setActAs`) is run WITH THE PRIMARY ACCOUNT AS ITS SENDER.
+/// Who is asked is still whoever decides for the sub-account, about the
+/// sub-account: the primary's auth service is not asked. Before the
+/// question, such an action is refused where the primary has no row or
+/// is held ("delegation unavailable"), and where it is an action of
+/// `accounts`, `setcode` or `transact` ("a sub-account that acts as its
+/// primary cannot call accounts, setcode or transact"); after it, where
+/// the primary's row is not what it was ("subaccount authority
+/// changed"). An action that `runAs` runs, an action a service calls and
+/// a question that runs nothing (`checkFirstAuth`) are the sub-account's
+/// own: the primary's name is taken nowhere else.
+///
 /// Any service may become an auth service by implementing
 /// `auth_interface`. Any account may select any service to be
 /// its authenticator. Be careful; this allows that service to
@@ -181,6 +195,25 @@ pub mod auth_interface {
     /// * `user`:  The user being checked
     #[action]
     fn canAuthUserSys(user: crate::AccountNumber) {
+        unimplemented!()
+    }
+
+    /// Whether this service, as the auth service of the sub-account
+    /// `child`, takes it that `child` acts as its primary account
+    /// `parent`: that what it says yes to for `child` is then done as
+    /// `parent`.
+    ///
+    /// Called by Accounts (`setActAs`), when the primary account sets the
+    /// bit, and only then. Only `true` is a yes. An auth service that was
+    /// not written for it does not have the action, and the call fails:
+    /// no auth service needs to add it. A service that answers `true`
+    /// says yes, from then on, to actions that are run as another
+    /// account than the one it is asked about: it has to hold each
+    /// answer to the chain, the sub-account, its primary, the
+    /// sub-account's `authSequence` and the whole action, and say no to
+    /// everything it was not written to let through.
+    #[action]
+    fn canActAsSys(child: crate::AccountNumber, parent: crate::AccountNumber) -> bool {
         unimplemented!()
     }
 

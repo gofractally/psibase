@@ -106,6 +106,10 @@ pub mod service {
     const BAD_LABEL: &str = "invalid subaccount label";
     const LABEL_TAKEN: &str = "subaccount label already exists";
     const BAD_LABEL_INDEX: &str = "invalid subaccount index";
+    // A sub-account acts as its primary (`setActAs`)
+    const STALE_AUTHORITY: &str = "stale subaccount authority";
+    const NOT_AVAILABLE: &str = "delegation unavailable";
+    const NOT_SUPPORTED: &str = "parent authority unsupported";
 
     fn check(condition: bool, message: &str) {
         if !condition {
@@ -689,6 +693,76 @@ pub mod service {
             Some(row) if row.fullName == packed => Some(child),
             _ => abort_message(BAD_LABEL_INDEX),
         }
+    }
+
+    // A SUB-ACCOUNT ACTS AS ITS PRIMARY, OR NO MORE: bit 1 of `state` of
+    // the sub-account's row. While it is set, an action of a transaction
+    // that the sub-account sends is run with the primary account as its
+    // sender (`transact`): whoever decides for the sub-account then does
+    // what the primary may do. Only the primary sets it, and clears it.
+    //
+    // The checks, in order: the account is a sub-account; the sender is
+    // its primary; both have a row; the sub-account's auth service and
+    // its `authSequence` are the ones the primary names (it says what it
+    // looked at: another auth service, or another number, is another
+    // account than the one it means). Then, where the bit is as asked
+    // already, nothing is written.
+    //
+    // TO SET IT, besides: neither account is held; and the sub-account's
+    // auth service says that it takes this (`canActAsSys`: only its
+    // `true` is a yes). An auth service that was not written for it has
+    // no such action, and the call fails. That is meant: what such a
+    // service lets through for the sub-account was signed for the
+    // sub-account, not for the primary. (This service is not entered
+    // while it asks, so neither row can change under the question.)
+    //
+    // To clear it needs neither: the primary takes its name back from a
+    // sub-account that is held, and from one whose auth service says
+    // nothing any more.
+    //
+    // The bit and the number move in one write, by one, and the
+    // sub-account is told: what was signed for it before was signed for
+    // the other account it then was.
+    #[action]
+    fn setActAs(
+        child: AccountNumber,
+        enabled: bool,
+        expectedAuth: AccountNumber,
+        expectedSeq: u64,
+    ) {
+        check(
+            child.is_subaccount() && child.base().value != 0,
+            EXPECTED_SUB,
+        );
+        let primary = child.base();
+        check(get_sender() == primary, ONLY_PRIMARY);
+        let rows = AccountTable::read_write();
+        let Some(owner) = rows.get_index_pk().get(&primary) else {
+            abort_message(UNKNOWN_PRIMARY)
+        };
+        let Some(mut row) = rows.get_index_pk().get(&child) else {
+            abort_message(UNKNOWN_SUB)
+        };
+        check(
+            row.authService == expectedAuth && row.authSequence == expectedSeq,
+            STALE_AUTHORITY,
+        );
+        if (row.state & ACTS_AS_PRIMARY != 0) == enabled {
+            return;
+        }
+        if enabled {
+            check((owner.state | row.state) & HELD == 0, NOT_AVAILABLE);
+            check(
+                AuthWrapper::call_to(row.authService).canActAsSys(child, primary),
+                NOT_SUPPORTED,
+            );
+            row.state |= ACTS_AS_PRIMARY;
+        } else {
+            row.state &= !ACTS_AS_PRIMARY;
+        }
+        advance_auth_seq(&mut row);
+        rows.put(&row).unwrap();
+        auth_seq_moved(child);
     }
 
     // THE CODE AN ACCOUNT RUNS CHANGED, says `setcode`, which alone

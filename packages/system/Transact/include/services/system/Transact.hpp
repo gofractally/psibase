@@ -128,6 +128,14 @@ namespace SystemService
       // TODO: Return error message instead?
       void canAuthUserSys(psibase::AccountNumber user);
 
+      // TODO(cpp-catch-up): the Rust declaration of this interface
+      // (`auth_interface` of rust/psibase/src/services/transact.rs) has one
+      // more action, `canActAsSys(child, parent) -> bool`, by which the
+      // accounts service asks the auth service of a sub-account whether it
+      // takes it that the sub-account acts as its primary account
+      // (`accounts::setActAs`, gofractally/psibase#3612). No auth service
+      // has to have it: one that does not fails the call.
+
       /// Get the accounts this auth service delegates authority to for a sender.
       ///
       /// * `sender`: The account whose delegations are being queried.

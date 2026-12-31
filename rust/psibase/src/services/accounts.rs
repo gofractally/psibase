@@ -36,12 +36,14 @@ pub struct Account {
 pub const HELD: u8 = 1;
 
 /// The bit of [`Account::state`] that says a sub-account acts as its
-/// primary account. No action of the service sets it yet. What is kept of
-/// it already: a hold and its release leave it as it is, as naming the
-/// sub-account, `signOut` and `incAuthSeq` do; a new auth service
-/// (`setAuthServ`) and a change of the account's own code (`codeChanged`)
-/// clear it, in the write that moves `authSequence`, so that whoever set
-/// it has to set it again for what the account then is.
+/// primary account: an action of a transaction that the sub-account
+/// sends is run with the primary account as its sender (`transact`).
+/// Only the primary sets it and clears it (`setActAs`). A hold and its
+/// release leave it as it is, as naming the sub-account, `signOut` and
+/// `incAuthSeq` do; a new auth service (`setAuthServ`) and a change of
+/// the account's own code (`codeChanged`) clear it, in the write that
+/// moves `authSequence`, so that the primary has to set it again for
+/// what the account then is.
 pub const ACTS_AS_PRIMARY: u8 = 2;
 
 impl Account {
@@ -323,6 +325,40 @@ mod service {
     /// row, or another label).
     #[action]
     fn getSub(parent: AccountNumber, label: String) -> Option<AccountNumber> {
+        unimplemented!()
+    }
+
+    /// Lets the sub-account `child` act as its primary account
+    /// (`enabled`), or no more: bit 1 of the `state` of its row
+    /// ([`ACTS_AS_PRIMARY`](super::ACTS_AS_PRIMARY)). The sender is the
+    /// sub-account's primary account. `expectedAuth` and `expectedSeq`
+    /// are the auth service and the `authSequence` of the sub-account's
+    /// row as the sender read them: the bit is set, or cleared, for that
+    /// account and no other.
+    ///
+    /// Where the bit is as asked already, nothing is written. Otherwise
+    /// the bit and the sub-account's `authSequence`, which moves by one,
+    /// are written together, and the sub-account is told.
+    ///
+    /// To set it, neither account is held, and the sub-account's auth
+    /// service says that it takes this (`canActAsSys` of the auth
+    /// interface answers `true`; a service that does not have the action
+    /// fails the call). To clear it needs neither.
+    ///
+    /// Aborts, in this order: `expected subaccount`; `only primary may
+    /// manage subaccount`; `unknown primary account`; `unknown
+    /// subaccount`; `stale subaccount authority` (the row has another
+    /// auth service or another number than the sender named); and, to
+    /// set the bit: `delegation unavailable` (one of the two accounts is
+    /// held); `parent authority unsupported` (the auth service answered
+    /// `false`); and `auth sequence exhausted`.
+    #[action]
+    fn setActAs(
+        child: AccountNumber,
+        enabled: bool,
+        expectedAuth: AccountNumber,
+        expectedSeq: u64,
+    ) {
         unimplemented!()
     }
 

@@ -144,7 +144,8 @@ psibase_service_form(Accounts DEFAULT rust CRATE accounts-service PACKAGE Accoun
             "makes a sub-account whose primary has no row, which the Rust form refuses, and"
             "it adds to authSequence without a check where the Rust form refuses to wrap the"
             "number, and it has no action codeChanged, by which the Rust form of SetCode"
-            "tells it of every change of the code of an account")
+            "tells it of every change of the code of an account, and it has no action"
+            "setActAs, by which a primary account lets a sub-account act as it")
 
 psibase_service_form(AuthAny DEFAULT cpp CRATE auth-any-service PACKAGE AuthAny)
 
@@ -183,7 +184,10 @@ psibase_service_form(Transact DEFAULT rust CRATE transact-service PACKAGE Transa
             "would still send, and its runAs takes the base account of a held sub-account"
             "without asking, and it does not read the row of a sub-account that sends before"
             "and after it asks, where the Rust form refuses the action of a sub-account whose"
-            "row changed while its decider was asked")
+            "row changed while its decider was asked, and it runs every action as the account"
+            "that sent it, where the Rust form runs the action of a sub-account that acts as"
+            "its primary account as the primary and refuses it where the primary is held or"
+            "has no row and where it is an action of accounts or setcode or transact")
 
 psibase_service_form(VerifyBls DEFAULT rust CRATE verify-bls-service PACKAGE VerifyBls)
 
