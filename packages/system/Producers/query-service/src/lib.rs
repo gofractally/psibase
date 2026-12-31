@@ -6,8 +6,11 @@
 //! settings a decision changes, with their bounds; what an account says
 //! of its node; the accounts a decision froze.
 //!
-//! One GraphQL schema, served as pql and nothing else
-//! (`psibase::serve_pql`: `POST /pql`, `GET /pql-schema`).
+//! One GraphQL schema, served as pql (`psibase::serve_pql`: `POST /pql`,
+//! `GET /pql-schema`). Any other request is answered from the app's site
+//! folder (`psibase::serve_site`): each address of the page is the page.
+//! The addresses of queries (`/pql`, `/pql-schema`, `/graphql`) are never
+//! a page, whatever the method.
 //!
 //! WHO IS ANSWERED (default deny; a refusal is the field's error):
 //!
@@ -504,7 +507,15 @@ mod service {
             .iter()
             .any(|header| header.matches("X-Psibase-Via"));
         let user = if passed_on { None } else { user };
-        serve_pql(&request, &Query { user })
+        serve_pql(&request, &Query { user }).or_else(|| {
+            let target = request.target.to_string_lossy();
+            let path = target.split_once('?').map_or(&*target, |(path, _)| path);
+            // Safety: a query's address is never answered with the page.
+            if matches!(path, "/pql" | "/pql-schema" | "/graphql") {
+                return None;
+            }
+            serve_site(&request, "site")
+        })
     }
 }
 
