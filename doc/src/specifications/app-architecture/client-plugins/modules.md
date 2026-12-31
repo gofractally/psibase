@@ -83,10 +83,15 @@ modules can fill it, and have the module ended, in three ways:
   served, and the first answer for the 2049th ends the module.
 - By the items of a stream. Each item is an answer: a module whose one call is answered with
   more than 4096 items in one pass is ended by the module it asked.
-- By `held`. The host's `held` is said to the requester of a request, and to the requester
-  of each request above it (32 requesters at most), each time the callee refuses the request with
-  `needs-user` while its view is presented for that decision. A callee that refuses one
-  request so more than 4096 times in one pass has each of those requesters ended.
+- By `held`. It is said once for each time a request comes to wait for a person's decision:
+  to the requester of that request, and to the requester of each request above it that is
+  not held already (32 requesters at most). A callee that refuses one request with
+  `needs-user` again and again has nobody told again. But a callee's `present`, its
+  `needs-user` refusal and its `dismiss` are all handled inside the pass, so one call can be
+  answered `held` and then its answer in one pass, two of the count: a module that makes one
+  call for each request it serves can be ended by a sender of more than 2048 requests in one
+  pass, where its callee holds each. And a request above is said `held` anew for each
+  request below it that comes to wait after its last hold ended.
 
 The refusal a sender is handed is an answer to its own call and is counted as one, so a
 module that asks without end is ended by its own count. A

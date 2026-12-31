@@ -27,13 +27,15 @@
 //!   - by the items of a stream: a module whose one call is answered with
 //!     more than the figure of items in one pass is ended by the module it
 //!     asked (the case of the items, `fed`);
-//!   - by `held`, said to the requester of a request, and of each request
-//!     above it, each time the callee refuses the request with `needs-user`
-//!     while its view is presented for that decision (no case here).
+//!   - by `held`, said once for each time a request comes to wait for a
+//!     person's decision, to its requester and to the requester of each
+//!     request above it that is not held already: a call can so have two
+//!     answers in a pass, `held` and its answer (the cases of `held`:
+//!     `refused_for_a_decision`, `held_anew`).
 
 use psibase_broker::broker::MAX_IN_A_PASS;
 use psibase_broker::{Broker, ModuleIo};
-use psibase_client_plugin::envelope::{Envelope, CANCEL, ERROR, NEXT, OK, VIEWS};
+use psibase_client_plugin::envelope::{Envelope, CANCEL, ERROR, HELD, NEXT, OK, VIEWS};
 use psibase_client_plugin::{CONTRACT, CONTRACT_STREAMS};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -994,6 +996,156 @@ fn a_plugin_that_makes_two_calls_for_each_request_it_serves_is_ended_by_their_an
             ),
         ]
     );
+}
+
+/// What a plugin sends the host to have its own app's view presented for
+/// the decision `decision`, while it serves the request `serving`.
+fn present(decision: &str, serving: u64) -> Envelope {
+    Envelope {
+        body: psio::to_pssz(&("request".to_string(), decision.to_string())),
+        on_behalf_of: Some(serving),
+        ..message("host", "present", serving)
+    }
+}
+
+/// A plugin's refusal of the request `number`: the person has to decide
+/// first, in `app`'s view, under `decision`.
+fn needs_user(app: &str, decision: &str, number: u64) -> Envelope {
+    Envelope {
+        in_reply_to: Some(number),
+        method: ERROR.to_string(),
+        body: psio::to_pssz(&format!("needs-user: {app} {decision}: decide in its view")),
+        ..Envelope::default()
+    }
+}
+
+/// What a plugin sends the host when the decision `decision` is made.
+fn dismiss(decision: &str) -> Envelope {
+    Envelope {
+        body: psio::to_pssz(&(decision.to_string(),)),
+        ..message("host", "dismiss", 0)
+    }
+}
+
+/// An app's view asks its plugin (`shop`), which asks another app's plugin
+/// (`bank`) for it. `bank` has its own view presented for the decision and
+/// refuses the one request `n` times, in one delivery. What became of the
+/// two requesters above it, the plugin and the view: how often each was
+/// told `held`, whether each lives; and the log's lines.
+fn refused_for_a_decision(n: usize) -> ((usize, usize), (bool, bool), Vec<String>) {
+    let mut broker = Broker::new("alice", "c");
+    let (view, view_seen) = each(|e| match e.method.as_str() {
+        "poke" => vec![message("shop", "buy", 1)],
+        _ => vec![],
+    });
+    let (shop, shop_seen) = each(|e| match (e.method.as_str(), e.request) {
+        ("buy", number) if number != 0 => vec![Envelope {
+            on_behalf_of: Some(number),
+            ..message("bank", "pay", 1)
+        }],
+        _ => vec![],
+    });
+    let (bank, _) = each(move |e| match (e.method.as_str(), e.request) {
+        ("pay", number) if number != 0 => std::iter::once(present("r1", number))
+            .chain((0..n).map(|_| needs_user("bank", "r1", number)))
+            .collect(),
+        _ => vec![],
+    });
+    assert!(broker.add_plugin("bank", bank));
+    assert!(broker.add_plugin("shop", shop));
+    assert!(broker.add_view("shop", view));
+    poke(&mut broker, "shop/view");
+    (
+        (handed(&shop_seen, HELD), handed(&view_seen, HELD)),
+        (broker.has("shop"), broker.has("shop/view")),
+        of_a_pass(&broker),
+    )
+}
+
+/// `held` IS SAID ONCE WHILE A REQUEST WAITS, however often its callee
+/// refuses it for the decision: refused once, and refused one more time
+/// than the most in one pass, each requester above is told `held` once,
+/// and nobody is ended.
+#[test]
+fn a_request_refused_for_a_decision_more_often_than_the_most_has_each_requester_told_held_once() {
+    assert_eq!(
+        [1, MOST + 1].map(refused_for_a_decision),
+        [
+            ((1, 1), (true, true), vec![]),
+            ((1, 1), (true, true), vec![])
+        ]
+    );
+}
+
+/// An app's view asks its plugin (`shop`), which makes two calls for that
+/// one request, the second when the first is answered, to two other apps'
+/// plugins (`bank`, then `mint`). Each has its own view presented for a
+/// decision and refuses. When the host pokes it, `bank` says its decision
+/// is made and answers the request it is handed once more. How often the
+/// plugin and the view were told `held`: after the first pass, and after
+/// the pass in which `bank` answers and `mint` refuses.
+fn held_anew() -> ((usize, usize), (usize, usize)) {
+    let mut broker = Broker::new("alice", "c");
+    let (view, view_seen) = each(|e| match e.method.as_str() {
+        "poke" => vec![message("shop", "buy", 1)],
+        _ => vec![],
+    });
+    let mut serving = 0;
+    let (shop, shop_seen) = each(
+        move |e| match (e.method.as_str(), e.request, e.in_reply_to) {
+            ("buy", number, None) if number != 0 => {
+                serving = number;
+                vec![Envelope {
+                    on_behalf_of: Some(serving),
+                    ..message("bank", "pay", 1)
+                }]
+            }
+            (OK, _, Some(1)) => vec![Envelope {
+                on_behalf_of: Some(serving),
+                ..message("mint", "coin", 2)
+            }],
+            _ => vec![],
+        },
+    );
+    let mut asked = false;
+    let (bank, _) = each(move |e| match (e.method.as_str(), e.request) {
+        ("poke", _) => vec![dismiss("r1")],
+        ("pay", number) if number != 0 && !asked => {
+            asked = true;
+            vec![present("r1", number), needs_user("bank", "r1", number)]
+        }
+        ("pay", number) if number != 0 => vec![Envelope {
+            in_reply_to: Some(number),
+            method: OK.to_string(),
+            ..Envelope::default()
+        }],
+        _ => vec![],
+    });
+    let (mint, _) = each(|e| match (e.method.as_str(), e.request) {
+        ("coin", number) if number != 0 => {
+            vec![present("r2", number), needs_user("mint", "r2", number)]
+        }
+        _ => vec![],
+    });
+    assert!(broker.add_plugin("bank", bank));
+    assert!(broker.add_plugin("mint", mint));
+    assert!(broker.add_plugin("shop", shop));
+    assert!(broker.add_view("shop", view));
+    let told = || (handed(&shop_seen, HELD), handed(&view_seen, HELD));
+    poke(&mut broker, "shop/view");
+    let at_the_first = told();
+    poke(&mut broker, "bank");
+    (at_the_first, told())
+}
+
+/// A REQUEST THAT WENT ON AND COMES TO WAIT ANEW IS SAID `held` ANEW. The
+/// view's one request waits for a first decision: the view and the plugin
+/// are told once each. That decision made, the plugin's second call for
+/// the same request waits for another: the plugin is told for that call,
+/// and the view is told again for its request.
+#[test]
+fn a_request_that_went_on_and_comes_to_wait_for_another_decision_is_said_held_again() {
+    assert_eq!(held_anew(), ((1, 1), (2, 2)));
 }
 
 /// A module that says nothing and fails the delivery of the `at`th

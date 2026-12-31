@@ -392,12 +392,17 @@ pub const MAX_LOAD_WAITS: usize = 64;
 ///   - BY THE ITEMS OF A STREAM: each item is an answer, so a module whose
 ///     one call is answered with more than the figure of items in one pass
 ///     is ended by the module it asked;
-///   - BY `held`: it is said to the requester of a request, and to the
-///     requester of each request above it, each time the callee refuses
-///     the request with `needs-user` while its view is presented for that
-///     decision (`hold`). A callee that refuses one request so
-///     more than the figure of times in one pass has each of those
-///     requesters ended.
+///   - BY `held`: it is said once for each time a request comes to wait
+///     for a person's decision, to the requester of that request and to
+///     the requester of each request above it that is not held already
+///     (`hold`). A callee's `present`, its `needs-user` refusal and its
+///     `dismiss` are all handled inside the pass, so one call can be
+///     answered `held` and then its answer in one pass, two of the count:
+///     a module that makes one call for each request it serves can so be
+///     ended by a sender of more than half the figure of requests in one
+///     pass, where its callee holds each. And a request above is said
+///     `held` anew for each request below it that comes to wait after its
+///     last hold ended.
 /// A module that was ended so is not started again in that pass, and none
 /// is started at an address whose BEGUN is at the figure: its login could
 /// not be handed. So a pass ends whatever modules send each other. A
@@ -2049,6 +2054,12 @@ impl Broker {
     /// decision may take, and each requester that is a module is told
     /// (`held`), so that its own clock stops too. They are timed again
     /// when the presentation ends ([`Broker::end_presentation`]).
+    ///
+    /// `held` IS SAID ONCE FOR EACH TIME A REQUEST COMES TO WAIT: a
+    /// requester whose request is held already is not told again, however
+    /// often the callee refuses, and whatever else below it comes to wait
+    /// meanwhile. A request that went on (`unhold`) and comes to wait
+    /// anew is said `held` anew.
     fn hold(&mut self, id: u64, deadline: u64) {
         let mut at = Some(id);
         let mut told = Vec::new();
@@ -2059,12 +2070,13 @@ impl Broker {
             if pending.deadline != 0 {
                 pending.deadline = pending.deadline.max(deadline);
             }
-            pending.held = true;
-            told.push((
-                pending.requester.clone(),
-                pending.requester_instance,
-                pending.local,
-            ));
+            if !std::mem::replace(&mut pending.held, true) {
+                told.push((
+                    pending.requester.clone(),
+                    pending.requester_instance,
+                    pending.local,
+                ));
+            }
             at = pending.parent;
         }
         for (requester, instance, local) in told {
