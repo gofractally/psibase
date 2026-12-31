@@ -13,7 +13,7 @@ import { ERASABLE, IMPORTED, type KeyRef, Keys, VaultError } from "./core";
 import { type Epochs, grantOf, wipeGrant } from "./enter/kept";
 import { requestForNoKey } from "./enter/request";
 import { signedTicket } from "./enter/ticket";
-import { accountNumber } from "./derive";
+import { accountNumber, nameFault, pathFault, suiteFault } from "./derive";
 import { type KeyStoreOp, bytesOf, keyStoreOp } from "./keystore";
 import { WALLET_FIELDS } from "./keystore-wire";
 import { chainId, createErasable, keysOf, ownStateOf, ticketFor } from "./session";
@@ -79,9 +79,18 @@ const hasMembers = (value: unknown): boolean => typeof value === "object" && val
  * THAT NAMES NO KEY IS REFUSED HERE, in these words: none, what has no members, or a key whose sub-seed's name is no
  * text (so `{}` and `[]`). A key is named by its sub-seed first: where that name is no text, no grant is opened and
  * the vault's keys are not made.
+ *
+ * AND WHAT NAMES A KEY IS HELD TO ITS RULES HERE, each refused `invalid-input` in the sentence the rule has where a
+ * key is made (derive.ts): the sub-seed's name is 1 to 32 bytes, the suite is one of the two words, and the path is a
+ * list of at most 32 numbers of 32 bits. So none of these gets as far as a grant or the vault's keys.
+ * (AN IMPORTED PHRASE'S NAME IS NOT HELD TO THE NAME'S RULE: no sub-seed is made from it. It is looked up as it is
+ * written, among names that were taken by their length as text, at most 32, which may be more than 32 bytes:
+ * session.ts `importPhrase`.)
  */
 const refOf = (wire: WireRef): KeyRef => {
     if (!hasMembers(wire) || typeof wire.seed !== "string") throw new VaultError("invalid-input", "the key is not named");
+    const fault = (wire.seed.startsWith(IMPORTED) ? undefined : nameFault(wire.seed)) ?? suiteFault(wire.suite) ?? pathFault(wire.path);
+    if (fault !== undefined) throw new VaultError("invalid-input", fault);
     return {
         seed: wire.seed,
         suite: wire.suite,
