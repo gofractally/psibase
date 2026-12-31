@@ -39,7 +39,24 @@ use crate::{
     new_account_owned_action, preapprove_action, reg_server, AccountNumber, Action, ServiceWrapper,
     Subaccount,
 };
-use std::collections::BTreeMap;
+use serde::de::{DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use std::collections::{BTreeMap, BTreeSet};
+
+// Mirror: the four constants of these names in rust/app-reader/src/lib.rs,
+// to which the reader of `app.toml` holds the `psibase.json` it writes.
+// A test here holds each to the reader's source line.
+
+/// The most install steps an app has.
+pub const MOST_STEPS: usize = 16;
+/// The most bytes one install step comes to as a build writes it in
+/// `psibase.json`, from its opening brace to its closing one, however
+/// the file at hand is spaced.
+pub const MOST_STEP_BYTES: usize = 4096;
+/// The most lists and tables, one inside another, among the arguments of
+/// an install step.
+pub const MOST_NESTING: usize = 8;
+/// The most bytes a `psibase.json` is: what the App Store reads of one.
+pub const MOST_MANIFEST_BYTES: usize = 16 * 1024;
 
 /// Where an app folder's code is: by where it runs, on the chain.
 pub const SERVER_FOLDER: &str = "server";
@@ -144,7 +161,9 @@ pub struct AppInstallStep {
     pub service: String,
     /// The action's method, by its name.
     pub method: String,
-    /// The action's arguments by name.
+    /// The action's arguments by name: each a text, a whole number under
+    /// 2^53 either side of nought, true or false, or a list or a table of
+    /// those.
     #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
     pub arguments: serde_json::Map<String, serde_json::Value>,
 }
@@ -179,11 +198,330 @@ pub struct AppManifest {
     pub install: Vec<AppInstallStep>,
 }
 
+/// A value of `psibase.json` as it is written. The typed reading alone
+/// does not show it: a map keeps the last of two members with one name,
+/// a list is read as members in their order, and a number too far from
+/// nought is rounded.
+enum Written {
+    Null,
+    TextOrBool,
+    Whole(u64),
+    OtherNumber(f64),
+    List(Vec<Written>),
+    Table(Vec<(String, Written)>),
+    Deeper,
+}
+
+/// Safety: lists and tables inside this many others are passed over
+/// unread ([`Written::Deeper`]), so the stack a file takes to read is
+/// bounded whatever it holds. A `psibase.json` goes less deep.
+const READ_DEEP: usize = 32;
+const _: () = assert!(READ_DEEP > 3 + MOST_NESTING);
+
+struct Inside(usize);
+
+impl<'de> serde::Deserialize<'de> for Written {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Written, D::Error> {
+        Inside(0).deserialize(from)
+    }
+}
+
+impl<'de> DeserializeSeed<'de> for Inside {
+    type Value = Written;
+
+    fn deserialize<D: serde::Deserializer<'de>>(self, from: D) -> Result<Written, D::Error> {
+        from.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Inside {
+    type Value = Written;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("a JSON value")
+    }
+
+    fn visit_unit<E>(self) -> Result<Written, E> {
+        Ok(Written::Null)
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<Written, E> {
+        Ok(Written::TextOrBool)
+    }
+
+    fn visit_str<E>(self, _: &str) -> Result<Written, E> {
+        Ok(Written::TextOrBool)
+    }
+
+    fn visit_u64<E>(self, whole: u64) -> Result<Written, E> {
+        Ok(Written::Whole(whole))
+    }
+
+    fn visit_i64<E>(self, whole: i64) -> Result<Written, E> {
+        Ok(Written::Whole(whole.unsigned_abs()))
+    }
+
+    fn visit_f64<E>(self, number: f64) -> Result<Written, E> {
+        Ok(Written::OtherNumber(number))
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut list: A) -> Result<Written, A::Error> {
+        if self.0 == READ_DEEP {
+            while list.next_element::<IgnoredAny>()?.is_some() {}
+            return Ok(Written::Deeper);
+        }
+        let mut entries = Vec::new();
+        while let Some(entry) = list.next_element_seed(Inside(self.0 + 1))? {
+            entries.push(entry);
+        }
+        Ok(Written::List(entries))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut table: A) -> Result<Written, A::Error> {
+        if self.0 == READ_DEEP {
+            while table.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+            return Ok(Written::Deeper);
+        }
+        let mut members = Vec::new();
+        while let Some(name) = table.next_key::<String>()? {
+            members.push((name, table.next_value_seed(Inside(self.0 + 1))?));
+        }
+        Ok(Written::Table(members))
+    }
+}
+
+impl Written {
+    fn members(&self, place: &str) -> Result<&[(String, Written)], anyhow::Error> {
+        match self {
+            Written::Table(members) => Ok(members),
+            Written::List(_) => Err(anyhow::anyhow!(
+                "{APP_MANIFEST}: {place} is written as a list ([...]), not as members by name ({{...}})"
+            )),
+            _ => Ok(&[]),
+        }
+    }
+
+    fn held(&self) -> Result<(), anyhow::Error> {
+        let top = self.members("the file")?;
+        written_once(top, "")?;
+        for (name, value) in top {
+            match (name.as_str(), value) {
+                ("code", Written::Table(files)) => written_once(files, "code: ")?,
+                ("site", _) => written_once(value.members("site")?, "site: ")?,
+                ("dependencies", Written::Table(services)) => {
+                    written_once(services, "dependencies: ")?;
+                    for (account, dependency) in services {
+                        let place = format!("dependencies: {account:?}");
+                        written_once(dependency.members(&place)?, &format!("{place}: "))?;
+                    }
+                }
+                ("install", Written::List(steps)) => {
+                    for (before, step) in steps.iter().enumerate() {
+                        let place = format!("install: step {}", before + 1);
+                        let said = step.members(&place)?;
+                        written_once(said, &format!("{place}: "))?;
+                        if let Some((_, arguments)) =
+                            said.iter().find(|(name, _)| name == "arguments")
+                        {
+                            let place = format!("{place}: arguments");
+                            let arguments = arguments.members(&place)?;
+                            written_once(arguments, &format!("{place}: "))?;
+                            for (name, argument) in arguments {
+                                let place = format!("{place}: {name:?}");
+                                argument.said_by_a_step(0, &place, &place)?;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Mirror: `argument` and `may_nest` of rust/app-reader/src/lib.rs,
+    /// which say what a build writes among a step's arguments.
+    fn said_by_a_step(
+        &self,
+        inside: usize,
+        argument: &str,
+        place: &str,
+    ) -> Result<(), anyhow::Error> {
+        let holds = |what: &str| Err(anyhow::anyhow!("{APP_MANIFEST}: {place} holds {what}"));
+        let deeper = || {
+            Err(anyhow::anyhow!(
+                "{APP_MANIFEST}: {argument} holds lists and tables more than {MOST_NESTING} deep"
+            ))
+        };
+        match self {
+            Written::TextOrBool => Ok(()),
+            Written::Whole(whole) if *whole < 1 << 53 => Ok(()),
+            Written::OtherNumber(number) if number.abs() < (1u64 << 53) as f64 => holds("a number written with a fraction, with an exponent or as -0, which a step does not say as such: write a whole number in digits alone, and any other number as a text in quotes"),
+            Written::Whole(_) | Written::OtherNumber(_) => holds("a whole number of 2^53 or more either side of nought, which a script that reads psibase.json cannot hold: write it as a text in quotes"),
+            Written::Null => holds("null, which a step does not say: an argument is a text, a whole number, true or false, or a list or a table of those"),
+            Written::Deeper => deeper(),
+            Written::List(_) | Written::Table(_) if inside >= MOST_NESTING => deeper(),
+            Written::List(entries) => entries.iter().enumerate().try_for_each(|(before, entry)| {
+                let place = format!("{place}: entry {}", before + 1);
+                entry.said_by_a_step(inside + 1, argument, &place)
+            }),
+            Written::Table(members) => {
+                written_once(members, &format!("{place}: "))?;
+                members.iter().try_for_each(|(name, member)| {
+                    let place = format!("{place}: {name:?}");
+                    member.said_by_a_step(inside + 1, argument, &place)
+                })
+            }
+        }
+    }
+}
+
+fn written_once(members: &[(String, Written)], place: &str) -> Result<(), anyhow::Error> {
+    let mut names = BTreeSet::new();
+    for (name, _) in members {
+        if !names.insert(name) {
+            return Err(anyhow::anyhow!(
+                "{APP_MANIFEST}: {place}{name:?} is written twice"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// How many levels in a step stands in `psibase.json`: the file, its
+/// `install`.
+const STEP_LEVEL: usize = 2;
+
+/// Mirror: `step_bytes`, `said`, `write` and `quoted` of
+/// rust/app-reader/src/manifest.rs. The reader measures a step by this
+/// text, so the two write a step alike, byte for byte.
+fn step_as_built(step: &AppInstallStep) -> String {
+    let level = "    ".repeat(STEP_LEVEL + 1);
+    let mut out = format!("{{\n{level}\"service\": ");
+    write_text(&step.service, &mut out);
+    out.push_str(&format!(",\n{level}\"method\": "));
+    write_text(&step.method, &mut out);
+    if !step.arguments.is_empty() {
+        out.push_str(&format!(",\n{level}\"arguments\": "));
+        write_members(&step.arguments, STEP_LEVEL + 1, &mut out);
+    }
+    out.push_str(&format!("\n{}}}", "    ".repeat(STEP_LEVEL)));
+    out
+}
+
+fn write_value(value: &serde_json::Value, depth: usize, out: &mut String) {
+    use serde_json::Value;
+    match value {
+        Value::String(text) => write_text(text, out),
+        Value::Bool(yes) => out.push_str(if *yes { "true" } else { "false" }),
+        Value::Number(_) | Value::Null => out.push_str(&value.to_string()),
+        Value::Array(values) if values.is_empty() => out.push_str("[]"),
+        Value::Array(values) => {
+            out.push_str("[\n");
+            for (at, value) in values.iter().enumerate() {
+                out.push_str(&"    ".repeat(depth + 1));
+                write_value(value, depth + 1, out);
+                out.push_str(if at + 1 < values.len() { ",\n" } else { "\n" });
+            }
+            out.push_str(&"    ".repeat(depth));
+            out.push(']');
+        }
+        Value::Object(members) => write_members(members, depth, out),
+    }
+}
+
+fn write_members(
+    members: &serde_json::Map<String, serde_json::Value>,
+    depth: usize,
+    out: &mut String,
+) {
+    if members.is_empty() {
+        return out.push_str("{}");
+    }
+    out.push_str("{\n");
+    for (at, (name, member)) in members.iter().enumerate() {
+        out.push_str(&"    ".repeat(depth + 1));
+        write_text(name, out);
+        out.push_str(": ");
+        write_value(member, depth + 1, out);
+        out.push_str(if at + 1 < members.len() { ",\n" } else { "\n" });
+    }
+    out.push_str(&"    ".repeat(depth));
+    out.push('}');
+}
+
+/// Mirror: `quoted` of rust/app-reader/src/manifest.rs, by which a build
+/// writes a text, and a member's name, in `psibase.json`
+/// (packages/user/Ipfs/APP.md, "`psibase.json`, byte for byte"). In a
+/// text a quote and a backslash have a backslash before them; a line
+/// break, a carriage return and a tab are `\n`, `\r` and `\t`; every
+/// other control character (U+0000 to U+001F, so U+0008 and U+000C too,
+/// and U+007F to U+009F), the separators U+2028 and U+2029, and a
+/// character that turns the reading order (U+061C, U+200E, U+200F,
+/// U+202A to U+202E, U+2066 to U+2069) are `\u` and four hex digits in
+/// lower case; every other character is written as it is, one beyond
+/// U+FFFF too. A stock JSON writer writes other bytes (`\b` and `\f`,
+/// and U+007F and up as they are), so a step is not measured by one.
+fn write_text(text: &str, out: &mut String) {
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if moves(c) => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+/// Mirror: `moves` of rust/app-reader/src/lib.rs: the characters that a
+/// build writes as their numbers.
+fn moves(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{061c}'
+                | '\u{200e}'
+                | '\u{200f}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2066}'..='\u{2069}'
+        )
+}
+
 impl AppManifest {
     /// Reads and checks a `psibase.json`.
+    ///
+    /// A file can be written by hand, so it is held to what a build
+    /// writes. It is at most [`MOST_MANIFEST_BYTES`] bytes. No member is
+    /// written twice, anywhere in it. The file, `site`, a dependency and
+    /// an install step are each written as members by name, never as a
+    /// list. There are at most [`MOST_STEPS`] install steps, each at most
+    /// [`MOST_STEP_BYTES`] bytes as a build writes it. A step's `method`
+    /// is a method's name, not the `#` spelling of its number. A step
+    /// sent to the app's own account, or to a sub-account of it, is sent
+    /// to an account that `code` names a file for. An argument of a step
+    /// is a text, a whole number under 2^53 either side of nought, true
+    /// or false, or a list or a table of those, at most [`MOST_NESTING`]
+    /// one inside another.
     pub fn parse(text: &str) -> Result<AppManifest, anyhow::Error> {
+        if text.len() > MOST_MANIFEST_BYTES {
+            return Err(anyhow::anyhow!(
+                "{APP_MANIFEST}: it is {} bytes, and a {APP_MANIFEST} is at most {MOST_MANIFEST_BYTES}",
+                text.len()
+            ));
+        }
+        serde_json::from_str::<Written>(text)
+            .map_err(|e| anyhow::anyhow!("{APP_MANIFEST}: {e}"))?
+            .held()?;
         let manifest: AppManifest =
             serde_json::from_str(text).map_err(|e| anyhow::anyhow!("{APP_MANIFEST}: {e}"))?;
+        let mut app = None;
         if let Some(account) = &manifest.account {
             let name = account.parse::<crate::AccountName>().map_err(|_| {
                 anyhow::anyhow!("{APP_MANIFEST}: account: {account:?} is not an account name")
@@ -191,6 +529,7 @@ impl AppManifest {
             if name.number().is_subaccount() {
                 return Err(anyhow::anyhow!("{APP_MANIFEST}: account: the app's account is a primary account, not {account}"));
             }
+            app = Some(name.number());
         }
         // (the file that is said to be each account's code, so far)
         let mut said: BTreeMap<u8, &String> = BTreeMap::new();
@@ -245,16 +584,35 @@ impl AppManifest {
         if manifest.account.is_none() && !manifest.install.is_empty() {
             return Err(anyhow::anyhow!("{APP_MANIFEST}: an app with install steps says which account sends them (\"account\")"));
         }
+        if manifest.install.len() > MOST_STEPS {
+            return Err(anyhow::anyhow!(
+                "{APP_MANIFEST}: install: step {} is one more than an app has: at most {MOST_STEPS} install steps",
+                MOST_STEPS + 1
+            ));
+        }
         for (before, step) in manifest.install.iter().enumerate() {
             let at = before + 1;
+            let bytes = step_as_built(step).len();
+            if bytes > MOST_STEP_BYTES {
+                return Err(anyhow::anyhow!("{APP_MANIFEST}: install: step {at} comes to {bytes} bytes as a build writes it, and a step is at most {MOST_STEP_BYTES}"));
+            }
             let AppInstallStep {
                 service, method, ..
             } = step;
-            service.parse::<crate::AccountName>().map_err(|_| {
+            let to = service.parse::<crate::AccountName>().map_err(|_| {
                 anyhow::anyhow!("{APP_MANIFEST}: install: step {at} is sent to {service:?}, which is not an account name")
             })?;
-            if method.is_empty() || method.parse::<crate::MethodNumber>().is_err() {
+            if method.is_empty()
+                || method.starts_with('#')
+                || method.parse::<crate::MethodNumber>().is_err()
+            {
                 return Err(anyhow::anyhow!("{APP_MANIFEST}: install: step {at} sends {method:?}, which is not a method's name"));
+            }
+            // Mirror: the reader of app.toml refuses the same step
+            // (rust/app-reader/src/lib.rs, where it reads the steps).
+            let (primary, sub) = to.number().split();
+            if Some(primary) == app && !said.contains_key(&sub.0) {
+                return Err(anyhow::anyhow!("{APP_MANIFEST}: install: step {at} is sent to {service}, an account of this app, and \"code\" names no file as that account's code"));
             }
         }
         Ok(manifest)
@@ -262,12 +620,28 @@ impl AppManifest {
 
     /// What a deploy says of the install steps, where the app has any.
     pub fn install_note(&self) -> Option<String> {
-        (!self.install.is_empty()).then(|| {
-            format!(
-                "{} install steps are listed in {APP_MANIFEST}; a deploy does not run them yet",
-                self.install.len()
-            )
-        })
+        match self.install.len() {
+            0 => None,
+            1 => Some(format!(
+                "1 install step is listed in {APP_MANIFEST}; a deploy does not run it yet"
+            )),
+            steps => Some(format!(
+                "{steps} install steps are listed in {APP_MANIFEST}; a deploy does not run them yet"
+            )),
+        }
+    }
+
+    /// What a deploy says of the dependencies, where the app lists any.
+    pub fn dependencies_note(&self) -> Option<String> {
+        match self.dependencies.len() {
+            0 => None,
+            1 => Some(format!(
+                "1 dependency is listed in {APP_MANIFEST}; nothing checks it yet"
+            )),
+            listed => Some(format!(
+                "{listed} dependencies are listed in {APP_MANIFEST}; nothing checks them yet"
+            )),
+        }
     }
 
     /// The code files: the sub-account number (0: the account itself; 1:
@@ -577,8 +951,12 @@ mod tests {
         assert!(fault(r#"{"dependencies":{"tokens":{"schema":"xyz"}}}"#).contains("sha-256 in hex"));
     }
 
-    // Mirror: rust/app-reader/tests/install.rs holds the build to writing
-    // this text (`the_manifest_says_the_steps_last_and_in_order`).
+    // Mirror: byte for byte, a text that the reader of app.toml is held
+    // to writing by its own test (rust/app-reader/tests/install.rs,
+    // `the_manifest_says_the_steps_last_and_in_order`). The test
+    // `the_copy_of_what_a_build_writes_is_what_the_readers_test_expects`
+    // holds this copy to that file: when it goes red, copy the reader's
+    // new expected text here.
     const WITH_STEPS: &str = r#"{
     "account": "chat",
     "code": {
@@ -598,7 +976,7 @@ mod tests {
             "method": "init"
         },
         {
-            "service": "chat+1",
+            "service": "rooms+1",
             "method": "say",
             "arguments": {
                 "words": [
@@ -616,6 +994,109 @@ mod tests {
     ]
 }
 "#;
+
+    const READERS_TEST: &str = include_str!("../../app-reader/tests/install.rs");
+
+    #[test]
+    fn the_copy_of_what_a_build_writes_is_what_the_readers_test_expects() {
+        assert!(
+            READERS_TEST.contains(&format!("r#\"{WITH_STEPS}\"#")),
+            "WITH_STEPS is not, byte for byte, a whole text that rust/app-reader/tests/install.rs expects the reader of app.toml to write (the_manifest_says_the_steps_last_and_in_order). Copy the reader's expected text into WITH_STEPS, and hold the tests that read WITH_STEPS to the new text"
+        );
+    }
+
+    const READER: &str = include_str!("../../app-reader/src/lib.rs");
+
+    /// The number that the source of the reader of app.toml says for one
+    /// of its mosts.
+    fn most_said_by(source: &str, name: &str) -> usize {
+        let begins = format!("pub const {name}: usize = ");
+        let said = source
+            .lines()
+            .find_map(|line| line.strip_prefix(&begins))
+            .and_then(|rest| rest.strip_suffix(';'))
+            .unwrap_or_else(|| panic!("rust/app-reader/src/lib.rs has no line `{begins}<number>;`. AppManifest::parse holds psibase.json to the reader's {name}, and this test reads it from that line: if the reader renamed it or changed its type, read it here as the reader now says it"));
+        said.split('*')
+            .map(|factor| {
+                factor.trim().replace('_', "").parse::<usize>().unwrap_or_else(|_| panic!("rust/app-reader/src/lib.rs says {name} is `{said}`, which this test cannot read: it reads a whole number or a product of whole numbers (16 * 1024). Make this test read what the reader now says"))
+            })
+            .product()
+    }
+
+    #[test]
+    fn the_mosts_are_those_of_the_reader_of_app_toml() {
+        for (name, most) in [
+            ("MOST_STEPS", MOST_STEPS),
+            ("MOST_STEP_BYTES", MOST_STEP_BYTES),
+            ("MOST_NESTING", MOST_NESTING),
+            ("MOST_MANIFEST_BYTES", MOST_MANIFEST_BYTES),
+        ] {
+            assert_eq!(
+                most,
+                most_said_by(READER, name),
+                "{name} of rust/psibase/src/app_folder.rs is not the reader's (rust/app-reader/src/lib.rs): a psibase.json written by hand is held to what a build writes. Set the one here to the reader's"
+            );
+        }
+    }
+
+    #[test]
+    fn a_most_of_the_reader_is_read_as_a_product_of_whole_numbers() {
+        let said = |number: &str| {
+            most_said_by(
+                &format!("/// The most.\npub const MOST: usize = {number};\n"),
+                "MOST",
+            )
+        };
+        assert_eq!(said("16"), 16);
+        assert_eq!(said("16 * 1024"), 16_384);
+        assert_eq!(said("16_384"), 16_384);
+    }
+
+    #[test]
+    #[should_panic(expected = "has no line `pub const MOST_STEPS: usize = <number>;`")]
+    fn a_most_the_reader_no_longer_says_so_is_told_loudly() {
+        most_said_by("pub const MOST_STEPS: u32 = 16;\n", "MOST_STEPS");
+    }
+
+    #[test]
+    #[should_panic(expected = "says MOST_STEPS is `LIMIT + 1`, which this test cannot read")]
+    fn a_most_that_cannot_be_read_is_told_loudly() {
+        most_said_by("pub const MOST_STEPS: usize = LIMIT + 1;\n", "MOST_STEPS");
+    }
+
+    fn refused(text: &str) -> String {
+        AppManifest::parse(text).unwrap_err().to_string()
+    }
+
+    /// Holds each text to the refusal it is to get, and names every text
+    /// that gets another or none, not the first alone.
+    fn each_is_refused(cases: &[(String, String)]) {
+        let wrong: Vec<String> = cases
+            .iter()
+            .filter_map(|(text, said)| {
+                let told = match AppManifest::parse(text) {
+                    Ok(_) => "(nothing: it is taken)".to_string(),
+                    Err(fault) => fault.to_string(),
+                };
+                (told != *said).then(|| format!("{text}\n    is told: {told}\n    and not: {said}"))
+            })
+            .collect();
+        assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    }
+
+    /// The manifest of `chat`, an app with a service, and these install
+    /// steps.
+    fn with_steps(steps: &str) -> String {
+        format!(r#"{{"account":"chat","code":{{"server/chat.wasm":""}},"install":[{steps}]}}"#)
+    }
+
+    /// That manifest with one step, which sends `init` to `chat` with
+    /// these arguments.
+    fn with_arguments(arguments: &str) -> String {
+        with_steps(&format!(
+            r#"{{"service":"chat","method":"init","arguments":{arguments}}}"#
+        ))
+    }
 
     #[test]
     fn install_steps_are_read_in_order_as_the_build_writes_them() {
@@ -636,13 +1117,22 @@ mod tests {
             [
                 ("chat", "init", "{}".to_string()),
                 (
-                    "chat+1",
+                    "rooms+1",
                     "say",
                     r#"{"words":["a \"b\"","c"],"times":2,"loud":false,"to":{"room":"everyone"},"none":[]}"#
                         .to_string()
                 ),
             ]
         );
+        // Each step is measured by the text the build wrote for it.
+        for step in &manifest.install {
+            let built = step_as_built(step);
+            assert_eq!(
+                WITH_STEPS.matches(&format!("        {built}")).count(),
+                1,
+                "{built}"
+            );
+        }
         assert_eq!(
             manifest.install_note().as_deref(),
             Some("2 install steps are listed in psibase.json; a deploy does not run them yet")
@@ -659,22 +1149,55 @@ mod tests {
     }
 
     #[test]
-    fn an_install_step_that_is_not_one_is_refused_in_words() {
-        let fault = |text: &str| AppManifest::parse(text).unwrap_err().to_string();
-        let steps = |steps: &str| format!(r#"{{"account":"chat","install":[{steps}]}}"#);
+    fn a_deploys_notes_say_one_as_one_and_more_as_many() {
+        let one = AppManifest::parse(&with_steps(r#"{"service":"chat","method":"init"}"#)).unwrap();
         assert_eq!(
-            fault(&steps(
+            one.install_note().as_deref(),
+            Some("1 install step is listed in psibase.json; a deploy does not run it yet")
+        );
+        let dependencies = |listed: &str| {
+            AppManifest::parse(&format!(r#"{{"dependencies":{{{listed}}}}}"#))
+                .unwrap()
+                .dependencies_note()
+        };
+        assert_eq!(dependencies(""), None);
+        assert_eq!(
+            dependencies(r#""tokens":{}"#).as_deref(),
+            Some("1 dependency is listed in psibase.json; nothing checks it yet")
+        );
+        assert_eq!(
+            dependencies(r#""tokens":{},"ipfs":{}"#).as_deref(),
+            Some("2 dependencies are listed in psibase.json; nothing checks them yet")
+        );
+    }
+
+    #[test]
+    fn an_install_step_that_is_not_one_is_refused_in_words() {
+        assert_eq!(
+            refused(&with_steps(
                 r#"{"service":"chat","method":"init"},{"service":"To Do","method":"init"}"#
             )),
             "psibase.json: install: step 2 is sent to \"To Do\", which is not an account name"
         );
         assert_eq!(
-            fault(&steps(r##"{"service":"#ozfpdizuzqoya","method":"init"}"##)),
+            refused(&with_steps(r##"{"service":"#ozfpdizuzqoya","method":"init"}"##)),
             "psibase.json: install: step 1 is sent to \"#ozfpdizuzqoya\", which is not an account name"
         );
-        for method in ["", "bad name", "init()"] {
+        // (no sub-account is written so: the reader of app.toml refuses a
+        // step to these as well, in words of its own)
+        for service in ["chat+", "chat+04"] {
             assert_eq!(
-                fault(&steps(&format!(
+                refused(&with_steps(&format!(
+                    r#"{{"service":"{service}","method":"init"}}"#
+                ))),
+                format!("psibase.json: install: step 1 is sent to {service:?}, which is not an account name")
+            );
+        }
+        // (the last is the `#` spelling of a method's number, which names
+        // a method everywhere else)
+        for method in ["", "bad name", "init()", "#kujdx34aymc3w"] {
+            assert_eq!(
+                refused(&with_steps(&format!(
                     r#"{{"service":"chat","method":"{method}"}}"#
                 ))),
                 format!(
@@ -682,25 +1205,503 @@ mod tests {
                 )
             );
         }
+        // The name that number is of is a method's name, long as it is.
+        let long = "someVeryLongMethodNameThatHashes";
+        assert_eq!(method(long).to_string(), "#kujdx34aymc3w");
+        assert_eq!(
+            AppManifest::parse(&with_steps(&format!(
+                r#"{{"service":"chat","method":"{long}"}}"#
+            )))
+            .unwrap()
+            .install[0]
+                .method,
+            long
+        );
         assert!(
-            fault(&steps(
+            refused(&with_steps(
                 r#"{"service":"chat","method":"init","sender":"alice"}"#
             ))
             .contains("unknown field `sender`"),
             "no step names its sender"
         );
-        assert!(fault(&steps(r#"{"service":"chat"}"#)).contains("missing field `method`"));
-        assert!(fault(&steps(r#"{"method":"init"}"#)).contains("missing field `service`"));
-        assert!(fault(&steps(
-            r#"{"service":"chat","method":"init","arguments":["everyone"]}"#
-        ))
-        .starts_with("psibase.json: "));
-        assert!(fault(r#"{"account":"chat","install":{"method":"init"}}"#)
-            .starts_with("psibase.json: "));
+        assert!(refused(&with_steps(r#"{"service":"chat"}"#)).contains("missing field `method`"));
+        assert!(refused(&with_steps(r#"{"method":"init"}"#)).contains("missing field `service`"));
         assert_eq!(
-            fault(r#"{"install":[{"service":"chat","method":"init"}]}"#),
+            refused(&with_steps(
+                r#"{"service":"chat","method":"init","arguments":["everyone"]}"#
+            )),
+            "psibase.json: install: step 1: arguments is written as a list ([...]), not as members by name ({...})"
+        );
+        assert_eq!(
+            refused(r#"{"account":"chat","install":{"method":"init"}}"#),
+            "psibase.json: invalid type: map, expected a sequence at line 1 column 28"
+        );
+        assert_eq!(
+            refused(r#"{"install":[{"service":"chat","method":"init"}]}"#),
             "psibase.json: an app with install steps says which account sends them (\"account\")"
         );
+    }
+
+    #[test]
+    fn a_step_to_an_account_of_the_app_is_sent_to_code_the_app_has() {
+        let sent = |code: &str, service: &str| {
+            AppManifest::parse(&format!(
+                r#"{{"account":"chat","code":{{{code}}},"install":[{{"service":"tokens","method":"open"}},{{"service":"{service}","method":"init"}}]}}"#
+            ))
+            .map(|manifest| manifest.install[1].service.clone())
+            .map_err(|fault| fault.to_string())
+        };
+        let no_code = |service: &str| {
+            Err(format!("psibase.json: install: step 2 is sent to {service}, an account of this app, and \"code\" names no file as that account's code"))
+        };
+        let query = r#""server/chat-query.wasm":"+1""#;
+        assert_eq!(sent("", "chat"), no_code("chat"));
+        assert_eq!(sent(query, "chat"), no_code("chat"));
+        assert_eq!(sent(query, "chat+2"), no_code("chat+2"));
+        assert_eq!(sent(query, "chat+1"), Ok("chat+1".to_string()));
+        assert_eq!(
+            sent(r#""server/chat.wasm":"""#, "chat"),
+            Ok("chat".to_string())
+        );
+        let index_and_validator =
+            r#""server/chat-index3.wasm":"+4","server/chat-validate.wasm":"+255""#;
+        for has in ["chat+4", "chat+255"] {
+            assert_eq!(sent(index_and_validator, has), Ok(has.to_string()));
+        }
+        for has_not in ["chat", "chat+1", "chat+3", "chat+254"] {
+            assert_eq!(sent(index_and_validator, has_not), no_code(has_not));
+        }
+        // A step to another app's account is that app's to answer.
+        for other in ["chatter", "chat-rooms", "tokens", "rooms+1"] {
+            assert_eq!(sent("", other), Ok(other.to_string()));
+        }
+    }
+
+    #[test]
+    fn a_manifest_is_at_most_so_many_bytes() {
+        let spaced = |bytes: usize| format!("{{}}{}", " ".repeat(bytes - 2));
+        AppManifest::parse(&spaced(MOST_MANIFEST_BYTES)).unwrap();
+        let said = "psibase.json: it is 16385 bytes, and a psibase.json is at most 16384";
+        assert_eq!(refused(&spaced(MOST_MANIFEST_BYTES + 1)), said);
+        // It is told so before it is read, whatever it holds.
+        assert_eq!(refused(&"[".repeat(MOST_MANIFEST_BYTES + 1)), said);
+    }
+
+    #[test]
+    fn an_app_has_at_most_so_many_steps() {
+        let steps = |count: usize| {
+            with_steps(&vec![r#"{"service":"chat","method":"init"}"#; count].join(","))
+        };
+        assert_eq!(
+            AppManifest::parse(&steps(MOST_STEPS))
+                .unwrap()
+                .install
+                .len(),
+            MOST_STEPS
+        );
+        assert_eq!(
+            refused(&steps(MOST_STEPS + 1)),
+            "psibase.json: install: step 17 is one more than an app has: at most 16 install steps"
+        );
+    }
+
+    /// The step that sends `init` to `chat` with one argument, `memo`, as
+    /// a build writes it: in the layout of rust/app-reader/src/manifest.rs.
+    fn built_with_memo(memo: &str) -> String {
+        format!("{{\n            \"service\": \"chat\",\n            \"method\": \"init\",\n            \"arguments\": {{\n                \"memo\": \"{memo}\"\n            }}\n        }}")
+    }
+
+    #[test]
+    fn a_step_is_at_most_so_many_bytes_as_a_build_writes_it() {
+        let room = MOST_STEP_BYTES - built_with_memo("").len();
+        let written = |memo: &str| with_arguments(&format!(r#"{{"memo":"{memo}"}}"#));
+        let built =
+            |memo: &str| step_as_built(&AppManifest::parse(&written(memo)).unwrap().install[0]);
+        let too_long = |bytes: usize| {
+            format!("psibase.json: install: step 1 comes to {bytes} bytes as a build writes it, and a step is at most 4096")
+        };
+
+        let fits = "m".repeat(room);
+        assert_eq!(built(&fits), built_with_memo(&fits));
+        assert_eq!(built(&fits).len(), MOST_STEP_BYTES);
+        assert_eq!(refused(&written(&format!("{fits}m"))), too_long(4097));
+
+        // Bytes, not characters: each of these is two.
+        let wide = "\u{e9}".repeat(room / 2) + &"m".repeat(room % 2);
+        assert_eq!(built(&wide).len(), MOST_STEP_BYTES);
+        assert_eq!(refused(&written(&format!("{wide}\u{e9}"))), too_long(4098));
+
+        // As a build writes it: a build writes this character, one byte in
+        // the file at hand, as the six of its number.
+        let numbered = "\u{7f}".repeat(room / 6) + &"m".repeat(room % 6);
+        assert_eq!(
+            built(&numbered),
+            built_with_memo(&("\\u007f".repeat(room / 6) + &"m".repeat(room % 6)))
+        );
+        assert_eq!(built(&numbered).len(), MOST_STEP_BYTES);
+        assert_eq!(refused(&written(&format!("{numbered}m"))), too_long(4097));
+
+        // However the file at hand is spaced: a step that fits is taken
+        // from a file that gives it more room than a build does, and a
+        // step that is too long is refused in a file that packs it close.
+        let spaced =
+            format!(r#"{{"service":"chat","method":"init","arguments":{{"memo":"{fits}"}}}}"#)
+                .replace(':', &format!(":{}", " ".repeat(200)));
+        assert!(spaced.len() > MOST_STEP_BYTES);
+        assert_eq!(
+            step_as_built(&AppManifest::parse(&with_steps(&spaced)).unwrap().install[0]).len(),
+            MOST_STEP_BYTES
+        );
+        let rows = 200;
+        let packed = format!(
+            r#"{{"service":"chat","method":"init","arguments":{{"rows":[{}]}}}}"#,
+            vec!["1"; rows].join(",")
+        );
+        assert!(packed.len() < MOST_STEP_BYTES / 4);
+        let built_rows = format!("{{\n            \"service\": \"chat\",\n            \"method\": \"init\",\n            \"arguments\": {{\n                \"rows\": [\n{}\n                ]\n            }}\n        }}", vec!["                    1"; rows].join(",\n"));
+        assert!(built_rows.len() > MOST_STEP_BYTES);
+        assert_eq!(refused(&with_steps(&packed)), too_long(built_rows.len()));
+
+        // The service's and the method's texts count as the arguments do.
+        let long = "a".repeat(MOST_STEP_BYTES);
+        for (service, method) in [(long.as_str(), "init"), ("chat", long.as_str())] {
+            let built = format!("{{\n            \"service\": \"{service}\",\n            \"method\": \"{method}\"\n        }}");
+            assert_eq!(
+                refused(&with_steps(&format!(
+                    r#"{{"service":"{service}","method":"{method}"}}"#
+                ))),
+                too_long(built.len())
+            );
+        }
+    }
+
+    // Mirror: a file of the reader of app.toml, which the reader's own
+    // test holds it to writing, byte for byte
+    // (rust/app-reader/tests/install.rs,
+    // `a_step_at_the_most_is_written_as_the_file_beside_it`): one step of
+    // exactly MOST_STEP_BYTES bytes, its arguments MOST_NESTING deep by
+    // lists alone and by tables and lists in turn, its first text with
+    // one of each kind of character that a build writes in a way of its
+    // own. The test below holds parse to the same file, so the reader and
+    // parse cannot come to measure a step differently unseen. When it
+    // goes red, find which of the two changed its measure.
+    const AT_THE_MOST: &str = include_str!("../../app-reader/tests/step-at-the-most/psibase.json");
+
+    #[test]
+    fn the_readers_step_at_the_most_is_at_the_most_for_a_deploy() {
+        let manifest = AppManifest::parse(AT_THE_MOST).unwrap();
+        assert_eq!(manifest.install.len(), 1);
+
+        // Its bytes. What parse writes of the step, to count it, is what
+        // the reader wrote, from the opening brace to the closing one.
+        let step = AT_THE_MOST
+            .split_once("    \"install\": [\n        ")
+            .and_then(|(_, steps)| steps.strip_suffix("\n    ]\n}\n"))
+            .expect("the reader's file ends with its one step");
+        let built = step_as_built(&manifest.install[0]);
+        assert_eq!(built, step);
+        assert_eq!(built.len(), MOST_STEP_BYTES);
+        // One more byte is one too many.
+        let fill = "\"fill\": \"m";
+        assert_eq!(AT_THE_MOST.matches(fill).count(), 1);
+        let longer = AT_THE_MOST.replacen(fill, "\"fill\": \"mm", 1);
+        assert_eq!(longer.len(), AT_THE_MOST.len() + 1);
+        assert_eq!(
+            refused(&longer),
+            "psibase.json: install: step 1 comes to 4097 bytes as a build writes it, and a step is at most 4096"
+        );
+
+        // Its depth. The file is taken as it is, and with one more list
+        // inside either argument that goes deep it is refused: so each is
+        // MOST_NESTING deep as parse counts. (200 bytes are taken out of
+        // `fill` first, so that the step with one more list is not too
+        // long as well.)
+        let spare = format!("{fill}{}", "m".repeat(200));
+        assert_eq!(AT_THE_MOST.matches(&spare).count(), 1);
+        let shorter = AT_THE_MOST.replacen(&spare, fill, 1);
+        assert_eq!(shorter.len(), AT_THE_MOST.len() - 200);
+        AppManifest::parse(&shorter).unwrap();
+        for (innermost, argument) in [("\"x\"", "deep"), ("\"eight\"", "both")] {
+            assert_eq!(shorter.matches(innermost).count(), 1);
+            let deeper = shorter.replacen(innermost, &format!("[{innermost}]"), 1);
+            assert_eq!(deeper.len(), shorter.len() + 2);
+            assert_eq!(
+                refused(&deeper),
+                format!("psibase.json: install: step 1: arguments: {argument:?} holds lists and tables more than 8 deep")
+            );
+        }
+    }
+
+    #[test]
+    fn a_step_is_measured_with_each_character_as_a_build_writes_it() {
+        // What the reader's file (AT_THE_MOST) does not hold: such a
+        // character in a member's NAME; a line break and a carriage
+        // return; U+2029 and every character that turns the reading order
+        // but U+202E; and the three next to those (U+202F, U+2065,
+        // U+206A), which are written as they are.
+        let name = "k\u{200f}";
+        let text = "\u{61c}\u{200e}\u{200f}\u{2029}\u{202a}\u{202b}\u{202c}\u{202d}\u{202f}\u{2065}\u{2066}\u{2067}\u{2068}\u{2069}\u{206a}\n\r";
+        // The step as a build writes it, set down by hand in the layout of
+        // rust/app-reader/src/manifest.rs, a line of it to a line here.
+        let built = |fill: &str| {
+            format!(
+                concat!(
+                    "{{\n",
+                    "            \"service\": \"tokens\",\n",
+                    "            \"method\": \"init\",\n",
+                    "            \"arguments\": {{\n",
+                    "                \"k\\u200f\": \"\\u061c\\u200e\\u200f\\u2029\\u202a\\u202b\\u202c\\u202d\u{202f}\u{2065}\\u2066\\u2067\\u2068\\u2069\u{206a}\\n\\r\",\n",
+                    "                \"fill\": \"{fill}\"\n",
+                    "            }}\n",
+                    "        }}"
+                ),
+                fill = fill
+            )
+        };
+        // Its bytes beside the `m`s of `fill`, counted by hand:
+        //   `{` and the line's end                            1 + 1 =   2
+        //   12 spaces, `"service": "tokens",`, the end   12 + 20 + 1 =  33
+        //   12 spaces, `"method": "init",`, the end      12 + 17 + 1 =  30
+        //   12 spaces, `"arguments": {`, the end         12 + 14 + 1 =  27
+        //   16 spaces, the name, `: `, the text, `,`, the end
+        //                                 16 + 9 + 2 + 87 + 1 + 1 = 116
+        //     the name: 2 quotes, `k`, `\u200f`            2 + 1 + 6 =   9
+        //     the text: 2 quotes; 12 characters as their numbers, 6
+        //     bytes each; U+202F, U+2065 and U+206A as they are, 3 bytes
+        //     each; `\n` and `\r`, 2 bytes each       2 + 72 + 9 + 4 =  87
+        //   16 spaces, `"fill": ""`, the end             16 + 10 + 1 =  27
+        //   12 spaces, `}`, the end                       12 + 1 + 1 =  14
+        //   8 spaces, `}`                                      8 + 1 =   9
+        //                      2 + 33 + 30 + 27 + 116 + 27 + 14 + 9 = 258
+        const BESIDE_THE_FILL: usize = 258;
+        assert_eq!(built("").len(), BESIDE_THE_FILL);
+        let fits = "m".repeat(MOST_STEP_BYTES - BESIDE_THE_FILL);
+
+        // The file at hand has each of the characters as it is, as a
+        // stock JSON writer leaves it.
+        let at_hand = |fill: &str| {
+            with_steps(&format!(
+                r#"{{"service":"tokens","method":"init","arguments":{{"{name}":"{}","fill":"{fill}"}}}}"#,
+                text.replace('\n', "\\n").replace('\r', "\\r")
+            ))
+        };
+        let read = AppManifest::parse(&at_hand(&fits)).unwrap();
+        assert_eq!(read.install[0].arguments[name], text);
+        assert_eq!(step_as_built(&read.install[0]), built(&fits));
+        // What a build wrote is read back as the same step.
+        assert_eq!(
+            AppManifest::parse(&with_steps(&built(&fits))).unwrap(),
+            read
+        );
+        // One more byte is one too many, however the file spells the step.
+        let too_long = "psibase.json: install: step 1 comes to 4097 bytes as a build writes it, and a step is at most 4096";
+        let longer = format!("{fits}m");
+        assert_eq!(refused(&at_hand(&longer)), too_long);
+        assert_eq!(refused(&with_steps(&built(&longer))), too_long);
+    }
+
+    /// Lists and tables as deep as a step's arguments go, with an empty
+    /// one of each, as a build writes the step.
+    const DEEPEST: &str = r#"{
+            "service": "chat",
+            "method": "init",
+            "arguments": {
+                "a": [
+                    {
+                        "b": [
+                            {
+                                "c": [
+                                    {
+                                        "d": [
+                                            {
+                                                "e": 1,
+                                                "f": "g \\ h",
+                                                "i": true
+                                            },
+                                            [],
+                                            {}
+                                        ]
+                                    }
+                                ]
+                            }
+                        ]
+                    }
+                ],
+                "j": -9007199254740991
+            }
+        }"#;
+
+    #[test]
+    fn lists_and_tables_are_at_most_so_many_deep_among_a_steps_arguments() {
+        let deepest = with_steps(DEEPEST);
+        let manifest = AppManifest::parse(&deepest).unwrap();
+        assert_eq!(step_as_built(&manifest.install[0]), DEEPEST);
+
+        let said =
+            "psibase.json: install: step 1: arguments: \"rows\" holds lists and tables more than 8 deep";
+        let within = |deep: usize, open: &str, innermost: &str, close: &str| {
+            with_arguments(&format!(
+                r#"{{"rows":{}{innermost}{}}}"#,
+                open.repeat(deep),
+                close.repeat(deep)
+            ))
+        };
+        for (open, close) in [("[", "]"), (r#"{"in":"#, "}")] {
+            AppManifest::parse(&within(MOST_NESTING, open, "1", close)).unwrap();
+            assert_eq!(refused(&within(MOST_NESTING + 1, open, "1", close)), said);
+            // An empty list or table is one.
+            for empty in ["[]", "{}"] {
+                AppManifest::parse(&within(MOST_NESTING - 1, open, empty, close)).unwrap();
+                assert_eq!(refused(&within(MOST_NESTING, open, empty, close)), said);
+            }
+        }
+        // Deeper than a file is read into, and deeper than the JSON
+        // reader goes at all.
+        for deep in [READ_DEEP, 2 * READ_DEEP, 2000] {
+            assert_eq!(refused(&within(deep, "[", "1", "]")), said, "{deep}");
+            assert_eq!(
+                refused(&within(deep, r#"{"in":"#, "1", "}")),
+                said,
+                "{deep}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_argument_is_what_a_build_writes_for_one() {
+        let with = |value: &str| with_arguments(&format!(r#"{{"share":{value}}}"#));
+        for value in [
+            "9007199254740991",
+            "-9007199254740991",
+            "0",
+            "true",
+            "false",
+            r#""0.5""#,
+            "[]",
+            "{}",
+            r#"[1,"two",[true],{"three":3}]"#,
+        ] {
+            let manifest =
+                AppManifest::parse(&with(value)).unwrap_or_else(|fault| panic!("{fault}"));
+            assert_eq!(
+                serde_json::to_string(&manifest.install[0].arguments).unwrap(),
+                format!(r#"{{"share":{value}}}"#)
+            );
+        }
+        let holds = |place: &str, what: &str| {
+            format!("psibase.json: install: step 1: arguments: {place} holds {what}")
+        };
+        let not_whole = "a number written with a fraction, with an exponent or as -0, which a step does not say as such: write a whole number in digits alone, and any other number as a text in quotes";
+        let too_far = "a whole number of 2^53 or more either side of nought, which a script that reads psibase.json cannot hold: write it as a text in quotes";
+        let null = "null, which a step does not say: an argument is a text, a whole number, true or false, or a list or a table of those";
+        let mut cases = Vec::new();
+        for value in ["0.5", "1.0", "1e3", "-1E0", "-0", "-0.0"] {
+            cases.push((with(value), holds("\"share\"", not_whole)));
+        }
+        for value in [
+            "9007199254740992",
+            "-9007199254740992",
+            "18446744073709551615",
+            "18446744073709551617",
+            "-9223372036854775809",
+            "1e300",
+        ] {
+            cases.push((with(value), holds("\"share\"", too_far)));
+        }
+        cases.push((with("null"), holds("\"share\"", null)));
+        // Wherever it is among the arguments, and said by its place.
+        cases.push((
+            with(r#"{"of":{"each":null}}"#),
+            holds("\"share\": \"of\": \"each\"", null),
+        ));
+        cases.push((
+            with("[1,[2,0.5]]"),
+            holds("\"share\": entry 2: entry 2", not_whole),
+        ));
+        cases.push((
+            with_steps(
+                r#"{"service":"chat","method":"init"},{"service":"chat","method":"say","arguments":{"to":"all","times":9007199254740992}}"#,
+            ),
+            format!("psibase.json: install: step 2: arguments: \"times\" holds {too_far}"),
+        ));
+        each_is_refused(&cases);
+    }
+
+    #[test]
+    fn a_member_written_twice_is_refused_wherever_it_is() {
+        let cases = [
+            (
+                r#"{"account":"a","account":"b"}"#.to_string(),
+                r#""account" is written twice"#,
+            ),
+            (
+                r#"{"site":{"single-page":true,"single-page":false}}"#.to_string(),
+                r#"site: "single-page" is written twice"#,
+            ),
+            (
+                r#"{"account":"a","code":{"server/a.wasm":"","server/a.wasm":"+1"}}"#.to_string(),
+                r#"code: "server/a.wasm" is written twice"#,
+            ),
+            (
+                r#"{"dependencies":{"tokens":{},"tokens":{}}}"#.to_string(),
+                r#"dependencies: "tokens" is written twice"#,
+            ),
+            (
+                r#"{"dependencies":{"tokens":{"reason":"a","reason":"b"}}}"#.to_string(),
+                r#"dependencies: "tokens": "reason" is written twice"#,
+            ),
+            (
+                with_steps(r#"{"service":"chat","method":"init","method":"wipe"}"#),
+                r#"install: step 1: "method" is written twice"#,
+            ),
+            (
+                with_arguments(r#"{"to":"alice","to":"mallory"}"#),
+                r#"install: step 1: arguments: "to" is written twice"#,
+            ),
+            (
+                with_arguments(r#"{"to":{"room":"a","room":"b"}}"#),
+                r#"install: step 1: arguments: "to": "room" is written twice"#,
+            ),
+            (
+                with_arguments(r#"{"rows":[{},{"name":"a","name":"b"}]}"#),
+                r#"install: step 1: arguments: "rows": entry 2: "name" is written twice"#,
+            ),
+            // (a name is printed with no character that moves the cursor)
+            (
+                with_arguments(r#"{"a\u001b[2K":1,"a\u001b[2K":2}"#),
+                r#"install: step 1: arguments: "a\u{1b}[2K" is written twice"#,
+            ),
+        ]
+        .map(|(text, said)| (text, format!("psibase.json: {said}")));
+        each_is_refused(&cases);
+    }
+
+    #[test]
+    fn a_list_where_members_are_read_by_name_is_refused() {
+        let cases = [
+            ("[]", "the file"),
+            (r#"["chat"]"#, "the file"),
+            (r#"{"site":[true]}"#, "site"),
+            (
+                r#"{"dependencies":{"tokens":["it moves tokens"]}}"#,
+                r#"dependencies: "tokens""#,
+            ),
+            (
+                r#"{"account":"chat","install":[{"service":"tokens","method":"open"},["tokens","credit",{"amount":"5"}]]}"#,
+                "install: step 2",
+            ),
+            (
+                r#"{"account":"chat","install":[{"service":"tokens","method":"open","arguments":["psi"]}]}"#,
+                "install: step 1: arguments",
+            ),
+        ]
+        .map(|(text, place)| {
+            (
+                text.to_string(),
+                format!("psibase.json: {place} is written as a list ([...]), not as members by name ({{...}})"),
+            )
+        });
+        each_is_refused(&cases);
     }
 
     #[test]
