@@ -8,6 +8,8 @@
 
 #![cfg_attr(not(target_family = "wasm"), allow(unused_imports, dead_code))]
 
+#[cfg(target_family = "wasm")]
+use crate::code_store::CodeStore;
 use crate::{
     self as psibase, account, actions::login_action, create_boot_transactions, fetch_packages,
     services, status_key, tester_raw, AccountNumber, Action, ActionFormatter, BlockTime, Caller,
@@ -19,6 +21,13 @@ use crate::{
 };
 #[cfg(target_family = "wasm")]
 use crate::{MicroSeconds, PackageList};
+
+/// Where this test run keeps the code of modules between runs: the folder
+/// `cargo psibase test` names. No other program is handed one.
+#[cfg(target_family = "wasm")]
+fn code_store() -> Option<CodeStore> {
+    std::env::var_os("CARGO_PSIBASE_CODE_STORE").map(|folder| CodeStore::new(folder.into()))
+}
 
 /// The last result of the tester's own module (`tester_raw`), which keeps
 /// the forms it had: `size` bytes of it.
@@ -274,6 +283,11 @@ impl Chain {
     pub fn boot_with<R: PackageRegistry>(&self, reg: &R, services: &[String]) -> Result<(), Error> {
         let essential = EssentialServices::with_key(&None);
         let mut services = block_on(reg.resolve(services, false, &essential))?;
+        if let Some(store) = code_store() {
+            for package in &mut services {
+                package.keep_code_in(store.clone());
+            }
+        }
 
         const COMPRESSION_LEVEL: u32 = 4;
         let (boot_tx, subsequent_tx) = create_boot_transactions(
@@ -1196,9 +1210,13 @@ impl Chain {
         // groups `store_site` gives: the switch of a site is one group,
         // which the builder does not cut.
         let mut sites: Vec<Vec<Vec<Action>>> = Vec::new();
+        let store = code_store();
         for op in packages {
             match op {
                 PackageOpFull::Install(mut package) => {
+                    if let Some(store) = &store {
+                        package.keep_code_in(store.clone());
+                    }
                     let mut builder = TransactionBuilder::new(TARGET_SIZE, |actions| Ok(actions));
                     builder.set_label(format!(
                         "Installing {}-{}",

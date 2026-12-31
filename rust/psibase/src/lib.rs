@@ -13,6 +13,7 @@ mod checkers;
 mod claims;
 #[cfg(not(target_family = "wasm"))]
 pub mod cli;
+mod code_store;
 mod crypto;
 mod db;
 mod depgraph;
