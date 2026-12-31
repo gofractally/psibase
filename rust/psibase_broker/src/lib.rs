@@ -22,6 +22,6 @@ pub mod reflect;
 pub mod wasm;
 
 pub use broker::{
-    not_now, valid_app, Broker, HostCall, Kind, ModuleIo, Outside, Presentation, Submit, TxAction,
-    VaultCall,
+    not_now, valid_app, Broker, HostCall, Joined, Kind, ModuleIo, Outside, Presentation, Submit,
+    SubmitCall, TxAction, VaultCall, Verifiers,
 };
