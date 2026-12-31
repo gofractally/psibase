@@ -905,12 +905,19 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
             }
             // THE ACCOUNT'S EPOCH IS ASKED AGAIN RIGHT AFTER THE WRITE, as an unlock's keep asks (`keepActiveKey`):
             // nothing is atomic across a cookie and a database, and the key was stamped with the epoch read above.
-            // No longer that one (the account was signed out of this browser between that reading and the write, or
-            // its epoch cannot be read any more: missing counts as behind): the key just kept does not stand. This
-            // place is left as that sign-out leaves a place it reaches (`closedAsSignedOut`), and the keep fails
-            // with the sentence a keep has where what is kept changed under it (keystore.ts `KEPT_MEANWHILE`).
-            if (epochs()[account] !== epoch) {
+            // NO LONGER THAT ONE (`!==`: whether it is the epoch that was read, not whether a stamp stands, which is
+            // `keptStands`' question): the key just written is taken away again, this place being left as a sign-out
+            // leaves a place it reaches (`closedAsSignedOut`, which says what becomes of a key that could not be
+            // taken away), and the keep fails. ONE STATE HAS ONE SENTENCE:
+            // - THE EPOCH CANNOT BE READ ANY MORE (its cookie is gone: missing counts as behind): the sentence this
+            //   keep has where the epoch cannot be read as it begins, above.
+            // - IT READS, AND IS ANOTHER NUMBER (the account was signed out of this browser between that reading and
+            //   the write, or its cookie went and was written anew): the sentence a keep has where what is kept
+            //   changed under it (keystore.ts `KEPT_MEANWHILE`).
+            const epochNow = epochs()[account];
+            if (epochNow !== epoch) {
                 await closedAsSignedOut(account);
+                if (epochNow === undefined) throw new Error(notKeptSo(account, "the key was not kept"));
                 throw new KeptMeanwhile();
             }
             return { publicKey };
