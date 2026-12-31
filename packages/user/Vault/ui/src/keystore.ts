@@ -322,6 +322,15 @@ export const keptKeysThen = async (account: string): Promise<store.Beside> => {
 };
 
 /**
+ * THE ONE REQUEST A FRAME KEEPS WAITING FOR AN ACCOUNT'S SIGNING KEY TO BE CARRIED TO IT: a record beside the vaults,
+ * under this id, which says whose key it waits for (`account`). Made, answered and dropped by the passkey operations
+ * (passkey/ops.ts `pk/key-begin`, `pk/key-finish`, `pk/key-drop`), which say all else that it holds. NAMED HERE
+ * because a sign-out of this place takes it out (`signedOutHere`), in the worker as in a page: this script reads of
+ * it whose it is, and nothing else.
+ */
+export const KEY_REQUEST = "signer-key";
+
+/**
  * THE ACCOUNT IS SIGNED OUT IN THIS PLACE, by either of the two sign-outs: the dock's "Sign out" (`ks/left`) and the
  * sign-in page's (passkey/ops.ts `pk/forget-account`). AND BY AN UNLOCK THAT FINDS THE ACCOUNT WAS SIGNED OUT SINCE IT
  * BEGAN, in a place whose storage that sign-out did not reach (passkey/ops.ts `givesUpSignedOut`; gofractally/
@@ -346,6 +355,14 @@ export const keptKeysThen = async (account: string): Promise<store.Beside> => {
  * A FOURTH, which the passkey does not bring back: a vault's secret that is held here from its backup file, waiting
  * for the passkey, is held no longer (store.ts `dropRestoresOf`; gofractally/psibase#3461). The file brings it back.
  *
+ * A FIFTH: THE REQUEST THAT WAITS HERE FOR THE ACCOUNT'S SIGNING KEY TO BE CARRIED TO THIS PLACE (`KEY_REQUEST`) waits
+ * no longer. A page of the vault that was opened with it before the sign-out may still be showing its question, and
+ * nothing it seals after this is opened here. A request that waits for ANOTHER account stays. Read and taken out in
+ * one transaction (store.ts `changeRecord`): the record that goes is one that names the account at that moment.
+ * ONLY WHERE THIS PLACE'S STORAGE HOLDS IT, as the rest: the request lies in the storage of the frame under the sign-in
+ * pages, and where the browser keeps storage apart the dock's sign-out does not reach that record. The account's epoch
+ * and the request's ten minutes end it there.
+ *
  * EACH OF THEM IS TRIED WHATEVER BECAME OF THE OTHERS, one after the other. A store that fails at one of them
  * does not leave the others undone: a key that could not be deleted still has its vault locked (it then signs nothing:
  * `signWithKept`) and its grants dropped, and a vault that could not be locked still has its key deleted. AND EACH
@@ -363,6 +380,8 @@ export const signedOutHere = async (account: string): Promise<void> => {
     // AND WHAT IS HELD FROM A BACKUP FILE FOR A VAULT OF THE ACCOUNT'S, waiting for its passkey (session.ts
     // `restoreVault`; gofractally/psibase#3461), is held no longer: whoever gave the file has left.
     await tried(() => store.dropRestoresOf(account));
+    // AND THE REQUEST THAT WAITS HERE FOR THE ACCOUNT'S SIGNING KEY (the fifth, above). The last of them.
+    await tried(() => store.changeRecord<{ id: string; account?: unknown }>(KEY_REQUEST, (now) => (now?.account === account ? { remove: true } : undefined)));
     if (failures.length) throw failures[0];
 };
 

@@ -555,10 +555,10 @@ describe("THE SIGN-IN PAGE'S SIGN-OUT IS UNDER WAY IN A FRAME THAT SHARES THE VA
             meanwhile = async (who, step, id) => void (who === sharing && steps.push(named(step, id)));
             await signOut(sharing);
             meanwhile = undefined;
-            // (More than one: steps inside the taking away are among them. And the waiting request's read is the last:
-            // all that this storage held of her was taken away before it.)
+            // (More than one: steps inside the taking away are among them. And the one step that reads the waiting
+            // request and takes it out is the last: all else that this storage held of her was taken away before it.)
             expect(steps.length).toBeGreaterThan(1);
-            expect(steps.at(-1)).toBe("getRecord signer-key");
+            expect(steps.at(-1)).toBe("changeRecord signer-key");
 
             const said: unknown[] = [];
             for (let nth = 1; nth <= steps.length; ++nth) {

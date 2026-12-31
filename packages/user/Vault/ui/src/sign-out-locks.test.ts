@@ -634,6 +634,27 @@ describe("THE DOCK'S SIGN-OUT AS AN ACCOUNT IS ONE ROAD (keystore.ts `leftDockHe
     };
     /** What the storage held of the account's key and of Bob's grant where the node was asked before anything was taken away. */
     const NOTHING_TAKEN_YET = { keys: 1, bobs: true };
+    /** The id of the one request a frame keeps waiting for an account's signing key to be carried to it (keystore.ts `KEY_REQUEST`), and where the store fails as it is taken out. */
+    const WAITING = "signer-key";
+    const REQUEST = { op: "delete", id: WAITING } as const;
+    /**
+     * SUCH A FRAME IN STORAGE OF ITS OWN, WITH A REQUEST THAT WAITS THERE FOR `waitsFor`'s SIGNING KEY, made as the
+     * frame makes one (`pk/key-begin`, the sign-in page saying the account's login was just refused for want of the
+     * key). Its storage keeps the account's signing key and Bob's grant for the dock, which carries a vault secret.
+     * The dock's sign-out as the account is told to it by `out` WHILE THE STORE FAILS at `where`. What the sign-out
+     * ended with, what the storage holds after it, and whether the request still waits there.
+     */
+    const leftDockWhileWaiting = async (out: (told: Place) => Promise<unknown>, waitsFor: string, where: readonly Failing[] = []) => {
+        const frame = await open("frame");
+        await signIn(frame, PASSKEY);
+        await dockGrant(frame, "bob", true);
+        await at(frame).ops.passkeyOp({ op: "pk/key-begin", account: waitsFor, refused: true });
+        expect({ ...holds(frame), waits: rows(frame).has(WAITING) }, "before the sign-out").toEqual({ keys: 1, grants: ["bob"], waits: true });
+        failing = [...where];
+        const ended = await out(frame).catch((e: unknown) => (e instanceof Error ? e.message : String(e)));
+        failing = [];
+        return { ended, ...holds(frame), waits: rows(frame).has(WAITING) };
+    };
 
     for (const [road, out, said] of DOCK_ROADS) {
         it(`IN STORAGE KEPT APART, on ${road}: the node is asked while the account's key and another account's grant are still here; then the key is gone, the account's own grant is gone, AND SO IS ANOTHER ACCOUNT'S GRANT THAT CARRIES A VAULT SECRET, which is the one grant counted; a grant that carries none stays`, async () => {
@@ -650,6 +671,18 @@ describe("THE DOCK'S SIGN-OUT AS AN ACCOUNT IS ONE ROAD (keystore.ts `leftDockHe
 
         it(`IN STORAGE KEPT APART, THE STORE FAILS WHERE THE ACCOUNT'S KEY IS TAKEN OUT, on ${road}: the node is asked and another account's grant that carries a vault secret is gone all the same, and the sign-out fails with that failure`, async () => {
             expect(await leftDock(out, true, [KEY])).toEqual({ ended: storeFailed(KEY), keys: 1, grants: ["carol"], asked: ENDS_SESSION, nodeWasAskedWith: NOTHING_TAKEN_YET });
+        });
+
+        it(`A REQUEST WAITS IN THE FRAME'S STORAGE FOR THE ACCOUNT'S SIGNING KEY to be carried there, on ${road}: it waits there no longer after the sign-out`, async () => {
+            expect(await leftDockWhileWaiting(out, ACCOUNT)).toEqual({ ended: said(1), keys: 0, grants: [], waits: false });
+        });
+
+        it(`A REQUEST WAITS THERE FOR ANOTHER ACCOUNT'S SIGNING KEY, on ${road}: it still waits there after the sign-out`, async () => {
+            expect(await leftDockWhileWaiting(out, "bob")).toEqual({ ended: said(1), keys: 0, grants: [], waits: true });
+        });
+
+        it(`THE STORE FAILS WHERE THE REQUEST THAT WAITS FOR THE ACCOUNT'S KEY IS TAKEN OUT, on ${road}: the account's key and another account's grant that carries a vault secret are gone all the same, and the sign-out fails with that failure`, async () => {
+            expect(await leftDockWhileWaiting(out, ACCOUNT, [REQUEST])).toEqual({ ended: storeFailed(REQUEST), keys: 0, grants: [], waits: true });
         });
     }
 });
