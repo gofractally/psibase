@@ -164,7 +164,8 @@ pub struct Action {
 /// data the arguments as the service packs them. Whoever is handed one
 /// reads `data` by its own service's types and by nothing else.
 ///
-/// The shape, and no more: no call of this crate carries one yet.
+/// [`show`] hands a list of them to the host and [`shown`] hands one to the
+/// app that owns it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Stored {
     /// The service the action is of.
@@ -341,6 +342,52 @@ pub fn lent_out_of_bounds(accounts: &[AccountNumber]) -> Option<&'static str> {
     None
 }
 
+/// The most stored actions one [`show`] holds.
+pub const MAX_SHOWN: usize = 16;
+
+/// The most bytes the arguments (`data`) of one show's stored actions
+/// are, all together.
+///
+/// ONE ITEM HAS NO SMALLER BOUND OF ITS OWN. A stored action is shown
+/// whatever it is (a stored `setCode` carries a whole program), so one
+/// item may be as long as an action in a transaction may be, and the
+/// chain gives an action no figure of its own: it holds the whole
+/// transaction, with its proofs, to its `maxBlockSize`, which a chain
+/// sets (4 MiB where it says nothing) and which is never over 8 MiB. That
+/// ceiling is this figure: no chain takes an action longer than it. What
+/// a particular chain takes is less, and is its host's to know.
+pub const MAX_SHOWN_BYTES: usize = 8 << 20;
+
+/// Why a list of stored actions is out of a show's bounds, in fixed
+/// words; `None`: within them. At most [`MAX_SHOWN`] actions (none is a
+/// show of nothing); each with a service, a method and a sender that are
+/// not 0 (no account and no method has that number); their arguments at
+/// most [`MAX_SHOWN_BYTES`] together. Outside them the WHOLE show is
+/// refused. The one statement of the rule: the broker checks by it when
+/// it takes a [`show`].
+pub fn stored_out_of_bounds(stored: &[Stored]) -> Option<&'static str> {
+    if stored.len() > MAX_SHOWN {
+        return Some("a show holds at most 16 stored actions");
+    }
+    let mut total = 0usize;
+    for item in stored {
+        if item.service.value == 0 {
+            return Some("a stored action's service is an account's number: 0 is no account's");
+        }
+        if item.method.value == 0 {
+            return Some("a stored action's method is a method's number: 0 is no method's");
+        }
+        if item.sender.value == 0 {
+            return Some("a stored action's sender is an account's number: 0 is no account's");
+        }
+        total = total.saturating_add(item.data.len());
+    }
+    if total > MAX_SHOWN_BYTES {
+        return Some("the stored actions of one show hold at most 8 MiB of arguments together");
+    }
+    None
+}
+
 /// A question for the user, shown by the client and never by a view.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Question {
@@ -433,6 +480,10 @@ crate::interface! {
         fn dismiss(request: String);
         /// See [`dismiss_to`]. A host without it answers "no such method".
         fn dismiss_to(request: String, asker: String, back: String);
+        /// See [`show`]. A host without it answers "no such method".
+        fn show(stored: Vec<Stored>);
+        /// See [`shown`]. A host without it answers "no such method".
+        fn shown() -> Stored;
         fn table_get(table: String, key: Vec<u8>) -> Option<Vec<u8>>;
         /// A page of one of the calling module's persistent tables, in
         /// key order: the rows after the key `after` or before the key
@@ -1657,6 +1708,51 @@ pub fn dismiss_to(
 pub fn dismiss(request: impl Into<String>) -> Call<()> {
     proxy().dismiss(request.into())
 }
+
+/// THE OWNING APP SHOWS A STORED ACTION. An app that keeps other apps'
+/// actions for later (a shared account's proposal) cannot say what one of
+/// them does: only the app whose service the action is of can. So the
+/// plugin of the page that lists them hands them to the host, and under
+/// that page, where the page cannot draw, each action's own app shows
+/// what it is.
+///
+/// For the plugin of the ASKING page, in a call that page made. It names
+/// NO APP: the client finds each action's app from the action's service
+/// number. A show replaces the one the same page made before, and a show
+/// of nothing shows nothing. The bounds are [`stored_out_of_bounds`]:
+/// outside them the whole show fails, in those words.
+///
+/// The answer is that the show was taken. Nothing of what an app then
+/// drew comes back, and no word passes from a show to the page that
+/// asked for it. An app that does not show its actions is named by the
+/// client, which says no more of the action than that.
+pub fn show(stored: Vec<Stored>) -> Call<()> {
+    proxy().show(stored)
+}
+
+/// THE STORED ACTION THIS APP IS TO SHOW: the owning app's side of
+/// [`show`]. It takes nothing, so there is nothing to guess: the client
+/// answers by the call it is asked in, which is one the app's own show
+/// page (`/show.html`) or view ([`crate::term::view::Show`]) made, and it
+/// answers only the plugin of the app that owns the action's service.
+/// Anywhere else it fails.
+///
+/// The plugin reads `data` by its own service's types and answers its
+/// page a record of its own, from the method [`SHOW_STORED`].
+///
+/// A CALL THAT SHOWS ONLY READS. Under it the client refuses, to this
+/// plugin and to every plugin it calls: a transaction, a presentation, a
+/// question, another show, the person's keys, an outside host, work in
+/// the background and the file chooser.
+pub fn shown() -> Call<Stored> {
+    proxy().shown()
+}
+
+/// The method an app's plugin has if the app shows its stored actions:
+/// it takes nothing, calls [`shown`], and answers the app's own show page
+/// a record of the app's own. That a plugin has it is how the client
+/// knows the app shows: nothing else is asked.
+pub const SHOW_STORED: &str = "show_stored";
 
 /// Asks the user; a person takes as long as they take.
 ///
