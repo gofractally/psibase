@@ -1425,17 +1425,18 @@ describe("an answer the compiled query cannot read", () => {
 // The host counts, for each app, the subscribe queries it hands to its socket since the person's last moment for
 // that app. EACH HANDING COUNTS ONE, whatever becomes of it (kept, refused, let go of, replaced, lost with a
 // connection that carried it) and whatever the socket does with it (sent at once, sent when a connection opens,
-// replaced or let go of before one opened). ONE THING TAKES ONE OFF AGAIN: a subscription that ends with a
-// connection, or with an attempt at one, and whose query no connection carried (the node was asked nothing for it);
-// never below nought. One that is held counts nothing, and a subscription to the head counts nothing. WITH THE
-// COUNT AT THE FIGURE ONE MORE IS NOT HANDED ON: the app is held as after a refusal, by the same record, the same
-// wait and the same moment, whatever its next ones ask, and its pages are told so in words of their own. A MOMENT OF
-// THE APP SETS THE COUNT TO NOUGHT, inside a wait or not, and NOTHING ELSE DOES: not a clock, not a head, not an
-// answer, not the end of the plugin's instance. What a moment passes on is counted from nought.
+// replaced or let go of before one opened). ONE THING TAKES ONE OFF AGAIN: a subscription whose query no connection
+// carried, where the socket ends its subscriptions together (with a connection, with an attempt at one, or at the
+// node's reset notice on a probe's connection; the node was asked nothing for it); never below nought. One that is
+// held counts nothing, and a subscription to the head counts nothing. WITH THE COUNT AT THE FIGURE ONE MORE IS NOT
+// HANDED ON: the app is held as after a refusal, by the same record, the same wait and the same moment, whatever its
+// next ones ask, and its pages are told so in words of their own. A MOMENT OF THE APP SETS THE COUNT TO NOUGHT,
+// inside a wait or not, and NOTHING ELSE DOES: not a clock, not a head, not an answer, not the end of the plugin's
+// instance. What a moment passes on is counted from nought.
 //
 // So every way a plugin has of having the node asked again and again with nobody acting ends at the figure; a node
-// that cannot be reached holds nobody; and a plugin that opens its one subscription anew a few times as its page
-// opens is nowhere near the figure.
+// that cannot be reached holds no plugin that subscribes again once at each attempt that fails; and a plugin that
+// opens its one subscription anew a few times as its page opens is nowhere near the figure.
 //
 // EVERY TEST NAMES THE FIGURE BY THE CONSTANT. One test holds the constant to the file the figure is written in.
 describe("an app's subscribes that are handed to the socket with no moment of the person's in between", () => {

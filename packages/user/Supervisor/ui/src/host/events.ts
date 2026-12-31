@@ -295,9 +295,11 @@ export type EventSocketHandlers = {
     /** `time`: the block's, seconds since 1970, as the node said it with the events. */
     events(sub: number, block: number, time: number, bodies: Uint8Array[]): void;
     /**
-     * The subscription is over; `reason` is a failure with a kind. `unsent`: it ends with a connection, or with an
-     * attempt at one, and its query was sent on none. Never said of one that ends another way (another took its
-     * place; the node no longer keeps its blocks), sent or not.
+     * The subscription is over; `reason` is a failure with a kind. `unsent`: its query was sent on no connection,
+     * and it ends where the subscriptions are ended together: with a connection, with an attempt at one, or AT THE
+     * NODE'S RESET NOTICE ON A PROBE'S CONNECTION (a probe holds the queries back; no connection and no attempt ends
+     * there). Never said of one that ends another way (another took its place; the node no longer keeps its
+     * blocks), sent or not.
      */
     ended(sub: number, reason: string, unsent: boolean): void;
     /**

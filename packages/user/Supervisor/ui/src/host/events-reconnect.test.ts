@@ -803,8 +803,9 @@ describe("the event socket at a node that has no place (it answers, then closes 
 const REPLACED = "host: replaced by a newer subscription";
 
 // WHOEVER HOLDS THE SOCKET IS TOLD, WITH THE END OF A SUBSCRIPTION, WHETHER ANY CONNECTION CARRIED ITS QUERY (`ended`,
-// its third word). Said only of one that ends with a connection, or with an attempt at one; one that ends another way
-// is never told so, sent or not.
+// its third word). Said only where the subscriptions are ended together: with a connection, with an attempt at one, or
+// at the node's reset notice on a probe's connection, where no connection and no attempt ends. One that ends another
+// way is never told so, sent or not.
 describe("the end of a subscription says whether no connection carried its query", () => {
     const DROPPED = "lost: the connection dropped (1006 )";
 

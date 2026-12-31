@@ -145,14 +145,18 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   Each handing counts one when it is made: whether the socket sends it at once, sends it
   when a connection opens, or never sends it because it was replaced or let go of before
   one opened; and whether one that was sent is then kept, refused, let go of, replaced or
-  lost with its connection. ONE THING TAKES ONE OFF AGAIN: a subscription that ends with
-  a connection, or with an attempt at one, and whose query was sent on no connection is
-  taken off its app's count, by one, and the count does not go below nought. The node
-  was asked nothing for it. So a node that cannot be reached holds nobody, however long
-  it stays so (the socket makes its next attempt after a pause of at most 10 s, and a
-  plugin may subscribe again at each one that fails); connections that open, are sent
-  the query and are lost count, and reach the figure. Nothing is taken off at a
-  replacement or a let-go, sent or not, nor for one that was sent on any connection.
+  lost with its connection. ONE THING TAKES ONE OFF AGAIN: a subscription whose query was
+  sent on no connection is taken off its app's count, by one, where the socket ends its
+  subscriptions together: with a connection, with an attempt at one, or at the node's
+  notice that the chain switched forks where that comes on a connection that holds the
+  queries back (the bare connection the socket makes to a node that said it has no
+  place; no connection and no attempt ends there). The count does not go below nought.
+  The node was asked nothing for it. So a node that cannot be reached holds nobody,
+  however long it stays so (the socket makes its next attempt after a pause of at most
+  10 s, and a plugin may subscribe again at each one that fails); connections that
+  open, are sent the query and are lost count, and reach the figure. Nothing is taken
+  off at a replacement or a let-go, sent or not, nor for one that was sent on any
+  connection.
   One that is held counts nothing, and a subscription to the head counts nothing. With
   this count of handings at 256 (`MOST_UNATTENDED`; the figure is written once, in
   `rust/psicl/tests/data/hold-figures.json`, for every host that keeps such a count: the
