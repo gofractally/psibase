@@ -1799,3 +1799,30 @@ fn strings(item: &Item, line: Option<usize>, what: &str) -> Result<Vec<String>, 
         ),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::moves;
+    use alloc::format;
+
+    /// THE STEP AT THE MOST HOLDS EVERY CHARACTER THAT `moves` NAMES
+    /// beyond the control characters, written as its number
+    /// (`tests/step-at-the-most/psibase.json`). Another reader of a step
+    /// that keeps a list of its own is held to that file: a character
+    /// added to `moves` is added to the file, and the other reader's test
+    /// of the file then says that its list lacks one.
+    #[test]
+    fn the_step_at_the_most_holds_every_character_that_moves_beyond_the_controls() {
+        const WRITTEN: &str = include_str!("../tests/step-at-the-most/psibase.json");
+        let mut named = 0;
+        for c in ('\0'..=char::MAX).filter(|c| moves(*c) && !c.is_control()) {
+            named += 1;
+            assert!(
+                WRITTEN.contains(&format!("\\u{:04x}", c as u32)),
+                "U+{:04X} is not in the file",
+                c as u32
+            );
+        }
+        assert!(named > 0);
+    }
+}

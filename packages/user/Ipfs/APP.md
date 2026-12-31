@@ -722,7 +722,10 @@ never read two ways. What a build then WRITES is held to this list:
     4,096 bytes fit and four do not. One step at the most, and the
     `psibase.json` the reader writes of it, are two files that any
     other reader of a step may hold itself to
-    (`rust/app-reader/tests/step-at-the-most/`). The reader links
+    (`rust/app-reader/tests/step-at-the-most/`); the step's first text
+    holds every character that the reader writes as its number beyond
+    the control characters, and a test of the reader holds the file to
+    the reader's list of them. The reader links
     nothing of the chain, so of `service` it asks only a text that is
     not empty, and of `method` that and no `#` at its start: that one
     is an account's name and the other a method's is the tool's
