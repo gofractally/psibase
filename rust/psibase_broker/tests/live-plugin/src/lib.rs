@@ -1,7 +1,7 @@
 //! A board: one text and the block it was written in, read by a live query.
-//! Exported with `contract: 2`; with the feature `contract-1`, without a
-//! contract (the same module, for the refusal a host gives a module that
-//! does not say it answers more than once).
+//! Exported with `contract: 4` (it carries streams); with the feature
+//! `no-streams`, without a contract (the same module, for the refusal a
+//! host gives a module that does not say it answers more than once).
 
 use psibase_client_plugin::{self as pcp, host, interface, live, live::Live, Result, Signal};
 use std::cell::{Cell, RefCell};
@@ -15,8 +15,15 @@ thread_local! {
     static SENT_MORE: Signal = Signal::new();
 }
 
+/// The board's one action, by the number the chain calls it by: made here,
+/// when the board is compiled.
+const STAMP: pcp::MethodNumber = pcp::method!("stamp");
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 fn sealed_said(said: host::SealedAnswer) -> Vec<String> {
-    let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
     [
         format!("declined {}", said.declined),
         format!("result {}", hex(&said.result)),
@@ -50,7 +57,9 @@ interface! {
         /// `words` (`submit_under`), and keeps what became of it for `sent`.
         fn arm(at: u64, words: String);
         /// What became of each transaction the board sent of its own
-        /// accord, in order: `applied <id>`, or the refusal's words.
+        /// accord, in order: `applied <id>` (the id's 32 bytes in hex;
+        /// `applied` alone where the host was not told the id), or the
+        /// refusal's words.
         /// Answered when there are `count` of them (it waits for the thing
         /// itself, so a test waits on no clock).
         fn sent(count: u32) -> Vec<String>;
@@ -171,9 +180,12 @@ impl ApiHandler for Board {
                 Err(error) => format!("wake: {error}"),
                 Ok(()) => {
                     let mut tx = host::transaction();
-                    tx.add("stamp", vec![1, 2, 3]);
+                    tx.add(STAMP, vec![1, 2, 3]);
                     match tx.submit_under(words).await {
-                        Ok(applied) => format!("applied {}", applied.id),
+                        Ok(applied) => match applied.id {
+                            Some(id) => format!("applied {}", hex(&id)),
+                            None => "applied".to_string(),
+                        },
                         Err(error) => error.to_string(),
                     }
                 }
@@ -212,7 +224,7 @@ impl ApiHandler for Board {
     async fn answered(&self, actions: u32, places: u32) -> Result<Vec<String>> {
         let mut tx = host::transaction();
         for n in 0..actions {
-            tx.add("stamp", vec![n as u8]);
+            tx.add(STAMP, vec![n as u8]);
         }
         let applied = tx.submit().await?;
         Ok((0..places as usize)
@@ -243,15 +255,15 @@ impl ApiHandler for Board {
     }
 }
 
-#[cfg(not(feature = "contract-1"))]
+#[cfg(not(feature = "no-streams"))]
 pcp::export! {
-    contract: 2,
+    contract: 4,
     interfaces: [api::Tag],
     tables: [],
     dispatch: |m: pcp::Incoming| async move { api_dispatch(&Board, &m.method, &m.body).await },
 }
 
-#[cfg(feature = "contract-1")]
+#[cfg(feature = "no-streams")]
 pcp::export! {
     interfaces: [api::Tag],
     tables: [],

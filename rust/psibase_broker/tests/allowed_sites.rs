@@ -2,11 +2,13 @@
 //! another app's transaction without saying it (gofractally/psibase#2463).
 //!
 //! `SharedTransaction::add_allowed` is a plugin's word that the user allowed
-//! an action of its service in a transaction another app opened. Both hosts
-//! sign that action on the word, unasked. So every line that says it is a
-//! line a reviewer must have read: this test holds the list of them, and
-//! fails when the tree has one that is not listed (or lists one that is
-//! gone). Adding a line here is the review.
+//! an action of its service in a transaction another app opened
+//! (`add_allowed_for`: the same word, of a service the plugin's app is the
+//! front of). Both hosts sign that action on the word, unasked. So every
+//! line that says it, by either call, is a line a reviewer must have read:
+//! this test holds the list of them, and fails when the tree has one that
+//! is not listed (or lists one that is gone). Adding a line here is the
+//! review.
 //!
 //! The second list is every OTHER place a client plugin adds to a
 //! transaction it was asked into (`callers_transaction`,
@@ -232,14 +234,19 @@ fn some_client_plugins_were_read() {
 
 #[test]
 fn the_call_sites_that_say_the_user_allowed_an_action_are_these() {
-    let found = sites("add_allowed(");
+    // The word is said by two calls: for the plugin's own service, and for
+    // one its app is the front of.
+    let mut found = sites("add_allowed(");
+    for (site, times) in sites("add_allowed_for(") {
+        *found.entry(site).or_insert(0) += times;
+    }
     let listed: BTreeMap<(String, String), usize> = SAYS_THE_USER_ALLOWED
         .iter()
         .map(|(file, function, times)| ((file.to_string(), function.to_string()), *times))
         .collect();
     assert_eq!(
         found, listed,
-        "\nA line that says the user allowed an action (`add_allowed`) is signed on by both hosts, unasked.\n\
+        "\nA line that says the user allowed an action (`add_allowed`, `add_allowed_for`) is signed on by both hosts, unasked.\n\
          The tree and the list in this file differ. Read the new line: what did the plugin consult before it? Then change the list.\n"
     );
 }
