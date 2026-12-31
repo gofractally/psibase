@@ -8,8 +8,9 @@
 //! the socket and answers the sentence with which the real one turns away
 //! a peer that is not its own program; in a second test it refuses in
 //! words psicl does not know.
-//! (The real refusal, from a real process to a psicl at another path,
-//! needs a second program file: that is a run by hand.)
+//! (The real refusal, from a real process to a psicl at another path, is
+//! shown in tests/vault_peer.rs: a copy of the built psicl is the second
+//! program file there.)
 //!
 //! FAULTS CAUGHT: the command printing a line and ending with status 0
 //! whatever the stop came to; a process that turns psicl away said to

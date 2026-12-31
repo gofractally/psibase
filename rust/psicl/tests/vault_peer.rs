@@ -19,6 +19,16 @@
 //! And that the process holds its home's lock (`vault.process.lock`) while
 //! it runs: one vault process a home.
 //!
+//! A REAL psicl THAT IS ANOTHER PROGRAM FILE is turned away by the same
+//! process: a copy of the built psicl, which a test here makes in the
+//! home it made. Its `vault status` and its `vault stop` fail in psicl's
+//! words for that reason, whole; the process runs on, and the psicl that
+//! started it ends it.
+//!
+//! AND A PEER THAT IS TURNED AWAY HAD NOTHING OF ITS REQUEST DONE: this
+//! program asks for a home's first password as a psicl does, is turned
+//! away, and the home has no password.
+//!
 //! It needs `vault.wasm` beside the psicl that cargo built, or named by
 //! `PSICL_VAULT_WASM` (rust/psicl/dev-build.sh makes it).
 use psio::{PsszPack, PsszUnpack};
@@ -26,13 +36,17 @@ use std::io::{Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 const PSICL: &str = env!("CARGO_BIN_EXE_psicl");
 
+/// The name of the copy of the built psicl that a test makes in its home:
+/// a psicl that is another program file than the one that serves.
+const COPY: &str = "psicl-copy";
+
 /// The vault process's answer, as it packs it.
-#[derive(Default, PsszPack, PsszUnpack)]
+#[derive(Debug, Default, PartialEq, PsszPack, PsszUnpack)]
 struct Answer {
     error: Option<String>,
     text: String,
@@ -40,6 +54,33 @@ struct Answer {
     names: Vec<String>,
     flag: bool,
     version: Option<u32>,
+}
+
+/// A psicl's request to its vault process, as psicl packs it.
+#[derive(Default, PsszPack)]
+struct Ask {
+    op: String,
+    name: String,
+    passphrase: String,
+    text: String,
+    bytes: Vec<u8>,
+    roots: String,
+    password: String,
+}
+
+/// WHAT A VAULT PROCESS ANSWERS A PEER WHOSE PROGRAM IS ANOTHER FILE THAN
+/// ITS OWN, every member of it: the one sentence of that reason, its own
+/// number, and nothing else (no text, no bytes, no names: no path and no
+/// pid, which the log has).
+fn turned_away() -> Answer {
+    Answer {
+        error: Some(
+            "the vault process answers psicl only: the program that asked is not this process's program file"
+                .to_string(),
+        ),
+        version: Some(psibase_vault::FORM),
+        ..Answer::default()
+    }
 }
 
 /// A home of a test's own making, taken away when the test ends, whatever
@@ -62,13 +103,15 @@ impl Home {
 }
 impl Drop for Home {
     fn drop(&mut self) {
-        // (`vault.process.lock`: a vault process makes it in its home as it starts, and never removes it.)
+        // (`vault.process.lock`: a vault process makes it in its home as it starts, and never removes it.
+        // [`COPY`]: the second program file that one test makes there.)
         for name in [
             "vault.sock",
             "vault.pid",
             "vault.lock",
             "vault.process.lock",
             "dev.log",
+            COPY,
         ] {
             let _ = std::fs::remove_file(self.0.join(name));
         }
@@ -82,7 +125,60 @@ impl Drop for Home {
 /// one's field, so its end comes after this one's).
 struct Served {
     process: Child,
-    _home: Home,
+    home: Home,
+}
+impl Served {
+    /// THE REAL VAULT PROCESS OF `home`, started by the built psicl and
+    /// waited for. `log`: the file it is to say its refusals in.
+    ///
+    /// THE WAIT IS BY THE PROCESS'S `vault.pid` FILE, which it writes once
+    /// its socket is bound, listening and the user's alone; NOT by trying
+    /// whether the socket answers. A probe that connects is itself a peer
+    /// that is not psicl: Linux still says whose program it was after it
+    /// closed, and the vault turns it away by name, a refusal more in the
+    /// log than a test here draws.
+    fn started(home: Home, log: Option<&Path>) -> Served {
+        let beside = Path::new(PSICL).with_file_name("vault.wasm");
+        assert!(
+            std::env::var_os("PSICL_VAULT_WASM").is_some() || beside.exists(),
+            "no vault.wasm beside {PSICL}: build it (rust/psicl/dev-build.sh) or set PSICL_VAULT_WASM; this test runs the real vault process"
+        );
+        let mut serve = psicl(&home.0);
+        serve
+            .args(["vault", "serve"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if let Some(log) = log {
+            serve.env("PSICL_LOG", log);
+        }
+        let served = Served {
+            process: serve.spawn().unwrap(),
+            home,
+        };
+        let end = Instant::now() + Duration::from_secs(60);
+        while !served.home.0.join("vault.pid").exists() {
+            assert!(
+                Instant::now() < end,
+                "the vault process did not open its socket"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        served
+    }
+
+    /// How the process ended, once it has. (Asked again until it has, up
+    /// to a last moment: a process that was told to stop ends after its
+    /// answer.)
+    fn ended(&mut self) -> ExitStatus {
+        let end = Instant::now() + Duration::from_secs(60);
+        loop {
+            if let Some(status) = self.process.try_wait().unwrap() {
+                return status;
+            }
+            assert!(Instant::now() < end, "the vault process did not end");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
 }
 impl Drop for Served {
     fn drop(&mut self) {
@@ -122,10 +218,83 @@ fn a_home_that_is_already_there_is_refused_in_words_and_left_as_it_is() {
     );
 }
 
-fn psicl(home: &Path) -> Command {
-    let mut command = Command::new(PSICL);
-    command.env("PSICL_HOME", home).stdin(Stdio::null());
+/// A psicl, the program file at `program`, for the home `home`. IT TAKES
+/// NOTHING OF THE ENVIRONMENT THIS TEST RUNS IN but the name of the
+/// vault's module: its home is the test's, a passphrase is kept in no
+/// Keychain, and a log that whoever runs the tests asked for (`PSICL_LOG`)
+/// is written by no command of a test.
+fn psicl_at(program: &Path, home: &Path) -> Command {
+    let mut command = Command::new(program);
     command
+        .env_clear()
+        .env("PSICL_HOME", home)
+        .env("PSICL_PASSPHRASE_STORE", "file")
+        .stdin(Stdio::null());
+    if let Some(module) = std::env::var_os("PSICL_VAULT_WASM") {
+        command.env("PSICL_VAULT_WASM", module);
+    }
+    command
+}
+
+/// The psicl that cargo built.
+fn psicl(home: &Path) -> Command {
+    psicl_at(Path::new(PSICL), home)
+}
+
+/// WHAT A psicl OF THESE TESTS IS GIVEN OF AN ENVIRONMENT, by name: its
+/// home, where a passphrase is kept, and the module's name where whoever
+/// runs the tests gave one. (The system's `env` stands at the program's
+/// place: it prints the environment it is given, and runs nothing. Of
+/// what it prints, the names that are psicl's and the count of lines are
+/// compared, so a failure shows no value of the environment the tests run
+/// in.)
+/// FAULT CAUGHT: the environment not cleared (each command of a test then
+/// takes the `PSICL_LOG` of whoever runs the tests, and writes there).
+#[test]
+fn a_psicl_of_these_tests_is_given_its_home_and_nothing_else_of_the_runners_environment() {
+    let given = psicl_at(
+        Path::new("/usr/bin/env"),
+        Path::new("/tmp/psicl-vp-no-home"),
+    )
+    .output()
+    .unwrap();
+    let given = String::from_utf8_lossy(&given.stdout);
+    let mut psicls: Vec<&str> = given
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .map(|(name, _)| name)
+        .filter(|name| name.starts_with("PSICL_"))
+        .collect();
+    psicls.sort();
+    let mut expected = vec!["PSICL_HOME", "PSICL_PASSPHRASE_STORE"];
+    if std::env::var_os("PSICL_VAULT_WASM").is_some() {
+        expected.push("PSICL_VAULT_WASM");
+    }
+    assert_eq!(
+        (psicls, given.lines().count()),
+        (expected.clone(), expected.len())
+    );
+}
+
+/// THIS PROGRAM, which is no psicl, asks the vault process at `socket`:
+/// one connection, one frame (its length, then `asked`). What it is
+/// answered, and whether nothing more came after that answer.
+fn asked_by_this_program(socket: &Path, asked: &[u8]) -> (Answer, bool) {
+    let mut stream = UnixStream::connect(socket).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
+    let _ = stream
+        .write_all(&(asked.len() as u32).to_le_bytes())
+        .and_then(|_| stream.write_all(asked));
+    let mut length = [0u8; 4];
+    stream
+        .read_exact(&mut length)
+        .expect("the vault process said nothing to a program that is not psicl");
+    let mut answer = vec![0u8; u32::from_le_bytes(length) as usize];
+    stream.read_exact(&mut answer).unwrap();
+    let answer = psio::from_pssz(&answer).expect("what the vault process wrote is an answer");
+    (answer, stream.read(&mut [0u8; 1]).unwrap_or(0) == 0)
 }
 
 /// How a psicl ended: its status, what it printed, what it said.
@@ -200,13 +369,133 @@ fn a_vault_process_that_finds_another_answering_with_no_lock_ends_with_no_words(
     );
 }
 
+/// A PEER THAT IS TURNED AWAY HAD NOTHING OF ITS REQUEST DONE. This
+/// program, which is no psicl, writes the real vault process what a psicl
+/// writes to set a home's first password: a request that changes the home
+/// where it is done (anybody may set a first password). It is turned
+/// away, and the home has no password: psicl's own `vault status` says so,
+/// whole, and no `vault.lock` is in the home.
+/// (On Linux `vault status` adds its line that the vault does not verify
+/// which program asks; it is expected there. That branch is not run on
+/// macOS.)
+/// FAULT CAUGHT: `serve` doing what a peer asks before it turns the peer
+/// away.
+#[test]
+fn a_peer_that_is_turned_away_had_nothing_of_its_request_done() {
+    let made = Home::made(PathBuf::from(format!(
+        "/tmp/psicl-vp-asked-{}",
+        std::process::id()
+    )));
+    let home = made.0.clone();
+    let served = Served::started(made, None);
+    let first_password = psio::to_pssz(&Ask {
+        op: "set_password".into(),
+        text: "a password of this test".into(),
+        ..Ask::default()
+    });
+    let answered = asked_by_this_program(&home.join("vault.sock"), &first_password);
+    let status = psicl(&home).args(["vault", "status"]).output().unwrap();
+    let on_linux = if cfg!(target_os = "linux") {
+        "on Linux the vault does not verify which program asks it: any program you run as this user can ask. What protects the keys is the lock\n"
+    } else {
+        ""
+    };
+    assert_eq!(
+        (answered, ended(&status), home.join("vault.lock").exists()),
+        (
+            (turned_away(), true),
+            (
+                Some(0),
+                format!(
+                    "the vault process runs (pid {})\nthe vault has no password yet: `psicl vault unlock`, in a terminal, sets one\n{on_linux}",
+                    served.process.id()
+                ),
+                String::new()
+            ),
+            false
+        )
+    );
+}
+
+/// A REAL VAULT PROCESS TURNS AWAY A REAL psicl THAT IS ANOTHER PROGRAM
+/// FILE. The second program file is a copy of the built psicl, made by
+/// this test in the home it made ([`COPY`]; the home's end removes it by
+/// that name). The built psicl serves. Then:
+///
+/// - the copy's `vault status` is turned away: status 1, and psicl's
+///   words for a vault process that answers only the program file that
+///   started it, whole, with what ends that process;
+/// - the copy's `vault stop` fails in words, whole: the process turned
+///   it away before it read the stop, and runs on;
+/// - the built psicl's `vault stop` ends the process, which it could not
+///   if the copy's stop had: the process ends with status 0, its socket
+///   and its `vault.pid` are gone, and the file of its lock stays.
+///
+/// FAULTS CAUGHT: `serve` answering a peer whatever its program (the
+/// copy's status is answered); a stop taken from another program file
+/// (the process is gone before its own psicl stops it); `vault.pid` left
+/// by a process that ended.
+#[test]
+fn a_psicl_that_is_another_program_file_is_turned_away_by_the_real_vault_process() {
+    let made = Home::made(PathBuf::from(format!(
+        "/tmp/psicl-vp-copy-{}",
+        std::process::id()
+    )));
+    let home = made.0.clone();
+    let copy = home.join(COPY);
+    std::fs::copy(PSICL, &copy).unwrap();
+    let mut served = Served::started(made, None);
+    let pid = served.process.id();
+
+    let status = psicl_at(&copy, &home)
+        .args(["vault", "status"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        ended(&status),
+        (
+            Some(1),
+            format!("the vault process runs (pid {pid})\n"),
+            format!("psicl: the vault process turned this psicl away: a vault process answers only the psicl program file that started it, and this psicl is another file (another build, or a psicl that an update put into another folder). End it with the psicl that started it (that file's `psicl vault stop`), or end the process {pid} directly, and do this again. The keys' files stay; the key roots it held come again with the next sign-in through the browser\n")
+        )
+    );
+
+    let stop = psicl_at(&copy, &home)
+        .args(["vault", "stop"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        ended(&stop),
+        (
+            Some(1),
+            String::new(),
+            format!("psicl: the vault process did not end: it still runs (the process {pid}), and its keys are as they were. It turned this psicl away before it read the stop: a vault process answers only the psicl program file that started it, and this psicl is another file (another build, or a psicl that an update put into another folder). End it with the psicl that started it (that file's `psicl vault stop`), or end the process {pid} directly. The keys' files stay\n")
+        )
+    );
+
+    // (That it "ended" is said only of a process that took the stop: one that was gone says "no vault process runs".)
+    let stop = psicl(&home).args(["vault", "stop"]).output().unwrap();
+    assert_eq!(
+        ended(&stop),
+        (
+            Some(0),
+            "the vault process ended: its keys are locked\n".to_string(),
+            String::new()
+        )
+    );
+    assert_eq!(
+        (
+            served.ended().code(),
+            home.join("vault.sock").exists(),
+            home.join("vault.pid").exists(),
+            home.join("vault.process.lock").exists()
+        ),
+        (Some(0), false, false, true)
+    );
+}
+
 #[test]
 fn the_vault_process_refuses_a_program_that_is_not_psicl_and_answers_psicl() {
-    let beside = Path::new(PSICL).with_file_name("vault.wasm");
-    assert!(
-        std::env::var_os("PSICL_VAULT_WASM").is_some() || beside.exists(),
-        "no vault.wasm beside {PSICL}: build it (rust/psicl/dev-build.sh) or set PSICL_VAULT_WASM; this test runs the real vault process"
-    );
     // (A short path: a socket's name is at most about a hundred bytes.)
     let made = Home::made(PathBuf::from(format!(
         "/tmp/psicl-vp-{}",
@@ -215,28 +504,8 @@ fn the_vault_process_refuses_a_program_that_is_not_psicl_and_answers_psicl() {
     let home = made.0.clone();
     let socket = home.join("vault.sock");
     let log = home.join("dev.log");
-    let _served = Served {
-        process: psicl(&home)
-            .args(["vault", "serve"])
-            .env("PSICL_LOG", &log)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-        _home: made,
-    };
-    // THE WAIT IS BY THE PROCESS'S `vault.pid` FILE, which it writes once its socket is bound, listening and the
-    // user's alone; NOT by trying whether the socket answers. A probe that connects is itself a peer that is
-    // not psicl: Linux still says whose program it was after it closed, and the vault turns it away by name,
-    // a refusal more in the log than this test draws below. This program connects EXACTLY ONCE.
-    let end = Instant::now() + Duration::from_secs(60);
-    while !home.join("vault.pid").exists() {
-        assert!(
-            Instant::now() < end,
-            "the vault process did not open its socket"
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    // (The process is waited for by its `vault.pid`, not by a connection: this program connects EXACTLY ONCE.)
+    let _served = Served::started(made, Some(&log));
 
     // ONE VAULT PROCESS A HOME: the process holds its home's lock (`vault.process.lock`) as long as it lives,
     // so this program, which asks for that lock without waiting, is not given it.
@@ -274,35 +543,15 @@ fn the_vault_process_refuses_a_program_that_is_not_psicl_and_answers_psicl() {
     );
 
     // THIS PROGRAM asks: one frame (its length, then what a request would be). It is told off, and nothing else.
-    let mut stream = UnixStream::connect(&socket).unwrap();
-    stream
-        .set_read_timeout(Some(Duration::from_secs(20)))
-        .unwrap();
-    let asked = b"status";
-    let _ = stream
-        .write_all(&(asked.len() as u32).to_le_bytes())
-        .and_then(|_| stream.write_all(asked));
-    let mut length = [0u8; 4];
-    stream
-        .read_exact(&mut length)
-        .expect("the vault process said nothing to a program that is not psicl");
-    let mut answer = vec![0u8; u32::from_le_bytes(length) as usize];
-    stream.read_exact(&mut answer).unwrap();
     // WHICH OF ITS REASONS IS SAID, in the one sentence a vault process has for a program that is another
-    // file than its own: the standing words, the reason, and nothing more (no path, no pid: the log has
-    // those, below).
-    let answer: Answer =
-        psio::from_pssz(&answer).expect("what the vault process wrote is an answer");
+    // file than its own, AND EVERY OTHER MEMBER OF THE ANSWER IS EMPTY ([`turned_away`]): no path and no pid
+    // (the log has those, below). And nothing more comes after it.
+    // FAULTS CAUGHT (planted, seen to fail here, taken out): the peer's path put into the answer's text; the
+    // answer's number left out; the answer written twice.
     assert_eq!(
-        answer.error.as_deref(),
-        Some("the vault process answers psicl only: the program that asked is not this process's program file"),
+        asked_by_this_program(&socket, b"status"),
+        (turned_away(), true),
         "another program was answered, or told something else"
-    );
-    // And nothing more comes: the connection is closed.
-    assert_eq!(
-        stream.read(&mut [0u8; 1]).unwrap_or(0),
-        0,
-        "the connection of another program stays open"
     );
 
     // psicl ITSELF is answered by the same process.
