@@ -50,7 +50,8 @@ describe("clientPlugin().call with byte values", () => {
         expect(m.beside.bytes).toHaveLength(1);
         expect(m.beside.bytes[0]).toBeInstanceOf(Uint8Array);
         expect([...m.beside.bytes[0]]).toEqual([...BYTES]);
-        expect(transfer).toEqual([m.beside.bytes[0].buffer]);
+        // (THAT buffer and no other: `toEqual` finds any two ArrayBuffers equal.)
+        expect(transfer.map((handed) => handed === m.beside.bytes[0].buffer)).toEqual([true]);
         // No text and no number of the bytes is in the message.
         // (What is random text is taken out first, for it may hold any digits: the marker, and the page's channel.)
         expect(JSON.stringify({ ...m, beside: undefined, channel: undefined }).split(m.beside.marker).join("")).not.toMatch(/255|00FF80|00ff80|"0":/);

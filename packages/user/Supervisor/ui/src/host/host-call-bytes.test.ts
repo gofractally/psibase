@@ -66,7 +66,8 @@ describe("the byte values of a page's call (host.ts `call`)", () => {
         const reply = shop.got[0] as Extract<Payload, { kind: "reply"; ok: true }>;
         expect(reply).toEqual({ kind: "reply", id: 3, ok: true, json: `{"image":"${back.marker}00000000"}`, beside: back });
         expect(reply.beside!.bytes[0]).toBeInstanceOf(Uint8Array);
-        expect(transferOfBeside(reply.beside)).toEqual([back.bytes[0].buffer]);
+        // (THAT buffer and no other: `toEqual` finds any two ArrayBuffers equal.)
+        expect(transferOfBeside(reply.beside).map((handed) => handed === back.bytes[0].buffer)).toEqual([true]);
     });
 
     it("a call without byte values is the call it was, and its reply has nothing beside it", async () => {
