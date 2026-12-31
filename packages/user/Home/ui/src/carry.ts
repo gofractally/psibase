@@ -291,14 +291,17 @@ export interface Carrier {
     ticket(as: string, provider?: string): Promise<{ ticket: string; socket: string }>;
     /**
      * THE ACCOUNT'S OWN PUBLISHED KEYS, one an app (Supervisor host/publish-roots.ts `keyRowsAsked`), on the dock's
-     * own channel. Without `remove`: the rows (one read; nothing is sent). `remove` with `press` true: THE PERSON
-     * PRESSED "Remove" on that app's row in the dock's panel; the supervisor's frame removes it (one transaction of
-     * the account's) and answers the rows as they are then. The caller says `true` only for a press the browser says
-     * the person made. No page's request for this is carried (`CARRIED`). Rejects where it could not be read or done,
-     * and with `KeyRowsUnanswered` where the wait ended with no answer: whether it was done is not known then.
+     * own channel. Without `row`: the rows (one read; nothing is sent). `row` with `press` true: THE PERSON PRESSED
+     * THAT ROW'S BUTTON in the dock's panel ("Remove"; "Publish again" on a row of `kind` 0); the supervisor's frame
+     * does it (a Remove is one transaction of the account's) and answers the rows as they are then. THE PRESS
+     * CARRIES WHAT ITS ROW SHOWED: the request names the row's app and says its `kind` as the panel was given it
+     * (`shown`), never a number of the carrier's own. The caller says `true` only for a press the browser says
+     * the person made. No page's request for this is carried (`CARRIED`). Rejects where it could not be read or done;
+     * with `KeyRowsUnanswered` where the wait ended with no answer: whether it was done is not known then; and with
+     * `KeyRowsChanged` where the answer's code says that the list changed: nothing was done.
      */
     /** `marked`: the dock's look at its start, answered only from a mark the supervisor's frame keeps (no rows, and nothing asked of the node, where there is none). */
-    keyRows(as: string, remove: string | undefined, press: boolean, marked?: boolean): Promise<KeyRow[]>;
+    keyRows(as: string, row: Pick<KeyRow, "app" | "kind"> | undefined, press: boolean, marked?: boolean): Promise<KeyRow[]>;
     /**
      * BACKGROUND TRANSACTIONS: WHAT THE SUPERVISOR'S FRAME TELLS THE DOCK OF THEM BY ITSELF (Supervisor
      * BACKGROUND-SEND.md, "For Home"; what each message is held to: background-wire.ts). `onEvent` is handed each;
@@ -422,7 +425,8 @@ export interface Carrier {
 /**
  * One of the account's published keys (common-lib messaging, `key-rows`): `kind` 1 a plain key, 2 an extended one.
  * `kind` 0: NO KEY IS PUBLISHED for the app because the person removed it here, and the app is held from
- * publishing it again from this device until they press "Publish again" (the same request, naming the app).
+ * publishing it again from this device until they press "Publish again" (the same request, naming the app and
+ * saying that its row showed this kind).
  * `other`: THE ROW HOLDS A KEY THE PASSKEY ON THIS DEVICE DOES NOT MAKE (what is sealed to it cannot be opened here);
  * its removal does not hold.
  */
@@ -432,6 +436,12 @@ export const ACCOUNT_ROW = "";
 export const KIND_ACCOUNT = 3;
 /** THE ACCOUNT'S OLDER KEY ROOTS among them: no app's name either, `kind` 4. Listed only with `other`; it has no removal. */
 export const KIND_ROOTS = 4;
+/**
+ * THE ROW A PRESS ON `app`'s BUTTON IN THE PANEL IS ON, as the panel was given it (`rows`): the press carries its
+ * `kind` to the frame (`keyRows`). The older roots' row has no button and is never the one: it has the account's
+ * own row's name, and is told from it by its kind. Undefined: no such row is listed, and nothing is sent.
+ */
+export const pressedRow = (rows: KeyRow[] | undefined, app: string): KeyRow | undefined => rows?.find((row) => row.app === app && row.kind !== KIND_ROOTS);
 const APP_NAME = appNamePattern;
 /** The rows of an answer, if it is one: at most 256, each an app's name and a kind. */
 const keyRowsOf = (rows: unknown): KeyRow[] | undefined =>
@@ -459,6 +469,14 @@ export class KeyRowsUnanswered extends Error {
         super("no answer");
     }
 }
+/** The code under which an answer to a press says that the list changed (`KeyRowsChanged`). */
+const CHANGED = "changed";
+/**
+ * A PRESS ON A PUBLISHED KEY WAS ANSWERED UNDER THE CODE `changed`: the row is in another state than the panel showed
+ * when it was pressed, and NOTHING WAS DONE. A failure of a kind of its own, known by the answer's code and never by
+ * its words; its words are the frame's own sentence, which the panel shows as it is.
+ */
+export class KeyRowsChanged extends Error {}
 
 /** How long the dock waits for an answer to a question of its own. */
 export const ASK_WAIT_MS = 20_000;
@@ -878,12 +896,12 @@ export const carrier = (deps: {
                 deps.post({ type: REQUEST, channel: OWN, action, id, as, ...payload });
             });
         },
-        keyRows(as, remove, press, marked) {
+        keyRows(as, row, press, marked) {
             return new Promise((resolve, reject) => {
                 own();
                 const id = ++sealId;
-                // (A removal is a press and an app: one without the other only reads.)
-                const removing = press === true && typeof remove === "string";
+                // (A press is the boolean and a row: one without the other only reads.)
+                const removing = press === true && typeof row?.app === "string";
                 const timer = setTimeout(
                     () => {
                         rowing.delete(id);
@@ -892,7 +910,8 @@ export const carrier = (deps: {
                     removing ? ROOTS_WAIT_MS : ASK_WAIT_MS,
                 );
                 rowing.set(id, { resolve, reject, timer });
-                deps.post({ type: REQUEST, channel: OWN, action: "key-rows", id, as, ...(removing ? { remove } : {}), press: removing, ...(marked === true && !removing ? { marked: true } : {}) });
+                // (WHAT THE ROW SHOWED goes with the press: the row's own kind, as the panel was given it.)
+                deps.post({ type: REQUEST, channel: OWN, action: "key-rows", id, as, ...(removing ? { remove: row.app, shown: row.kind } : {}), press: removing, ...(marked === true && !removing ? { marked: true } : {}) });
             });
         },
         ticket(as, provider) {
@@ -1284,7 +1303,7 @@ export const carrier = (deps: {
                     else waits.reject(new Error(typeof given.message === "string" ? given.message.slice(0, 200) : "no ticket"));
                     return;
                 }
-                const rowed = m.payload as { kind?: unknown; id?: unknown; ok?: unknown; rows?: unknown; message?: unknown };
+                const rowed = m.payload as { kind?: unknown; id?: unknown; ok?: unknown; rows?: unknown; code?: unknown; message?: unknown };
                 const roled = m.payload as { kind?: unknown; id?: unknown; ok?: unknown; value?: unknown; message?: unknown };
                 if (roled.kind === "roles" && typeof roled.id === "number") {
                     const waits = roling.get(roled.id);
@@ -1303,7 +1322,8 @@ export const carrier = (deps: {
                     clearTimeout(waits.timer);
                     const rows = rowed.ok === true ? keyRowsOf(rowed.rows) : undefined;
                     if (rows) waits.resolve(rows);
-                    else waits.reject(new Error(typeof rowed.message === "string" ? rowed.message.slice(0, 200) : "not said"));
+                    // (THE LIST CHANGED is known by the answer's code; every other failure, whatever its words, is a plain one.)
+                    else waits.reject(new (rowed.ok === false && rowed.code === CHANGED ? KeyRowsChanged : Error)(typeof rowed.message === "string" ? rowed.message.slice(0, 200) : "not said"));
                     return;
                 }
                 const sealed = m.payload as { kind?: unknown; id?: unknown; ok?: unknown; data?: unknown; code?: unknown; message?: unknown };

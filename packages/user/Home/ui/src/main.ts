@@ -51,13 +51,13 @@ import { askUntilAnswered, unreachedWords, nextWait } from "./reach";
 // (What the dock keeps on this device is filed by network: its two stores, and where this load's chain id comes from.)
 import { askNode, chainAsker, startGate } from "./by-network";
 import { kept } from "./kept";
-import { type AskedFrom, type Carried, accountControl, knownWho, welcomeShown, askedFrom, askedOnce, sharedAsking, stillWhereAsked, helloTo, askingWords, atListing, blockWords, carriedAdd, carriedPress, carriedWords, unpublishedWords, otherAccountKeyWords, otherAppKeyWords, removedKeyWords, unansweredWords, holdsPresses, keptPlace, mayFrame, isNetworksOwn, networksOwnKnown, asksStandingFirst, unframedGets, mayGoOn, mutedRemove, mutedWords, namedApp, mayBeAccount, strayKindOf, type StrayKind, outsideWords, refusedWords, visitorWords, sendingWords, visitorRound, forgetSent, signInAsksTab, pageAsksSignIn, pageAskGets, waitsForList, STORE_ASKS, strayWords } from "./arrive";
+import { type AskedFrom, type Carried, accountControl, knownWho, welcomeShown, askedFrom, askedOnce, sharedAsking, stillWhereAsked, helloTo, askingWords, atListing, blockWords, carriedAdd, carriedPress, carriedWords, unpublishedWords, otherAccountKeyWords, otherAppKeyWords, removedKeyWords, pressFailedWords, holdsPresses, keptPlace, mayFrame, isNetworksOwn, networksOwnKnown, asksStandingFirst, unframedGets, mayGoOn, mutedRemove, mutedWords, namedApp, mayBeAccount, strayKindOf, type StrayKind, outsideWords, refusedWords, visitorWords, sendingWords, visitorRound, forgetSent, signInAsksTab, pageAsksSignIn, pageAskGets, waitsForList, STORE_ASKS, strayWords } from "./arrive";
 import { askWaits } from "./ask-waits";
 import { type Goes, type Known, blockAsker, carrying as carryingFor, whatGoes } from "./what-goes";
 import { type Entered, type Relay, proposedWords,  roleWordFor, sendHold, roleLeftWords, confirmDown, saysUnread, cantConfirmWords, readThrough, askTillAnswered, oneAnswer, rolesAsked, rolesDrawn, ROLES_AGAIN, ROLE_KEY, stackOnStart, stackFor, notEnteredWords, type RoleNote, roleNoteOf, roleNoteAfter, sendAfterConfirm, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, roleRowLabel, rowsListed, MORE_WORDS, enteredFrom, mustApprove, approvalOf, keysAfterApproval, relayAnswerAsked, type ApprovalSheet } from "./roles-core";
 import { type Action, type Role, type Standing, connectRoles, connectRolesSend, makeAccountWays, makeWaysAsker, menuOffers, roles, tellRole } from "./roles-hooks";
 import { accountWayRows } from "./account-ways";
-import { ACCOUNT_ROW, KIND_ROOTS, KeyRowsUnanswered, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
+import { ACCOUNT_ROW, KIND_ROOTS, KeyRowsChanged, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, pressedRow, startCarrier } from "./carry";
 import { PROFILE_APP, dockMayAsk, mayAskApps, throughHome } from "./asks";
 // (What the dock shows of another app's state, and what it does there: asked of the one hooks module, whichever the build has.)
 import { hooks } from "#hooks";
@@ -2384,18 +2384,26 @@ const readKeyRows = (atStart = false, then?: () => void) => {
         },
     );
 };
-/** THE PERSON'S PRESS on "Remove" of `app`'s row. `pressed`: the browser's word that a person made the press (`isTrusted`); anything else sends nothing. */
+/**
+ * THE PERSON'S PRESS on the button of `app`'s row ("Remove"; "Publish again" on a removed app's). `pressed`: the
+ * browser's word that a person made the press (`isTrusted`); anything else sends nothing. THE PRESS CARRIES THE ROW
+ * AS THE PANEL SHOWS IT (carry.ts `pressedRow`, `keyRows`): the frame is told the kind the row showed.
+ */
 const removeKeyRow = (app: string, pressed: boolean) => {
     const as = who;
-    if (pressed !== true || !as || !carry || apart !== undefined || rowBusyOn || !rows?.some((row) => row.app === app)) return;
+    const row = pressedRow(rows, app);
+    if (pressed !== true || !as || !carry || apart !== undefined || rowBusyOn || !row) return;
     // (A removed app's press is "Publish again": the hold is lifted on this device, and nothing is sent.)
-    const again = rows.some((row) => row.app === app && row.kind === 0);
+    const again = row.kind === 0;
+    // (The answer's code said that THE LIST CHANGED under the press: nothing was done, and the panel reads the rows
+    // again once this press is over, so that it shows the list as it is.)
+    let changed = false;
     rowBusy = app;
     rowBusyOn = true;
     rowSaid = "";
     drawPanels();
     void carry
-        .keyRows(as, app, true)
+        .keyRows(as, row, true)
         .then(
             (said) => {
                 if (who !== as) return;
@@ -2403,8 +2411,8 @@ const removeKeyRow = (app: string, pressed: boolean) => {
             },
             (e: unknown) => {
                 if (who !== as) return;
-                // (THE WAIT'S END IS NO "Not removed": what the press did is not known then, and its sentence says so whole.)
-                rowSaid = (e instanceof KeyRowsUnanswered ? unansweredWords(again) : `${again ? "Not changed" : "Not removed"}: ${e instanceof Error ? e.message : String(e)}`).slice(0, 200);
+                rowSaid = pressFailedWords(again, e);
+                changed = e instanceof KeyRowsChanged;
             },
         )
         .finally(() => {
@@ -2413,6 +2421,7 @@ const removeKeyRow = (app: string, pressed: boolean) => {
             rowBusyOn = false;
             drawTop();
             drawPanels();
+            if (changed) readKeyRows(false);
         });
 };
 /**

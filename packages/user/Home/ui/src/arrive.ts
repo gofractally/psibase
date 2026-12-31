@@ -31,6 +31,7 @@
 // The same for every way an app is asked for: the tab's address, Back and
 // Forward, a row of the dock's own, and another app's page (`dock.open`, a
 // link). There is no "try before adding".
+import { KeyRowsChanged, KeyRowsUnanswered } from "./carry";
 import { KEYS_APP } from "./desk";
 import { STORE_APP, storePage } from "./store";
 
@@ -507,6 +508,23 @@ export const unansweredWords = (again: boolean): string =>
     again
         ? "No answer came in time, so it is not known whether publishing was allowed again: that may still happen. Leave Settings and open it again to see how the key is listed now."
         : "No answer came in time, so it is not known whether the key was removed: the removal may still happen. Leave Settings and open it again to see how it is listed now.";
+
+/**
+ * THE LINE UNDER THE PUBLISHED KEYS FOR A PRESS THAT FAILED, whole, by what it failed with. `again`: the press was
+ * "Publish again".
+ * - THE WAIT ENDED WITH NO ANSWER (carry.ts `KeyRowsUnanswered`): `unansweredWords`, with nothing before it.
+ * - THE ANSWER'S CODE SAYS THAT THE LIST CHANGED (`KeyRowsChanged`): the frame's own sentence AS IT IS, with nothing
+ *   before it. Nothing was tried there, so there is no removal or change for a lead-in to name.
+ * - EVERY OTHER FAILURE: "Not removed: " (after "Publish again": "Not changed: ") and the failure's words.
+ * Cut at 200 characters.
+ */
+export const pressFailedWords = (again: boolean, failure: unknown): string =>
+    (failure instanceof KeyRowsUnanswered
+        ? unansweredWords(again)
+        : failure instanceof KeyRowsChanged
+          ? failure.message
+          : `${again ? "Not changed" : "Not removed"}: ${failure instanceof Error ? failure.message : String(failure)}`
+    ).slice(0, 200);
 
 /**
  * The dock's line over the store's page. `name`: the listing's name ("": not known); `asker`: the app whose page

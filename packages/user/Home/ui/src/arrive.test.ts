@@ -872,6 +872,38 @@ describe("the dock's sentences under a published key, and for a press on one tha
     });
 });
 
+describe("the line under the published keys for a press that failed (pressFailedWords), by what it failed with", () => {
+    /** The words of an answer under the code `changed` in these cases (they are the frame's to choose). */
+    const CHANGED = "The list changed; look again.";
+    const PRESSES = [
+        ["Remove", false, "Not removed"],
+        ['"Publish again"', true, "Not changed"],
+    ] as const;
+    it.each(PRESSES)("THE LIST CHANGED, the answer's code said (after %s): the frame's sentence is the line AS IT IS, with no lead-in", async (_press, again) => {
+        const { pressFailedWords } = await import("./arrive");
+        const { KeyRowsChanged } = await import("./carry");
+        expect(pressFailedWords(again, new KeyRowsChanged(CHANGED))).toBe(CHANGED);
+    });
+    it.each(PRESSES)("EVERY OTHER FAILURE KEEPS ITS LEAD-IN (after %s): also one whose words are that sentence, and one that is no Error", async (_press, again, lead) => {
+        const { pressFailedWords } = await import("./arrive");
+        expect([pressFailedWords(again, new Error("vault-locked: nothing was sent")), pressFailedWords(again, new Error(CHANGED)), pressFailedWords(again, "words that are no Error")]).toEqual([
+            `${lead}: vault-locked: nothing was sent`,
+            `${lead}: ${CHANGED}`,
+            `${lead}: words that are no Error`,
+        ]);
+    });
+    it.each(PRESSES)("THE WAIT ENDED WITH NO ANSWER (after %s): the wait's own sentence, with no lead-in", async (_press, again) => {
+        const { pressFailedWords, unansweredWords } = await import("./arrive");
+        const { KeyRowsUnanswered } = await import("./carry");
+        expect(pressFailedWords(again, new KeyRowsUnanswered())).toBe(unansweredWords(again));
+    });
+    it("the line is cut at 200 characters, lead-in and all", async () => {
+        const { pressFailedWords } = await import("./arrive");
+        const { KeyRowsChanged } = await import("./carry");
+        expect([pressFailedWords(false, new Error("x".repeat(250))), pressFailedWords(true, new KeyRowsChanged("y".repeat(250)))]).toEqual([`Not removed: ${"x".repeat(187)}`, "y".repeat(200)]);
+    });
+});
+
 describe("the dock's line and press for an address it frames nothing for (strayWords), by what the address names", () => {
     it("A PAGE of an account that is not an app: the person is told where the link they were sent leads, and one press opens it", async () => {
         const { strayWords } = await import("./arrive");

@@ -2,7 +2,7 @@
 // the app, and what the supervisor tells the dock itself.
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { ASK_WAIT_MS, type Asked, KeyRowsUnanswered, MESSAGE, NOT_CARRIED, REQUEST, ROOTS_WAIT_MS, carrier, userOfState } from "./carry";
+import { ASK_WAIT_MS, type Asked, KeyRowsChanged, KeyRowsUnanswered, MESSAGE, NOT_CARRIED, REQUEST, ROOTS_WAIT_MS, carrier, pressedRow, userOfState } from "./carry";
 
 const made = (who: string | null = "alice", more: Partial<Parameters<typeof carrier>[0]> = {}) => {
     const posted: Record<string, unknown>[] = [];
@@ -661,30 +661,32 @@ describe("a ticket for the account's connection to the introducer", () => {
 });
 
 describe("the account's published keys, an app each", () => {
-    it("are read on the dock's own channel; a removal is said only with an app AND the boolean press", async () => {
+    /** A row with a key, as the panel is given it. */
+    const CHAT = { app: "chat", kind: 2 };
+    it("are read on the dock's own channel; a removal is said only with a row AND the boolean press", async () => {
         const { carry, posted } = made();
         const looked = carry.keyRows("alice", undefined, false);
         expect(posted.at(-1)).toEqual({ type: REQUEST, channel: "dock", action: "key-rows", id: posted.at(-1)!.id, as: "alice", press: false });
         carry.back(back("dock", { kind: "key-rows", id: posted.at(-1)!.id, ok: true, rows: [{ app: "chat", kind: 2, key: "ff" }, { app: "notes-x", kind: 1 }] }));
         // (Only an app and a kind are taken from a row.)
         expect(await looked).toEqual([{ app: "chat", kind: 2 }, { app: "notes-x", kind: 1 }]);
-        const removed = carry.keyRows("alice", "chat", true);
+        const removed = carry.keyRows("alice", CHAT, true);
         expect(posted.at(-1)).toMatchObject({ action: "key-rows", as: "alice", remove: "chat", press: true });
         carry.back(back("dock", { kind: "key-rows", id: posted.at(-1)!.id, ok: true, rows: [{ app: "notes-x", kind: 1 }] }));
         expect(await removed).toEqual([{ app: "notes-x", kind: 1 }]);
-        // An app without a press, or a press that is not `true`: a read, and no app is named.
-        void carry.keyRows("alice", "chat", false).catch(() => undefined);
+        // A row without a press, or a press that is not `true`: a read, and no app is named.
+        void carry.keyRows("alice", CHAT, false).catch(() => undefined);
         expect(posted.at(-1)).toMatchObject({ action: "key-rows", press: false });
         expect("remove" in posted.at(-1)!).toBe(false);
-        void carry.keyRows("alice", "chat", "yes" as unknown as boolean).catch(() => undefined);
+        void carry.keyRows("alice", CHAT, "yes" as unknown as boolean).catch(() => undefined);
         expect("remove" in posted.at(-1)!).toBe(false);
-        const refused = carry.keyRows("alice", "chat", true);
+        const refused = carry.keyRows("alice", CHAT, true);
         carry.back(back("dock", { kind: "key-rows", id: posted.at(-1)!.id, ok: false, code: "unavailable", message: "vault-locked: nothing was sent" }));
         await expect(refused).rejects.toThrow("nothing was sent");
         // THE LOOK AT THE DOCK'S START says so (`marked`), and only it: the frame then answers from its marks alone.
         void carry.keyRows("alice", undefined, false, true).catch(() => undefined);
         expect(posted.at(-1)).toEqual({ type: REQUEST, channel: "dock", action: "key-rows", id: posted.at(-1)!.id, as: "alice", press: false, marked: true });
-        void carry.keyRows("alice", "chat", true, true).catch(() => undefined);
+        void carry.keyRows("alice", CHAT, true, true).catch(() => undefined);
         expect("marked" in posted.at(-1)!).toBe(false);
         // A ROW OF ANOTHER PASSKEY's key, and the account's own row (no app's name, kind 3, said only as another's).
         const others = carry.keyRows("alice", undefined, false);
@@ -695,7 +697,7 @@ describe("the account's published keys, an app each", () => {
         carry.back(back("dock", { kind: "key-rows", id: posted.at(-1)!.id, ok: true, rows: [{ app: "", kind: 3, other: true }, { app: "", kind: 4, other: true }, { app: "chat", kind: 2 }] }));
         expect(await roots).toEqual([{ app: "", kind: 3, other: true }, { app: "", kind: 4, other: true }, { app: "chat", kind: 2 }]);
         // Its removal names it: the empty name, with the press.
-        void carry.keyRows("alice", "", true).catch(() => undefined);
+        void carry.keyRows("alice", { app: "", kind: 3 }, true).catch(() => undefined);
         expect(posted.at(-1)).toMatchObject({ action: "key-rows", remove: "", press: true });
         for (const rows of ["x", [{ app: "Chat", kind: 1 }], [{ app: "chat", kind: 3 }], [{ app: "chat" }], [null], [{ app: "", kind: 3 }], [{ app: "", kind: 1, other: true }], [{ app: "", kind: 4 }], [{ app: "chat", kind: 4, other: true }], [{ app: "", kind: 5, other: true }], [{ app: "chat", kind: 0, other: true }], [{ app: "chat", kind: 1, other: "yes" }]]) {
             const odd = carry.keyRows("alice", undefined, false);
@@ -717,6 +719,39 @@ describe("the account's published keys, an app each", () => {
         carry.back(back("dock", { kind: "key-rows", id: posted.at(-1)!.id, ok: true, rows: [{ app: "chat", kind: 1 }] }));
         expect(await looked).toEqual([{ app: "chat", kind: 1 }]);
     });
+    it.each([
+        ["a row with a key: Remove", { app: "chat", kind: 2 }],
+        ['a removed app\'s row: "Publish again"', { app: "notes-x", kind: 0 }],
+        ["the account's own row", { app: "", kind: 3, other: true as const }],
+    ])("A PRESS CARRIES WHAT ITS ROW SHOWED (%s): the request names the row's app and says the row's own kind, as the number it is", (_which, row) => {
+        const { carry, posted } = made();
+        void carry.keyRows("alice", row, true).catch(() => undefined);
+        expect(posted.at(-1)).toEqual({ type: REQUEST, channel: "dock", action: "key-rows", id: posted.at(-1)!.id, as: "alice", remove: row.app, shown: row.kind, press: true });
+    });
+    it("WITHOUT THE PRESS NOTHING OF A ROW IS SENT: neither its app nor what it showed", () => {
+        const { carry, posted } = made();
+        void carry.keyRows("alice", { app: "notes-x", kind: 0 }, false).catch(() => undefined);
+        expect(posted.at(-1)).toEqual({ type: REQUEST, channel: "dock", action: "key-rows", id: posted.at(-1)!.id, as: "alice", press: false });
+    });
+    it("THE ROW A PRESS IS ON (`pressedRow`) is the one listed with that app's button: the account's own row and never the older roots' row of the same name; none where the app is not listed", () => {
+        const rows = [{ app: "", kind: 4, other: true as const }, { app: "", kind: 3, other: true as const }, { app: "chat", kind: 2 }, { app: "notes-x", kind: 0 }];
+        expect([pressedRow(rows, ""), pressedRow(rows, "chat"), pressedRow(rows, "notes-x"), pressedRow(rows, "shop"), pressedRow(undefined, "chat"), pressedRow([rows[0]], "")]).toEqual([rows[1], rows[2], rows[3], undefined, undefined, undefined]);
+    });
+    /** The words of an answer under the code `changed` in these cases. They are the frame's to choose: the dock only shows them. */
+    const CHANGED = "The list changed; look again.";
+    it.each([
+        ["under the code `changed`: a failure of the kind of its own, in the frame's words", { ok: false, code: "changed", message: CHANGED }, [true, CHANGED]],
+        ["the same words under another code: a failure like any other", { ok: false, code: "unavailable", message: CHANGED }, [false, CHANGED]],
+        ["that code on an answer that does not fail, with rows that are none: a failure like any other", { ok: true, code: "changed", rows: "x" }, [false, "not said"]],
+    ])("THE FRAME'S ANSWER THAT THE LIST CHANGED IS KNOWN BY ITS CODE, never by its words (%s)", async (_which, payload, ended) => {
+        const { carry, posted } = made();
+        const asked = carry.keyRows("alice", CHAT, true).then(
+            () => "done",
+            (e: unknown) => [e instanceof KeyRowsChanged, (e as Error).message],
+        );
+        carry.back(back("dock", { kind: "key-rows", id: posted.at(-1)!.id, ...payload }));
+        expect(await asked).toEqual(ended);
+    });
     describe("the wait for the frame's answer about them ends with none", () => {
         afterEach(() => void vi.useRealTimers());
         /** How a request ended, as the panel can tell it: whether the failure is of the wait's own kind, and its words. */
@@ -728,12 +763,12 @@ describe("the account's published keys, an app each", () => {
         it("A PRESS: not before its own long wait is over, then a failure of a kind of its own; a failure the frame ANSWERED is not of that kind, even in the same words", async () => {
             vi.useFakeTimers();
             const { carry, posted } = made();
-            const ended = ending(carry.keyRows("alice", "chat", true));
+            const ended = ending(carry.keyRows("alice", CHAT, true));
             await vi.advanceTimersByTimeAsync(ROOTS_WAIT_MS - 1);
             expect(ended).toEqual([]);
             await vi.advanceTimersByTimeAsync(1);
             expect(ended).toEqual([[true, "no answer"]]);
-            const answered = ending(carry.keyRows("alice", "chat", true));
+            const answered = ending(carry.keyRows("alice", CHAT, true));
             carry.back(back("dock", { kind: "key-rows", id: posted.at(-1)!.id, ok: false, code: "unavailable", message: "no answer" }));
             await vi.advanceTimersByTimeAsync(0);
             expect(answered).toEqual([[false, "no answer"]]);

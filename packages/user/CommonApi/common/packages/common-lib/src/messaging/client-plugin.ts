@@ -328,8 +328,9 @@ export type ClientPluginRequest = {
      * the frame removes it (one transaction, the account's) and answers the rows as they are then. Refused for every
      * origin but the dock's.
      */
+    /** `shown`, with a press: WHAT THE PRESSED ROW SHOWED, the row's own `kind` as the panel was given it (0: no row, held; any other: a row with a key). */
     /** `marked`: ONLY WHERE THIS DEVICE HAS MARKED A ROW as another passkey's (the frame's own memory): else the answer is no rows and NOTHING IS ASKED OF THE NODE (the dock's look at its start). */
-    | { action: "key-rows"; id: number; as: string; remove?: string; press: boolean; marked?: true }
+    | { action: "key-rows"; id: number; as: string; remove?: string; shown?: number; press: boolean; marked?: true }
     /**
      * A SEND IN A ROLE, UNWOUND BY THE DOCK (Supervisor host/roles-wire.ts): `roles-wrap` asks the auth plugin of
      * `account` (which plugin is the host's to say, from the chain) to wrap `actions`; `roles-send` sends what the
@@ -445,7 +446,7 @@ export const isClientPluginRequest = (data: any): data is ClientPluginRequest =>
             (data.name === undefined || typeof data.name === "string") &&
             (data.ask === undefined || data.ask === true)) ||
         (data.action === "intro-ticket" && typeof data.id === "number" && typeof data.as === "string" && (data.provider === undefined || typeof data.provider === "string")) ||
-        (data.action === "key-rows" && typeof data.id === "number" && typeof data.as === "string" && typeof data.press === "boolean" && (data.marked === undefined || data.marked === true) && (data.remove === undefined || typeof data.remove === "string")) ||
+        (data.action === "key-rows" && typeof data.id === "number" && typeof data.as === "string" && typeof data.press === "boolean" && (data.marked === undefined || data.marked === true) && (data.remove === undefined || typeof data.remove === "string") && (data.shown === undefined || typeof data.shown === "number")) ||
         (data.action === "roles-use" && typeof data.id === "number" && typeof data.as === "string" && (data.account === undefined || typeof data.account === "string")) ||
         ((data.action === "roles-wrap" || data.action === "roles-send" || data.action === "roles-render" || data.action === "roles-working") && typeof data.id === "number" && typeof data.as === "string" && typeof data.account === "string" && Array.isArray(data.actions) && (data.parent === undefined || typeof data.parent === "string") && (data.said === undefined || typeof data.said === "string")) ||
         (data.action === "switch-intent" && typeof data.id === "number" && typeof data.account === "string" && typeof data.n === "string") ||
