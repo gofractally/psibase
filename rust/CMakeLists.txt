@@ -595,7 +595,7 @@ add_test(
 # The terminal's own tests (psicl: its driver, vault process, hand-over, views' host) and the crates the keys
 # and names come from: the vault module, the app keys, the account names, the reserved names, the load tool.
 # NONE of these had an entry: `rs-tests` names six crates and not these, so the gate knew the terminal and the
-# key code by the drivers (psicl-drivers) and the walks alone. In the same target folder as `rs-tests`.
+# key code by the drivers (tools/landing/psicl-drivers.sh) and the walks alone. In the same target folder as `rs-tests`.
 # psicl's tests/vault_peer.rs runs the real vault process and needs the vault module the tree builds (the
 # `rust` step of the top CMakeLists.txt).
 add_test(
@@ -1994,27 +1994,12 @@ set_tests_properties(rust-node-live-admin-config PROPERTIES
     SKIP_RETURN_CODE 77
 )
 
-# The terminal client's live drivers, whole (tools/landing/psicl-drivers.sh:
-# wallet_test.py, pty_test.py, landing_many_apps.py), each on
-# a chain it boots from this build with psinoder, over https and a unix
-# socket, with homes of its own under a new directory the script makes in
-# TMPDIR (/tmp if that is not set) and the run leaves (logs, chains, homes:
-# nothing is removed). With no PSIBASE_CA it makes a certificate authority of
-# its own for the run there. It builds psicl and the modules with cargo in
-# <build>/psicl-drivers-target. About an hour, so it is under the label `live`
-# and in no pattern a default run uses:
-#   ctest -L live          (PSIBASE_HOST and PSIBASE_CA as boot-chain.sh takes them, or neither)
-add_test(
-    NAME psicl-drivers
-    COMMAND ${CMAKE_COMMAND} -E env PSINODE_BIN=${rust_node_tools}/psinoder PSICL_TARGET=${CMAKE_BINARY_DIR}/psicl-drivers-target
-            bash ${CMAKE_SOURCE_DIR}/tools/landing/psicl-drivers.sh ${CMAKE_BINARY_DIR}
-)
-set_tests_properties(psicl-drivers PROPERTIES
-    FIXTURES_REQUIRED "rust-node-tools"
-    RUN_SERIAL TRUE
-    LABELS live
-    TIMEOUT 3600
-)
+# The terminal client's live drivers (tools/landing/psicl-drivers.sh:
+# wallet_test.py, pty_test.py, landing_many_apps.py) have NO entry here.
+# The script refuses to start without the two modules of the app `www`,
+# and this tree has no www crates (rust/psicl/dev-build.sh says the same),
+# so an entry could only fail. The script stays for a tree that builds
+# them; an entry returns with it, under the label `live`.
 
 # The ignored tests of psinode-net/tests/live.rs, run by
 # psinode-net/live/p2p_live.py against a node it boots (the Rust node: see
