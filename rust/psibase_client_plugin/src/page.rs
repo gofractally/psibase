@@ -285,6 +285,13 @@ pub struct ScanPageInfo {
 }
 
 /// The packed response of a binary table scan.
+///
+/// The rows are at most [`MAX_PAGE`], held on the type
+/// (`#[psio(max = 100)]`: the attribute takes a figure, and a test holds
+/// it to the constant): whoever unpacks an answer is refused a longer one
+/// by psio, before any row of it is looked at. (A row's bytes have no
+/// bound on this type, so the record's places stay 4 wide and its bytes
+/// are as they were.)
 #[derive(
     Debug,
     Clone,
@@ -299,6 +306,7 @@ pub struct ScanPageInfo {
 )]
 #[psio(rename_all = "camelCase")]
 pub struct ScanConnection {
+    #[psio(max = 100)]
     pub edges: Vec<ScanEdge>,
     pub page_info: ScanPageInfo,
     pub block: u32,

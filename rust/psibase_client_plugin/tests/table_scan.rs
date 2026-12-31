@@ -995,6 +995,55 @@ fn an_answer_of_too_many_rows_or_of_rows_that_are_not_the_tables_is_refused() {
     }
 }
 
+/// THE FAULT THIS CATCHES: an answer of more rows than any page holds,
+/// unpacked whole by a module (or by a host that reads one) before
+/// anything looks at how many rows were asked for.
+#[test]
+fn an_answer_of_more_rows_than_a_page_holds_is_refused_as_it_is_unpacked() {
+    let rows = |count: u32| {
+        let edges: Vec<ScanEdge> = (0..count)
+            .map(|id| ScanEdge {
+                node: psio::to_pssz(&Kept { id, count: 1 }),
+                cursor: key(id),
+            })
+            .collect();
+        ScanConnection {
+            page_info: ScanPageInfo {
+                has_next_page: false,
+                has_previous_page: false,
+                start_cursor: edges.first().map(|edge| edge.cursor.clone()),
+                end_cursor: edges.last().map(|edge| edge.cursor.clone()),
+            },
+            edges,
+            block: 0,
+        }
+    };
+    // The most rows: written (by the write that looks) and read.
+    let most = rows(MAX_PAGE);
+    let packed = psio::try_to_pssz(&most).expect("a page of the most rows");
+    assert_eq!(packed, psio::to_pssz(&most));
+    assert_eq!(psio::from_pssz::<ScanConnection>(&packed).unwrap(), most);
+    // One more: no reader takes it, and the write that looks refuses.
+    let over = rows(MAX_PAGE + 1);
+    let why = psio::from_pssz::<ScanConnection>(&psio::to_pssz(&over))
+        .expect_err("one row too many")
+        .to_string();
+    assert_eq!(why, "pssz: BoundedList overflow");
+    assert!(psio::try_to_pssz(&over).is_err());
+
+    // A module that asked for the most rows: 100 are taken, and 101 are
+    // refused by the unpacking itself.
+    start();
+    let whole_page = || psio::to_pssz(&(ScanPage::first(MAX_PAGE),));
+    let asked = ask(1, "kept_by_keys", whole_page());
+    host::reply(__dispatcher, asked.request, OK, psio::to_pssz(&most));
+    assert_eq!(one(host::sent()).method, OK);
+    let asked = ask(2, "kept_by_keys", whole_page());
+    host::reply(__dispatcher, asked.request, OK, psio::to_pssz(&over));
+    let said = refused(one(host::sent()));
+    assert!(said.contains("BoundedList overflow"), "{said}");
+}
+
 /// The longest name whose key is a key's most bytes, and that key.
 fn longest_name() -> (String, Vec<u8>) {
     let name = (1..=MAX_KEY)
