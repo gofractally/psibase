@@ -20,7 +20,8 @@
 //
 // THE NODE, as the frame's page reaches it, is a stand-in that notes each request with what stood at that moment
 // (`nodeAsked`) AND ANSWERS NONE: the page waits for no answer of the node's, so every case here ends without one.
-// (The cases that run the operations' own script put a node of their own in its place.)
+// (The cases that run the operations' own script put a node of their own in its place. So does the one case that has
+// the vault's own door, answer.ts, answer as the worker: its node keeps what is in transit and ends it when asked to.)
 import { bytesToHex } from "@noble/hashes/utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -412,6 +413,53 @@ describe("THE PERSON SIGNED OUT OF THE DOCK as an account (`ks/left` for the doc
             fromAnotherOrigin: 0,
             fromAWindowNotDirectlyAbove: 0,
             asNoAccountsName: 0,
+        });
+    });
+
+    it("THE WORKER'S ROAD, WITH THE VAULT'S OWN DOOR AS THE WORKER AND A NODE THAT KEEPS WHAT IS IN TRANSIT: the account's signed sign-in that waits for one app is handed to that app's arriving frame (`ks/arrived`) before the sign-out. As the sign-out comes THE PAGE has the node end what is in transit at this host; THE DOOR, handed what the page told its worker, answers the sign-out and ASKS THE NODE NOTHING (it is asked once in all); that answer goes to the supervisor; and the key store then answers another app's arriving frame that nothing waits, with nothing left in transit, of whatever kind", async () => {
+        vi.stubGlobal("indexedDB", fakeIndexedDB(new Map()));
+        /** An account's signed sign-in for an app, as the vault's page leaves it with the node: the account, a dot, and the text (made up here). */
+        const LOGIN = "dGhlIHNpZ24taW4";
+        /** What the node keeps in transit for this host, by slot (transit.ts): taken once, and all of it ended where the node ends the host's session. */
+        const transit = new Map([
+            ["login/shop", `bob.${LOGIN}`],
+            ["login/notes", `bob.${LOGIN}`],
+            ["keys/notes", "c2VhbGVk"],
+        ]);
+        /** Everything that was asked of the node, in order. */
+        const asked: string[] = [];
+        vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
+            asked.push(`${init.method ?? "GET"} ${url}`);
+            if (url === "/common/chainid") return new Response(JSON.stringify(bytesToHex(new Uint8Array(32).fill(7))));
+            if (url === "/common/end-session" && init.method === "POST") {
+                transit.clear();
+                return new Response("");
+            }
+            const slot = init.method === "POST" ? /^\/common\/transit\/(.+)\/take$/.exec(url)?.[1] : undefined;
+            const waiting = slot === undefined ? undefined : transit.get(slot);
+            if (slot === undefined || waiting === undefined) return new Response("", { status: 404 });
+            transit.delete(slot);
+            return new Response(waiting);
+        });
+        jar.rewrite("__Host-VE-bob", "3");
+        await load({ top: false, ancestors: [SUPERVISOR, HOME] });
+        const { answer } = await import("./answer");
+        /** What the key store answers the arriving frame of `app` (`ks/arrived`). */
+        const arrived = (app: string) => answer("host", "host", { op: "ks/arrived", app } as never, {});
+        expect(await arrived("shop"), "before the sign-out").toEqual({ account: "bob", login: LOGIN });
+        asked.length = 0;
+        hand("1", "host", { op: "ks/left", app: "home", account: "bob" });
+        // (THE WORKER'S PART, as worker.ts has it: the door is handed what the page told its worker, and what it
+        // answers is handed to the page as the worker's answer.)
+        const [{ message }] = forwarded();
+        const value = await answer(String(message.service), String(message.account), message.request as never, message.epochs as never);
+        workerAnswers({ data: { id: "1", ok: true, value } });
+        const askedBySignOut = [...asked];
+        expect({ replies: said.map((s) => s.reply).filter((r) => r.id === "1"), askedBySignOut, arrived: await arrived("notes"), inTransit: [...transit.keys()] }).toEqual({
+            replies: [{ type: "vault-reply", id: "1", ok: true, value: { dropped: 0, forgot: "bob" } }],
+            askedBySignOut: [ENDS_SESSION],
+            arrived: {},
+            inTransit: [],
         });
     });
 });
