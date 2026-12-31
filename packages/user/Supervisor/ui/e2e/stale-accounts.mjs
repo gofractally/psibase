@@ -116,9 +116,11 @@ const signUp = async (p, name) => {
         if (await page.evaluate(() => window.localStorage.getItem("psibase.guest-session.v1"))) throw new Error("the sign-up's session was kept where a passkey's belongs");
         const ask = async (svc, path, method = "POST") => (await p.context.request.fetch(`${S}://${svc}.${root}${path}`, { method, headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/graphql" }, data: method === "POST" ? "{ __typename }" : undefined })).status();
         const refused = [await ask("nft", "/graphql"), await ask(app, "/markets", "GET"), await ask("explorer", "/graphql")];
-        const allowed = [await ask("auth-sig", "/graphql"), await ask("dyn-ld", "/graphql"), await ask("nft", "/plugin.wasm", "GET")];
+        const allowed = [await ask("auth-sig", "/graphql"), await ask("dyn-ld", "/graphql")];
+        const pluginFile = await ask("nft", "/client/client-plugin.wasm", "GET");
         if (refused.some((c) => c !== 401)) throw new Error("a sign-up's token was answered by an app's API: " + refused.join(","));
         if (allowed.some((c) => c === 401)) throw new Error("what signing up needs was refused: " + allowed.join(","));
+        if (pluginFile !== 200) throw new Error("an app's plugin file was not served to a sign-up's token: " + pluginFile);
         const creds = (await p.cdp.send("WebAuthn.getCredentials", { authenticatorId: p.authenticatorId })).credentials;
         if (creds.length) throw new Error(`a passkey was made before the name was chosen: ${creds.length}`);
         return `not an account: ${hint}; passkeys on the device: ${creds.length}`;
