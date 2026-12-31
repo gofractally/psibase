@@ -292,7 +292,8 @@ export class Publications<Page = unknown> {
     }
     /**
      * REJECTS WHERE THE READ FAILS, in the store's words: A MARK THAT COULD NOT BE READ IS NOT "NO MARK" (the row may
-     * be one the person removed). So `asked` fails as its call's failure and queues nothing, and `suffix` adds nothing.
+     * be one the person removed). So `asked` fails as its call's failure and queues nothing, and `suffix`, which reads
+     * its marks at its start, adds nothing and says nothing.
      */
     private async markAt(key: Uint8Array): Promise<Mark | undefined> {
         return markOf(await this.deps.tables.get(HOST_OWN_APP, MARKS_TABLE, key), this.deps.now());
@@ -462,6 +463,12 @@ export class Publications<Page = unknown> {
      *
      * A PUBLICATION THAT WAS DUE AND DOES NOT RIDE IS SAID (`waits`, once for a reason), never passed over in
      * silence; and it is due again with the next transaction.
+     *
+     * THE ONE CASE IN WHICH A TRANSACTION ADDS NOTHING WITHOUT A WORD: one of the device's marks, read at the start,
+     * COULD NOT BE READ. Whether a publication was due is not known then (the rows may be published long since, or
+     * the app's key one the person removed), so neither "one waits" nor "one rides" is said, and what was said
+     * before stays said. The store's words go to the log. (A mark that is read again later in the call and fails
+     * THEN is a failure like any other: said `failed`.)
      */
     async suffix(app: string, count: number, allowed: boolean, page?: Page): Promise<Suffix> {
         try {
@@ -469,13 +476,19 @@ export class Publications<Page = unknown> {
             // (A network with no key directory: nothing is read, no vault is asked, nothing is added.)
             if (this.noDirectory) return NOTHING;
             const kind = this.pending.get(app);
-            const [accountKnown, accountFailed, appMark, rootsKnown, rootsFailed] = await Promise.all([
+            const marks = await Promise.all([
                 this.mark(ACCOUNT_MARK),
                 this.markAt(accountFailedKey(app)),
                 kind === undefined ? undefined : this.mark(app),
                 this.markAt(ROOTS_MARK_KEY),
                 this.markAt(rootsFailedKey(app)),
-            ]);
+            ]).catch((e: unknown) => {
+                // (ONE OF THEM COULD NOT BE READ: nothing is added, and NOTHING IS SAID; the store's words go to the log.)
+                this.deps.log?.(`publication: nothing added (a mark could not be read: ${String((e as Error)?.message ?? e)})`);
+                return undefined;
+            });
+            if (!marks) return NOTHING;
+            const [accountKnown, accountFailed, appMark, rootsKnown, rootsFailed] = marks;
             // (Not for a row that rides another transaction of this moment; not on the one transaction after a
             // chain's refusal of one that carried it; not for the account's row where THIS app's transactions were
             // refused twice running with it, within the day.)
