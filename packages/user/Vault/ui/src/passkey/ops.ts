@@ -36,7 +36,7 @@ import {
 } from "../enter/transport";
 import { type ChainRecord, type Failed, readEnded } from "../cli-login/chain-record";
 import { type Begun, LockedMeanwhile, type TerminalRecord, type VaultRecord, deleteRecord, getRecord, holdsRestore, load, locksOf, putRecord, recall, seesOwnPage, terminalNoteId } from "../store";
-import { peekOtk, put as put_, take as take_ } from "../transit";
+import { endInTransit, peekOtk, put as put_, take as take_ } from "../transit";
 import { noteIntent } from "./intent";
 
 /** Leaves the passkey page its note; says `not-kept`, as the sign-in page reads it, where the note is not there afterwards. */
@@ -235,10 +235,18 @@ const givesUpSignedOut = async (account: string): Promise<never> => {
  * moved between the keep's look at it and its write: this place is left as that sign-out leaves a place it reaches
  * (keystore.ts `signedOutHere`), each part tried whatever became of the others. The caller then answers as that keep
  * answers a key that was not kept: a store that fails here does not put its own words in that answer's place, and what
- * is warned of names the account and no key. A key that could not be taken away then still lies here with the stamp
- * it was written with (a brought key's: the epoch read before its keep; a carried key's: the epoch it was kept at in
- * the vault's own storage), and does not stand where the account's epoch was raised past that or cannot be read
- * (keystore.ts `keptStands`).
+ * is warned of names the account and no key.
+ *
+ * A KEY THAT COULD NOT BE TAKEN AWAY THEN STILL LIES HERE with the stamp it was written with (a brought key's: the
+ * epoch read before its keep; a carried key's: the epoch it was kept at in the vault's own storage). WHAT THE KEY
+ * STORE DOES WITH IT AT A REQUEST TO SIGN DEPENDS ON WHOSE STORAGE THIS IS (keystore.ts `ks/sign`, `signWithKept`):
+ * - IN A FRAME WHOSE STORAGE IS KEPT APART the key store is handed the accounts' epochs with the request and asks
+ *   the record's stamp of them: where the account's epoch was raised past the stamp or cannot be read, the record
+ *   is deleted and nothing is signed with it.
+ * - IN THE VAULT'S OWN STORAGE (a frame that shares it) no stamp is asked at a request to sign: THE RECORD SIGNS BY
+ *   ITS PUBLIC KEY UNTIL A PAGE OF THE VAULT STARTS, which takes away each record whose stamp no longer stands
+ *   (keystore.ts `forgetStaleKeys`). An account's own key signs nothing there meanwhile where a vault of the account
+ *   lies beside it and is locked; that lock is tried here whatever became of the key (`signedOutHere`).
  */
 const closedAsSignedOut = (account: string): Promise<void> =>
     signedOutHere(account).catch((e: unknown) => console.warn(`vault: ${account} was signed out while a key was being kept for it, and not all of it could be closed here:`, e));
@@ -859,12 +867,12 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
             });
             // (The raise, made first above: where the browser did not keep it, that is said here.)
             if (!raised) failures.push(new Error(notKept(account, ": copies of its keys under other pages still stand.")));
-            // And whatever is in transit for this host (transit.ts) goes
-            // now, not when its two minutes are up: the node clears a
-            // host's transit values where that host's session is ended.
+            // And whatever is in transit for this host goes now, not when each value's time is up (two minutes; five,
+            // ten or thirty for the kinds kept one per app): the node clears a host's transit values where that
+            // host's session is ended (../transit.ts `endInTransit`, the one request the dock's sign-out makes too).
             // (A node that cannot be reached fails nothing here, as before: an account is signed out of a browser
-            // that is off-line too, and what is in transit ends when its two minutes are up.)
-            await fetch("/common/end-session", { method: "POST", credentials: "same-origin", cache: "no-store" }).catch(() => undefined);
+            // that is off-line too, and what is in transit then ends when its time is up.)
+            await endInTransit();
             if (failures.length) throw failures[0];
             return {};
         }
@@ -897,12 +905,19 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
             }
             // THE ACCOUNT'S EPOCH IS ASKED AGAIN RIGHT AFTER THE WRITE, as an unlock's keep asks (`keepActiveKey`):
             // nothing is atomic across a cookie and a database, and the key was stamped with the epoch read above.
-            // No longer that one (the account was signed out of this browser between that reading and the write, or
-            // its epoch cannot be read any more: missing counts as behind): the key just kept does not stand. This
-            // place is left as that sign-out leaves a place it reaches (`closedAsSignedOut`), and the keep fails
-            // with the sentence a keep has where what is kept changed under it (keystore.ts `KEPT_MEANWHILE`).
-            if (epochs()[account] !== epoch) {
+            // NO LONGER THAT ONE (`!==`: whether it is the epoch that was read, not whether a stamp stands, which is
+            // `keptStands`' question): the key just written is taken away again, this place being left as a sign-out
+            // leaves a place it reaches (`closedAsSignedOut`, which says what becomes of a key that could not be
+            // taken away), and the keep fails. ONE STATE HAS ONE SENTENCE:
+            // - THE EPOCH CANNOT BE READ ANY MORE (its cookie is gone: missing counts as behind): the sentence this
+            //   keep has where the epoch cannot be read as it begins, above.
+            // - IT READS, AND IS ANOTHER NUMBER (the account was signed out of this browser between that reading and
+            //   the write, or its cookie went and was written anew): the sentence a keep has where what is kept
+            //   changed under it (keystore.ts `KEPT_MEANWHILE`).
+            const epochNow = epochs()[account];
+            if (epochNow !== epoch) {
                 await closedAsSignedOut(account);
+                if (epochNow === undefined) throw new Error(notKeptSo(account, "the key was not kept"));
                 throw new KeptMeanwhile();
             }
             return { publicKey };
