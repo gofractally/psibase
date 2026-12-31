@@ -3176,8 +3176,10 @@ export class ClientHost {
                     // The block moved on for everybody, also for those it held nothing for.
                     for (const [number, sub] of [...this.subs]) {
                         // (Those followed when the head came, each IF IT STILL IS when its turn comes: a plugin that
-                        // hears of the head through one may let go of another in the same turn, and that one is asked
-                        // nothing here. It ends no record: when it was let go of, `letGo` looked whether it did.)
+                        // hears of the head through one may let go of another in the same turn, or subscribe anew,
+                        // which ends the app's earlier one at the socket. Such a one is asked nothing here: whether
+                        // it ends a record was looked at when it stopped being followed, by `letGo` where its plugin
+                        // let go of it and by `ended` where it ended at the socket.)
                         if (this.subs.get(number) !== sub) continue;
                         this.recordEnds(sub);
                         if (sub.answered !== undefined && block > sub.answered && tellsOf(sub, block, 0))
@@ -3246,9 +3248,17 @@ export class ClientHost {
                     this.changed.clear();
                     void import("./signed-proofs").then((proofs) => proofs.forkNoticed(block));
                 },
+                // A SUBSCRIPTION ENDS AT THE SOCKET, whatever ended it there (events.ts: its app's newer subscription
+                // took its place; the node no longer keeps the blocks since its answer; the chain switched forks;
+                // the connection is gone). IT IS ASKED WHAT ONE LET GO OF IS ASKED (`recordEnds`): one that was
+                // answered after its app's record and kept says the record is over at the moment it stops being
+                // followed, as it would have said at the next head. Asked FIRST, while it is still followed; then
+                // it is dropped, and its call failed (its plugin may subscribe again in that turn). Nothing more
+                // of `letGo` is asked: one that ends here is not counted as short-lived, and no record is made of it.
                 ended: (number, reason) => {
                     const sub = this.subs.get(number);
                     if (!sub) return;
+                    this.recordEnds(sub);
                     this.subs.delete(number);
                     this.fail(sub.call, reason);
                 },
@@ -3306,8 +3316,8 @@ export class ClientHost {
     }
 
     /**
-     * WHERE AN APP'S RECORD ENDS, its count and its row together (`failedSubs`). Asked of every subscription at a
-     * head, and of one that is let go of (`letGo`):
+     * WHERE AN APP'S RECORD ENDS, its count and its row together (`failedSubs`). Asked of every subscription that is
+     * followed at a head, of one that is let go of (`letGo`), and of one that ends at the socket (`ended`):
      *   - `sub` WAS ANSWERED AFTER WHAT THE RECORD IS OF, AND KEPT (`endsRecord`). No other subscription ends it.
      *   - AND NO CALL OF THE APP'S IS HELD (`held`). While one is, the record stays: what the app waits for was not
      *     asked for yet. Every call in `held` is open: one its plugin let go of, and those of an instance that is

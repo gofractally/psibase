@@ -657,4 +657,122 @@ describe("what ends an app's record of subscriptions that came to nothing", () =
         h.head(11);
         expect([record(h, at), held(h)]).toEqual([{ count: 1, short: 1, at: 0, passed: false }, []]);
     });
+
+    // A SUBSCRIPTION THAT ENDS AT THE SOCKET (host.ts `ended`: the app's newer one took its place, the node no longer
+    // keeps the blocks since its answer, the connection is gone) IS ASKED WHAT ONE LET GO OF IS ASKED: one that was
+    // answered after the record and kept says the record is over when it stops being followed, whatever stopped it.
+    // No other does, and none is counted as short-lived for it. Each test says, beside the record, WHAT THE NODE WAS
+    // ASKED and WHAT THE PLUGIN'S CALLS WERE ANSWERED.
+    const THIRD = ask("{ markets mine: orders first: market }");
+    const REPLACED = "host: replaced by a newer subscription";
+    /** What the plugin's call `id` was answered so far: the text of each answer, and the words of a failure. */
+    const answersOf = (h: Made, id: number) =>
+        h.replies.filter((r) => r.id === id).map((r) => (r.method === "next" ? new TextDecoder().decode(fromHex((r.value as { answer: string }).answer)) : r.value));
+    /**
+     * The plugin follows the head (`heads`; subscription 1). Its list (2) is answered and let go of at once: THE
+     * RECORD, count 1 and a row of 1, made at `at`. `holds`: it asks the list again at once, which is held (`same`).
+     * 1 ms later it asks a WIDER query (`wider`; subscription `sub`), which is answered and stands for `stands` ms.
+     */
+    const rowThenWider = async (h: Made, stands: number, holds = false) => {
+        await h.page();
+        const heads = h.call("subscribe", { request: { content_type: "application/x-psibase-head", body: "" } });
+        const first = h.call("subscribe", LIST);
+        await h.up();
+        h.answers(2, 10, "the list");
+        h.dropped(first);
+        const at = h.clock();
+        const same = holds ? h.call("subscribe", LIST) : 0;
+        await h.pass(1);
+        const wider = h.call("subscribe", WIDER);
+        await turns();
+        const sub = h.asked().at(-1)!;
+        h.answers(sub, 10, "the list and my orders");
+        await h.pass(stands);
+        return { heads, at, same, wider, sub };
+    };
+
+    it.each([
+        {
+            way: "on hearing of a head, in that head's own turn",
+            replaces: (h: Made, heads: number) => {
+                h.plugin.heard = (reply) => {
+                    if (reply.id === heads && reply.method === "next") h.call("subscribe", THIRD);
+                };
+                h.head(11);
+            },
+        },
+        { way: "of its own accord, with no head", replaces: (h: Made, _heads: number) => void h.call("subscribe", THIRD) },
+    ])("ONE THAT WAS ANSWERED AFTER THE RECORD AND KEPT IS REPLACED: its plugin subscribes to a third query $way: the record is over, the replaced call is failed as replaced, and the row's query asked again is asked of the node at once", async ({ replaces }) => {
+        const h = made();
+        const { heads, at, wider } = await rowThenWider(h, KEPT_MS);
+        replaces(h, heads);
+        const over = record(h, at);
+        h.call("subscribe", LIST);
+        await turns();
+        expect([over, answersOf(h, wider), h.asked(), held(h)]).toEqual(["none", ["the list and my orders", REPLACED], [2, 3, 4, 5], []]);
+    });
+
+    it("ONE THAT IS REPLACED 1 ms BEFORE IT WAS KEPT FOR THE KEPT TIME ENDS NOTHING, and is not counted as short-lived: the record is as it was, and the row's query asked again is held, the node not asked", async () => {
+        const h = made();
+        const { at, wider } = await rowThenWider(h, KEPT_MS - 1);
+        h.call("subscribe", THIRD);
+        const again = h.call("subscribe", LIST);
+        await turns();
+        expect([record(h, at), answersOf(h, wider), h.asked(), held(h), answersOf(h, again)]).toEqual([
+            { count: 1, short: 1, at: 0, passed: false },
+            ["the list and my orders", REPLACED],
+            [2, 3, 4],
+            [again],
+            [],
+        ]);
+    });
+
+    it("ONE THAT WAS FIRST ANSWERED BEFORE THE RECORD ENDS NOTHING WHEN IT IS REPLACED, however long it was kept: a moment passes the app's held query on, which takes its place. The record is still there: the query that cannot be made ready comes to nothing a SECOND time, and a moment 2 s later is inside the doubled wait, its call unanswered", async () => {
+        const h = made({ compiler: true });
+        const { view, list, at } = await stoodAndFailed(h, false);
+        h.call("subscribe", WIDER);
+        await h.pass(2000);
+        h.host.pageFront(view.channel);
+        await turns();
+        const replaced = [record(h, at), answersOf(h, list), h.asked()];
+        h.call("subscribe", ask(UNREADY));
+        await turns();
+        const again = h.call("subscribe", ask(UNREADY));
+        await h.pass(2000);
+        h.host.pageFront(view.channel);
+        await turns();
+        expect([replaced, record(h, at), held(h), answersOf(h, again), h.compiled.length]).toEqual([
+            [{ count: 1, short: 0, at: 0, passed: true }, ["the list", REPLACED], [1, 3]],
+            { count: 2, short: 0, at: 2000, passed: false },
+            [again],
+            [],
+            4,
+        ]);
+    });
+
+    it("A KEPT ONE IS REPLACED WHILE A CALL OF THE APP'S IS HELD: it ends nothing. The record is as it was, the held call is still held and unanswered, and the row's query asked once more is held too, the node not asked", async () => {
+        const h = made();
+        const { at, same, wider } = await rowThenWider(h, KEPT_MS, true);
+        h.call("subscribe", THIRD);
+        const more = h.call("subscribe", LIST);
+        await turns();
+        expect([record(h, at), answersOf(h, wider), h.asked(), held(h), answersOf(h, same), answersOf(h, more)]).toEqual([
+            { count: 1, short: 1, at: 0, passed: false },
+            ["the list and my orders", REPLACED],
+            [2, 4, 5],
+            [same, more],
+            [],
+            [],
+        ]);
+    });
+
+    it("THE NODE NO LONGER KEEPS THE BLOCKS SINCE ITS ANSWER, another of the socket's ends: one that was answered after the record and kept ends the record then too, its call is failed in the socket's words, and the row's query asked again is asked of the node at once", async () => {
+        const h = made();
+        const { at, wider, sub } = await rowThenWider(h, KEPT_MS);
+        h.said({ type: "gap", sub });
+        const over = record(h, at);
+        h.call("subscribe", LIST);
+        await turns();
+        expect([over, answersOf(h, wider), h.asked(), held(h)]).toEqual(["none", ["the list and my orders", "reset: the node no longer keeps the blocks since the answer"], [2, 3, 4], []]);
+    });
 });
