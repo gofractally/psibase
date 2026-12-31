@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { fakeIndexedDb, fakeKeyRange } from "./idb-fake";
 import { HOST_TABLES_DB } from "./storage-keys";
-import { BytesMap, compareBytes, createTableStore, equalBytes, indexedDbBackend, memoryBackend, pageOf, type Connection, type Write } from "./tables";
+import { BytesMap, OpenHeldUp, compareBytes, createTableStore, equalBytes, indexedDbBackend, memoryBackend, pageOf, type Connection, type Write } from "./tables";
 
 const bytes = (...n: number[]) => new Uint8Array(n);
 const rows = (n: number): [Uint8Array, Uint8Array][] =>
@@ -509,5 +509,22 @@ describe("IndexedDB binary tables", () => {
         expect([heldUp, arrived, after, opens.mock.calls.length, fake.connections(HOST_TABLES_DB)]).toEqual([
             [[words, words], 1, 1, 1], [2, 0, 1], bytes(2), 2, 1,
         ]);
+    });
+
+    // THAT FAILURE IS OF A KIND OF ITS OWN (`OpenHeldUp`): a caller of the host's tells it by what it is, without
+    // reading its words. TO WHOEVER DOES NOT ASK IT IS AN ERROR LIKE ANY OTHER: what it says of itself as a text is
+    // "Error: " and its words, as of a plain one (a plugin's table call is handed the words alone: host.ts).
+    it("the failure of an open that is held up is of its own kind, and an Error like any other in what it says of itself", async () => {
+        const { backend, fake } = device();
+        // A database as version 1 had it, and a connection to it that stays open.
+        await new Promise<IDBDatabase>((resolve, reject) => {
+            const open = fake.idb.open(HOST_TABLES_DB, 1);
+            open.onupgradeneeded = () => open.result.createObjectStore("rows");
+            open.onerror = () => reject(open.error);
+            open.onsuccess = () => resolve(open.result);
+        });
+        fake.holdUp(HOST_TABLES_DB);
+        const failed: unknown = await backend("app", "T").get(bytes(1)).catch((e: unknown) => e);
+        expect([failed instanceof OpenHeldUp, failed instanceof Error, String(failed)]).toEqual([true, true, `Error: ${(failed as Error).message}`]);
     });
 });

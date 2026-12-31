@@ -32,6 +32,7 @@ import type { SigningHead } from "@psibase/common-lib/tapos";
 import { failure } from "./failure";
 import type { AppKeySaid } from "./app-keys";
 import { DOCK_APP } from "./origin";
+import { OpenHeldUp } from "./tables";
 import { storedChecker } from "../stored-checker";
 import { bytesExactly, isBytes } from "../../../../Vault/ui/src/keystore-wire";
 import { accountNumber, numbered, packSignedTransaction, packTransaction, sentBy } from "./transaction";
@@ -215,11 +216,20 @@ export const packRemove = (app: string): Uint8Array | undefined => {
 
 /**
  * THIS DEVICE'S MARK OF THE PRESSED ROW COULD NOT BE READ OR CHANGED, AND NOTHING WAS SENT: the press fails in this
- * one sentence of the host's, whichever of the marks' doors failed and whatever its words were. (The dock's panel
- * puts a few words of its own before it and cuts the line at 200 characters.) The door's failure is its `cause`:
- * the store's own words, which go to the console (`keyRowsFailed`) and not to the person.
+ * sentence of the host's, whichever of the marks' doors failed and whatever its words were:
+ *   "what this device remembers of that key could not be read or changed just now: nothing was sent."
+ * WHAT A PERSON CAN DO IS SAID ONLY FOR THE CAUSE IT IS TRUE OF. Where the store's open is held up by another
+ * connection (./tables.ts `OpenHeldUp`: told by its kind, never by its words) the three steps follow the sentence:
+ *   "Close the other tabs of this network, load this page again, then press again."
+ * FOR EVERY OTHER CAUSE (the open's own error, a read or a write that aborts) THE SENTENCE STANDS ALONE: the steps
+ * are the held-up open's, and the store tells no other cause by its kind.
+ * (The dock's panel puts a few words of its own before it and cuts the line at 200 characters: the longer form
+ * passes that cut whole.) The door's failure is its `cause`: the store's own words, which go to the console
+ * (`keyRowsFailed`) and not to the person.
  */
-const unkept = (cause: unknown) => new Error(failure("host", "what this device remembers of that key could not be read or changed just now: nothing was sent. Close the other tabs of this network, load this page again, then press again."), { cause });
+const UNKEPT = "what this device remembers of that key could not be read or changed just now: nothing was sent.";
+const UNKEPT_STEPS = "Close the other tabs of this network, load this page again, then press again.";
+const unkept = (cause: unknown) => new Error(failure("host", cause instanceof OpenHeldUp ? `${UNKEPT} ${UNKEPT_STEPS}` : UNKEPT), { cause });
 /** What `door` answers; where it fails, `unkept` in its place. ONLY FOR A DOOR ASKED BEFORE ANYTHING IS SENT: the sentence says that nothing was. */
 const beforeSending = async <T>(door: () => Promise<T>): Promise<T> => {
     try {
@@ -311,7 +321,8 @@ export const keyRowsFailed = (e: unknown): { code: "changed" | "not-known" | "ho
  * whatever the list was when it was pressed. (A press on it that says nothing of what was shown is refused as any.)
  *
  * Throws where the rows could not be read, this device's mark of the pressed row could not be read or changed
- * before anything was sent (`unkept`: one sentence of the host's, and nothing is sent then), the vault did not sign
+ * before anything was sent (`unkept`: the host's sentence for it, followed by what to do only where the store's
+ * open is held up; nothing is sent then), the vault did not sign
  * (`vault-locked`), its answer was not understood, or the chain refused; `OutcomeUnknown` where a Remove left for
  * the node and its outcome is not known (of an app's own key, of a wrong key and of the account's own row alike:
  * no mark is written or taken away after it); and `HoldStands` where the Remove of this device's own key failed

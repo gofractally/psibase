@@ -305,6 +305,13 @@ type OrderedStore = IDBObjectStore & {
 };
 
 /**
+ * THE OPEN OF THE TABLES' DATABASE IS HELD UP (`indexedDbBackend` below, at `blocked`): what a table call fails
+ * with while it is. A KIND OF ITS OWN, so that a caller of the host's tells this failure by what it is and never
+ * by its words. To whoever does not ask it is an Error like any other, with the same words and the same name.
+ */
+export class OpenHeldUp extends Error {}
+
+/**
  * Tables in IndexedDB (database `HOST_TABLES_DB` of the supervisor's
  * origin): a row's key is [chain id, user, app, table, key bytes]. Rows of one
  * user or one network are never read as another's: both are part of every
@@ -348,7 +355,7 @@ export const indexedDbBackend = (chain: string, user: string, idb: IDBFactory = 
             let refused = false;
             request.onblocked = () => {
                 refused = true;
-                reject(new Error("what the apps saved on this device could not be opened: it is still open elsewhere in this browser (close the other tabs of this network and load this page again, then try again)"));
+                reject(new OpenHeldUp("what the apps saved on this device could not be opened: it is still open elsewhere in this browser (close the other tabs of this network and load this page again, then try again)"));
             };
             request.onsuccess = () => {
                 const made = request.result;
