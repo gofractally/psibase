@@ -348,6 +348,38 @@ pub const LOAD_PLUGIN: &str = "load_plugin";
 /// One more is refused: a module cannot have the broker keep without end
 /// what it sends to names that are being looked for.
 pub const MAX_LOAD_WAITS: usize = 64;
+/// THE MOST MESSAGES A MODULE IS HANDED IN ONE PASS. A pass is one call of
+/// [`Broker::pump`]: the messages modules send each other until every
+/// module waits for the client. The count is the broker's, by address (an
+/// app's plugin and its view each have their own), and begins again with
+/// each pass; what the host hands a module between two passes is not
+/// counted. One more message for a module that had its most is not
+/// delivered:
+///   - a REQUEST is refused to its sender in words; the module it was for
+///     lives and nothing it has open fails;
+///   - a REPLY (an answer, a failure, an item of a stream, the host's
+///     `held`) ends the module it was for, as a failed delivery does;
+///   - a NOTIFICATION is not delivered and the log says so with both
+///     addresses; a module that sent it to itself is ended, as for a reply.
+/// A module that was ended so is not started again in that pass. So a pass
+/// ends whatever modules send each other. A module need not be built on
+/// the library, so the broker's check is the check.
+pub const MAX_IN_A_PASS: u32 = 4096;
+
+/// What the sender of a request for `to` is told where `to` had its most
+/// in this pass ([`MAX_IN_A_PASS`]).
+fn no_more_requests(to: &str) -> String {
+    failure(
+        kind::HOST,
+        format!("{to} takes no more requests in this pass: {MAX_IN_A_PASS} messages were for it"),
+    )
+}
+
+/// The log's line for a notification of `from`'s that was not delivered:
+/// `to` had its most in this pass ([`MAX_IN_A_PASS`]).
+fn not_delivered(from: &str, to: &str) -> String {
+    format!("{from} to {to}: not delivered: {MAX_IN_A_PASS} messages were for {to} in this pass")
+}
 
 /// An app's view to bring to the front, and on whose account. Everything
 /// but `route` and `request` is the broker's word, not the plugin's.
@@ -806,6 +838,10 @@ pub struct Broker {
     next_instance: u64,
     /// (sender's address, what it sent)
     queue: VecDeque<(String, Envelope)>,
+    /// While a pass runs ([`Broker::pump`]): how many messages each address
+    /// was handed in it ([`MAX_IN_A_PASS`]). None between passes: what the
+    /// host hands a module then is not counted.
+    pass: Option<HashMap<String, u32>>,
     host_calls: Vec<HostCall>,
     outside: Vec<Outside>,
     /// Apps for which events to views also go outside (`psicl call` is the view).
@@ -888,6 +924,7 @@ impl Broker {
             next_id: 0,
             next_instance: 0,
             queue: VecDeque::new(),
+            pass: None,
             host_calls: Vec::new(),
             outside: Vec::new(),
             listening: Vec::new(),
@@ -1567,14 +1604,89 @@ impl Broker {
         );
     }
 
-    /// Delivers to a member and queues what it sends in turn.
-    fn hand(&mut self, address: &str, envelope: Envelope) {
+    /// Counts one more message for `address` in the pass that runs, where
+    /// one runs. False, and nothing is counted, where the address had its
+    /// most ([`MAX_IN_A_PASS`]).
+    fn counted(&mut self, address: &str) -> bool {
+        let Some(pass) = self.pass.as_mut() else {
+            return true;
+        };
+        match pass.get_mut(address) {
+            Some(handed) if *handed >= MAX_IN_A_PASS => false,
+            Some(handed) => {
+                *handed += 1;
+                true
+            }
+            None => {
+                pass.insert(address.to_string(), 1);
+                true
+            }
+        }
+    }
+
+    /// Whether `address` had its most in the pass that runs.
+    fn full(&self, address: &str) -> bool {
+        self.pass
+            .as_ref()
+            .and_then(|pass| pass.get(address))
+            .map_or(false, |handed| *handed >= MAX_IN_A_PASS)
+    }
+
+    /// `envelope` is one more message for the module at `address`, which
+    /// had its most in this pass ([`MAX_IN_A_PASS`]): it is not delivered.
+    fn one_more(&mut self, address: &str, envelope: Envelope) {
+        // A reply: the module it is for is ended.
+        if envelope.in_reply_to.is_some() {
+            return self.stop_for_the_pass(address);
+        }
+        // A request: refused to its sender in words. The module lives.
+        if envelope.request != 0 {
+            return self.fail(envelope.request, &no_more_requests(address));
+        }
+        // A notification: the log says so. A module that sent it to
+        // itself is ended.
+        self.log.push(not_delivered(&envelope.from, address));
+        if envelope.from == address {
+            self.stop_for_the_pass(address);
+        }
+    }
+
+    /// Ends the module at `address`, as after a failed delivery: it was
+    /// sent more than a pass hands a module ([`MAX_IN_A_PASS`]).
+    fn stop_for_the_pass(&mut self, address: &str) {
         let Some(member) = self.members.get_mut(address) else {
+            return;
+        };
+        member.dead = true;
+        self.log.push(format!(
+            "{address} stopped: more than {MAX_IN_A_PASS} messages were for it in one pass"
+        ));
+        self.end_instance(
+            address,
+            &failure(
+                kind::INSTANCE_ENDED,
+                format!(
+                    "the module was stopped: more than {MAX_IN_A_PASS} messages were for it in one pass"
+                ),
+            ),
+        );
+    }
+
+    /// Delivers to a member and queues what it sends in turn. In a pass a
+    /// member is handed at most [`MAX_IN_A_PASS`] messages.
+    fn hand(&mut self, address: &str, envelope: Envelope) {
+        let Some(member) = self.members.get(address) else {
             return;
         };
         if member.dead || member.instance != envelope.instance {
             return;
         }
+        if !self.counted(address) {
+            return self.one_more(address, envelope);
+        }
+        let Some(member) = self.members.get_mut(address) else {
+            return;
+        };
         match member.module.deliver(&envelope) {
             Ok(sent) => {
                 for out in sent {
@@ -2304,6 +2416,16 @@ impl Broker {
                     &envelope,
                     &format!("{to:?} is not an account's name"),
                 );
+            }
+            // A module that had its most in this pass and stopped is not
+            // started again in it ([`MAX_IN_A_PASS`]): what is for it is
+            // one more, and nothing is loaded.
+            if self.full(&to) {
+                if envelope.request == 0 {
+                    self.log.push(not_delivered(sender, &to));
+                    return;
+                }
+                return self.refuse(sender, instance, &envelope, &no_more_requests(&to));
             }
             // A host that adds plugins in its own time is asked, and the call waits
             // (`set_host_loads_plugins`). Only for an app nothing was ever started
@@ -3364,6 +3486,12 @@ impl Broker {
             return None;
         }
         if !self.has(&fuel) {
+            // Its plugin had its most in this pass and stopped: it is not
+            // started again in it ([`MAX_IN_A_PASS`]), and the transaction
+            // goes on as it was.
+            if self.full(&fuel) {
+                return Some(wait);
+            }
             let loaded = match self.loader.as_mut() {
                 Some(loader) => loader(&fuel),
                 None => Err(anyhow::anyhow!("no client plugin {fuel}")),
@@ -3992,7 +4120,12 @@ impl Broker {
 
     /// Carries messages until every module waits. Returns the calls to the
     /// host's services that came up.
+    ///
+    /// ONE CALL IS ONE PASS, and it ends whatever modules send each other:
+    /// in a pass a module is handed at most [`MAX_IN_A_PASS`] messages,
+    /// counted from nothing at each call.
     pub fn pump(&mut self) -> Vec<HostCall> {
+        self.pass = Some(HashMap::new());
         while let Some((sender, envelope)) = self.queue.pop_front() {
             let Some(member) = self.members.get(&sender) else {
                 continue;
@@ -4008,6 +4141,7 @@ impl Broker {
                 None => self.route_request(&sender, app, kind, instance, envelope),
             }
         }
+        self.pass = None;
         self.sweep_transactions();
         let pending = &self.pending;
         self.submits.retain(|id, _| pending.contains_key(id));
@@ -12038,6 +12172,69 @@ mod tests {
         vserver.0.borrow_mut().trap = true;
         let (_view, _tokens, calls) = a_send(&mut broker);
         assert_eq!(submitted(&calls[0]), ["tokens.transfer"]);
+    }
+
+    /// THE FUEL APP'S PLUGIN, STOPPED FOR A PASS, IS NOT STARTED AGAIN IN
+    /// THAT PASS ([`MAX_IN_A_PASS`]), where the host starts a plugin when
+    /// it is needed. It sends itself one notification more than a pass
+    /// hands it and is ended; the wallet submits in the same pass. Nothing
+    /// is loaded, and the transaction is handed out as it was asked for.
+    #[test]
+    fn a_fuel_app_whose_plugin_was_stopped_for_a_pass_is_not_started_again_in_it_and_the_transaction_goes_on(
+    ) {
+        let mut broker = Broker::new("alice", "c");
+        broker.set_fuel_app("vserver");
+        let (vserver, view, tokens) = (Fake::default(), Fake::default(), Fake::default());
+        broker.add_plugin("vserver", Box::new(vserver.clone()));
+        broker.add_plugin("tokens", Box::new(tokens.clone()));
+        view.send_next(request("tokens", "send", 1));
+        broker.add_view("tokens", Box::new(view.clone()));
+        broker.pump();
+        let loads = Rc::new(RefCell::new(0));
+        let count = loads.clone();
+        broker.set_loader(Box::new(move |_| {
+            *count.borrow_mut() += 1;
+            Ok(Box::new(Fake::default()) as Box<dyn ModuleIo>)
+        }));
+        for _ in 0..=MAX_IN_A_PASS {
+            vserver.send_next(Envelope {
+                to: "vserver".into(),
+                method: "again".into(),
+                ..Envelope::default()
+            });
+        }
+        tokens.send_next(host_request(
+            "submit",
+            4,
+            psio::to_pssz(&(action("transfer"),)),
+            tokens.last().request,
+        ));
+        // One pass: the fuel app's notifications, then the wallet's `submit`.
+        broker.notify("vserver", "poke", vec![]);
+        let calls = poke(&mut broker, "tokens");
+        assert_eq!(
+            (
+                *loads.borrow(),
+                broker.has("vserver"),
+                calls.iter().map(submitted).collect::<Vec<_>>(),
+                broker
+                    .log
+                    .iter()
+                    .filter(|line| line.ends_with(" pass"))
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            ),
+            (
+                0,
+                false,
+                vec![vec!["tokens.transfer".to_string()]],
+                vec![
+                    "vserver to vserver: not delivered: 4096 messages were for vserver in this pass"
+                        .to_string(),
+                    "vserver stopped: more than 4096 messages were for it in one pass".to_string(),
+                ],
+            )
+        );
     }
 
     /// WHAT LEADS A TRANSACTION FOR FUEL HOLDS NO ACCOUNT-CONTROL SERVICE'S

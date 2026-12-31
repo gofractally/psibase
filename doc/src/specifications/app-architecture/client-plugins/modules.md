@@ -43,6 +43,32 @@ What has a most and what has none: what a module sends has these two, and a tabl
 has its own ([browser status](browser-status.md#plugin-tables)); a host's own answer to a
 module's `read` and `query` does not come by `send` and has none here.
 
+A module is handed at most 4096 messages in one pass. A pass is one call of the broker's
+`pump`: the messages modules send each other until every module waits for the client. The
+count is the broker's, by address (an app's plugin and its view each have their own), and
+begins again with each pass. One more message for a module that has had its most is not
+delivered. A request is refused to its sender in words
+(`host: <to> takes no more requests in this pass: 4096 messages were for it`); the module it
+was for lives and nothing it has open fails. A reply (an answer, a failure, an item of a
+stream, the host's `held`) ends the module it was for, as a failed delivery does: the log
+says `<address> stopped: more than 4096 messages were for it in one pass`, each call the
+module was to answer ends in words
+(`instance-ended: the module was stopped: more than 4096 messages were for it in one pass`),
+and what it asked is withdrawn. A notification is not delivered and the log says so with
+both addresses (`<from> to <to>: not delivered: 4096 messages were for <to> in this pass`);
+where the module sent it to itself, the module is ended as for a reply. A module that was
+stopped for a pass is not started again in that pass: a request for it is refused in the
+words above, a notification for it is not delivered and the log says so, and nothing is
+loaded. The other modules go on, and the pass ends. The figure is declared once, in the
+broker (`MAX_IN_A_PASS`, `rust/psibase_broker/src/broker.rs`), which is the pump on both
+hosts. What the figure does not bound: the time of one delivery (a module that never returns
+from `deliver`); how many envelopes one delivery leaves (their bytes have the two mosts
+above, their number has none, so a pass is bounded in deliveries and not in envelopes
+carried or in host calls put out); a loop that passes through the host (what the host hands
+a module between two passes is not counted, and a view run outside the broker is no member:
+it enters by the host each time, and what comes out for it is not counted); the depth of a
+chain of calls, the open requests and the broker's memory; and how many modules there are.
+
 The runtime entry points are in `rust/psibase_client_plugin/src/rt.rs` and
 `lib.rs`. The client plugins that pack a service's actions are built for `wasm32-wasip1` with
 six inert WASI imports (`fd_write`, `environ_get`, `environ_sizes_get`,

@@ -1,0 +1,666 @@
+//! THE MOST MESSAGES A MODULE IS HANDED IN ONE PASS
+//! (`broker::MAX_IN_A_PASS`), on the real broker with played modules.
+//!
+//! A pass is one call of `Broker::pump`: the messages modules send each
+//! other until every module waits for the client. One more message for a
+//! module that had its most is not delivered: a request is refused to its
+//! sender in words, and the module it was for lives; a reply ends the
+//! module it was for; a notification is not delivered and the log says so,
+//! and a module that sent it to itself is ended. So a pass ends, whatever
+//! modules send each other.
+
+use psibase_broker::broker::MAX_IN_A_PASS;
+use psibase_broker::{Broker, ModuleIo};
+use psibase_client_plugin::envelope::{Envelope, CANCEL, ERROR, NEXT, OK, VIEWS};
+use psibase_client_plugin::{CONTRACT, CONTRACT_STREAMS};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+const MOST: usize = MAX_IN_A_PASS as usize;
+
+/// The log's line for a module that was ended.
+fn stopped(address: &str) -> String {
+    format!("{address} stopped: more than 4096 messages were for it in one pass")
+}
+
+/// What whoever waited for a module that was ended is told.
+const ENDED: &str =
+    "instance-ended: the module was stopped: more than 4096 messages were for it in one pass";
+
+/// What the sender of a request for a module that had its most is told.
+fn no_more(to: &str) -> String {
+    format!("host: {to} takes no more requests in this pass: 4096 messages were for it")
+}
+
+/// The log's line for a notification that was not delivered.
+fn not_delivered(from: &str, to: &str) -> String {
+    format!("{from} to {to}: not delivered: 4096 messages were for {to} in this pass")
+}
+
+/// What a module was handed, for the test to read.
+type Seen = Rc<RefCell<Vec<Envelope>>>;
+
+/// A module played by a function: at each delivery the function is handed
+/// the envelope and says what the module sends. What it is handed is kept.
+struct Each {
+    seen: Seen,
+    play: Box<dyn FnMut(&Envelope) -> Vec<Envelope>>,
+    /// The contract the module says it was built for.
+    contract: u32,
+}
+
+impl ModuleIo for Each {
+    fn deliver(&mut self, envelope: &Envelope) -> anyhow::Result<Vec<Envelope>> {
+        self.seen.borrow_mut().push(envelope.clone());
+        let mut sent = (self.play)(envelope);
+        for out in &mut sent {
+            out.instance = envelope.instance;
+        }
+        Ok(sent)
+    }
+
+    fn contract(&self) -> u32 {
+        self.contract
+    }
+}
+
+fn each(play: impl FnMut(&Envelope) -> Vec<Envelope> + 'static) -> (Box<dyn ModuleIo>, Seen) {
+    of_contract(CONTRACT, play)
+}
+
+/// The same, of the contract `contract`.
+fn of_contract(
+    contract: u32,
+    play: impl FnMut(&Envelope) -> Vec<Envelope> + 'static,
+) -> (Box<dyn ModuleIo>, Seen) {
+    let seen = Seen::default();
+    let module = Each {
+        seen: seen.clone(),
+        play: Box::new(play),
+        contract,
+    };
+    (Box::new(module), seen)
+}
+
+/// A request (`number` is not 0) or a notification (0) for `to`.
+fn message(to: &str, method: &str, number: u64) -> Envelope {
+    Envelope {
+        to: to.to_string(),
+        method: method.to_string(),
+        request: number,
+        ..Envelope::default()
+    }
+}
+
+/// A module that answers every request `ok` and sends nothing else; what
+/// it is handed is kept in `seen`.
+fn answering(seen: Seen) -> Box<dyn ModuleIo> {
+    Box::new(Each {
+        seen,
+        play: Box::new(|e| match (e.request, e.in_reply_to) {
+            (0, _) | (_, Some(_)) => vec![],
+            (number, None) => vec![Envelope {
+                in_reply_to: Some(number),
+                method: OK.to_string(),
+                ..Envelope::default()
+            }],
+        }),
+        contract: CONTRACT,
+    })
+}
+
+fn answers() -> (Box<dyn ModuleIo>, Seen) {
+    let seen = Seen::default();
+    (answering(seen.clone()), seen)
+}
+
+/// How many of what a module was handed carry `method`: a request or a
+/// notification by that name, or an answer `ok` or `error`.
+fn handed(seen: &Seen, method: &str) -> usize {
+    seen.borrow().iter().filter(|e| e.method == method).count()
+}
+
+/// A failure's words.
+fn words(body: &[u8]) -> String {
+    psio::from_pssz::<String>(body).expect("a failure's words")
+}
+
+/// The words of each failure a module was handed, in the order they came.
+fn failures(seen: &Seen) -> Vec<String> {
+    seen.borrow()
+        .iter()
+        .filter(|e| e.in_reply_to.is_some() && e.method == ERROR)
+        .map(|e| words(&e.body))
+        .collect()
+}
+
+/// Every answer a module was handed to its request `number`: `ok`, or
+/// `error` and the words.
+fn answered(seen: &Seen, number: u64) -> Vec<(String, String)> {
+    seen.borrow()
+        .iter()
+        .filter(|e| e.in_reply_to == Some(number))
+        .map(|e| match e.method == ERROR {
+            true => (e.method.clone(), words(&e.body)),
+            false => (e.method.clone(), String::new()),
+        })
+        .collect()
+}
+
+/// What came out for whoever asked from outside any module: whom it is
+/// for, the request it answers, and a failure's words.
+fn outside(broker: &mut Broker) -> Vec<(String, Option<u64>, String)> {
+    broker
+        .take_outside()
+        .into_iter()
+        .filter(|out| out.method == ERROR)
+        .map(|out| (out.to, out.in_reply_to, words(&out.body)))
+        .collect()
+}
+
+/// The log's lines about a pass.
+fn of_a_pass(broker: &Broker) -> Vec<String> {
+    broker
+        .log
+        .iter()
+        .filter(|line| line.ends_with(" pass"))
+        .cloned()
+        .collect()
+}
+
+/// The host hands `address` a message, which is of no pass, and one pass
+/// runs.
+fn poke(broker: &mut Broker, address: &str) {
+    broker.notify(address, "poke", vec![]);
+    broker.pump();
+}
+
+/// A MODULE THAT NOTIFIES ITSELF AT EACH DELIVERY: the pass ends. The
+/// module was handed its most of its own notifications, exactly; the one
+/// more is not delivered and the module is ended, in the log's two lines;
+/// and whoever waited for an answer of its is told so.
+#[test]
+fn a_module_that_notifies_itself_at_each_delivery_is_handed_its_most_and_is_ended() {
+    let mut broker = Broker::new("alice", "c");
+    let (module, seen) = each(|e| match e.method.as_str() {
+        "poke" | "again" => vec![message("loop", "again", 0)],
+        _ => vec![],
+    });
+    assert!(broker.add_plugin("loop", module));
+    let waits = broker.request_as("loop/view", "loop", "wait", vec![]);
+    poke(&mut broker, "loop");
+    assert_eq!(
+        (
+            handed(&seen, "again"),
+            broker.has("loop"),
+            of_a_pass(&broker),
+            outside(&mut broker),
+        ),
+        (
+            MOST,
+            false,
+            vec![not_delivered("loop", "loop"), stopped("loop")],
+            vec![("loop/view".to_string(), Some(waits), ENDED.to_string())],
+        )
+    );
+}
+
+/// A plugin that its own view starts (the view's notification is the
+/// plugin's first message of the pass) sends another app's plugin `n`
+/// requests in that one delivery. What became of the two: the requests the
+/// callee was handed and whether it lives; the failures and the answers
+/// the caller was handed and whether it lives; the log's lines.
+fn asked_at_once(n: usize) -> (usize, bool, Vec<String>, usize, bool, Vec<String>) {
+    let mut broker = Broker::new("alice", "c");
+    let (callee, callee_seen) = answers();
+    let (caller, caller_seen) = each(move |e| match e.method.as_str() {
+        "go" => (1..=n as u64)
+            .map(|number| message("tools", "work", number))
+            .collect(),
+        _ => vec![],
+    });
+    let (view, _) = each(|e| match e.method.as_str() {
+        "poke" => vec![message("shop", "go", 0)],
+        _ => vec![],
+    });
+    assert!(broker.add_plugin("tools", callee));
+    assert!(broker.add_plugin("shop", caller));
+    assert!(broker.add_view("shop", view));
+    poke(&mut broker, "shop/view");
+    (
+        handed(&callee_seen, "work"),
+        broker.has("tools"),
+        failures(&caller_seen),
+        handed(&caller_seen, OK),
+        broker.has("shop"),
+        of_a_pass(&broker),
+    )
+}
+
+/// MORE REQUESTS THAN THE MOST, SENT A MODULE IN ONE DELIVERY: the module
+/// is handed its most and lives, and each request over is refused to its
+/// sender in words. THE SENDER'S OWN COUNT is the message that started it,
+/// the refusals and the answers: one under its most and at its most it
+/// lives; the answer that would be one more ends it.
+#[test]
+fn of_more_requests_than_the_most_in_one_delivery_those_over_are_refused_to_their_sender_and_the_callee_lives(
+) {
+    assert_eq!(
+        [MOST - 2, MOST - 1, MOST, MOST + 3].map(asked_at_once),
+        [
+            // The caller is handed one under its most, and its most.
+            (MOST - 2, true, vec![], MOST - 2, true, vec![]),
+            (MOST - 1, true, vec![], MOST - 1, true, vec![]),
+            // The callee has its most exactly. The last answer is one more
+            // for the caller.
+            (MOST, true, vec![], MOST - 1, false, vec![stopped("shop")]),
+            // Three over the callee's most: three refusals, then answers
+            // up to the caller's most, and the next answer ends it.
+            (
+                MOST,
+                true,
+                vec![no_more("tools"); 3],
+                MOST - 4,
+                false,
+                vec![stopped("shop")]
+            ),
+        ]
+    );
+}
+
+/// A plugin the host starts asks another app's plugin one call at a time,
+/// the next when the last is answered, `n` calls in all. What became of
+/// the two: the requests the callee was handed and whether it lives; the
+/// answers and the failures the caller was handed and whether it lives;
+/// the log's lines.
+fn asked_in_turn(n: u64) -> (usize, bool, usize, Vec<String>, bool, Vec<String>) {
+    let mut broker = Broker::new("alice", "c");
+    let (callee, callee_seen) = answers();
+    let (caller, caller_seen) = each(move |e| {
+        let next = match (e.method.as_str(), e.in_reply_to) {
+            ("poke", None) => 1,
+            (OK, Some(answered)) => answered + 1,
+            _ => return vec![],
+        };
+        match next > n {
+            true => vec![],
+            false => vec![message("tools", "work", next)],
+        }
+    });
+    assert!(broker.add_plugin("tools", callee));
+    assert!(broker.add_plugin("shop", caller));
+    poke(&mut broker, "shop");
+    (
+        handed(&callee_seen, "work"),
+        broker.has("tools"),
+        handed(&caller_seen, OK),
+        failures(&caller_seen),
+        broker.has("shop"),
+        of_a_pass(&broker),
+    )
+}
+
+/// A CALLER THAT AWAITS EACH CALL makes the most of them in one pass,
+/// exactly: each is answered. One more call is refused, and that refusal
+/// is one more message for the caller: THE CALLER is ended, and the callee
+/// lives.
+#[test]
+fn a_caller_that_awaits_each_call_makes_its_most_in_one_pass_and_one_more_ends_the_caller_not_the_callee(
+) {
+    assert_eq!(
+        [MOST as u64, MOST as u64 + 1].map(asked_in_turn),
+        [
+            (MOST, true, MOST, vec![], true, vec![]),
+            (MOST, true, MOST, vec![], false, vec![stopped("shop")]),
+        ]
+    );
+}
+
+/// TWO MODULES THAT ASK EACH OTHER AT EACH DELIVERY: the pass ends, and
+/// both are ended. The one that is handed first has its most first; the
+/// other's next request is refused, and that refusal is one more for the
+/// other: IT is ended first. The failure of what the first asked of it is
+/// then one more for the first, which is ended too and is handed no words.
+/// Whoever waited for either is told, in that order.
+#[test]
+fn two_modules_that_ask_each_other_at_each_delivery_are_both_ended_the_one_whose_request_was_over_first(
+) {
+    let mut broker = Broker::new("alice", "c");
+    let asks = |other: &'static str| {
+        let mut number = 0;
+        each(move |e| match (e.method.as_str(), e.in_reply_to) {
+            ("poke", None) | ("ask", None) => {
+                number += 1;
+                vec![message(other, "ask", number)]
+            }
+            _ => vec![],
+        })
+    };
+    let ((ping, ping_seen), (pong, pong_seen)) = (asks("pong"), asks("ping"));
+    assert!(broker.add_plugin("ping", ping));
+    assert!(broker.add_plugin("pong", pong));
+    let waits = [
+        broker.request_as("ping/view", "ping", "wait", vec![]),
+        broker.request_as("pong/view", "pong", "wait", vec![]),
+    ];
+    poke(&mut broker, "ping");
+    assert_eq!(
+        (
+            (handed(&ping_seen, "ask"), handed(&pong_seen, "ask")),
+            (failures(&ping_seen), failures(&pong_seen)),
+            (broker.has("ping"), broker.has("pong")),
+            of_a_pass(&broker),
+            outside(&mut broker),
+            broker.open_requests(),
+        ),
+        (
+            (MOST, MOST),
+            (vec![], vec![]),
+            (false, false),
+            vec![stopped("ping"), stopped("pong")],
+            vec![
+                ("ping/view".to_string(), Some(waits[0]), ENDED.to_string()),
+                ("pong/view".to_string(), Some(waits[1]), ENDED.to_string()),
+            ],
+            0,
+        )
+    );
+}
+
+/// A THIRD MODULE'S REQUEST FOR A MODULE THAT HAD ITS MOST IN THIS PASS is
+/// refused in words, once, and nobody is ended. In the next pass the third
+/// module asks again and is answered.
+#[test]
+fn a_third_modules_request_for_a_module_that_had_its_most_is_refused_once_and_is_answered_in_the_next_pass(
+) {
+    let mut broker = Broker::new("alice", "c");
+    let (callee, callee_seen) = answers();
+    let (caller, caller_seen) = each(|e| match e.method.as_str() {
+        "poke" => (1..=MOST as u64)
+            .map(|number| message("tools", "work", number))
+            .collect(),
+        _ => vec![],
+    });
+    let mut number = 0;
+    let (third, third_seen) = each(move |e| match e.method.as_str() {
+        "poke" => {
+            number += 1;
+            vec![message("tools", "work", number)]
+        }
+        _ => vec![],
+    });
+    assert!(broker.add_plugin("tools", callee));
+    assert!(broker.add_plugin("shop", caller));
+    assert!(broker.add_plugin("bank", third));
+    // One pass: the caller's requests, and after them the third module's.
+    broker.notify("shop", "poke", vec![]);
+    broker.notify("bank", "poke", vec![]);
+    broker.pump();
+    let in_the_pass = (
+        answered(&third_seen, 1),
+        handed(&callee_seen, "work"),
+        handed(&caller_seen, OK),
+    );
+    poke(&mut broker, "bank");
+    assert_eq!(
+        (
+            in_the_pass,
+            answered(&third_seen, 2),
+            handed(&callee_seen, "work"),
+            (broker.has("tools"), broker.has("shop"), broker.has("bank")),
+            of_a_pass(&broker),
+        ),
+        (
+            (vec![(ERROR.to_string(), no_more("tools"))], MOST, MOST),
+            vec![(OK.to_string(), String::new())],
+            MOST + 1,
+            (true, true, true),
+            vec![],
+        )
+    );
+}
+
+/// THE COUNT BEGINS AGAIN WITH EACH PASS: a module that is sent its most of
+/// requests in one pass, and its most again in the next, is handed and
+/// answers them all, and so is their sender handed every answer.
+#[test]
+fn the_count_begins_again_with_each_pass() {
+    let mut broker = Broker::new("alice", "c");
+    let (callee, callee_seen) = answers();
+    let mut number = 0;
+    let (caller, caller_seen) = each(move |e| match e.method.as_str() {
+        "poke" => (0..MOST)
+            .map(|_| {
+                number += 1;
+                message("tools", "work", number)
+            })
+            .collect(),
+        _ => vec![],
+    });
+    assert!(broker.add_plugin("tools", callee));
+    assert!(broker.add_plugin("shop", caller));
+    poke(&mut broker, "shop");
+    poke(&mut broker, "shop");
+    assert_eq!(
+        (
+            handed(&callee_seen, "work"),
+            handed(&caller_seen, OK),
+            failures(&caller_seen),
+            (broker.has("tools"), broker.has("shop")),
+            of_a_pass(&broker),
+        ),
+        (2 * MOST, 2 * MOST, vec![], (true, true), vec![])
+    );
+}
+
+/// A VIEW AND ITS PLUGIN THAT NOTIFY EACH OTHER AT EACH DELIVERY are cut at
+/// the most: each is handed its own most (the count is by address, and an
+/// app's plugin and its view are two), the view's one more for the plugin
+/// is not delivered and the log says so with both addresses, and both
+/// live.
+#[test]
+fn a_view_and_its_plugin_that_notify_each_other_are_cut_at_the_most_and_both_live() {
+    let mut broker = Broker::new("alice", "c");
+    let (plugin, plugin_seen) = each(|e| match e.method.as_str() {
+        "ping" => vec![message(VIEWS, "pong", 0)],
+        _ => vec![],
+    });
+    let (view, view_seen) = each(|e| match e.method.as_str() {
+        "poke" | "pong" => vec![message("shop", "ping", 0)],
+        _ => vec![],
+    });
+    assert!(broker.add_plugin("shop", plugin));
+    assert!(broker.add_view("shop", view));
+    poke(&mut broker, "shop/view");
+    assert_eq!(
+        (
+            handed(&plugin_seen, "ping"),
+            handed(&view_seen, "pong"),
+            of_a_pass(&broker),
+            (broker.has("shop"), broker.has("shop/view")),
+        ),
+        (
+            MOST,
+            MOST,
+            vec![not_delivered("shop/view", "shop")],
+            (true, true),
+        )
+    );
+}
+
+/// A plugin of the contract that carries streams answers the one request
+/// `feed` with `n` items and no end. Who asked it: a member of the broker
+/// (another app's plugin, or the app's own view), started by the host; or,
+/// with no asker named, the app's view run outside the broker. What became
+/// of it: the items the asker was handed, or that came out for it; whether
+/// it lives, where it is a member; for each request the plugin was told is
+/// nobody's any more, whether that is the request it was handed; and the
+/// log's lines.
+fn fed(asker: Option<&'static str>, n: usize) -> (usize, Option<bool>, Vec<bool>, Vec<String>) {
+    let mut broker = Broker::new("alice", "c");
+    let (feeder, feeder_seen) = of_contract(CONTRACT_STREAMS, move |e| {
+        match (e.method.as_str(), e.request) {
+            ("feed", number) if number != 0 => (0..n)
+                .map(|_| Envelope {
+                    in_reply_to: Some(number),
+                    method: NEXT.to_string(),
+                    ..Envelope::default()
+                })
+                .collect(),
+            _ => vec![],
+        }
+    });
+    assert!(broker.add_plugin("tools", feeder));
+    let (items, lives) = match asker {
+        Some(address) => {
+            let (module, seen) = of_contract(CONTRACT_STREAMS, |e| match e.method.as_str() {
+                "poke" => vec![message("tools", "feed", 1)],
+                _ => vec![],
+            });
+            assert!(match address.strip_suffix("/view") {
+                Some(app) => broker.add_view(app, module),
+                None => broker.add_plugin(address, module),
+            });
+            poke(&mut broker, address);
+            (handed(&seen, NEXT), Some(broker.has(address)))
+        }
+        None => {
+            broker.request_as("tools/view", "tools", "feed", vec![]);
+            broker.pump();
+            let out = broker.take_outside();
+            (out.iter().filter(|o| o.method == NEXT).count(), None)
+        }
+    };
+    let seen = feeder_seen.borrow();
+    let fed_as = seen
+        .iter()
+        .find(|e| e.method == "feed")
+        .map(|e| e.request)
+        .expect("the plugin was handed the request");
+    let told = seen
+        .iter()
+        .filter(|e| e.method == CANCEL)
+        .map(|e| psio::from_pssz::<u64>(&e.body).ok() == Some(fed_as))
+        .collect();
+    (items, lives, told, of_a_pass(&broker))
+}
+
+/// AN ITEM OF A STREAM IS A REPLY: one more for a module that had its most
+/// ends that module, be it another app's plugin or the app's own view. The
+/// plugin that served the stream is told that the request is nobody's any
+/// more, and the log has the line. At its most the module lives and was
+/// handed every item. AN ASKER OUTSIDE THE BROKER IS NO MEMBER and is
+/// counted nowhere: every item comes out for it, and nobody is ended.
+#[test]
+fn an_item_of_a_stream_that_is_one_more_ends_the_member_it_is_for_and_an_asker_outside_is_handed_every_item(
+) {
+    assert_eq!(
+        [
+            fed(Some("shop"), MOST),
+            fed(Some("shop"), MOST + 1),
+            fed(Some("tools/view"), MOST + 1),
+            fed(None, MOST + 1),
+        ],
+        [
+            (MOST, Some(true), vec![], vec![]),
+            (MOST, Some(false), vec![true], vec![stopped("shop")]),
+            (MOST, Some(false), vec![true], vec![stopped("tools/view")]),
+            (MOST + 1, None, vec![], vec![]),
+        ]
+    );
+}
+
+/// A MODULE THAT WAS STOPPED FOR A PASS IS NOT STARTED AGAIN IN THAT PASS,
+/// where the host starts a plugin when it is first addressed: its login
+/// would be one more. In that pass a request for it is refused in the
+/// words of one more, a notification for it is not delivered and the log
+/// says so, and nothing is loaded. Its own view, which waited for an
+/// answer of its, is told that it was stopped. In the next pass a request
+/// for it starts it: it is handed its login and the request, and answers.
+#[test]
+fn a_module_that_was_stopped_for_a_pass_is_not_started_again_in_that_pass() {
+    let mut broker = Broker::new("alice", "c");
+    let (callee, _) = answers();
+    // One request more than the callee's most: a refusal, then answers up
+    // to its own most, and the next answer ends it.
+    let (caller, _) = each(|e| match e.method.as_str() {
+        "poke" => (1..=MOST as u64 + 1)
+            .map(|number| message("tools", "work", number))
+            .collect(),
+        _ => vec![],
+    });
+    // The caller's own view asks it something it does not answer, and at
+    // the failure of that (the caller is ended) sends it a notification.
+    let (view, view_seen) = each(|e| match (e.method.as_str(), e.in_reply_to) {
+        ("poke", None) => vec![message("shop", "ask", 1)],
+        (ERROR, Some(1)) => vec![message("shop", "note", 0)],
+        _ => vec![],
+    });
+    // The third module asks the callee, which has had its most by then;
+    // at that refusal (the caller is ended by the time its message is
+    // carried) it asks the caller; and it asks the caller again when the
+    // host next hands it a message.
+    let mut pokes = 0;
+    let (third, third_seen) = each(move |e| match (e.method.as_str(), e.in_reply_to) {
+        ("poke", None) => {
+            pokes += 1;
+            match pokes {
+                1 => vec![message("tools", "work", 1)],
+                _ => vec![message("shop", "hello", 3)],
+            }
+        }
+        (ERROR, Some(1)) => vec![message("shop", "hello", 2)],
+        _ => vec![],
+    });
+    assert!(broker.add_plugin("tools", callee));
+    assert!(broker.add_plugin("shop", caller));
+    assert!(broker.add_view("shop", view));
+    assert!(broker.add_plugin("bank", third));
+    // The host starts the caller's plugin anew when it is addressed and
+    // none runs: the new start answers what it is asked.
+    let (loads, started_seen) = (Rc::new(RefCell::new(0)), Seen::default());
+    let (count, seen) = (loads.clone(), started_seen.clone());
+    broker.set_loader(Box::new(move |app| {
+        anyhow::ensure!(app == "shop", "{app} has no client plugin");
+        *count.borrow_mut() += 1;
+        Ok(answering(seen.clone()))
+    }));
+    broker.notify("shop", "poke", vec![]);
+    broker.notify("bank", "poke", vec![]);
+    broker.notify("shop/view", "poke", vec![]);
+    broker.pump();
+    let in_the_pass = (
+        *loads.borrow(),
+        broker.has("shop"),
+        answered(&third_seen, 2),
+        answered(&view_seen, 1),
+        of_a_pass(&broker),
+    );
+    poke(&mut broker, "bank");
+    assert_eq!(
+        (
+            in_the_pass,
+            *loads.borrow(),
+            broker.has("shop"),
+            answered(&third_seen, 3),
+            started_seen
+                .borrow()
+                .iter()
+                .map(|e| e.method.clone())
+                .collect::<Vec<_>>(),
+        ),
+        (
+            (
+                0,
+                false,
+                vec![(ERROR.to_string(), no_more("shop"))],
+                vec![(ERROR.to_string(), ENDED.to_string())],
+                vec![stopped("shop"), not_delivered("shop/view", "shop")],
+            ),
+            1,
+            true,
+            vec![(OK.to_string(), String::new())],
+            vec!["login".to_string(), "hello".to_string()],
+        )
+    );
+}
