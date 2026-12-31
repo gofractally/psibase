@@ -17,15 +17,19 @@
 #include <psio/pssz.hpp>
 #include <psio/pssz_ir.hpp>
 #include <psio/pssz_ir_json.hpp>
+#include <psio/pssz_transcode.hpp>
 #include <psio/schema_builder.hpp>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
+#include <type_traits>
 #include <vector>
 
 using namespace psibase;
@@ -519,7 +523,6 @@ TEST_CASE("Digests: PSSZ and key are the bytes")
    const auto h256 = digest<32>();
    const auto h512 = digest<64>();
    static_assert(std::is_same_v<Checksum160, std::array<std::uint8_t, 20>>);
-   static_assert(std::is_same_v<Checksum256, std::array<std::uint8_t, 32>>);
    static_assert(std::is_same_v<Checksum512, std::array<std::uint8_t, 64>>);
 
    const std::string bytes160 = "f0f7fe050c131a21282f363d444b525960676e75";
@@ -580,6 +583,258 @@ TEST_CASE("Digests: I-JSON is one hex string")
    }
 }
 
+// ── Checksum256 ─────────────────────────────────────────────────────────────
+
+namespace
+{
+   using Bytes32 = std::array<std::uint8_t, 32>;
+
+   struct WithHash
+   {
+      std::uint32_t              number = 0;
+      Checksum256                id;
+      std::optional<Checksum256> maybe;
+      std::vector<Checksum256>   list;
+      std::string                note;
+      friend bool                operator==(const WithHash&, const WithHash&) = default;
+   };
+   PSIO_REFLECT(WithHash, number, id, maybe, list, note)
+   struct WithArray
+   {
+      std::uint32_t          number = 0;
+      Bytes32                id{};
+      std::optional<Bytes32> maybe;
+      std::vector<Bytes32>   list;
+      std::string            note;
+      friend bool            operator==(const WithArray&, const WithArray&) = default;
+   };
+   PSIO_REFLECT(WithArray, number, id, maybe, list, note)
+
+   struct HashAndArray
+   {
+      Checksum256 hash;
+      Bytes32     array{};
+      friend bool operator==(const HashAndArray&, const HashAndArray&) = default;
+   };
+   PSIO_REFLECT(HashAndArray, hash, array)
+
+   const std::string digestUpper =
+       "F0F7FE050C131A21282F363D444B525960676E757C838A91989FA6ADB4BBC2C9";
+   const std::string digestLower =
+       "f0f7fe050c131a21282f363d444b525960676e757c838a91989fa6adb4bbc2c9";
+
+   std::string numbersOf(const Bytes32& bytes)
+   {
+      std::string out = "[";
+      for (auto byte : bytes)
+         out += (out.size() == 1 ? "" : ",") + std::to_string(byte);
+      return out + "]";
+   }
+
+   std::string written(const st::Schema&         schema,
+                       const st::AnyType&        root,
+                       bool                      ijson,
+                       std::span<const char>     bytes,
+                       const ir::CustomHandlers* handlers)
+   {
+      std::string text;
+      auto        status =
+          ijson ? ir::pssz_to_json(schema, root, psio::ijson{}, bytes, text, nullptr, handlers)
+                : ir::pssz_to_json(schema, root, psio::json{}, bytes, text, nullptr, handlers);
+      if (!status.ok())
+         text = "ERROR: " + std::string{status.error().what};
+
+      ir::JsonTranscoder reader(schema, root, handlers);
+      std::string        direct;
+      auto               status2 = reader.transcode(ijson, bytes, direct);
+      if (!status2.ok())
+         direct = "ERROR: " + std::string{status2.error().what};
+      CHECK(direct == text);
+      return text;
+   }
+
+   std::string readBack(const st::Schema&         schema,
+                        const st::AnyType&        root,
+                        bool                      ijson,
+                        std::string_view          text,
+                        const ir::CustomHandlers* handlers)
+   {
+      std::vector<char> packed;
+      auto              status =
+          ijson ? ir::json_to_pssz(schema, root, psio::ijson{}, std::span<const char>{text}, packed,
+                                   nullptr, psio::json_parser::automatic, handlers)
+                : ir::json_to_pssz(schema, root, psio::json{}, std::span<const char>{text}, packed,
+                                   nullptr, psio::json_parser::automatic, handlers);
+      if (!status.ok())
+         return "REFUSED: " + std::string{status.error().what};
+      return hex(packed);
+   }
+}  // namespace
+
+TEST_CASE("Checksum256: PSSZ and key are its 32 bytes, as the array's are")
+{
+   static_assert(!std::is_same_v<Checksum256, Bytes32>);
+   static_assert(sizeof(Checksum256) == 32);
+   static_assert(std::is_trivially_copyable_v<Checksum256>);
+   static_assert(std::is_convertible_v<Bytes32, Checksum256>);
+   static_assert(std::is_convertible_v<Checksum256, const Bytes32&>);
+   static_assert(psio::is_transparent_v<Checksum256>);
+
+   const Bytes32     array = digest<32>();
+   const Checksum256 hash  = array;
+   CHECK(pssz(array) == digestLower);
+   CHECK(pssz(hash) == digestLower);
+   CHECK(psio::size_of(psio::pssz{}, hash) == 32);
+   CHECK(key(array) == digestLower);
+   CHECK(key(hash) == digestLower);
+   CHECK(hex(psio::to_key(std::tuple{std::uint16_t{7}, hash, std::uint8_t{1}})) ==
+         hex(psio::to_key(std::tuple{std::uint16_t{7}, array, std::uint8_t{1}})));
+
+   CHECK(hash == array);
+   const Bytes32 back = hash;
+   CHECK(back == array);
+   CHECK(hash.size() == 32);
+   CHECK(hash[0] == 0xf0);
+   CHECK(hash.back() == 0xc9);
+   CHECK(std::equal(hash.begin(), hash.end(), array.begin(), array.end()));
+   CHECK(std::equal(hash.data(), hash.data() + hash.size(), array.data()));
+   Checksum256 filled;
+   CHECK(filled == Bytes32{});
+   filled.fill(0xff);
+   filled[31] = 0;
+   CHECK(Checksum256{} < hash);
+   CHECK(hash < filled);
+
+   Bytes32 otherArray{};
+   otherArray[0]           = 0xab;
+   otherArray[31]          = 0xcd;
+   const Checksum256 other = otherArray;
+   CHECK(pssz(WithHash{7, hash, other, {hash, other, Checksum256{}}, "note"}) ==
+         pssz(WithArray{7, array, otherArray, {array, otherArray, Bytes32{}}, "note"}));
+   CHECK(pssz(WithHash{1, hash, std::nullopt, {}, ""}) ==
+         pssz(WithArray{1, array, std::nullopt, {}, ""}));
+}
+
+TEST_CASE("Checksum256: its text is 64 hex digits, in I-JSON and in plain JSON")
+{
+   const Bytes32     array = digest<32>();
+   const Checksum256 hash  = array;
+   const std::string text  = "\"" + digestUpper + "\"";
+
+   CHECK(ijson(hash) == text);
+   CHECK(ijson(array) == text);
+   CHECK(psio::to_json(hash) == text);
+   CHECK(psio::to_json(array) == numbersOf(array));
+   CHECK(ijson(Checksum256{}) == "\"" + std::string(64, '0') + "\"");
+
+   CHECK(fromIjson<Checksum256>(text) == hash);
+   CHECK(fromIjson<Checksum256>("\"" + digestLower + "\"") == hash);
+   for (const std::string& bad : {
+            "\"" + digestUpper.substr(2) + "\"",
+            "\"" + digestUpper + "00\"",
+            "\"" + digestUpper.substr(1) + "\"",
+            "\"G" + digestUpper.substr(1) + "\"",
+            "\"0x" + digestUpper + "\"",
+            "\"0x" + digestUpper.substr(2) + "\"",
+            std::string{"\"\""},
+            numbersOf(array),
+            std::string{"null"},
+            std::string{"0"},
+        })
+   {
+      INFO(bad);
+      CHECK(ijsonRejected<Checksum256>(bad));
+   }
+}
+
+TEST_CASE("Checksum256: one hex string through a schema where the array is a list")
+{
+   const Bytes32      array = digest<32>();
+   const HashAndArray value{array, array};
+   const auto         schema = psio::SchemaBuilder{}.insert<HashAndArray>("HashAndArray").build();
+   const st::AnyType  root{st::Type{"HashAndArray"}};
+
+   std::vector<char> bytes;
+   REQUIRE(psio::encode_pssz_checked(psio::pssz{}, value, bytes).ok());
+   CHECK(hex(bytes) == "40" + digestLower + digestLower);
+
+   ir::CustomHandlers handlers;
+   handlers.add<Checksum256>();
+   const std::string text    = "\"" + digestUpper + "\"";
+   const std::string numbers = numbersOf(array);
+
+   const auto plainWith    = written(schema, root, false, bytes, &handlers);
+   const auto plainWithout = written(schema, root, false, bytes, nullptr);
+   const auto ijsonWith    = written(schema, root, true, bytes, &handlers);
+   const auto ijsonWithout = written(schema, root, true, bytes, nullptr);
+   CHECK(plainWith == R"({"hash":)" + text + R"(,"array":)" + numbers + "}");
+   CHECK(plainWithout == R"({"hash":)" + numbers + R"(,"array":)" + numbers + "}");
+   CHECK(ijsonWith == R"({"hash":)" + text + R"(,"array":)" + text + "}");
+   CHECK(ijsonWithout == ijsonWith);
+   CHECK(psio::to_json(value) == plainWith);
+   CHECK(ijson(value) == ijsonWith);
+
+   const std::string packed = hex(bytes);
+   CHECK(readBack(schema, root, false, plainWith, &handlers) == packed);
+   CHECK(readBack(schema, root, false, plainWithout, nullptr) == packed);
+   CHECK(readBack(schema, root, true, ijsonWith, &handlers) == packed);
+   CHECK(readBack(schema, root, true, ijsonWithout, nullptr) == packed);
+   CHECK(readBack(schema, root, false, R"({"hash":")" + digestLower + R"(","array":)" + numbers + "}",
+                  &handlers) == packed);
+
+   for (const std::string& bad : {
+            "\"" + digestUpper.substr(2) + "\"",
+            "\"" + digestUpper + "00\"",
+            "\"0x" + digestUpper + "\"",
+            "\"G" + digestUpper.substr(1) + "\"",
+            std::string{"\"\""},
+            numbers,
+        })
+   {
+      INFO(bad);
+      const auto result =
+          readBack(schema, root, false, R"({"hash":)" + bad + R"(,"array":)" + numbers + "}", &handlers);
+      CHECK(result.starts_with("REFUSED"));
+   }
+}
+
+TEST_CASE("Checksum256: optional and in a list, and under a strict table")
+{
+   const Bytes32 array = digest<32>();
+   Checksum256   other;
+   other[0]  = 0xab;
+   other[31] = 0xcd;
+   const WithHash    value{7, array, other, {array, Checksum256{}}, "note"};
+   const auto        schema = psio::SchemaBuilder{}.insert<WithHash>("WithHash").build();
+   const st::AnyType root{st::Type{"WithHash"}};
+   std::vector<char> bytes;
+   REQUIRE(psio::encode_pssz_checked(psio::pssz{}, value, bytes).ok());
+
+   const std::string otherText = "AB" + std::string(60, '0') + "CD";
+   const std::string expected  = R"({"number":7,"id":")" + digestUpper + R"(","maybe":")" + otherText +
+                                 R"(","list":[")" + digestUpper + R"(",")" + std::string(64, '0') +
+                                 R"("],"note":"note"})";
+   ir::CustomHandlers handlers;
+   handlers.add<Checksum256>();
+   CHECK(written(schema, root, false, bytes, &handlers) == expected);
+   CHECK(written(schema, root, true, bytes, &handlers) == expected);
+   CHECK(psio::to_json(value) == expected);
+   CHECK(readBack(schema, root, false, expected, &handlers) == hex(bytes));
+   CHECK(written(schema, root, false, bytes, nullptr) != expected);
+
+   const WithHash    none{7, array, std::nullopt, {}, ""};
+   std::vector<char> noneBytes;
+   REQUIRE(psio::encode_pssz_checked(psio::pssz{}, none, noneBytes).ok());
+   CHECK(written(schema, root, false, noneBytes, &handlers) ==
+         R"({"number":7,"id":")" + digestUpper + R"(","maybe":null,"list":[],"note":""})");
+
+   handlers.require_all = true;
+   CHECK(written(schema, root, false, bytes, &handlers) == expected);
+   ir::CustomHandlers without;
+   without.require_all = true;
+   CHECK(written(schema, root, false, bytes, &without).starts_with("ERROR"));
+}
+
 // ── Schema ──────────────────────────────────────────────────────────────────
 
 TEST_CASE("Leaf types: the schema IR names each presentation")
@@ -630,8 +885,7 @@ TEST_CASE("Leaf types: the schema IR names each presentation")
    }
 
    // Digests: hex over a fixed array of N octets.
-   for (auto [member, length] :
-        {std::pair{"hash160", 20}, std::pair{"hash256", 32}, std::pair{"hash512", 64}})
+   for (auto [member, length] : {std::pair{"hash160", 20}, std::pair{"hash512", 64}})
    {
       INFO(member);
       const auto& node = custom(member);
@@ -640,6 +894,19 @@ TEST_CASE("Leaf types: the schema IR names each presentation")
       REQUIRE(array);
       CHECK(array->len == static_cast<std::uint64_t>(length));
    }
+   {
+      const auto& node = custom("hash256");
+      CHECK(node.id == "Checksum256");
+      const auto* inner = std::get_if<st::Custom>(&node.type->resolve(schema)->value);
+      REQUIRE(inner);
+      CHECK(inner->id == "hex");
+      const auto* array = std::get_if<st::Array>(&inner->type->resolve(schema)->value);
+      REQUIRE(array);
+      CHECK(array->len == 32);
+   }
+   static_assert(psio::schema_custom_v<Checksum256>);
+   static_assert(psio::schema_custom_id<Checksum256>() == "Checksum256");
+   static_assert(!psio::schema_custom_v<Checksum160>);
 }
 
 TEST_CASE("Leaf types: schema-driven codecs agree with the typed ones")
@@ -669,7 +936,7 @@ TEST_CASE("Leaf types: schema-driven codecs agree with the typed ones")
    // The types' own text adapters are the handlers of their custom ids;
    // time and hex need none, also under a strict registry.
    ir::CustomHandlers handlers;
-   handlers.add<AccountNumber>().add<MethodNumber>();
+   handlers.add<AccountNumber>().add<MethodNumber>().add<Checksum256>();
    handlers.require_all = true;
    std::string text;
    REQUIRE(ir::pssz_to_json(schema, root, psio::ijson{}, std::span<const char>{bytes}, text, nullptr,
