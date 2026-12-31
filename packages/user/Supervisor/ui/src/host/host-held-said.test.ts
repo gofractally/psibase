@@ -13,7 +13,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { HostCall, Outcome } from "./broker";
-import { type Channel, ClientHost, HELD_REASON, type HostDeps, type Payload, toHex } from "./host";
+import { type Channel, ClientHost, type HostDeps, type Payload, toHex } from "./host";
 import { DOCK_APP } from "./origin";
 import { memorySubscribed } from "./subscribed";
 import { channelOf } from "../test/named";
@@ -38,8 +38,11 @@ const smallest = (): Uint8Array => {
 
 type Reply = { id: number; method: string; value: unknown };
 const APP = "market";
-/** What a page of the app is told while a subscription of the app's is held, as `states` says it. */
-const HELD = `not live: ${HELD_REASON}`;
+/**
+ * What a page of the app is told while a subscription of the app's is held, as `states` says it: THE SENTENCE A
+ * PERSON READS, word for word (the page puts it after its own words).
+ */
+const HELD = "not live: updates are on hold: act here after a short wait";
 
 /** A query text that cannot be made ready, where the host has a compiler (`made({ compiler: true })`). */
 const UNREADY = "{ unready }";

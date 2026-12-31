@@ -576,9 +576,10 @@ export const SHORT_ROW = 8;
 export const sameAs = (request: { content_type: string; body: string }): string => `${request.content_type}\n${request.body}`;
 /**
  * WHY a page is told "not live" while a subscription of its app's is held (`saysHeld`), in the words a page puts
- * after its own ("What is shown is not being kept current: ...").
+ * after its own ("What is shown is not being kept current: ..."). IT NAMES THE WAIT: an action inside it passes
+ * nothing on (`passOn`), so the words do not say that the next action does.
  */
-export const HELD_REASON = "updates are on hold until your next action here";
+export const HELD_REASON = "updates are on hold: act here after a short wait";
 /**
  * Whether a subscription was answered and has been kept for `KEPT_MS` SINCE ITS FIRST ANSWER. THE ONE MEASURE OF
  * "KEPT": of one that is let go of (`letGo`: it is no short-lived one) and of one that may end a record
