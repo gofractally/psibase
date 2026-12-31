@@ -6472,6 +6472,16 @@ fn a_sub_account_that_acts_as_its_primary_gives_the_primary_no_code() {
 /// number): it is taken, and where it is staged it is run. So what
 /// refuses `setActAs` is the action, not the key or the road. Every case
 /// that is not as the file says is named, not the first alone.
+///
+/// WHAT IS LEFT STAGED (K03) DOES NOT RUN LATER EITHER. The proposal is
+/// there after the transaction, as it was made: `staged-tx` answers it by
+/// its number, proposed by the primary, of the one action, to be run when
+/// it is accepted. `execute` of it, which `staged-tx` takes from anybody,
+/// is then sent twice, in a transaction the primary's active key signs
+/// and by another account: each is refused in the words the file has for
+/// it (`executeRefused`), and after both the proposal and the rows are
+/// what they were. `staged-tx` asks the primary's auth service again when
+/// it is told to run the proposal, and the answer is the same no.
 #[test]
 fn who_lets_a_sub_account_act_as_an_account_is_who_controls_the_account() {
     let file = sub_account_vectors();
@@ -6625,7 +6635,14 @@ fn who_lets_a_sub_account_act_as_an_account_is_who_controls_the_account() {
             "setActAs",
             psio::to_pssz(&(sub, true, row.authService, row.authSequence)),
         );
-        let (proofs, answer) = run_naming(&mut chain, &mut now, &mut nonce, k1, sent(lets), &keys);
+        let (proofs, answer) = run_naming(
+            &mut chain,
+            &mut now,
+            &mut nonce,
+            k1,
+            sent(lets.clone()),
+            &keys,
+        );
         assert_eq!(proofs, Ok(()), "{id}");
         let after = rows(&chain);
         let unchanged = ((first, 0), number + 1);
@@ -6639,6 +6656,58 @@ fn who_lets_a_sub_account_act_as_an_account_is_who_controls_the_account() {
         } else if staged {
             left_staged += 1;
             // (the proposal is taken, and the action it stages is not run)
+            if let Ok(number_of_it) = &answer {
+                // THE PROPOSAL IS THERE, as it was made
+                let number_of_it: u32 = psio::from_pssz(number_of_it).unwrap();
+                let read = |chain: &mut Chain, now: &mut i64| {
+                    let asks = action(
+                        "yea",
+                        "staged-tx",
+                        "get_staged_tx",
+                        psio::to_pssz(&(number_of_it,)),
+                    );
+                    by_itself(chain, now, asks)
+                };
+                let there = read(&mut chain, &mut now);
+                assert!(there.is_ok(), "{id}: the proposal is not there: {there:?}");
+                let proposal: psibase::services::staged_tx::service::StagedTx =
+                    psio::from_pssz(there.as_ref().unwrap()).unwrap();
+                assert_eq!(
+                    (proposal.id, proposal.proposer, proposal.auto_exec),
+                    (number_of_it, primary, true),
+                    "{id}"
+                );
+                assert!(
+                    psio::to_pssz(&proposal.action_list.actions)
+                        == psio::to_pssz(&vec![lets.clone()]),
+                    "{id}: the proposal holds another action"
+                );
+                // A LATER `execute` IS REFUSED, whoever sends it: in a
+                // transaction the primary's active key signs, and by
+                // another account
+                let words: Result<Vec<u8>, String> =
+                    Err(text(case, "executeRefused").replace("<sender>", &name));
+                let executes = |sender: &str| {
+                    action(
+                        sender,
+                        "staged-tx",
+                        "execute",
+                        psio::to_pssz(&(number_of_it, proposal.txid.clone())),
+                    )
+                };
+                let (proofs, by_key) =
+                    run_naming(&mut chain, &mut now, &mut nonce, k1, executes(&name), &keys);
+                assert_eq!(proofs, Ok(()), "{id}");
+                let by_another = by_itself(&mut chain, &mut now, executes("yea"));
+                let stays = read(&mut chain, &mut now) == there && rows(&chain) == unchanged;
+                if by_key != words || by_another != words || !stays {
+                    wrong.push(format!(
+                        "{id}: a later execute: {by_key:?}, {by_another:?}, {:?}, the \
+                         proposal and the rows as they were: {stays}",
+                        rows(&chain)
+                    ));
+                }
+            }
             answer.is_ok() && after == unchanged
         } else {
             assert_eq!(case["taken"], 1, "{id}");

@@ -673,6 +673,9 @@ BY_SEND = "as many member keys sign as a send needs"
 BY_CONTROL = "as many member keys sign as a change of control needs"
 SETTER = "principal"
 TAKEN, STAYS_STAGED = "taken", "staged, and not run"
+# What staged-tx says to whoever has it run a staged transaction that the account's own word
+# is not enough for (its `execute`, which anybody may send). STATED: the words are its own.
+EXECUTE_REFUSED = "Authorization for <sender> failed"
 WHO_SETS = [
     ("K01", U_SIG, BY_ACTIVE, NOT_AUTHORIZED),
     ("K02", U_SIG, BY_OWNER, TAKEN),
@@ -1160,8 +1163,13 @@ NOTE = [
     "keys as its members, and needs one of them for a send and both for a change of control. "
     "The action is `taken` (1: the bit is set), or `refused` with these words and nothing is "
     "changed, or `staged` (1): the proposal is taken, the staged transaction is not run, and "
-    "the bit is not set. In each case an action that changes nothing of who controls the "
-    "account, sent the same way, is taken (and, where it is staged, run).",
+    "the bit is not set. THE PROPOSAL IS THEN THERE, as it was made (staged-tx answers it by "
+    "its number: the primary proposed it, it holds the one action, and it is to be run when "
+    "it is accepted), and it does not run later either: staged-tx's `execute` of it, which "
+    "anybody may send, is refused in the words `executeRefused`, whoever sends it, and "
+    "leaves the proposal and both rows as they were. In each case an action that changes "
+    "nothing of who controls the account, sent the same way, is taken (and, where it is "
+    "staged, run).",
     "A case of `links` is one sub-account from its making on: after each step, `child` is "
     "the sub-account's `authSequence` and `service` that of the service it names as its auth "
     "service, in decimal. A step is a move of `account`, as in `moveSteps`; \"newAccount\" is "
@@ -1326,6 +1334,7 @@ def file_bytes():
             case["taken"] = 1
         elif answer == STAYS_STAGED:
             case["staged"] = 1
+            case["executeRefused"] = EXECUTE_REFUSED.replace("<sender>", SETTER)
         else:
             case["refused"] = answer.replace("<sender>", SETTER)
         setters.append(case)
