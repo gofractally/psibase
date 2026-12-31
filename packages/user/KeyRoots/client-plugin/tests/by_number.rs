@@ -976,6 +976,46 @@ fn nobody_signed_in_is_said_before_the_host_is_asked_for_a_name() {
     }
 }
 
+/// What a press of the panel came to with nobody signed in: whether it failed as `not-signed-in` (else what it
+/// answered), and the tables that were named to the host for it.
+fn pressed_by_nobody(method: &str, app: &str) -> (Result<bool, bool>, BTreeSet<String>) {
+    let mut host = Host::start_as("");
+    let said = host
+        .press(method, NAME, app, &fingerprint(&published(0)))
+        .map_err(|words| words.starts_with("not-signed-in"));
+    (said, host.tables)
+}
+
+#[test]
+fn adopt_key_with_nobody_signed_in_fails_as_that_before_any_table_is_read() {
+    // (The account's own key, and its key in an app.)
+    for app in ["", APP] {
+        assert_eq!(
+            pressed_by_nobody("adopt_key", app),
+            (Err(true), BTreeSet::new()),
+            "{app:?}"
+        );
+    }
+}
+
+#[test]
+fn dismiss_key_with_nobody_signed_in_fails_as_that_before_any_table_is_read() {
+    assert_eq!(
+        pressed_by_nobody("dismiss_key", APP),
+        (Err(true), BTreeSet::new())
+    );
+}
+
+#[test]
+fn dismiss_key_refuses_a_text_that_is_no_apps_name_in_the_words_every_call_has_for_it() {
+    let mut host = Host::start();
+    host.account("bob", &published(0));
+    assert_eq!(
+        host.press("dismiss_key", "bob", "Not A Name", "0000 0000 0000 0000"),
+        Err(format!("{:?} is not an app's name", "Not A Name"))
+    );
+}
+
 #[test]
 fn the_names_of_the_accounts_of_one_call_are_asked_of_the_host_in_one_call() {
     let mut host = Host::start();

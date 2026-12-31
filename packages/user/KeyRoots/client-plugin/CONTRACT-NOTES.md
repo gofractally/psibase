@@ -17,7 +17,8 @@ refused with "only the account's own panel opens a live query of the key
 roots directory"; nothing is read or subscribed to for them.
 
 `adopt_key(account, app, now)` and `dismiss_key(account, app, now)` are
-unchanged: calls of the same view, each a press of the person.
+unchanged: calls of the same view, each a press of the person. With nobody
+signed in both fail as `not-signed-in`, before a table is read.
 
 `key_of(account, app)` and `review_key(account, app)` are for THE APP
 ITSELF and for the directory's own view. `app` must be the app whose plugin
@@ -52,7 +53,13 @@ name; a readable account has the one text). Both are one account: what the
 device remembers of it is found under either, an answer names the account
 by the text it was asked under (`KeyOf.account`, `Entry.account`), and the
 panel's list says it by its NAME. Refused, as before: what is no account's
-text, and a numbered account (`name+3`). An APP is named by its name alone.
+text, and a numbered account (`name+3`). An APP is named by its name alone,
+and a text that is no app's name is refused by every call that takes an
+app: for the directory's own view with "... is not an app's name"; for an
+app's plugin already by the rule that the app is its own ("Who may ask").
+The empty text in the app's place is the account's own key, in `adopt_key`
+and `dismiss_key` alone (the second answers false for it: a key the chain
+holds cannot be dismissed).
 
 A text is read to its number once, where the call hands it over, and the
 number is what is handed on. A NAME is needed for three things: the

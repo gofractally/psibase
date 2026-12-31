@@ -145,6 +145,10 @@ async fn asked_names(
         return Ok(said);
     }
     signed_in()?;
+    // THE LIST IS CUT HERE into calls of the most the host takes. "One call of the host for a `roots_of`" leans on
+    // the most accounts a `roots_of` takes being no more than that: two bounds, the interface's and the library's,
+    // that nothing else ties. This does not compile if the first passes the second.
+    const _: () = assert!(api::MAX_ACCOUNTS <= MAX_ACCOUNT_NAMES);
     for asked in wanted.chunks(MAX_ACCOUNT_NAMES) {
         let names = match host::account_names(asked.to_vec()).await {
             Ok(names) => names,
@@ -1232,6 +1236,9 @@ impl ApiHandler for KeyRoots {
 
     async fn adopt_key(&self, account: String, app: String, now: String) -> Result<bool> {
         own_view()?;
+        // SOMEBODY IS SIGNED IN: asked here, BEFORE ANY TABLE IS READ, as in every call that reads one. (The
+        // tables are the signed-in account's.)
+        signed_in()?;
         // THE CALL'S EDGE: the account's text is read to its number here, once.
         let account = account_at(&account)?;
         let (seen, adopted) = if app.is_empty() {
@@ -1256,7 +1263,6 @@ impl ApiHandler for KeyRoots {
                 Table::<Remembered>::new().put_if(&row, Some(&held)).await?,
             )
         } else {
-            signed_in()?;
             let app = app_at(&app)?;
             let seen = (account.number, app.number);
             let who = named(account).await?;
@@ -1304,12 +1310,18 @@ impl ApiHandler for KeyRoots {
 
     async fn dismiss_key(&self, account: String, app: String, now: String) -> Result<bool> {
         own_view()?;
-        // (The answer that differs is found by the two numbers: no name is needed, and nobody is asked for one.
-        // What is not an app's name has no answer kept.)
+        // SOMEBODY IS SIGNED IN: asked here, before any table is read, as in `adopt_key`.
+        signed_in()?;
+        // THE CALL'S EDGE, as in `adopt_key`: the account's text and the app's are read to their numbers here,
+        // once. THE EMPTY APP TEXT IS THE ACCOUNT'S OWN KEY, as there: a key the chain holds, which cannot be
+        // dismissed (only an account's own answer can), so there is nothing to dismiss. ANY OTHER TEXT THAT IS NO
+        // APP'S NAME IS REFUSED, in the words every call has for it.
+        // (The answer that differs is found by the two numbers: no name is needed, and nobody is asked for one.)
         let account = account_at(&account)?;
-        let Some(app) = Named::app(&app) else {
+        if app.is_empty() {
             return Ok(false);
-        };
+        }
+        let app = app_at(&app)?;
         let key = (account.number, app.number);
         let differing = Table::<api::DifferingAnswer>::new();
         // (The very answer the person was shown the fingerprint of, or nothing.)
