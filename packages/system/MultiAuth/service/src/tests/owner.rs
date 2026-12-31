@@ -860,6 +860,168 @@ fn a_take_back_that_leaves_the_code_does_not_hold(
     Ok(())
 }
 
+/// What `auth-sig::setKeys` refuses an account that is under it with.
+const UNDER_AUTH_SIG: &str = "account already uses auth-sig";
+
+/// Alice writes her keys of `auth-sig` over the record it keeps for her:
+/// `control` for a change of who controls her, `daily` for everything else.
+fn alice_writes_keys(control: &SigningKey, daily: &SigningKey) -> Action {
+    let spec = |key: &SigningKey| auth_sig::KeySpec::of(public(key).into());
+    auth_sig::Wrapper::pack_from(ALICE).setKeys(spec(control), spec(daily))
+}
+
+/// Alice taken by her code, and keys written for her meanwhile. Bob, who
+/// decides for her now, sends `auth-sig::setKeys` as her with keys of his
+/// own: the action asks for no key, and refuses only an account that is
+/// under `auth-sig` now. Returns her old key and the two keys written.
+fn alice_taken_and_keys_written(chain: &Chain) -> (SigningKey, [SigningKey; 2]) {
+    let (a, b, _) = alice_taken_by_her_code(chain);
+    let theirs = [key(7), key(8)];
+    ok(push(
+        chain,
+        vec![alice_writes_keys(&theirs[0], &theirs[1])],
+        &[&b],
+    ));
+    assert_eq!(auth_service_of(chain, ALICE), auth_delegate::SERVICE);
+    (a, theirs)
+}
+
+// A TAKE-BACK THAT WRITES NO KEYS DOES NOT HOLD. Not a rule of a service:
+// the fault a take-back must avoid. While alice was under bob he wrote
+// keys of his own as hers at `auth-sig`. Her owner removes her code and
+// puts her manager back, and writes no keys: the record that waits at
+// `auth-sig` is in force again as it is. Her own key sends nothing as
+// her, the key bob wrote for everyday use does, and the key he wrote for
+// control puts her under him again. The test below is the take-back that
+// holds.
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn a_take_back_that_writes_no_keys_does_not_hold(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (a, [theirs_control, theirs_daily]) = alice_taken_and_keys_written(&chain);
+    let owner = owner_key();
+
+    let trace = push(
+        &chain,
+        vec![
+            as_owner(psibase::remove_code_action(ALICE)),
+            as_owner(accounts::Wrapper::pack_from(ALICE).setAuthServ(auth_sig::SERVICE)),
+        ],
+        &[&owner],
+    );
+    assert_eq!(trace.error_text(), None);
+    assert_eq!(chain.code_hash_of(ALICE), None);
+    assert_eq!(auth_service_of(&chain, ALICE), auth_sig::SERVICE);
+
+    refused(
+        push(&chain, vec![mint(ALICE, 801)], &[&a]),
+        &no_authority(ALICE),
+    );
+    ok(push(&chain, vec![mint(ALICE, 801)], &[&theirs_daily]));
+    assert_eq!(issuer_of(&chain, 801), Some(ALICE));
+
+    ok(push(
+        &chain,
+        vec![accounts::Wrapper::pack_from(ALICE).setAuthServ(auth_delegate::SERVICE)],
+        &[&theirs_control],
+    ));
+    assert_eq!(auth_service_of(&chain, ALICE), auth_delegate::SERVICE);
+    Ok(())
+}
+
+// THE TAKE-BACK THAT HOLDS WRITES THE KEYS. The same account, and the
+// same keys written meanwhile. Her owner, with its key alone and in one
+// transaction, removes her code, writes her keys at `auth-sig` and then
+// puts her manager back, all three through the owner's entry: `setKeys`
+// replaces the record that waits there. After it the keys bob wrote send
+// nothing as her, nor does her old one; the new keys send, and the
+// record names no recovery partner. FAULT (of the take-back, the test
+// above): the transaction writes no keys, and this test is red at its
+// first refusal.
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn the_owner_takes_the_account_back_and_writes_its_keys(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (a, [theirs_control, theirs_daily]) = alice_taken_and_keys_written(&chain);
+    let (owner, control, daily) = (owner_key(), key(5), key(6));
+    let no = no_authority(ALICE);
+
+    let trace = push(
+        &chain,
+        vec![
+            as_owner(psibase::remove_code_action(ALICE)),
+            as_owner(alice_writes_keys(&control, &daily)),
+            as_owner(accounts::Wrapper::pack_from(ALICE).setAuthServ(auth_sig::SERVICE)),
+        ],
+        &[&owner],
+    );
+    assert_eq!(trace.error_text(), None);
+    assert_eq!(asked(&trace), 0);
+    assert_eq!(chain.code_hash_of(ALICE), None);
+    assert_eq!(auth_service_of(&chain, ALICE), auth_sig::SERVICE);
+
+    for old in [&theirs_daily, &theirs_control, &a] {
+        refused(push(&chain, vec![mint(ALICE, 811)], &[old]), &no);
+    }
+    assert_eq!(issuer_of(&chain, 811), None);
+    ok(push(&chain, vec![mint(ALICE, 811)], &[&daily]));
+    ok(push(&chain, vec![mint(ALICE, 812)], &[&control]));
+
+    let record = auth_sig::Wrapper::push_from(&chain, ASKER)
+        .getRecord(ALICE)
+        .get()
+        .unwrap()
+        .unwrap();
+    assert_eq!(record.partner, None);
+    assert_eq!(owner_of(&chain, ALICE), owned_by(&chain, &owner, 1));
+    Ok(())
+}
+
+// THE KEYS OF AN ACCOUNT THAT NEVER LEFT `auth-sig`. Somebody else holds
+// alice's key there, and her owner wants keys of its own choosing in
+// force. `setKeys` alone is refused, through the owner's entry as
+// anywhere: it refuses an account that is under `auth-sig` now. The
+// road, in one transaction and all through the owner's entry: move her
+// to `auth-any`, which takes any account, write the keys, move her back.
+// The three are one transaction, so nobody sends as her while she is
+// under `auth-any`. After it the old key sends nothing as her and the
+// new keys send. No rule of a service is new here, so no fault is named.
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn the_owner_writes_the_keys_of_an_account_under_auth_sig(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let [a, ..] = four_keyed(&chain);
+    let (owner, control, daily) = (owner_key(), key(5), key(6));
+    take_owner(&chain, ALICE, &a, &owner);
+    let no = no_authority(ALICE);
+    let keys = || as_owner(alice_writes_keys(&control, &daily));
+    let moved_to =
+        |service: AccountNumber| as_owner(accounts::Wrapper::pack_from(ALICE).setAuthServ(service));
+
+    refused(push(&chain, vec![keys()], &[&owner]), UNDER_AUTH_SIG);
+    ok(push(&chain, vec![mint(ALICE, 821)], &[&a]));
+
+    let trace = push(
+        &chain,
+        vec![
+            moved_to(auth_any::SERVICE),
+            keys(),
+            moved_to(auth_sig::SERVICE),
+        ],
+        &[&owner],
+    );
+    assert_eq!(trace.error_text(), None);
+    assert_eq!(asked(&trace), 0);
+    assert_eq!(auth_service_of(&chain, ALICE), auth_sig::SERVICE);
+
+    refused(push(&chain, vec![mint(ALICE, 822)], &[&a]), &no);
+    assert_eq!(issuer_of(&chain, 822), None);
+    ok(push(&chain, vec![mint(ALICE, 822)], &[&daily]));
+    ok(push(&chain, vec![mint(ALICE, 823)], &[&control]));
+    assert_eq!(owner_of(&chain, ALICE), owned_by(&chain, &owner, 1));
+    Ok(())
+}
+
 // A SERVICE IS TOLD WHAT RUNS IN IT (`transact::callFrame`): that the
 // action is one of the transaction's own, or the action of an owner's
 // entry and whose, or neither. The test service asks in an action
