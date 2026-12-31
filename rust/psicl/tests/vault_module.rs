@@ -15,10 +15,11 @@
 //! A psicl that started the process and gave up waiting for its socket
 //! looks at the module itself. Where the module is right it tries the
 //! socket ONCE more, and where nothing answers still it says what it
-//! knows. Shown with the module given through two named pipes, one that
-//! the process reads and one that the asking psicl's look reads: whoever
-//! reads a pipe waits there until this test writes, so the test says
-//! which of the two goes on first, and nothing is ordered by time.
+//! knows and what to do next. Shown with the module given through two
+//! named pipes, one that the process reads and one that the asking
+//! psicl's look reads: whoever reads a pipe waits there until this test
+//! writes, so the test says which of the two goes on first, and nothing
+//! is ordered by time.
 //!
 //! FAULTS CAUGHT (planted, seen to fail here, then removed): the number not
 //! looked at; a module with no `form` counted as this psicl's; the number
@@ -26,7 +27,8 @@
 //! the module says; the module loaded after the socket is bound; the
 //! words not carried to the psicl that started the process; the process
 //! giving a number of its own; the socket not tried again after the look;
-//! the last words asking after a module that was found.
+//! the last words asking after a module that was found; the last words
+//! saying that the process did not start, and naming no next step.
 use psio::{PsszPack, PsszUnpack};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
@@ -478,8 +480,12 @@ fn a_process_that_came_up_during_the_look_is_reached_by_the_one_try_after_it() {
 }
 
 /// WHERE NOTHING ANSWERS AFTER THAT TRY EITHER, psicl says what it knows:
-/// the module was found and is its own, and the vault process did not
-/// start. It asks nothing about the module, which it has just read.
+/// it started the vault process and waited for its socket, nothing
+/// answers there, and the module (the file it has just read, by its name)
+/// is its own. It does not say that the process did not start, which it
+/// does not know, and asks nothing about the module. AND THE NEXT STEP:
+/// asked again, a process that was only slow is reached; `psicl vault
+/// serve` in a terminal says why it ends.
 ///
 /// Here the process is held at its read of the module to the end, and the
 /// asking psicl's look is given this psicl's module.
@@ -502,8 +508,9 @@ fn a_process_that_never_came_up_is_said_without_asking_after_the_module_that_was
             Some(1),
             "",
             format!(
-                "psicl: the vault process did not start: vault.wasm was found and is this psicl's, and nothing answers at {}\n",
-                run.home.join("vault.sock").display()
+                "psicl: nothing answers at {}: this psicl started the vault process and waited for its socket, and the vault's module ({}) is this psicl's. Do this again: a vault process that was only slow is reached then. Where nothing answers again, `psicl vault serve` in a terminal says why it ends\n",
+                run.home.join("vault.sock").display(),
+                run.home.join("module.wasm").display()
             )
             .as_str()
         )

@@ -272,9 +272,15 @@ fn other_module(path: &std::path::Path, said: Option<u32>) -> String {
 
 impl Wasm {
     fn load() -> Result<Wasm> {
+        Wasm::found().map(|(wasm, _)| wasm)
+    }
+
+    /// The module as the process loads it, and the file it was read from
+    /// ([`module_path`]).
+    fn found() -> Result<(Wasm, PathBuf)> {
         let path = module_path()?;
         let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
-        Wasm::of(&bytes, &path)
+        Ok((Wasm::of(&bytes, &path)?, path))
     }
 
     /// The module of these bytes, instantiated. (`path`: the file they are
@@ -1746,19 +1752,24 @@ impl VaultClient {
         // start function, if it has one, and `form`. A module has no import, so that code can only compute;
         // nothing bounds how long it computes, here as in the process (no fuel and no epoch is set for it).
         // Its `alloc` and `call` are not run: nothing is asked of a module loaded for this.
-        if let Err(why) = Wasm::load() {
-            bail!("the vault process did not start: {why:#}");
-        }
+        let module = match Wasm::found() {
+            Ok((_, module)) => module,
+            Err(why) => bail!("the vault process did not start: {why:#}"),
+        };
         // THE MODULE IS RIGHT, AND THE LOOK TOOK ITS TIME: a process that is slow to load the same module may
         // have opened its socket meanwhile. So the socket is tried ONCE more: one connect, nothing waited for.
         if let Ok(stream) = UnixStream::connect(&path) {
             return Ok(stream);
         }
-        // What is known where nothing answers still, and no more: the module was read just now and is this
-        // psicl's, so nothing is asked about it.
+        // WHAT IS KNOWN where nothing answers still, and no more: this psicl started the process and waited
+        // for its socket, and the module, the file just read, is this psicl's. Whether the process ended is
+        // not known (it may be slower still), so that is not said. AND THE NEXT STEP: asked again, a process
+        // that was only slow answers; `psicl vault serve` in a terminal is the process with its words in
+        // view, and one that ends says why there.
         bail!(
-            "the vault process did not start: vault.wasm was found and is this psicl's, and nothing answers at {}",
-            path.display()
+            "nothing answers at {}: this psicl started the vault process and waited for its socket, and the vault's module ({}) is this psicl's. Do this again: a vault process that was only slow is reached then. Where nothing answers again, `psicl vault serve` in a terminal says why it ends",
+            path.display(),
+            module.display()
         )
     }
 
