@@ -258,7 +258,9 @@ impl Module {
 /// IS REFUSED ([`Wasm::of`]): its start function, if it has one, as it is
 /// instantiated, and `form`, by which it says its number. A module has no
 /// import (one that has is refused before it is instantiated), so that
-/// code can only compute.
+/// code can only compute. NOTHING BOUNDS HOW LONG IT COMPUTES: the engine
+/// is made with no fuel and no epoch (`crate::wasm::config`), and the
+/// store it runs in is given neither.
 fn other_module(path: &std::path::Path, said: Option<u32>) -> String {
     let said = said.map_or("none".to_string(), |form| form.to_string());
     format!(
@@ -1673,7 +1675,8 @@ impl VaultClient {
         // WHY, where it is the module: the process says it to nobody (nothing of a terminal is its output), so
         // the module is looked at here as the process looks at it, and what refuses it is said. WHAT RUNS OF
         // THE MODULE IN THIS LOOK is what runs of it in the process before it is refused (`Wasm::of`): its
-        // start function, if it has one, and `form`. A module has no import, so that code can only compute.
+        // start function, if it has one, and `form`. A module has no import, so that code can only compute;
+        // nothing bounds how long it computes, here as in the process (no fuel and no epoch is set for it).
         // Its `alloc` and `call` are not run: nothing is asked of a module loaded for this.
         if let Err(why) = Wasm::load() {
             bail!("the vault process did not start: {why:#}");
