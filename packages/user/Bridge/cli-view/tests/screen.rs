@@ -86,6 +86,8 @@ struct Played {
     /// answered when it is asked for: its answer is kept, as the list was
     /// then, until `let_go`.
     hold_more: bool,
+    /// The answer to this method is kept the same way, until `let_go`.
+    hold: Option<&'static str>,
     held: Vec<(u64, &'static str, Vec<u8>)>,
     /// What a page asked for with a cursor is refused with, if anything.
     refuse_more: Option<String>,
@@ -525,7 +527,7 @@ impl Played {
             }
             other => panic!("the view asked its plugin for {other}"),
         };
-        if further && self.hold_more {
+        if (further && self.hold_more) || self.hold == Some(envelope.method.as_str()) {
             self.held.push((envelope.request, method, body));
             return;
         }
@@ -537,6 +539,7 @@ impl Played {
     /// once again.
     fn let_go(&mut self) -> &str {
         self.hold_more = false;
+        self.hold = None;
         for (request, method, body) in std::mem::take(&mut self.held) {
             client::reply(view, request, method, body);
         }
@@ -2774,6 +2777,114 @@ fn the_transfer_whose_address_is_typed_is_marked_again_after_a_read_meanwhile() 
     assert_eq!(listed(&played.screen, TAKE).len(), 100);
     // Esc goes back to the row it was opened from: the same transfer.
     played.key("Esc");
+    let rows = marked(&played.screen);
+    assert!(
+        rows.len() == 1 && rows[0].ends_with("number 4"),
+        "the mark is on {rows:?}"
+    );
+}
+
+#[test]
+fn an_answer_to_m_that_comes_while_an_address_is_typed_leaves_the_mark_on_its_transfer() {
+    let mut played = Played {
+        deposits: deposits_of(150),
+        waiting: vec![waiting(4, state::READY), waiting(5, state::READY)],
+        hold_more: true,
+        ..Default::default()
+    }
+    .open_at(120, 400);
+    // The first transfer given is marked, under the hundred deposits
+    // shown. m asks for more of them, and its answer is held back.
+    played.key("row:100");
+    played.key("m");
+    assert_eq!(played.asked(), [said("deposits", "after C99")]);
+    // Before it comes, p opens the address of that transfer's network.
+    played.key("p");
+    assert!(
+        played.screen.contains("Where that network is"),
+        "{}",
+        played.screen
+    );
+    // The answer comes while the address is typed: fifty deposits more,
+    // above the transfers.
+    played.let_go();
+    assert_eq!(listed(&played.screen, TAKE).len(), 150);
+    // Esc goes back to the row it was opened from: the same transfer, not
+    // the deposit that stands at its old place.
+    played.key("Esc");
+    let rows = marked(&played.screen);
+    assert!(
+        rows.len() == 1 && rows[0].ends_with("number 4"),
+        "the mark is on {rows:?}"
+    );
+}
+
+#[test]
+fn a_read_that_lands_while_p_asks_what_is_kept_leaves_the_mark_on_its_transfer() {
+    let mut played = Played {
+        deposits: deposits_of(3),
+        waiting: vec![waiting(4, state::READY), waiting(5, state::READY)],
+        ..Default::default()
+    }
+    .open_at(120, 60);
+    // The first transfer given is marked, under three deposits. p asks
+    // what is kept for its network, and the answer is held back.
+    played.key("row:3");
+    played.hold = Some("provider");
+    played.key("p");
+    assert_eq!(played.asked(), [said("provider", &there())]);
+    // Meanwhile the first deposit is taken elsewhere, and everything is
+    // read again: the transfer stands one row higher, and is marked.
+    played.deposits.remove(0);
+    client::request(view, PLUGIN, 0, "transfers_changed", psio::to_pssz(&()));
+    played.serve();
+    assert_eq!(listed(&played.screen, TAKE).len(), 2);
+    assert!(marked(&played.screen)[0].ends_with("number 4"));
+    // The answer comes, and the address's field opens. Esc goes back to
+    // the same transfer: not to the row at the number it had before.
+    played.let_go();
+    assert!(
+        played.screen.contains("Where that network is"),
+        "{}",
+        played.screen
+    );
+    played.key("Esc");
+    let rows = marked(&played.screen);
+    assert!(
+        rows.len() == 1 && rows[0].ends_with("number 4"),
+        "the mark is on {rows:?}"
+    );
+}
+
+#[test]
+fn a_read_that_lands_while_an_address_is_kept_leaves_the_mark_on_its_transfer() {
+    let mut played = Played {
+        deposits: deposits_of(3),
+        waiting: vec![waiting(4, state::READY), waiting(5, state::READY)],
+        ..Default::default()
+    }
+    .open_at(120, 60);
+    // An address is typed for the network of the first transfer given.
+    // Enter keeps it: the answer to that is held back.
+    played.key("row:3");
+    played.key("p");
+    played.keys("new.example");
+    played.asked();
+    played.hold = Some("set_provider");
+    played.key("Enter");
+    assert_eq!(
+        played.asked(),
+        [said("set_provider", &format!("{}|new.example", there()))]
+    );
+    // Meanwhile the first deposit is taken elsewhere, and everything is
+    // read again.
+    played.deposits.remove(0);
+    client::request(view, PLUGIN, 0, "transfers_changed", psio::to_pssz(&()));
+    played.serve();
+    // The answer comes: the list again, with the mark on the same
+    // transfer, not on the row at the number it had before.
+    played.let_go();
+    assert_eq!(listed(&played.screen, TAKE).len(), 2);
     let rows = marked(&played.screen);
     assert!(
         rows.len() == 1 && rows[0].ends_with("number 4"),

@@ -527,6 +527,17 @@ fn marked(ui: &Ui) -> Marked {
     }
 }
 
+/// The number of the first screen's mark as it is now; while a network's
+/// address is typed, the one the screen goes back to. None: another
+/// screen is shown. A handler that waited for a call reads it again with
+/// this: what it knew before the call may be another row's number now.
+fn marked_now() -> Option<usize> {
+    with(|ui| match &ui.mode {
+        Mode::Waiting(selected) | Mode::Provider { back: selected, .. } => Some(*selected),
+        _ => None,
+    })
+}
+
 /// WHERE THE MARK IS AFTER A READ, for what it was on before (`was`): on
 /// THE SAME ROW where that row is still shown. Where it is not, the mark
 /// stays IN THE SAME LIST: at the place it had there if that place still
@@ -984,11 +995,14 @@ async fn more(deposits: bool) {
                 ui.more_deposits = next_of(&next.page_info);
                 ui.deposits.extend(next.edges.into_iter().map(|e| e.node));
                 // (The transfers given are listed under the deposits:
-                // one of them that is marked stays marked. Where no row
-                // is marked, none is.)
+                // one of them that is marked stays marked, also while a
+                // network's address is typed and the mark is the one the
+                // screen goes back to. Where no row is marked, none is.)
                 let added = ui.deposits.len() - before;
                 let given = waiting_rows(ui).len();
-                if let Mode::Waiting(selected) = &mut ui.mode {
+                if let Mode::Waiting(selected) | Mode::Provider { back: selected, .. } =
+                    &mut ui.mode
+                {
                     if selected
                         .checked_sub(before)
                         .is_some_and(|place| place < given)
@@ -1298,11 +1312,18 @@ impl ViewHandler for View {
                             match plugin().provider(row.from_chain.clone()).await {
                                 Ok(root) => {
                                     say(Ok(String::new()));
-                                    enter(Mode::Provider {
-                                        chain: row.from_chain.clone(),
-                                        root,
-                                        back: selected,
-                                    });
+                                    // THE MARK AS IT IS NOW, not as it was
+                                    // before the call: a read, or an
+                                    // answer to `m`, that landed meanwhile
+                                    // has moved it. (Where the screen was
+                                    // left meanwhile, no field opens.)
+                                    if let Some(back) = marked_now() {
+                                        enter(Mode::Provider {
+                                            chain: row.from_chain.clone(),
+                                            root,
+                                            back,
+                                        });
+                                    }
                                 }
                                 Err(error) => say(Err(error)),
                             }
@@ -1414,7 +1435,12 @@ impl ViewHandler for View {
                 "Enter" => {
                     let kept = plugin().set_provider(chain.clone(), root.clone()).await;
                     if kept.is_ok() {
-                        enter(Mode::Waiting(back));
+                        // (Back on the transfer it was opened from,
+                        // where the mark is NOW: a read that landed
+                        // during the call has moved it.)
+                        if let Some(back) = marked_now() {
+                            enter(Mode::Waiting(back));
+                        }
                         reload().await;
                     }
                     say(kept.map(|_| match root.trim().is_empty() {
