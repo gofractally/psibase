@@ -104,11 +104,13 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   one (also one it had answered before), and the account names of an answer cannot be
   loaded (or more of its answers wait for those names than the host lets wait, which ends
   it in the same words). An answer that the query the host compiled cannot read (the
-  service has other field definitions) goes free ONCE: the schema is forgotten and asked
-  for anew for the plugin's next subscription, which is how a service that changed its
-  fields is read again. The SECOND such answer of the app's in a row, whatever the query,
-  with no answer of the app's read in between, is counted like a refusal: a new schema did
-  not help. The fourth counts nothing: the drop of every subscription at once where what
+  service has other field definitions than the query was compiled for, or the read of
+  the answer fails) goes free ONCE: the schema is forgotten and asked for anew for the
+  plugin's next subscription, which is how a service that changed its fields is read
+  again. The SECOND such answer of the app's in a row, whatever the query, with no answer
+  of the app's read by a query the host compiled in between, is counted like a refusal: a
+  new schema did not help.
+  The fourth counts nothing: the drop of every subscription at once where what
   the host held of the chain is no longer true (the node's chain is another, or a read is
   answered from far below the block the pages were shown). That drop is made at most once
   in the time the host leaves between two such readings again (`REREAD_EVERY_MS`): within
@@ -169,7 +171,8 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   rest stay held. The event socket follows ONE query of an app: a newer one is listed,
   and sent where a connection is open, BEFORE the older one's plugin is told that it was
   replaced, so what that plugin asks on hearing it takes the newer one's place in its
-  turn, and no two of an app are followed.
+  turn, and no two of an app are followed. A plugin that keeps two subscriptions of one
+  service up, and asks each again when it is replaced, is held at the most of its own.
   A replacement by a query not yet let go
   of in the row does not lengthen the wait: the same query asked again, and the first hold
   at the bound, wait 2 s. WHILE one is held the browser host SAYS SO, for the plugin is told

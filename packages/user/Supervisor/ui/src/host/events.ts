@@ -768,23 +768,38 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
             for (const old of replaced) wanted.delete(old);
             const want: Wanted = { service, query, ...(door ? { door } : {}), sent: false };
             wanted.set(sub, want);
-            if (!started) {
-                started = true;
-                connect();
-            } else if (open && !probing) sendQuery(sub, want);
-            // THE NODE SAID IT HAS NO PLACE, and this is not a query it was asked in that time: whoever asks has
-            // nothing to show for it. Asked at once, whatever the floor: on a new connection, or on the probe's if
-            // one is under way. (One it was asked is held, and a probe stays bare for it: see the top. Where a
-            // connection that asks is under way and not open yet, there is nothing to take over: it goes at the opening.)
-            else if (noPlace) {
-                const before = asked.get(service);
-                if (!before || !sameQuery(before, want)) {
-                    if (socket) takeOver();
-                    else connect();
-                }
-            }
             // (Never `unsent`, whether the replaced one was sent or only listed: it ends with no connection's end.)
-            for (const old of replaced) on.ended(old, failure("host", "replaced by a newer subscription"), false);
+            const tell = () => {
+                for (const old of replaced) on.ended(old, failure("host", "replaced by a newer subscription"), false);
+            };
+            try {
+                if (!started) {
+                    started = true;
+                    connect();
+                } else if (open && !probing) sendQuery(sub, want);
+                // THE NODE SAID IT HAS NO PLACE, and this is not a query it was asked in that time: whoever asks has
+                // nothing to show for it. Asked at once, whatever the floor: on a new connection, or on the probe's if
+                // one is under way. (One it was asked is held, and a probe stays bare for it: see the top. Where a
+                // connection that asks is under way and not open yet, there is nothing to take over: it goes at the opening.)
+                else if (noPlace) {
+                    const before = asked.get(service);
+                    if (!before || !sameQuery(before, want)) {
+                        if (socket) takeOver();
+                        else connect();
+                    }
+                }
+            } catch (thrown) {
+                // A THROW IN THE SENDING (a connection whose `send` throws) DOES NOT SKIP THE TELLING: the replaced
+                // one's place is taken all the same, and its call does not stay open with nothing behind it. The
+                // sending's throw is the one that comes up: a throw of the telling's own is dropped here.
+                try {
+                    tell();
+                } catch {
+                    // (Dropped: see above.)
+                }
+                throw thrown;
+            }
+            tell();
         },
         unsubscribe(sub: number) {
             const want = wanted.get(sub);

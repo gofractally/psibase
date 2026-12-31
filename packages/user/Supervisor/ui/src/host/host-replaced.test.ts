@@ -195,6 +195,14 @@ const made = ({ compiler = false, pql = undefined as HostDeps["pql"] | undefined
     /** The plugin of `app` dropped the stream of call `id`, as the broker says it: a notification with the call's own id. */
     const dropped = (id: number, app = APP) =>
         inner.hostCall({ id, from: app, app, origin: app, root: 0, notification: true, method: "cancelled", json: '{"unreadable":"no method cancelled"}' } as unknown as HostCall);
+    /** The plugin of `APP` makes these host calls IN ONE OUTCOME of the broker's, which the host carries out in one turn, one after the other. */
+    const together = (...calls: [method: string, args: unknown][]) =>
+        inner.process({
+            ...nothing,
+            error: null,
+            request: 0,
+            hostCalls: calls.map(([method, args]) => ({ id: ++last, from: APP, app: APP, origin: APP, root: 0, notification: false, method, json: JSON.stringify(args) })),
+        } as unknown as Outcome);
     /** The plugin answers the page's live query `request` (the broker's number of it) with `answer`, as of `block`. */
     const shows = (request: number, block: number, answer: Uint8Array) =>
         inner.process({ ...nothing, error: null, request: 0, outside: [{ to: `${APP}/view`, from: APP, inReplyTo: request, method: "next", json: "null", live: { block, pending: false, followed: true, answer } }] } as unknown as Outcome);
@@ -236,7 +244,7 @@ const made = ({ compiler = false, pql = undefined as HostDeps["pql"] | undefined
         sockets[sockets.length - 1].onopen!({});
         said({ type: "subscribed", block: 10 });
     };
-    return { host, call, dropped, shows, asked, stops, pass, said, answers, head, clock: () => now, ticking: (ms: number) => void (tick = ms), readings: () => readings, compiled, page, up, plugin, sockets, timers, replies, opened, network };
+    return { host, call, dropped, together, shows, asked, stops, pass, said, answers, head, clock: () => now, ticking: (ms: number) => void (tick = ms), readings: () => readings, compiled, page, up, plugin, sockets, timers, replies, opened, network };
 };
 type Made = ReturnType<typeof made>;
 
@@ -894,6 +902,59 @@ describe("what ends an app's record of subscriptions that came to nothing", () =
         h.host.pageFront(view.channel);
         h.answers(6, 11, "the list, again");
         expect([thrown, h.asked(), held(h), answersOf(h, third)]).toEqual([[[2, 4, 3], [second, third], "not live: updates are on hold: act here after a short wait"], [2, 4, 3, 5, 6], [], ["the list, again"]]);
+    });
+
+    it("A PASS THAT THROWS IN A TURN THAT ENDED THE HOLD: one call is held; the moment passes it on, it takes the place of the kept one, and on hearing of that the plugin lets go of the one that was passed on, and then its module traps. Nothing of the app's is held or waited for any more: the page is told IN THAT TURN that it is live again, and the throw comes up", async () => {
+        const h = made();
+        const { view, same, wider } = await rowThenWider(h, KEPT_MS, true);
+        h.plugin.heard = (reply) => {
+            if (reply.id !== wider || reply.method !== "error") return;
+            h.dropped(same);
+            throw new Error("the plugin's module trapped");
+        };
+        await h.pass(999);
+        const told = view.states().length;
+        expect(() => h.host.pageFront(view.channel)).toThrow("the plugin's module trapped");
+        expect([held(h), view.states().slice(told)]).toEqual([[], ["live"]]);
+    });
+
+    /** A request the event socket does not carry: the host fails its call at once. */
+    const NOT_CARRIED = { request: { content_type: "text/plain", body: "" } };
+    /** One of the app's was refused, so its next ones are held; and from here the plugin's module traps on any failure it hears of. */
+    const refusedThenTraps = async (h: Made) => {
+        h.call("subscribe", LIST);
+        await h.up();
+        h.said({ type: "result", sub: 1, block: 10, status: 403, body: new TextEncoder().encode("permission denied") });
+        h.plugin.heard = (reply) => {
+            if (reply.method === "error") throw new Error("the plugin's module trapped");
+        };
+    };
+
+    it("A TURN OF THE PLUGIN'S THAT THROWS TELLS THE PAGES WHAT IT CHANGED BEFORE IT THREW: after a refusal the plugin, in one turn, subscribes again, which is held, and makes another call whose failure its module traps on. The page is told IN THAT TURN that updates are on hold, and the throw comes up", async () => {
+        const h = made();
+        const view = await h.page();
+        await refusedThenTraps(h);
+        const told = view.states().length;
+        expect(() => h.together(["subscribe", WIDER], ["subscribe", NOT_CARRIED])).toThrow("the plugin's module trapped");
+        expect([held(h).length, view.states().slice(told)]).toEqual([1, ["not live: updates are on hold: act here after a short wait"]]);
+    });
+
+    it("THE TURN'S OWN THROW IS THE ONE THAT COMES UP, also where telling the page throws in its turn (its channel is gone): the same turn, and what comes up is the plugin's trap, not the channel's throw", async () => {
+        const h = made();
+        const gone = { now: false };
+        h.host.attach(
+            channelOf({
+                app: APP,
+                page: true,
+                send: () => {
+                    if (gone.now) throw new Error("the page's channel is gone");
+                },
+            }),
+        );
+        await turns();
+        await refusedThenTraps(h);
+        gone.now = true;
+        expect(() => h.together(["subscribe", WIDER], ["subscribe", NOT_CARRIED])).toThrow("the plugin's module trapped");
     });
 
     it("THE NODE NO LONGER KEEPS THE BLOCKS SINCE ITS ANSWER, another of the socket's ends: one that was answered after the record and kept ends the record then too, its call is failed in the socket's words, and the row's query asked again is asked of the node at once", async () => {

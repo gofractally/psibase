@@ -792,12 +792,14 @@ describe("the event socket at a node that has no place (it answers, then closes 
     });
 });
 
+/** What a subscription ends with when the same service's newer one takes its place. */
+const REPLACED = "host: replaced by a newer subscription";
+
 // WHOEVER HOLDS THE SOCKET IS TOLD, WITH THE END OF A SUBSCRIPTION, WHETHER ANY CONNECTION CARRIED ITS QUERY (`ended`,
 // its third word). Said only of one that ends with a connection, or with an attempt at one; one that ends another way
 // is never told so, sent or not.
 describe("the end of a subscription says whether no connection carried its query", () => {
     const DROPPED = "lost: the connection dropped (1006 )";
-    const REPLACED = "host: replaced by a newer subscription";
 
     it("one that is listed while a connection is being made, which ends before it opens, is told so; and so is the one asked for again in that turn, when the next attempt ends as the first did", () => {
         const s = setup();
@@ -846,5 +848,33 @@ describe("the end of a subscription says whether no connection carried its query
         s.socket.moment();
         s.made[1].onclose!(FULL);
         expect([s.asked(s.made[1]), s.ended, s.unsent]).toEqual([[2], [`1 ${NO_PLACE}`, `2 ${NO_PLACE}`], []]);
+    });
+});
+
+describe("a subscription whose sending throws", () => {
+    /** A connection that is open and was sent subscription 1, and whose `send` throws from here on. */
+    const closing = () => {
+        const s = setup();
+        s.socket.subscribe(1, "tokens", "{ q }");
+        s.made[0].onopen!({});
+        s.made[0].send = () => {
+            throw new Error("the connection is closing");
+        };
+        return s;
+    };
+
+    it("the one whose place it takes is told so all the same, and the throw comes up", () => {
+        const s = closing();
+        expect(() => s.socket.subscribe(2, "tokens", "{ other }")).toThrow("the connection is closing");
+        expect(s.ended).toEqual([`1 ${REPLACED}`]);
+    });
+
+    it("the sending's throw is the one that comes up, also where whoever is told of the replaced one throws in its turn", () => {
+        const s = closing();
+        s.then.onEnded = () => {
+            throw new Error("the plugin's module trapped");
+        };
+        expect(() => s.socket.subscribe(2, "tokens", "{ other }")).toThrow("the connection is closing");
+        expect(s.ended).toEqual([`1 ${REPLACED}`]);
     });
 });

@@ -600,7 +600,7 @@ export const MOST_UNATTENDED = 256;
  * the count is also reached by a plugin that only subscribes again each time a connection that carried its query is
  * lost.
  */
-const UNATTENDED_REASON ="updates are on hold: they were asked for again and again with no action here in between; act here after a short wait";
+const UNATTENDED_REASON = "updates are on hold: they were asked for again and again with no action here in between; act here after a short wait";
 /**
  * Whether a subscription was answered and has been kept for `KEPT_MS` SINCE ITS FIRST ANSWER. THE ONE MEASURE OF
  * "KEPT": of one that is let go of (`letGo`: it is no short-lived one) and of one that may end a record
@@ -835,11 +835,11 @@ export class ClientHost {
     private readying = new Map<number, string>();
     /**
      * THE APPS WHOSE LAST ANSWER TO A QUERY THIS HOST COMPILED COULD NOT BE READ (the socket's `answer`): an app is
-     * here from such an answer until one of its is read, or its plugin's instance is over (`instanceOver`, where its
-     * record is dropped too). ONE SUCH ANSWER GOES FREE: the schema is forgotten, the plugin's next subscription
-     * has it asked for anew, and that is how a service that changed its fields is read again. THE SECOND IN A ROW IS
-     * COUNTED like one the node refused (`subFailed`): the new schema did not help, and a plugin that subscribes
-     * again at once would have the node asked for the schema and the query in every turn.
+     * here from such an answer until an answer of its is read by a query the host compiled, or its plugin's instance
+     * is over (`instanceOver`, where its record is dropped too). ONE SUCH ANSWER GOES FREE: the schema is forgotten,
+     * the plugin's next subscription has it asked for anew, and that is how a service that changed its fields is read
+     * again. THE SECOND IN A ROW IS COUNTED like one the node refused (`subFailed`): the new schema did not help, and
+     * a plugin that subscribes again at once would have the node asked for the schema and the query in every turn.
      */
     private unread = new Set<string>();
     /** The apps whose pages were last told that a subscription of theirs is held (`saysHeld`). */
@@ -1709,13 +1709,29 @@ export class ClientHost {
         }
     }
 
-    /** An outcome of the broker's is carried out (`carryOut`); what the turn changed for pages is told when it is over (`saysHeld`). */
+    /**
+     * `saysHeld` AT THE END OF A TURN THAT THROWS (`process`, `passOn`): what the turn changed for pages before it
+     * threw (a subscription held, or one that is waited for no more) is told in that turn, and not at the host's
+     * next. A throw of the telling's own (a channel's send) is dropped here: the turn's throw is the one that comes up.
+     */
+    private saysHeldAfterThrow() {
+        try {
+            this.saysHeld();
+        } catch {
+            // (Dropped: the throw that ended the turn comes up.)
+        }
+    }
+
+    /** An outcome of the broker's is carried out (`carryOut`); what the turn changed for pages is told when it is over (`saysHeld`), also where it throws. */
     private process(outcome: Outcome) {
         ++this.depth;
+        let over = false;
         try {
             this.carryOut(outcome);
+            over = true;
         } finally {
             --this.depth;
+            if (!over) this.saysHeldAfterThrow();
         }
         this.saysHeld();
     }
@@ -3511,7 +3527,8 @@ export class ClientHost {
      * next moment after the wait does. (With no record nothing is held, for a record stays while a call of its app's
      * is held, `recordEnds`: were one held all the same, it is passed on.) EACH IS PASSED ON THROUGH THE GATE (`due`,
      * which is what a held call keeps): the app's count is at nought at a moment, so of more calls than
-     * `MOST_UNATTENDED` that many are handed on and the rest are held again.
+     * `MOST_UNATTENDED` that many are handed on and the rest are held again. And a held call that this moment passes
+     * on is held again in this same moment where an earlier pass of the turn made a record.
      */
     private passOn(app: string) {
         const failed = this.failedSubs.get(app);
@@ -3541,6 +3558,8 @@ export class ClientHost {
             // is still waited for goes back with what passes it on, and the person's next moment passes it on. Left
             // as passed on, it is never sent, and the app's pages are told "not live" for as long as the host lives.
             for (const [id, pass] of passing.slice(next + 1)) if (this.passedOn.delete(id)) this.held.set(id, { app, pass });
+            // (And the pages are told in that turn what it changed: `saysHeldAfterThrow`. The pass's throw comes up.)
+            if (next < passing.length) this.saysHeldAfterThrow();
         }
         this.saysHeld();
     }
