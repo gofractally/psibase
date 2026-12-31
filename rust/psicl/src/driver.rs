@@ -6546,11 +6546,28 @@ pub(crate) mod tests {
         a_driver_of(name, outside, "alice", "shop")
     }
 
-    /// The same for `user`, with the plugin of `app`.
+    /// The same for `user`, with the plugin of `app`. THE HOME IS THIS
+    /// CALL'S OWN: the folder's name holds the process's id, a count of
+    /// the calls made in it, and `name`. Tests run side by side in one
+    /// process and each removes its home when it ends: two that hand in
+    /// one name do not share one.
     fn a_driver_of(name: &str, outside: bool, user: &str, app: &str) -> (Driver, Fake, OwnHome) {
-        let dir =
-            std::env::temp_dir().join(format!("psicl-driver-test-{}-{name}", std::process::id()));
+        static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "psicl-driver-test-{}-{call}-{name}",
+            std::process::id()
+        ));
         a_driver_at(dir, outside, user, app)
+    }
+
+    /// FAULT CAUGHT (planted alone, seen to fail here, taken out): the
+    /// count left out of the folder's name.
+    #[tokio::test]
+    async fn two_drivers_made_under_one_name_have_homes_of_their_own() {
+        let (_one, _, first) = a_driver("one-name", false);
+        let (_two, _, second) = a_driver("one-name", false);
+        assert_ne!(first.0, second.0);
     }
 
     /// The same on the home `dir` (for a test that binds a socket in it:
