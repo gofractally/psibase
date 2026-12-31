@@ -3953,7 +3953,11 @@ fn an_action_sent_as_a_sub_account_is_run_or_refused_as_the_vectors_say() {
     };
     let ways = texts(&file["ways"]);
     assert_eq!(texts(&file["refusedByName"]), ["accounts"]);
-    let privileged = texts(&file["privileged"]);
+    // (`staged-tx` is on the chains of `byAuthService` alone)
+    let privileged: Vec<String> = texts(&file["privileged"])
+        .into_iter()
+        .filter(|name| name != "staged-tx")
+        .collect();
     assert_eq!(
         privileged,
         [
@@ -4836,6 +4840,15 @@ fn the_small_services_answer() {
 /// would refuse in words of their own. `auth-delg`'s `setOwner`, an action
 /// of a paused account and one of an account under `auth-none` have
 /// nothing behind them but this question.)
+///
+/// THE ROAD ROUND THE FLOOR (Q14) is run on the stored module of
+/// `staged-tx`, which holds the privilege on these chains as it does on a
+/// chain that is booted (and an `events` that takes every call, for its
+/// `init`): the sub-account proposes, as its primary, a staged transaction
+/// of the primary's own `setcode::setCode`, to be run when it is accepted.
+/// `auth-sig` is asked both questions of that road here, and answers yes
+/// to both. The transaction is refused in the words of the floor, and the
+/// primary has no code after it.
 #[test]
 fn a_sub_account_acts_as_its_primary_for_what_each_auth_service_lets_its_own_word_do() {
     let file = sub_account_vectors();
@@ -4848,12 +4861,22 @@ fn a_sub_account_acts_as_its_primary_for_what_each_auth_service_lets_its_own_wor
             .collect::<Vec<_>>(),
         [
             "Q01", "Q02", "Q03", "Q04", "Q05", "Q06", "Q07", "Q08", "Q09", "Q10", "Q11", "Q12",
-            "Q13"
+            "Q13", "Q14"
         ],
         "the cases this test is known to run"
     );
     let refusal = "the primary's auth service does not let a sub-account do this as the primary";
     assert_eq!(file["texts"]["notItsOwnWord"], refusal);
+    let floor = file["texts"]["notForOneThatActs"].as_str().unwrap();
+    let privileged: Vec<&str> = file["privileged"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|name| name.as_str().unwrap())
+        .collect();
+    // The code the road would give the primary, as code is sent
+    let code = module(1);
+    let sent_code = psibase::compress_code(&code);
     let unders: Vec<String> = file["under"]
         .as_array()
         .unwrap()
@@ -4884,9 +4907,20 @@ fn a_sub_account_acts_as_its_primary_for_what_each_auth_service_lets_its_own_wor
             vec![
                 ("who", 0, tells_its_sender()),
                 ("yea", 0, policy("checkAuthSys", 1, None)),
+                ("staged-tx", CodeRow::IS_PRIVILEGED, STAGED_TX_WASM.to_vec()),
+                ("events", 0, answers(None)),
             ],
         );
         let mut nonce = 0u32;
+        assert_eq!(
+            by_itself(
+                &mut chain,
+                &mut now,
+                action("staged-tx", "staged-tx", "init", Vec::new())
+            ),
+            Ok(Vec::new()),
+            "{id}"
+        );
         plain_account(&mut chain, &mut now, OTHER);
 
         // The primary, under the auth service the case names
@@ -5018,12 +5052,42 @@ fn a_sub_account_acts_as_its_primary_for_what_each_auth_service_lets_its_own_wor
                     }],
                 )),
             ),
+            ("staged-tx", Some("propose")) => (
+                "staged-tx",
+                "propose",
+                psio::to_pssz(&(
+                    vec![Action {
+                        sender: primary,
+                        service: account("setcode"),
+                        method: MethodNumber::from("setCode"),
+                        rawData: psio::to_pssz(&(
+                            primary,
+                            0u8,
+                            0u8,
+                            code.len() as u32,
+                            sent_code.to_vec(),
+                        ))
+                        .into(),
+                    }],
+                    true,
+                )),
+            ),
             other => panic!("{id}: an action this test does not know: {other:?}"),
         };
+        // (an action of the primary's own auth service, of a service that
+        // holds the privilege, or of neither)
+        let under_floor = privileged.contains(&service);
         assert_eq!(
-            service != "who",
-            owner_before.authService == account(service)
+            code_of(&chain, service).unwrap().flags & CodeRow::IS_PRIVILEGED != 0,
+            under_floor,
+            "{id}"
         );
+        assert_eq!(
+            service != "who" && !under_floor,
+            owner_before.authService == account(service),
+            "{id}"
+        );
+        let code_before = code_tuple(&chain, primary);
 
         // What who decides for the primary says of the primary's own word
         // for it, asked as `transact` asks
@@ -5060,6 +5124,28 @@ fn a_sub_account_acts_as_its_primary_for_what_each_auth_service_lets_its_own_wor
             Ok(psio::to_pssz(&enough)),
             "{id}: the answer of the primary's auth service"
         );
+        if service == "staged-tx" {
+            // (and the question `staged-tx` would then ask about the
+            // staged action)
+            let second = action(
+                OTHER,
+                &owner_before.authService.to_string(),
+                "isAuthSys",
+                psio::to_pssz(&(
+                    primary,
+                    vec![primary],
+                    Some(psibase::ServiceMethod {
+                        service: account("setcode"),
+                        method: MethodNumber::from("setCode"),
+                    }),
+                )),
+            );
+            assert_eq!(
+                by_itself(&mut chain, &mut now, second),
+                Ok(psio::to_pssz(&true)),
+                "{id}: the answer about the staged action"
+            );
+        }
 
         // The transaction, which no key signs
         let sent = Action {
@@ -5073,14 +5159,17 @@ fn a_sub_account_acts_as_its_primary_for_what_each_auth_service_lets_its_own_wor
         let same = |a: &Account, b: &Account| psio::to_pssz(a) == psio::to_pssz(b);
         let rows_same = same(&before, &stored_account_row(&chain, sub).unwrap())
             && same(&owner_before, &stored_account_row(&chain, primary).unwrap());
+        let code_same = code_tuple(&chain, primary) == code_before;
         // (a case that is not as the file says is named with the others
         // that are not, at the end)
         let expected = match case.get("refused") {
             Some(words) => {
-                assert!(!enough, "{id}");
-                assert_eq!(words, refusal, "{id}");
+                // (by the floor where the service holds the privilege,
+                // whatever the answer; else by the answer)
+                assert!(under_floor || !enough, "{id}");
+                assert_eq!(words, if under_floor { floor } else { refusal }, "{id}");
                 refused += 1;
-                Err(refusal.to_string())
+                Err(words.as_str().unwrap().to_string())
             }
             None => {
                 assert!(enough && service == "who", "{id}");
@@ -5089,11 +5178,11 @@ fn a_sub_account_acts_as_its_primary_for_what_each_auth_service_lets_its_own_wor
                 Ok(seen(primary))
             }
         };
-        if answer != expected || !rows_same {
-            let rows = if rows_same {
-                ""
-            } else {
-                ", and a row is another"
+        if answer != expected || !rows_same || !code_same {
+            let rows = match (rows_same, code_same) {
+                (true, true) => "",
+                (false, true) => ", and a row is another",
+                (_, false) => ", and the primary runs other code",
             };
             wrong.push(format!(
                 "{id} ({under}; {service}::{method}): {answer:?}{rows}"
@@ -5106,7 +5195,7 @@ fn a_sub_account_acts_as_its_primary_for_what_each_auth_service_lets_its_own_wor
         unders.len(),
         "every primary is the primary of some case"
     );
-    assert_eq!((run, refused), (4, 9));
+    assert_eq!((run, refused), (4, 10));
 }
 
 // ---------------------------------------------------------------------
@@ -21428,6 +21517,8 @@ fn a_shared_accounts_send_is_let_in_at_a_gateway_under_a_host_members_sign_in() 
 // account's members).
 
 const AUTH_MULTI_WASM: &[u8] = include_bytes!("data/auth-multi-service.wasm");
+/// The stored module of `staged-tx`
+const STAGED_TX_WASM: &[u8] = include_bytes!("data/staged-tx-service.wasm");
 
 /// What `auth-multi` refuses a key with that is not in the record and
 /// does not name the code a checker of its type holds

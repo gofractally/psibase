@@ -346,8 +346,10 @@ NOT_FOR_ONE_THAT_ACTS = ("a sub-account that acts as its primary cannot call acc
                          "service that can act as any account")
 BY_NAME = ["accounts"]
 # The services of the cases whose code holds the privilege. `who-priv` runs the code of
-# "another service" and was given the flag: the flag is what differs.
-PRIVILEGED = ["cpu-limit", "db", "producers", "root", "setcode", "transact", "who-priv"]
+# "another service" and was given the flag: the flag is what differs. `staged-tx` is on the
+# chains of `byAuthService` alone.
+PRIVILEGED = ["cpu-limit", "db", "producers", "root", "setcode", "staged-tx", "transact",
+              "who-priv"]
 ELSEWHERE = "another service"
 
 
@@ -452,6 +454,13 @@ U_ANY, U_SIG, U_SIG_PAUSED = "auth-any", "auth-sig", "auth-sig, paused"
 U_DELG, U_NONE, U_MULTI = "auth-delg, of an owner under auth-sig", "auth-none", "auth-multi"
 U_DELG_PAUSED = "auth-delg, of an owner under auth-sig that is paused"
 UNDER = [U_ANY, U_SIG, U_SIG_PAUSED, U_DELG, U_DELG_PAUSED, U_NONE, U_MULTI]
+# What refuses, where an action has more than one refusal waiting for it. This question is
+# asked at the root, before the action is run; a check the action makes itself comes when it
+# runs.
+BY_BOTH = (" Refused by this question, which comes first. The action would refuse too when it "
+           "ran: it looks for its sender's keys among the claims of the transaction, and a "
+           "sub-account's transaction has none of the primary's (")
+BY_THIS_ALONE = " Nothing else would refuse it: this question alone stands in its way."
 STAND_IN = (" The sub-account's own auth service is a stand-in of the test that says yes: no "
             "auth service of the tree takes it that a sub-account acts as its primary "
             "(canActAsSys).")
@@ -462,32 +471,48 @@ BY_AUTH_SERVICE = [
      "What the active key may do: an action that changes nothing of who controls the "
      "account, of an account that is not paused or frozen."),
     ("Q03", U_SIG, "auth-sig", "setActive", NOT_ENOUGH,
-     "The active key is changed by the owner key alone."),
+     "The active key is changed by the owner key alone." + BY_BOTH
+     + "this action requires the owner key)."),
     ("Q04", U_SIG, "auth-sig", "requestOwnerChange", NOT_ENOUGH,
-     "The owner key is changed by the owner key alone."),
+     "The owner key is changed by the owner key alone." + BY_BOTH
+     + "this action requires the owner key)."),
     ("Q05", U_SIG_PAUSED, ELSEWHERE, None, NOT_ENOUGH,
      "The account's owner key paused it: nothing is done as it while the pause lasts, an "
-     "action that changes nothing of who controls it either."),
+     "action that changes nothing of who controls it either." + BY_THIS_ALONE),
     ("Q06", U_DELG, ELSEWHERE, None, ENOUGH,
      "auth-delg has who decides for the owner say what the owner's own word is enough for: "
      "auth-sig, of an owner that is not paused."),
     ("Q07", U_DELG, "auth-delg", "setOwner", NOT_ENOUGH,
      "Who owns the account is not changed by the owner's own word: auth-sig keeps that "
-     "action for the owner's owner key."),
+     "action for the owner's owner key. setOwner itself takes its sender's word."
+     + BY_THIS_ALONE),
     ("Q08", U_DELG_PAUSED, ELSEWHERE, None, NOT_ENOUGH,
      "The owner's owner key paused the owner: nothing is done as the owner while the pause "
-     "lasts, and so nothing as an account it owns."),
+     "lasts, and so nothing as an account it owns." + BY_THIS_ALONE),
     ("Q09", U_NONE, ELSEWHERE, None, NOT_ENOUGH,
-     "auth-none says no to everything: nobody acts for an account under it."),
+     "auth-none says no to everything: nobody acts for an account under it."
+     + BY_THIS_ALONE),
     ("Q10", U_MULTI, ELSEWHERE, None, ENOUGH,
      "What the approvals of a send may do."),
     ("Q11", U_MULTI, "auth-multi", "setRecord", NOT_ENOUGH,
      "The members of the account and the numbers of approvals it needs are changed by its "
-     "control rule alone."),
+     "control rule alone." + BY_BOTH
+     + "changing who controls the account needs its control rule)."),
     ("Q12", U_MULTI, "auth-multi", "setDefiner", NOT_ENOUGH,
-     "Who defines the members of the account is changed by its control rule alone."),
+     "Who defines the members of the account is changed by its control rule alone." + BY_BOTH
+     + "changing who controls the account needs its control rule)."),
     ("Q13", U_MULTI, "auth-multi", "inviteMembers", NOT_ENOUGH,
-     "Who is invited to be a member is said by the account's control rule alone."),
+     "Who is invited to be a member is said by the account's control rule alone." + BY_BOTH
+     + "changing who controls the account needs its control rule)."),
+    ("Q14", U_SIG, "staged-tx", "propose", ENOUGH,
+     "THE ROAD ROUND THE FLOOR, refused at its first step. The action proposes a staged "
+     "transaction of one action, the primary's own setcode.setCode for the primary, to be run "
+     "as soon as it is accepted. staged-tx takes its sender's word as the acceptance of the "
+     "account it is run as and then runs the staged action as the primary; auth-sig says that "
+     "the primary's own word is enough for propose and for setCode, neither of which it "
+     "keeps for the owner key; and code that runs as the primary names another auth service "
+     "for it with nobody asked. So the action is refused before anybody is asked: the code "
+     "of staged-tx holds the privilege."),
 ]
 
 
@@ -847,7 +872,8 @@ NOTE = [
     "for the primary answers to the question of `sends`: stated here for each service, since "
     "what an account's own word is enough for is that service's rule. The action is then "
     "run as `runsAs`, or `refused` with these words and nothing is changed. `note` says why "
-    "the service answers so.",
+    "the service answers so, and what else would refuse the action. One case is of a service "
+    "that holds the privilege (`staged-tx`): it is refused whatever the answer.",
     "A case of `links` is one sub-account from its making on: after each step, `child` is "
     "the sub-account's `authSequence` and `service` that of the service it names as its auth "
     "service, in decimal. A step is a move of `account`, as in `moveSteps`; \"newAccount\" is "
@@ -938,7 +964,7 @@ def file_bytes():
         assert decider in (YES, NO, YES_MOVED, YES_MOVED_PRIMARY)
         assert primary in (LIVE, PRIMARY_HELD, PRIMARY_NO_ROW)
         assert (primary == PRIMARY_NO_ROW) == (sender == ORPHAN)
-        assert to == ELSEWHERE or under_the_floor(to)
+        assert to == ELSEWHERE or (under_the_floor(to) and to != "staged-tx")
         case = {"case": name, "way": way, "sender": sender, "row": row, "state": state,
                 "authService": decider, "primary": primary, "to": to}
         if "+" in sender and primary != PRIMARY_NO_ROW:
@@ -958,13 +984,16 @@ def file_bytes():
     by_service = []
     for name, under, to, action, own, why in BY_AUTH_SERVICE:
         assert under in UNDER and own in (ENOUGH, NOT_ENOUGH)
-        assert not under_the_floor(to) and (to == ELSEWHERE) == (action is None)
+        assert to not in BY_NAME and (to == ELSEWHERE) == (action is None)
         case = {"case": name, "sender": ITS_SUB, "under": under, "to": to}
         if action is not None:
             case["action"] = action
         case["ownWord"] = own
         answer = sent(IN_A_TRANSACTION, ITS_SUB, 1, ACTS_AS_PRIMARY, YES, LIVE, to, own)
         if answer[0] == "refused":
+            # By the floor where the service is under it, and else by the primary's answer
+            assert (answer[1] == NOT_FOR_ONE_THAT_ACTS) == under_the_floor(to)
+            assert under_the_floor(to) or own == NOT_ENOUGH
             case["refused"] = answer[1]
         else:
             assert answer == ("runs", THE_PRIMARY)
