@@ -11,7 +11,7 @@ use psibase::services::transact::auth_interface::{
     AuthWrapper, FIRST_AUTH_FLAG, GATEWAY_FLAG, READ_ONLY_FLAG,
 };
 use psibase::services::transact::Gateway;
-use psibase::services::{accounts, cpu_limit, events, setcode};
+use psibase::services::{accounts, cpu_limit, events};
 use psibase::*;
 use psio::PsszView;
 use std::collections::BTreeMap;
@@ -942,9 +942,10 @@ const AUTHORITY_CHANGED: &str = "subaccount authority changed";
 /// primary account has no row or is held
 const NOT_AVAILABLE: &str = "delegation unavailable";
 /// ... where its sender, a sub-account, acts as its primary, and the action
-/// is one of a service that says who controls an account
+/// is one of the accounts service or of a service that can itself act as
+/// another account
 const NOT_THIS_SERVICE: &str =
-    "a sub-account that acts as its primary cannot call accounts, setcode or transact";
+    "a sub-account that acts as its primary cannot call accounts or a service that can act as any account";
 /// ... where its sender, a sub-account, acts as its primary, and who
 /// decides for the primary says that the primary's own word is not enough
 /// for the action
@@ -990,10 +991,18 @@ fn same_authority(before: &Option<accounts::Account>, after: &Option<accounts::A
 ///
 /// 1. the primary has a row and is not held. A hold of the primary stops
 ///    what is done as it, by whatever road;
-/// 2. the action is not one of `accounts`, `setcode` or `transact`: the
-///    services that say who decides for an account, what code it runs and
-///    who may act as whom. What the primary has can be used; who controls
-///    the primary is not changed this way. Nobody is asked about these;
+/// 2. the action is not one of the `accounts` service, nor of a service
+///    that can itself act as another account ([`can_act_as_any_account`]:
+///    its code holds the privilege, as that of `setcode`, of `staged-tx`
+///    and of this service does). AN ACTION SENT BY A SUB-ACCOUNT AS ITS
+///    PRIMARY NEVER REACHES A SERVICE THAT CAN ITSELF ACT AS ANOTHER
+///    ACCOUNT, NOR THE ACCOUNTS SERVICE. Such a service would do as the
+///    primary what is refused here: `staged-tx` takes its sender's word
+///    as the primary's acceptance and then runs any action as the
+///    primary, `setcode` gives the primary code that runs as it. The
+///    floor is said by what a service can do, by no list of names: a
+///    service that is given the privilege later is under it from then
+///    on. Nobody is asked about these;
 /// 3. who decides for the sub-account says yes to the action, asked about
 ///    the sub-account ([`check_auth`]);
 /// 4. who decides for THE PRIMARY (`decider` again: never the auth service
@@ -1005,9 +1014,14 @@ fn same_authority(before: &Option<accounts::Account>, after: &Option<accounts::A
 ///    statement of what its account may do with no key shown: `auth-sig`
 ///    says no to an action that changes who controls the account, and to
 ///    everything while the account is paused or frozen; `auth-delg` asks
-///    who decides for the owner; `auth-none` says no to everything. So
-///    what the primary's auth service keeps for the primary's keys is not
-///    done by a sub-account, and no list of such actions is kept here;
+///    who decides for the owner; `auth-none` says no to everything. No
+///    list of such actions is kept here. (What the question alone stops:
+///    `auth-delg`'s `setOwner`, which takes its sender's word, and every
+///    action of a primary that its auth service holds paused or frozen.
+///    The control actions of `auth-sig` and of `auth-multi` are refused
+///    by those services too, when they run: each looks for its sender's
+///    keys among the claims of the transaction, and a sub-account's
+///    transaction has none of the primary's.);
 /// 5. BOTH rows, the sub-account's and the primary's, are what they were
 ///    before the first question, read again after BOTH questions: a
 ///    service that changes an account while it is asked has decided
@@ -1056,7 +1070,7 @@ fn check_sender(
             NOT_AVAILABLE,
         );
         check(
-            ![accounts::SERVICE, setcode::SERVICE, TRANSACT].contains(&act.service),
+            act.service != accounts::SERVICE && !can_act_as_any_account(act.service),
             NOT_THIS_SERVICE,
         );
     }
@@ -1090,6 +1104,18 @@ fn check_sender(
         AUTHORITY_CHANGED,
     );
     primary
+}
+
+// Whether this service can itself act as another account: its code holds
+// the privilege, the flag of its code row (`CodeRow::IS_PRIVILEGED`) by
+// which the node lets a service call another as any sender. One read of
+// that row, which the node holds to run the service. A service with no
+// code row runs nothing. (This service has the flag wherever it runs a
+// transaction: it calls each action as its sender.)
+fn can_act_as_any_account(service: AccountNumber) -> bool {
+    kv_get::<CodeRow, _>(&native(KvMode::Read), &code_key(service))
+        .unwrap()
+        .is_some_and(|row| row.flags & CodeRow::IS_PRIVILEGED != 0)
 }
 
 // Asks the event indexer for the merkle root of the events and writes it

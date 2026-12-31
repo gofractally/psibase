@@ -3926,6 +3926,13 @@ fn trx_traced(
 /// account it is run as; one of `setcode` and one of `transact` are sent
 /// only where they are refused.
 ///
+/// THE SERVICES NO ACTION OF WHICH IS RUN AS THE PRIMARY are `accounts`
+/// and every service whose code holds the privilege (`privileged`): each
+/// one the chain holds is a case, and the chain's rows are held to the
+/// list (the flag of each code row). `who-priv` is the code of `who` under
+/// an account that was given the flag: the same code is reached as the
+/// primary where its account has no privilege and is not where it has.
+///
 /// WHAT THE PRIMARY'S AUTH SERVICE SAYS OF THE PRIMARY'S OWN WORD
 /// (`ownWord`: `isAuthSys`, which `auth-any` answers yes) is done by a
 /// service of that kind too, which the primary names as its auth service:
@@ -3945,8 +3952,20 @@ fn an_action_sent_as_a_sub_account_is_run_or_refused_as_the_vectors_say() {
             .collect()
     };
     let ways = texts(&file["ways"]);
-    let limited = texts(&file["limited"]);
-    assert_eq!(limited, ["accounts", "setcode", "transact"]);
+    assert_eq!(texts(&file["refusedByName"]), ["accounts"]);
+    let privileged = texts(&file["privileged"]);
+    assert_eq!(
+        privileged,
+        [
+            "cpu-limit",
+            "db",
+            "producers",
+            "root",
+            "setcode",
+            "transact",
+            "who-priv"
+        ]
+    );
     let own_words = texts(&file["ownWords"]);
     let cases = file["sends"].as_array().unwrap();
     assert_eq!(
@@ -3958,8 +3977,8 @@ fn an_action_sent_as_a_sub_account_is_run_or_refused_as_the_vectors_say() {
             "T01", "T02", "T03", "T04", "T05", "T06", "T07", "T08", "T09", "T10", "R01", "R02",
             "F01", "F02", "F03", "C01", "C02", "P01", "P02", "P03", "P04", "P05", "P06", "P07",
             "P08", "P09", "P10", "P11", "P12", "P13", "P14", "X01", "X02", "X03", "X04", "X05",
-            "X06", "X07", "W01", "W02", "W03", "W04", "W05", "W06", "W07", "W08", "W09", "W10",
-            "W11"
+            "X06", "X07", "X08", "X09", "X10", "X11", "X12", "X13", "W01", "W02", "W03", "W04",
+            "W05", "W06", "W07", "W08", "W09", "W10", "W11"
         ],
         "the cases this test is known to run"
     );
@@ -3970,7 +3989,8 @@ fn an_action_sent_as_a_sub_account_is_run_or_refused_as_the_vectors_say() {
     assert_eq!(file["texts"]["notAvailable"], "delegation unavailable");
     assert_eq!(
         file["texts"]["notForOneThatActs"],
-        "a sub-account that acts as its primary cannot call accounts, setcode or transact"
+        "a sub-account that acts as its primary cannot call accounts or a service that can act \
+         as any account"
     );
     assert_eq!(
         file["texts"]["notItsOwnWord"],
@@ -4023,6 +4043,7 @@ fn an_action_sent_as_a_sub_account_is_run_or_refused_as_the_vectors_say() {
             &format!("sends-{id}"),
             vec![
                 ("who", 0, tells_its_sender()),
+                ("who-priv", CodeRow::IS_PRIVILEGED, tells_its_sender()),
                 ("yea", 0, policy(check, 1, None)),
                 ("naysayer", 0, policy(check, 0, None)),
                 ("mover", 0, mover(check, sender)),
@@ -4151,9 +4172,19 @@ fn an_action_sent_as_a_sub_account_is_run_or_refused_as_the_vectors_say() {
         let target = if to == "another service" {
             "who"
         } else {
-            assert!(limited.contains(&to), "{id}: {to}");
+            assert!(to == "accounts" || privileged.contains(&to), "{id}: {to}");
             to.as_str()
         };
+        // (the chain's rows are what the file says of them: who holds the
+        // privilege)
+        for name in ["who", "accounts"] {
+            let flags = code_of(&chain, name).unwrap().flags;
+            assert_eq!(flags & CodeRow::IS_PRIVILEGED, 0, "{id}: {name}");
+        }
+        for name in &privileged {
+            let flags = code_of(&chain, name).unwrap().flags;
+            assert_ne!(flags & CodeRow::IS_PRIVILEGED, 0, "{id}: {name}");
+        }
         let own = Action {
             sender,
             service: account("who"),
@@ -4161,7 +4192,9 @@ fn an_action_sent_as_a_sub_account_is_run_or_refused_as_the_vectors_say() {
             rawData: Vec::new().into(),
         };
         let (method, data): (&str, Vec<u8>) = match target {
-            "who" => ("tell", Vec::new()),
+            "who" | "who-priv" => ("tell", Vec::new()),
+            // (never run: these are sent where they are refused)
+            "db" | "producers" | "cpu-limit" | "root" => ("tell", Vec::new()),
             // (no arguments: the packed empty list)
             "accounts" => ("signOut", psio::to_pssz(&())),
             "setcode" => (
@@ -4188,7 +4221,7 @@ fn an_action_sent_as_a_sub_account_is_run_or_refused_as_the_vectors_say() {
         // (what the answers of a transaction are where the action is run,
         // given who the service saw: `who` answers its sender, and
         // `signOut` nothing)
-        let tells = target == "who";
+        let tells = matches!(target, "who" | "who-priv");
         let mut answers_of: Box<dyn Fn(AccountNumber) -> Vec<Vec<u8>>> =
             Box::new(|by| if tells { vec![seen(by)] } else { Vec::new() });
         let (trace, answer): (
@@ -4260,7 +4293,11 @@ fn an_action_sent_as_a_sub_account_is_run_or_refused_as_the_vectors_say() {
         if let Some(words) = case.get("refused") {
             let words = words.as_str().unwrap();
             assert!(tells || !words.contains("<action>"), "{id}");
-            transact_refused(answer, &words.replace("<action>", "who::tell"));
+            assert_eq!(
+                answer,
+                Err(words.replace("<action>", "who::tell")),
+                "{id}: the refusal"
+            );
             assert!(
                 same(&before, &after) && same(&owner_before, &owner_after),
                 "{id}: a refused action changed a row"
@@ -4328,7 +4365,7 @@ fn an_action_sent_as_a_sub_account_is_run_or_refused_as_the_vectors_say() {
         own_words.len(),
         "every answer is the answer of some case"
     );
-    assert_eq!((run, refused, asked), (13, 33, 3));
+    assert_eq!((run, refused, asked), (14, 38, 3));
 }
 
 /// EVERY CASE OF `actsAs` OF THE VECTOR FILE
@@ -4627,7 +4664,8 @@ fn a_sub_account_acts_as_its_primary_until_it_is_another_account() {
     };
     transact_refused(
         trx(&mut chain, vec![own]),
-        "a sub-account that acts as its primary cannot call accounts, setcode or transact",
+        "a sub-account that acts as its primary cannot call accounts or a service that can act \
+         as any account",
     );
     assert_eq!(
         stored_account_row(&chain, alice).unwrap().authService,

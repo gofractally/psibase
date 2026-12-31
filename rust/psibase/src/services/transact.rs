@@ -70,9 +70,17 @@ pub struct Gateway {
 /// first that does not hold is the refusal:
 ///
 /// 1. the primary has a row and is not held ("delegation unavailable");
-/// 2. the action is not one of `accounts`, `setcode` or `transact` ("a
-///    sub-account that acts as its primary cannot call accounts, setcode
-///    or transact"): nobody is asked about these;
+/// 2. the action is not one of the `accounts` service, nor of a service
+///    that can itself act as another account: one whose code holds the
+///    privilege (`CodeRow::IS_PRIVILEGED`, by which the node lets a
+///    service call another as any sender), as `setcode`, `staged-tx` and
+///    `transact` do ("a sub-account that acts as its primary cannot call
+///    accounts or a service that can act as any account"). An action
+///    sent by a sub-account as its primary never reaches a service that
+///    can itself act as another account, nor the accounts service: such
+///    a service would do as the primary what is refused here. The rule
+///    is by what a service can do, and a service that is given the
+///    privilege is under it from then on. Nobody is asked about these;
 /// 3. who decides for the sub-account says yes: `checkAuthSys`, asked
 ///    about the sub-account as for every sender;
 /// 4. who decides for the PRIMARY (`accounts::decider`) says that the
@@ -83,7 +91,14 @@ pub struct Gateway {
 ///    auth service that answers `isAuthSys` says by that answer, too,
 ///    what a sub-account may do as an account of its own: what it keeps
 ///    for the account's keys, and everything while it holds the account
-///    back, is a no. The call has three members, as the other callers
+///    back, is a no. (A service that itself looks for its sender's keys
+///    among the claims of the transaction, as `auth-sig` and `auth-multi`
+///    do in their control actions, refuses such a call in any case: the
+///    claims are those of the sub-account's transaction. An action that
+///    takes its sender's word, as `auth-delg`'s `setOwner` does, and the
+///    stop of a paused or frozen account have this question alone
+///    between them and the sub-account.) The call has three members, as
+///    the other callers
 ///    of `isAuthSys` make it; a service that declares two reads the
 ///    first two and is asked about every action alike;
 /// 5. both rows, the sub-account's and the primary's, are after both

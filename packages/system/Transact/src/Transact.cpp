@@ -17,8 +17,11 @@
 // action of a transaction that such a sub-account sends with the primary
 // account as its sender. It refuses the action, before it asks who
 // decides for the sub-account, where the primary has no row or is held
-// (`delegation unavailable`) and where the action is one of `accounts`,
-// `setcode` or `transact`; then it asks who decides for the sub-account,
+// (`delegation unavailable`) and where the action is one of the
+// `accounts` service or of a service whose code holds the privilege
+// (`CodeRow::isPrivileged`: `setcode`, `staged-tx`, `transact` and any
+// other that can itself act as another account); then it asks who
+// decides for the sub-account,
 // and then who decides for the primary whether the primary's own word is
 // enough for the action (`isAuthSys(primary, {primary}, the action's
 // service and method)`), and refuses on a no (`the primary's auth service

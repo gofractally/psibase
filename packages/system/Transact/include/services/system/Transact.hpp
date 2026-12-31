@@ -141,7 +141,12 @@ namespace SystemService
       // is a sub-account that acts as its primary account, that form runs
       // the action as the primary where all of this holds, in this order:
       // (1) the primary has a row and is not held; (2) the action is not
-      // one of `accounts`, `setcode` or `transact`; (3) who decides for
+      // one of the `accounts` service, nor of a service whose code holds
+      // the privilege (`CodeRow::isPrivileged`: it can itself act as
+      // another account, as `setcode`, `staged-tx` and `transact` can):
+      // an action sent by a sub-account as its primary never reaches a
+      // service that can itself act as another account, nor the accounts
+      // service; (3) who decides for
       // the sub-account says yes (`checkAuthSys`, about the sub-account);
       // (4) who decides for the primary (`Accounts::decider`) answers yes
       // to `isAuthSys(primary, {primary}, the action's service and

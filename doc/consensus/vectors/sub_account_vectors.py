@@ -314,8 +314,14 @@ def set_act_as(sender, child, enabled, named, auth_sequence, state, primary_stat
 # with the primary account as its sender, where all of this holds; the first that does not is
 # the refusal:
 #  1. the primary has a row and is not held;
-#  2. the action is not one of the services that say who controls an account (`LIMITED`):
-#     nobody is asked about these;
+#  2. the action is not one of the accounts service (`BY_NAME`), nor of a service that can
+#     itself act as another account: one whose code holds the privilege, the flag of its code
+#     row by which the node lets a service call another as any sender (`PRIVILEGED`: the ones
+#     the cases name). An action sent by a sub-account as its primary never reaches such a
+#     service: it would do as the primary what is refused here (`staged-tx` runs any action
+#     as an account that accepted it, and takes its sender's word for that; `setcode` gives
+#     an account code that runs as it). The rule is said by what a service can do and by no
+#     list of names. Nobody is asked about these;
 #  3. who decides for the sub-account says yes, asked about the sub-account;
 #  4. who decides for the PRIMARY says that the primary's own word is enough for the action
 #     (isAuthSys(primary, [primary], the action's service and method): what the acceptance of
@@ -336,10 +342,21 @@ HELD_NO = "<sender> is held: nothing can be done as it until the hold is release
 NOT_AUTHORIZED = "Authorization for <sender> -> <action> failed"
 CHANGED = "subaccount authority changed"
 NOT_BY_A_WALK = "runAs: caller is not authorized"
-NOT_FOR_ONE_THAT_ACTS = \
-    "a sub-account that acts as its primary cannot call accounts, setcode or transact"
-LIMITED = ["accounts", "setcode", "transact"]
+NOT_FOR_ONE_THAT_ACTS = ("a sub-account that acts as its primary cannot call accounts or a "
+                         "service that can act as any account")
+BY_NAME = ["accounts"]
+# The services of the cases whose code holds the privilege. `who-priv` runs the code of
+# "another service" and was given the flag: the flag is what differs.
+PRIVILEGED = ["cpu-limit", "db", "producers", "root", "setcode", "transact", "who-priv"]
 ELSEWHERE = "another service"
+
+
+def under_the_floor(to):
+    """Whether no action of this service is run as the primary account of a sub-account
+    that sends it."""
+    return to in BY_NAME or to in PRIVILEGED
+
+
 # The primary account of the sender
 LIVE, PRIMARY_HELD, PRIMARY_NO_ROW = "has a row", "is held", "has no row"
 NO_CALLBACK_AS = {"objective": "Objective callbacks must have 'transact' as sender",
@@ -398,7 +415,7 @@ def sent(way, sender, row, state, decider, primary=LIVE, to=ELSEWHERE, own=ENOUG
         # Before anybody is asked
         if primary != LIVE:
             return ("refused", NOT_AVAILABLE)
-        if to in LIMITED:
+        if under_the_floor(to):
             return ("refused", NOT_FOR_ONE_THAT_ACTS)
     if state & HELD:
         return ("refused", HELD_NO)
@@ -662,8 +679,8 @@ SENDS = [
     # By its primary account, and asked about: the sub-account's own
     ("P13", BY_ITS_PRIMARY, SUB, 1, ACTS_AS_PRIMARY, NO),
     ("P14", ASKED_FIRST, SUB, 1, ACTS_AS_PRIMARY, YES),
-    # No action of the services that say who controls an account is run as the primary this
-    # way, whatever the sub-account's decider would say
+    # No action of the accounts service, and none of a service that can itself act as another
+    # account, is run as the primary this way, whatever the sub-account's decider would say
     ("X01", IN_A_TRANSACTION, SUB, 1, ACTS_AS_PRIMARY, YES, LIVE, "accounts"),
     ("X02", IN_A_TRANSACTION, SUB, 1, ACTS_AS_PRIMARY, YES, LIVE, "setcode"),
     ("X03", IN_A_TRANSACTION, SUB, 1, ACTS_AS_PRIMARY, YES, LIVE, "transact"),
@@ -672,6 +689,16 @@ SENDS = [
     # ... which is of the action run as the primary alone: the sub-account's own is run
     ("X06", IN_A_TRANSACTION, SUB, 1, 0, YES, LIVE, "accounts"),
     ("X07", BY_ITS_PRIMARY, SUB, 1, ACTS_AS_PRIMARY, YES, LIVE, "accounts"),
+    # The privilege is what is looked at, whatever the service: the code of "another service"
+    # is not reached where its account holds the flag (P01: where it does not), and every
+    # other service of the chain that holds it is not reached
+    ("X08", IN_A_TRANSACTION, SUB, 1, ACTS_AS_PRIMARY, YES, LIVE, "who-priv"),
+    ("X09", IN_A_TRANSACTION, SUB, 1, ACTS_AS_PRIMARY, YES, LIVE, "db"),
+    ("X10", IN_A_TRANSACTION, SUB, 1, ACTS_AS_PRIMARY, YES, LIVE, "producers"),
+    ("X11", IN_A_TRANSACTION, SUB, 1, ACTS_AS_PRIMARY, YES, LIVE, "cpu-limit"),
+    ("X12", IN_A_TRANSACTION, SUB, 1, ACTS_AS_PRIMARY, YES, LIVE, "root"),
+    # ... by an action that would be run as the primary: the sub-account's own reaches it
+    ("X13", IN_A_TRANSACTION, SUB, 1, 0, YES, LIVE, "who-priv"),
     # An action is run as the primary only where who decides for the primary says that the
     # primary's own word is enough for it: at any place in a transaction and in a sequenced one
     ("W01", IN_A_TRANSACTION, SUB, 1, ACTS_AS_PRIMARY, YES, LIVE, ELSEWHERE, NOT_ENOUGH),
@@ -789,7 +816,11 @@ NOTE = [
     "`primary` says what the sender's primary account is: it has a row, it has a row and is "
     "held, or it has no row (the sender is then a sub-account of a name nobody registered, "
     "whose row is put as it lies). `to` is the service whose action is sent: \"another "
-    "service\" is any that is none of `limited`. Bit 1 of `state` is set the way it is set: "
+    "service\" is any that is neither `accounts` (`refusedByName`) nor one whose code holds "
+    "the privilege: the flag of a service's code row by which the node lets it call another "
+    "service as any sender. `privileged` lists the ones the cases name; `who-priv` is the code "
+    "of \"another service\" under an account that was given the flag. Bit 1 of `state` is set "
+    "the way it is set: "
     "by setActAs, which the sender's auth service takes. `ownWord` (where the sender is a "
     "sub-account whose primary has a row) is what who decides for the primary account answers "
     "when transact asks it whether the primary's own word is enough for the action "
@@ -811,7 +842,8 @@ NOTE = [
     "unless `under` says that it is; one under auth-multi has two keys as its members and "
     "needs one of them. `to` and `action` "
     "are the service and the action that is sent (\"another service\": any action of a "
-    "service that is no auth service and none of `limited`). `ownWord` is what who decides "
+    "service that is no auth service, is not `accounts` and does not hold the privilege). "
+    "`ownWord` is what who decides "
     "for the primary answers to the question of `sends`: stated here for each service, since "
     "what an account's own word is enough for is that service's rule. The action is then "
     "run as `runsAs`, or `refused` with these words and nothing is changed. `note` says why "
@@ -906,7 +938,7 @@ def file_bytes():
         assert decider in (YES, NO, YES_MOVED, YES_MOVED_PRIMARY)
         assert primary in (LIVE, PRIMARY_HELD, PRIMARY_NO_ROW)
         assert (primary == PRIMARY_NO_ROW) == (sender == ORPHAN)
-        assert to == ELSEWHERE or to in LIMITED
+        assert to == ELSEWHERE or under_the_floor(to)
         case = {"case": name, "way": way, "sender": sender, "row": row, "state": state,
                 "authService": decider, "primary": primary, "to": to}
         if "+" in sender and primary != PRIMARY_NO_ROW:
@@ -926,7 +958,7 @@ def file_bytes():
     by_service = []
     for name, under, to, action, own, why in BY_AUTH_SERVICE:
         assert under in UNDER and own in (ENOUGH, NOT_ENOUGH)
-        assert to not in LIMITED and (to == ELSEWHERE) == (action is None)
+        assert not under_the_floor(to) and (to == ELSEWHERE) == (action is None)
         case = {"case": name, "sender": ITS_SUB, "under": under, "to": to}
         if action is not None:
             case["action"] = action
@@ -965,7 +997,8 @@ def file_bytes():
         ("links", links),
         ("actsAs", acts),
         ("ways", WAYS),
-        ("limited", LIMITED),
+        ("refusedByName", BY_NAME),
+        ("privileged", PRIVILEGED),
         ("ownWords", OWN_WORDS),
         ("sends", sends),
         ("under", UNDER),
