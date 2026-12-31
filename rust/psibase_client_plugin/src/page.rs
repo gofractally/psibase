@@ -9,6 +9,32 @@ use std::ops::Bound;
 /// The most rows of one page, whatever is asked for.
 pub const MAX_PAGE: u32 = 100;
 
+/// The most bytes of a table row's KEY, in a table of either kind. A key
+/// is what a row is found by and what a page is asked from, and nothing a
+/// module hands a host is without a bound: this is the key's. (A row's
+/// VALUE has no figure in this step.)
+///
+/// WHERE IT IS HELD. On the types, wherever a key is a member: the two
+/// bounds of a [`ScanPage`], the key of a [`ScanEdge`], the two ends of a
+/// [`ScanPageInfo`] and the key of a [`crate::store::Write`] carry
+/// `#[psio(max = 1024)]`, so whoever unpacks one is refused a longer key
+/// by psio. (The attribute takes a figure and not a name: it is this
+/// constant's, and a test holds them together.) Where a key is an argument
+/// by itself (`table_get`) no type carries it, and a host MUST CALL
+/// [`key_out_of_bounds`]. A module is refused before anything is sent:
+/// [`crate::Table`] holds every key of a get, a put, an erase and a scan
+/// to it.
+pub const MAX_KEY: usize = 1024;
+
+/// Why a key is out of bounds, in fixed words; `None`: within it. The one
+/// statement of the rule's words: for a module before it sends, and for a
+/// host that takes a key no type holds (see [`MAX_KEY`]).
+pub fn key_out_of_bounds(key: &[u8]) -> Option<&'static str> {
+    // The words say MAX_KEY's figure a second time: a test holds the two
+    // together (`a_key_is_at_most_1024_bytes_wherever_one_is_handed_over`).
+    (key.len() > MAX_KEY).then_some("a table's key is at most 1024 bytes")
+}
+
 /// Which page: `first` rows after the cursor `after`, or `last` rows before
 /// the cursor `before`. A size is always given. Cursors are opaque: only
 /// what an earlier answer handed out.
@@ -78,6 +104,9 @@ fn page_size(first: Option<u32>, last: Option<u32>) -> Result<(usize, bool)> {
 ///
 /// WHAT A PERSISTENT TABLE IS READ BY (`table_scan`): the cursors are the
 /// rows' KEYS, as bytes. Nothing is text on the way to the host or back.
+///
+/// A bound is a key and is at most [`MAX_KEY`] bytes, held on the type.
+/// (All of this record is bounded, so its places are 2 bytes wide, not 4.)
 #[derive(
     Debug,
     Clone,
@@ -92,8 +121,10 @@ fn page_size(first: Option<u32>, last: Option<u32>) -> Result<(usize, bool)> {
 )]
 pub struct ScanPage {
     pub first: Option<u32>,
+    #[psio(max = 1024)]
     pub after: Option<Vec<u8>>,
     pub last: Option<u32>,
+    #[psio(max = 1024)]
     pub before: Option<Vec<u8>>,
 }
 
@@ -115,21 +146,27 @@ impl ScanPage {
     pub fn size(&self) -> Result<(usize, bool)> {
         page_size(self.first, self.last)
     }
+
+    /// Why one of the two bounds is out of a key's bounds
+    /// ([`key_out_of_bounds`]); `None`: both are within them, or absent.
+    pub fn out_of_bounds(&self) -> Option<&'static str> {
+        [&self.after, &self.before]
+            .into_iter()
+            .flatten()
+            .find_map(|key| key_out_of_bounds(key))
+    }
 }
 
 /// The scan a [`Page`] asks for: its cursors, which are the hex of keys
-/// ([`cursor_of`]), as the keys. An empty cursor is none, as it is
-/// wherever a `Page` is read; text that is no cursor is refused.
+/// ([`cursor_of`]), as the keys. Text that is no cursor is refused
+/// ([`key_of`]), AND SO IS THE EMPTY TEXT: it is not "no cursor" (that is
+/// said by giving none) and it is not the empty key, which text cannot
+/// name at all.
 impl TryFrom<&Page> for ScanPage {
     type Error = Error;
     fn try_from(page: &Page) -> Result<Self> {
         page.size()?;
-        let cursor = |text: &Option<String>| {
-            text.as_deref()
-                .filter(|c| !c.is_empty())
-                .map(key_of)
-                .transpose()
-        };
+        let cursor = |text: &Option<String>| text.as_deref().map(key_of).transpose();
         Ok(Self {
             first: page.first,
             after: cursor(&page.after)?,
@@ -139,7 +176,8 @@ impl TryFrom<&Page> for ScanPage {
     }
 }
 
-/// A table row and its binary key.
+/// A table row and its binary key (at most [`MAX_KEY`] bytes, held on the
+/// type).
 #[derive(
     Debug,
     Clone,
@@ -154,10 +192,16 @@ impl TryFrom<&Page> for ScanPage {
 )]
 pub struct ScanEdge {
     pub node: Vec<u8>,
+    #[psio(max = 1024)]
     pub cursor: Vec<u8>,
 }
 
 /// Pagination flags and the binary keys at each end of the result.
+///
+/// THE TWO ENDS ARE OPTIONAL: none says the page has no rows. An end that
+/// is there and empty is the EMPTY KEY's row, a row like any other; so a
+/// reader that pages on from an end never asks "after the empty key" by
+/// mistake for "from where an empty page stood".
 #[derive(
     Debug,
     Clone,
@@ -174,8 +218,12 @@ pub struct ScanEdge {
 pub struct ScanPageInfo {
     pub has_next_page: bool,
     pub has_previous_page: bool,
-    pub start_cursor: Vec<u8>,
-    pub end_cursor: Vec<u8>,
+    /// The key of the page's first row. None: the page has no rows.
+    #[psio(max = 1024)]
+    pub start_cursor: Option<Vec<u8>>,
+    /// The key of the page's last row. None: the page has no rows.
+    #[psio(max = 1024)]
+    pub end_cursor: Option<Vec<u8>>,
 }
 
 /// The packed response of a binary table scan.
@@ -201,7 +249,15 @@ pub struct ScanConnection {
 impl ScanConnection {
     /// The same page as a plugin's own methods hand one on: each key as
     /// the cursor a [`Page`] takes ([`cursor_of`]), nothing else changed.
+    /// An end that is none (a page of no rows) is the empty text, as a
+    /// [`PageInfo`] says it.
+    ///
+    /// TEXT CANNOT NAME THE EMPTY KEY: its row's cursor comes out as the
+    /// empty text too, which no `Page` takes ([`key_of`] refuses it). A
+    /// table that has a row under the empty key is paged by keys
+    /// ([`crate::Table::scan`]).
     pub fn into_connection(self) -> Connection<Vec<u8>> {
+        let text = |end: Option<Vec<u8>>| end.as_deref().map(cursor_of).unwrap_or_default();
         Connection {
             edges: self
                 .edges
@@ -214,8 +270,8 @@ impl ScanConnection {
             page_info: PageInfo {
                 has_next_page: self.page_info.has_next_page,
                 has_previous_page: self.page_info.has_previous_page,
-                start_cursor: cursor_of(&self.page_info.start_cursor),
-                end_cursor: cursor_of(&self.page_info.end_cursor),
+                start_cursor: text(self.page_info.start_cursor),
+                end_cursor: text(self.page_info.end_cursor),
             },
             block: self.block,
         }
@@ -313,7 +369,7 @@ impl<T> Connection<T> {
     }
 }
 
-/// A cursor over keys that are bytes: their hex.
+/// A cursor over keys that are bytes: their hex, in `0-9` and `a-f`.
 pub fn cursor_of(key: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut text = String::with_capacity(key.len() * 2);
@@ -324,10 +380,21 @@ pub fn cursor_of(key: &[u8]) -> String {
     text
 }
 
+/// The key a text cursor stands for. STRICT, so that one key has one text
+/// and `cursor_of(&key_of(c)?) == c` for every text taken: an even number
+/// of the digits `0-9` and `a-f` (no upper case), and AT LEAST ONE byte.
+/// The empty text is not a cursor: it is what a page with no rows has for
+/// its ends, and taken for the empty key it would ask "after the least
+/// row" where "from the start" was meant. Anything else is refused as
+/// "not a cursor".
 pub fn key_of(cursor: &str) -> Result<Vec<u8>> {
     let bytes = cursor.as_bytes();
-    let digit = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
-    if bytes.len() % 2 != 0 {
+    let digit = |b: u8| match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        _ => None,
+    };
+    if bytes.is_empty() || bytes.len() % 2 != 0 {
         return Err(Error::new("not a cursor"));
     }
     bytes
@@ -337,35 +404,13 @@ pub fn key_of(cursor: &str) -> Result<Vec<u8>> {
         .ok_or_else(|| Error::new("not a cursor"))
 }
 
-/// A page of a map ordered by key bytes. The cursor of a row is the hex of
-/// its key, so a cursor stays good while rows come and go around it.
-pub fn page_of<V, T>(
-    map: &BTreeMap<Vec<u8>, V>,
-    page: &Page,
-    mut node: impl FnMut(&[u8], &V) -> T,
-) -> Result<Connection<T>> {
-    let window = window(map, &ScanPage::try_from(page)?)?;
-    let edges: Vec<_> = window
-        .rows
-        .into_iter()
-        .map(|(k, v)| Edge {
-            node: node(k, v),
-            cursor: cursor_of(k),
-        })
-        .collect();
-    Ok(Connection {
-        page_info: PageInfo {
-            has_next_page: window.has_next_page,
-            has_previous_page: window.has_previous_page,
-            start_cursor: edges.first().map(|e| e.cursor.clone()).unwrap_or_default(),
-            end_cursor: edges.last().map(|e| e.cursor.clone()).unwrap_or_default(),
-        },
-        edges,
-        block: 0,
-    })
-}
-
 /// The rows of a map that a scan selects, and whether rows lie beyond them.
+///
+/// `after` at or above `before` selects nothing AND SAYS NOTHING LIES ON
+/// EITHER SIDE (both flags false), though rows may: a scan between two
+/// bounds that leave no room is not a place in the list to page on from.
+/// A scan with no size, with both, or with a bound over a key's length
+/// ([`key_out_of_bounds`]) is refused in words.
 pub(crate) struct Window<'a, V> {
     pub rows: Vec<(&'a Vec<u8>, &'a V)>,
     pub has_next_page: bool,
@@ -377,6 +422,9 @@ pub(crate) fn window<'a, V>(
     page: &ScanPage,
 ) -> Result<Window<'a, V>> {
     let (size, forward) = page.size()?;
+    if let Some(words) = page.out_of_bounds() {
+        return Err(Error::new(words));
+    }
     let after = page.after.as_deref();
     let before = page.before.as_deref();
     if matches!((after, before), (Some(a), Some(b)) if a >= b) {
@@ -426,48 +474,81 @@ mod tests {
     fn map(n: u8) -> BTreeMap<Vec<u8>, u8> {
         (0..n).map(|i| (vec![i], i)).collect()
     }
-    fn nodes(c: &Connection<u8>) -> Vec<u8> {
-        c.nodes().copied().collect()
+    fn nodes(w: &Window<u8>) -> Vec<u8> {
+        w.rows.iter().map(|(_, v)| **v).collect()
+    }
+    fn end(w: &Window<u8>) -> Vec<u8> {
+        w.rows.last().expect("a row").0.clone()
+    }
+    fn start(w: &Window<u8>) -> Vec<u8> {
+        w.rows.first().expect("a row").0.clone()
+    }
+    fn after(n: u32, key: Vec<u8>) -> ScanPage {
+        ScanPage {
+            after: Some(key),
+            ..ScanPage::first(n)
+        }
     }
 
     #[test]
     fn forward_pages_cover_the_list_once() {
         let m = map(7);
-        let a = page_of(&m, &Page::first(3), |_, v| *v).unwrap();
+        let a = window(&m, &ScanPage::first(3)).unwrap();
         assert_eq!(nodes(&a), [0, 1, 2]);
-        assert!(a.page_info.has_next_page && !a.page_info.has_previous_page);
-        let b = page_of(&m, &Page::after(3, &a.page_info.end_cursor), |_, v| *v).unwrap();
+        assert!(a.has_next_page && !a.has_previous_page);
+        let b = window(&m, &after(3, end(&a))).unwrap();
         assert_eq!(nodes(&b), [3, 4, 5]);
-        assert!(b.page_info.has_next_page && b.page_info.has_previous_page);
-        let c = page_of(&m, &Page::after(3, &b.page_info.end_cursor), |_, v| *v).unwrap();
+        assert!(b.has_next_page && b.has_previous_page);
+        let c = window(&m, &after(3, end(&b))).unwrap();
         assert_eq!(nodes(&c), [6]);
-        assert!(!c.page_info.has_next_page);
+        assert!(!c.has_next_page);
     }
 
     #[test]
     fn backward_pages() {
         let m = map(5);
-        let a = page_of(&m, &Page::last(2), |_, v| *v).unwrap();
+        let a = window(&m, &ScanPage::last(2)).unwrap();
         assert_eq!(nodes(&a), [3, 4]);
-        assert!(a.page_info.has_previous_page && !a.page_info.has_next_page);
-        let b = page_of(&m, &Page::before(10, &a.page_info.start_cursor), |_, v| *v).unwrap();
+        assert!(a.has_previous_page && !a.has_next_page);
+        let b = window(
+            &m,
+            &ScanPage {
+                before: Some(start(&a)),
+                ..ScanPage::last(10)
+            },
+        )
+        .unwrap();
         assert_eq!(nodes(&b), [0, 1, 2]);
-        assert!(!b.page_info.has_previous_page && b.page_info.has_next_page);
+        assert!(!b.has_previous_page && b.has_next_page);
     }
 
     #[test]
     fn a_page_has_a_size_and_a_cap() {
         let m = map(3);
-        assert!(page_of(&m, &Page::default(), |_, v| *v).is_err());
+        assert!(window(&m, &ScanPage::default()).is_err());
         let big: BTreeMap<Vec<u8>, u8> =
             (0..150u16).map(|i| (i.to_be_bytes().to_vec(), 0)).collect();
         assert_eq!(
-            page_of(&big, &Page::first(1000), |_, v| *v)
-                .unwrap()
-                .edges
-                .len(),
+            window(&big, &ScanPage::first(1000)).unwrap().rows.len(),
             MAX_PAGE as usize
         );
-        assert!(page_of(&m, &Page::after(1, "zz"), |_, v| *v).is_err());
+        // Text that is no cursor never becomes a scan.
+        assert!(ScanPage::try_from(&Page::after(1, "zz")).is_err());
+    }
+
+    #[test]
+    fn one_key_has_one_text() {
+        for key in [vec![0u8], vec![0x0a, 0xff], vec![0xab; 40]] {
+            let text = cursor_of(&key);
+            assert_eq!(key_of(&text).unwrap(), key);
+            assert_eq!(cursor_of(&key_of(&text).unwrap()), text);
+        }
+        // Upper case would be a second text for the same key; the empty
+        // text would be a text for the empty key.
+        for text in ["0A", "FF", "aB", "", "a", "0g", "é1"] {
+            let refused = key_of(text).expect_err(text);
+            assert_eq!(refused.to_string(), "not a cursor", "{text:?}");
+        }
+        assert_eq!(key_of("0a").unwrap(), [0x0a]);
     }
 }

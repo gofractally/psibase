@@ -499,14 +499,24 @@ crate::interface! {
         fn show(stored: Vec<Stored>);
         /// See [`shown`]. A host without it answers "no such method".
         fn shown() -> Stored;
+        /// A row of one of the calling module's persistent tables. THE
+        /// KEY HAS NO TYPE THAT BOUNDS IT (it is an argument by itself):
+        /// a host MUST CALL [`crate::page::key_out_of_bounds`] on it and
+        /// refuse in its words. Use [`crate::Table::get`], which does
+        /// before it sends.
         fn table_get(table: String, key: Vec<u8>) -> Option<Vec<u8>>;
         /// A page of one of the calling module's persistent tables, in
         /// key order: the rows after the key `after` or before the key
         /// `before` (each exclusive), each with its key as its cursor.
         /// KEYS ARE BYTES both ways: no cursor is text. (It replaced
         /// `table_range`, whose cursors were text: one way to read a
-        /// table.) Use [`crate::Table::range`].
+        /// table.) A key is at most [`crate::page::MAX_KEY`] bytes, held
+        /// on the types both ways. Use [`crate::Table::scan`], or
+        /// [`crate::Table::range`] for text cursors.
         fn table_scan(table: String, page: ScanPage) -> ScanConnection;
+        /// Writes of the calling module's persistent tables, applied
+        /// together or not at all. Each key is at most
+        /// [`crate::page::MAX_KEY`] bytes, held on [`Write`].
         fn table_apply(writes: Vec<Write>) -> bool;
         // ---- the user's own files (see [`pick_files`]); a host without
         // them answers "no such method" ----
