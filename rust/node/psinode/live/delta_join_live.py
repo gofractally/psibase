@@ -172,6 +172,12 @@ class Live:
         self.transfers = [0]
         self.load_target = None
         self.times = []
+        # VirtualServer is on this chain through the list of Explorer's package, and
+        # phase a leans on it: booted with an Explorer that names only the four
+        # packages its page needs, a's base stays at block 3 and the wait for a base
+        # that moved ends at its limit; with 'VirtualServer' named here beside the
+        # three it passes (gofractally/psibase#3646; three boots on one build). A
+        # change that cuts Explorer's list names VirtualServer here first.
         self.packages = ['Minimal', 'Explorer', 'TestUsers']
         # phase s: the places of PSINODE_RS_STORE_FAULT that were reached
         self.reached = []
