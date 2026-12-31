@@ -195,6 +195,10 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   kept, the row and the count end; in the browser host the first's query goes to the
   socket in the moment's own turn where nothing is left to make ready for it, the second
   is still held when that one ends, and they stay.
+  (17) A subscription its plugin let go of while it was made ready counts nothing,
+  whatever the request for its service's door comes to: only one whose plugin still waits
+  is counted; the browser host counts its compile step's failure whether or not anybody
+  still waits for that call.
   BOTH EVENT SOCKETS KEEP ONE SUBSCRIPTION FOR A SERVICE: a newer one takes the older
   one's place, and the older one's call is failed in the words `replaced by a newer
   subscription` and counts nothing. So a held subscription that a moment passes on takes
@@ -203,12 +207,20 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   on that road. And in the terminal a subscription comes to nothing BESIDE one of its
   service that stands only where it was never sent: the request for its door failed.
   A COMMAND IN A VIEW'S PLACE (`psicl <app> <command>`, `psicl call`, a line of `psicl
-  session`: `reflect::Plugin::call`) has no bar to say "not live" on. Where it waits for
-  its plugin, a subscription THAT IS ITS OWN is held whose plugin still waits for it, and
-  NOTHING IS ON ITS WAY (`Driver::not_live`), it ends at once as failed, a failure of the
-  kind `not-live`, in fixed words:
-  which apps' updates are on hold, that the command has no answer, and that the next
-  command asks again, not sooner than the wait. ITS OWN is a held subscription that was
+  session`, and `psicl send` to another network, which calls the plugin of the app that
+  carries it there: `reflect::Plugin::call`) has no bar to say "not live" on. Where it
+  waits for its plugin, a subscription THAT IS ITS OWN is held whose plugin still waits
+  for it, and NOTHING IS ON ITS WAY (`Driver::not_live`), it ends at once as failed, a
+  failure of the kind `not-live`, in fixed words: which apps' updates are on hold, that
+  the command has no answer, and WHO ASKS AGAIN, which is not the same in the two places
+  the words show. A run of one command ends there, and what holds the subscription ends
+  with the run: the words say that this run does not ask again and that a new run asks
+  again at once, and name no wait. In a session the hold stands for the commands after
+  it: the words name what is left of the wait then, in whole seconds rounded up ("a
+  command sent in 2 seconds or later asks again"), and where nothing is left, that the
+  next command asks again. WHERE NOBODY IS SIGNED IN and the node knows the client as a
+  guest, the words say neither: they say that nobody is signed in, that the apps' updates
+  are not followed, and that signing in comes first. ITS OWN is a held subscription that was
   made for the command's request (that request is at the root of its call, whichever app's
   plugin made it), and one of the app the command was sent to (made for that request or of
   the plugin's own accord). Another app's held subscription that was not made for the
@@ -217,8 +229,12 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   THE COMMAND RAN is said after those words, each where it is so: that one the command
   sent was applied; that one a plugin sent of its own accord was (no view's request is at
   the root of its call: it is not called the command's); that the outcome of one is not
-  known. A transaction another view's request sent is none of the command's and is said in
-  neither. ONE VALUE (`Driver::known`) gives those sentences and, WHATEVER THE FAILURE WAS
+  known. HOW MANY WENT IS SAID WHERE IT WAS MORE THAN ONE: "the transaction this command
+  sent" only where it sent one, and otherwise how many of those it sent were applied; of
+  an app's own accord and of unknown outcomes, how many. A run's own lines say the same
+  after the block, and a run that ended at the hold does not say an unknown outcome again
+  that its words said. A transaction another view's request sent is none of the
+  command's and is said in neither. ONE VALUE (`Driver::known`) gives those sentences and, WHATEVER THE FAILURE WAS
   (the end at the hold, the plugin's own failure, the request's time), a failed run's exit
   status (1: none is known to be applied and no outcome is unknown; 3: one was applied,
   and its block is said and written down as after a success; 4: none is known to be

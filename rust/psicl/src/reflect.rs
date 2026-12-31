@@ -647,9 +647,132 @@ pub(crate) mod tests {
     // subscription of the market's.
 
     /// What such a command is told, where the held subscription is
-    /// `app`'s.
+    /// `app`'s: AS A RUN OF ONE COMMAND IS TOLD IT, which these tests'
+    /// calls are (none begins as a session's line does).
     fn not_live(app: &str) -> Option<Came> {
-        Some(Err(format!("not-live: updates of {app} are on hold since a subscription came to nothing, and this command has no answer. The next command asks again, not sooner than the wait.")))
+        Some(Err(format!("{}{A_NEW_RUN_ASKS}", on_hold(app))))
+    }
+
+    /// The words of an end at the hold up to who asks again.
+    fn on_hold(app: &str) -> String {
+        format!("not-live: updates of {app} are on hold since a subscription came to nothing, and this command has no answer.")
+    }
+
+    /// Who asks again, as a run of one command is told it.
+    const A_NEW_RUN_ASKS: &str = " This run does not ask again; a new run asks again at once.";
+
+    /// The `error` line of a session's `call` that ended in `words`.
+    fn error_line(words: &str) -> Vec<String> {
+        vec![format!(
+            "{{\"error\":{}}}",
+            serde_json::Value::String(words.to_string())
+        )]
+    }
+
+    /// `line` of a session is carried out, with nothing waited for: the
+    /// lines it is answered with. None: it waits.
+    async fn a_line(m: &mut crate::driver::tests::Live, app: &str, line: &str) -> Vec<String> {
+        let plugin = plugin_of(app);
+        let mut events = VecDeque::new();
+        let mut carried_out =
+            std::pin::pin!(session_line(&mut m.driver, &plugin, line, &mut events));
+        for _ in 0..3 {
+            let polled = std::future::poll_fn(|cx| {
+                std::task::Poll::Ready(std::future::Future::poll(carried_out.as_mut(), cx))
+            })
+            .await;
+            if let std::task::Poll::Ready(lines) = polled {
+                return lines;
+            }
+        }
+        vec!["it waits".to_string()]
+    }
+
+    /// IN A SESSION THE WORDS NAME WHAT IS LEFT OF THE WAIT, in whole
+    /// seconds rounded up, and in a run of one command they name none.
+    /// The bank's subscription was refused and its next one is held: the
+    /// wait is 2 s from the refusal. Half a second later a session's
+    /// `call` line ends at the hold: 1.5 s are left, and the line says
+    /// that a command in 2 seconds or later asks again. A second after
+    /// that (half a second is left): in 1 second or later. THE SAME
+    /// COMMAND AS A RUN OF ITS OWN, before either: no wait is named; this
+    /// run does not ask again, and a new run asks at once.
+    /// THE FAULTS: a session's line told as a run of one command is (and
+    /// the other way round); what is left of the wait rounded down; and
+    /// the whole wait named, not what is left of it.
+    #[tokio::test]
+    async fn a_sessions_line_names_what_is_left_of_the_wait_and_a_run_of_one_command_names_none() {
+        let mut m = a_bank_at_its_own_hold("command-wait-named", Answers::WhenLive);
+        let plugin = plugin_of("bank");
+        let mut events = VecDeque::new();
+        let one_run = at_once(std::pin::pin!(plugin.call(
+            &mut m.driver,
+            "other",
+            r#"{"x":7}"#,
+            &mut events
+        )))
+        .await;
+        m.pass(500);
+        let first = a_line(&mut m, "bank", r#"call other {"x":7}"#).await;
+        m.pass(1000);
+        let second = a_line(&mut m, "bank", r#"call other {"x":7}"#).await;
+        let in_a_session = |wait: &str| {
+            error_line(&format!(
+                "{} A command sent in {wait} or later asks again.",
+                on_hold("bank")
+            ))
+        };
+        assert_eq!(
+            (one_run, first, second, m.sent()),
+            (
+                not_live("bank"),
+                in_a_session("2 seconds"),
+                in_a_session("1 second"),
+                Vec::<String>::new()
+            )
+        );
+    }
+
+    /// A GUEST'S COMMAND IS NOT TOLD THAT ANYTHING ASKS AGAIN: IT IS TOLD
+    /// THAT NOBODY IS SIGNED IN AND THAT SIGNING IN COMES FIRST. Nobody is
+    /// signed in and the node knows this client as a guest. The bank's
+    /// plugin subscribes: failed at once as not signed in; it asks again
+    /// at once, and that one is held. A command to the bank ends at the
+    /// hold, in the guest's words; in a session's line the same words,
+    /// and no wait is named. The node was asked nothing.
+    /// THE FAULTS: a guest told what a signed-in person is (that a run,
+    /// or a later command, asks again).
+    #[tokio::test]
+    async fn a_guests_command_at_the_hold_is_told_to_sign_in_first_and_not_that_anything_asks_again(
+    ) {
+        let mut m = crate::driver::tests::Live::of("command-guest", "", false);
+        m.known_as_a_guest();
+        m.live();
+        let asks = crate::driver::tests::a_subscription_to;
+        let bank = keeps_up_and_tells(asks, ACCOUNTS, Answers::WhenLive, Met::default());
+        m.driver.broker.add_plugin("bank", Box::new(bank));
+        m.driver.settle();
+        poked(&mut m, "bank");
+        m.sent();
+        let plugin = plugin_of("bank");
+        let mut events = VecDeque::new();
+        let one_run = at_once(std::pin::pin!(plugin.call(
+            &mut m.driver,
+            "other",
+            r#"{"x":7}"#,
+            &mut events
+        )))
+        .await;
+        let in_a_session = a_line(&mut m, "bank", r#"call other {"x":7}"#).await;
+        let words = "not-live: nobody is signed in, so updates of bank are not followed, and this command has no answer. Sign in first.";
+        assert_eq!(
+            (one_run, in_a_session, m.sent()),
+            (
+                Some(Err(words.to_string())),
+                error_line(words),
+                Vec::<String>::new()
+            )
+        );
     }
 
     /// HOW A PLAYED PLUGIN ANSWERS A COMMAND (the probe's `other`).

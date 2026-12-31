@@ -713,7 +713,12 @@ fn command_ended<T>(
     result: Result<T>,
 ) -> Result<T> {
     let known = driver.known();
-    for line in said_of_the_sent(&known, result.is_err()) {
+    let how = match &result {
+        Ok(_) => Run::Answered,
+        Err(why) if ended_at_the_hold(why) => Run::AtTheHold,
+        Err(_) => Run::Failed,
+    };
+    for line in said_of_the_sent(&known, how) {
         (driver.to_error_stream)(&line);
     }
     if let (Some(file), Some(block)) = (floor_file, known.block()) {
@@ -726,6 +731,25 @@ fn command_ended<T>(
             why,
         })
     })
+}
+
+/// HOW A COMMAND'S RUN ENDED, for what the run says of the transactions
+/// that were sent while it ran ([`said_of_the_sent`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Run {
+    /// The command was answered.
+    Answered,
+    /// It failed, and its failure's words say nothing of a transaction.
+    Failed,
+    /// It ended at the hold: the failure's own words say what is known of
+    /// the transactions ([`driver::Driver::not_live`]).
+    AtTheHold,
+}
+
+/// Whether a command's failure is the end at the hold: a failure of the
+/// kind `not-live`.
+fn ended_at_the_hold(why: &anyhow::Error) -> bool {
+    across::is_kind(&format!("{why:#}"), psibase_client_plugin::kind::NOT_LIVE)
 }
 
 /// A COMMAND THAT FAILED, and the exit status its run ends in
@@ -1986,23 +2010,46 @@ fn test_sign_in(
 /// RAN (`known`), a line each, as they go to the error stream behind
 /// `psicl: `:
 ///   - one of the command's own was applied: the block the newest of
-///     them is in, which the node's reply named;
+///     them is in, which the node's reply named. WHERE THE COMMAND SENT
+///     SEVERAL: how many of how many were applied, after that block;
 ///   - one an app's plugin sent OF ITS OWN ACCORD was applied: the same,
-///     and that it was that app's (a line for each such app). It is not
-///     called the command's;
-///   - the command FAILED (`failed`) and the outcome of one is not known:
-///     that it is not, and to look before it is sent again.
-fn said_of_the_sent(known: &driver::Known, failed: bool) -> Vec<String> {
+///     and that it was that app's (a line for each such app; where
+///     several of that app's were, how many). It is not called the
+///     command's;
+///   - the command FAILED and the outcome of one is not known: that it
+///     is not (of how many, where several), and to look before sending
+///     again. NOT after an end at the hold ([`Run::AtTheHold`]): there
+///     the failure's own words say it, and it is said once.
+fn said_of_the_sent(known: &driver::Known, how: Run) -> Vec<String> {
     let mut lines = Vec::new();
     if let Some(block) = known.its_own() {
-        lines.push(applied_line(block));
+        let line = applied_line(block);
+        lines.push(match (known.applied_of_its_own(), known.sent) {
+            (_, 0 | 1) => line,
+            (applied, sent) => {
+                let said = driver::SOME_OF_THOSE_IT_SENT
+                    .replace("{applied}", &driver::was_or_were(applied))
+                    .replace("{sent}", &sent.to_string());
+                format!("{line}: {said}")
+            }
+        });
     }
     for (app, block) in known.of_their_own_accord() {
-        let whose = driver::SENT_OF_ITS_OWN_ACCORD.replace("{app}", app);
+        let whose = match known.applied_of(app) {
+            0 | 1 => driver::SENT_OF_ITS_OWN_ACCORD.to_string(),
+            several => {
+                driver::SEVERAL_SENT_OF_ITS_OWN_ACCORD.replace("{applied}", &several.to_string())
+            }
+        };
+        let whose = whose.replace("{app}", app);
         lines.push(format!("{}: {whose}", applied_line(block)));
     }
-    if failed && known.not_known > 0 {
-        lines.push(driver::A_RUNS_OUTCOME_NOT_KNOWN.to_string());
+    match (how, known.not_known) {
+        (Run::Answered | Run::AtTheHold, _) | (Run::Failed, 0) => {}
+        (Run::Failed, 1) => lines.push(driver::A_RUNS_OUTCOME_NOT_KNOWN.to_string()),
+        (Run::Failed, many) => {
+            lines.push(driver::A_RUNS_OUTCOMES_NOT_KNOWN.replace("{many}", &many.to_string()))
+        }
     }
     lines
 }
@@ -2036,10 +2083,16 @@ mod tests {
     /// command's own that was applied: its block, the newest. Of one an
     /// app's plugin sent of its own accord: its block, and that it was
     /// that app's; said for each app once, with that app's newest block.
-    /// That an outcome is not known: of a failed run only.
+    /// That an outcome is not known: of a failed run only, and NOT of one
+    /// that ended at the hold, whose own words say it. HOW MANY WENT IS
+    /// SAID WHERE IT WAS MORE THAN ONE: of the command's own, how many of
+    /// those it sent were applied; of an app's own accord and of unknown
+    /// outcomes, how many.
     /// THE FAULTS: the newest block of all said as the command's own; an
     /// app's own send said in the command's line; the not-known line said
-    /// of a run that was answered, or left out of one that failed.
+    /// of a run that was answered, left out of one that failed, or said
+    /// again after an end at the hold; and several said as one (the
+    /// command's own, an app's, the unknown outcomes).
     #[test]
     fn a_run_says_of_each_applied_transaction_whose_it_was_and_of_an_unknown_outcome_when_it_failed(
     ) {
@@ -2047,7 +2100,8 @@ mod tests {
         let shops = || Whose::OwnAccord("shop".to_string());
         let own = Known {
             applied: vec![(58, Whose::TheCommands)],
-            not_known: 0,
+            not_known: 1,
+            sent: 1,
         };
         let mixed = Known {
             applied: vec![
@@ -2057,32 +2111,29 @@ mod tests {
                 (63, shops()),
             ],
             not_known: 2,
+            sent: 3,
         };
-        let shops_line =
-            "applied in block 63: a transaction shop sent of its own accord while this command ran";
+        let one = "applied in block 58";
+        let of_three = "applied in block 58: of the 3 transactions this command sent, 1 was applied (the newest in this block)";
+        let shops_line = "applied in block 63: the newest of 2 applied transactions shop sent of its own accord while this command ran";
         let banks_line =
             "applied in block 61: a transaction bank sent of its own accord while this command ran";
         let not_known = "the outcome of a transaction sent while this command ran is not known: look before sending it again";
+        let two_not_known = "the outcomes of 2 transactions sent while this command ran are not known: look before sending them again";
+        let lines = |said: &[&str]| -> Vec<String> { said.iter().map(|s| s.to_string()).collect() };
         assert_eq!(
             (
-                said_of_the_sent(&own, true),
-                said_of_the_sent(&mixed, false),
-                said_of_the_sent(&mixed, true),
-                said_of_the_sent(&Known::default(), true)
+                said_of_the_sent(&own, Run::Failed),
+                said_of_the_sent(&own, Run::AtTheHold),
+                said_of_the_sent(&mixed, Run::Answered),
+                said_of_the_sent(&mixed, Run::Failed),
+                said_of_the_sent(&Known::default(), Run::Failed)
             ),
             (
-                vec!["applied in block 58".to_string()],
-                vec![
-                    "applied in block 58".to_string(),
-                    shops_line.to_string(),
-                    banks_line.to_string()
-                ],
-                vec![
-                    "applied in block 58".to_string(),
-                    shops_line.to_string(),
-                    banks_line.to_string(),
-                    not_known.to_string()
-                ],
+                lines(&[one, not_known]),
+                lines(&[one]),
+                lines(&[of_three, shops_line, banks_line]),
+                lines(&[of_three, shops_line, banks_line, two_not_known]),
                 Vec::new()
             )
         );

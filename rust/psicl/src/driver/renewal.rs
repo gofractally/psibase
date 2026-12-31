@@ -10471,9 +10471,10 @@ mod tests {
     // its way to the node, or from it, is waited for.
 
     /// What a command is told that ends because the updates of `apps` are
-    /// on hold and nothing is on its way.
+    /// on hold and nothing is on its way, as a run of one command is told
+    /// it (which these tests' commands are).
     fn told_not_live(apps: &str) -> String {
-        format!("not-live: updates of {apps} are on hold since a subscription came to nothing, and this command has no answer. The next command asks again, not sooner than the wait.")
+        format!("not-live: updates of {apps} are on hold since a subscription came to nothing, and this command has no answer. This run does not ask again; a new run asks again at once.")
     }
 
     /// What a command's call came to, with an error as its words.
@@ -10991,13 +10992,15 @@ mod tests {
     /// after the other: the node applies the first, and ends the
     /// connection of the second with no answer. The plugin says nothing
     /// more, nothing is owed, and the command ends at the hold: its words
-    /// say that the transaction it sent was applied AND that an outcome
-    /// is not known; the run says the block and that an outcome is not
-    /// known, writes the block down, and ends with the applied status.
-    /// Pushed twice.
+    /// say that ONE OF THE TWO it sent was applied AND that an outcome is
+    /// not known; the run says the block, with how many of the two were
+    /// applied, writes the block down, and ends with the applied status.
+    /// THE UNKNOWN OUTCOME IS SAID ONCE: by the words, and not again in a
+    /// line of the run's. Pushed twice.
     /// THE FAULTS: the unknown outcome put before the applied one (its
-    /// status); the unknown outcome left out of the words, or of what
-    /// the run says, where one was applied.
+    /// status); the unknown outcome left out of the words where one was
+    /// applied; "the transaction" said where two went; and the unknown
+    /// outcome said again by the run after the words said it.
     #[tokio::test]
     async fn a_failed_command_with_one_applied_and_one_unknown_ends_as_applied_and_says_both() {
         let takes = Takes::of(&[GIVEN]);
@@ -11008,9 +11011,9 @@ mod tests {
         let does = PAYS_TWICE | SUBSCRIBES;
         let run = a_run_of(&mut driver, &home, &mut played, &said, does).await;
         let mut words = told_not_live("shop");
-        words.push_str(" The transaction this command sent was applied.");
+        words.push_str(" Of the 2 transactions this command sent, 1 was applied.");
         words.push_str(" The outcome of a transaction sent while this command ran is not known: look before sending it again.");
-        let said = [APPLIED_IN_70, NO_WORD_OF_ONE];
+        let said = ["applied in block 70: of the 2 transactions this command sent, 1 was applied (the newest in this block)"];
         let failed = ended(Err(words), Some(status::APPLIED), &said, 70);
         assert_eq!((run, pushes(&played.lines)), (failed, 2));
     }

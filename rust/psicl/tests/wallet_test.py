@@ -1593,7 +1593,7 @@ def v2_key_types(alice):
 def c7_refused(alice):
     print('C7: a query the node refuses is said, not waited on forever; the plugin\'s next one is held for the person\'s next moment in the app, and no timer asks for it')
     env = alice.env
-    HELD = 'tokens: its subscription is held until the person\'s next moment in it'
+    HELD = 'tokens: its subscription is held until a moment in it that comes after the wait'
     PASSED = 'tokens: its held subscription is passed on'
 
     def held(count):

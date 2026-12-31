@@ -1145,20 +1145,64 @@ const HELD_REASON: &str = "updates are on hold: act here after a short wait";
 /// nothing is on its way that could bring its answer
 /// ([`Driver::not_live`]), after the kind every such end has
 /// ([`kind::NOT_LIVE`]: the words begin `not-live: `): which apps' updates
-/// are on hold, why, and that the next command asks again. `{apps}`: the
-/// apps whose held subscriptions are that command's own.
-const AT_THE_HOLD: &str = "updates of {apps} are on hold since a subscription came to nothing, and this command has no answer. The next command asks again, not sooner than the wait.";
+/// are on hold and why. `{apps}`: the apps whose held subscriptions are
+/// that command's own.
+const AT_THE_HOLD: &str = "updates of {apps} are on hold since a subscription came to nothing, and this command has no answer.";
 
-/// And after it, what is known of the transactions that were sent while
-/// that command ran ([`Known`]), so that nobody sends one again that was
-/// applied, each in the sentence that is true of whose it was
-/// ([`Whose`]): that one of the command's own was applied; that one
-/// `{app}` sent of its own accord was; and that the outcome of one is not
-/// known.
+/// And then WHO ASKS AGAIN, which is not the same in the two places these
+/// words show ([`Driver::who_asks_again`]):
+///   - a run of ONE command (`psicl call`, `psicl <app> <command>`,
+///     `psicl send` to another network) ends with it, and what holds the
+///     subscription ends with the run: nothing there promises a wait;
+///   - in a SESSION the hold stands for the commands after this one, and
+///     a command passes on only when the wait is over. `{wait}`: what is
+///     left of it now, in whole seconds, rounded up ([`seconds_said`]);
+///     where nothing is left, the next command is one that asks.
+const A_NEW_RUN_ASKS: &str = " This run does not ask again; a new run asks again at once.";
+const A_LATER_COMMAND_ASKS: &str = " A command sent in {wait} or later asks again.";
+const THE_NEXT_COMMAND_ASKS: &str = " The next command asks again.";
+
+/// WHAT SUCH A COMMAND IS TOLD IN THEIR PLACE WHERE NOBODY IS SIGNED IN and
+/// the node knows this client as a guest: nothing of a service is followed
+/// for a guest, its plugin's subscription was failed as not signed in, and
+/// the next command's is failed the same. So nothing "asks again": signing
+/// in comes first. The same in a session and in a run of one command.
+const NOBODY_IS_SIGNED_IN: &str = "nobody is signed in, so updates of {apps} are not followed, and this command has no answer. Sign in first.";
+
+/// And after either, what is known of the transactions that were sent
+/// while that command ran ([`Known`]), so that nobody sends one again that
+/// was applied, each in the sentence that is true of whose it was
+/// ([`Whose`]) AND OF HOW MANY WENT ([`Known::said_at_the_hold`]):
+///   - the command sent one, and it was applied; it sent several
+///     (`{sent}`), and `{applied}` of them were;
+///   - `{app}` sent one of its own accord that was applied; several
+///     (`{applied}`) of those it sent were;
+///   - the outcome of one is not known; of several (`{many}`).
 const APPLIED_ALL_THE_SAME: &str = " The transaction this command sent was applied.";
+const SOME_OF_ITS_OWN_APPLIED: &str =
+    " Of the {sent} transactions this command sent, {applied} applied.";
 const APPLIED_OF_ITS_OWN_ACCORD: &str =
     " A transaction {app} sent of its own accord while this command ran was applied.";
+const SEVERAL_OF_ITS_OWN_ACCORD: &str =
+    " {applied} transactions {app} sent of its own accord while this command ran were applied.";
 const OUTCOME_NOT_KNOWN: &str = " The outcome of a transaction sent while this command ran is not known: look before sending it again.";
+const OUTCOMES_NOT_KNOWN: &str = " The outcomes of {many} transactions sent while this command ran are not known: look before sending them again.";
+
+/// A length of time as the words above name it: whole seconds.
+fn seconds_said(seconds: u64) -> String {
+    match seconds {
+        1 => "1 second".to_string(),
+        many => format!("{many} seconds"),
+    }
+}
+
+/// "1 was" and "3 were": how many of several, with its verb.
+pub fn was_or_were(many: usize) -> String {
+    match many {
+        1 => "1 was".to_string(),
+        many => format!("{many} were"),
+    }
+}
 
 /// What a command's run says on its error stream of a transaction that
 /// was applied and was not the command's own (`main.rs`), after the block
@@ -1166,9 +1210,21 @@ const OUTCOME_NOT_KNOWN: &str = " The outcome of a transaction sent while this c
 pub const SENT_OF_ITS_OWN_ACCORD: &str =
     "a transaction {app} sent of its own accord while this command ran";
 
+/// The same where SEVERAL of that app's were applied (`{applied}`): the
+/// block is the newest's.
+pub const SEVERAL_SENT_OF_ITS_OWN_ACCORD: &str =
+    "the newest of {applied} applied transactions {app} sent of its own accord while this command ran";
+
+/// What it says after the block of the command's own where THE COMMAND
+/// SENT SEVERAL (`{sent}`): how many of them were applied (`{applied}`:
+/// [`was_or_were`]), and that the block is the newest's.
+pub const SOME_OF_THOSE_IT_SENT: &str =
+    "of the {sent} transactions this command sent, {applied} applied (the newest in this block)";
+
 /// And what a FAILED run says there where the outcome of one is not
-/// known.
+/// known, and of several (`{many}`).
 pub const A_RUNS_OUTCOME_NOT_KNOWN: &str = "the outcome of a transaction sent while this command ran is not known: look before sending it again";
+pub const A_RUNS_OUTCOMES_NOT_KNOWN: &str = "the outcomes of {many} transactions sent while this command ran are not known: look before sending them again";
 
 /// HOW A FAILED RUN OF A COMMAND ENDS (`psicl call`, `psicl <app>
 /// <command>`): this process's exit status, by what is known of the
@@ -1227,6 +1283,9 @@ struct SentMeanwhile {
     asked: Vec<(u64, Whose)>,
     /// Those of them that were signed and pushed and have no answer yet.
     at_the_node: Vec<u64>,
+    /// How many of the command's own were signed and pushed, whatever
+    /// became of each.
+    sent: usize,
     /// Those that were applied, in the order their answers came: the
     /// block each is in, and whose it is.
     applied: Vec<(u32, Whose)>,
@@ -1244,8 +1303,11 @@ impl SentMeanwhile {
     /// The transaction of the call `id` was signed and is pushed: from
     /// here its outcome is not known until its answer comes.
     fn pushed(&mut self, id: u64) {
-        let asked = self.asked.iter().any(|(asked, _)| *asked == id);
-        if asked && !self.at_the_node.contains(&id) {
+        let Some((_, whose)) = self.asked.iter().find(|(asked, _)| *asked == id) else {
+            return;
+        };
+        if !self.at_the_node.contains(&id) {
+            self.sent += usize::from(*whose == Whose::TheCommands);
             self.at_the_node.push(id);
         }
     }
@@ -1272,6 +1334,7 @@ impl SentMeanwhile {
         Known {
             applied: self.applied.clone(),
             not_known: self.no_word + self.at_the_node.len(),
+            sent: self.sent,
         }
     }
 }
@@ -1287,6 +1350,9 @@ pub struct Known {
     /// How many have AN OUTCOME THAT IS NOT KNOWN: answered with no word
     /// of what became of it, or pushed and not answered.
     pub not_known: usize,
+    /// How many THE COMMAND SENT ITSELF (signed and pushed), whatever
+    /// became of each: what "one of two" is counted against.
+    pub sent: usize,
 }
 
 impl Known {
@@ -1330,20 +1396,46 @@ impl Known {
         apps
     }
 
+    /// How many OF THE COMMAND'S OWN were applied.
+    pub fn applied_of_its_own(&self) -> usize {
+        let own = |(_, whose): &&(u32, Whose)| *whose == Whose::TheCommands;
+        self.applied.iter().filter(own).count()
+    }
+
+    /// How many that `app` sent OF ITS OWN ACCORD were applied.
+    pub fn applied_of(&self, app: &str) -> usize {
+        let its = |(_, whose): &&(u32, Whose)| matches!(whose, Whose::OwnAccord(of) if of == app);
+        self.applied.iter().filter(its).count()
+    }
+
     /// WHAT THE WORDS OF AN END AT THE HOLD SAY OF IT, after their own
     /// sentences ([`AT_THE_HOLD`]): nothing; that one of the command's own
-    /// was applied; of each app, that one it sent of its own accord was;
-    /// and that an outcome is not known. Each where it is so.
+    /// was applied, or how many of those it sent; of each app, that one it
+    /// sent of its own accord was, or how many; and that an outcome is not
+    /// known, or of how many. Each where it is so. NO SENTENCE SAYS "THE
+    /// TRANSACTION" WHERE THE COMMAND SENT TWO.
     fn said_at_the_hold(&self) -> String {
         let mut said = String::new();
-        if self.its_own().is_some() {
-            said.push_str(APPLIED_ALL_THE_SAME);
+        match (self.applied_of_its_own(), self.sent) {
+            (0, _) => {}
+            (_, 0 | 1) => said.push_str(APPLIED_ALL_THE_SAME),
+            (applied, sent) => said.push_str(
+                &SOME_OF_ITS_OWN_APPLIED
+                    .replace("{sent}", &sent.to_string())
+                    .replace("{applied}", &was_or_were(applied)),
+            ),
         }
         for (app, _) in self.of_their_own_accord() {
-            said.push_str(&APPLIED_OF_ITS_OWN_ACCORD.replace("{app}", app));
+            let words = match self.applied_of(app) {
+                0 | 1 => APPLIED_OF_ITS_OWN_ACCORD.to_string(),
+                several => SEVERAL_OF_ITS_OWN_ACCORD.replace("{applied}", &several.to_string()),
+            };
+            said.push_str(&words.replace("{app}", app));
         }
-        if self.not_known > 0 {
-            said.push_str(OUTCOME_NOT_KNOWN);
+        match self.not_known {
+            0 => {}
+            1 => said.push_str(OUTCOME_NOT_KNOWN),
+            many => said.push_str(&OUTCOMES_NOT_KNOWN.replace("{many}", &many.to_string())),
         }
         said
     }
@@ -1966,6 +2058,11 @@ pub struct Driver {
     /// The transactions that were sent while the command of this run ran,
     /// and what became of each ([`SentMeanwhile`], [`Driver::known`]).
     sent_meanwhile: SentMeanwhile,
+    /// Whether THIS RUN IS A SESSION: commands come one after another in
+    /// it (each begins with [`Driver::new_command`]), so what is held
+    /// when one ends is still held for the next. False in a run of one
+    /// command, which ends with it.
+    in_a_session: bool,
     pub head: Option<Head>,
     tables: HashMap<String, Tables>,
     /// The files the user chose, by app: what a plugin may read or write
@@ -2902,6 +2999,7 @@ impl Driver {
             connects: false,
             command: None,
             sent_meanwhile: SentMeanwhile::default(),
+            in_a_session: false,
             head: None,
             tables: HashMap::new(),
             grants: crate::files::Grants::default(),
@@ -4050,8 +4148,10 @@ impl Driver {
                 // nothing meanwhile.
                 let asks: Asks = (a.request.content_type.clone(), a.request.body.clone());
                 if self.passing != Some(id) && self.held_now(&call.app, &asks) {
+                    // (As the bar says it, [`HELD_REASON`]: a moment inside
+                    // the wait passes nothing on.)
                     crate::dev_log(&format!(
-                        "{}: its subscription is held until the person's next moment in it",
+                        "{}: its subscription is held until a moment in it that comes after the wait",
                         call.app
                     ));
                     self.held.insert(id, (call.clone(), door));
@@ -4061,7 +4161,7 @@ impl Driver {
                     self.held_unsent(id);
                     return Ok(());
                 }
-                if self.user.is_empty() && self.node.token.is_some() {
+                if self.a_guest() {
                     // Nobody is signed in and the node knows this client as
                     // a guest: such a node tells a guest of blocks and
                     // nothing more, and CLOSES the socket of one that asks
@@ -4997,6 +5097,11 @@ impl Driver {
     //     and the one query the compile step fails, and counts, is a
     //     question about the schema. (In both, text the schema held
     //     lacks goes on as text.)
+    //   - A subscription its plugin LET GO OF WHILE IT WAS MADE READY
+    //     counts nothing, whatever the request for its door comes to:
+    //     only one whose asker still waits is counted (`renewal`:
+    //     `not_answered`). There the compile step's failure is counted
+    //     whether or not anybody still waits for that call.
     //   - A guest's is failed and counted only where the client holds a
     //     token of the node's ([`Driver::plugin_call`]: `subscribe`);
     //     there whenever nobody is signed in.
@@ -5325,7 +5430,9 @@ impl Driver {
     ///     ([`Driver::tell_view`]);
     ///   - a command of this run that stands in for the app's view and
     ///     calls its plugin (`psicl <app> <command>`, `psicl call`, a line
-    ///     of `psicl session`: `crate::reflect`).
+    ///     of `psicl session`, and `psicl send` to another network, which
+    ///     calls the plugin of the app that carries it there:
+    ///     `crate::reflect`).
     /// Every other call of a plugin's is none, whatever it asks, and so is
     /// every other one of a view's (a tick, an event of its plugin's). So
     /// a moment is not always a person's act: THE WAIT BOUNDS WHAT ANY OF
@@ -5528,10 +5635,18 @@ impl Driver {
         if owed {
             return None;
         }
-        let mut words = failure(
-            kind::NOT_LIVE,
-            AT_THE_HOLD.replace("{apps}", &apps.join(", ")),
-        );
+        // WHY, AND WHO ASKS AGAIN. A guest's is not asked again by anybody:
+        // signing in comes first.
+        let named = apps.join(", ");
+        let said = if self.a_guest() {
+            NOBODY_IS_SIGNED_IN.replace("{apps}", &named)
+        } else {
+            let wait = apps.iter().map(|app| self.wait_of(app)).max().unwrap_or(0);
+            let mut said = AT_THE_HOLD.replace("{apps}", &named);
+            said.push_str(&self.who_asks_again(wait));
+            said
+        };
+        let mut words = failure(kind::NOT_LIVE, said);
         words.push_str(&self.known().said_at_the_hold());
         // (It ends here: no command waits any more.)
         self.command_over(root);
@@ -5571,9 +5686,39 @@ impl Driver {
     /// A NEW COMMAND OF THIS RUN BEGINS (a `call` line of a session): what
     /// was sent while the one before it ran is that one's, and the record
     /// begins anew ([`SentMeanwhile`]). A one-shot run never calls this:
-    /// it has one command.
+    /// it has one command. So this is also how the driver knows that the
+    /// run is a session, where another command may follow this one
+    /// ([`Driver::who_asks_again`]).
     pub fn new_command(&mut self) {
         self.sent_meanwhile = SentMeanwhile::default();
+        self.in_a_session = true;
+    }
+
+    /// WHO ASKS AGAIN for the apps a command ended at the hold for, as
+    /// that command is told ([`AT_THE_HOLD`]). `wait`: the longest of what
+    /// is left of those apps' waits now, in milliseconds
+    /// ([`Driver::wait_of`]): a command that comes when that is over is a
+    /// moment that passes every one of them on.
+    ///   - A RUN OF ONE COMMAND ends here, and the record of what came to
+    ///     nothing is this process's: a new run has none and asks at once.
+    ///     No wait is named, for none is kept.
+    ///   - IN A SESSION the wait is named as it is now, in whole seconds
+    ///     rounded up: a command at that time or later asks again. Where
+    ///     nothing is left of it, the next command does.
+    fn who_asks_again(&self, wait: u64) -> String {
+        match (self.in_a_session, wait.div_ceil(1000)) {
+            (false, _) => A_NEW_RUN_ASKS.to_string(),
+            (true, 0) => THE_NEXT_COMMAND_ASKS.to_string(),
+            (true, seconds) => A_LATER_COMMAND_ASKS.replace("{wait}", &seconds_said(seconds)),
+        }
+    }
+
+    /// WHETHER THIS CLIENT IS A GUEST TO THE NODE: nobody is signed in, and
+    /// the node gave it a token all the same. A service's subscription of
+    /// such a client is failed here as not signed in, each time
+    /// ([`Driver::plugin_call`]: `subscribe`).
+    fn a_guest(&self) -> bool {
+        self.user.is_empty() && self.node.token.is_some()
     }
 
     /// WHAT IS KNOWN NOW OF THE TRANSACTIONS THAT WERE SENT WHILE THE
@@ -10572,10 +10717,14 @@ pub(crate) mod tests {
     /// NO WORD of what became of it, its outcome stays not known.
     /// Answered as NOT APPLIED it is neither. An answer for one that is
     /// not in the record, and a second answer for one that has its own,
-    /// change nothing.
+    /// change nothing. HOW MANY THE COMMAND SENT ITSELF grows with each
+    /// of its own that is pushed, whatever becomes of it, and with no
+    /// other: not with one a plugin sent of its own accord, not with one
+    /// that is not in the record.
     /// THE FAULTS: one that is pushed and not answered not counted; one
     /// with no word not counted; one known not to be applied counted as
-    /// not known; an answer taken for one that was never pushed here.
+    /// not known; an answer taken for one that was never pushed here; and
+    /// every push counted as one the command sent.
     #[test]
     fn what_is_known_of_the_sent_is_what_was_applied_and_what_has_no_word_or_no_answer() {
         let shops = || Whose::OwnAccord("shop".to_string());
@@ -10604,21 +10753,91 @@ pub(crate) mod tests {
         sent.ended(1, Some(72), false);
         known.push(sent.known());
         let applied = vec![(70, Whose::TheCommands)];
-        let with = |applied: &[(u32, Whose)], not_known| Known {
+        let with = |applied: &[(u32, Whose)], not_known, sent| Known {
             applied: applied.to_vec(),
             not_known,
+            sent,
         };
         assert_eq!(
             known,
             [
-                with(&[], 0),
-                with(&[], 1),
-                with(&applied, 0),
-                with(&applied, 1),
-                with(&applied, 1),
-                with(&applied, 2),
-                with(&applied, 2)
+                with(&[], 0, 0),
+                with(&[], 1, 1),
+                with(&applied, 0, 1),
+                with(&applied, 1, 1),
+                with(&applied, 1, 2),
+                with(&applied, 2, 3),
+                with(&applied, 2, 3)
             ]
+        );
+    }
+
+    /// WHAT AN END AT THE HOLD SAYS OF THE TRANSACTIONS, BY HOW MANY WENT.
+    /// Nothing where none was applied and no outcome is unknown. "The
+    /// transaction this command sent" ONLY WHERE IT SENT ONE; where it
+    /// sent several, how many of how many were applied. Of an app's own
+    /// accord: one, or how many. An outcome that is not known: of one,
+    /// or of how many.
+    /// THE FAULTS: "the transaction" said where the command sent two;
+    /// several of an app's own said as one; several unknown outcomes said
+    /// as one.
+    #[test]
+    fn an_end_at_the_hold_says_how_many_of_the_transactions_that_went_were_applied() {
+        let own = |block| (block, Whose::TheCommands);
+        let shops = |block| (block, Whose::OwnAccord("shop".to_string()));
+        let said = |applied: &[(u32, Whose)], not_known, sent| {
+            let known = Known {
+                applied: applied.to_vec(),
+                not_known,
+                sent,
+            };
+            known.said_at_the_hold()
+        };
+        assert_eq!(
+            [
+                said(&[], 0, 2),
+                said(&[own(70)], 0, 1),
+                said(&[own(70)], 0, 2),
+                said(&[own(70), shops(71), own(72)], 1, 3),
+                said(&[shops(70), shops(71)], 2, 2),
+            ],
+            [
+                "",
+                " The transaction this command sent was applied.",
+                " Of the 2 transactions this command sent, 1 was applied.",
+                " Of the 3 transactions this command sent, 2 were applied. A transaction shop sent of its own accord while this command ran was applied. The outcome of a transaction sent while this command ran is not known: look before sending it again.",
+                " 2 transactions shop sent of its own accord while this command ran were applied. The outcomes of 2 transactions sent while this command ran are not known: look before sending them again.",
+            ]
+        );
+    }
+
+    /// WHO ASKS AGAIN, AS A COMMAND THAT ENDED AT THE HOLD IS TOLD. A run
+    /// of one command names no wait, whatever is left of one: the run
+    /// does not ask again, and a new run asks at once. A session (a
+    /// command of its began) names what is left of the wait IN WHOLE
+    /// SECONDS, ROUNDED UP: a millisecond left is "1 second", 1001 are "2
+    /// seconds"; and where nothing is left, the next command asks.
+    /// THE FAULTS: what is left rounded down; "1 seconds"; and a session
+    /// told as a run of one command is.
+    #[test]
+    fn a_run_of_one_command_names_no_wait_and_a_session_names_what_is_left_in_whole_seconds() {
+        let mut m = Live::of("who-asks-again", "alice", false);
+        let one_run = [0, 1500].map(|left| m.driver.who_asks_again(left));
+        m.driver.new_command();
+        let session = [0, 1, 1000, 1001, 60_000].map(|left| m.driver.who_asks_again(left));
+        let a_new_run = " This run does not ask again; a new run asks again at once.";
+        assert_eq!(
+            (one_run, session),
+            (
+                [a_new_run.to_string(), a_new_run.to_string()],
+                [
+                    " The next command asks again.".to_string(),
+                    " A command sent in 1 second or later asks again.".to_string(),
+                    " A command sent in 1 second or later asks again.".to_string(),
+                    " A command sent in 2 seconds or later asks again.".to_string(),
+                    " A command sent in 60 seconds or later asks again.".to_string(),
+                ]
+            )
         );
     }
 
@@ -10634,6 +10853,7 @@ pub(crate) mod tests {
             let known = Known {
                 applied: applied.to_vec(),
                 not_known,
+                sent: 0,
             };
             known.failed_status()
         };
@@ -15431,6 +15651,15 @@ pub(crate) mod tests {
                 number: 100,
                 _home: home,
             }
+        }
+
+        /// The node knows this client as a guest: it gave it a token, and
+        /// nobody is signed in ([`Live::of`] with no user).
+        pub(crate) fn known_as_a_guest(&mut self) {
+            self.driver
+                .node
+                .token
+                .set(Some("a guest's token".to_string()));
         }
 
         /// The plugin's request to subscribe to `query`, as its `number`.
