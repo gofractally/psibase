@@ -97,6 +97,32 @@ const replyTo = (id: string): Promise<Reply> =>
 /** What the worker was told of requests (not of where the frame is, which it is told once as it is made). */
 const forwarded = () => told.filter((t) => typeof t.message.id === "string");
 
+/**
+ * THE PASSKEY OPERATIONS' STAND-IN IS LEFT WHERE THE FRAME'S PAGE FINDS IT, as their script leaves the operations
+ * there once it has loaded (passkey/ops-entry.ts): before the page is loaded for most cases here, and by a script's
+ * stand-in for a case that has the page load it.
+ */
+const leaveOps = () => {
+    const ops = {
+        PasskeyError: DoorError,
+        passkeyOp: (request: unknown) => {
+            door.push(request);
+            return doorAnswers(request);
+        },
+        signedOutHere: (account: string) => {
+            signedOut.push(account);
+            return signsOut(account);
+        },
+    };
+    Object.defineProperty(globalThis, "vaultPasskeyOps", {
+        configurable: true,
+        get: () => {
+            sought += 1;
+            return ops;
+        },
+    });
+};
+
 beforeEach(() => {
     said = [];
     told = [];
@@ -137,24 +163,7 @@ beforeEach(() => {
     );
     // (What frame.ts loads by its address when the passkey door is first asked: passkey/ops-entry.ts.)
     sought = 0;
-    const ops = {
-        PasskeyError: DoorError,
-        passkeyOp: (request: unknown) => {
-            door.push(request);
-            return doorAnswers(request);
-        },
-        signedOutHere: (account: string) => {
-            signedOut.push(account);
-            return signsOut(account);
-        },
-    };
-    Object.defineProperty(globalThis, "vaultPasskeyOps", {
-        configurable: true,
-        get: () => {
-            sought += 1;
-            return ops;
-        },
-    });
+    leaveOps();
 });
 afterEach(() => {
     delete (globalThis as { vaultPasskeyOps?: unknown }).vaultPasskeyOps;
@@ -510,8 +519,8 @@ describe("NO REQUEST IS LEFT WITHOUT AN ANSWER where the worker fails or the pas
         ],
         ["the script loads and leaves no operations", () => ({})],
     ];
-    /** The frame's page, loaded where the passkey operations are not there yet and their script is `script`. */
-    const loadWithout = async (script: () => Record<string, unknown>) => {
+    /** The frame's page, loaded where the passkey operations are not there yet and their script is `script` (which may take its time to load). */
+    const loadWithout = async (script: () => Record<string, unknown> | Promise<Record<string, unknown>>) => {
         delete (globalThis as { vaultPasskeyOps?: unknown }).vaultPasskeyOps;
         vi.doMock("/passkey-ops.js", script);
         await load();
@@ -534,10 +543,11 @@ describe("NO REQUEST IS LEFT WITHOUT AN ANSWER where the worker fails or the pas
         await vi.waitFor(() => expect(repliesTo("2")).toEqual([failed("2", OPS_FAILED)]));
     });
 
-    describe("THE DOCK'S SIGN-OUT AS AN ACCOUNT, WITH THE WORKER FAILED: the frame's page signs the account out of this place itself, by the passkey operations' script (keystore.ts `signedOutHere`), and the request is answered once that has ended", () => {
+    describe("THE DOCK'S SIGN-OUT AS AN ACCOUNT, WITH THE WORKER FAILED: the frame's page signs the account out of this place itself, by the passkey operations' script (keystore.ts `signedOutHere`), and the request is answered `failed` in the worker's words: ONCE THAT HAS ENDED where the script is in the page already, and AT ONCE where it is not", () => {
         const LEFT = { op: "ks/left", app: "home", account: "bob" };
+        const NOT_TAKEN_AWAY = "vault: bob was signed out of the dock with the worker failed, and what is kept here for it was not taken away:";
 
-        it("the account's epoch is raised and the page has the account signed out; NO ANSWER IS POSTED WHILE THAT RUNS, and the worker is handed nothing; once it has ended the request is answered `failed` in the worker's words, once", async () => {
+        it("THE SCRIPT IS IN THE PAGE ALREADY: the account's epoch is raised and the page has the account signed out; NO ANSWER IS POSTED WHILE THAT RUNS, and the worker is handed nothing; once it has ended the request is answered `failed` in the worker's words, once", async () => {
             jar.rewrite("__Host-VE-bob", "3");
             await load({ top: false, ancestors: [SUPERVISOR, HOME] });
             workerFails(FAILURE);
@@ -550,7 +560,7 @@ describe("NO REQUEST IS LEFT WITHOUT AN ANSWER where the worker fails or the pas
             await vi.waitFor(() => expect(repliesTo("1")).toEqual([failed("1", WORKER_FAILED)]));
         });
 
-        it("THE SIGNING OUT FAILS (the store's own failure): the request is answered the same, in the same words, which repeat nothing of the failure", async () => {
+        it("THE SCRIPT IS IN THE PAGE ALREADY, AND THE SIGNING OUT FAILS (the store's own failure): the request is answered the same, in the same words, which repeat nothing of the failure", async () => {
             await load({ top: false, ancestors: [SUPERVISOR, HOME] });
             workerFails(FAILURE);
             signsOut = async () => {
@@ -560,11 +570,31 @@ describe("NO REQUEST IS LEFT WITHOUT AN ANSWER where the worker fails or the pas
             await vi.waitFor(() => expect(repliesTo("1")).toEqual([failed("1", WORKER_FAILED)]));
         });
 
-        it.each(NOT_LOADING)("THE PASSKEY OPERATIONS, %s: the request is answered the same, in the same words", async (_what, script) => {
+        it("THE SCRIPT IS NOT IN THE PAGE YET: THE REQUEST IS ANSWERED AT ONCE, while the script's load is still open and nobody is signed out here yet; the account's epoch is raised by then. ONCE THE LOAD HAS ENDED the page has the account signed out, and the request still has its one answer", async () => {
+            jar.rewrite("__Host-VE-bob", "3");
+            let loads: () => void = () => undefined;
+            const open = new Promise<void>((done) => (loads = done));
+            await loadWithout(async () => {
+                await open;
+                leaveOps();
+                return {};
+            });
+            workerFails(FAILURE);
+            hand("1", "host", LEFT);
+            expect({ epoch: jar.value("__Host-VE-bob"), replies: repliesTo("1"), signedOut, handed: forwarded().map((t) => t.message.id) }).toEqual({ epoch: "4", replies: [failed("1", WORKER_FAILED)], signedOut: [], handed: [] });
+            loads();
+            await vi.waitFor(() => expect(signedOut).toEqual(["bob"]));
+            expect(repliesTo("1")).toEqual([failed("1", WORKER_FAILED)]);
+        });
+
+        it.each(NOT_LOADING)("THE SCRIPT IS NOT IN THE PAGE YET, AND %s: the request is answered at once, in the same words; that nothing was taken away is warned of once, by the account's name, and thrown at nobody", async (_what, script) => {
+            const warned = vi.spyOn(console, "warn").mockImplementation(() => undefined);
             await loadWithout(script);
             workerFails(FAILURE);
             hand("1", "host", LEFT);
-            await vi.waitFor(() => expect(repliesTo("1")).toEqual([failed("1", WORKER_FAILED)]));
+            expect(repliesTo("1")).toEqual([failed("1", WORKER_FAILED)]);
+            await vi.waitFor(() => expect(warned.mock.calls.map((call) => call[0])).toEqual([NOT_TAKEN_AWAY]));
+            expect(repliesTo("1")).toEqual([failed("1", WORKER_FAILED)]);
         });
 
         it("FOR NO OTHER REQUEST: another app's Log out that names an account, the dock's that names nobody and a request to sign are each answered at once, and the passkey operations are not looked for", async () => {
@@ -584,14 +614,19 @@ describe("NO REQUEST IS LEFT WITHOUT AN ANSWER where the worker fails or the pas
             expect({ handed: forwarded().map((t) => t.message.id), sought }).toEqual({ handed: ["1"], sought: 0 });
         });
 
-        it("WITH THE OPERATIONS' OWN SCRIPT, over a store that keeps the account's signing key: once the request is answered the key's record is in the store no longer, and the key store answers a request to sign with that key as it does where no key is kept", async () => {
+        it("WITH THE OPERATIONS' OWN SCRIPT, which the page loads for this sign-out, over a store that keeps the account's signing key: the request is answered at once, and once the script has run the key's record is in the store no longer, and the key store answers a request to sign with that key as it does where no key is kept", async () => {
             const kept: Stored = new Map();
             vi.stubGlobal("indexedDB", fakeIndexedDB(kept));
             vi.stubGlobal("fetch", async () => new Response(JSON.stringify(bytesToHex(new Uint8Array(32).fill(7)))));
-            // (The script itself, where the page loads it by its address: it leaves the operations where the page finds them.)
+            // (The script itself, where the page loads it by its address: it leaves the operations where the page finds
+            // them. What signs the account out is the script's own; that it has ended, whole, is noted here.)
             delete (globalThis as { vaultPasskeyOps?: unknown }).vaultPasskeyOps;
+            let ended = false;
             vi.doMock("/passkey-ops.js", async () => {
                 await import("./passkey/ops-entry");
+                const left = (globalThis as unknown as { vaultPasskeyOps: { signedOutHere: (account: string) => Promise<void> } }).vaultPasskeyOps;
+                const own = left.signedOutHere;
+                left.signedOutHere = (account) => own(account).finally(() => void (ended = true));
                 return {};
             });
             jar.rewrite("__Host-VE-bob", "3");
@@ -611,8 +646,9 @@ describe("NO REQUEST IS LEFT WITHOUT AN ANSWER where the worker fails or the pas
             expect({ keys: keys(), signs: await signs() }, "before the sign-out").toEqual({ keys: 1, signs: "signed" });
             workerFails(FAILURE);
             hand("1", "host", LEFT);
-            await vi.waitFor(() => expect(repliesTo("1")).toEqual([failed("1", WORKER_FAILED)]));
-            expect({ keys: keys(), signs: await signs() }).toEqual({ keys: 0, signs: "no-key" });
+            expect({ replies: repliesTo("1"), keys: keys(), ended }).toEqual({ replies: [failed("1", WORKER_FAILED)], keys: 1, ended: false });
+            await vi.waitFor(() => expect(ended).toBe(true));
+            expect({ replies: repliesTo("1"), keys: keys(), signs: await signs() }).toEqual({ replies: [failed("1", WORKER_FAILED)], keys: 0, signs: "no-key" });
         });
     });
 });

@@ -51,11 +51,13 @@ const post = (message: { type: string; id?: unknown } & Record<string, unknown>)
 /** A request that is answered `failed` by this page itself, in words of its own that repeat nothing of the request. */
 const failed = (id: string, message: string) => post({ type: "vault-reply", id, ok: false, code: "failed", message });
 
+/** The passkey operations where their script is in this page already (it leaves them here: passkey/ops-entry.ts); nothing where it is not. */
+const opsInPage = (): PasskeyOps | undefined => (globalThis as unknown as { vaultPasskeyOps?: PasskeyOps }).vaultPasskeyOps;
+
 /** Loaded by its address, not through the bundler: see passkey/ops-entry.ts. FAILS where the script does not load, and where it loads and leaves no operations. */
 const passkeyOps = async (): Promise<PasskeyOps> => {
-    const there = () => (globalThis as unknown as { vaultPasskeyOps?: PasskeyOps }).vaultPasskeyOps;
-    if (!there()) await import(/* @vite-ignore */ PASSKEY_OPS);
-    const ops = there();
+    if (!opsInPage()) await import(/* @vite-ignore */ PASSKEY_OPS);
+    const ops = opsInPage();
     if (!ops) throw new Error("the passkey operations are not there");
     return ops;
 };
@@ -72,8 +74,8 @@ core.postMessage({ place: here(), epochs: epochs() });
  * MOMENT, and each that comes after is answered so at once and is not handed to it: none is left for Supervisor to
  * wait out. What the worker says after that is for a request that has its answer, and is not passed on.
  *
- * ONE REQUEST THAT COMES AFTER IS NOT ANSWERED AT ONCE: the dock's sign-out as an account, which this page then does
- * itself and answers in the same words once it has (the listener below).
+ * ONE REQUEST THAT COMES AFTER HAS MORE DONE FOR IT: the dock's sign-out as an account, which this page then does
+ * itself, and answers in the same words (`signedOutByPage`).
  */
 const held = new Set<string>();
 let workerFailed = false;
@@ -82,6 +84,43 @@ core.onerror = () => {
     workerFailed = true;
     for (const id of held) failed(id, WORKER_FAILED);
     held.clear();
+};
+
+/**
+ * THE DOCK'S SIGN-OUT AS `account`, DONE BY THIS PAGE ITSELF for the request `id`, the worker having failed. WHAT THE
+ * WORKER TAKES AWAY FOR THAT SIGN-OUT, THIS PAGE TAKES AWAY: the account's signing key kept here and its grants, and
+ * its vault here is locked (keystore.ts `signedOutHere`, the one place either sign-out does it). By the passkey
+ * operations' script, as the sign-in page's sign-out runs the same in a page (`pk/forget-account`): this script holds
+ * none of it. Nothing else takes them away before a page of the vault next starts (`forgetStaleKeys`).
+ *
+ * THE ANSWER IS THE ONE EVERY REQUEST HAS WITH THE WORKER FAILED, in the same words, whatever becomes of the taking
+ * away: the rest of what the worker does for `ks/left` is not done (the app's grants that carry the vault secret,
+ * whoever's: enter/kept.ts `dropSecretGrants`), and Supervisor goes on as where the vault did not say.
+ *
+ * WHEN THE ANSWER IS POSTED. Supervisor goes on with its sign-out at the answer, and that may be what takes this page
+ * away; and Supervisor's own part of the sign-out is done only once it has the answer.
+ * - THE OPERATIONS' SCRIPT IS IN THIS PAGE ALREADY (an earlier request loaded it): the taking away is done first, and
+ *   the answer is posted once it has ended, also where it failed. What is waited for is this page's own store.
+ * - IT IS NOT IN THE PAGE YET: THE ANSWER IS POSTED AT ONCE, and the taking away follows once the script has loaded.
+ *   The script comes from the network, and nothing but the browser ends a load that does not end: an answer that
+ *   waited for it would hold up Supervisor's part for as long, and the dock's page waits less long than Supervisor
+ *   does. Where the page is taken away before the script has loaded, or the script does not load, what is kept here
+ *   for the account stays, as where the taking away failed; the account's epoch is raised by then (the listener
+ *   below), and what is judged by it does not stand.
+ */
+const signedOutByPage = (id: string, account: string): void => {
+    const answered = () => failed(id, WORKER_FAILED);
+    const ops = opsInPage();
+    if (ops) {
+        void Promise.resolve()
+            .then(() => ops.signedOutHere(account))
+            .then(answered, answered);
+        return;
+    }
+    answered();
+    void passkeyOps()
+        .then((loaded) => loaded.signedOutHere(account))
+        .catch((e: unknown) => console.warn(`vault: ${account} was signed out of the dock with the worker failed, and what is kept here for it was not taken away:`, e));
 };
 
 let runner: HTMLIFrameElement | undefined;
@@ -163,24 +202,10 @@ window.addEventListener("message", (event: MessageEvent) => {
     const signedOut = leftDockAs(message.request) ? String(message.request.account) : undefined;
     if (signedOut !== undefined) raiseEpoch(signedOut);
     if (workerFailed) {
-        // (A worker that failed is handed nothing more: see `held`. The epoch above is raised all the same.)
-        const answered = () => failed(message.id, WORKER_FAILED);
-        if (signedOut === undefined) return answered();
-        // AND WHAT THE WORKER TAKES AWAY FOR THAT SIGN-OUT, THIS PAGE TAKES AWAY ITSELF: the account's signing key kept
-        // here and its grants, and its vault here is locked (keystore.ts `signedOutHere`, the one place either
-        // sign-out does it). By the passkey operations' script, as the sign-in page's sign-out runs the same in a page
-        // (`pk/forget-account`): this script holds none of it. Nothing else takes them away before a page of the
-        // vault next starts (`forgetStaleKeys`).
-        //
-        // THE ANSWER IS THE ONE EVERY REQUEST HAS WITH THE WORKER FAILED, in the same words, whatever became of the
-        // taking away: the rest of what the worker does for `ks/left` is not done (the app's grants that carry the
-        // vault secret, whoever's: enter/kept.ts `dropSecretGrants`), and Supervisor goes on as where the vault did
-        // not say. IT IS POSTED ONCE THE TAKING AWAY HAS ENDED, also where it failed or the script did not load:
-        // Supervisor goes on with its sign-out at the answer, and that may be what takes this page away.
-        void passkeyOps()
-            .then((ops) => ops.signedOutHere(signedOut))
-            .then(answered, answered);
-        return;
+        // (A worker that failed is handed nothing more: see `held`. The epoch above is raised all the same, and the
+        // dock's sign-out as an account is then this page's own to do.)
+        if (signedOut === undefined) return failed(message.id, WORKER_FAILED);
+        return signedOutByPage(message.id, signedOut);
     }
     held.add(message.id);
     core.postMessage({
