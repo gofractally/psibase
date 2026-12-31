@@ -1513,6 +1513,19 @@ describe("an app's subscribes that are handed to the socket with no moment of th
         expect([h.asked().length, held(h), record(h, at)]).toEqual([2 * (MOST_UNATTENDED - 1), [], inside ? { count: 1, short: 1, at: 0, passed: false } : "none"]);
     });
 
+    it("A CALL THAT A PAGE MAKES BY ITSELF IS A MOMENT LIKE A PRESS (the host cannot tell them apart): the figure less one are handed on, the page calls its plugin with nobody pressing, and the count is at nought: the figure go on after it, every one asked of the node, and the next is held", async () => {
+        const h = made();
+        const view = await h.page();
+        widens(h, 1);
+        await h.up();
+        widened(h, 2, MOST_UNATTENDED - 2);
+        // (As a page's own script calls: nothing that reaches the host says whether a person pressed.)
+        h.host.call(view.channel, 9, "refresh", "{}");
+        const after = handed(h);
+        const more = widened(h, MOST_UNATTENDED, MOST_UNATTENDED + 1);
+        expect([after, h.asked().length, held(h)]).toEqual([0, 2 * MOST_UNATTENDED - 1, [more[MOST_UNATTENDED]]]);
+    });
+
     it.each([
         ["a day passes on the host's clock, and every timer due by then runs", (h: Made) => h.pass(DAY)],
         ["the node tells of a head", (h: Made) => h.head(11)],

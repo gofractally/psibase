@@ -159,12 +159,15 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   sets the count of handings to nought, inside a wait or not, and nothing else does;
   nothing lowers it but that and the taking off above: not a clock, not a head, not an
   answer, not the end of the plugin's instance. For an app with no page and no dock
-  channel of its own in that host, a moment of any page there does so. What a moment
-  passes on goes through the same gate and counts from nought: of more held calls than
-  the figure that many are handed on and the rest stay held. The event socket follows
-  ONE query of an app: a newer one is listed, and sent where a connection is open, BEFORE
-  the older one's plugin is told that it was replaced, so what that plugin asks on
-  hearing it takes the newer one's place in its turn, and no two of an app are followed.
+  channel of its own in that host, a moment of any page there does so. The host cannot
+  tell a person's press from a call that a page makes by itself: each is a moment. So
+  the figure bounds a plugin whose page stays silent; an app whose page calls its plugin
+  by itself is not bounded by it. What a moment passes on goes through the same gate and
+  counts from nought: of more held calls than the figure that many are handed on and the
+  rest stay held. The event socket follows ONE query of an app: a newer one is listed,
+  and sent where a connection is open, BEFORE the older one's plugin is told that it was
+  replaced, so what that plugin asks on hearing it takes the newer one's place in its
+  turn, and no two of an app are followed.
   A replacement by a query not yet let go
   of in the row does not lengthen the wait: the same query asked again, and the first hold
   at the bound, wait 2 s. WHILE one is held the browser host SAYS SO, for the plugin is told

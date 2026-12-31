@@ -919,8 +919,11 @@ export class ClientHost {
      *     there makes a bare probe, which asks no query until the node keeps it): at once for a page that connected,
      *     which has nothing to show yet; for the others, which would only ask again what was asked, not within the
      *     socket's floor.
-     * This host cannot see a press: a page that calls of its own accord is taken for one, and the wait and the
-     * floor bound what that can cause.
+     * This host cannot see a press: a page that calls of its own accord is taken for one. THE WAIT AND THE FLOOR
+     * BOUND WHAT SUCH A CALL PASSES ON AND WHAT THE SOCKET ASKS AGAIN: a held subscription goes on not sooner than its
+     * app's wait, and a node that has no place is asked its queries again not within the socket's floor. THEY DO NOT
+     * BOUND THE COUNT: such a call sets it to nought like any moment, so `MOST_UNATTENDED` bounds a plugin whose page
+     * stays silent, and not an app whose page calls its plugin by itself.
      */
     private moment(app: string, page = false) {
         for (const one of this.momentFor(app)) {
