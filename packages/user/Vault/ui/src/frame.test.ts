@@ -336,6 +336,15 @@ describe("THE PERSON SIGNED OUT OF THE DOCK as an account (`ks/left` for the doc
         ]);
         expect(holds()).toEqual(HOLDS);
     });
+
+    it("IN ANOTHER SERVICE'S NAME THAN `host`, WITH A WORKER THAT ANSWERS: the dock's Log out that names an account is handed to the worker with the epoch as it was, and once the worker has answered, the account's epoch reads as it did before and what a passkey unlocked stays held", async () => {
+        jar.rewrite("__Host-VE-bob", "3");
+        twoHolds();
+        await load({ top: false, ancestors: [SUPERVISOR, HOME] });
+        hand("1", "notes", { op: "ks/left", app: "home", account: "bob" });
+        workerAnswers({ data: { id: "1", ok: false, code: "invalid-input", message: "what the worker said" } });
+        expect({ handed: forwarded().map((t) => [t.message.id, t.message.service, t.message.epochs]), epoch: jar.value("__Host-VE-bob"), holds: holds() }).toEqual({ handed: [["1", "notes", { bob: 3 }]], epoch: "3", holds: HOLDS });
+    });
 });
 
 // A BROWSER THAT COPIES A TYPED ARRAY TO ANOTHER WINDOW COPIES THE WHOLE BUFFER THE ARRAY IS A WINDOW ONTO. An answer
