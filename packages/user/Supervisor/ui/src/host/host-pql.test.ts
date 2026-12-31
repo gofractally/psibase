@@ -59,7 +59,7 @@ describe("a pql query over HTTP (deps.ts)", () => {
             chain: "c0ffee",
             session: 1,
             sibling: (app, path) => `https://${app}.example${path}`,
-            submit: async () => ({ id: "", block: 0, floor: 0 }),
+            submit: async () => ({ block: 0, floor: 0 }),
             refused,
             outside: () => Promise.reject(new Error("no outside request in this test")),
             log: () => undefined,
@@ -150,7 +150,7 @@ describe("a 401 or a 403 at a service's `GET /pql-schema` (deps.ts, under a plug
             chain: "c0ffee",
             session: 1,
             sibling: (app, path) => `https://${app}.example${path}`,
-            submit: async () => ({ id: "", block: 0, floor: 0 }),
+            submit: async () => ({ block: 0, floor: 0 }),
             outside: () => Promise.reject(new Error("no outside request in this test")),
             log: () => undefined,
         } as Environment);

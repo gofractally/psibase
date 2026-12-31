@@ -56,7 +56,7 @@ const made = () => {
         user: "alice",
         chain: CHAIN,
         session: 3,
-        submit: async (request: SubmitRequest) => (submitted.push(request), (fates.shift() ?? (async () => ({ id: "tx", block: 12 })))(request)),
+        submit: async (request: SubmitRequest) => (submitted.push(request), (fates.shift() ?? (async () => ({ block: 12 })))(request)),
         query: async () => {
             throw new Error("the node is asked nothing here");
         },

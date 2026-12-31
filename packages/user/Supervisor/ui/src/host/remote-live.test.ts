@@ -55,7 +55,7 @@ const setup = () => {
     );
     const ports = pair();
     connect(ports.host);
-    const frame = remoteHost(ports.frame, { t: "hello", user: "alice", token: "t", chain: "c", siblingTemplate: "https://x-app-placeholder.example/", lock: "L" }, async () => ({ id: "" }), async () => "t", () => undefined);
+    const frame = remoteHost(ports.frame, { t: "hello", user: "alice", token: "t", chain: "c", siblingTemplate: "https://x-app-placeholder.example/", lock: "L" }, async () => ({}), async () => "t", () => undefined);
     const got: Payload[] = [];
     const page: Channel = { app: "board", send: (payload) => void got.push(payload) };
     frame.attach(page);
@@ -114,7 +114,7 @@ describe("a page's live query between a frame and the shared host (remote.ts)", 
             () => undefined,
         );
         connect(ports.host);
-        const frame = remoteHost(ports.frame, { t: "hello", user: "alice", token: "t", chain: "c", siblingTemplate: "https://x-app-placeholder.example/", lock: "L" }, async () => ({ id: "" }), async () => "t", () => undefined);
+        const frame = remoteHost(ports.frame, { t: "hello", user: "alice", token: "t", chain: "c", siblingTemplate: "https://x-app-placeholder.example/", lock: "L" }, async () => ({}), async () => "t", () => undefined);
         const got: Payload[] = [];
         const page: Channel = { app: "board", send: (payload) => void got.push(payload) };
         frame.attach(page);

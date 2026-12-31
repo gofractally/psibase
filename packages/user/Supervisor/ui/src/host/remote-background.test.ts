@@ -6,7 +6,7 @@
 // node, and the host's word that an app sent one reaches the frame's channel for that page and no other.
 import { describe, expect, it } from "vitest";
 
-import type { Channel, ClientHost, Payload, SubmitRequest } from "./host";
+import type { Channel, ClientHost, Payload, SubmitRequest, Submitted } from "./host";
 import { type FromHost, type Port, type ToHost, remoteHost, serveHost } from "./remote";
 import { byNumber } from "../test/named";
 
@@ -28,7 +28,7 @@ const until = async <T>(there: () => T | undefined): Promise<T> => {
     throw new Error("it did not come");
 };
 
-const setup = (sign: (r: SubmitRequest) => Promise<{ id: string }> = async () => ({ id: "tx" })) => {
+const setup = (sign: (r: SubmitRequest) => Promise<Submitted> = async () => ({})) => {
     const attached: Channel[] = [];
     const answered: [Channel, number, string][] = [];
     let services!: Parameters<Parameters<typeof serveHost>[0]>[1];
@@ -119,13 +119,13 @@ describe("the dock's answer to an app's question", () => {
 describe("a transaction sent in the background", () => {
     it("reaches the frame that has the page it is signed through with its mark; a page's own has none", async () => {
         const signed: SubmitRequest[] = [];
-        const s = setup(async (r) => (signed.push(r), { id: "tx" }));
+        const s = setup(async (r) => (signed.push(r), { block: 7 }));
         const page = s.channel("ex", { shell: "home", page: true });
         s.host.attach(page);
         const at = await until(() => s.attached[0]);
         const request: SubmitRequest = { actions: [byNumber({ service: "ex", method: "cancel", data: new Uint8Array([1]) })], confirm: false, app: "ex", origin: "ex", under: "ex", channel: at };
-        expect(await s.services().submit({ ...request, background: { words: "cancel order 7 at its time" } })).toMatchObject({ id: "tx" });
-        expect(await s.services().submit({ ...request, under: undefined })).toMatchObject({ id: "tx" });
+        expect(await s.services().submit({ ...request, background: { words: "cancel order 7 at its time" } })).toMatchObject({ block: 7 });
+        expect(await s.services().submit({ ...request, under: undefined })).toMatchObject({ block: 7 });
         expect(signed.map((r) => [r.channel === page, r.background])).toEqual([[true, { words: "cancel order 7 at its time" }], [true, undefined]]);
     });
 

@@ -91,7 +91,8 @@ export type ToHost =
     /** The dock's answer to the question `ask` that was put to it on the page `ch` (host.ts `backgroundAnswered`). */
     | { t: "background-answer"; ch: string; ask: number; answer: string }
     /** `answers`: what every action of the pushed transaction answered, as the frame that signed read it from the node's reply (host.ts `Submitted.answers`); absent: not said. */
-    | { t: "submitted"; n: number; ok: true; id: string; block?: number; floor?: number; answers?: Uint8Array[] }
+    /** `id`: the transaction's id, 32 bytes as they are, where the frame that signed says it (host.ts `Submitted.id`); absent: not said. */
+    | { t: "submitted"; n: number; ok: true; id?: Uint8Array; block?: number; floor?: number; answers?: Uint8Array[] }
     /**
      * `sent`: the signed transaction left for the node before it failed (./failure.ts `wasSent`); absent: it did not, or it is not known.
      * `keyNeeded`: the vault would not sign for the account on this device (./failure.ts `keyNeededOf`); absent: that is not why.

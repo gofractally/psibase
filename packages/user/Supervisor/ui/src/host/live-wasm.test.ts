@@ -263,9 +263,15 @@ describe.skipIf(!built)("sending in the background through the real supervisor.w
     const REASON = "Stamp the board when its time comes";
     const OFF = `host: no page asked for this transaction: "Background transactions" is not switched on for board as alice on this device`;
     type Timer = { run: () => void; ms: number; cleared: boolean; real?: ReturnType<typeof setTimeout> };
+    /** The id of the transaction that was pushed, as whoever signed says it (32 bytes, made up), and as the plugin writes it. */
+    const TX_ID = Uint8Array.from({ length: 32 }, (_, i) => 0xc0 + i);
+    const TX_HEX = Array.from(TX_ID, (b) => b.toString(16).padStart(2, "0")).join("");
 
-    /** A host for alice (no node) whose app `board` has the plugin, with a page of it open in the dock. */
-    const signedIn = async () => {
+    /**
+     * A host for alice (no node) whose app `board` has the plugin, with a page of it open in the dock.
+     * `signer`: what whoever signs says of the transaction's id; no `id`: it does not say.
+     */
+    const signedIn = async (signer: { id?: Uint8Array } = { id: TX_ID }) => {
         const clock = { now: T0 };
         const timers: Timer[] = [];
         const submitted: SubmitRequest[] = [];
@@ -291,7 +297,7 @@ describe.skipIf(!built)("sending in the background through the real supervisor.w
             loadPlugin: async (app: string) => (app === "board" ? WebAssembly.compile(readFileSync(PLUGIN)) : undefined),
             subscribed: memorySubscribed(),
             backgroundStore: store,
-            submit: async (request: SubmitRequest) => (submitted.push(request), happened(), { id: "tx1", block: 12 }),
+            submit: async (request: SubmitRequest) => (submitted.push(request), happened(), { ...signer, block: 12 }),
             headStamp: async () => 12,
             query: async () => {
                 throw new Error("no node is asked here");
@@ -359,8 +365,9 @@ describe.skipIf(!built)("sending in the background through the real supervisor.w
         const second = h.timers[before];
         h.clock.now = AT * 1000;
         second.run();
-        // (The plugin is handed the packed `Applied` through the broker's `host_applied`. This host is not told the id of what was pushed: `applied` alone.)
-        expect(await h.call("sent", { count: 1 })).toEqual(["applied"]);
+        // (The plugin is handed the packed `Applied` through the broker's `host_applied`, and in it the transaction's id as
+        // whoever signed said it: 32 bytes, which the plugin writes as 64 hex digits.)
+        expect(await h.call("sent", { count: 1 })).toEqual([`applied ${TX_HEX}`]);
         // THE DOCK IS TOLD, on the board's page's channel: the board, when, applied, no fuel figure, and the board's words as the board gave them.
         const told = [{ kind: "dock-background-acted", session: 1, app: "board", at: AT * 1000, fuel: "", applied: true, words: WORDS }];
         expect(h.of("dock-background-acted")).toEqual(told);
@@ -382,10 +389,19 @@ describe.skipIf(!built)("sending in the background through the real supervisor.w
         await h.store.set("c0ffee", "alice", "board", false);
         expect(await h.call("may")).toBe(false);
         await h.call("arm", { at: AT - 60, words: WORDS });
-        expect(await h.call("sent", { count: 2 })).toEqual(["applied", OFF]);
+        expect(await h.call("sent", { count: 2 })).toEqual([`applied ${TX_HEX}`, OFF]);
         expect(h.submitted).toHaveLength(1);
         // (Nothing was sent for it, and nothing more is told.)
         expect(h.of("dock-background-acted")).toEqual(told);
+        h.host.end();
+    });
+
+    it("WHOEVER SIGNED DID NOT SAY THE TRANSACTION'S ID: the plugin is told that it was applied, and no id; none is made up for it", async () => {
+        const h = await signedIn({});
+        await h.store.set("c0ffee", "alice", "board", true, REASON);
+        // (Its time is past: the board is woken at once, and sends.)
+        await h.call("arm", { at: AT - 7200, words: WORDS });
+        expect(await h.call("sent", { count: 1 })).toEqual(["applied"]);
         h.host.end();
     });
 
@@ -614,7 +630,7 @@ describe.skipIf(!built)("what a plugin's own actions answered, through the real 
             submit: async (request: SubmitRequest) => {
                 submitted.push({ ...request, actions: request.actions.map((a) => ({ ...a })) });
                 const said = answers(request);
-                return { id: "tx1", block: 12, ...(said ? { answers: said } : {}) };
+                return { block: 12, ...(said ? { answers: said } : {}) };
             },
             headStamp: async () => 12,
             query: async (service: string, _type: string, body: Uint8Array) => {

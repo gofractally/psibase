@@ -63,7 +63,7 @@ const made = (reachable = true, user = "alice", validators: Validators = {}) => 
     const host = new ClientHost({
         user,
         chain: "c0ffee",
-        submit: async (request: SubmitRequest) => (submitted.push(request), { id: "tx" }),
+        submit: async (request: SubmitRequest) => (submitted.push(request), {}),
         query: async (service: string, _type: string, body: Uint8Array) => {
             const query = new TextDecoder().decode(body);
             asked.push({ service, query });

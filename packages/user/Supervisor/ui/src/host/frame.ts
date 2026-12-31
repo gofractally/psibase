@@ -112,7 +112,8 @@ export type Legacy = {
     /** `answers`: what each action of THAT transaction answered in the block, in its order, where the node's reply said (./answers.ts); absent: not said, or what went out was not this transaction. */
     /** `told`: the role account the plugin that made the transaction was told it runs as; absent: none; null: the app is the auth service of an account on the stack (it acts for the person). */
     /** `checked`: THE DOOR'S ANSWER for this transaction, as this frame's own check just gave it. What a role's send hands the dock is held to it (./roles-handed.ts). */
-    submit(origin: string, user: string, transaction: HostTransaction, told?: string | null, checked?: Checked): Promise<{ block: number; floor: number; answers?: Uint8Array[] }>;
+    /** `id`: the transaction's id (32 bytes) where whoever signed made the transaction itself and says it; absent: not said (the legacy plugin's road; a send that went to the dock in a role). */
+    submit(origin: string, user: string, transaction: HostTransaction, told?: string | null, checked?: Checked): Promise<{ block: number; floor: number; answers?: Uint8Array[]; id?: Uint8Array }>;
     /** Takes up, for `origin`'s app, a sign-in that this frame's own storage does not record yet (see `seeded`). Optional. */
     /** `again`: although it was taken up for this origin before (the app has just been entered as another account: `reread`). */
     /** `behind`: the key store's record of who the app is entered as is behind the sign-in pages' (./entered-as.ts `behind`). */
@@ -302,14 +303,15 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         // (null: the page's app is the auth service of an account on the stack; it acts for the person, and nobody is asked.)
         const asked = [...pages.values()].find((p) => p.channel === request.channel && p.origin === origin);
         const told = asked?.told ?? (asked && acting && acting.person === user && asked.channel.shell === DOCK_APP && acting.auth.includes(asked.channel.app) ? null : undefined);
-        const { block, floor, answers } = await legacy.submit(origin, user, transaction, told, checked);
+        const { block, floor, answers, id } = await legacy.submit(origin, user, transaction, told, checked);
         // The receipt's block is written down for a host that starts in the next moment (this tab
         // reloaded: the host that holds the floor ends with it). A block number and a time, at this
         // origin: no credential, nothing of the page or of the transaction (floor-record.ts).
         recordFloor(storage(), await chainIdPromise, user, { block, floor }, Date.now());
-        // The key store does not say the transaction's id; the node said its block, and what the transaction's actions
-        // answered in it where its reply did (for the host alone: it hands a plugin its own actions' answers).
-        return { id: "", block, floor, answers };
+        // The transaction's id is handed on where whoever signed says it, and is not there otherwise; the node said its
+        // block, and what the transaction's actions answered in it where its reply did (for the host alone: it hands a
+        // plugin its own actions' answers).
+        return { id, block, floor, answers };
     };
     /** This origin's localStorage, where there is one. */
     const storage = () => {

@@ -42,7 +42,7 @@ describe("the list of key checkers as the host is given it (deps.ts `keyCheckers
             chain: "c0ffee",
             session: 1,
             sibling: (app, path) => `https://${app}.example${path}`,
-            submit: async () => ({ id: "", block: 0, floor: 0 }),
+            submit: async () => ({ block: 0, floor: 0 }),
             refused,
             outside: () => Promise.reject(new Error("no outside request in this test")),
             log: () => undefined,

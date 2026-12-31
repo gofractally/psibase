@@ -90,7 +90,7 @@ const made = (person: string) => {
         user: person,
         chain: CHAIN,
         session: 3,
-        submit: async (request: SubmitRequest) => (submitted.push(request), { id: "tx", block: 12 }),
+        submit: async (request: SubmitRequest) => (submitted.push(request), { block: 12 }),
         query: async () => {
             throw new Error("the node is asked nothing here");
         },

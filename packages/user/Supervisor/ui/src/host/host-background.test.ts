@@ -52,7 +52,7 @@ const made = (options: { user?: string; told?: string; store?: BackgroundStore |
         ...(options.told ? { told: options.told } : {}),
         chain: CHAIN,
         session: 3,
-        submit: async (request: SubmitRequest) => (submitted.push(request), (fates.shift() ?? (async () => ({ id: "tx", block: 12 })))(request)),
+        submit: async (request: SubmitRequest) => (submitted.push(request), (fates.shift() ?? (async () => ({ block: 12 })))(request)),
         query: async () => {
             throw new Error("the node is asked nothing here");
         },
@@ -425,7 +425,7 @@ describe("EVERY TRANSACTION SENT IN THE BACKGROUND IS TOLD TO THE PERSON, ONCE, 
     const heldSubmit = (h: H) => {
         let settle!: { applied: (answer: Submitted) => void; failed: (why: unknown) => void };
         const reached = new Promise<void>((there) => h.fates.push(() => (there(), new Promise<Submitted>((applied, failed) => (settle = { applied, failed })))));
-        return { reached, applied: () => settle.applied({ id: "tx", block: 12 }), failed: (why: unknown) => settle.failed(why) };
+        return { reached, applied: () => settle.applied({ block: 12 }), failed: (why: unknown) => settle.failed(why) };
     };
     /** A failure of where it is signed that says the signed transaction had left for the node (failure.ts `markSent`). */
     const afterItWasSent = (text: string) => Object.assign(new Error(text), { sent: true });

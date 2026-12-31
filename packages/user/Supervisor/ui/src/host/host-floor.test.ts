@@ -65,7 +65,7 @@ const playedNode = (head: number, honours: boolean, session = true) => {
 
 type Fake = SocketLike & { sent: unknown[] };
 
-const made = (node: ReturnType<typeof playedNode>, user = "alice", submitted: Submitted = { id: "", block: 0 }) => {
+const made = (node: ReturnType<typeof playedNode>, user = "alice", submitted: Submitted = { block: 0 }) => {
     const waits: number[] = [];
     const logs: string[] = [];
     const replies: { id: number; method: string; value: any }[] = [];
@@ -250,7 +250,7 @@ describe("a floor per page view", () => {
     });
     it("it rises with the block the user's own transaction is in: for the pages open, for a page opened in the next moments, and no longer after that", async () => {
         const node = playedNode(60, false);
-        const h = made(node, "alice", { id: "", block: 60 });
+        const h = made(node, "alice", { block: 60 });
         const wallet = h.page("tokens");
         h.inner.open.set(7, { channel: wallet.channel, id: 1 });
         await h.answerTo(h.call("submit", { actions: [{ service: "tokens", method: "credit", data: "0102" }] }, "tokens", 7));

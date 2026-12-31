@@ -1758,6 +1758,7 @@ export class Supervisor implements AppInterface {
 
     // A CLIENT PLUGIN'S TRANSACTION THAT THIS HOST MAKES ITSELF (host/host-makes.ts has the order and why): the doors
     // it is given are this frame's own. `guard`: the open host transaction, which is told what left and for whom.
+    // `id`: the id of the transaction that was applied, as the maker gave it for the one pushed last (32 bytes).
     private async hostMakesIt(
         app: string,
         user: string,
@@ -1766,13 +1767,13 @@ export class Supervisor implements AppInterface {
         own: OwnKeys | undefined,
         signer: Signer,
         guard: { left: boolean; sentFor: { app: string; shell?: string; background?: true; words?: string } },
-    ): Promise<{ block: number; floor: number; answers?: Uint8Array[] }> {
+    ): Promise<{ block: number; floor: number; answers?: Uint8Array[]; id: Uint8Array }> {
         const { signerOutOfBounds } = await import("./host/consent");
         const maker = await this.maker().catch((e: unknown) => {
             throw new Error(`host: the transaction maker could not be loaded (${String((e as Error)?.message ?? e)}): nothing was signed`);
         });
         const entered = () => this.supervisorCall(getCallArgs("host", "accounts", "api", "get-current-user", [])) === user;
-        const reply = await hostMakes(user, signer, {
+        const { reply, id } = await hostMakes(user, signer, {
             maker,
             check: async () => {
                 if (!entered()) throw new Error(`not-signed-in: this app is no longer entered as ${user}`);
@@ -1821,7 +1822,8 @@ export class Supervisor implements AppInterface {
         });
         const block = blockOfPushReply(reply);
         console.debug(`client host: the transaction this host made is in block ${block || "the node's reply does not say"}`);
-        return { block, floor: block, answers: block ? answersOfPushReply(reply, transaction.actions.length) : undefined };
+        // (The id is the maker's, of the bytes that were pushed: nothing is read out of the node's reply for it.)
+        return { block, floor: block, answers: block ? answersOfPushReply(reply, transaction.actions.length) : undefined, id };
     }
 
     /** Why the vault did not sign a client plugin's transaction of `user`, as the failure the host that asked is handed. */
@@ -1992,11 +1994,16 @@ export class Supervisor implements AppInterface {
     // Resolves when `finish-tx` returns (the node has the transaction in a
     // block); rejects with the plugin's or the node's reason, as text with
     // a kind (psibase_client_plugin::kind).
+    //
+    // `id`: THE TRANSACTION'S ID (32 bytes), where this host made the
+    // transaction itself and so knows it (`hostMakesIt`). Absent where the
+    // legacy `transact` plugin made it: the plugin does not say the id, and
+    // none is read out of the node's reply or made up.
     hostSubmit(
         callerOrigin: string,
         user: string,
         given: HostTransaction,
-    ): Promise<{ block: number; floor: number; answers?: Uint8Array[] }> {
+    ): Promise<{ block: number; floor: number; answers?: Uint8Array[]; id?: Uint8Array }> {
         // The transaction as it was handed over, and no other: every round
         // is checked on this one object and adds from it only. It is this
         // function's own copy (the caller keeps its bytes) and is frozen.
@@ -2017,6 +2024,7 @@ export class Supervisor implements AppInterface {
         const run = async () => {
             // The block the node said the transaction is in (0: it did not say), and the block the session reads from afterwards.
             // `answers`: what each of its actions answered in that block, in the transaction's order; absent: the node did not say.
+            // (No id: this is the legacy plugin's road, which says none. The host's own road returns before it, with its id.)
             let applied: { block: number; floor: number; answers?: Uint8Array[] } = { block: 0, floor: 0 };
             try {
                 await networkNamePromise;

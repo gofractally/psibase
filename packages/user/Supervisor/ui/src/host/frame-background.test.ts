@@ -67,8 +67,8 @@ const switches = idbBackground(idb.idb, () => undefined);
 const submits: { origin: string; user: string; transaction: Record<string, unknown>; told?: unknown; checked?: unknown }[] = [];
 /** What the key store's side fails its next transactions with, in turn. None: it signs and sends, and the node applies. */
 const keyStoreFails: unknown[] = [];
-/** What the key store's side says the transaction's actions answered, where a test has it say so. */
-const keyStoreSays: { answers?: Uint8Array[] } = {};
+/** What the key store's side says the transaction's actions answered, and the transaction's id, where a test has it say so. */
+const keyStoreSays: { answers?: Uint8Array[]; id?: Uint8Array } = {};
 
 /** A page's `/host.html` frame serves the pages of ONE origin: here, one frame for each origin that speaks. */
 let frameOf: (origin: string) => (event: MessageEvent) => void;
@@ -93,7 +93,7 @@ beforeAll(async () => {
                         submit: async (from: string, user: string, transaction: unknown, told: unknown, checked: unknown) => {
                             if (keyStoreFails.length > 0) throw keyStoreFails.shift();
                             submits.push({ origin: from, user, transaction: transaction as Record<string, unknown>, told, checked });
-                            return { block: 5, floor: 5, ...(keyStoreSays.answers ? { answers: keyStoreSays.answers } : {}) };
+                            return { block: 5, floor: 5, ...(keyStoreSays.answers ? { answers: keyStoreSays.answers } : {}), ...(keyStoreSays.id ? { id: keyStoreSays.id } : {}) };
                         },
                         // (The chain, for a role: alice's own sign-in service, and the account `team`, whose own is `guild` and says alice may approve.)
                         rolesAuthOf: async () => "auth-sig",
@@ -295,15 +295,22 @@ describe("THE FRAME'S OWN CHECK of a transaction sent in the background, where t
     });
 
     // (Not about the background: this file's frame is the one that reaches `sign`, so what `sign` hands the host is held here.)
-    it("WHAT THE KEY STORE'S SIDE READ of the actions' answers is handed to the host that asked, with the block; said by nobody, it is not there", async () => {
+    it("WHAT THE KEY STORE'S SIDE READ of the actions' answers is handed to the host that asked, with the block; said by nobody, it is not there. THE TRANSACTION'S ID likewise: the 32 bytes the side that signed says, and none where it says none", async () => {
         const page = await opened(DOCK, dock.window, "notes:2:main", { view: "notes" });
         const own = (): SubmitRequest => ({ actions: [byNumber({ service: "notes", method: "save", data: new Uint8Array([1]) })], confirm: false, app: "notes", origin: "notes", under: undefined, channel: page });
-        expect(await hostOf(page).deps.submit(own())).toEqual({ id: "", block: 5, floor: 5 });
+        expect(await hostOf(page).deps.submit(own())).toEqual({ block: 5, floor: 5 });
         keyStoreSays.answers = [Uint8Array.of(7, 0, 0, 0), new Uint8Array(0)];
         try {
-            expect(await hostOf(page).deps.submit(own())).toEqual({ id: "", block: 5, floor: 5, answers: [Uint8Array.of(7, 0, 0, 0), new Uint8Array(0)] });
+            expect(await hostOf(page).deps.submit(own())).toEqual({ block: 5, floor: 5, answers: [Uint8Array.of(7, 0, 0, 0), new Uint8Array(0)] });
         } finally {
             keyStoreSays.answers = undefined;
+        }
+        const id = Uint8Array.from({ length: 32 }, (_, i) => i + 1);
+        keyStoreSays.id = id;
+        try {
+            expect(await hostOf(page).deps.submit(own())).toEqual({ id, block: 5, floor: 5 });
+        } finally {
+            keyStoreSays.id = undefined;
         }
     });
 

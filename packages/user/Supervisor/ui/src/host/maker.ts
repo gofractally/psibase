@@ -88,13 +88,19 @@ export class Maker {
     }
 
     /**
-     * One packed record in, one out: the answer's bytes are a VIEW of the module's memory, good until its next call
-     * and no longer. They are for a reader of ./transaction.ts and nobody else: it reads them at once, and what it
-     * gives holds copies.
+     * Where an answer of the module's stands, as the module says it in one number, (ptr << 32) | len: a VIEW of the
+     * module's memory, good until its next call and no longer. The one place that number is taken apart.
+     */
+    private view(out: bigint): Uint8Array {
+        return new Uint8Array(this.exports.memory.buffer, Number(out >> 32n), Number(out & 0xffff_ffffn));
+    }
+
+    /**
+     * One packed record in, one out: the answer's bytes are a view (`view`). They are for a reader of
+     * ./transaction.ts and nobody else: it reads them at once, and what it gives holds copies.
      */
     private ask(entry: Entry, asked: Uint8Array): Uint8Array {
-        const out = entry(...this.put(asked));
-        return new Uint8Array(this.exports.memory.buffer, Number(out >> 32n), Number(out & 0xffff_ffffn));
+        return this.view(entry(...this.put(asked)));
     }
 
     /** The answer a reader of ./transaction.ts found; the module's refusal is thrown in the module's own words. */
@@ -105,8 +111,7 @@ export class Maker {
 
     /** The module's one function by name (`answered`); its refusal is thrown in the module's own words. */
     private call<T>(name: string, asked: unknown): T {
-        const out = this.exports.call(...this.put(this.encoder.encode(name)), ...this.put(this.encoder.encode(JSON.stringify(asked))));
-        const text = this.decoder.decode(new Uint8Array(this.exports.memory.buffer, Number(out >> 32n), Number(out & 0xffff_ffffn)));
+        const text = this.decoder.decode(this.view(this.exports.call(...this.put(this.encoder.encode(name)), ...this.put(this.encoder.encode(JSON.stringify(asked))))));
         const said = JSON.parse(text) as { ok: T } | { error: string };
         if ("error" in said) throw new Error(said.error);
         return said.ok;

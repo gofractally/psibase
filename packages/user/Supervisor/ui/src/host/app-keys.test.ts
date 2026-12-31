@@ -206,7 +206,7 @@ describe("from a host in the worker to a frame's vault", () => {
         const host = remoteHost(
             ports.frame,
             { t: "hello", user: "bob", token: "t", chain: "c0ffee", siblingTemplate: "https://{app}.net/", lock: "" },
-            async () => ({ id: "tx" }),
+            async () => ({}),
             async () => "t",
             () => undefined,
             undefined,
@@ -230,7 +230,7 @@ describe("from a host in the worker to a frame's vault", () => {
         );
         const ports = memoryPorts();
         connect(ports.host as Port<ToHost, FromHost>);
-        const plain = remoteHost(ports.frame, { t: "hello", user: "bob", token: "t", chain: "c0ffee", siblingTemplate: "", lock: "" }, async () => ({ id: "tx" }), async () => "t", () => undefined);
+        const plain = remoteHost(ports.frame, { t: "hello", user: "bob", token: "t", chain: "c0ffee", siblingTemplate: "", lock: "" }, async () => ({}), async () => "t", () => undefined);
         plain.attach({ app: "notes", send: () => undefined } as Channel);
         await turns();
         const request = appKeyRequest("app_sign", "notes", { expected: "", items: [{ digest: DIGEST, context: CONTEXT }] }) as AppKeyRequest;
@@ -314,7 +314,7 @@ describe("the user's own public keys, for the check of a publication (`ownKeysOf
         const frame = async (name: string, app: string) => {
             const ports = memoryPorts();
             connect(ports.host as Port<ToHost, FromHost>);
-            const host = remoteHost(ports.frame, { t: "hello", user: "bob", token: "t", chain: "c0ffee", siblingTemplate: "https://{app}.net/", lock: "" }, async () => ({ id: "tx" }), async () => "t", () => undefined, undefined, async (account, r) => (asked.push(`${name} ${account} ${r.op}`), { ok: true, value: { firstContact: FIRST } }));
+            const host = remoteHost(ports.frame, { t: "hello", user: "bob", token: "t", chain: "c0ffee", siblingTemplate: "https://{app}.net/", lock: "" }, async () => ({}), async () => "t", () => undefined, undefined, async (account, r) => (asked.push(`${name} ${account} ${r.op}`), { ok: true, value: { firstContact: FIRST } }));
             host.attach({ app, send: () => undefined } as Channel);
             await turns();
         };

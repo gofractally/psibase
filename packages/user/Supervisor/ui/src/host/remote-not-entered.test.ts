@@ -129,7 +129,7 @@ describe("THE WHOLE WAY, as near to a browser as this folder's tests get", () =>
         const sign = async (request: SubmitRequest): Promise<Submitted> => {
             const transaction: HostTransaction = { actions: request.actions, confirm: request.confirm, under: request.under, ...(request.joined?.length ? { joined: request.joined } : {}), opener: request.app };
             await checkSubmit(transaction, request.channel.app, "alice", frameStores, request.channel.shell);
-            return { id: "", block: 12, floor: 12 };
+            return { block: 12, floor: 12 };
         };
         /** (The host is made after the two ends it signs through: where it is, once it is.) */
         const where: { host?: ClientHost } = {};

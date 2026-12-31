@@ -2,6 +2,7 @@
 // none): the host packs the list it checked, with the real `transaction-maker.wasm` built from this tree, has the
 // vault sign the 32 bytes that stand for it, and pushes. No function of the legacy `transact` plugin is called.
 // (An account that signs another way keeps the legacy path: host-submit.test.ts, every case of it.)
+// (The last group holds the making itself, host/host-makes.ts `hostMakes`, for every send of the broker's file.)
 import { Plugins } from "@/plugin/plugins";
 import { Supervisor } from "@/supervisor";
 import { TestPlugin } from "@/test/test-plugin";
@@ -13,8 +14,9 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { transactionBytes } from "@psibase/common-lib";
 import { readSigningHead } from "@psibase/common-lib/tapos";
 
-import type { Evidence } from "./host/consent";
+import type { Checked, Evidence } from "./host/consent";
 import { keyNeededOf } from "./host/failure";
+import { hostMakes } from "./host/host-makes";
 import type { HowSigned } from "./host/how-signed";
 import { type Made, Maker } from "./host/maker";
 import { keptSequence } from "./host/sequence-kept";
@@ -106,7 +108,11 @@ const expected = (user: string, actions: Named[], sequence: number, claims: { ve
         },
         claims,
     );
-const signsFor = (packed: Uint8Array) => sha256(transactionBytes.signedPreimage(THE_HEAD.refBlockId, sha256(packed)));
+/** A transaction's id: the hash of its packed bytes. */
+const idOf = (packed: Uint8Array) => sha256(packed);
+const signsFor = (packed: Uint8Array) => sha256(transactionBytes.signedPreimage(THE_HEAD.refBlockId, idOf(packed)));
+/** The id of a transaction that was pushed, from the signed record as it left. */
+const idOfPushed = (signed: Uint8Array) => idOf(signedOf(signed).transaction);
 const OWN_CLAIM = { verifier: KEY_CHECKER, data: KEY };
 
 type Call = { plugin: string; method: string };
@@ -177,11 +183,12 @@ describe.skipIf(!makerBuilt)("Supervisor.hostSubmit: the host makes the transact
         return one;
     };
 
-    it("THE SAME BYTES: what is pushed is, byte for byte, the transaction a signer builds of the checked actions for the head (the TypeScript packers'), with the account's key claim and the vault's signature; the vault is asked once, for the hash for the head's block and that transaction's id, with that key; and no function of the `transact` plugin is called", async () => {
+    it("THE SAME BYTES: what is pushed is, byte for byte, the transaction a signer builds of the checked actions for the head (the TypeScript packers'), with the account's key claim and the vault's signature; the vault is asked once, for the hash for the head's block and that transaction's id, with that key; and no function of the `transact` plugin is called. THE ID THE SUBMIT ANSWERS is that transaction's own (the hash of its bytes), whatever id the node's reply names", async () => {
         const { supervisor, pushed, transact } = supervisorOf("alice");
         const actions = [action("tokens", "transfer"), action("tokens", "burn")];
-        expect(await supervisor.hostSubmit(ORIGIN, "alice", tx(actions))).toEqual({ block: 61, floor: 61, answers: undefined });
         const packed = expected("alice", actions, HEAD_SECONDS, [OWN_CLAIM]);
+        // (The node's reply here names another id, `TRX`: nothing is read out of it for the transaction's.)
+        expect(await supervisor.hostSubmit(ORIGIN, "alice", tx(actions))).toEqual({ block: 61, floor: 61, answers: undefined, id: idOf(packed) });
         expect(pushed).toEqual([packSignedTransaction(packed, [SIGNATURE])]);
         expect(vault.request.mock.calls).toEqual([["host", "host", { op: "ks/sign", digest: hex(signsFor(packed)), publicKey: hex(KEY) }]]);
         expect(transact()).toEqual([]);
@@ -345,7 +352,8 @@ describe.skipIf(!makerBuilt)("Supervisor.hostSubmit: the host makes the transact
             return new Response(JSON.stringify(APPLIED), { status: 200 });
         });
         supervisor.pushSigned = realPush;
-        expect(await supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]))).toEqual({ block: 61, floor: 61, answers: undefined });
+        // (Which id: held where the pushed bytes are at hand, in THE SAME BYTES.)
+        expect(await supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]))).toEqual({ block: 61, floor: 61, answers: undefined, id: expect.any(Uint8Array) });
         state.token = null;
         await supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]));
         localStorage.setItem("psibase.guest-session.v1", JSON.stringify({ token: "the-guests", guest: "00".repeat(16), exp: 4_000_000_000 }));
@@ -483,11 +491,13 @@ describe.skipIf(!makerBuilt)("Supervisor.hostSubmit: the host makes the transact
             return asked;
         };
 
-        it("is signed again ONCE, as a new signing: the check answers again, the head is read again, the vault signs another hash, and the second push is above the account's last sequence as the chain holds it; the submit ends well", async () => {
+        it("is signed again ONCE, as a new signing: the check answers again, the head is read again, the vault signs another hash, and the second push is above the account's last sequence as the chain holds it; the submit ends well, and THE ID IT ANSWERS IS OF THE TRANSACTION THAT WAS PUSHED LAST, the one that was applied", async () => {
             const asked = chainSays(HEAD_SECONDS + 30);
             const debugged = vi.spyOn(console, "debug");
             const { supervisor, pushed } = supervisorOf("alice", undefined, [used(HEAD_SECONDS + 7), { status: 200, body: APPLIED }]);
-            expect(await supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]))).toEqual({ block: 61, floor: 61, answers: undefined });
+            const done = await supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]));
+            // (The first push was another transaction, with another sequence and so another id: its id is nobody's.)
+            expect(done).toEqual({ block: 61, floor: 61, answers: undefined, id: idOfPushed(pushed[1]) });
             expect(events).toEqual(["signer", "check", "head", "vault", "push", "check", "head", "vault", "push"]);
             expect(asked).toEqual(['query { getAccount(accountName: "alice") { txSequence } }']);
             expect(debugged.mock.calls.filter((call) => String(call[0]).includes("signed elsewhere; it is signed again")).length).toBe(1);
@@ -594,17 +604,78 @@ describe.skipIf(!makerBuilt)("Supervisor.hostSubmit: the host makes the transact
         });
     });
 
-    it("THE BLOCK AND WHAT THE ACTIONS ANSWERED are read from the node's reply, as for every client plugin's transaction; a reply that names no block says none", async () => {
+    it("THE BLOCK AND WHAT THE ACTIONS ANSWERED are read from the node's reply, as for every client plugin's transaction; a reply that names no block says none (the transaction's id is the host's own word, and is said all the same)", async () => {
         const noBlock = supervisorOf("alice", undefined, [{ status: 200, body: { level: "block", outcome: "ok", id: TRX } }]);
-        expect(await noBlock.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]))).toEqual({ block: 0, floor: 0, answers: undefined });
+        const done = await noBlock.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]));
+        expect(done).toEqual({ block: 0, floor: 0, answers: undefined, id: idOfPushed(noBlock.pushed[0]) });
     });
 
     it("NOTHING IS LEFT when the submit is over, done or failed: no host transaction is open, and a later submit is its own", async () => {
         const { supervisor, pushed } = supervisorOf("alice", undefined, [{ status: 500, body: "refused" }, { status: 200, body: APPLIED }]);
         await failure(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")])));
         expect((supervisor as unknown as { hostTx?: unknown }).hostTx).toBeUndefined();
-        expect(await supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens", "burn")]))).toEqual({ block: 61, floor: 61, answers: undefined });
+        const later = await supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens", "burn")]));
+        expect(later).toEqual({ block: 61, floor: 61, answers: undefined, id: idOfPushed(pushed[1]) });
         expect((supervisor as unknown as { hostTx?: unknown }).hostTx).toBeUndefined();
         expect(pushed.map((signed) => actionsOf(signedOf(signed).transaction)[0].method)).toEqual([methodNumber("transfer"), methodNumber("burn")]);
+    });
+});
+
+// EVERY SEND OF THE BROKER'S FILE (rust/psibase_broker/tests/data/packed-submits.json, section `submits`; read, not
+// copied: a number is decimal digits in a string there, and bytes are hex). The sends are of many apps at once, and
+// THE CHECK has its own tests for which of them it lets pass: here the check's answer is stood in for (each send as
+// alice's own, checked), and what is held is the making. `hostMakes` is the function that makes, has signed and pushes
+// (host/host-makes.ts): the real maker, this file's head and key.
+type Send = { name: string; actions: { service: string; method: string; data: string }[]; evidence: { verifyService: string; claim: string; proof: string }[] | null };
+const SENDS = (JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../../../rust/psibase_broker/tests/data/packed-submits.json"), "utf8")) as { submits: Send[] }).submits;
+
+describe.skipIf(!makerBuilt)("THE SAME BYTES FOR EVERY SEND OF THE BROKER'S FILE: what the host has signed and pushes of a checked send is, byte for byte, the transaction the TypeScript packers pack of it", () => {
+    const ALICE = accountNumber("alice")!;
+    /** The hash of the code a piece's verify service holds, as a check read it (made up: another for each piece). */
+    const codeOf = (place: number) => new Uint8Array(32).fill(0x70 + place);
+    /** What the check answers for a send: its actions as alice's, by their numbers, and its evidence with the hashes it read. */
+    const checkedOf = (send: Send): Checked => ({
+        branch: "own",
+        actions: send.actions.map((a) => ({ sender: ALICE, service: BigInt(a.service), method: BigInt(a.method), data: hexBytes(a.data) })),
+        evidence: (send.evidence ?? []).map((piece, place) => ({ verifyService: BigInt(piece.verifyService), claim: { verifier: codeOf(place), data: hexBytes(piece.claim) }, proof: hexBytes(piece.proof) })),
+        keyHashes: [hashText(KEY_CHECKER)],
+    });
+
+    it("each send: its actions by their numbers (a service and a method numbered by a hash, a service with a number after its name, arguments of zeros and of no bytes), the key's claim and then the evidence's, the signature and then the proofs; and the id the making answers is the hash of that transaction", async () => {
+        const maker = await realMaker();
+        // (The cases this test is about are in what is walked.)
+        expect(SENDS.map((s) => s.name)).toEqual(expect.arrayContaining(["own-no-evidence", "evidence-and-own", "hashed-service-and-hashed-method", "numbered-service", "arguments-with-zeros-and-none"]));
+        for (const send of SENDS) {
+            const checked = checkedOf(send);
+            const pushed: Uint8Array[] = [];
+            const done = await hostMakes(
+                "alice",
+                { is: "key", key: KEY, verifier: KEY_CHECKER },
+                {
+                    maker,
+                    check: async () => checked,
+                    readHead: () => ({ status: 200, body: PACKED_HEAD }),
+                    now: () => 0,
+                    kept: () => null,
+                    keep: () => undefined,
+                    raise: () => undefined,
+                    locked: (run) => run(),
+                    sign: async () => SIGNATURE,
+                    entered: () => true,
+                    push: async (signed) => (pushed.push(signed), { status: 200, body: JSON.stringify(APPLIED) }),
+                    chainLast: async () => undefined,
+                    publishing: () => undefined,
+                    again: () => undefined,
+                },
+            );
+            const claims = [OWN_CLAIM, ...checked.evidence.map((piece) => piece.claim)];
+            const packed = packTransaction(
+                checked.actions,
+                { expiration: BigInt(HEAD_SECONDS), flags: transactionBytes.SEQUENCED_FLAG, refBlockIndex: THE_HEAD.refBlockIndex, claimBudget: transactionBytes.signatureBudget(THE_HEAD.claimGasLimit, THE_HEAD.claimGasSetup, claims.length)! },
+                claims,
+            );
+            expect(pushed, send.name).toEqual([packSignedTransaction(packed, [SIGNATURE, ...checked.evidence.map((piece) => piece.proof)])]);
+            expect(done.id, send.name).toEqual(idOf(packed));
+        }
     });
 });

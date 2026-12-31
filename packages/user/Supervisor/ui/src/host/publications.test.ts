@@ -90,7 +90,7 @@ const made = (options: { vault?: "none" | string; passkey?: string; roots?: bool
                         if (!chain.keys.has(app)) chain.keys.set(app, { kind: a.data[12], key: hexOf(a.data.slice(17)) });
                     }
                 }
-            return { id: "tx", block: chain.block };
+            return { block: chain.block };
         },
         query: async (service: string, _type: string, body: Uint8Array, atLeast?: number) => {
             const query = new TextDecoder().decode(body);

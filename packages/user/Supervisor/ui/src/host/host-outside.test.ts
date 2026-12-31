@@ -299,7 +299,7 @@ describe("from a host in the worker to the page that makes the request", () => {
             const host = remoteHost(
                 ports.frame,
                 { t: "hello", user, token: "t", chain: "c0ffee", siblingTemplate: "https://{app}.net/", lock: "" },
-                async () => ({ id: "tx" }),
+                async () => ({}),
                 async () => "t",
                 () => undefined,
                 async (request, who) => (asked.push({ request, who }), { status: 200, contentType: "text/plain", body: bytes(who.app) }),
@@ -322,7 +322,7 @@ describe("from a host in the worker to the page that makes the request", () => {
         // A frame that was given no door makes none.
         const ports = memoryPorts();
         connect(ports.host as Port<ToHost, FromHost>);
-        const plain = remoteHost(ports.frame, { t: "hello", user: "alice", token: "t", chain: "c0ffee", siblingTemplate: "", lock: "" }, async () => ({ id: "tx" }), async () => "t", () => undefined);
+        const plain = remoteHost(ports.frame, { t: "hello", user: "alice", token: "t", chain: "c0ffee", siblingTemplate: "", lock: "" }, async () => ({}), async () => "t", () => undefined);
         plain.attach({ app: "tokens", send: () => undefined });
         await turns();
         await expect(services.outside(request, attached[2], "tokens")).rejects.toThrow(/^host: this client makes no outside requests$/);

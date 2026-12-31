@@ -50,7 +50,7 @@ const setup = () => {
     );
     const ports = pair();
     connect(ports.host);
-    const frame = remoteHost(ports.frame, { t: "hello", user: "alice", token: "t", chain: "c", siblingTemplate: "https://x-app-placeholder.example/", lock: "L" }, async () => ({ id: "" }), async () => "t", () => undefined);
+    const frame = remoteHost(ports.frame, { t: "hello", user: "alice", token: "t", chain: "c", siblingTemplate: "https://x-app-placeholder.example/", lock: "L" }, async () => ({}), async () => "t", () => undefined);
     const got: Payload[] = [];
     const page: Channel = { app: "shop", send: (payload) => void got.push(payload) };
     frame.attach(page);

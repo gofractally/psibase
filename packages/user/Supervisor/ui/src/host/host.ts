@@ -62,7 +62,7 @@ import { type PublishKind, Publications } from "./publications";
 import type { SubscribedStore } from "./subscribed";
 import { startWithRoom } from "./room";
 import { SITE_FILTERS, pluginMayHaveChanged } from "./site-changed";
-import { type SubmitCall, accountNumber, callOf, packApplied, packVerifiers } from "./transaction";
+import { type SubmitCall, accountNumber, callOf, packApplied, packVerifiers, transactionIdOf } from "./transaction";
 import { compilePlugin, startPlugin } from "./wasm-module";
 
 // What a page is told. (The same shapes as common-lib's client-plugin.ts.)
@@ -264,13 +264,14 @@ const isDocked = (channel: { shell?: string }) => channel.shell === DOCK_APP;
  */
 export type Stamped = { body: Uint8Array; block: number; id?: string; waited?: number };
 /**
- * What became of a transaction that was applied: its id (the key store does
- * not say it: "") and the block it is IN, which is the node's own word
- * (`block` of the push's reply, which waits for that block to be published)
- * or is not said (0): a block is never guessed.
+ * What became of a transaction that was applied: its id, where whoever
+ * signed made the transaction itself and says it (32 bytes; absent: not
+ * said, and none is made up), and the block it is IN, which is the node's
+ * own word (`block` of the push's reply, which waits for that block to be
+ * published) or is not said (0): a block is never guessed.
  */
 export type Submitted = {
-    id: string;
+    id?: Uint8Array;
     block?: number;
     /**
      * The block the session reads from afterwards: `block` (0 where the
@@ -2098,7 +2099,7 @@ export class ClientHost {
                                 throw e;
                             },
                         )
-                        .then(({ block, floor, answers }) => {
+                        .then(({ block, floor, answers, id: saidId }) => {
                             // The session's floor: nothing is read below the block of its own last applied transaction.
                             // THIS BLOCK IS OF A FIRST PUSH, ALWAYS: the node names a LATER block when a transaction
                             // already applied is pushed again (gofractally/psibase#2368, item 2), and a receipt's
@@ -2122,11 +2123,15 @@ export class ClientHost {
                             // Nothing of an action another app's plugin added, nor of one this host or the broker added,
                             // is in it.
                             const own = ownAnswers(answers, record.submit.own, handed, actions.length);
-                            // `Applied { id, block, answers }`, each member there or not. NO ID: whoever signed does not
-                            // say the transaction's (`Submitted.id` is ""), and none is made up. The block is published;
-                            // its number is what `submit` hands on (the reply's block id is not carried here: the empty
-                            // text). `answers` is absent where none are handed.
-                            return packApplied({ ...(number ? { block: { number, id: "" } } : {}), ...(own ? { answers: own } : {}) });
+                            // `Applied { id, block, answers }`, each member there or not. THE ID is the transaction's
+                            // where whoever signed says it (`Submitted.id`: 32 bytes, from the frame that made the
+                            // transaction itself); anything else that comes in its place is no id
+                            // (`transactionIdOf`), and none is made up: the transaction IS applied, and its plugin
+                            // is told so with what is known of it. The block is published; its number is what
+                            // `submit` hands on (the reply's block id is not carried here: the empty text).
+                            // `answers` is absent where none are handed.
+                            const appliedId = transactionIdOf(saidId);
+                            return packApplied({ ...(appliedId ? { id: appliedId } : {}), ...(number ? { block: { number, id: "" } } : {}), ...(own ? { answers: own } : {}) });
                         })
                         .then(
                             (applied) => this.applied(id, applied),

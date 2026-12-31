@@ -28,7 +28,7 @@ const setup = () => {
     const frame = async (lock: string, room?: () => void) => {
         const ports = memoryPorts();
         connect(ports.host as Port<ToHost, FromHost>);
-        const host = remoteHost(ports.frame, hello(lock), async () => ({ id: "tx" }), async () => "t", () => undefined, undefined, undefined, room);
+        const host = remoteHost(ports.frame, hello(lock), async () => ({}), async () => "t", () => undefined, undefined, undefined, room);
         host.attach({ app: "notes", send: () => undefined } as Channel);
         await turns();
     };

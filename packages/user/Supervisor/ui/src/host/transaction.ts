@@ -350,9 +350,11 @@ export const callOf = (packed: Uint8Array): SubmitCall => {
  * answered, in the order it added them.
  */
 export type Applied = { id?: Uint8Array; block?: { number: number; id: string }; answers?: readonly Uint8Array[] };
+/** `said` where it is a transaction's id (32 bytes, as bytes); undefined for anything else: what is no id is none. */
+export const transactionIdOf = (said: unknown): Uint8Array | undefined => (said instanceof Uint8Array && said.length === HASH_BYTES ? said : undefined);
 /** The packed `Applied`. Throws on an id that is not 32 bytes. */
 export const packApplied = (applied: Applied): Uint8Array => {
-    if (applied.id !== undefined && (!(applied.id instanceof Uint8Array) || applied.id.length !== HASH_BYTES)) throw new Error("a transaction's id is 32 bytes");
+    if (applied.id !== undefined && transactionIdOf(applied.id) === undefined) throw new Error("a transaction's id is 32 bytes");
     return Applied.encodeChecked({
         id: applied.id ?? null,
         block: applied.block ? { number: applied.block.number, id: applied.block.id } : null,

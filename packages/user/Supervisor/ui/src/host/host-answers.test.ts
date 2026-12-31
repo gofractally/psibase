@@ -7,6 +7,8 @@
 // ../test/handed-out.ts writes it): `own`, the places of the actions the submitting plugin itself added, is written
 // as the member is specified; no broker that says it was run. WHAT THE HOST ANSWERS is the packed `Applied`, read
 // strictly: the members the record has, each answer's bytes as hex text.
+// (THE TRANSACTION'S ID is a member of the same record: what the host makes of what whoever signed says of it is
+// held in the last group.)
 import { describe, expect, it } from "vitest";
 
 import type { AppKeyRequest, AppKeySaid } from "./app-keys";
@@ -40,6 +42,8 @@ const made = (options: { vault?: boolean } = {}) => {
         block: 100,
         /** What whoever pushed says each action answered; undefined: it does not say. */
         answers: ((request: SubmitRequest) => request.actions.map(answerOf)) as (request: SubmitRequest) => unknown,
+        /** What whoever signed says the transaction's id is, as it comes; undefined: it does not say. */
+        id: undefined as unknown,
     };
     const submitted: SubmitRequest[] = [];
     const answers: { id: number; method: string; json: string }[] = [];
@@ -72,7 +76,7 @@ const made = (options: { vault?: boolean } = {}) => {
             submitted.push({ ...request, actions: request.actions.map((a) => ({ ...a })) });
             world.block += 1;
             const answered = world.answers(request);
-            return { id: "", block: world.block, floor: world.block, ...(answered === undefined ? {} : { answers: answered }) };
+            return { block: world.block, floor: world.block, ...(answered === undefined ? {} : { answers: answered }), ...(world.id === undefined ? {} : { id: world.id }) };
         },
         query: async (service: string, _type: string, body: Uint8Array) => {
             const query = new TextDecoder().decode(body);
@@ -186,5 +190,30 @@ describe("the answers a plugin is handed with `Applied` are those of the actions
     it.each([undefined, null])("A BROKER THAT DOES NOT SAY which actions the plugin added (`own` %s): none, though the node said every answer", async (own) => {
         const sent = await made().submit("shop", ["shop.buy"], own);
         expect(sent.value).toEqual(NONE);
+    });
+});
+
+describe("THE TRANSACTION'S ID a plugin is handed with `Applied` is the one whoever signed says, and only where it is one", () => {
+    const ID = Uint8Array.from({ length: 32 }, (_, i) => 0xa0 + i);
+    const APPLIED = { block: { number: 101, id: "" }, answers: [said(0, "shop.buy")] };
+
+    it("its 32 bytes, as they are, beside the block and the plugin's answers", async () => {
+        const h = made();
+        h.world.id = ID;
+        const sent = await h.submit("shop", ["shop.buy"], [0]);
+        expect([sent.method, sent.value]).toEqual(["applied", { id: hexOf(ID), ...APPLIED }]);
+    });
+
+    it.each([
+        ["nothing is said", undefined],
+        ["the id written as text", hexOf(ID)],
+        ["31 bytes", ID.slice(1)],
+        ["33 bytes", Uint8Array.of(...ID, 1)],
+        ["32 numbers that are not bytes", [...ID]],
+    ])("WHAT IS NO ID IS NONE (%s): the transaction is applied all the same, and the plugin is told so with its block and its answers, and no id", async (_what, id) => {
+        const h = made();
+        h.world.id = id;
+        const sent = await h.submit("shop", ["shop.buy"], [0]);
+        expect([sent.method, sent.value]).toEqual(["applied", APPLIED]);
     });
 });

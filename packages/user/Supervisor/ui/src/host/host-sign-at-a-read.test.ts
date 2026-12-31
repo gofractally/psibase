@@ -95,7 +95,7 @@ describe("a query's answer, as deps.ts reads it (`send`)", () => {
             chain: "c0ffee",
             session: 1,
             sibling,
-            submit: async () => ({ id: "", block: 0, floor: 0 }),
+            submit: async () => ({ block: 0, floor: 0 }),
             refused,
             outside: () => Promise.reject(new Error("no outside request in this test")),
             log: () => undefined,
@@ -289,7 +289,7 @@ const tab = async (store: () => string | undefined, file: "made here" | "asked o
     const frame = remoteHost(
         ports.frame,
         { t: "hello", user: "alice", token: "old", chain: "c", siblingTemplate: "https://x-app-placeholder.example/", lock: "lock-a" },
-        async () => ({ id: "tx" }),
+        async () => ({}),
         async () => ((asked.renew += 1), store()),
         () => undefined,
     );

@@ -247,7 +247,7 @@ const served = (first: string | undefined, store: () => string | undefined, make
     const frame = remoteHost(
         ports.frame,
         hello(first),
-        async () => ({ id: "tx" }),
+        async () => ({}),
         async () => ((asked.renew += 1), store()),
         () => undefined,
     );

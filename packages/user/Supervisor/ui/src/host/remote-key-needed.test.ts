@@ -8,7 +8,7 @@
 import { describe, expect, it } from "vitest";
 
 import { keyNeededOf, markKeyNeeded } from "./failure";
-import type { Channel, ClientHost, Payload, SubmitRequest } from "./host";
+import type { Channel, ClientHost, Payload, SubmitRequest, Submitted } from "./host";
 import { type FromHost, type Port, type ToHost, remoteHost, serveHost } from "./remote";
 import { byNumber } from "../test/named";
 
@@ -31,7 +31,7 @@ const until = async <T>(there: () => T | undefined): Promise<T> => {
     throw new Error("it did not come");
 };
 
-const setup = (sign: (r: SubmitRequest) => Promise<{ id: string }>) => {
+const setup = (sign: (r: SubmitRequest) => Promise<Submitted>) => {
     const attached: Channel[] = [];
     let services!: Parameters<Parameters<typeof serveHost>[0]>[1];
     const connect = serveHost(
