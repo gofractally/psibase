@@ -390,7 +390,20 @@ the owner of its sender, and returns what it returns.
 - Every other action of the same transaction is checked as ever: an owner's entry lets
   nothing else through.
 - A sub-account has no owner and so no owner's entry. The owner of its base account acts
-  for it through the base account: `asOwner` of the base account's `runAs`.
+  for it through the base account: `asOwner` of the base account's `runAs`. Not for a held
+  sub-account: `runAs` then asks who decides for it, and the accounts service says no.
+- A sub-account that its base account lets act as it (`accounts::setActAs`) reaches no
+  owner's entry either, the base account's least of all: no action of this service is run
+  on a send of such a sub-account, and it is refused before anybody is asked, in other
+  words than an account with no owner is.
+- The owner gives a sub-account that leave through the entry, `asOwner` of
+  `accounts::setActAs`. The account's auth service is not asked; the SUB-ACCOUNT's auth
+  service still is (`canActAsSys`), by the accounts service inside the action. The owner
+  ends the leave for one sub-account with `asOwner` of `setActAs(.., false, ..)`, and for
+  all of them with `asOwner` of `accounts::signOut` or of `accounts::setAuthServ`; it ends
+  wherever the account's own number moves, so at a change of the account's code and at
+  `accounts::incAuthSeq` too. Taking an owner moves no number and ends none
+  ([accounts](accounts.md#an-accounts-owner)).
 
 `callFrame()` tells the service that asks what runs in it: with `top`, an action that the
 transaction lists; with `owner`, the action of an owner's entry, and of which account.
