@@ -328,7 +328,13 @@ export type ClientPluginRequest = {
      * the frame removes it (one transaction, the account's) and answers the rows as they are then. Refused for every
      * origin but the dock's.
      */
-    /** `shown`, with a press: WHAT THE PRESSED ROW SHOWED, the row's own `kind` as the panel was given it (0: no row, held; any other: a row with a key). */
+    /**
+     * `shown`, with a press: WHAT THE PRESSED ROW SHOWED, the row's own `kind` as the panel was given it (0: no row,
+     * held; any other: a row with a key). THE FRAME COMPARES IT with what the chain and this device's mark say at the
+     * press, before it changes or sends anything: an app's row shown with a key is removed only while the chain has a
+     * row for the app, and a hold is lifted only while there is no row and the hold is there. In every other state,
+     * and for a press that says none, NOTHING IS DONE and the answer fails under the code `changed`.
+     */
     /** `marked`: ONLY WHERE THIS DEVICE HAS MARKED A ROW as another passkey's (the frame's own memory): else the answer is no rows and NOTHING IS ASKED OF THE NODE (the dock's look at its start). */
     | { action: "key-rows"; id: number; as: string; remove?: string; shown?: number; press: boolean; marked?: true }
     /**
@@ -409,7 +415,8 @@ export type ClientPluginPayload =
     | { kind: "intro-ticket"; id: number; ok: false; code: ClientPluginErrorCode; message: string }
     /** The answer to `key-rows`: the account's published keys, an app each (`kind` 1: a plain key; 2: an extended one), or why they could not be read or the row removed. */
     | { kind: "key-rows"; id: number; ok: true; rows: { app: string; kind: number; other?: true }[] }
-    | { kind: "key-rows"; id: number; ok: false; code: ClientPluginErrorCode; message: string }
+    /** (`changed`: a press was refused because its row is not as the press says it showed, or it says none: nothing was done, and `message` is the sentence for the person as it is.) */
+    | { kind: "key-rows"; id: number; ok: false; code: ClientPluginErrorCode | "changed"; message: string }
     /** The answer to `roles-wrap` ({ service, answer }) and `roles-send` (true), or why not. */
     | { kind: "roles"; id: number; ok: true; value: unknown }
     | { kind: "roles"; id: number; ok: false; message: string }

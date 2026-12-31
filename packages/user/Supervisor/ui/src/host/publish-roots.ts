@@ -12,6 +12,9 @@
 // request (`key-rows`, with `remove` and `press` true), which `rootsWhose`
 // below takes from the dock's own channel and from no other page. No
 // page's load, no timer and no app makes it.
+// THE PRESS CARRIES WHAT ITS ROW SHOWED (`shown`: the row's own kind), and
+// an app's row that is in another state by then is not touched: the list
+// the person pressed in can be older than the chain (`keyRowsAsked`).
 // THE PRESS IS THE DOCK'S WORD: this frame cannot see a press made in the
 // page above it. The dock is the platform's own page, at its own origin,
 // and sends the request only from a press the browser says the person
@@ -128,19 +131,27 @@ export type RootsDoors = {
     now(): number;
 };
 
-export type RootsWhose = { ok: true; account: string; press: boolean } | { ok: false; code: "refused" | "another-account"; message: string };
 /**
- * Whose keys a `key-rows` request is about and whether it carries the person's press, or why it is not taken.
- * `sessionApp`: the app of the origin that posted; `channel`: what this frame made the channel as; `user`: whom the
- * channel's host runs as. ONLY THE DOCK'S OWN CHANNEL (not an app's page at its own address, not an app's page the
- * dock shows), only for the account it runs as; and a `press` that is not the boolean `true`
- * is no press.
+ * THE ROW A `key-rows` REQUEST NAMES, AND WHAT IT SHOWED when the person pressed it: `app` (`ACCOUNT_ROW`: the
+ * account's own) and `shown`, THE ROW'S OWN `kind` AS THE DOCK'S PANEL WAS GIVEN IT (0: no row, held; any other: a
+ * row with a key). `shown` undefined: the request said nothing of it, or what is no number.
  */
-export const rootsWhose = (sessionApp: string, channel: { app: string; shell?: string }, user: string | undefined, request: { as: unknown; press?: unknown }): RootsWhose => {
+export type PressedRow = { app: string; shown: number | undefined };
+export type RootsWhose = { ok: true; account: string; press: boolean; row: PressedRow | undefined } | { ok: false; code: "refused" | "another-account"; message: string };
+/**
+ * Whose keys a `key-rows` request is about, whether it carries the person's press and which row it names, or why it
+ * is not taken. `sessionApp`: the app of the origin that posted; `channel`: what this frame made the channel as;
+ * `user`: whom the channel's host runs as. ONLY THE DOCK'S OWN CHANNEL (not an app's page at its own address, not an
+ * app's page the dock shows), only for the account it runs as; and a `press` that is not the boolean `true`
+ * is no press. THE ROW: `remove` where it is text (else none is named), with `shown` where it is a number (else
+ * nothing is said of what the row showed: no text and no truth value is read as a kind).
+ */
+export const rootsWhose = (sessionApp: string, channel: { app: string; shell?: string }, user: string | undefined, request: { as: unknown; press?: unknown; remove?: unknown; shown?: unknown }): RootsWhose => {
     if (sessionApp !== DOCK_APP || channel.app !== DOCK_APP || channel.shell !== undefined)
         return { ok: false, code: "refused", message: "only the dock's own panel asks about an account's published keys" };
     if (!user || typeof request.as !== "string" || request.as !== user) return { ok: false, code: "another-account", message: "this page is not signed in as that account" };
-    return { ok: true, account: user, press: request.press === true };
+    const row = typeof request.remove === "string" ? { app: request.remove, shown: typeof request.shown === "number" ? request.shown : undefined } : undefined;
+    return { ok: true, account: user, press: request.press === true, row };
 };
 
 /**
@@ -215,34 +226,61 @@ const beforeSending = async <T>(door: () => Promise<T>): Promise<T> => {
  */
 const unlifted = (e: unknown) => console.debug("client host: a published key was removed, and this device's mark of it could not be taken away:", e);
 /**
- * WHAT THE DOCK IS TOLD of a `key-rows` request that failed (./frame.ts): the failure's words, cut at 200
- * characters. A failure that carries another as its cause (`unkept`) has that one written to the console.
+ * THE PRESSED ROW IS NOT IN THE STATE ITS PRESS SAYS IT SHOWED, or the press says nothing of what it showed: NOTHING
+ * IS DONE (no mark written, nothing sent, the vault not asked), and the press fails in this one sentence. The person
+ * reads it as it is: it has no kind word before it, and the dock's panel puts none there (the dock knows this
+ * failure by the answer's code, `keyRowsFailed`, never by these words).
  */
-export const keyRowsFailed = (e: unknown): string => {
+export class ListChanged extends Error {
+    constructor() {
+        super("The list changed; look again.");
+    }
+}
+/**
+ * WHAT THE DOCK IS TOLD of a `key-rows` request that failed (./frame.ts): the failure's words, cut at 200
+ * characters, under the code `changed` where the press was refused because the list changed (`ListChanged`) and
+ * `unavailable` for every other failure. A failure that carries another as its cause (`unkept`) has that one
+ * written to the console.
+ */
+export const keyRowsFailed = (e: unknown): { code: "changed" | "unavailable"; message: string } => {
     if (e instanceof Error && e.cause !== undefined) console.debug("client host: the press on a published key failed, and what it failed with:", e.cause);
-    return String((e as Error)?.message ?? e).slice(0, 200);
+    return { code: e instanceof ListChanged ? "changed" : "unavailable", message: String((e as Error)?.message ?? e).slice(0, 200) };
 };
 
 /**
  * THE ACCOUNT'S OWN PUBLISHED KEYS, for the dock's panel (the `key-rows` request): the rows as the chain has them.
- * `remove` WITH THE PERSON'S PRESS: that app's row is removed first, by one transaction of the account's
- * (`removeAppKey`), AND HELD (the app does not publish it again from this device); the rows are read again, and a
- * held app with no row is listed with `kind` 0. The same press on such an app LIFTS THE HOLD and sends nothing.
+ * `row` WITH THE PERSON'S PRESS, where the row showed a key: that app's row is removed first, by one transaction of
+ * the account's (`removeAppKey`), AND HELD (the app does not publish it again from this device); the rows are read
+ * again, and a held app with no row is listed with `kind` 0. The press on such an app (its row showed `kind` 0)
+ * LIFTS THE HOLD and sends nothing.
  * Without a press nothing is sent and nothing changes, whatever is named. The vault is
  * asked only to sign. (A key published again from the same passkey is the same key: removing makes no new one.)
+ *
+ * THE PRESS IS DONE ONLY WHILE THE APP'S ROW IS IN THE STATE IT SHOWED (`row.shown`): the list the person pressed in
+ * can be older than the chain (another device published the row again, or removed it), and the same button would
+ * then do the other thing. A row shown with a key (`shown` not 0) is removed only while the chain has a row for the
+ * app; a hold is lifted (`shown` 0) only while the chain has no row and this device holds. IN EVERY OTHER STATE, and
+ * for A PRESS THAT SAYS NOTHING OF WHAT ITS ROW SHOWED, nothing is done and it throws `ListChanged`. That is
+ * settled by ONE look at the rows, and at the app's mark where there is no row, BEFORE a mark is written, the vault
+ * is asked or anything is sent; and what is then done goes by that same look.
+ * THE ACCOUNT'S OWN ROW is not compared: its one button removes a key that is not this device's or removes nothing,
+ * whatever the list was when it was pressed. (A press on it that says nothing of what was shown is refused as any.)
+ *
  * Throws where the rows could not be read, this device's mark of the pressed row could not be read or changed
  * before anything was sent (`unkept`: one sentence of the host's, and nothing is sent then), the vault did not sign
  * (`vault-locked`), its answer was not understood, or the chain refused.
  * A MARK THAT CANNOT BE TAKEN AWAY ONCE ITS ROW'S REMOVE WAS SENT AND APPLIED is no failure of the press: the rows
  * are answered as they are read after it (`unlifted`).
  */
-export const keyRowsAsked = async (account: string, remove: string | undefined, press: boolean, doors: RootsDoors, marked = false): Promise<KeyRow[]> => {
+export const keyRowsAsked = async (account: string, row: PressedRow | undefined, press: boolean, doors: RootsDoors, marked = false): Promise<KeyRow[]> => {
     if (accountNumber(account) === undefined) throw new Error(failure("host", "not an account"));
+    // (A press is the boolean and a row: one without the other only reads.)
+    const pressed = press === true ? row : undefined;
     const others = () => doors.others(account).catch(() => [] as string[]);
     // THE DOCK'S LOOK AT ITS START (`marked`): for its notice of a key that is not this device's, and that is known
     // only from a mark this device wrote. No mark: no rows, and NOTHING IS ASKED OF THE NODE (a network with no key
     // directory is never asked for one by a dock that merely started).
-    if (marked && !(press === true && remove !== undefined) && (await others()).length === 0 && !(await doors.rootsMarked(account).catch(() => false))) return [];
+    if (marked && !pressed && (await others()).length === 0 && !(await doors.rootsMarked(account).catch(() => false))) return [];
     const unsigned = () => new Error(failure("vault-locked", "this device's vault could not sign for the account just now: nothing was sent"));
     // A MARK IS THIS DEVICE'S MEMORY AND CAN BE STALE (the wrong key was removed elsewhere and this device's
     // published since). So "it is a wrong key" is the mark AND what the chain and the vault say NOW: only a row
@@ -257,7 +295,10 @@ export const keyRowsAsked = async (account: string, remove: string | undefined, 
     // where a read that fails is an empty list, so at an unread mark that press removes nothing, sends nothing and
     // does not fail for it, and the rows answered show the account's own row only where the list could be read by then.
     const wrongNow = async (app: string) => (await beforeSending(() => doors.markFor(account, app))) === "other" && (await doors.mine(account, app).catch(() => undefined)) === false;
-    if (remove === ACCOUNT_ROW && press === true) {
+    // A PRESS THAT SAYS NOTHING OF WHAT ITS ROW SHOWED is refused, whichever row it names and whatever the state is:
+    // there is one convention, and no second road for a page that says none.
+    if (pressed && pressed.shown === undefined) throw new ListChanged();
+    if (pressed?.app === ACCOUNT_ROW) {
         // THE ACCOUNT'S OWN ROW goes only where it holds a key this device's passkey does not make, and it is there.
         // NO HOLD: the person removed a WRONG key. The mark is taken away, so that the host reads the row again
         // and may add this device's key to a transaction the person makes later (./publications.ts says which).
@@ -271,11 +312,16 @@ export const keyRowsAsked = async (account: string, remove: string | undefined, 
                 await beforeSending(() => doors.release(account, ACCOUNT_ROW));
             } else throw new Error(failure("host", "whether that key is this device's could not be told just now: nothing was removed"));
         }
-    } else if (remove !== undefined && press === true) {
+    } else if (pressed) {
+        const remove = pressed.app;
         const data = packRemove(remove);
         if (!data) throw new Error(failure("host", "not an app"));
-        // (Only a row that is there: a press on a row another device already removed sends nothing.)
-        if ((await doors.rows(account)).some((row) => row.app === remove)) {
+        // THE ONE LOOK AT THE ROWS that says whether the row is in the state the press showed, and that the press
+        // then goes by. A ROW WAS SHOWN (`shown` not 0) AND THERE IS NONE, or NONE WAS SHOWN AND THERE IS ONE: the
+        // list changed, and nothing is read further, written or sent.
+        const there = (await doors.rows(account)).some((listed) => listed.app === remove);
+        if (there !== (pressed.shown !== 0)) throw new ListChanged();
+        if (there) {
             if (await wrongNow(remove)) {
                 // A WRONG KEY REMOVED DOES NOT HOLD: the mark is taken away, and the app may then publish this
                 // device's key: its plugin asks, and the row may ride a transaction the person makes there
@@ -298,10 +344,12 @@ export const keyRowsAsked = async (account: string, remove: string | undefined, 
                     throw unsigned();
                 }
             }
-        } else if ((await beforeSending(() => doors.markFor(account, remove))) === "removed") {
-            // THE PRESS ON A REMOVED APP ("Publish again"): the hold is lifted and nothing is sent. The app may
-            // then publish the key again: its plugin asks, and the row may ride a transaction the person makes
-            // there (./publications.ts says which).
+        } else {
+            // THE PRESS ON A REMOVED APP ("Publish again"), which showed no row and a hold. NO ROW AND NO HOLD (it
+            // was lifted elsewhere on this device, or the mark is another by now): the list changed too.
+            if ((await beforeSending(() => doors.markFor(account, remove))) !== "removed") throw new ListChanged();
+            // The hold is lifted and nothing is sent. The app may then publish the key again: its plugin asks, and
+            // the row may ride a transaction the person makes there (./publications.ts says which).
             await beforeSending(() => doors.release(account, remove));
         }
     }

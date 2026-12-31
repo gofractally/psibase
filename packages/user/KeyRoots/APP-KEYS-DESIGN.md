@@ -724,6 +724,18 @@ publications. It is in memory only: nothing is lost with it, because each entry 
   and never publishing, and writing it is a transaction or a file write the Remove press would have to carry.
   A middle way: the host keeps the per-device mark as now and ALSO learns holds from that file when Home has
   read it anyway (Home tells the dock's door), so the file is never on the path of a transaction.
+- A PRESS IN THE PANEL CARRIES WHAT ITS ROW SHOWED (gofractally/psibase#3670). The list a panel shows can be
+  older than the chain by the time it is pressed (another device published the row again, or removed it), and
+  the same button would then do the other thing. So the dock's request says the kind the pressed row showed
+  (`shown`: 0, removed and held; any other, a row with a key), and the Supervisor's frame compares it with ONE
+  look at the chain's rows, and at this device's mark where there is no row, BEFORE it writes a mark, asks the
+  vault or sends anything; what it then does goes by that same look. A row shown with a key is removed only
+  while the chain has a row for the app; a hold is lifted only while there is no row and the hold is there.
+  In every other state, and for a press that says nothing of what its row showed, NOTHING IS DONE and the
+  press fails in one sentence, "The list changed; look again.", told to the dock under a code of its own
+  (`changed`). Home shows that sentence as it is, with no words of its own before it, and reads the list once
+  more. The account's own row is not compared: its one button removes a key that is not this device's or
+  removes nothing. The older roots' row has no button.
 - What a device has learnt is kept in the device store, each for A DAY and then read again: `same`, `other`
   and `failed` (below). So a page with nothing pending loads no vault and reads no row, and a row removed
   on another device is found again within a day (until then `app_publish` may answer `published` of a row that
