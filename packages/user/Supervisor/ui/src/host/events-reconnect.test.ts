@@ -802,6 +802,24 @@ describe("the event socket at a node that has no place (it answers, then closes 
         expect(s.pauses()).toEqual([PROBE, 1000, 4000]);
     });
 
+    it("that turn, and whoever is told that the new query ended throws: the throw comes up, and ONE retry is set, with the pause after a first failure; the attempt for the new token was made all the same and failed too, so when the retry runs and its attempt fails, the next one is set with the pause after a third", () => {
+        const s = setup();
+        s.turnedAway();
+        s.socket.subscribe(2, "tokens", "{ q }");
+        s.clock.now += NO_PLACE_FLOOR_MS;
+        s.socket.moment();
+        s.made[1].onopen!({});
+        s.then.onEnded = (sub) => {
+            if (sub === 2) s.socket.subscribe(3, "symbol", "{ q }");
+            if (sub === 3) throw new Error("the plugin's module trapped");
+        };
+        s.network.down = true;
+        expect(() => s.socket.reconnect("the sign-in was renewed")).toThrow("the plugin's module trapped");
+        expect(s.pauses()).toEqual([PROBE, 1000]);
+        s.timers[1].run();
+        expect(s.pauses()).toEqual([PROBE, 1000, 4000]);
+    });
+
     it("after `stop` neither a moment nor a new query makes a connection", () => {
         const s = setup();
         s.turnedAway();
