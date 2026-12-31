@@ -524,6 +524,111 @@ namespace
    }
 }  // namespace
 
+// POST /common/end-session ends what is in transit on the host: its reply
+// clears every transit slot the request carries (gofractally/psibase#3653).
+namespace
+{
+   // The route's most of slots cleared by one request
+   const std::size_t mostCleared = 256;
+
+   // A POST to the route at the supervisor's host, as a page of that host
+   // sends it, with `cookies` as the request's Cookie header
+   HttpReply endSession(TestChain& t, const std::string& cookies)
+   {
+      return t.http(HttpRequest{.host    = supervisorsHost,
+                                .method  = "POST",
+                                .target  = "/common/end-session",
+                                .headers = {HttpHeader{"Origin", supervisorsOrigin},
+                                            HttpHeader{"Cookie", cookies}}});
+   }
+
+   // The slot a visit to app number `n` leaves: `otk-a000`, `otk-a001`, ...
+   std::string slotOf(std::size_t n)
+   {
+      auto digits = std::to_string(n);
+      return "otk-a" + std::string(3 - digits.size(), '0') + digits;
+   }
+
+   // A Cookie header with the slots `from` to `to` (not `to` itself), in
+   // that order, each with a value
+   std::string carrying(std::size_t from, std::size_t to)
+   {
+      std::string cookies;
+      for (auto n = from; n < to; ++n)
+         cookies += (cookies.empty() ? "" : "; ") + ("__Host-TRANSIT-" + slotOf(n)) + "=v";
+      return cookies;
+   }
+
+   // The cookie that clears a slot, as the route writes it
+   std::string clearing(const std::string& slot)
+   {
+      return "__Host-TRANSIT-" + slot + "=; Path=/; SameSite=Strict; Secure; Max-Age=0; HttpOnly";
+   }
+   std::vector<std::string> clearingAll(std::size_t from, std::size_t to)
+   {
+      std::vector<std::string> result;
+      for (auto n = from; n < to; ++n)
+         result.push_back(clearing(slotOf(n)));
+      return result;
+   }
+
+   // The Set-Cookie headers of a reply that are for a transit slot, in the
+   // reply's order (the session's own cookies are set beside them)
+   std::vector<std::string> transitSet(const HttpReply& reply)
+   {
+      std::vector<std::string> result;
+      for (const auto& value : cookiesSet(reply))
+         if (value.starts_with("__Host-TRANSIT-"))
+            result.push_back(value);
+      return result;
+   }
+}  // namespace
+
+// Fails where the route stops at a count below what a host holds: it
+// stopped at 24, and the six left were the newest.
+TEST_CASE("end-session clears every transit slot the request carries, the last as the first")
+{
+   DefaultTestChain t;
+   auto             reply = endSession(t, carrying(0, 30));
+   INFO("the reply: " << static_cast<int>(reply.status) << " " << textOf(reply));
+   REQUIRE(static_cast<int>(reply.status) == 200);
+   CHECK(header(reply, "Cache-Control") == "no-store");
+   CHECK(transitSet(reply) == clearingAll(0, 30));
+}
+
+// Fails where a name is cleared as often as it is carried, and where a
+// cookie that is no transit slot is cleared with them: a slot's name is
+// lower-case letters, digits and hyphens, 31 at most.
+TEST_CASE("end-session clears a slot once and nothing that is no slot")
+{
+   DefaultTestChain t;
+   const std::string cookies =
+       "__Host-TRANSIT-login-chat=a; __Host-OTHER=b; __Host-TRANSIT-Login-Chat=c; "
+       "__Host-TRANSIT-login-chat=d; __Host-TRANSIT-=e; TRANSIT-keys=f; __Host-TRANSIT-" +
+       std::string(32, 'a') + "=g; __Host-TRANSIT-keys=h";
+   auto reply = endSession(t, cookies);
+   INFO("the reply: " << static_cast<int>(reply.status) << " " << textOf(reply));
+   REQUIRE(static_cast<int>(reply.status) == 200);
+   CHECK(transitSet(reply) ==
+         std::vector<std::string>{clearing("login-chat"), clearing("keys")});
+}
+
+// Fails where a request with more slots than the most is cut at its end:
+// the first are a browser's oldest, and they are the ones left.
+TEST_CASE("end-session with more slots than its most clears the last of them")
+{
+   DefaultTestChain t;
+   auto             reply = endSession(t, carrying(0, mostCleared + 4));
+   INFO("the reply: " << static_cast<int>(reply.status) << " " << textOf(reply));
+   REQUIRE(static_cast<int>(reply.status) == 200);
+   CHECK(transitSet(reply) == clearingAll(4, mostCleared + 4));
+
+   // Exactly the most: every one.
+   reply = endSession(t, carrying(0, mostCleared));
+   REQUIRE(static_cast<int>(reply.status) == 200);
+   CHECK(transitSet(reply) == clearingAll(0, mostCleared));
+}
+
 // Fails where a request with `keep` is answered as one without it (an
 // empty body of text), where the answer may be kept by a cache, or where
 // the request's value is not set although the request carried none.
