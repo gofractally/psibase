@@ -3168,6 +3168,10 @@ export class ClientHost {
                     this.saw(block);
                     // The block moved on for everybody, also for those it held nothing for.
                     for (const [number, sub] of [...this.subs]) {
+                        // (Those followed when the head came, each IF IT STILL IS when its turn comes: a plugin that
+                        // hears of the head through one may let go of another in the same turn, and that one is asked
+                        // nothing here. It ends no record: when it was let go of, `letGo` looked whether it did.)
+                        if (this.subs.get(number) !== sub) continue;
                         this.recordEnds(sub);
                         if (sub.answered !== undefined && block > sub.answered && tellsOf(sub, block, 0))
                             this.next(number, sub, block, time, null, []);

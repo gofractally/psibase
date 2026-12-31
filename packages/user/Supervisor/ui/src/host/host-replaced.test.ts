@@ -601,4 +601,33 @@ describe("what ends an app's record of subscriptions that came to nothing", () =
             [{ count: 1, short: 0, at: 0, passed: false }, "none", [next]],
         ]);
     });
+
+    // A HEAD TELLS THE SUBSCRIPTIONS ONE BY ONE, and a plugin that hears of it through one may let go of others
+    // in that very turn. One it let go of is no longer followed: the head asks nothing of it, and it ends nothing.
+    it("ONE ITS PLUGIN LET GO OF IN THE HEAD'S OWN TURN ENDS NOTHING AT THAT HEAD: the plugin follows the head too, and on hearing of it lets go of the one that was answered after the record and kept (a call is held: the record stays), and then of the held call. The record is still there after that head", async () => {
+        const h = made();
+        await h.page();
+        // The head is followed first, so a head tells it before the others.
+        const heads = h.call("subscribe", { request: { content_type: "application/x-psibase-head", body: "" } });
+        // The list is answered and let go of at once: the same query asked again is held (the record: count 1, row 1).
+        const first = h.call("subscribe", LIST);
+        await h.up();
+        h.answers(2, 10, "the list");
+        h.dropped(first);
+        const at = h.clock();
+        const same = h.call("subscribe", LIST);
+        // ANOTHER query is asked for at once, answered 1 ms after the record was made, and kept.
+        await h.pass(1);
+        const kept = h.call("subscribe", WIDER);
+        await turns();
+        h.answers(4, 10, "the list and my orders");
+        await h.pass(KEPT_MS);
+        h.plugin.heard = (reply) => {
+            if (reply.id !== heads || reply.method !== "next") return;
+            h.dropped(kept);
+            h.dropped(same);
+        };
+        h.head(11);
+        expect([record(h, at), held(h)]).toEqual([{ count: 1, short: 1, at: 0, passed: false }, []]);
+    });
 });
