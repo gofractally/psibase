@@ -210,7 +210,7 @@ const Quiet = ({ children }: { children: ReactNode }) => <p className="text-mute
  * page's line of failure), until a press goes well. A press that brought
  * no row, where more may follow, says so under the list. `empty`: no row
  * of the list is shown; the button does not stand alone then: a sentence
- * above it says that none came so far and that more follow (and, after a
+ * above it says that none came so far and that there may be more (and, after a
  * press that again brought none, to press again).
  */
 const ShowMore = ({ id, empty, pressed, onMore }: { id: string; empty: boolean; pressed: Pressed; onMore: () => void }) => {

@@ -36,20 +36,28 @@ pub const PAGE: u32 = 20;
 /// page when the person asks for more (`m`).
 pub const LISTED: u32 = pcp::page::MAX_PAGE;
 
-/// Under a list that goes on: how many of its rows the view shows.
-fn more_follow(shown: usize) -> String {
-    format!("More follow; this view shows the first {shown}.")
+// WHAT A LIST THAT GOES ON SAYS. The chain says only that there MAY be
+// more: for the deposits it also says so where it stopped looking and
+// nothing of the account's lies after. So no sentence says that more
+// follow; and none says how much of the list the screen shows, which is
+// not all of the rows read where the screen is short.
+
+/// On the line of a list that goes on, where rows came (`shown` of them).
+fn may_be_more(shown: usize) -> String {
+    format!("There may be more than these {shown}.")
 }
-/// In the place of a list's "nothing", where no row came and more may
-/// follow: the chain has not looked at every token yet.
-const NONE_SO_FAR: &str = "None among the tokens looked at so far; more follow.";
+/// On that line where no row came: the chain has not looked at every
+/// token yet. It stands in the place of the list's "nothing".
+const NONE_SO_FAR: &str = "None among the tokens looked at so far; there may be more.";
 /// The same in a list's count on the menu (never "0 or more").
-const NONE_SO_FAR_COUNT: &str = "none so far; more follow";
+const NONE_SO_FAR_COUNT: &str = "none so far; there may be more";
 /// That line while a list's next rows are fetched.
 const LOADING_MORE: &str = "Loading…";
-/// Before the more-follow sentence, where rows are shown and the last
-/// press for more brought none.
-const NO_MORE_JUST_NOW: &str = "No more among the tokens looked at just now.";
+/// On that line where rows are shown and the last press for more
+/// brought none.
+fn no_more_just_now(shown: usize) -> String {
+    format!("No more among the tokens looked at just now; there may be more than these {shown}.")
+}
 /// On that line when a press for more failed: the reason as it was given
 /// (its own full stop, if it has one, is the sentence's).
 fn could_not_load_more(reason: &str) -> String {
@@ -99,8 +107,8 @@ fn goes_on_line(
         (Press::Out, _) => (LOADING_MORE.to_string(), false),
         (Press::Failed(reason), _) => (could_not_load_more(reason), true),
         (_, 0) => (NONE_SO_FAR.to_string(), true),
-        (Press::NoRow, shown) => (format!("{NO_MORE_JUST_NOW} {}", more_follow(shown)), true),
-        (Press::Rest, shown) => (more_follow(shown), true),
+        (Press::NoRow, shown) => (no_more_just_now(shown), true),
+        (Press::Rest, shown) => (may_be_more(shown), true),
     };
     let style = Style::new().fg(match press {
         Press::Failed(_) => Color::LightRed,

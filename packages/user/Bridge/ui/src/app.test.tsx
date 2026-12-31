@@ -315,7 +315,7 @@ describe("the page", () => {
         await show(plugin);
         expect(one("more-deposits-none")).toBeNull();
         await press(one("more-deposits"));
-        expect(words(one("more-deposits-none", section("received")))).toBe("None among the tokens looked at so far. More follow: press Show more again.");
+        expect(words(one("more-deposits-none", section("received")))).toBe("None among the tokens looked at so far. There may be more: press Show more again.");
         expect(all("deposit")).toHaveLength(100);
         expect(words(one("more-deposits"))).toBe("Show more");
         // Pressed again: it goes on from where that answer stopped; rows come, and the line is gone (the list still goes on).
@@ -336,7 +336,7 @@ describe("the page", () => {
         await show(plugin);
         // Read: no row, and the button does not stand alone. Not "Nothing.": more may follow.
         expect(all("deposit")).toHaveLength(0);
-        expect(words(one("more-deposits-none", section("received")))).toBe("None among the tokens looked at so far. More follow: press Show more.");
+        expect(words(one("more-deposits-none", section("received")))).toBe("None among the tokens looked at so far. There may be more: press Show more.");
         expect(words(one("more-deposits"))).toBe("Show more");
         expect(words(section("received"))).not.toContain("Nothing.");
         expect(askedAfter(plugin, "deposits")).toEqual([]);
@@ -344,7 +344,7 @@ describe("the page", () => {
         await press(one("more-deposits"));
         expect(askedAfter(plugin, "deposits")).toEqual(["C-1x"]);
         expect(all("deposit")).toHaveLength(0);
-        expect(words(one("more-deposits-none", section("received")))).toBe("None among the tokens looked at so far. More follow: press Show more again.");
+        expect(words(one("more-deposits-none", section("received")))).toBe("None among the tokens looked at so far. There may be more: press Show more again.");
         // The next press brings the row; the list has ended, and nothing more is said.
         await press(one("more-deposits"));
         expect(askedAfter(plugin, "deposits")).toEqual(["C-1x", "C-1xx"]);
@@ -353,10 +353,10 @@ describe("the page", () => {
         expect(one("more-deposits-none")).toBeNull();
         // The tokens of other networks the same: not "None: no token…" while more may follow.
         expect(all("wrapped-row")).toHaveLength(0);
-        expect(words(one("more-wrapped-none", section("wrapped")))).toBe("None among the tokens looked at so far. More follow: press Show more.");
+        expect(words(one("more-wrapped-none", section("wrapped")))).toBe("None among the tokens looked at so far. There may be more: press Show more.");
         expect(words(section("wrapped"))).not.toContain("None: no token");
         await press(one("more-wrapped"));
-        expect(words(one("more-wrapped-none", section("wrapped")))).toBe("None among the tokens looked at so far. More follow: press Show more again.");
+        expect(words(one("more-wrapped-none", section("wrapped")))).toBe("None among the tokens looked at so far. There may be more: press Show more again.");
         await press(one("more-wrapped"));
         expect(askedAfter(plugin, "holdings")).toEqual(["C-1x", "C-1xx"]);
         expect(all("wrapped-row")).toHaveLength(1);

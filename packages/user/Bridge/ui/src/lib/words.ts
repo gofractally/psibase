@@ -273,10 +273,13 @@ export const SHOW_MORE = "Show more";
 export const LOADING_MORE = "Loading…";
 /** Beside that button when a press failed: the reason as it was given (its own full stop, if it has one, is the sentence's). */
 export const couldNotLoadMore = (reason: string) => `Could not load more: ${reason.replace(/\.$/, "")}.`;
-/** Above that button where the first part of a list came with no row and more may follow: the button does not stand alone. */
-export const NONE_SO_FAR_FIRST = "None among the tokens looked at so far. More follow: press Show more.";
-/** In its place, and under a list's rows, when a press brought no row and more may follow. */
-export const NONE_SO_FAR = "None among the tokens looked at so far. More follow: press Show more again.";
+/**
+ * Above that button where the first part of a list came with no row and there may be more: the button does not stand
+ * alone. (The chain says only that there MAY be more, so neither sentence says that more follow.)
+ */
+export const NONE_SO_FAR_FIRST = "None among the tokens looked at so far. There may be more: press Show more.";
+/** In its place, and under a list's rows, when a press brought no row and there may be more. */
+export const NONE_SO_FAR = "None among the tokens looked at so far. There may be more: press Show more again.";
 export const NOTHING_LOCKED = "Nothing you sent is held here.";
 export const INTRO = "Send tokens to someone on another network.";
 

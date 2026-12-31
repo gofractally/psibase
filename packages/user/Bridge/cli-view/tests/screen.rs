@@ -2161,14 +2161,14 @@ fn a_list_that_goes_on_says_so_in_its_count_and_under_its_heading() {
     assert_eq!(listed(&played.screen, TAKE).len(), 100);
     assert_eq!(
         played.row_below(RECEIVED),
-        "More follow; this view shows the first 100. m more"
+        "There may be more than these 100. m more"
     );
     assert_eq!(
         played.rows_below(RECEIVED, 2),
         "▸ 1.00 #1 Enter take into balance",
         "the rows come after it"
     );
-    assert_eq!(played.screen.matches("More follow").count(), 1);
+    assert_eq!(played.screen.matches("There may be more").count(), 1);
     // The client's line of keys names m while the list goes on.
     assert_eq!(played.hint, RECEIVED_KEYS_MORE);
     // ON AN ORDINARY SCREEN, 30 rows, where the hundred rows do not fit
@@ -2177,7 +2177,7 @@ fn a_list_that_goes_on_says_so_in_its_count_and_under_its_heading() {
     assert!(listed(&played.screen, TAKE).len() < 30);
     assert_eq!(
         played.row_below(RECEIVED),
-        "More follow; this view shows the first 100. m more"
+        "There may be more than these 100. m more"
     );
     played.resize(120, 300);
     // The menu counts the rows shown, and says there are more. Its keys
@@ -2196,7 +2196,7 @@ fn a_list_that_goes_on_says_so_in_its_count_and_under_its_heading() {
     assert_eq!(listed(&played.screen, SEND_BACK).len(), 100);
     assert_eq!(
         played.row_below(TOKENS),
-        "More follow; this view shows the first 100. m more"
+        "There may be more than these 100. m more"
     );
     assert_eq!(played.hint, TOKENS_KEYS_MORE);
     assert!(played.asked().is_empty(), "no further page was asked for");
@@ -2218,17 +2218,17 @@ fn where_no_row_came_and_more_may_follow_it_never_says_nothing() {
     // far and that more may follow (never "0 or more").
     assert_eq!(
         played.row_with("Received, not yet"),
-        "w Received, not yet in your balance none so far; more follow"
+        "w Received, not yet in your balance none so far; there may be more"
     );
     assert_eq!(
         played.row_with("Tokens from other networks"),
-        "h Tokens from other networks, and what is held here none so far; more follow"
+        "h Tokens from other networks, and what is held here none so far; there may be more"
     );
     assert!(!played.screen.contains("0 or more"), "{}", played.screen);
     played.key("w");
     assert_eq!(
         played.row_below(RECEIVED),
-        "None among the tokens looked at so far; more follow. m more"
+        "None among the tokens looked at so far; there may be more. m more"
     );
     assert!(!played.screen.contains("Nothing."), "{}", played.screen);
     // m asks for what follows, once; what is held for him is found.
@@ -2239,7 +2239,7 @@ fn where_no_row_came_and_more_may_follow_it_never_says_nothing() {
         "▸ 10.00 #12 Enter take into balance"
     );
     assert!(
-        !played.screen.contains("ore follow"),
+        !played.screen.contains("may be more"),
         "the list has ended:\n{}",
         played.screen
     );
@@ -2250,7 +2250,7 @@ fn where_no_row_came_and_more_may_follow_it_never_says_nothing() {
     played.key("h");
     assert_eq!(
         played.row_below(TOKENS),
-        "None among the tokens looked at so far; more follow. m more"
+        "None among the tokens looked at so far; there may be more. m more"
     );
     assert!(
         !played.screen.contains("None: no token"),
@@ -2260,7 +2260,7 @@ fn where_no_row_came_and_more_may_follow_it_never_says_nothing() {
     played.key("m");
     assert_eq!(played.asked(), [said("holdings", "after C-1x")]);
     assert_eq!(listed(&played.screen, SEND_BACK), ["#1"]);
-    assert!(!played.screen.contains("ore follow"), "{}", played.screen);
+    assert!(!played.screen.contains("may be more"), "{}", played.screen);
 }
 
 #[test]
@@ -2285,8 +2285,8 @@ fn m_brings_the_next_rows_under_those_shown_and_a_selected_transfer_stays_select
     assert_eq!(played.asked(), [said("deposits", "after C99")]);
     assert_eq!(listed(&played.screen, TAKE).len(), 200);
     assert_eq!(
-        played.row_with("More follow"),
-        "More follow; this view shows the first 200. m more"
+        played.row_with("There may be more"),
+        "There may be more than these 200. m more"
     );
     assert_eq!(played.hint, RECEIVED_KEYS_MORE);
     assert!(
@@ -2300,7 +2300,7 @@ fn m_brings_the_next_rows_under_those_shown_and_a_selected_transfer_stays_select
         listed(&played.screen, TAKE),
         (1..=250).map(|n| format!("#{n}")).collect::<Vec<_>>()
     );
-    assert!(!played.screen.contains("More follow"));
+    assert!(!played.screen.contains("may be more"));
     assert!(played.row_with("number 4").starts_with('▸'));
     // (The list has ended: the keys name m no longer.)
     assert_eq!(played.hint, RECEIVED_KEYS);
@@ -2318,7 +2318,7 @@ fn m_brings_the_next_rows_under_those_shown_and_a_selected_transfer_stays_select
         listed(&played.screen, SEND_BACK),
         (1..=120).map(|n| format!("#{n}")).collect::<Vec<_>>()
     );
-    assert!(!played.screen.contains("More follow"));
+    assert!(!played.screen.contains("may be more"));
     assert_eq!(played.hint, TOKENS_KEYS);
     played.key("Esc");
     assert_eq!(
@@ -2332,8 +2332,8 @@ fn numbered(from: u32, to: u32) -> Vec<String> {
     (from..=to).map(|n| format!("#{n}")).collect()
 }
 
-const MORE_FOLLOW_100: &str = "More follow; this view shows the first 100. m more";
-const NONE_SO_FAR: &str = "None among the tokens looked at so far; more follow. m more";
+const MAY_BE_MORE_100: &str = "There may be more than these 100. m more";
+const NONE_SO_FAR: &str = "None among the tokens looked at so far; there may be more. m more";
 
 #[test]
 fn while_m_fetches_the_lists_line_says_loading_and_a_second_m_asks_nothing() {
@@ -2345,12 +2345,12 @@ fn while_m_fetches_the_lists_line_says_loading_and_a_second_m_asks_nothing() {
     }
     .open_at(120, 400);
     // The call is out: the list's line says so, in the place of what
-    // said more follow, and names no key.
+    // said there may be more, and names no key.
     played.key("m");
     assert_eq!(played.asked(), [said("deposits", "after C99")]);
     assert_eq!(played.row_below(RECEIVED), "Loading…");
     assert!(
-        !played.screen.contains("ore follow") && !played.screen.contains("m more"),
+        !played.screen.contains("may be more") && !played.screen.contains("m more"),
         "{}",
         played.screen
     );
@@ -2364,7 +2364,7 @@ fn while_m_fetches_the_lists_line_says_loading_and_a_second_m_asks_nothing() {
     played.let_go();
     assert_eq!(listed(&played.screen, TAKE), numbered(1, 150));
     assert!(
-        !played.screen.contains("Loading…") && !played.screen.contains("ore follow"),
+        !played.screen.contains("Loading…") && !played.screen.contains("may be more"),
         "{}",
         played.screen
     );
@@ -2377,7 +2377,7 @@ fn while_m_fetches_the_lists_line_says_loading_and_a_second_m_asks_nothing() {
     assert_eq!(played.asked(), [said("holdings", "after C99")]);
     assert_eq!(played.row_with("Loading"), "Loading…");
     assert!(
-        !played.screen.contains("ore follow") && !played.screen.contains("m more"),
+        !played.screen.contains("may be more") && !played.screen.contains("m more"),
         "{}",
         played.screen
     );
@@ -2400,7 +2400,8 @@ fn a_press_of_m_that_brought_no_row_says_so_where_rows_are_shown() {
         ..Default::default()
     }
     .open_at(120, 400);
-    const NO_MORE_JUST_NOW: &str = "No more among the tokens looked at just now. More follow; this view shows the first 100. m more";
+    const NO_MORE_JUST_NOW: &str =
+        "No more among the tokens looked at just now; there may be more than these 100. m more";
     played.key("m");
     assert_eq!(played.asked(), [said("deposits", "after C99")]);
     assert_eq!(played.row_below(RECEIVED), NO_MORE_JUST_NOW);
@@ -2420,7 +2421,7 @@ fn a_press_of_m_that_brought_no_row_says_so_where_rows_are_shown() {
     assert_eq!(played.asked(), [said("deposits", "after C99x")]);
     assert_eq!(listed(&played.screen, TAKE), numbered(1, 150));
     assert!(
-        !played.screen.contains("ore follow") && !played.screen.contains("No more among"),
+        !played.screen.contains("may be more") && !played.screen.contains("No more among"),
         "{}",
         played.screen
     );
@@ -2435,7 +2436,7 @@ fn a_press_of_m_that_brought_no_row_says_so_where_rows_are_shown() {
     assert_eq!(played.asked(), [said("holdings", "after C99x")]);
     assert_eq!(listed(&played.screen, SEND_BACK), numbered(1, 150));
     assert!(
-        !played.screen.contains("ore follow") && !played.screen.contains("No more among"),
+        !played.screen.contains("may be more") && !played.screen.contains("No more among"),
         "{}",
         played.screen
     );
@@ -2469,7 +2470,7 @@ fn where_no_row_is_shown_and_m_again_brought_none_the_line_stays_as_it_was() {
         played.row_below(RECEIVED),
         "▸ 10.00 #12 Enter take into balance"
     );
-    assert!(!played.screen.contains("ore follow"), "{}", played.screen);
+    assert!(!played.screen.contains("may be more"), "{}", played.screen);
     // The wrapped tokens the same.
     played.key("Esc");
     played.key("h");
@@ -2485,7 +2486,7 @@ fn where_no_row_is_shown_and_m_again_brought_none_the_line_stays_as_it_was() {
     played.key("m");
     assert_eq!(played.asked(), [said("holdings", "after C-1xx")]);
     assert_eq!(listed(&played.screen, SEND_BACK), ["#1"]);
-    assert!(!played.screen.contains("ore follow"), "{}", played.screen);
+    assert!(!played.screen.contains("may be more"), "{}", played.screen);
 }
 
 #[test]
@@ -2506,7 +2507,7 @@ fn a_press_of_m_that_failed_says_why_on_the_lists_line_and_m_works_again() {
     assert_eq!(played.row_below(RECEIVED), FAILED);
     assert_eq!(played.red, FAILED);
     assert_eq!(listed(&played.screen, TAKE).len(), 100);
-    assert!(!played.screen.contains("ore follow"), "{}", played.screen);
+    assert!(!played.screen.contains("may be more"), "{}", played.screen);
     // m works again: the same rows are asked for, and they come; the
     // sentence is gone.
     played.refuse_more = None;
@@ -2530,9 +2531,9 @@ fn a_press_of_m_that_failed_says_why_on_the_lists_line_and_m_works_again() {
     assert_eq!(played.red, NOT_ALLOWED);
     assert_eq!(listed(&played.screen, SEND_BACK).len(), 100);
     // A read of everything starts the list again: what was said of the
-    // press is gone, and the line says more follow.
+    // press is gone, and the line says there may be more.
     played.key("r");
-    assert_eq!(played.row_with("More follow"), MORE_FOLLOW_100);
+    assert_eq!(played.row_with("There may be more"), MAY_BE_MORE_100);
     assert!(
         !played.screen.contains("Could not load more") && played.red.is_empty(),
         "{}",
@@ -2560,10 +2561,10 @@ fn an_answer_that_comes_after_the_list_was_read_again_is_dropped() {
     assert_eq!(played.asked(), [said("deposits", "after C99")]);
     played.deposits.remove(0);
     played.key("r");
-    // The list from its start. Its line says more follow, and no longer
+    // The list from its start. Its line says there may be more, and no longer
     // that a call is out.
     assert_eq!(listed(&played.screen, TAKE), numbered(2, 101));
-    assert_eq!(played.row_below(RECEIVED), MORE_FOLLOW_100);
+    assert_eq!(played.row_below(RECEIVED), MAY_BE_MORE_100);
     // THE LATE ANSWER (what followed the hundredth row of the list as it
     // was) is dropped: its rows are not put under those of the list as
     // it is, and the line stays.
@@ -2573,12 +2574,12 @@ fn an_answer_that_comes_after_the_list_was_read_again_is_dropped() {
         numbered(2, 101),
         "the late answer's rows are not shown"
     );
-    assert_eq!(played.row_below(RECEIVED), MORE_FOLLOW_100);
+    assert_eq!(played.row_below(RECEIVED), MAY_BE_MORE_100);
     // m then asks for what follows the list as it is: every deposit once.
     played.key("m");
     assert_eq!(played.asked(), [said("deposits", "after C99")]);
     assert_eq!(listed(&played.screen, TAKE), numbered(2, 150));
-    assert!(!played.screen.contains("ore follow"), "{}", played.screen);
+    assert!(!played.screen.contains("may be more"), "{}", played.screen);
     // A LATE FAILURE the same, with the wrapped tokens: nothing is said
     // of it on the list that was read again.
     played.key("Esc");
@@ -2590,7 +2591,7 @@ fn an_answer_that_comes_after_the_list_was_read_again_is_dropped() {
     played.refuse_more = None;
     played.key("r");
     played.let_go();
-    assert_eq!(played.row_with("More follow"), MORE_FOLLOW_100);
+    assert_eq!(played.row_with("There may be more"), MAY_BE_MORE_100);
     assert!(
         !played.screen.contains("Could not load more") && played.red.is_empty(),
         "{}",
