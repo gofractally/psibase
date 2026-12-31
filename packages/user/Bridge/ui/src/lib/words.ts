@@ -271,8 +271,11 @@ export const NO_WRAPPED = "None: no token of another network has arrived here.";
 export const SHOW_MORE = "Show more";
 /** That button while the next part is fetched. */
 export const LOADING_MORE = "Loading…";
-/** Beside that button when a press failed: the reason as it was given (its own full stop, if it has one, is the sentence's). */
-export const couldNotLoadMore = (reason: string) => `Could not load more: ${reason.replace(/\.$/, "")}.`;
+/** Beside that button when a press failed: the reason as it was given. A reason that ends its own sentence (".", "?" or "!") is given no full stop more. */
+export const couldNotLoadMore = (reason: string) => {
+    const given = reason.trim();
+    return /[.?!]$/.test(given) ? `Could not load more: ${given}` : `Could not load more: ${given}.`;
+};
 /**
  * Above that button where the first part of a list came with no row and there may be more: the button does not stand
  * alone. (The chain says only that there MAY be more, so neither sentence says that more follow.)

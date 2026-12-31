@@ -5,6 +5,7 @@ import {
     SIGN_IN,
     allowCommand,
     chainNameWords,
+    couldNotLoadMore,
     dayOf,
     hostsToAllow,
     kindOf,
@@ -184,6 +185,12 @@ describe("a refusal", () => {
         expect(notAllowed(refusal)).toBe(true);
         expect(why(refusal)).toBe("relay.chain-b.example is not on your list of outside hosts for bridge");
         expect(notAllowed(new Error("chain: not-allowed: no"))).toBe(false);
+    });
+    it("of a press for more is given a full stop only where the reason does not end its own sentence", () => {
+        expect(couldNotLoadMore("the node did not answer")).toBe("Could not load more: the node did not answer.");
+        expect(couldNotLoadMore("the node did not answer.")).toBe("Could not load more: the node did not answer.");
+        expect(couldNotLoadMore("is the node still there?")).toBe("Could not load more: is the node still there?");
+        expect(couldNotLoadMore("the node is gone! ")).toBe("Could not load more: the node is gone!");
     });
 });
 

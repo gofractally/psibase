@@ -58,14 +58,15 @@ const LOADING_MORE: &str = "Loading…";
 fn no_more_just_now(shown: usize) -> String {
     format!("No more among the tokens looked at just now; there may be more than these {shown}.")
 }
-/// On that line when a press for more failed: the reason as it was given
-/// (its own full stop, if it has one, is the sentence's).
+/// On that line when a press for more failed: the reason as it was
+/// given. A reason that ends its own sentence (".", "?" or "!") is given
+/// no full stop more.
 fn could_not_load_more(reason: &str) -> String {
     let reason = reason.trim();
-    format!(
-        "Could not load more: {}.",
-        reason.strip_suffix('.').unwrap_or(reason)
-    )
+    match reason.ends_with(['.', '?', '!']) {
+        true => format!("Could not load more: {reason}"),
+        false => format!("Could not load more: {reason}."),
+    }
 }
 /// The key that brings a list's next rows, named on the line as a row
 /// names its key.

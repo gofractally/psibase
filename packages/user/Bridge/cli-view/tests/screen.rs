@@ -2546,6 +2546,39 @@ fn a_press_of_m_that_failed_says_why_on_the_lists_line_and_m_works_again() {
 }
 
 #[test]
+fn a_reason_that_ends_its_own_sentence_is_given_no_full_stop_more() {
+    let mut played = Played {
+        deposits: deposits_of(150),
+        ..Default::default()
+    }
+    .open_at(120, 400);
+    // (After a press that failed m works again: each press here fails
+    // with the next reason.)
+    for (reason, said) in [
+        (
+            "is the node still there?",
+            "Could not load more: is the node still there? m more",
+        ),
+        (
+            "the node is gone!",
+            "Could not load more: the node is gone! m more",
+        ),
+        (
+            "the node did not answer.",
+            "Could not load more: the node did not answer. m more",
+        ),
+        (
+            "the node did not answer",
+            "Could not load more: the node did not answer. m more",
+        ),
+    ] {
+        played.refuse_more = Some(reason.to_string());
+        played.key("m");
+        assert_eq!(played.row_below(RECEIVED), said);
+    }
+}
+
+#[test]
 fn an_answer_that_comes_after_the_list_was_read_again_is_dropped() {
     let mut played = Played {
         deposits: deposits_of(150),
