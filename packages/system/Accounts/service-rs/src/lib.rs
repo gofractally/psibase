@@ -1025,7 +1025,7 @@ pub mod service {
         let primary = child.base();
         check(get_sender() == primary, ONLY_PRIMARY);
         let rows = AccountTable::read_write();
-        let Some(primary_row) = rows.get_index_pk().get(&primary) else {
+        let Some(owner) = rows.get_index_pk().get(&primary) else {
             abort_message(UNKNOWN_PRIMARY)
         };
         let Some(mut row) = rows.get_index_pk().get(&child) else {
@@ -1039,7 +1039,7 @@ pub mod service {
             return;
         }
         let moved = if enabled {
-            check((primary_row.state | row.state) & HELD == 0, NOT_AVAILABLE);
+            check((owner.state | row.state) & HELD == 0, NOT_AVAILABLE);
             check(
                 AuthWrapper::call_to(row.authService).canActAsSys(child, primary),
                 NOT_SUPPORTED,
