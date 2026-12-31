@@ -1,16 +1,19 @@
 //! `psicl vault stop` SAYS WHAT HAPPENED, shown on the program itself:
-//! where the vault process refuses the stop, the command fails (status 1)
-//! and says that the process still runs, with its pid; it prints nothing
-//! on standard output and never says "locked".
+//! where the vault process answers the stop with a refusal, the command
+//! fails (status 1) and says that the process still runs, and which
+//! process the home names; it prints nothing on standard output and never
+//! says "locked".
 //!
-//! A vault process is PLAYED on the home's socket: it takes the stop and
-//! turns it away as the real one turns away a peer that is not its own
-//! program; in a second test it refuses in words psicl does not know.
+//! A vault process is PLAYED on the home's socket: it takes the stop off
+//! the socket and answers the sentence with which the real one turns away
+//! a peer that is not its own program; in a second test it refuses in
+//! words psicl does not know.
 //! (The real refusal, from a real process to a psicl at another path,
 //! needs a second program file: that is a run by hand.)
 //!
 //! FAULTS CAUGHT: the command printing a line and ending with status 0
-//! whatever the stop came to; no way on said of a refusal psicl does not
+//! whatever the stop came to; a process that turns psicl away said to
+//! have refused the stop; no way on said of a refusal psicl does not
 //! know.
 use psio::{PsszPack, PsszUnpack};
 use std::io::{Read, Write};
@@ -143,14 +146,15 @@ fn psicl_vault_stop_fails_in_words_where_the_vault_process_refuses_the_stop() {
         (
             Some(1),
             String::new(),
-            "psicl: the vault process did not end: it still runs (pid 4242), and its keys are as they were. It refused the stop: a vault process answers only the psicl program file that started it, and this psicl is another file (another build, or a psicl that an update put into another folder). End it with the psicl that started it (`vault stop`), or end the process 4242 itself. The keys' files stay\n".to_string()
+            "psicl: the vault process did not end: it still runs (the process 4242), and its keys are as they were. It turned this psicl away before it read the stop: a vault process answers only the psicl program file that started it, and this psicl is another file (another build, or a psicl that an update put into another folder). End it with the psicl that started it (that file's `psicl vault stop`), or end the process 4242 directly. The keys' files stay\n".to_string()
         )
     );
 }
 
 /// A REFUSAL psicl DOES NOT KNOW is printed as the process's own words, in
 /// quotes, with no cause of psicl's and the one way on that holds of
-/// every refusal: to end it as a process.
+/// every refusal: to end it directly. The played process takes the stop
+/// off the socket first, so the stop was written: it "refused the stop".
 /// FAULT CAUGHT: no way on said of a refusal psicl does not know.
 #[test]
 fn psicl_vault_stop_names_the_way_on_of_a_refusal_it_does_not_know() {
@@ -159,7 +163,7 @@ fn psicl_vault_stop_names_the_way_on_of_a_refusal_it_does_not_know() {
         (
             Some(1),
             String::new(),
-            "psicl: the vault process did not end: it still runs (pid 4242), and its keys are as they were. It refused the stop (\"THE PROCESS'S WORDS\"). End the process 4242 itself. The keys' files stay\n".to_string()
+            "psicl: the vault process did not end: it still runs (the process 4242), and its keys are as they were. It refused the stop (\"THE PROCESS'S WORDS\"). End the process 4242 directly. The keys' files stay\n".to_string()
         )
     );
 }

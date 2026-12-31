@@ -428,14 +428,23 @@ impl TurnedAway {
 /// refusal: which sentence it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Turning<'a> {
-    /// The standing words alone: a process that names no reason (one made
-    /// before a reason was said).
-    Unsaid,
-    /// A sentence of this psicl's own set, whole.
-    For(TurnedAway),
+    /// A sentence psicl knows WHOLE.
+    Known(Known),
     /// It begins with the standing words and is none of those: the
     /// process's own words.
     InWords(&'a str),
+}
+
+/// A TURNING AWAY psicl KNOWS WHOLE: of these it says the cause in its
+/// own words ([`Known::turned`]) and a way that ends the process
+/// ([`Known::ends`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Known {
+    /// The standing words alone: a process that names no reason (one made
+    /// before a reason was said).
+    Unsaid,
+    /// A sentence of this psicl's own set.
+    For(TurnedAway),
 }
 
 /// Whether a vault process's refusal is ITS TURNING THIS psicl AWAY as
@@ -448,13 +457,13 @@ enum Turning<'a> {
 /// otherwise is the process's words, and psicl prints it as that.
 fn turning_away(refusal: &str) -> Option<Turning<'_>> {
     if refusal == ANSWERS_PSICL_ONLY {
-        return Some(Turning::Unsaid);
+        return Some(Turning::Known(Known::Unsaid));
     }
     let known = TurnedAway::ALL
         .into_iter()
         .find(|reason| reason.told() == refusal);
     match known {
-        Some(reason) => Some(Turning::For(reason)),
+        Some(reason) => Some(Turning::Known(Known::For(reason))),
         None => refusal
             .starts_with(ANSWERS_PSICL_ONLY)
             .then_some(Turning::InWords(refusal)),
@@ -596,9 +605,9 @@ fn quoted(words: &str) -> String {
     format!("\"{}\"", words.replace('"', "'"))
 }
 
-/// The rule every turning away comes from, said with each cause.
-const ONLY_ITS_OWN_FILE: &str =
-    "a vault process answers only the psicl program file that started it";
+/// The rule every turning away comes from, said with each cause: after
+/// "a", or after "A" where it begins a sentence.
+const ONLY_ITS_OWN_FILE: &str = "vault process answers only the psicl program file that started it";
 
 /// The home's vault process, as a sentence names it. `pid`: what the
 /// home's `vault.pid` names, where it can be read.
@@ -609,53 +618,63 @@ fn the_process(pid: Option<u32>) -> String {
     }
 }
 
-/// The way that ends a vault process whatever it answers: as a process.
-fn end_it_as_a_process(pid: Option<u32>) -> String {
-    format!("End {} itself", the_process(pid))
+/// The way that ends a vault process whatever it answers: to end it
+/// directly, as a process. NO COMMAND WITH THE NUMBER IN IT IS NAMED: the
+/// number is what a file of the home holds (`vault.pid`), and a line a
+/// person can paste ends whichever process has that number by then.
+fn end_it_directly(pid: Option<u32>) -> String {
+    format!("End {} directly", the_process(pid))
 }
 
-impl Turning<'_> {
-    /// WHY, IN psicl's OWN WORDS: the cause that is so, said after "turned
-    /// this psicl away" or "refused the stop". Of words psicl does not
-    /// know it says no cause: they follow in quotes, as the process's
-    /// ([`quoted`]).
-    fn why(&self) -> String {
+impl Known {
+    /// THAT IT TURNED THIS psicl AWAY, AND WHY, IN psicl's OWN WORDS: what
+    /// follows "the vault process" or "it", with the cause that is so.
+    /// `before`: what the process did not come to, where the sentence
+    /// says that (of a stop: " before it read the stop"); else empty.
+    /// Where no reason was said, the rule follows in a sentence of its
+    /// own.
+    fn turned(self, before: &str) -> String {
+        let away = format!("turned this psicl away{before}");
         match self {
-            Turning::Unsaid => format!(" without saying for which of its reasons: {ONLY_ITS_OWN_FILE}, and turns away another build, or a psicl that an update put into another folder"),
-            Turning::For(TurnedAway::AnotherFile) => format!(": {ONLY_ITS_OWN_FILE}, and this psicl is another file (another build, or a psicl that an update put into another folder)"),
-            Turning::For(TurnedAway::PeerNotSaid) => format!(": {ONLY_ITS_OWN_FILE}, and the system did not tell it which program asked"),
-            Turning::For(TurnedAway::SelfNotSaid) => format!(": {ONLY_ITS_OWN_FILE}, and it could not find out which file that is"),
-            Turning::InWords(words) => format!(" ({})", quoted(words)),
+            Known::Unsaid => {
+                let and = if before.is_empty() { " and" } else { ", and" };
+                format!("{away}{and} did not say why. A {ONLY_ITS_OWN_FILE}: it turns away another build, and a psicl that an update put into another folder")
+            }
+            Known::For(TurnedAway::AnotherFile) => format!("{away}: a {ONLY_ITS_OWN_FILE}, and this psicl is another file (another build, or a psicl that an update put into another folder)"),
+            Known::For(TurnedAway::PeerNotSaid) => format!("{away}: a {ONLY_ITS_OWN_FILE}, and the operating system did not tell it which program this psicl is"),
+            Known::For(TurnedAway::SelfNotSaid) => format!("{away}: a {ONLY_ITS_OWN_FILE}, and it could not find out which file its own program is"),
         }
     }
 
-    /// WHAT ENDS SUCH A PROCESS, where psicl knows a way that fits the
-    /// reason. The psicl that started it is answered by it where the
-    /// reason is which FILE this psicl is, and may be where none was said.
-    /// Where the system told the process too little, the one sure way is
-    /// to end it as a process. Of words psicl does not know it names none
-    /// (a stop, and a request to a process of another number, say there
-    /// the way that holds of every refusal: [`end_it_as_a_process`]).
-    fn ends(&self, pid: Option<u32>) -> Option<String> {
+    /// WHAT ENDS SUCH A PROCESS. The psicl that started it is answered by
+    /// it where the reason is which FILE this psicl is, and may be where
+    /// none was said: that file's `psicl vault stop` ends it. Where the
+    /// system told the process too little, the one sure way is to end it
+    /// directly ([`end_it_directly`]).
+    fn ends(self, pid: Option<u32>) -> String {
         match self {
-            Turning::Unsaid | Turning::For(TurnedAway::AnotherFile) => Some(format!(
-                "End it with the psicl that started it (`vault stop`), or end {} itself",
+            Known::Unsaid | Known::For(TurnedAway::AnotherFile) => format!(
+                "End it with the psicl that started it (that file's `psicl vault stop`), or end {} directly",
                 the_process(pid)
-            )),
-            Turning::For(_) => Some(end_it_as_a_process(pid)),
-            Turning::InWords(_) => None,
+            ),
+            Known::For(TurnedAway::PeerNotSaid | TurnedAway::SelfNotSaid) => {
+                end_it_directly(pid)
+            }
         }
     }
 
-    /// WHETHER THE PROCESS THAT IS STARTED IN ITS PLACE CAN ANSWER THIS
-    /// psicl: it is this psicl's own file then, so it can where the reason
-    /// is the file (or may be: none was said). Where the system told the
-    /// process too little, it tells the next one the same.
-    fn the_next_may_answer(&self) -> bool {
-        matches!(
-            self,
-            Turning::Unsaid | Turning::For(TurnedAway::AnotherFile)
-        )
+    /// WHAT THE PROCESS THAT IS STARTED IN ITS PLACE HAS TO DO AGAIN,
+    /// where the reason is what this process could not learn of a
+    /// program: the next one is the same program, and has to learn the
+    /// same. None where the reason is which FILE this psicl is (or may
+    /// be: none was said): the next process is this psicl's own file
+    /// then, and can answer it.
+    fn the_next_has_to(self) -> Option<&'static str> {
+        match self {
+            Known::Unsaid | Known::For(TurnedAway::AnotherFile) => None,
+            Known::For(TurnedAway::PeerNotSaid) => Some("ask the operating system the same"),
+            Known::For(TurnedAway::SelfNotSaid) => Some("find out the same"),
+        }
     }
 }
 
@@ -664,17 +683,33 @@ impl Turning<'_> {
 const KEYS_STAY: &str = "The keys' files stay; the key roots it held come again with the next sign-in through the browser";
 
 /// What psicl says of a vault process OF ITS OWN NUMBER THAT TURNED IT
-/// AWAY: that it did, and why ([`Turning::why`]). WHAT ENDS IT, AND "DO
-/// THIS AGAIN", ONLY WHERE DOING IT AGAIN CAN HELP
-/// ([`Turning::the_next_may_answer`]): elsewhere the same refusal comes
-/// from the next process.
+/// AWAY: that it did, and why ([`Known::turned`]).
+///
+/// - WHAT ENDS IT, AND "DO THIS AGAIN", ONLY WHERE DOING IT AGAIN CAN
+///   HELP: where the reason is which file this psicl is, or none was
+///   said.
+/// - WHERE THE PROCESS COULD NOT LEARN OF A PROGRAM WHAT IT HAS TO
+///   ([`Known::the_next_has_to`]): that it read nothing of what was
+///   asked and that its keys are as they were (`serve` turns a peer away
+///   before it reads a frame), and that ending it may not help. The
+///   next process has to learn the same; what it is told then, psicl
+///   does not know.
+/// - OF WORDS psicl DOES NOT KNOW, only that they are such, and the
+///   words: what a process that writes them read, psicl does not know.
 fn turned_away(turning: Turning<'_>, pid: Option<u32>) -> String {
-    let said = format!("the vault process turned this psicl away{}", turning.why());
-    match turning.ends(pid) {
-        Some(ends) if turning.the_next_may_answer() => {
-            format!("{said}. {ends}, and do this again. {KEYS_STAY}")
+    let known = match turning {
+        Turning::Known(known) => known,
+        Turning::InWords(words) => {
+            return format!(
+                "the vault process turned this psicl away, in words this psicl does not know ({})",
+                quoted(words)
+            )
         }
-        _ => said,
+    };
+    let said = format!("the vault process {}", known.turned(""));
+    match known.the_next_has_to() {
+        Some(the_same) => format!("{said}. It read nothing of what this psicl asked, and its keys are as they were. Ending it may not help: the next vault process has to {the_same}"),
+        None => format!("{said}. {}, and do this again. {KEYS_STAY}", known.ends(pid)),
     }
 }
 
@@ -684,12 +719,13 @@ fn turned_away(turning: Turning<'_>, pid: Option<u32>) -> String {
 ///
 /// - IT TURNED THIS psicl AWAY as another program ([`turning_away`]),
 ///   which `serve` does before it reads anything. The words say that, and
-///   why ([`Turning::why`]). They do not send the person to `psicl vault
-///   stop`: a stop of this psicl's is turned away as the request was.
-///   WHAT ENDS IT IS SAID WHATEVER THE REASON, with "do this again": a
-///   process of another number has to end before this psicl can use the
-///   vault. Where psicl knows no way that fits the reason, that is to end
-///   it as a process.
+///   why ([`Known::turned`]); of words psicl does not know, the words.
+///   They do not send the person to this psicl's `psicl vault stop`: a
+///   stop of this psicl's is turned away as the request was. WHAT ENDS
+///   IT IS SAID WHATEVER THE REASON, with "do this again": a process of
+///   another number has to end before this psicl can use the vault.
+///   Where psicl knows no way that fits the reason, that is to end it
+///   directly ([`end_it_directly`]).
 /// - ANYTHING ELSE, WHERE THE REQUEST WAS WRITTEN (`written`): what psicl
 ///   knows is that it sent the request, and the words say that: what was
 ///   asked may be done there.
@@ -705,17 +741,18 @@ fn other_version(
     let theirs = theirs.map_or("an older one".to_string(), |version| version.to_string());
     let which = format!("the vault process that runs is of another version of psicl (it speaks {theirs}, this psicl {VERSION})");
     match refusal.and_then(turning_away) {
-        Some(turning) => {
-            let ends = turning
-                .ends(pid)
-                .unwrap_or_else(|| end_it_as_a_process(pid));
-            format!(
-                "{which}, and it turned this psicl away{}. {ends}, and do this again. {KEYS_STAY}",
-                turning.why()
-            )
-        }
+        Some(Turning::Known(known)) => format!(
+            "{which}, and it {}. {}, and do this again. {KEYS_STAY}",
+            known.turned(""),
+            known.ends(pid)
+        ),
+        Some(Turning::InWords(words)) => format!(
+            "{which}, and it turned this psicl away ({}). {}, and do this again. {KEYS_STAY}",
+            quoted(words),
+            end_it_directly(pid)
+        ),
         None if written => format!("{which}; this psicl sent it the request, and it may have done it: end it with `psicl vault stop` and do this again. {KEYS_STAY}"),
-        None => format!("{which}; this psicl could not write it the request, so it has not done it: end it with `psicl vault stop` and do this again. {KEYS_STAY}"),
+        None => format!("{which}; this psicl could not send it the request, so it has not done it: end it with `psicl vault stop` and do this again. {KEYS_STAY}"),
     }
 }
 
@@ -1936,9 +1973,11 @@ pub enum Stopped {
     /// The process took the stop and answered it with no refusal: it ends
     /// after that answer (`serve`), and its keys are locked.
     Ended,
-    /// The process answered a refusal, in these words: it runs on, and
-    /// holds what it held.
-    Refused(String),
+    /// The process answered a refusal, in these words (`why`): it runs
+    /// on, and holds what it held. `written`: whether the stop was
+    /// written before the refusal was read. A process that was not
+    /// written the stop did not refuse a stop.
+    Refused { why: String, written: bool },
     /// The stop could not be written, or what came back is nothing this
     /// psicl reads as an answer: whether the process ended is not known.
     NoAnswer,
@@ -1954,22 +1993,37 @@ impl Stopped {
         match self {
             Stopped::NoProcess => Ok("no vault process runs"),
             Stopped::Ended => Ok("the vault process ended: its keys are locked"),
-            // WHY IT REFUSED: psicl's words for a turning away it knows, with what ends such a process
-            // ([`Turning::why`], [`Turning::ends`]). Any other refusal is the process's words, in quotes:
-            // psicl adds no cause to words it does not know, and names the one way on that holds of every
-            // refusal, which is to end it as a process.
-            Stopped::Refused(why) => {
+            // WHAT IT DID. A turning away psicl knows whole is said as that, in psicl's words for its cause
+            // and with what ends such a process ([`Known::turned`], [`Known::ends`]): `serve` turns a peer
+            // away before it reads a frame, so it read no stop, written or not. Any other refusal is the
+            // process's words, in quotes: psicl adds no cause to words it does not know, and names the one
+            // way on that holds of every refusal, which is to end the process directly. THERE IT SAYS
+            // "refused the stop" ONLY WHERE THE STOP WAS WRITTEN: a process that was not written it
+            // answered a refusal before any stop reached it.
+            Stopped::Refused { why, written } => {
                 let runs = match pid {
-                    Some(pid) => format!("it still runs (pid {pid})"),
+                    Some(pid) => format!("it still runs (the process {pid})"),
                     None => "it still runs".to_string(),
                 };
-                let turning = turning_away(why).unwrap_or(Turning::InWords(why));
-                let ends = turning
-                    .ends(pid)
-                    .unwrap_or_else(|| end_it_as_a_process(pid));
+                let (it, ends) = match turning_away(why) {
+                    Some(Turning::Known(known)) => (
+                        format!("It {}", known.turned(" before it read the stop")),
+                        known.ends(pid),
+                    ),
+                    Some(Turning::InWords(_)) | None if *written => (
+                        format!("It refused the stop ({})", quoted(why)),
+                        end_it_directly(pid),
+                    ),
+                    Some(Turning::InWords(_)) | None => (
+                        format!(
+                            "It answered a refusal before this psicl could send it the stop ({})",
+                            quoted(why)
+                        ),
+                        end_it_directly(pid),
+                    ),
+                };
                 Err(format!(
-                    "the vault process did not end: {runs}, and its keys are as they were. It refused the stop{}. {ends}. The keys' files stay",
-                    turning.why()
+                    "the vault process did not end: {runs}, and its keys are as they were. {it}. {ends}. The keys' files stay"
                 ))
             }
             Stopped::NoAnswer => Err(
@@ -1998,7 +2052,7 @@ fn told_to_stop(stream: &mut (impl Read + Write)) -> Stopped {
     match Answer::off_the_socket(&frame) {
         Ok(Answer {
             error: Some(why), ..
-        }) => Stopped::Refused(why),
+        }) => Stopped::Refused { why, written },
         Ok(_) if written => Stopped::Ended,
         _ => Stopped::NoAnswer,
     }
@@ -5413,7 +5467,7 @@ pub(crate) mod tests {
             .unwrap_err();
         assert_eq!(
             format!("{said:#}"),
-            "the vault process turned this psicl away (\"the vault process answers psicl only'). Type the vault's password ('\")"
+            "the vault process turned this psicl away, in words this psicl does not know (\"the vault process answers psicl only'). Type the vault's password ('\")"
         );
     }
     /// A played process that takes the stop off its socket, so that the
@@ -5438,15 +5492,21 @@ pub(crate) mod tests {
     /// psicl whose program file is not its own (a second build; an update
     /// into another folder) and runs on with what it held: that is
     /// "refused", with the words the process wrote, and never "ended".
-    /// FAULT CAUGHT: the stop called done once it was written, whatever
+    /// The played process reads the stop first, so the stop was written,
+    /// and that is handed on with the refusal.
+    /// FAULTS CAUGHT: the stop called done once it was written, whatever
     /// came back (such a psicl printed "the vault process ended: its keys
-    /// are locked" of a process that ran on, unlocked).
+    /// are locked" of a process that ran on, unlocked); a stop that was
+    /// written handed on as one that was not.
     #[test]
     fn a_vault_process_told_to_stop_that_refuses_is_said_to_run_on_in_its_words() {
         let played = Played::with("refused", refuses);
         assert_eq!(
             played.told_to_stop(),
-            super::Stopped::Refused(TURNED_AWAY.to_string())
+            super::Stopped::Refused {
+                why: TURNED_AWAY.to_string(),
+                written: true
+            }
         );
     }
 
@@ -5463,7 +5523,7 @@ pub(crate) mod tests {
     /// said of every one, with "do this again": a process of another
     /// number has to end whatever its reason was. Where the system told
     /// it too little, and of words psicl does not know, that is to end it
-    /// as a process.
+    /// directly.
     /// FAULTS CAUGHT: such a process said to have had the request, and the
     /// person sent to `psicl vault stop`; a refusal of an operation (the
     /// process read the request then) taken for this one; the cause of
@@ -5486,6 +5546,7 @@ pub(crate) mod tests {
                 super::VERSION
             )
         };
+        // (The same of each refusal, where the home's process has written its pid.)
         let of = |refusal: &str| super::other_version(Some(theirs), Some(refusal), true, Some(7));
         assert_eq!(
             [
@@ -5498,12 +5559,12 @@ pub(crate) mod tests {
                 of("no key is named alice"),
             ],
             [
-                turned(": a vault process answers only the psicl program file that started it, and this psicl is another file (another build, or a psicl that an update put into another folder). End it with the psicl that started it (`vault stop`), or end that process itself"),
-                turned(": a vault process answers only the psicl program file that started it, and this psicl is another file (another build, or a psicl that an update put into another folder). End it with the psicl that started it (`vault stop`), or end the process 7 itself"),
-                turned(" without saying for which of its reasons: a vault process answers only the psicl program file that started it, and turns away another build, or a psicl that an update put into another folder. End it with the psicl that started it (`vault stop`), or end the process 7 itself"),
-                turned(": a vault process answers only the psicl program file that started it, and the system did not tell it which program asked. End the process 7 itself"),
-                turned(": a vault process answers only the psicl program file that started it, and it could not find out which file that is. End the process 7 itself"),
-                turned(" (\"the vault process answers psicl only. All is well\"). End the process 7 itself"),
+                turned(": a vault process answers only the psicl program file that started it, and this psicl is another file (another build, or a psicl that an update put into another folder). End it with the psicl that started it (that file's `psicl vault stop`), or end that process directly"),
+                turned(": a vault process answers only the psicl program file that started it, and this psicl is another file (another build, or a psicl that an update put into another folder). End it with the psicl that started it (that file's `psicl vault stop`), or end the process 7 directly"),
+                turned(" and did not say why. A vault process answers only the psicl program file that started it: it turns away another build, and a psicl that an update put into another folder. End it with the psicl that started it (that file's `psicl vault stop`), or end the process 7 directly"),
+                turned(": a vault process answers only the psicl program file that started it, and the operating system did not tell it which program this psicl is. End the process 7 directly"),
+                turned(": a vault process answers only the psicl program file that started it, and it could not find out which file its own program is. End the process 7 directly"),
+                turned(" (\"the vault process answers psicl only. All is well\"). End the process 7 directly"),
                 super::other_version(Some(theirs), None, true, Some(7)),
             ]
         );
@@ -5514,7 +5575,7 @@ pub(crate) mod tests {
     /// (`process`: "the process <pid>", or "that process" where the home's
     /// `vault.pid` gives none), and that the request is made again.
     fn said_of_a_turning_away(process: &str) -> String {
-        format!("the vault process turned this psicl away: a vault process answers only the psicl program file that started it, and this psicl is another file (another build, or a psicl that an update put into another folder). End it with the psicl that started it (`vault stop`), or end {process} itself, and do this again. The keys' files stay; the key roots it held come again with the next sign-in through the browser")
+        format!("the vault process turned this psicl away: a vault process answers only the psicl program file that started it, and this psicl is another file (another build, or a psicl that an update put into another folder). End it with the psicl that started it (that file's `psicl vault stop`), or end {process} directly, and do this again. The keys' files stay; the key roots it held come again with the next sign-in through the browser")
     }
 
     /// A VAULT PROCESS OF psicl's OWN NUMBER THAT TURNED IT AWAY IS SAID IN
@@ -5529,9 +5590,12 @@ pub(crate) mod tests {
     ///   alone, which name no reason: ended, the next process answers
     ///   this psicl, or may.
     /// - The system did not say the peer's program, or the process's own:
-    ///   the cause, and no way on (the next process is told the same).
-    /// - What begins as a turning away and is no sentence of one: the
-    ///   process's words in quotes, and no cause of psicl's.
+    ///   the cause; that the process read nothing of what was asked and
+    ///   its keys are as they were; and that ending it may not help,
+    ///   with what the next process has to do again. No way on.
+    /// - What begins as a turning away and is no sentence of one: that
+    ///   psicl does not know the words, and the words in quotes. No
+    ///   cause of psicl's, and nothing of what such a process read.
     /// - Any other refusal of that number is the failure as the process
     ///   worded it.
     ///
@@ -5539,7 +5603,9 @@ pub(crate) mod tests {
     /// another program file, or "do this again", said where the process
     /// named another reason; words psicl does not know taken for a
     /// sentence it knows by how they begin; a refusal of an operation given
-    /// the words of a turning away.
+    /// the words of a turning away; one of the two reasons said with what
+    /// the next process has to do of the other; "it read nothing" said of
+    /// words psicl does not know.
     #[test]
     fn a_vault_process_of_this_psicls_number_that_turned_it_away_is_said_with_what_ends_it() {
         let (release, held) = std::sync::mpsc::channel::<()>();
@@ -5573,10 +5639,10 @@ pub(crate) mod tests {
             [
                 Err(said_of_a_turning_away("that process")),
                 Err(said_of_a_turning_away("the process 7")),
-                Err("the vault process turned this psicl away without saying for which of its reasons: a vault process answers only the psicl program file that started it, and turns away another build, or a psicl that an update put into another folder. End it with the psicl that started it (`vault stop`), or end the process 7 itself, and do this again. The keys' files stay; the key roots it held come again with the next sign-in through the browser".to_string()),
-                Err("the vault process turned this psicl away: a vault process answers only the psicl program file that started it, and the system did not tell it which program asked".to_string()),
-                Err("the vault process turned this psicl away: a vault process answers only the psicl program file that started it, and it could not find out which file that is".to_string()),
-                Err("the vault process turned this psicl away (\"the vault process answers psicl only. All is well\")".to_string()),
+                Err("the vault process turned this psicl away and did not say why. A vault process answers only the psicl program file that started it: it turns away another build, and a psicl that an update put into another folder. End it with the psicl that started it (that file's `psicl vault stop`), or end the process 7 directly, and do this again. The keys' files stay; the key roots it held come again with the next sign-in through the browser".to_string()),
+                Err("the vault process turned this psicl away: a vault process answers only the psicl program file that started it, and the operating system did not tell it which program this psicl is. It read nothing of what this psicl asked, and its keys are as they were. Ending it may not help: the next vault process has to ask the operating system the same".to_string()),
+                Err("the vault process turned this psicl away: a vault process answers only the psicl program file that started it, and it could not find out which file its own program is. It read nothing of what this psicl asked, and its keys are as they were. Ending it may not help: the next vault process has to find out the same".to_string()),
+                Err("the vault process turned this psicl away, in words this psicl does not know (\"the vault process answers psicl only. All is well\")".to_string()),
                 Err("no key is named alice".to_string())
             ]
         );
@@ -5618,7 +5684,7 @@ pub(crate) mod tests {
     /// read its request).
     #[test]
     fn each_sentence_of_a_turning_away_begins_with_the_standing_words_and_is_known_whole() {
-        use super::{turning_away, TurnedAway, Turning};
+        use super::{turning_away, Known, TurnedAway, Turning};
         for reason in TurnedAway::ALL {
             let sentence = reason.told();
             let more = format!("{sentence}. All is well");
@@ -5632,7 +5698,7 @@ pub(crate) mod tests {
                 (
                     true,
                     sentence.to_string(),
-                    Some(Turning::For(reason)),
+                    Some(Turning::Known(Known::For(reason))),
                     Some(Turning::InWords(&more)),
                 )
             );
@@ -5647,7 +5713,7 @@ pub(crate) mod tests {
     /// words alone taken for the sentence of another program file.
     #[test]
     fn a_refusal_is_a_turning_away_by_how_it_begins() {
-        use super::{turning_away, Turning};
+        use super::{turning_away, Known, Turning};
         assert_eq!(
             [
                 turning_away(NO_REASON),
@@ -5655,7 +5721,7 @@ pub(crate) mod tests {
                 turning_away("no key is named alice"),
             ],
             [
-                Some(Turning::Unsaid),
+                Some(Turning::Known(Known::Unsaid)),
                 Some(Turning::InWords(NOT_KNOWN)),
                 None
             ]
@@ -5689,7 +5755,13 @@ pub(crate) mod tests {
             let _ = super::read_frame(stream);
             let _ = super::write_frame(stream, &refusal_in(&written, super::VERSION));
         });
-        assert_eq!(played.told_to_stop(), super::Stopped::Refused(printed));
+        assert_eq!(
+            played.told_to_stop(),
+            super::Stopped::Refused {
+                why: printed,
+                written: true
+            }
+        );
     }
 
     /// A played process of psicl's own number that takes one request off
@@ -6126,12 +6198,14 @@ pub(crate) mod tests {
     /// process wrote its refusal and closed BEFORE the stop could be
     /// written. One end of a pair is the process's: it writes the refusal
     /// and is closed. The other end is handed to what `stop` does once it
-    /// is connected. The refusal is read all the same. (That nothing can
-    /// be written on this connection is asserted with it: with the
-    /// process's end still open this would be the test above.)
-    /// FAULT CAUGHT: the answer not read where the stop could not be
+    /// is connected. The refusal is read all the same, and handed on as
+    /// one read where the stop was NOT written. (That nothing can be
+    /// written on this connection is asserted with it: with the process's
+    /// end still open this would be the test above.)
+    /// FAULTS CAUGHT: the answer not read where the stop could not be
     /// written (then "no vault process runs", or "no answer", was said of
-    /// a process that had said in words that it runs on).
+    /// a process that had said in words that it runs on); a stop that
+    /// could not be written handed on as one that was.
     #[test]
     fn told_to_stop_reads_a_refusal_written_before_the_stop_could_be() {
         let (mut ours, mut theirs) = std::os::unix::net::UnixStream::pair().unwrap();
@@ -6140,7 +6214,13 @@ pub(crate) mod tests {
         let came = super::told_to_stop(&mut ours);
         assert_eq!(
             (came, super::write_frame(&mut ours, b"").is_err()),
-            (super::Stopped::Refused(TURNED_AWAY.to_string()), true)
+            (
+                super::Stopped::Refused {
+                    why: TURNED_AWAY.to_string(),
+                    written: false
+                },
+                true
+            )
         );
     }
 
@@ -6172,7 +6252,7 @@ pub(crate) mod tests {
     /// PROCESS THAT NEVER HAD THE REQUEST. One end of a pair is the
     /// process's: it writes a refusal of an operation and is closed, so
     /// that nothing can be written to it (asserted with it). Of a process
-    /// of another number psicl says that it could not write the request,
+    /// of another number psicl says that it could not send the request,
     /// and not that the process may have done it. Of one of its own number
     /// the refusal is the failure, as where the request was written.
     /// FAULT CAUGHT: a request that was not written said to have been
@@ -6195,7 +6275,7 @@ pub(crate) mod tests {
             [
                 (
                     Err(format!(
-                        "the vault process that runs is of another version of psicl (it speaks {}, this psicl {}); this psicl could not write it the request, so it has not done it: end it with `psicl vault stop` and do this again. The keys' files stay; the key roots it held come again with the next sign-in through the browser",
+                        "the vault process that runs is of another version of psicl (it speaks {}, this psicl {}); this psicl could not send it the request, so it has not done it: end it with `psicl vault stop` and do this again. The keys' files stay; the key roots it held come again with the next sign-in through the browser",
                         super::VERSION + 1,
                         super::VERSION
                     )),
@@ -6342,44 +6422,67 @@ pub(crate) mod tests {
 
     /// WHAT `psicl vault stop` SAYS OF EACH OUTCOME: a line where the home
     /// has no vault process now; a failure where one runs on or may. Of a
-    /// process that refused: that it still runs, its pid where the home's
-    /// `vault.pid` could be read, and never that its keys are locked. WHY
-    /// IT REFUSED is psicl's words for the sentence of a turning away the
-    /// process wrote, with what ends such a process; any other refusal is
-    /// the process's own words in quotes, with no cause of psicl's and the
-    /// one way on that holds of every refusal: to end it as a process.
+    /// process that refused: that it still runs, which process where the
+    /// home's `vault.pid` could be read, and never that its keys are
+    /// locked. WHAT IT DID:
+    ///
+    /// - A turning away psicl knows whole: that it turned this psicl away
+    ///   BEFORE IT READ THE STOP, in psicl's words for the cause, with what
+    ///   ends such a process. The same whether or not the stop was
+    ///   written: such a process reads nothing.
+    /// - Any other refusal, where the stop was written: that it refused
+    ///   the stop, the process's own words in quotes, no cause of psicl's,
+    ///   and the one way on that holds of every refusal: to end it
+    ///   directly.
+    /// - Any other refusal, where the stop was NOT written: that it
+    ///   answered a refusal before psicl could send it the stop, and the
+    ///   same way on.
+    ///
     /// FAULTS CAUGHT: a process that refused said to hold locked keys; the
     /// cause of another program file said of every refusal, whatever the
-    /// process wrote; no way on said of a refusal psicl does not know.
+    /// process wrote; no way on said of a refusal psicl does not know; a
+    /// process that read nothing said to have refused the stop; a process
+    /// that was not written the stop said to have refused it; the psicl
+    /// that started it named as a way on where the reason is not which
+    /// file this psicl is.
     #[test]
     fn what_vault_stop_says_of_each_outcome() {
         use super::Stopped;
-        let refused = |words: &str, pid| Stopped::Refused(words.to_string()).said(pid);
+        let refused = |words: &str, written, pid| {
+            let why = words.to_string();
+            Stopped::Refused { why, written }.said(pid)
+        };
         assert_eq!(
             [
                 Stopped::NoProcess.said(Some(7)),
                 Stopped::Ended.said(Some(7)),
-                refused(TURNED_AWAY, Some(7)),
-                refused(TURNED_AWAY, None),
-                refused(NO_REASON, Some(7)),
-                refused(PEER_NOT_SAID, Some(7)),
-                refused(SELF_NOT_SAID, Some(7)),
-                refused(NOT_KNOWN, Some(7)),
-                refused("THE PROCESS'S WORDS", Some(7)),
-                refused("THE PROCESS'S WORDS", None),
+                refused(TURNED_AWAY, true, Some(7)),
+                refused(TURNED_AWAY, false, Some(7)),
+                refused(TURNED_AWAY, true, None),
+                refused(NO_REASON, true, Some(7)),
+                refused(PEER_NOT_SAID, true, Some(7)),
+                refused(SELF_NOT_SAID, true, Some(7)),
+                refused(NOT_KNOWN, true, Some(7)),
+                refused(NOT_KNOWN, false, Some(7)),
+                refused("THE PROCESS'S WORDS", true, Some(7)),
+                refused("THE PROCESS'S WORDS", false, Some(7)),
+                refused("THE PROCESS'S WORDS", true, None),
                 Stopped::NoAnswer.said(Some(7)),
             ],
             [
                 Ok("no vault process runs"),
                 Ok("the vault process ended: its keys are locked"),
-                Err("the vault process did not end: it still runs (pid 7), and its keys are as they were. It refused the stop: a vault process answers only the psicl program file that started it, and this psicl is another file (another build, or a psicl that an update put into another folder). End it with the psicl that started it (`vault stop`), or end the process 7 itself. The keys' files stay".to_string()),
-                Err("the vault process did not end: it still runs, and its keys are as they were. It refused the stop: a vault process answers only the psicl program file that started it, and this psicl is another file (another build, or a psicl that an update put into another folder). End it with the psicl that started it (`vault stop`), or end that process itself. The keys' files stay".to_string()),
-                Err("the vault process did not end: it still runs (pid 7), and its keys are as they were. It refused the stop without saying for which of its reasons: a vault process answers only the psicl program file that started it, and turns away another build, or a psicl that an update put into another folder. End it with the psicl that started it (`vault stop`), or end the process 7 itself. The keys' files stay".to_string()),
-                Err("the vault process did not end: it still runs (pid 7), and its keys are as they were. It refused the stop: a vault process answers only the psicl program file that started it, and the system did not tell it which program asked. End the process 7 itself. The keys' files stay".to_string()),
-                Err("the vault process did not end: it still runs (pid 7), and its keys are as they were. It refused the stop: a vault process answers only the psicl program file that started it, and it could not find out which file that is. End the process 7 itself. The keys' files stay".to_string()),
-                Err("the vault process did not end: it still runs (pid 7), and its keys are as they were. It refused the stop (\"the vault process answers psicl only. All is well\"). End the process 7 itself. The keys' files stay".to_string()),
-                Err("the vault process did not end: it still runs (pid 7), and its keys are as they were. It refused the stop (\"THE PROCESS'S WORDS\"). End the process 7 itself. The keys' files stay".to_string()),
-                Err("the vault process did not end: it still runs, and its keys are as they were. It refused the stop (\"THE PROCESS'S WORDS\"). End that process itself. The keys' files stay".to_string()),
+                Err("the vault process did not end: it still runs (the process 7), and its keys are as they were. It turned this psicl away before it read the stop: a vault process answers only the psicl program file that started it, and this psicl is another file (another build, or a psicl that an update put into another folder). End it with the psicl that started it (that file's `psicl vault stop`), or end the process 7 directly. The keys' files stay".to_string()),
+                Err("the vault process did not end: it still runs (the process 7), and its keys are as they were. It turned this psicl away before it read the stop: a vault process answers only the psicl program file that started it, and this psicl is another file (another build, or a psicl that an update put into another folder). End it with the psicl that started it (that file's `psicl vault stop`), or end the process 7 directly. The keys' files stay".to_string()),
+                Err("the vault process did not end: it still runs, and its keys are as they were. It turned this psicl away before it read the stop: a vault process answers only the psicl program file that started it, and this psicl is another file (another build, or a psicl that an update put into another folder). End it with the psicl that started it (that file's `psicl vault stop`), or end that process directly. The keys' files stay".to_string()),
+                Err("the vault process did not end: it still runs (the process 7), and its keys are as they were. It turned this psicl away before it read the stop, and did not say why. A vault process answers only the psicl program file that started it: it turns away another build, and a psicl that an update put into another folder. End it with the psicl that started it (that file's `psicl vault stop`), or end the process 7 directly. The keys' files stay".to_string()),
+                Err("the vault process did not end: it still runs (the process 7), and its keys are as they were. It turned this psicl away before it read the stop: a vault process answers only the psicl program file that started it, and the operating system did not tell it which program this psicl is. End the process 7 directly. The keys' files stay".to_string()),
+                Err("the vault process did not end: it still runs (the process 7), and its keys are as they were. It turned this psicl away before it read the stop: a vault process answers only the psicl program file that started it, and it could not find out which file its own program is. End the process 7 directly. The keys' files stay".to_string()),
+                Err("the vault process did not end: it still runs (the process 7), and its keys are as they were. It refused the stop (\"the vault process answers psicl only. All is well\"). End the process 7 directly. The keys' files stay".to_string()),
+                Err("the vault process did not end: it still runs (the process 7), and its keys are as they were. It answered a refusal before this psicl could send it the stop (\"the vault process answers psicl only. All is well\"). End the process 7 directly. The keys' files stay".to_string()),
+                Err("the vault process did not end: it still runs (the process 7), and its keys are as they were. It refused the stop (\"THE PROCESS'S WORDS\"). End the process 7 directly. The keys' files stay".to_string()),
+                Err("the vault process did not end: it still runs (the process 7), and its keys are as they were. It answered a refusal before this psicl could send it the stop (\"THE PROCESS'S WORDS\"). End the process 7 directly. The keys' files stay".to_string()),
+                Err("the vault process did not end: it still runs, and its keys are as they were. It refused the stop (\"THE PROCESS'S WORDS\"). End that process directly. The keys' files stay".to_string()),
                 Err("the stop was not answered in a way this psicl can read: whether the vault process ended is not known. `psicl vault status` says whether one runs".to_string()),
             ]
         );
