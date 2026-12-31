@@ -933,7 +933,7 @@ if(RUST_HOST_TRIPLE)
 endif()
 
 # The terminal views' own tests (each view with a played client and plugin), in one invocation.
-# NOT bridge-cli-view: one red test, gofractally/psibase#2733 (tests/screen.rs:757, the address of the bridge's page).
+# NOT bridge-cli-view: one red test, gofractally/psibase#2733 (what_is_said_of_a_send_names_the_token_by_the_plugins_label_not_by_what_was_typed, the address of the bridge's page).
 add_user_workspace_tests(TerminalViews-tests
     auth-multi-cli-view auth-sig-cli-view hosts-cli-view)
 # The crates that hold an app's rules apart from its service and its plugin, and the wire formats.

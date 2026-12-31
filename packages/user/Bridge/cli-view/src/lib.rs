@@ -43,24 +43,85 @@ fn more_follow(shown: usize) -> String {
 /// In the place of a list's "nothing", where no row came and more may
 /// follow: the chain has not looked at every token yet.
 const NONE_SO_FAR: &str = "None among the tokens looked at so far; more follow.";
+/// The same in a list's count on the menu (never "0 or more").
+const NONE_SO_FAR_COUNT: &str = "none so far; more follow";
+/// That line while a list's next rows are fetched.
+const LOADING_MORE: &str = "Loading…";
+/// Before the more-follow sentence, where rows are shown and the last
+/// press for more brought none.
+const NO_MORE_JUST_NOW: &str = "No more among the tokens looked at just now.";
+/// On that line when a press for more failed: the reason as it was given
+/// (its own full stop, if it has one, is the sentence's).
+fn could_not_load_more(reason: &str) -> String {
+    let reason = reason.trim();
+    format!(
+        "Could not load more: {}.",
+        reason.strip_suffix('.').unwrap_or(reason)
+    )
+}
 /// The key that brings a list's next rows, named on the line as a row
 /// names its key.
 const MORE_KEY: &str = "m more";
 
-/// A LINE THAT SAYS A LIST GOES ON, with the key that brings its next
-/// rows named on it. `key`: a click on the line is that key (not while a
-/// text is typed on the screen: there the letter would be typed).
+/// WHAT BECAME OF THE LAST PRESS FOR MORE of a list that goes on, as the
+/// line of that list says it. A read of everything starts it again: what
+/// was said of a press was said of the list as it was.
+#[derive(Clone, Default, PartialEq)]
+enum Press {
+    /// None since the list was read, or the last one brought rows.
+    #[default]
+    Rest,
+    /// The call is out: nothing more is asked until it is answered.
+    Out,
+    /// It brought no row, and more still follow.
+    NoRow,
+    /// It failed: the reason as it was given.
+    Failed(String),
+}
+
+/// THE LINE THAT SAYS A LIST GOES ON: under its rows, or in the place of
+/// its "nothing" where no row is shown (`shown`: 0). It says what became
+/// of the last press for more, and names the key that brings the next
+/// rows wherever that key does something: not while the call is out.
+/// Laid out by the screen's width, as every sentence of the view's.
+/// `key`: a click on the line is that key (not while a text is typed on
+/// the screen: there the letter would be typed).
 fn goes_on_line(
     lines: &mut Vec<Line<'static>>,
     hits: &mut Vec<(usize, String)>,
-    text: &str,
+    shown: usize,
+    press: &Press,
     key: bool,
-    style: Style,
+    width: usize,
 ) {
-    if key {
-        hits.push((lines.len(), "m".to_string()));
+    let (text, works) = match (press, shown) {
+        (Press::Out, _) => (LOADING_MORE.to_string(), false),
+        (Press::Failed(reason), _) => (could_not_load_more(reason), true),
+        (_, 0) => (NONE_SO_FAR.to_string(), true),
+        (Press::NoRow, shown) => (format!("{NO_MORE_JUST_NOW} {}", more_follow(shown)), true),
+        (Press::Rest, shown) => (more_follow(shown), true),
+    };
+    let style = Style::new().fg(match press {
+        Press::Failed(_) => Color::LightRed,
+        _ => Color::DarkGray,
+    });
+    let mut rows = wrapped(&text, width);
+    if works {
+        // (The key after the sentence, on its last line where it fits.)
+        let last = rows.last_mut().expect("there is a line");
+        if last.chars().count() + 3 + MORE_KEY.chars().count() <= width {
+            last.push_str("   ");
+            last.push_str(MORE_KEY);
+        } else {
+            rows.push(MORE_KEY.to_string());
+        }
     }
-    lines.push(Line::styled(format!("  {text}   {MORE_KEY}"), style));
+    for row in rows {
+        if works && key {
+            hits.push((lines.len(), "m".to_string()));
+        }
+        lines.push(Line::styled(format!("  {row}"), style));
+    }
 }
 
 /// Where a list goes on after an answer: the cursor its next page is
@@ -122,6 +183,8 @@ struct Ui {
     /// Where the deposits go on: the cursor their next page is asked
     /// after. None: every one is shown.
     more_deposits: Option<String>,
+    /// What became of the last press for more of the deposits.
+    press_deposits: Press,
     /// How many times everything was read: the answer to a next page that
     /// was asked before a read belongs to the lists as they were.
     reads: u64,
@@ -140,6 +203,8 @@ struct Held {
     /// The cursor the next page of the wrapped tokens is asked after.
     /// None: every one is shown.
     more: Option<String>,
+    /// What became of the last press for more of the wrapped tokens.
+    press: Press,
     locked: Vec<api::Locked>,
 }
 
@@ -425,9 +490,11 @@ fn redraw() {
                     lines.push(Line::styled("Bridge", head));
                     note(&mut lines, "Send tokens to someone on another network.", dim);
                     lines.push(Line::from(""));
-                    // (`more`: the list goes on. The rows shown are counted, and it says there are more.)
+                    // (`more`: the list goes on. The rows shown are counted, and it says there are more; where no
+                    // row came it says that, never "0 or more".)
                     let count = |n: usize, more: bool, one: &str, many: &str| match (ui.loaded, n, more) {
                         (false, _, _) | (_, 0, false) => String::new(),
+                        (_, 0, true) => format!("   {NONE_SO_FAR_COUNT}"),
                         (_, n, true) => format!("   {n} or more {many}"),
                         (_, 1, false) => format!("   1 {one}"),
                         (_, n, false) => format!("   {n} {many}"),
@@ -522,10 +589,11 @@ fn redraw() {
                     lines.push(Line::styled("Received, not yet in your balance", head));
                     // WHERE THE LIST GOES ON it says so, and names the key that brings the next rows: under the rows
                     // shown, or in the place of "Nothing." where no row came (never "Nothing." while more may follow).
+                    // The same line says what became of the last press for more.
                     let goes_on = ui.more_deposits.is_some();
                     if ui.deposits.is_empty() {
                         if goes_on {
-                            goes_on_line(&mut lines, &mut hits, NONE_SO_FAR, selected.is_some(), dim);
+                            goes_on_line(&mut lines, &mut hits, 0, &ui.press_deposits, selected.is_some(), width);
                         } else {
                             lines.push(Line::styled(if ui.loaded { "  Nothing." } else { "  …" }, dim));
                         }
@@ -535,7 +603,7 @@ fn redraw() {
                         lines.push(Line::styled(format!("{} {} {}   Enter take into balance", mark(selected == Some(i)), deposit.amount, deposit.token_name), row_style(selected == Some(i))));
                     }
                     if goes_on && !ui.deposits.is_empty() {
-                        goes_on_line(&mut lines, &mut hits, &more_follow(ui.deposits.len()), selected.is_some(), dim);
+                        goes_on_line(&mut lines, &mut hits, ui.deposits.len(), &ui.press_deposits, selected.is_some(), width);
                     }
                     lines.push(Line::from(""));
                     // Then the transfers the person was given: what the
@@ -583,7 +651,7 @@ fn redraw() {
                     let goes_on = ui.holdings.more.is_some();
                     if ui.holdings.wrapped.is_empty() {
                         if goes_on {
-                            goes_on_line(&mut lines, &mut hits, NONE_SO_FAR, true, dim);
+                            goes_on_line(&mut lines, &mut hits, 0, &ui.holdings.press, true, width);
                         } else {
                             lines.push(Line::styled(if ui.loaded { "  None: no token of another network has arrived here." } else { "  …" }, dim));
                         }
@@ -599,7 +667,7 @@ fn redraw() {
                         }
                     }
                     if goes_on && !ui.holdings.wrapped.is_empty() {
-                        goes_on_line(&mut lines, &mut hits, &more_follow(ui.holdings.wrapped.len()), true, dim);
+                        goes_on_line(&mut lines, &mut hits, ui.holdings.wrapped.len(), &ui.holdings.press, true, width);
                     }
                     lines.push(Line::from(""));
                     lines.push(Line::styled("Held here for other networks", head));
@@ -681,12 +749,15 @@ async fn load() -> Result<()> {
             with(|ui| {
                 ui.loaded = true;
                 ui.reads += 1;
+                // (Each list from its start: nothing is said of a press for more of the list as it was.)
                 ui.holdings = Held {
                     wrapped: holdings.wrapped.edges.into_iter().map(|e| e.node).collect(),
                     more: more_wrapped,
+                    press: Press::Rest,
                     locked: holdings.locked,
                 };
                 ui.more_deposits = more_deposits;
+                ui.press_deposits = Press::Rest;
                 ui.signed_in = own.is_some();
                 let (sent, waiting, deposits, chains) = own
                     .map(|(s, w, d, c)| (s.edges, w.edges, d.edges, c))
@@ -722,63 +793,94 @@ async fn reload() {
     redraw();
 }
 
+/// The next page of one of the chain's two lists, as it came.
+enum Came {
+    Deposits(pcp::Connection<api::Deposit>),
+    Wrapped(pcp::Connection<api::WrappedToken>),
+}
+
 /// THE NEXT ROWS of one of the chain's two lists, when the person asks
 /// for more (`m`): one call, for the page after the last one read, and
 /// its rows go under those shown. `deposits`: the deposits; else the
-/// wrapped tokens. An answer that comes back after everything was read
-/// again, or after another answer moved the list on, belongs to the list
-/// as it was, and is dropped. Where the list has ended, nothing is asked.
+/// wrapped tokens. ONE CALL AT A TIME for a list: while one is out the
+/// list's line says so, and a press asks nothing. What became of the
+/// press is said on that line (`Press`): that it brought no row where
+/// more still follow, or why it failed; the rows stay as they were, and
+/// the key works again. Where the list has ended, nothing is asked.
 async fn more(deposits: bool) {
-    let (after, reads) = with(|ui| {
-        let after = match deposits {
-            true => ui.more_deposits.clone(),
-            false => ui.holdings.more.clone(),
+    let asked = with(|ui| {
+        let reads = ui.reads;
+        let (more, press) = match deposits {
+            true => (&ui.more_deposits, &mut ui.press_deposits),
+            false => (&ui.holdings.more, &mut ui.holdings.press),
         };
-        (after, ui.reads)
+        if *press == Press::Out {
+            return None;
+        }
+        let after = more.clone()?;
+        *press = Press::Out;
+        Some((after, reads))
     });
-    let Some(after) = after else {
+    let Some((after, reads)) = asked else {
         return;
     };
+    // (The list's line says the call is out while it is.)
+    redraw();
     let page = Page::after(LISTED, after.as_str());
-    let failed = if deposits {
-        match plugin().deposits(page).await {
-            Ok(next) => with(|ui| {
-                if ui.reads == reads && ui.more_deposits.as_deref() == Some(after.as_str()) {
-                    let before = ui.deposits.len();
-                    ui.more_deposits = next_of(&next.page_info);
-                    ui.deposits.extend(next.edges.into_iter().map(|e| e.node));
-                    // (The transfers given are listed under the deposits:
-                    // one of them that is selected stays selected.)
-                    let added = ui.deposits.len() - before;
-                    let given = waiting_rows(ui).len();
-                    if let Mode::Waiting(selected) = &mut ui.mode {
-                        if given > 0 && *selected >= before {
-                            *selected += added;
-                        }
+    let came = match deposits {
+        true => plugin().deposits(page).await.map(Came::Deposits),
+        // (What is locked came with the first page.)
+        false => plugin()
+            .holdings(page)
+            .await
+            .map(|here| Came::Wrapped(here.wrapped)),
+    };
+    with(|ui| {
+        // AN ANSWER THAT COMES BACK AFTER EVERYTHING WAS READ AGAIN belongs
+        // to the list as it was: it is dropped, rows and failure alike,
+        // and the list's line stays what the read (or a press after it)
+        // made it.
+        if ui.reads != reads {
+            return;
+        }
+        // (A press that brought no row, where more still follow, says so.)
+        let brought = |added: usize, goes_on: bool| match added == 0 && goes_on {
+            true => Press::NoRow,
+            false => Press::Rest,
+        };
+        match came {
+            Ok(Came::Deposits(next)) => {
+                let before = ui.deposits.len();
+                ui.more_deposits = next_of(&next.page_info);
+                ui.deposits.extend(next.edges.into_iter().map(|e| e.node));
+                // (The transfers given are listed under the deposits:
+                // one of them that is selected stays selected.)
+                let added = ui.deposits.len() - before;
+                let given = waiting_rows(ui).len();
+                if let Mode::Waiting(selected) = &mut ui.mode {
+                    if given > 0 && *selected >= before {
+                        *selected += added;
                     }
                 }
-                None
-            }),
-            Err(error) => Some(error),
-        }
-    } else {
-        match plugin().holdings(page).await {
-            // (What is locked came with the first page.)
-            Ok(next) => with(|ui| {
-                if ui.reads == reads && ui.holdings.more.as_deref() == Some(after.as_str()) {
-                    ui.holdings.more = next_of(&next.wrapped.page_info);
-                    ui.holdings
-                        .wrapped
-                        .extend(next.wrapped.edges.into_iter().map(|e| e.node));
+                ui.press_deposits = brought(added, ui.more_deposits.is_some());
+            }
+            Ok(Came::Wrapped(next)) => {
+                let added = next.edges.len();
+                ui.holdings.more = next_of(&next.page_info);
+                ui.holdings
+                    .wrapped
+                    .extend(next.edges.into_iter().map(|e| e.node));
+                ui.holdings.press = brought(added, ui.holdings.more.is_some());
+            }
+            Err(error) => {
+                let failed = Press::Failed(error.text().to_string());
+                match deposits {
+                    true => ui.press_deposits = failed,
+                    false => ui.holdings.press = failed,
                 }
-                None
-            }),
-            Err(error) => Some(error),
+            }
         }
-    };
-    if let Some(error) = failed {
-        say(Err(error));
-    }
+    });
 }
 
 /// A key typed into a line of text. False: it was not one for the text.

@@ -77,10 +77,18 @@ struct Played {
     deposits: Vec<api::Deposit>,
     holdings: api::Holdings,
     /// The places in each list at which an answer comes with NO ROW and
-    /// says more follow, once: the chain looked at tokens with nothing
-    /// and stopped there. (Place 0: the first page comes so.)
+    /// says more follow, once for each time the place is named: the
+    /// chain looked at tokens with nothing and stopped there. (Place 0:
+    /// the first page comes so.)
     deposits_empty_at: Vec<usize>,
     wrapped_empty_at: Vec<usize>,
+    /// A page asked for with a cursor (the next rows of a list) is not
+    /// answered when it is asked for: its answer is kept, as the list was
+    /// then, until `let_go`.
+    hold_more: bool,
+    held: Vec<(u64, &'static str, Vec<u8>)>,
+    /// What a page asked for with a cursor is refused with, if anything.
+    refuse_more: Option<String>,
     /// What `send`, `take_back`, `receive`, `void`, `take` and `add_link`
     /// answer: a refusal, if any.
     refuse: Option<String>,
@@ -134,7 +142,8 @@ fn connection<T>(rows: Vec<T>) -> Connection<T> {
 /// next page is asked after. A cursor here is a row's place in the list
 /// (`C7`: after the row at place 7); the view hands it back as it got it.
 /// At a place of `empty_at` the answer has no row and says more follow,
-/// and its cursor (`C7x`) goes on from the same place.
+/// as many times as the place is named there, and its cursor (`C7x`,
+/// then `C7xx`) goes on from the same place.
 fn page_of<T: Clone>(rows: &[T], page: &Page, empty_at: &[usize]) -> Connection<T> {
     let size = page.first.unwrap_or(100).clamp(1, 100) as usize;
     let after = page.after.clone().unwrap_or_default();
@@ -142,13 +151,15 @@ fn page_of<T: Clone>(rows: &[T], page: &Page, empty_at: &[usize]) -> Connection<
         "" => 0,
         place => (place.parse::<i64>().unwrap() + 1) as usize,
     };
-    if empty_at.contains(&from) && !after.ends_with('x') {
+    // (How many answers with no row this place has given: an `x` for each.)
+    let given = after.len() - after.trim_end_matches('x').len();
+    if empty_at.iter().filter(|at| **at == from).count() > given {
         return Connection {
             page_info: PageInfo {
                 has_next_page: true,
                 has_previous_page: from > 0,
                 start_cursor: String::new(),
-                end_cursor: format!("C{}x", from as i64 - 1),
+                end_cursor: format!("C{}{}", from as i64 - 1, "x".repeat(given + 1)),
             },
             edges: Vec::new(),
             block: 0,
@@ -257,6 +268,8 @@ impl Played {
                 (OK, body)
             }
         };
+        // (A page asked for with a cursor: the next rows of a list.)
+        let mut further = false;
         let (method, body) = match envelope.method.as_str() {
             // The two lists of the chain, a page at a time. A page asked
             // with a cursor is written down (it is no read of a load);
@@ -274,6 +287,7 @@ impl Played {
                         false
                     }
                 };
+                further = later;
                 let rows: Vec<api::WrappedToken> = self
                     .holdings
                     .wrapped
@@ -281,16 +295,19 @@ impl Played {
                     .iter()
                     .map(|edge| edge.node.clone())
                     .collect();
-                (
-                    OK,
-                    psio::to_pssz(&api::Holdings {
-                        wrapped: page_of(&rows, &a.page, &self.wrapped_empty_at),
-                        locked: match later {
-                            true => Vec::new(),
-                            false => self.holdings.locked.clone(),
-                        },
-                    }),
-                )
+                match (&self.refuse_more, later) {
+                    (Some(why), true) => refused(why),
+                    _ => (
+                        OK,
+                        psio::to_pssz(&api::Holdings {
+                            wrapped: page_of(&rows, &a.page, &self.wrapped_empty_at),
+                            locked: match later {
+                                true => Vec::new(),
+                                false => self.holdings.locked.clone(),
+                            },
+                        }),
+                    ),
+                }
             }
             "sent" => own(
                 self.signed_out,
@@ -305,11 +322,15 @@ impl Played {
                 if let Some(after) = &a.page.after {
                     self.asked
                         .push(("deposits".to_string(), format!("after {after}")));
+                    further = true;
                 }
-                own(
-                    self.signed_out,
-                    psio::to_pssz(&page_of(&self.deposits, &a.page, &self.deposits_empty_at)),
-                )
+                match (&self.refuse_more, further) {
+                    (Some(why), true) => refused(why),
+                    _ => own(
+                        self.signed_out,
+                        psio::to_pssz(&page_of(&self.deposits, &a.page, &self.deposits_empty_at)),
+                    ),
+                }
             }
             // `send_to`: to a network kept on this device (chain-b.example is, and any the view kept with
             // `use_provider`); another is refused as not seen yet.
@@ -504,7 +525,23 @@ impl Played {
             }
             other => panic!("the view asked its plugin for {other}"),
         };
+        if further && self.hold_more {
+            self.held.push((envelope.request, method, body));
+            return;
+        }
         client::reply(view, envelope.request, method, body);
+    }
+
+    /// The answers that were held back arrive now, in the order they
+    /// were asked for; and a page asked for from here on is answered at
+    /// once again.
+    fn let_go(&mut self) -> &str {
+        self.hold_more = false;
+        for (request, method, body) in std::mem::take(&mut self.held) {
+            client::reply(view, request, method, body);
+        }
+        self.serve();
+        &self.screen
     }
 
     /// Opens the view at 120x30. ONCE IN A TEST: the view is one for its
@@ -2147,15 +2184,17 @@ fn where_no_row_came_and_more_may_follow_it_never_says_nothing() {
         ..Default::default()
     }
     .open();
-    // No row: it opens on the menu, and the counts say there may be more.
+    // No row: it opens on the menu, and the counts say that none came so
+    // far and that more may follow (never "0 or more").
     assert_eq!(
         played.row_with("Received, not yet"),
-        "w Received, not yet in your balance 0 or more to take"
+        "w Received, not yet in your balance none so far; more follow"
     );
     assert_eq!(
         played.row_with("Tokens from other networks"),
-        "h Tokens from other networks, and what is held here 0 or more tokens"
+        "h Tokens from other networks, and what is held here none so far; more follow"
     );
+    assert!(!played.screen.contains("0 or more"), "{}", played.screen);
     played.key("w");
     assert_eq!(
         played.row_below("Received, not yet in your balance"),
@@ -2251,6 +2290,284 @@ fn m_brings_the_next_rows_under_those_shown_and_a_selected_transfer_stays_select
         played.row_with("Tokens from other networks"),
         "h Tokens from other networks, and what is held here 120 tokens"
     );
+}
+
+/// The numbers `#a` to `#b`, as `listed` gives the rows of a list.
+fn numbered(from: u32, to: u32) -> Vec<String> {
+    (from..=to).map(|n| format!("#{n}")).collect()
+}
+
+const MORE_FOLLOW_100: &str = "More follow; this view shows the first 100. m more";
+const NONE_SO_FAR: &str = "None among the tokens looked at so far; more follow. m more";
+
+#[test]
+fn while_m_fetches_the_lists_line_says_loading_and_a_second_m_asks_nothing() {
+    let mut played = Played {
+        deposits: deposits_of(150),
+        holdings: wrapped_of(150),
+        hold_more: true,
+        ..Default::default()
+    }
+    .open_at(120, 400);
+    // The call is out: the line under the rows says so, in the place of
+    // the line that said more follow, and names no key.
+    played.key("m");
+    assert_eq!(played.asked(), [said("deposits", "after C99")]);
+    assert_eq!(played.rows_below(TAKE, 100), "Loading…");
+    assert!(
+        !played.screen.contains("ore follow") && !played.screen.contains("m more"),
+        "{}",
+        played.screen
+    );
+    assert_eq!(listed(&played.screen, TAKE).len(), 100);
+    // A SECOND PRESS MEANWHILE makes no second call.
+    played.key("m");
+    assert!(played.asked().is_empty(), "one call at a time");
+    assert_eq!(played.rows_below(TAKE, 100), "Loading…");
+    // The answer comes: its rows under those shown, each deposit once;
+    // the list has ended, and its line is gone.
+    played.let_go();
+    assert_eq!(listed(&played.screen, TAKE), numbered(1, 150));
+    assert!(
+        !played.screen.contains("Loading…") && !played.screen.contains("ore follow"),
+        "{}",
+        played.screen
+    );
+    // The wrapped tokens the same.
+    played.hold_more = true;
+    played.key("Esc");
+    played.key("h");
+    played.key("m");
+    played.key("m");
+    assert_eq!(played.asked(), [said("holdings", "after C99")]);
+    assert_eq!(played.row_with("Loading"), "Loading…");
+    assert!(
+        !played.screen.contains("ore follow") && !played.screen.contains("m more"),
+        "{}",
+        played.screen
+    );
+    assert_eq!(listed(&played.screen, SEND_BACK).len(), 100);
+    played.let_go();
+    assert_eq!(listed(&played.screen, SEND_BACK), numbered(1, 150));
+    assert!(!played.screen.contains("Loading…"), "{}", played.screen);
+}
+
+#[test]
+fn a_press_of_m_that_brought_no_row_says_so_under_the_rows_shown() {
+    // After the first hundred of each list the chain looked at tokens
+    // with nothing and stopped: an answer with no row that says more
+    // follow.
+    let mut played = Played {
+        deposits: deposits_of(150),
+        deposits_empty_at: vec![100],
+        holdings: wrapped_of(150),
+        wrapped_empty_at: vec![100],
+        ..Default::default()
+    }
+    .open_at(120, 400);
+    const NO_MORE_JUST_NOW: &str = "No more among the tokens looked at just now. More follow; this view shows the first 100. m more";
+    played.key("m");
+    assert_eq!(played.asked(), [said("deposits", "after C99")]);
+    assert_eq!(played.rows_below(TAKE, 100), NO_MORE_JUST_NOW);
+    assert_eq!(listed(&played.screen, TAKE).len(), 100);
+    // On an ordinary terminal, 80 wide, none of the sentence is cut off:
+    // it is laid out by the screen's width.
+    played.resize(80, 400);
+    assert!(
+        words(&played.screen).contains(NO_MORE_JUST_NOW),
+        "{}",
+        played.screen
+    );
+    played.resize(120, 400);
+    // Pressed again: it goes on from where that answer stopped; the rows
+    // come, the list has ended, and nothing is said of it any more.
+    played.key("m");
+    assert_eq!(played.asked(), [said("deposits", "after C99x")]);
+    assert_eq!(listed(&played.screen, TAKE), numbered(1, 150));
+    assert!(
+        !played.screen.contains("ore follow") && !played.screen.contains("No more among"),
+        "{}",
+        played.screen
+    );
+    // The wrapped tokens the same.
+    played.key("Esc");
+    played.key("h");
+    played.key("m");
+    assert_eq!(played.asked(), [said("holdings", "after C99")]);
+    assert_eq!(played.row_with("No more among"), NO_MORE_JUST_NOW);
+    assert_eq!(listed(&played.screen, SEND_BACK).len(), 100);
+    played.key("m");
+    assert_eq!(played.asked(), [said("holdings", "after C99x")]);
+    assert_eq!(listed(&played.screen, SEND_BACK), numbered(1, 150));
+    assert!(
+        !played.screen.contains("ore follow") && !played.screen.contains("No more among"),
+        "{}",
+        played.screen
+    );
+}
+
+#[test]
+fn where_no_row_is_shown_and_m_again_brought_none_the_line_stays_as_it_was() {
+    // Twice the chain looked at tokens with nothing and stopped, before
+    // it came to the one row of each list.
+    let mut played = Played {
+        deposits: vec![deposit()],
+        deposits_empty_at: vec![0, 0],
+        holdings: wrapped_of(1),
+        wrapped_empty_at: vec![0, 0],
+        ..Default::default()
+    }
+    .open();
+    played.key("w");
+    assert_eq!(
+        played.row_below("Received, not yet in your balance"),
+        NONE_SO_FAR
+    );
+    played.key("m");
+    assert_eq!(played.asked(), [said("deposits", "after C-1x")]);
+    assert_eq!(
+        played.row_below("Received, not yet in your balance"),
+        NONE_SO_FAR
+    );
+    assert!(
+        !played.screen.contains("Nothing.") && !played.screen.contains("just now"),
+        "{}",
+        played.screen
+    );
+    played.key("m");
+    assert_eq!(played.asked(), [said("deposits", "after C-1xx")]);
+    assert_eq!(
+        played.row_below("Received, not yet in your balance"),
+        "▸ 10.00 #12 Enter take into balance"
+    );
+    assert!(!played.screen.contains("ore follow"), "{}", played.screen);
+    // The wrapped tokens the same.
+    played.key("Esc");
+    played.key("h");
+    assert_eq!(played.row_below("Tokens from other networks"), NONE_SO_FAR);
+    played.key("m");
+    assert_eq!(played.asked(), [said("holdings", "after C-1x")]);
+    assert_eq!(played.row_below("Tokens from other networks"), NONE_SO_FAR);
+    assert!(
+        !played.screen.contains("None: no token") && !played.screen.contains("just now"),
+        "{}",
+        played.screen
+    );
+    played.key("m");
+    assert_eq!(played.asked(), [said("holdings", "after C-1xx")]);
+    assert_eq!(listed(&played.screen, SEND_BACK), ["#1"]);
+    assert!(!played.screen.contains("ore follow"), "{}", played.screen);
+}
+
+#[test]
+fn a_press_of_m_that_failed_says_why_on_the_lists_line_and_m_works_again() {
+    let mut played = Played {
+        deposits: deposits_of(150),
+        holdings: wrapped_of(150),
+        refuse_more: Some("the node did not answer.".to_string()),
+        ..Default::default()
+    }
+    .open_at(120, 400);
+    played.key("m");
+    assert_eq!(played.asked(), [said("deposits", "after C99")]);
+    // ON THE LIST'S LINE, in the colour of a refusal, the reason as it
+    // was given and one full stop; the rows as they were. It is said
+    // there only: not in the view's line of messages besides.
+    const FAILED: &str = "Could not load more: the node did not answer. m more";
+    assert_eq!(played.rows_below(TAKE, 100), FAILED);
+    assert_eq!(played.red, FAILED);
+    assert_eq!(listed(&played.screen, TAKE).len(), 100);
+    assert!(!played.screen.contains("ore follow"), "{}", played.screen);
+    // m works again: the same rows are asked for, and they come; the
+    // sentence is gone.
+    played.refuse_more = None;
+    played.key("m");
+    assert_eq!(played.asked(), [said("deposits", "after C99")]);
+    assert_eq!(listed(&played.screen, TAKE), numbered(1, 150));
+    assert!(
+        !played.screen.contains("Could not load more") && played.red.is_empty(),
+        "{}",
+        played.screen
+    );
+    // The wrapped tokens the same; the reason is the sentence a person
+    // is shown, without the failure's kind.
+    played.refuse_more = Some("not-allowed: the bridge may not ask that host".to_string());
+    played.key("Esc");
+    played.key("h");
+    played.key("m");
+    assert_eq!(played.asked(), [said("holdings", "after C99")]);
+    const NOT_ALLOWED: &str = "Could not load more: the bridge may not ask that host. m more";
+    assert_eq!(played.row_with("Could not load more"), NOT_ALLOWED);
+    assert_eq!(played.red, NOT_ALLOWED);
+    assert_eq!(listed(&played.screen, SEND_BACK).len(), 100);
+    // A read of everything starts the list again: what was said of the
+    // press is gone, and the line says more follow.
+    played.key("r");
+    assert_eq!(played.row_with("More follow"), MORE_FOLLOW_100);
+    assert!(
+        !played.screen.contains("Could not load more") && played.red.is_empty(),
+        "{}",
+        played.screen
+    );
+    played.refuse_more = None;
+    played.key("m");
+    assert_eq!(played.asked(), [said("holdings", "after C99")]);
+    assert_eq!(listed(&played.screen, SEND_BACK), numbered(1, 150));
+}
+
+#[test]
+fn an_answer_that_comes_after_the_list_was_read_again_is_dropped() {
+    let mut played = Played {
+        deposits: deposits_of(150),
+        holdings: wrapped_of(150),
+        hold_more: true,
+        ..Default::default()
+    }
+    .open_at(120, 400);
+    // More is asked for, and before the answer comes everything is read
+    // again (r), from a list that changed meanwhile: its first deposit
+    // was taken elsewhere.
+    played.key("m");
+    assert_eq!(played.asked(), [said("deposits", "after C99")]);
+    played.deposits.remove(0);
+    played.key("r");
+    // The list from its start. Its line says more follow, and no longer
+    // that a call is out.
+    assert_eq!(listed(&played.screen, TAKE), numbered(2, 101));
+    assert_eq!(played.rows_below(TAKE, 100), MORE_FOLLOW_100);
+    // THE LATE ANSWER (what followed the hundredth row of the list as it
+    // was) is dropped: its rows are not put under those of the list as
+    // it is, and the line stays.
+    played.let_go();
+    assert_eq!(
+        listed(&played.screen, TAKE),
+        numbered(2, 101),
+        "the late answer's rows are not shown"
+    );
+    assert_eq!(played.rows_below(TAKE, 100), MORE_FOLLOW_100);
+    // m then asks for what follows the list as it is: every deposit once.
+    played.key("m");
+    assert_eq!(played.asked(), [said("deposits", "after C99")]);
+    assert_eq!(listed(&played.screen, TAKE), numbered(2, 150));
+    assert!(!played.screen.contains("ore follow"), "{}", played.screen);
+    // A LATE FAILURE the same, with the wrapped tokens: nothing is said
+    // of it on the list that was read again.
+    played.key("Esc");
+    played.key("h");
+    played.hold_more = true;
+    played.refuse_more = Some("the node did not answer".to_string());
+    played.key("m");
+    assert_eq!(played.asked(), [said("holdings", "after C99")]);
+    played.refuse_more = None;
+    played.key("r");
+    played.let_go();
+    assert_eq!(played.row_with("More follow"), MORE_FOLLOW_100);
+    assert!(
+        !played.screen.contains("Could not load more") && played.red.is_empty(),
+        "{}",
+        played.screen
+    );
+    assert_eq!(listed(&played.screen, SEND_BACK).len(), 100);
 }
 
 // ---- reading again ----
