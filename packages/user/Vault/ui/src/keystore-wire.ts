@@ -138,26 +138,18 @@ export const WALLET_FIELDS = {
         answer: { signatures: list(bytes("a signature", 64)) },
     },
 } satisfies Record<string, Row>;
-/** The extended key as `ks/own` answers it: BIP32's serialization, 78 bytes. */
-export const OWN_EXTENDED = bytes("an extended public key", 78);
 
 type Row = { request?: Record<string, Field>; answer?: Record<string, Field> };
 const named = (table: Record<string, Row>, op: unknown): Row | undefined => (typeof op === "string" && Object.prototype.hasOwnProperty.call(table, op) ? table[op] : undefined);
 /** Whether `request` is one of a wallet's that the table names: the ones that hold bytes. */
 export const isWalletRequest = (request: unknown): boolean => named(WALLET_FIELDS, (request as { op?: unknown } | null | undefined)?.op) !== undefined;
 /**
- * THE ROW OF A REQUEST: its own operation's, in either table. `ks/own` carries a wallet's request for the app's
- * client plugin (answer.ts): its row is that request's row one level in, and its answer that request's answer, but
- * for the extended key, which it answers as bytes (`key`).
+ * THE ROW OF A REQUEST: its own operation's, in either table. (`ks/own`, which carries a wallet's request for the
+ * app's client plugin, has no row: Supervisor's host asks it with its bytes as bytes, and no door writes it as text.)
  */
 export const rowOf = (request: unknown): Row | undefined => {
-    const { op, request: inner } = (typeof request === "object" && request !== null ? request : {}) as { op?: unknown; request?: unknown };
-    if (op !== "ks/own") return named(KS_FIELDS, op) ?? named(WALLET_FIELDS, op);
-    const innerOp = (inner as { op?: unknown } | null | undefined)?.op;
-    const wallet = named(WALLET_FIELDS, innerOp);
-    if (!wallet) return undefined;
-    const answer = innerOp === "extended-public" ? { key: OWN_EXTENDED } : wallet.answer;
-    return { ...(wallet.request ? { request: { request: members(wallet.request) } } : {}), ...(answer ? { answer } : {}) };
+    const { op } = (typeof request === "object" && request !== null ? request : {}) as { op?: unknown };
+    return named(KS_FIELDS, op) ?? named(WALLET_FIELDS, op);
 };
 
 /** The bytes of a member the table names, read as the table says. */

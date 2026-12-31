@@ -94,8 +94,8 @@ export const sealedRunAnswer = (asked: SealedRunAsked, said: AppKeySaid): Sealed
 
 /** The SHA-256 of a module's bytes: 32 bytes, as the vault's message carries it. */
 const hashOf = async (bytes: Uint8Array) => new Uint8Array(await crypto.subtle.digest("SHA-256", bytes as BufferSource));
-/** The 32 bytes a hash's name (`HASH`) stands for. */
-const hashNamed = (name: string) => Uint8Array.from(name.match(/../g) ?? [], (byte) => parseInt(byte, 16));
+/** The 32 bytes a hash's name (`HASH`) stands for, read as a call's hex is (./call-bytes.ts). */
+const hashNamed = (name: string) => bytesOfCall(name)!;
 
 type Fetched = { hash: Uint8Array; bytes: Uint8Array };
 
