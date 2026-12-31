@@ -236,15 +236,30 @@ impl fmt::Display for Fault {
 
 impl core::error::Error for Fault {}
 
-/// `text` as a terminal can be given it: a character that moves the
-/// cursor, ends the line or turns the reading order is written as its
-/// number (`\u{1b}`).
+/// Whether `c` does something where it is printed other than be shown:
+/// it moves the cursor, ends the line or turns the reading order. Such a
+/// character is written as its number wherever the reader writes a text,
+/// in what it says to a person and in `psibase.json`.
+pub(crate) fn moves(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{061c}'
+                | '\u{200e}'
+                | '\u{200f}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2066}'..='\u{2069}'
+        )
+}
+
+/// `text` as a terminal can be given it: a character that [`moves`] is
+/// written as its number (`\u{1b}`).
 pub(crate) fn shown(text: &str) -> String {
     let mut out = String::new();
     for c in text.chars() {
-        let moves = c.is_control()
-            || matches!(c, '\u{2028}' | '\u{2029}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
-        if moves {
+        if moves(c) {
             out.extend(c.escape_unicode());
         } else {
             out.push(c);
@@ -940,7 +955,7 @@ impl Reader<'_> {
                 .strip_prefix(account.as_str())
                 .filter(|sub| sub.is_empty() || sub.starts_with('+'));
             if own.is_some_and(|sub| !app.code().iter().any(|(_, of)| of == sub)) {
-                return fault(line, format!("this install step is sent to {}, an account of this app, and no part of the app is that account's code: [service] is the code of the app's own account, [query] of +1", step.service));
+                return fault(line, format!("this install step is sent to {}, which is read as an account of this app, and no part of the app is that account's code ([service] is the app's own account, [query] is +1, [index.N] is +<N+1>, [validate] is +255)", step.service));
             }
             let bytes = manifest::step_bytes(&step);
             if bytes > MOST_STEP_BYTES {
@@ -1634,7 +1649,7 @@ impl Reader<'_> {
                 Argument::Table(self.members(members, line, inside + 1)?)
             }
             Value::Float(_) => {
-                return fault(line, format!("[[install]] arguments: `{name}` holds a number that is not a whole number, which a step does not say as such: write it as a text in quotes"));
+                return fault(line, format!("[[install]] arguments: `{name}` holds a number that is not written as a whole number, which a step does not say as such: write a whole number with no point and no exponent, and any other as a text in quotes"));
             }
             Value::Datetime(_) => {
                 return fault(line, format!("[[install]] arguments: `{name}` holds a date or a time, which a step does not say as such: write it as a text in quotes"));

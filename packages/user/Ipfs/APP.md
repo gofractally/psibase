@@ -156,9 +156,11 @@ manifest names neither.
   installed, after its code is set: `service`, the account it is sent
   to; `method`, the action's name; and `arguments`, the action's
   arguments by name, left out where it has none. An argument is a text,
-  a whole number, yes or no, or a list or a table of those; a whole
-  number is under 2^53 either side of nought, so that a script reads the
-  number that is written, and a larger one is said as a text. No step
+  a whole number, yes or no, or a list or a table of those. A build
+  writes a whole number only under 2^53 either side of nought, so that a
+  script reads the number that is written, and has a larger one said as
+  a text; that is the rule of the reader of `app.toml`, and a file
+  written by hand is not yet held to it. No step
   names a sender: it is the app's account in every step, so the member
   needs `account`.
   **The rule for whoever writes a step: it is done again at every
@@ -641,11 +643,19 @@ never read two ways. What a build then WRITES is held to this list:
 2. **`psibase.json`, byte for byte.** It is the text the reader gives
    (`app_reader::manifest`: four spaces a level; `account`, `code`,
    `site`, `dependencies`, `install` in that order, each only where the
-   app has what it says; one line break at the end). A build writes that
-   text and makes none of its own. The text is at most 16,384 bytes
-   (`MOST_MANIFEST_BYTES`), which is what the App Store reads of the
-   file: the reader refuses a description that comes to more, and one
-   test holds its number to the store's (`rust/app-reader/tests/store.rs`).
+   app has what it says; one line break at the end). In a text a quote
+   and a backslash have a backslash before them; a line break, a
+   carriage return and a tab are `\n`, `\r` and `\t`; every other
+   control character (U+0000 to U+001F, so U+0008 and U+000C too, and
+   U+007F to U+009F), the separators U+2028 and U+2029, and a character
+   that turns the reading order (U+061C, U+200E, U+200F, U+202A to
+   U+202E, U+2066 to U+2069) are `\u` and four hex digits in lower
+   case; every other character is written as it is, one beyond U+FFFF
+   too. A build writes that text and makes none of its own. The text is
+   at most 16,384 bytes (`MOST_MANIFEST_BYTES`), which is what the App
+   Store reads of the file: the reader refuses a description that comes
+   to more, and one test holds its number to the store's
+   (`rust/app-reader/tests/store.rs`).
    The description itself is at most 65,536 bytes
    (`MOST_DESCRIPTION_BYTES`).
 3. **Each schema in the one fixed layout** (`schema_layout`,
@@ -695,13 +705,20 @@ never read two ways. What a build then WRITES is held to this list:
     no `method`; a `method` or a `service` that is not a text, or is
     empty; `arguments` that is not a table; the key `sender`, and any
     key it does not know; a step sent to the app's own account or a
-    sub-account of it where no part of the app is that account's code;
-    more than 16 steps (`MOST_STEPS`); a step of more than 4,096 bytes
-    as `psibase.json` says it, from its opening brace to its closing
-    one (`MOST_STEP_BYTES`); lists and tables more than 8 deep among the
-    arguments (`MOST_NESTING`); and an argument that is a number that is
-    not whole, a whole number of 2^53 or more, a date or a time, each of
-    which is said as a text. The reader links
+    sub-account of it where no part of the app is that account's code
+    (`[service]`, `[query]`, `[index.N]`, `[validate]`); more than 16
+    steps (`MOST_STEPS`); a step of more than 4,096 bytes as
+    `psibase.json` says it, from its opening brace to its closing one
+    (`MOST_STEP_BYTES`); lists and tables more than 8 deep among the
+    arguments (`MOST_NESTING`); and an argument that is a number not
+    written as a whole number (`0.5`, and `2.0` and `1e3` too), a whole
+    number of 2^53 or more, a date or a time, each of which is said as a
+    text. The three mosts of a step are each its own and are not reached
+    together: the whole file is at most 16,384 bytes, so three steps of
+    4,096 bytes fit and four do not. One step at the most, and the
+    `psibase.json` the reader writes of it, are two files that any
+    other reader of a step may hold itself to
+    (`rust/app-reader/tests/step-at-the-most/`). The reader links
     nothing of the chain, so of `service` and `method` it asks only a
     text that is not empty: that one is an account's name and the other
     a method's is the tool's refusal, where `psibase.json` is read
