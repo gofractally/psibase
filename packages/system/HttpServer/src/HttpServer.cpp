@@ -50,12 +50,19 @@ namespace SystemService
       // sub-account, with the primary's name as it was registered.
       //
       // ONE ACCOUNT HAS A ROW AND NO NAME: a sub-account of a long name
-      // whose primary has no row. The accounts service makes none and
-      // takes no row away, so it is a row of before that rule. A request
-      // of such an account's session is answered all the same: it is told
-      // its number written out (`#...+N`), which is no name and no
-      // host's label. An account that has no row at all is refused as
-      // before.
+      // whose primary has no row. NO SUCH ROW CAN BE WRITTEN: the accounts
+      // service makes no sub-account without its primary's row and takes
+      // no row away, so it is a row of before that rule. For such an
+      // account the answer is its number written out (`#...+N`), which is
+      // no name and no host's label, and that is the one case where a
+      // debug spelling leaves here.
+      //
+      // THE ANSWER IS THE SAME FOR EVERY CALLER. A request of such an
+      // account's session is answered all the same, and told that number.
+      // The callers that make a host of the answer (the host of a proxied
+      // request, `getSiblingUrl`) make `#...+N.<root>` of it, which is no
+      // host any request arrives on, where they ended before. An account
+      // that has no row at all is refused as before.
       std::string registeredName(AccountNumber id)
       {
          if (!id.isHashed())
