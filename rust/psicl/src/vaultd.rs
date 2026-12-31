@@ -490,9 +490,10 @@ fn printed_as_a_blank(c: char) -> bool {
 /// itself ([`printed_as_a_blank`]). Whoever answers at the home's socket
 /// wrote those words, and psicl prints them on a terminal. WHERE IT IS
 /// DONE: for a refusal, where an answer comes off a socket
-/// ([`Answer::off_the_socket`]); for the names of the keys and the name
-/// of a file put aside, where the client hands them on
-/// ([`VaultClient::names`], [`VaultClient::put_aside`]).
+/// ([`Answer::off_the_socket`]); for the names of the keys, the accounts
+/// a status names and the name of a file put aside, where the client
+/// hands them on ([`VaultClient::names`], [`VaultClient::status_of`],
+/// [`VaultClient::put_aside`]).
 ///
 /// WHERE THERE WERE MORE, THE BEGINNING AND THE END ARE KEPT: the first
 /// half of the most, `…` for what was cut, and from the end what is left
@@ -535,6 +536,35 @@ fn shown_keeping(words: &str, kept: impl Fn(char) -> bool) -> String {
         .collect()
 }
 
+/// The most names of ONE LIST that psicl lists of what a vault process
+/// names: the keys of a vault, and the accounts of a status. What it
+/// bounds is the lines that whatever answers at the home's socket has
+/// psicl write on a terminal: an answer of the most bytes
+/// ([`MAX_FRAME`]) holds several hundred thousand short names. IT STANDS
+/// FAR ABOVE THE KEYS OF A HOME, which are one for each account a person
+/// signed in as at that terminal: over it, no command of psicl's lists
+/// the rest.
+pub const MOST_LISTED: usize = 1000;
+
+/// THE NAMES OF ONE LIST THAT psicl LISTS: the first [`MOST_LISTED`], in
+/// the order the process named them; and, where there are more, psicl's
+/// own line for those that are not listed, which says how many. `of`:
+/// which list, as that line begins. THE ONE PLACE WHERE A LIST IS CUT:
+/// whoever prints the names a vault process answers asks here, and says
+/// the line after the names. Whoever looks a name up has every name:
+/// what the client hands on is not cut ([`VaultClient::names`],
+/// [`VaultClient::status_of`]).
+pub fn listed<'a, T>(names: &'a [T], of: &str) -> (&'a [T], Option<String>) {
+    let first = names.len().min(MOST_LISTED);
+    let more = names.len() - first;
+    (
+        &names[..first],
+        (more > 0).then(|| {
+            format!("{of} not listed: {more} (psicl lists the first {MOST_LISTED} that the vault process names)")
+        }),
+    )
+}
+
 impl Answer {
     /// AN ANSWER AS IT COMES OFF A SOCKET. Its refusal is another
     /// process's words, and psicl prints a refusal: it is kept as psicl
@@ -542,9 +572,10 @@ impl Answer {
     /// answer carries. (Of an answer of another number TO A REQUEST
     /// nothing else is printed, and nothing is used: [`taken`]. A stop
     /// looks at no number: a plain answer of any number is its end,
-    /// [`told_to_stop`]. Of an answer psicl uses, the `names`, and of the
-    /// `text` the name of a file put aside, are kept so where the client
-    /// hands them on. A public key is printed as it came or not at all:
+    /// [`told_to_stop`]. Of an answer psicl uses, the `names`, the
+    /// accounts a status names, and of the `text` the name of a file put
+    /// aside, are kept so where the client hands them on. A public key
+    /// is printed as it came or not at all:
     /// [`PublicText`]. A key that is given out is handed on as it came:
     /// [`VaultClient::export`].)
     fn off_the_socket(frame: &[u8]) -> std::result::Result<Answer, String> {
@@ -2371,23 +2402,35 @@ impl VaultClient {
 
     // THE LOCK, for whoever shows it (a settings view) or asks for the password.
 
+    /// A STATUS AS THE CLIENT HANDS IT ON. THE ACCOUNTS IT NAMES ARE
+    /// ANOTHER PROCESS'S WORDS, and psicl prints them (`psicl vault
+    /// status`; an unlock; the sign-in screen): each is handed on as
+    /// psicl prints such words ([`shown`]), HERE, once for whoever reads
+    /// a status. How many it names is as the process answered.
+    fn status_of(answer: Answer) -> Result<Status> {
+        let mut status: Status =
+            psio::from_pssz(&answer.bytes).map_err(|e| anyhow!("the vault's answer: {e}"))?;
+        for taken in &mut status.taken {
+            taken.account = shown(&taken.account);
+        }
+        for account in &mut status.dropped {
+            *account = shown(account);
+        }
+        Ok(status)
+    }
     /// What the vault process says of its lock (it is started if none runs: locked).
     pub fn status(&self) -> Result<Status> {
-        psio::from_pssz(&self.ask(Self::named("status", ""))?.bytes)
-            .map_err(|e| anyhow!("the vault's answer: {e}"))
+        self.ask(Self::named("status", ""))
+            .and_then(Self::status_of)
     }
     /// Unlocks the vault with its password. The status after it: `taken`
     /// names what was taken in while it was locked, to be SHOWN.
     pub fn unlock_vault(&self, password: &str) -> Result<Status> {
-        psio::from_pssz(
-            &self
-                .ask(Ask {
-                    passphrase: password.to_string(),
-                    ..Self::named("unlock_vault", "")
-                })?
-                .bytes,
-        )
-        .map_err(|e| anyhow!("the vault's answer: {e}"))
+        self.ask(Ask {
+            passphrase: password.to_string(),
+            ..Self::named("unlock_vault", "")
+        })
+        .and_then(Self::status_of)
     }
     /// Locks it now.
     pub fn lock_now(&self) -> Result<()> {
@@ -5670,6 +5713,141 @@ pub(crate) mod tests {
         assert_eq!(
             super::VaultClient::new(&played.0).names().unwrap(),
             ["alice".to_string(), printed]
+        );
+    }
+
+    /// THE ACCOUNTS A STATUS NAMES ARE ANOTHER PROCESS'S WORDS TOO, and
+    /// psicl prints them (`psicl vault status`; an unlock; the sign-in
+    /// screen): those for which keys were taken in while the vault was
+    /// locked, and those whose key roots were dropped. Each is handed on
+    /// as psicl prints such words, where a status is asked for and where
+    /// the vault is unlocked; everything else of the status is as the
+    /// process answered.
+    /// FAULTS CAUGHT: the accounts taken in handed on as they came; the
+    /// dropped ones; the status of an unlock handed on as it came.
+    #[test]
+    fn the_accounts_a_status_names_are_handed_on_as_psicl_prints_them() {
+        let (written, printed) = unfit_to_print();
+        let status = |unfit: &str| super::Status {
+            password_set: true,
+            taken: vec![
+                super::Taken {
+                    account: "alice".to_string(),
+                    when: 7,
+                },
+                super::Taken {
+                    account: unfit.to_string(),
+                    when: 8,
+                },
+            ],
+            dropped: vec!["bob".to_string(), unfit.to_string()],
+            ..super::Status::default()
+        };
+        let played = |tag: &str| {
+            answers(
+                tag,
+                super::Answer {
+                    bytes: psio::to_pssz(&status(&written)),
+                    ..super::Answer::default()
+                },
+            )
+        };
+        let (asked, unlocked) = (played("st-asked"), played("st-unlocked"));
+        assert_eq!(
+            [
+                super::VaultClient::new(&asked.0).status().unwrap(),
+                super::VaultClient::new(&unlocked.0)
+                    .unlock_vault("the vault's password")
+                    .unwrap(),
+            ],
+            [status(&printed), status(&printed)]
+        );
+    }
+
+    /// WHOEVER LOOKS A NAME UP HAS EVERY NAME: what the client hands on is
+    /// not cut where psicl's lists are ([`super::listed`]). A played
+    /// process names a thousand and one keys, and in a status a thousand
+    /// and one accounts of each kind: each of them is handed on. (The
+    /// figures are written out here: a thousand is the most psicl lists.)
+    /// FAULTS CAUGHT: the names of the keys cut where the client hands
+    /// them on; the accounts of a status cut there.
+    #[test]
+    fn whoever_looks_a_name_up_has_every_name_a_vault_process_answers() {
+        let names = (0..1001).map(|at| format!("n{at}")).collect::<Vec<_>>();
+        let keys = answers(
+            "every-key",
+            super::Answer {
+                names: names.clone(),
+                ..super::Answer::default()
+            },
+        );
+        let accounts = answers(
+            "every-account",
+            super::Answer {
+                bytes: psio::to_pssz(&super::Status {
+                    taken: names
+                        .iter()
+                        .map(|account| super::Taken {
+                            account: account.clone(),
+                            when: 7,
+                        })
+                        .collect(),
+                    dropped: names.clone(),
+                    ..super::Status::default()
+                }),
+                ..super::Answer::default()
+            },
+        );
+        let status = super::VaultClient::new(&accounts.0).status().unwrap();
+        assert_eq!(
+            (
+                super::VaultClient::new(&keys.0).names().unwrap(),
+                status
+                    .taken
+                    .into_iter()
+                    .map(|taken| taken.account)
+                    .collect::<Vec<_>>(),
+                status.dropped
+            ),
+            (names.clone(), names.clone(), names)
+        );
+    }
+
+    /// psicl LISTS THE FIRST THOUSAND NAMES OF ONE LIST, in their order,
+    /// and says in a line of its own how many more there are: of a
+    /// thousand names every one and no line; of a thousand and one, the
+    /// first thousand and the line with 1; of 1023, the line with 23,
+    /// beginning as the list is named. (The figures are written out
+    /// here: a thousand is the most.)
+    /// FAULTS CAUGHT: one more than the most listed; no line where one
+    /// name is not listed.
+    #[test]
+    fn psicl_lists_the_first_thousand_names_and_says_how_many_more_there_are() {
+        let names = |many: usize| (0..many).map(|at| format!("n{at}")).collect::<Vec<_>>();
+        let (most, one_more, more) = (names(1000), names(1001), names(1023));
+        assert_eq!(
+            [
+                super::listed(&most, "keys"),
+                super::listed(&one_more, "keys"),
+                super::listed(&more, "accounts of a kind,"),
+            ],
+            [
+                (&most[..], None),
+                (
+                    &one_more[..1000],
+                    Some(
+                        "keys not listed: 1 (psicl lists the first 1000 that the vault process names)"
+                            .to_string()
+                    )
+                ),
+                (
+                    &more[..1000],
+                    Some(
+                        "accounts of a kind, not listed: 23 (psicl lists the first 1000 that the vault process names)"
+                            .to_string()
+                    )
+                ),
+            ]
         );
     }
 

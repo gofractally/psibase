@@ -429,10 +429,18 @@ fn unlock(vault: &VaultClient, home: &Home, key: &str, prompt: &str) -> Result<(
 /// What was taken in while the vault was locked, SHOWN to whoever just
 /// unlocked it: a sign-in they did not make is seen here.
 fn say_taken(status: &vaultd::Status) {
-    for account in &status.dropped {
+    let (dropped, more) = vaultd::listed(&status.dropped, "accounts whose key roots were dropped,");
+    for account in dropped {
         eprintln!("psicl: the key roots this vault held for the account {account} could not be opened and were dropped. Its signing key is kept. Sign in to it again through the browser (`psicl login`) to have its sealed data readable here.");
     }
-    for taken in &status.taken {
+    if let Some(more) = more {
+        eprintln!("psicl: {more}");
+    }
+    let (taken, more) = vaultd::listed(
+        &status.taken,
+        "accounts for which keys were taken in while the vault was locked,",
+    );
+    for taken in taken {
         let when = chrono::DateTime::from_timestamp(taken.when as i64, 0)
             .map(|at| {
                 at.with_timezone(&chrono::Local)
@@ -441,6 +449,9 @@ fn say_taken(status: &vaultd::Status) {
             })
             .unwrap_or_default();
         eprintln!("psicl: while the vault was locked, keys were taken in for the account {} ({when}). If that was not you, `psicl logout` it and replace that account's key.", taken.account);
+    }
+    if let Some(more) = more {
+        eprintln!("psicl: {more}");
     }
 }
 
@@ -801,8 +812,13 @@ async fn run(cli: Cli) -> Result<()> {
                     println!("{}", vault.public_key(&name)?.printed()?.trim_end())
                 }
                 KeyCommand::List => {
-                    for name in vault.names()? {
+                    let all = vault.names()?;
+                    let (names, more) = vaultd::listed(&all, "keys");
+                    for name in names {
                         println!("{name}");
+                    }
+                    if let Some(more) = more {
+                        eprintln!("psicl: {more}");
                     }
                 }
             }
@@ -1121,11 +1137,23 @@ async fn run(cli: Cli) -> Result<()> {
                                     status.wrong
                                 );
                             }
-                            for taken in &status.taken {
+                            let (taken, more) =
+                                vaultd::listed(&status.taken, "taken in while locked,");
+                            for taken in taken {
                                 println!("taken in while locked: {}", taken.account);
                             }
-                            for account in &status.dropped {
+                            if let Some(more) = more {
+                                println!("{more}");
+                            }
+                            let (dropped, more) = vaultd::listed(
+                                &status.dropped,
+                                "key roots dropped at the last unlock,",
+                            );
+                            for account in dropped {
                                 println!("key roots dropped at the last unlock (they did not open): {account}");
+                            }
+                            if let Some(more) = more {
+                                println!("{more}");
                             }
                             if let Some(note) = vaultd::peer_check_note(cfg!(target_os = "linux")) {
                                 println!("{note}");
