@@ -59,6 +59,37 @@ to run here is in `../Supervisor/DOCK-APPS.md`.
   dock draws NO header of its own; where it is and its sections are in its
   own page. The notifications bell is not built (its data is undecided) and
   none is drawn.
+- **A transaction that goes out as the account pulses the account's
+  button, and nothing else is drawn for it.** For one second the button is
+  tinted and ringed in the palette's own colour (in a role: the role's);
+  under reduced motion the same tint and ring, steady, for the same second.
+  No sentence, no count, and no element is added to the bar. For a person
+  who cannot see the bar one line that is not drawn says "Transaction sent"
+  while the pulse runs (not for a background send: that is told in a line
+  of its own when the network has answered, and nothing is said twice). A
+  send during a pulse starts it again. In a role the whole path pulses, not
+  one rung of it. No timer is in it: the animation's own end takes it down
+  (`ui/src/sent-pulse.ts`, `ui/src/dock.css`).
+  WHERE THE WORD COMES FROM. Every frame of the supervisor's that pushes a
+  transaction under the dock says one word to the dock's page, at the one
+  seam every push passes (Supervisor `ui/src/host/sent-word.ts`;
+  `SIGNED-LOG.md`, "The seam"): its type, `background: true` for a
+  background send, and no app, no account, nothing of the transaction. The
+  dock takes it only from the supervisor's own origin and answers nothing
+  (`ui/src/sent-heard.ts`). It is said for a page's own send, for one made
+  as an account the person acts as, for a background send and for the
+  dock's own alike. The word that this device signed (`dock-key-needed`)
+  is another, the key round's alone, and starts no pulse. Nothing pulses
+  while nobody is signed in, or while this device's supervisor is entered
+  as another account than the dock shows.
+  WHAT IT IS AND IS NOT. The pulse says that a frame under the dock handed
+  a transaction to the network. It is said before the request is made: a
+  request that never reaches the network has pulsed all the same. It is a
+  notice, not a record: a page's own code under the dock that makes such a
+  request itself pulses too. The record of what was signed is the
+  transaction log. A send in a tab of its own, or by a page at its own
+  address, has no Home on its screen and gives no pulse. A tab that is not
+  shown shows none either.
 - **What the bar opens drops DOWN from under it**, on a phone too: the
   network's panel, the account's panel, the dock's notes ("Welcome back"
   with "Sign in as <you>", "<App> cannot open inside this page"),
