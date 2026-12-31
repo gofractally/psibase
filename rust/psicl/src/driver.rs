@@ -253,8 +253,10 @@ pub enum Msg {
         app: String,
         lines: Vec<String>,
     },
-    /// A subscription whose answer was of too early a block
-    /// (`--at-least-block`) is asked for again now.
+    /// A subscription whose answer was of a block below the floor (the
+    /// block of the session's own last applied transaction, or
+    /// `--at-least-block`: [`Driver::floor`]) is asked for again now
+    /// ([`ASK_AGAIN`]).
     Subscribe(events::Command),
     /// A plugin's call that waited to learn how its service takes a
     /// query ([`crate::pql`]): the request for the service's door has its
@@ -1127,9 +1129,14 @@ const KEPT_MS: u64 = 1000;
 const SHORT_ROW: u32 = 8;
 
 /// WHY the bar says "not live" where the app in front has a subscription
-/// that is held ([`Driver::said_to`]): the browser host's `HELD_REASON`,
-/// word for word.
-const HELD_REASON: &str = "updates are on hold until your next action here";
+/// that is held ([`Driver::said_to`]). NOT the browser host's
+/// `HELD_REASON` word for word ("... until your next action here"): an
+/// action INSIDE THE WAIT passes nothing on ([`Driver::pass_on`]), so the
+/// sentence names the wait. It names no length: the bar is drawn when
+/// something happens, not when time passes, and "after a short wait" is
+/// as true when the wait is over as inside it (2 s, doubling, a minute
+/// at most: [`Driver::wait_of`]).
+const HELD_REASON: &str = "updates are on hold: act here after a short wait";
 
 /// WHAT A COMMAND IS TOLD that ends because a subscription is held and
 /// nothing is on its way that could bring its answer
@@ -1180,6 +1187,12 @@ struct Failed {
 
 /// How often an answer of too early a block is asked for again, and how
 /// long apart: about 10 s in all. Then the answer is given as it is.
+/// FOR A SUBSCRIPTION "too early" is below the floor ([`Driver::floor`]:
+/// the block of the session's own last applied transaction, or
+/// `--at-least-block`, whichever is higher), AND THIS IS A CLOCK THAT
+/// ASKS THE NODE: its query is let go of at the node and sent again
+/// 300 ms later ([`Msg::Subscribe`]), whether or not its app's next
+/// subscriptions are held meanwhile.
 const ASK_AGAIN: (u32, Duration) = (34, Duration::from_millis(300));
 
 /// The answer to a query A PLUGIN MADE OF ITS OWN SERVICE (`query`, `read`,
@@ -1453,7 +1466,8 @@ struct Sub {
     call: u64,
     app: String,
     /// What was asked, to ask it again where its answer is of too early a
-    /// block (`--at-least-block`), and how often that was done.
+    /// block (below the session's own last applied transaction, or below
+    /// `--at-least-block`), and how often that was done.
     command: Option<events::Command>,
     asked_again: u32,
     /// The block its query was answered at, once it was.
@@ -2824,10 +2838,11 @@ impl Driver {
         if method == "key" {
             self.wake(seat, app, 0);
         }
-        // A key, or a press of the pointer, that the person at this
-        // terminal gave the app's view: a moment of that app's, taken
-        // BEFORE the view hears of it, so that what the key causes is
-        // asked for too ([`Driver::moment`]).
+        // A key, or the pointer (EVERY `mouse` message a terminal passes
+        // on: a press, its release, each notch of the wheel), that the
+        // person at this terminal gave the app's view: a moment of that
+        // app's, taken BEFORE the view hears of it, so that what the key
+        // causes is asked for too ([`Driver::moment`]).
         if (method == "key" || method == "mouse") && self.view_at(seat, app) {
             self.moment(app);
         }
@@ -3385,7 +3400,10 @@ impl Driver {
                         .host_fail(call, &crate::node::refused_query(status, &text));
                     return;
                 }
-                // Of too early a block (`--at-least-block`): asked again.
+                // Of too early a block (below the session's own last
+                // applied transaction, or `--at-least-block`): asked
+                // again, 300 ms from now ([`ASK_AGAIN`]). A CLOCK ASKS
+                // HERE, and a hold of the app's next ones does not stop it.
                 if block < floor && entry.asked_again < ASK_AGAIN.0 {
                     if let Some(command) = entry.command.clone() {
                         entry.asked_again += 1;
@@ -4676,11 +4694,77 @@ impl Driver {
     }
 
     // -----------------------------------------------------------------
-    // A subscription that came to nothing: THE BROWSER HOST'S RULE, the
-    // same in every point (packages/user/Supervisor/ui/src/host/host.ts:
-    // `letGo`, `subFailed`, `retryAfter`, `due`, `passOn`, `moment`,
-    // `momentFor`, `quiet`). Nothing here is scheduled: no timer asks for
-    // anything.
+    // A subscription that came to nothing: THE BROWSER HOST'S RULE
+    // (packages/user/Supervisor/ui/src/host/host.ts: `letGo`, `subFailed`,
+    // `retryAfter`, `due`, `passOn`, `moment`, `momentFor`, `quiet`): what
+    // is counted, the row, which of the app's next ones are held, the
+    // wait, and that only a moment after the wait passes a held one on.
+    //
+    // NOTHING HERE IS SCHEDULED: no timer passes a HELD subscription on.
+    // TWO CLOCKS OF THIS HOST STILL ASK THE NODE FOR A SUBSCRIPTION, and a
+    // hold stops neither: one whose answer was of a block below the floor
+    // is asked for again 300 ms later, up to 34 times ([`ASK_AGAIN`]); and
+    // the event socket connects again by itself after a lost connection,
+    // on its own pause, and asks for what was subscribed to meanwhile
+    // (`events`: at the drop every subscription it had is over, and one
+    // made during the pause is kept for the next connection).
+    //
+    // WHERE THIS HOST DIFFERS FROM THE BROWSER HOST (each as it is here,
+    // and there):
+    //   - The record ends only by a subscription FIRST answered after the
+    //     app's last failure and kept since, and by none while a call of
+    //     the app's is held ([`Driver::ends_the_record`]); there by any
+    //     subscription kept for a second since its LAST answer, at a head
+    //     or at its let-go.
+    //   - An answer that cannot be read with what its query was compiled
+    //     with is counted ([`Driver::socket_event`]); there the call is
+    //     failed and nothing is counted.
+    //   - A subscription that ends because the network no longer takes
+    //     the sign-in it went with is counted (`renewal`: `ended`); there
+    //     a subscription the socket ended counts nothing.
+    //   - No step loads account names for a subscription's answer; there
+    //     one whose names could not be loaded is counted.
+    //   - "Could not be made ready" is a request for the service's door
+    //     that ended with no answer, where its asker still waits
+    //     (`renewal`: `not_answered`), and text the schema held lacks
+    //     goes on as text; there it is text the compiler refuses.
+    //   - A guest's is failed and counted only where the client holds a
+    //     token of the node's ([`Driver::plugin_call`]: `subscribe`);
+    //     there whenever nobody is signed in.
+    //   - Where a plugin's instance ends ([`Driver::module_changed`]) the
+    //     app's record stays (so the new instance's subscriptions are
+    //     held where it was not passed on yet), and its held calls stay
+    //     until a moment of the app's passes on, where they are dropped
+    //     (nobody waits for them: they are not said, keep no record
+    //     standing and end no command); there the record, what was held
+    //     and what was passed on are dropped with the instance.
+    //   - A moment is a key or the pointer passed to the app's view, the
+    //     view opened or brought to the front, or a command's call
+    //     ([`Driver::moment`]); a view's own call is none. There a page's
+    //     own call of its plugin is one: that host cannot see a press.
+    //   - A moment moves no socket; there it also has the event socket
+    //     ask again where the node had no place for it.
+    //   - The hold is said on a terminal's bar, for the app in front, and
+    //     only while the socket's word is "live": nothing is said of a
+    //     hold before there is a socket ([`Driver::said_to`]). There each
+    //     page of the app is told, each change once, also before there is
+    //     a socket. The reason's words differ too ([`HELD_REASON`]).
+    //   - One that was passed on is said until an answer that can be read
+    //     comes, or its call is no longer open ([`Driver::quiet`]); there
+    //     until any answer to its call, or its let-go.
+    //   - "Is it held" is asked when the call arrives and again when it
+    //     comes back with its door; there before the query is compiled
+    //     and again before it is sent.
+    //   - An answer of a block below the floor is asked for again on a
+    //     clock, as said above; there the head is awaited BEFORE the
+    //     query is sent (on a timer too), and it is sent once.
+    //   - Answers are handed to a plugin as they come, with no bound on
+    //     how many in one turn; there, past 200 with no turn in between,
+    //     each further one is handed over 50 ms later.
+    //   - A command of a run stands in for a view, and ends at once where
+    //     only a held subscription is left ([`Driver::not_live`]: a
+    //     subscription that was sent and not yet answered is waited for;
+    //     one that was answered is not); a browser has no such thing.
 
     /// Whether a subscription was answered and has been kept for
     /// [`KEPT_MS`] SINCE ITS FIRST ANSWER: it was of use to its plugin.
@@ -4950,15 +5034,21 @@ impl Driver {
     }
 
     /// A PERSON'S MOMENT IN `app`, as far as this host sees one:
-    ///   - the app's view was opened or came to the front at a terminal
-    ///     ([`Driver::view_front`]);
-    ///   - a key, or a press of the pointer, that a terminal passes to the
-    ///     app's view ([`Driver::tell_view`]);
+    ///   - the app's view was opened or brought to the front at a terminal
+    ///     ([`Driver::view_front`]), WHOEVER CAUSED THAT: the person; a
+    ///     question a plugin presents in that app's view (`present`); the
+    ///     way home when a view said it is done (`quit`: the home app's
+    ///     view comes to the front);
+    ///   - a key that a terminal passes to the app's view, or the pointer:
+    ///     a press, its release, each notch of the wheel
+    ///     ([`Driver::tell_view`]);
     ///   - a command of this run that stands in for the app's view and
     ///     calls its plugin (`psicl <app> <command>`, `psicl call`, a line
     ///     of `psicl session`: `crate::reflect`).
-    /// A plugin's own call is none, whatever it asks, and neither is a
-    /// view's (a tick, an event of its plugin's). What waits for a moment,
+    /// Every other call of a plugin's is none, whatever it asks, and so is
+    /// every other one of a view's (a tick, an event of its plugin's). So
+    /// a moment is not always a person's act: THE WAIT BOUNDS WHAT ANY OF
+    /// THEM CAUSES. What waits for a moment,
     /// with no timer in its place: THE APP'S SUBSCRIPTIONS THAT ARE HELD
     /// since one of its came to nothing ([`Driver::pass_on`]): a moment of
     /// THAT app, not sooner than the wait, passes them on. A moment of
@@ -14711,9 +14801,11 @@ pub(crate) mod tests {
 
     // -----------------------------------------------------------------
     // A subscription that came to nothing: the app's next one is held for
-    // a person's moment in that app, and no timer asks for it. THE BROWSER
-    // HOST'S RULE (host.ts; stated there by host-let-go.test.ts,
-    // host-replaced.test.ts and host-held-said.test.ts), on the driver's
+    // a person's moment in that app, and no timer passes a held one on.
+    // THE BROWSER HOST'S RULE (host.ts; stated there by
+    // host-let-go.test.ts, host-replaced.test.ts and
+    // host-held-said.test.ts; where the two hosts differ is said at the
+    // rule, above [`Driver::kept_long`]), on the driver's
     // clock, which a test moves. A wait is looked at half way through it
     // and at its end. NO TEST HERE WAITS: most run with no runtime at all,
     // where a timer could not even be set.
@@ -16089,14 +16181,18 @@ pub(crate) mod tests {
         assert_eq!(m.sent(), ["ask 2 { names }"]);
     }
 
-    /// "Not live", with the browser host's reason, word for word.
+    /// "Not live", with the reason in the bar's words: they name the wait,
+    /// for an action inside it passes nothing on.
     fn on_hold() -> Connection {
-        Connection::NotLive("updates are on hold until your next action here".to_string())
+        Connection::NotLive("updates are on hold: act here after a short wait".to_string())
     }
 
     /// A HELD SUBSCRIPTION IS SAID where its app is in front: from the hold
     /// until it is passed on AND answered the bar says "not live" and why,
-    /// and "live" again after. Of another app nothing is said.
+    /// and "live" again after. Of another app nothing is said. THE WORDS
+    /// ARE TRUE INSIDE THE WAIT TOO, where they are first said. (The fault
+    /// for the words: the sentence "until your next action here", which
+    /// is not so inside the wait.)
     #[test]
     fn where_its_app_is_in_front_a_held_subscription_is_said_from_the_hold_until_it_is_passed_on_and_answered(
     ) {

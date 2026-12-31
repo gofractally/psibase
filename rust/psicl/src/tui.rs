@@ -3564,7 +3564,7 @@ mod tests {
         let screen = app.grid(&m.driver).to_text();
         assert!(screen.contains("◍ not live"), "{screen}");
         assert!(
-            screen.contains("updates are on hold until your next action here"),
+            screen.contains("updates are on hold: act here after a short wait"),
             "{screen}"
         );
         app.open(&mut m.driver, "shop").unwrap();

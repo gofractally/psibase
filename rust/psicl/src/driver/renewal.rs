@@ -803,9 +803,13 @@ impl Driver {
     /// READY, as the browser host has it. Counted ([`Driver::sub_failed`]),
     /// so the app's next ones are held for a moment of the person's in it:
     /// a plugin that subscribes again at once does not have the door asked
-    /// for in every turn.
+    /// for in every turn. ONLY WHERE ITS ASKER STILL WAITS FOR THE CALL: one
+    /// its plugin let go of while the door was asked (or whose asker
+    /// ended) was let go of before any answer, and that counts nothing
+    /// ([`Driver::let_go`]). (What `why` says of the key is the terminals'
+    /// all the same: [`Driver::done`].)
     fn not_answered(&mut self, call: &HostCall, why: anyhow::Error) {
-        if call.method == "subscribe" {
+        if call.method == "subscribe" && self.broker.is_open(call.id) {
             self.sub_failed(&call.app);
         }
         self.done(call.id, Err(why))
@@ -977,9 +981,15 @@ impl Driver {
     }
 
     /// A PLUGIN SUBSCRIBED WHILE THE EVENT SOCKET IS CLOSED FOR THE SIGN-IN.
-    /// No clock ever moves such a socket; this does, when a subscription
-    /// is asked for (one that is held: at the moment that passes it on,
-    /// [`Driver::pass_on`]): the road is gone again, WITHOUT A CONNECTION,
+    /// No clock ever moves such a socket; this does, and it is called at
+    /// EACH of these:
+    ///   - a subscription to a service's query is given the socket
+    ///     ([`Driver::asks_the_socket`]): one that is held, at the moment
+    ///     that passes it on ([`Driver::pass_on`]); any other, when it is
+    ///     made;
+    ///   - A SUBSCRIPTION TO THE CHAIN'S HEAD IS MADE: that one is never
+    ///     held, and nothing is sent for it, but it wants the socket.
+    /// The road is gone again, WITHOUT A CONNECTION,
     /// and only a road that ends in another token connects. Under the stop,
     /// and with the key still locked, that is told at once and nothing is
     /// signed; where the last sign-in could not be made, one is tried.
@@ -9688,6 +9698,47 @@ mod tests {
         assert_eq!(
             (held, what_it_was_told(&plugin, 1), node.queries(), banks),
             (true, vec![], vec![asked(1, OLD)], vec![the_first_answer()])
+        );
+    }
+
+    /// ... AND WHERE THE REQUEST FOR ITS DOOR THEN FAILS, NOTHING OF SHOP'S
+    /// CAME TO NOTHING. The same, and the node ends the door's connection
+    /// with no answer: that request failed as a request. Its subscription
+    /// was let go of before any answer, and that counts nothing. Shop's
+    /// next subscription, made at once, asks the door (answered 403), goes
+    /// as text and has its first answer: nothing is held, shop has no
+    /// record, and the first one was told nothing. THE FAULT: the failed
+    /// request counted whoever waits for its call: shop's next
+    /// subscription is held when it comes back with its door.
+    #[tokio::test]
+    async fn a_subscription_let_go_of_while_its_door_is_asked_counts_nothing_when_that_request_fails(
+    ) {
+        let takes = Takes::of(&[OLD]);
+        takes.the_next_doors_go(&[Then::Held, DOOR_403]);
+        let (mut driver, plugin, _home, mut played, _node) =
+            a_session_with_its_socket("door-let-go-failed", false, SignIn::Gives, &takes).await;
+        subscribes(&mut driver, &plugin, "shop", 1);
+        let door = the_read_held_back(&mut driver, &mut played).await;
+        let asked_for = door.is_some();
+        asks_host(&mut driver, &plugin, "shop", None, 0, CANCEL, &1u64);
+        // (The node ends that connection with no answer.)
+        drop(door);
+        subscribes(&mut driver, &plugin, "shop", 2);
+        // (Until shop's next one was told something, or is held.)
+        let end = Instant::now() + Duration::from_secs(60);
+        while plugin.replies(2).is_empty() && driver.held.is_empty() && Instant::now() < end {
+            driver.step(Duration::from_millis(50)).await;
+        }
+        assert_eq!(
+            (
+                asked_for,
+                what_it_was_told(&plugin, 1),
+                what_it_was_told(&plugin, 2),
+                driver.held.len(),
+                held_back(&driver, "shop"),
+                count(&played.lines, DOOR_LINE)
+            ),
+            (true, vec![], vec![the_first_answer()], 0, None, 2)
         );
     }
 
