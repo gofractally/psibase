@@ -360,6 +360,26 @@ export const signedOutHere = async (account: string): Promise<void> => {
 };
 
 /**
+ * THE DOCK'S SIGN-OUT AS `account`, AS THE FRAME'S PAGE DOES IT ITSELF where its worker failed (frame.ts): what the
+ * worker's `ks/left` takes away from this place's storage for that sign-out. The account is signed out of this place
+ * (`signedOutHere`); AND THE DOCK'S GRANTS KEPT HERE THAT CARRY A VAULT SECRET GO, WHOEVER'S (enter/kept.ts
+ * `dropSecretGrants`: records of the same kind as the account's own grant, deleted unopened), where this is not the
+ * vault's own storage, which keeps no grant. The account's own first: Supervisor goes on with its sign-out at the
+ * page's answer, and that may take the page away before both are done.
+ *
+ * EACH IS TRIED WHATEVER BECAME OF THE OTHER, and it fails with the first failure once both were tried.
+ */
+export const leftDockHere = async (account: string): Promise<void> => {
+    const failures: unknown[] = [];
+    const tried = (step: () => Promise<unknown>) => step().catch((e: unknown) => void failures.push(e));
+    await tried(() => signedOutHere(account));
+    await tried(async () => {
+        if (!(await store.seesOwnPage())) await dropSecretGrants(DOCK_APP);
+    });
+    if (failures.length) throw failures[0];
+};
+
+/**
  * WHETHER A SIGNING KEY KEPT AT THE EPOCH `keptAt` STILL STANDS, the account's present epoch being `now`
  * (enter/epoch.ts: raised when the account is signed out of this browser, when its vault is locked by its holder,
  * when keys of it are destroyed). Only while the epoch has not moved past the one the key was kept at. BEHIND, both:

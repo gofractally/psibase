@@ -7,16 +7,17 @@
 // with stand-ins for what a browser gives a frame (its window and the windows above it, where it is, the cookies, a
 // worker that records what it is told), and messages are handed to the listener it registered, as a browser hands them.
 // What the passkey door itself does with a request is held where that door is run (passkey/*.test.ts); here it is a
-// stand-in that records what reached it. So is what signs an account out of this place (keystore.ts `signedOutHere`,
-// held in sign-out-locks.test.ts): a stand-in that records who it was asked for. ONE CASE, the last, runs the
-// operations' own script (passkey/ops-entry.ts) over a store that keeps a key.
+// stand-in that records what reached it. So is what the dock's sign-out as an account takes away from this place
+// (keystore.ts `leftDockHere`; what signs the account out is held in sign-out-locks.test.ts): a stand-in that records
+// who it was asked for. THREE CASES, the last, run the operations' own script (passkey/ops-entry.ts): over a store
+// that keeps a key, and over stores that keep grants.
 //
 // THE COOKIES are the jar of browser.testkit.ts, which takes a cookie out where a script asks it to and can be made to
 // refuse a write: the dock's sign-out removes cookies (the hold secrets, enter/epoch.ts) and writes one.
 import { bytesToHex } from "@noble/hashes/utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { type Jar, type Stored, fakeIndexedDB, fakeJar, rowsOf } from "./browser.testkit";
+import { type Fails, type Jar, type Stored, fakeIndexedDB, fakeJar, rowsOf } from "./browser.testkit";
 import { type PrivateKey, publicSpki } from "./keystore-codec";
 import { type Field, KS_FIELDS } from "./keystore-wire";
 
@@ -39,7 +40,7 @@ let door: unknown[];
 let sought: number;
 /** What the passkey door does with a request, in this test. */
 let doorAnswers: (request: unknown) => Promise<unknown>;
-/** The accounts the frame's page had signed out of this place by the passkey operations' script (`signedOutHere`). */
+/** The accounts the frame's page had signed out of this place by the passkey operations' script (`leftDockHere`). */
 let signedOut: string[];
 /** How that ends, in this test. */
 let signsOut: (account: string) => Promise<void>;
@@ -111,7 +112,7 @@ const leaveOps = () => {
             door.push(request);
             return doorAnswers(request);
         },
-        signedOutHere: (account: string) => {
+        leftDockHere: (account: string) => {
             signedOut.push(account);
             return signsOut(account);
         },
@@ -568,7 +569,7 @@ describe("NO REQUEST IS LEFT WITHOUT AN ANSWER where the worker fails or the pas
         await vi.waitFor(() => expect(repliesTo("2")).toEqual([failed("2", OPS_FAILED)]));
     });
 
-    describe("THE DOCK'S SIGN-OUT AS AN ACCOUNT, WITH THE WORKER FAILED: the frame's page signs the account out of this place itself, by the passkey operations' script (keystore.ts `signedOutHere`), and the request is answered `failed` in the worker's words: ONCE THAT HAS ENDED where the script is in the page already, and AT ONCE where it is not", () => {
+    describe("THE DOCK'S SIGN-OUT AS AN ACCOUNT, WITH THE WORKER FAILED: the frame's page signs the account out of this place itself, by the passkey operations' script (keystore.ts `leftDockHere`), and the request is answered `failed` in the worker's words: ONCE THAT HAS ENDED where the script is in the page already, and AT ONCE where it is not", () => {
         const LEFT = { op: "ks/left", app: "home", account: "bob" };
         const NOT_TAKEN_AWAY = "vault: bob was signed out of the dock with the worker failed, and what is kept here for it was not taken away:";
 
@@ -661,21 +662,30 @@ describe("NO REQUEST IS LEFT WITHOUT AN ANSWER where the worker fails or the pas
             expect({ replies: repliesTo("1"), sought, signedOut, epoch: jar.value("__Host-VE-bob") }).toEqual({ replies: [failed("1", WORKER_FAILED)], sought: 0, signedOut: [], epoch: "3" });
         });
 
-        it("WITH THE OPERATIONS' OWN SCRIPT, which the page loads for this sign-out, over a store that keeps the account's signing key: the request is answered at once, and once the script has run the key's record is in the store no longer, and the key store answers a request to sign with that key as it does where no key is kept", async () => {
-            const kept: Stored = new Map();
-            vi.stubGlobal("indexedDB", fakeIndexedDB(kept));
-            vi.stubGlobal("fetch", async () => new Response(JSON.stringify(bytesToHex(new Uint8Array(32).fill(7)))));
-            // (The script itself, where the page loads it by its address: it leaves the operations where the page finds
-            // them. What signs the account out is the script's own; that it has ended, whole, is noted here.)
+        const CHAIN = new Uint8Array(32).fill(7);
+        /**
+         * THE OPERATIONS' OWN SCRIPT is what the page loads by its address, over the storage `kept`: it leaves the
+         * operations where the page finds them. What the dock's sign-out takes away is the script's own; whether it has
+         * ended, whole, is what this answers.
+         */
+        const ownScriptOver = (kept: Stored, fails?: Fails): (() => boolean) => {
+            vi.stubGlobal("indexedDB", fakeIndexedDB(kept, fails));
+            vi.stubGlobal("fetch", async () => new Response(JSON.stringify(bytesToHex(CHAIN))));
             delete (globalThis as { vaultPasskeyOps?: unknown }).vaultPasskeyOps;
             let ended = false;
             vi.doMock("/passkey-ops.js", async () => {
                 await import("./passkey/ops-entry");
-                const left = (globalThis as unknown as { vaultPasskeyOps: { signedOutHere: (account: string) => Promise<void> } }).vaultPasskeyOps;
-                const own = left.signedOutHere;
-                left.signedOutHere = (account) => own(account).finally(() => void (ended = true));
+                const left = (globalThis as unknown as { vaultPasskeyOps: { leftDockHere: (account: string) => Promise<void> } }).vaultPasskeyOps;
+                const own = left.leftDockHere;
+                left.leftDockHere = (account) => own(account).finally(() => void (ended = true));
                 return {};
             });
+            return () => ended;
+        };
+
+        it("WITH THE OPERATIONS' OWN SCRIPT, which the page loads for this sign-out, over a store that keeps the account's signing key: the request is answered at once, and once the script has run the key's record is in the store no longer, and the key store answers a request to sign with that key as it does where no key is kept", async () => {
+            const kept: Stored = new Map();
+            const ended = ownScriptOver(kept);
             jar.rewrite("__Host-VE-bob", "3");
             await load({ top: false, ancestors: [SUPERVISOR, HOME] });
             const [keystore, store, { answer }] = [await import("./keystore"), await import("./store"), await import("./answer")];
@@ -693,9 +703,61 @@ describe("NO REQUEST IS LEFT WITHOUT AN ANSWER where the worker fails or the pas
             expect({ keys: keys(), signs: await signs() }, "before the sign-out").toEqual({ keys: 1, signs: "signed" });
             workerFails(FAILURE);
             hand("1", "host", LEFT);
-            expect({ replies: repliesTo("1"), keys: keys(), ended }).toEqual({ replies: [failed("1", WORKER_FAILED)], keys: 1, ended: false });
-            await vi.waitFor(() => expect(ended).toBe(true));
+            expect({ replies: repliesTo("1"), keys: keys(), ended: ended() }).toEqual({ replies: [failed("1", WORKER_FAILED)], keys: 1, ended: false });
+            await vi.waitFor(() => expect(ended()).toBe(true));
             expect({ replies: repliesTo("1"), keys: keys(), signs: await signs() }).toEqual({ replies: [failed("1", WORKER_FAILED)], keys: 0, signs: "no-key" });
+        });
+
+        /** The dock's grant of `account` is kept in this place; `secret`: it carries a vault secret (made up here). */
+        const granted = async (account: string, secret: boolean) =>
+            (await import("./enter/kept")).keepGrant({
+                chainId: CHAIN,
+                account,
+                app: "home",
+                epoch: 3,
+                time: 1_800_000_000,
+                partitionSecret: new Uint8Array(32).fill(1),
+                signingKey: { curve: "k1", secret: new Uint8Array(32).fill(5) },
+                serviceSecret: new Uint8Array(32).fill(2),
+                settingsKey: new Uint8Array(32).fill(3),
+                ...(secret ? { portable: new Uint8Array(32).fill(4) } : {}),
+                imported: {},
+                erasable: {},
+            });
+        /** The accounts whose grants are kept in `kept`. */
+        const grantsIn = (kept: Stored) =>
+            [...rowsOf(kept, "psibase-vault", "vaults").keys()]
+                .filter((id) => id.startsWith("grant:"))
+                .map((id) => id.slice(id.lastIndexOf(":") + 1))
+                .sort();
+
+        it("WITH THE OPERATIONS' OWN SCRIPT, in a frame whose storage is kept apart and keeps the dock's grants of three accounts: once the script has run, the grant of the account that signed out is in the store no longer, AND NEITHER IS ANOTHER ACCOUNT'S GRANT THAT CARRIES A VAULT SECRET; another account's grant that carries none stays", async () => {
+            const kept: Stored = new Map();
+            const ended = ownScriptOver(kept);
+            await load({ top: false, ancestors: [SUPERVISOR, HOME] });
+            await granted("bob", true);
+            await granted("carol", true);
+            await granted("dave", false);
+            expect(grantsIn(kept), "before the sign-out").toEqual(["bob", "carol", "dave"]);
+            workerFails(FAILURE);
+            hand("1", "host", LEFT);
+            await vi.waitFor(() => expect(ended()).toBe(true));
+            expect({ replies: repliesTo("1"), grants: grantsIn(kept) }).toEqual({ replies: [failed("1", WORKER_FAILED)], grants: ["dave"] });
+        });
+
+        it("WITH THE OPERATIONS' OWN SCRIPT, in such a frame, AND THE STORE FAILS WHERE THE ACCOUNT'S OWN GRANT IS TAKEN OUT: another account's grant that carries a vault secret is in the store no longer all the same, and what was not taken away is warned of once", async () => {
+            const warned = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+            const kept: Stored = new Map();
+            const ended = ownScriptOver(kept, (op, key) => (op === "delete" && key.endsWith(":bob") ? new Error("what the store said") : undefined));
+            await load({ top: false, ancestors: [SUPERVISOR, HOME] });
+            // (Bob's own carries no vault secret here: it is taken out by his sign-out alone, and that is where the store fails.)
+            await granted("bob", false);
+            await granted("carol", true);
+            workerFails(FAILURE);
+            hand("1", "host", LEFT);
+            await vi.waitFor(() => expect(ended()).toBe(true));
+            await vi.waitFor(() => expect(warned.mock.calls.map((call) => call[0])).toEqual([NOT_TAKEN_AWAY]));
+            expect({ replies: repliesTo("1"), grants: grantsIn(kept) }).toEqual({ replies: [failed("1", WORKER_FAILED)], grants: ["bob"] });
         });
     });
 });

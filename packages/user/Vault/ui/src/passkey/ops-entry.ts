@@ -4,15 +4,16 @@
 // address when it is needed, and leaves what the frame calls where the
 // frame finds it (the bundler renames what a file exports).
 //
-// AND WHAT SIGNS AN ACCOUNT OUT OF THIS PLACE (keystore.ts `signedOutHere`), as `pk/forget-account` calls it in the
-// frame's page: the page calls the same for the dock's sign-out where its worker failed (frame.ts).
-import { signedOutHere } from "../keystore";
+// AND WHAT THE DOCK'S SIGN-OUT AS AN ACCOUNT TAKES AWAY FROM THIS PLACE (keystore.ts `leftDockHere`: the account is
+// signed out here as `pk/forget-account` signs it out in the frame's page, and the dock's grants that carry a vault
+// secret go): the page calls it for that sign-out where its worker failed (frame.ts).
+import { leftDockHere } from "../keystore";
 import { PasskeyError, passkeyOp } from "./ops";
 
 export interface PasskeyOps {
     PasskeyError: typeof PasskeyError;
     passkeyOp: typeof passkeyOp;
-    signedOutHere: typeof signedOutHere;
+    leftDockHere: typeof leftDockHere;
 }
 
-(globalThis as unknown as { vaultPasskeyOps?: PasskeyOps }).vaultPasskeyOps = { PasskeyError, passkeyOp, signedOutHere };
+(globalThis as unknown as { vaultPasskeyOps?: PasskeyOps }).vaultPasskeyOps = { PasskeyError, passkeyOp, leftDockHere };
