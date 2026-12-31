@@ -5772,6 +5772,19 @@ fn the_small_services_answer() {
 /// the primary's own word would be enough for it. The same two with a
 /// sub-account that has a key of its own, which signs:
 /// `a_sub_account_that_acts_as_its_primary_gives_the_primary_no_code`.
+///
+/// EVERY ACTION OF ITS OWN THAT `auth-sig` KEEPS FOR THE OWNER KEY is sent
+/// as the primary by its sub-account, and refused by the question: the
+/// eight names of its list (`is_control_pattern`), Q03, Q04 and Q19 to
+/// Q24 for a primary under `auth-sig`. The test holds the cases to those
+/// eight names, so a case that is taken out is missed. Seven of the eight
+/// look for a key themselves and would refuse when they ran. `setKeys`
+/// does not: it writes the keys `auth-sig` keeps for an account that is
+/// under another auth service, on its sender's word. So it is sent for a
+/// primary under `auth-delg` too (Q18), where the question is all that
+/// stands between the sub-account and keys of its choosing for the
+/// primary. (Under `auth-sig` the action refuses an account that is
+/// under `auth-sig` already, in words of its own.)
 #[test]
 fn a_sub_account_acts_as_its_primary_for_what_each_auth_service_lets_its_own_word_do() {
     let file = sub_account_vectors();
@@ -5784,9 +5797,30 @@ fn a_sub_account_acts_as_its_primary_for_what_each_auth_service_lets_its_own_wor
             .collect::<Vec<_>>(),
         [
             "Q01", "Q02", "Q03", "Q04", "Q05", "Q06", "Q07", "Q08", "Q09", "Q10", "Q11", "Q12",
-            "Q13", "Q14", "Q15", "Q16", "Q17"
+            "Q13", "Q14", "Q15", "Q16", "Q17", "Q18", "Q19", "Q20", "Q21", "Q22", "Q23", "Q24"
         ],
         "the cases this test is known to run"
+    );
+    // Every action of its own that `auth-sig` keeps for the owner key
+    // (the names of its list, `is_control_pattern`) is the action of a
+    // case whose primary is under `auth-sig`
+    let kept: std::collections::BTreeSet<String> = cases
+        .iter()
+        .filter(|case| case["under"] == "auth-sig" && case["to"] == "auth-sig")
+        .map(|case| text(case, "action"))
+        .collect();
+    assert_eq!(
+        kept.iter().map(String::as_str).collect::<Vec<_>>(),
+        [
+            "freeze",
+            "pause",
+            "proposeRecovery",
+            "requestDelays",
+            "requestOwnerChange",
+            "requestPartnerChange",
+            "setActive",
+            "setKeys"
+        ]
     );
     let refusal = "the primary's auth service does not let a sub-account do this as the primary";
     assert_eq!(file["texts"]["notItsOwnWord"], refusal);
@@ -6015,6 +6049,29 @@ fn a_sub_account_acts_as_its_primary_for_what_each_auth_service_lets_its_own_wor
                 "requestOwnerChange",
                 psio::to_pssz(&(other.spec(), other.spec())),
             ),
+            // (arguments each action would take, were it run)
+            ("auth-sig", Some("setKeys")) => (
+                "auth-sig",
+                "setKeys",
+                psio::to_pssz(&(other.spec(), other.spec())),
+            ),
+            ("auth-sig", Some("proposeRecovery")) => (
+                "auth-sig",
+                "proposeRecovery",
+                psio::to_pssz(&(other.spec(), other.spec())),
+            ),
+            ("auth-sig", Some("pause")) => ("auth-sig", "pause", Vec::new()),
+            ("auth-sig", Some("freeze")) => ("auth-sig", "freeze", Vec::new()),
+            ("auth-sig", Some("requestPartnerChange")) => (
+                "auth-sig",
+                "requestPartnerChange",
+                psio::to_pssz(&(Some(account(OTHER)),)),
+            ),
+            ("auth-sig", Some("requestDelays")) => (
+                "auth-sig",
+                "requestDelays",
+                psio::to_pssz(&(2 * 60 * 60u32, 2 * 24 * 60 * 60u32)),
+            ),
             ("auth-delg", Some("setOwner")) => {
                 ("auth-delg", "setOwner", psio::to_pssz(&(account(OTHER),)))
             }
@@ -6072,8 +6129,9 @@ fn a_sub_account_acts_as_its_primary_for_what_each_auth_service_lets_its_own_wor
             ),
             other => panic!("{id}: an action this test does not know: {other:?}"),
         };
-        // (an action of the primary's own auth service, of a service that
-        // holds the privilege, or of neither)
+        // (an action of the primary's own auth service, or of the auth
+        // service of the owner of a primary that is owned; of a service
+        // that holds the privilege; or of neither)
         let under_floor = privileged.contains(&service);
         assert_eq!(
             code_of(&chain, service).unwrap().flags & CodeRow::IS_PRIVILEGED != 0,
@@ -6082,7 +6140,7 @@ fn a_sub_account_acts_as_its_primary_for_what_each_auth_service_lets_its_own_wor
         );
         assert_eq!(
             service != "who" && !under_floor && itself.is_none(),
-            owner_before.authService == account(service),
+            owner_before.authService == account(service) || (owned && service == "auth-sig"),
             "{id}"
         );
         let code_before = code_tuple(&chain, primary);
@@ -6203,7 +6261,7 @@ fn a_sub_account_acts_as_its_primary_for_what_each_auth_service_lets_its_own_wor
         unders.len(),
         "every primary is the primary of some case"
     );
-    assert_eq!((run, refused, by_the_action), (4, 13, 1));
+    assert_eq!((run, refused, by_the_action), (4, 20, 1));
 }
 
 /// A SUB-ACCOUNT THAT ACTS AS ITS PRIMARY CAN NEVER GIVE THE PRIMARY CODE:

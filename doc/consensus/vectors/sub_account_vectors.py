@@ -626,6 +626,35 @@ BY_AUTH_SERVICE = [
      "actions that change who controls those accounts too: auth-delg decides for an owned "
      "account, and runs what it sends with nobody else asked. Sent by the primary itself, "
      "with its key, the same action is run.", NOT_COVERED),
+    # EVERY ACTION OF ITS OWN THAT AUTH-SIG KEEPS FOR THE OWNER KEY, sent as the primary by
+    # its sub-account: with Q03 and Q04 the eight of them. setKeys first: it asks for no key.
+    ("Q18", U_DELG, "auth-sig", "setKeys", NOT_ENOUGH,
+     "setKeys writes the keys auth-sig keeps for an account that is under ANOTHER auth "
+     "service: the ones the account has from the moment it takes auth-sig. It takes its "
+     "sender's word and asks for no key. The primary here is under auth-delg, so the "
+     "question goes to who decides for its owner, and auth-sig keeps setKeys for the owner "
+     "key. Sent as the primary by its sub-account it would give the primary keys of the "
+     "sub-account's choosing, to count when the primary takes auth-sig." + BY_THIS_ALONE),
+    ("Q19", U_SIG, "auth-sig", "setKeys", NOT_ENOUGH,
+     "The same action for a primary that is under auth-sig. Refused by this question, which "
+     "comes first. The action would refuse too when it ran, and for no key: an account that "
+     "is under auth-sig does not write its keys by setKeys (account already uses auth-sig: "
+     "use setActive or requestOwnerChange)."),
+    ("Q20", U_SIG, "auth-sig", "pause", NOT_ENOUGH,
+     "The owner key pauses the account: nothing is done as it while the pause lasts."
+     + BY_BOTH + "this action requires the owner key)."),
+    ("Q21", U_SIG, "auth-sig", "freeze", NOT_ENOUGH,
+     "An owner key freezes the account, the one in force or one it replaced." + BY_BOTH
+     + "this action requires an owner key)."),
+    ("Q22", U_SIG, "auth-sig", "proposeRecovery", NOT_ENOUGH,
+     "An owner key of a frozen account names the keys its recovery partner is to put in "
+     "place." + BY_BOTH + "this action requires an owner key)."),
+    ("Q23", U_SIG, "auth-sig", "requestPartnerChange", NOT_ENOUGH,
+     "Who may recover the account is changed by the owner key alone." + BY_BOTH
+     + "this action requires the owner key)."),
+    ("Q24", U_SIG, "auth-sig", "requestDelays", NOT_ENOUGH,
+     "How long a pause and a freeze window last is changed by the owner key alone."
+     + BY_BOTH + "this action requires the owner key)."),
 ]
 
 
@@ -1119,7 +1148,10 @@ NOTE = [
     "and refused itself: the words are those of the service `refusedBy` names, with "
     "`<action>` for the service and the action it was to send, the way that service writes "
     "them. In that case the primary owns one more account, which is under auth-delg, and "
-    "the action is auth-delg's actAs for that account, of one action of another service.",
+    "the action is auth-delg's actAs for that account, of one action of another service. "
+    "The actions of auth-sig among the cases (Q03, Q04, Q18 to Q24) are every action of its "
+    "own that auth-sig keeps for the owner key, eight names; one of them, setKeys, is sent "
+    "for a primary under auth-delg too (Q18), where the action itself would refuse nothing.",
     "A case of `setActAsBy` is one setActAs(`child`, true, ..) for a sub-account whose own "
     "auth service takes it (a stand-in of the test, as in `byAuthService`), sent by its "
     "primary account `sender`, which is under the auth service `under`, on a chain of its own "
