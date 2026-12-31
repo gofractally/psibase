@@ -341,7 +341,8 @@ other account's:
   with its own account's keys. A change of the producers, or of a producer's keys, does not
   move the account's number.
 - A hold of the account by the accounts service (`accounts::freeze`). A hold stops acting,
-  not reading: nothing can be done as the account until `accounts::unfreeze`, and neither the
+  not reading: nothing is sent as the account until `accounts::unfreeze` (code the account
+  runs is not stopped by it: [accounts](accounts.md#an-accounts-owner)), and neither the
   hold nor its release moves the account's number or changes its auth service, so its
   sign-ins go on and it takes new ones under the same keys.
 - What an open socket of `x-events` subscribed to under ANOTHER TOKEN OF THE SAME ACCOUNT

@@ -28,8 +28,10 @@ pub struct Account {
 
 /// The bit of [`Account::state`] that says the account is held by
 /// administration (`freeze` sets it, `unfreeze` clears it). While it is
-/// set nothing can be done as the account: `decider` answers `accounts`
-/// for it, which says no to every question of authority. Reading stays
+/// set nothing is sent as the account: `decider` answers `accounts`
+/// for it, which says no to every question of authority. Code the
+/// account runs is asked no such question: it runs when it is called,
+/// and what it calls is called as the account. Reading stays
 /// open: a held account still signs in, and its auth service, its
 /// `authSequence` and the rows other services keep for it are as they
 /// were.

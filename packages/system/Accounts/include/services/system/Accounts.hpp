@@ -271,8 +271,9 @@ namespace SystemService
       /// Aborts if the sender is not an account.
       void signOut();
 
-      /// Holds each account: sets `Account::held` in its row. Nothing can
-      /// be done as a held account until it is released; its auth service
+      /// Holds each account: sets `Account::held` in its row. Nothing is
+      /// sent as a held account until it is released (code the account
+      /// runs is not stopped: it runs when it is called); its auth service
       /// and its `authSequence` are left as they are.
       /// Sender must be the accounts service.
       void freeze(std::vector<psibase::AccountNumber> accounts, std::optional<std::string> memo);

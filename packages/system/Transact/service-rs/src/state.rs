@@ -1034,7 +1034,7 @@ fn same_authority(before: &Option<accounts::Account>, after: &Option<accounts::A
 /// is the refusal:
 ///
 /// 1. the primary has a row and is not held. A hold of the primary stops
-///    what is done as it, by whatever road;
+///    what is sent as it, by a sub-account too (not code it runs);
 /// 2. the action is not one of the `accounts` service, nor of a service
 ///    that can itself act as another account ([`can_act_as_any_account`]:
 ///    its code holds the privilege, as that of `setcode`, of `staged-tx`
