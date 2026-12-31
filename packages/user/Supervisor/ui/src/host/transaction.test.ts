@@ -11,7 +11,7 @@ import { describe, expect, it } from "vitest";
 import { fromHex, toHex } from "./host";
 import fixture from "./transaction.fixture.json";
 import * as psio from "../../../../../../external/psio/js/src/index";
-import { accountNumber, actionsOf, claimsOf, methodNumber, packSignedTransaction, packTransaction, signedOf, transactionOfSigned } from "./transaction";
+import { accountNumber, actionsOf, claimsOf, madeOf, methodNumber, packSignedTransaction, packToSign, packTransaction, pushedOf, signedOf, transactionOfSigned } from "./transaction";
 
 /** A transaction of the vector file, and the same in a signed transaction with one proof. */
 const ONE_PROOF = (
@@ -96,5 +96,54 @@ describe("a packed transaction", () => {
         // And bytes between the two members are the transaction's own, which is read strictly in its turn.
         const inside = cat(u32(8), u32(at(4)), u32(at(8) + 2), signed.subarray(12, 4 + at(8)), Uint8Array.of(0xee, 0xee), signed.subarray(4 + at(8)));
         expect(toHex(signedOf(inside).transaction)).toBe(TX + "eeee");
+    });
+});
+
+// What the maker of transactions answers (packages/user/Supervisor/transaction-maker), as this host reads it. The
+// answers are written here with the records of that crate, member for member; that they ARE the crate's bytes is
+// held where the module itself answers (maker.test.ts, which needs the built module).
+describe("the maker's answers, read strictly", () => {
+    const hash = psio.fixedBytes(32);
+    const members = { packed: psio.bytes, id: hash, signedHash: hash, sequence: psio.optional(psio.u32) };
+    const MadeOrNot = psio.variant({ Made: psio.record("Made", members), Refused: psio.utf8 });
+    const SignedOrNot = psio.variant({ Signed: psio.bytes, Refused: psio.utf8 });
+    const MADE = { packed: Uint8Array.of(1, 0, 3), id: new Uint8Array(32).fill(0xaa), signedHash: new Uint8Array(32).fill(0xbb), sequence: 9 };
+
+    it("an answer is what it says: a transaction with its sequence or with none, the record to push, or the maker's words", () => {
+        expect(madeOf(MadeOrNot.encodeChecked({ type: "Made", value: MADE }))).toEqual({ ok: MADE });
+        expect(madeOf(MadeOrNot.encodeChecked({ type: "Made", value: { ...MADE, sequence: null } }))).toEqual({ ok: { ...MADE, sequence: null } });
+        expect(madeOf(MadeOrNot.encodeChecked({ type: "Refused", value: "no head to sign for" }))).toEqual({ refused: "no head to sign for" });
+        expect(pushedOf(SignedOrNot.encodeChecked({ type: "Signed", value: Uint8Array.of(7, 0, 7) }))).toEqual({ ok: Uint8Array.of(7, 0, 7) });
+        expect(pushedOf(SignedOrNot.encodeChecked({ type: "Refused", value: "not one record" }))).toEqual({ refused: "not one record" });
+    });
+
+    it("what is read is the reader's own copy: the answer's bytes written over afterwards change nothing that was read", () => {
+        const made = MadeOrNot.encodeChecked({ type: "Made", value: MADE });
+        const readMade = madeOf(made);
+        made.fill(0xee);
+        expect(readMade).toEqual({ ok: MADE });
+        const signed = SignedOrNot.encodeChecked({ type: "Signed", value: Uint8Array.of(7, 0, 7) });
+        const readSigned = pushedOf(signed);
+        signed.fill(0xee);
+        expect(readSigned).toEqual({ ok: Uint8Array.of(7, 0, 7) });
+    });
+
+    it("an answer with a member more than this reader knows is refused, though it reads as one", () => {
+        const More = psio.variant({ Made: psio.record("Made", { ...members, more: psio.optional(psio.u32) }), Refused: psio.utf8 });
+        // (The member absent: the very bytes of an answer that has no such member, and they are read.)
+        expect(madeOf(More.encodeChecked({ type: "Made", value: { ...MADE, more: null } }))).toEqual({ ok: MADE });
+        expect(() => madeOf(More.encodeChecked({ type: "Made", value: { ...MADE, more: 5 } }))).toThrow(/^not an answer of the transaction maker in its one form$/);
+    });
+
+    it("bytes that are no answer are refused: none, and an alternative there is not", () => {
+        expect(() => madeOf(new Uint8Array(0))).toThrow(/^not an answer of the transaction maker$/);
+        const third = psio.variant({ Signed: psio.bytes, Refused: psio.utf8, Third: psio.utf8 }).encodeChecked({ type: "Third", value: "x" });
+        expect(() => pushedOf(third)).toThrow(/^not an answer of the transaction maker$/);
+    });
+
+    it("a claim whose verifier is not the 32 bytes of a hash is packed into no question", () => {
+        const claim = (length: number) => [{ verifier: new Uint8Array(length), data: Uint8Array.of(1) }];
+        expect(packToSign(Uint8Array.of(1), [], claim(32), null).length).toBeGreaterThan(32);
+        for (const length of [31, 33]) expect(() => packToSign(Uint8Array.of(1), [], claim(length), null), `${length} bytes`).toThrow();
     });
 });

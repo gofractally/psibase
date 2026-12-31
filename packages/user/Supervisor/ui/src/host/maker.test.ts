@@ -70,6 +70,19 @@ describe.skipIf(!makerBuilt)("transaction-maker.wasm, through its loader", () =>
         expect(maker.signed(made.packed, [])).toEqual(packSignedTransaction(made.packed, []));
     });
 
+    it("AN ANSWER IS THE HOST'S OWN COPY: the module writes its next answers where the last one stood, and what was handed out before does not change", async () => {
+        const maker = await realMaker();
+        const made = maker.toSign(PACKED_HEAD, actions, claims, null);
+        const madeThen = { packed: made.packed.slice(), id: made.id.slice(), signedHash: made.signedHash.slice(), sequence: made.sequence };
+        const signed = maker.signed(madeThen.packed, [Uint8Array.of(7, 7), Uint8Array.of(8)]);
+        const signedThen = signed.slice();
+        // (Answers of other sizes, and a megabyte of proof: the module's memory is written over, and it grows.)
+        maker.toSign(PACKED_HEAD, actions.slice(0, 1), [], { kept: 7 });
+        maker.signed(madeThen.packed, [new Uint8Array(1 << 20).fill(5), Uint8Array.of(1)]);
+        expect(made).toEqual(madeThen);
+        expect(signed).toEqual(signedThen);
+    });
+
     it("THE NODE'S ANSWER: a refusal comes back as common-lib's record of one, bytes as bytes and no member that was not said", async () => {
         const maker = await realMaker();
         const trxId = "bc6b9b6d77bdbcf9d27da8549f9a9a417d6c1a751554537fa81e5a3ad678bde8";

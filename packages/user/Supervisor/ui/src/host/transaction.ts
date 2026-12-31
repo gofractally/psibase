@@ -12,7 +12,7 @@ import { accountNumber as encodeAccount } from "../../../../CommonApi/common/pac
 import * as psio from "../../../../../../external/psio/js/src/index";
 import { actionMethod } from "../method-number";
 
-const { record, list, optional, nested } = psio;
+const { record, list, optional, nested, variant } = psio;
 const { bytes, fixedBytes, utf8, u8, u16, u32, u64, i64 } = psio;
 
 /** An AccountNumber and a MethodNumber are their u64. */
@@ -154,6 +154,74 @@ export const transactionOfSigned = (packed: Uint8Array): Uint8Array => readSigne
 /** A packed `SignedTransaction` of a packed `Transaction` and its proofs. */
 export const packSignedTransaction = (transaction: Uint8Array, proofs: Uint8Array[]): Uint8Array =>
     SignedTransaction.encodeChecked({ transaction, proofs, subjectiveData: null });
+
+// WHAT THE MAKER OF TRANSACTIONS IS ASKED AND WHAT IT ANSWERS (./maker.ts drives the module): the records of
+// packages/user/Supervisor/transaction-maker/src/lib.rs (`Sequenced`, `ToSign`, `Made`, `MadeOrNot`, `ToPush`,
+// `SignedOrNot`), member for member in that crate's order. An action and a claim in them are the chain's own records
+// above, so a number crosses as its eight bytes and bytes as they are: nothing is written as decimal text or as hex.
+const Sequenced = record("Sequenced", { kept: optional(u32) });
+const ToSign = record("ToSign", { head: bytes, actions: list(Action), claims: list(Claim), sequenced: optional(Sequenced) });
+const Made = record("Made", { packed: bytes, id: hash, signedHash: hash, sequence: optional(u32) });
+const MadeOrNot = variant({ Made, Refused: utf8 });
+const ToPush = record("ToPush", { packed: bytes, proofs: list(bytes) });
+const SignedOrNot = variant({ Signed: bytes, Refused: utf8 });
+
+/** What `exactly` needs of a record's codec. */
+type Codec<T> = { validate(packed: Uint8Array): { ok: boolean }; decode(packed: Uint8Array): T; encodeChecked(value: T): Uint8Array };
+/**
+ * Exactly one packed record of `type`: bytes that read as one AND are what packing it again gives. The second half
+ * is what refuses a record with a member more than this reader knows: such bytes read as one, with the member
+ * passed over. Throws otherwise, in words that begin `not <what>`. What is read is the reader's own: its bytes are
+ * copies, so `packed` may be written over afterwards (./maker.ts hands in a view of the module's memory).
+ */
+const exactly = <T>(type: Codec<T>, packed: Uint8Array, what: string): T => {
+    if (!type.validate(packed).ok) throw new Error(`not ${what}`);
+    const value = type.decode(packed);
+    const again = type.encodeChecked(value);
+    if (again.length !== packed.length || again.some((b, i) => b !== packed[i])) throw new Error(`not ${what} in its one form`);
+    return value;
+};
+const MAKERS_ANSWER = "an answer of the transaction maker";
+
+/**
+ * The packed `ToSign`: the head as the node answered it, exactly these actions and claims, and `sequenced`: a
+ * sequenced transaction of the first sender, `kept` being the last sequence this host signed for that account
+ * (null: none); null: a hash-mode transaction. Throws on a claim whose verifier is not 32 bytes.
+ */
+export const packToSign = (head: Uint8Array, actions: readonly PackedAction[], claims: readonly PackedClaim[], sequenced: { kept: number | null } | null): Uint8Array =>
+    ToSign.encodeChecked({
+        head,
+        actions: actions.map((a) => ({ sender: a.sender, service: a.service, method: a.method, rawData: a.data })),
+        claims: claims.map((c) => ({ verifier: c.verifier, rawData: c.data })),
+        sequenced: sequenced && { kept: sequenced.kept },
+    });
+
+/** A transaction as the maker made it for signing. */
+export type MadeToSign = {
+    /** The packed transaction: what is sent, and what the id is of. */
+    packed: Uint8Array;
+    id: Uint8Array;
+    /** What a key signs: handed to the vault as it is. */
+    signedHash: Uint8Array;
+    /** The sequence its header holds; null in hash mode. */
+    sequence: number | null;
+};
+/** The maker's packed `MadeOrNot`, read strictly: the transaction, or the maker's words why it made none. Throws on bytes that are not exactly one (`exactly`). */
+export const madeOf = (packed: Uint8Array): { ok: MadeToSign } | { refused: string } => {
+    const said = exactly(MadeOrNot, packed, MAKERS_ANSWER) as { type: "Made"; value: { packed: Uint8Array; id: Uint8Array; signedHash: Uint8Array; sequence: number | null } } | { type: "Refused"; value: string };
+    if (said.type === "Refused") return { refused: said.value };
+    const made = said.value;
+    return { ok: { packed: made.packed, id: made.id, signedHash: made.signedHash, sequence: made.sequence } };
+};
+
+/** The packed `ToPush`: a packed transaction and one proof for each of its claims, in the claims' order. */
+export const packToPush = (packed: Uint8Array, proofs: readonly Uint8Array[]): Uint8Array => ToPush.encodeChecked({ packed, proofs: [...proofs] });
+
+/** The maker's packed `SignedOrNot`, read strictly: the record that is pushed, or the maker's words why there is none. Throws as `madeOf` does. */
+export const pushedOf = (packed: Uint8Array): { ok: Uint8Array } | { refused: string } => {
+    const said = exactly(SignedOrNot, packed, MAKERS_ANSWER) as { type: "Signed"; value: Uint8Array } | { type: "Refused"; value: string };
+    return said.type === "Refused" ? { refused: said.value } : { ok: said.value };
+};
 
 /**
  * The file store's `setAppPath(app, path, id)` (packages/user/Ipfs/service/src/lib.rs): a write into the folder
