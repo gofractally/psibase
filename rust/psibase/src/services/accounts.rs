@@ -348,10 +348,11 @@ mod service {
     /// Aborts, in this order: `expected subaccount`; `only primary may
     /// manage subaccount`; `unknown primary account`; `unknown
     /// subaccount`; `stale subaccount authority` (the row has another
-    /// auth service or another number than the sender named); and, to
-    /// set the bit: `delegation unavailable` (one of the two accounts is
-    /// held); `parent authority unsupported` (the auth service answered
-    /// `false`); and `auth sequence exhausted`.
+    /// auth service or another number than the sender named); to set
+    /// the bit, `delegation unavailable` (one of the two accounts is
+    /// held) and `parent authority unsupported` (the auth service
+    /// answered `false`); and, to set it or to clear it, `auth sequence
+    /// exhausted`.
     #[action]
     fn setActAs(
         child: AccountNumber,
