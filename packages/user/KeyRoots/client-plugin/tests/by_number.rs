@@ -19,8 +19,9 @@
 //! vault's calls, and how many numbers each `account_names` asked about.
 
 use key_roots_client_api::{
-    account_text, changed, fingerprint, first_contact_key, key_kind, key_state, state, Changed,
-    ChangedKeys, ChangedSeen, Entry, KeyOf, Remembered, MAX_REMEMBERED_BY_APP, NO_APP, SERVICE,
+    account_text, changed, fingerprint, first_contact_key, key_kind, key_state, state, AskMade,
+    Changed, ChangedKeys, ChangedSeen, Entry, KeyOf, Remembered, MAX_REMEMBERED_BY_APP, NO_APP,
+    SERVICE,
 };
 use key_roots_client_plugin::__dispatcher as plugin;
 use psibase::AccountNumber;
@@ -97,6 +98,10 @@ enum Names {
 
 /// The words of the refusal of a list of names that is not one name for each number asked.
 const ANOTHER_LENGTH: &str = "the host answered another number of account names than were asked";
+
+/// The words `key_reply` refuses a caller in that does not hand over for its own app.
+const NOT_ITS_OWN: &str =
+    "an app hands over what came in its own messages: the app is the one whose plugin calls";
 
 struct Host {
     store: Store,
@@ -1181,24 +1186,27 @@ fn nobody_signed_in_is_said_before_a_text_of_the_call_is_read_to_its_number_at_t
 }
 
 #[test]
-fn a_plugin_that_names_another_app_is_told_who_may_ask_with_nobody_signed_in_too() {
+fn a_plugin_that_does_not_name_its_own_app_is_told_who_may_ask_with_nobody_signed_in_too() {
     let mut host = Host::start_as("");
-    // AN APP'S PLUGIN THAT NAMES ANOTHER APP, with nobody signed in, in the two calls that answer an app about its
-    // own app.
-    let named = ("bob".to_string(), "chat".to_string());
-    let said = [
-        host.call::<_, KeyOf>(APP, "key_of", named.clone())
-            .map(|_| ()),
-        host.call::<_, bool>(APP, "review_key", named).map(|_| ()),
-    ];
+    // AN APP'S PLUGIN THAT NAMES ANOTHER APP, AND ONE THAT HANDS OVER A TEXT THAT IS NO APP'S NAME, with nobody
+    // signed in, in the two calls that answer an app about its own app.
+    let said = ["chat", "Not A Name"].map(|app| {
+        let named = ("bob".to_string(), app.to_string());
+        [
+            host.call::<_, KeyOf>(APP, "key_of", named.clone())
+                .map(|_| ()),
+            host.call::<_, bool>(APP, "review_key", named).map(|_| ()),
+        ]
+    });
     // EACH IS TOLD THAT THE APP MUST BE ITS OWN, in the words it is told with somebody signed in, and not that
-    // nobody is signed in: who may ask is said first.
+    // nobody is signed in: who may ask is said first. THE TEXT THAT IS NO NAME IS TOLD THE SAME, and not that it is
+    // no app's name: who may ask is said before a text is read at the call's edge.
     assert_eq!(
         said,
-        [(); 2].map(|_| Err(
+        [(); 2].map(|_| [(); 2].map(|_| Err(
             "an app's plugin is answered for its own app: the app is the one whose plugin calls"
                 .to_string()
-        ))
+        )))
     );
 }
 
@@ -1207,14 +1215,17 @@ fn key_reply_says_who_may_ask_before_it_says_that_nobody_is_signed_in() {
     let mut host = Host::start_as("");
     // (Neither an ask nor an answer is handed over.)
     let none = None::<Vec<u8>>;
-    // AN APP'S PLUGIN THAT NAMES ANOTHER APP, with nobody signed in.
-    let handed = (
-        "bob".to_string(),
-        "chat".to_string(),
-        none.clone(),
-        none.clone(),
-    );
-    let another: Result<Option<Vec<u8>>, String> = host.call(APP, "key_reply", handed);
+    // AN APP'S PLUGIN THAT NAMES ANOTHER APP, and one that hands over a text that is no app's name, with nobody
+    // signed in.
+    let others = ["chat", "Not A Name"].map(|app| {
+        let handed = (
+            "bob".to_string(),
+            app.to_string(),
+            none.clone(),
+            none.clone(),
+        );
+        host.call::<_, Option<Vec<u8>>>(APP, "key_reply", handed)
+    });
     // AND NAMING ITS OWN APP, with a text in the account's place that is no account's (with somebody signed in the
     // call is refused for the text).
     let handed = (
@@ -1224,15 +1235,15 @@ fn key_reply_says_who_may_ask_before_it_says_that_nobody_is_signed_in() {
         none,
     );
     let own: Result<Option<Vec<u8>>, String> = host.call(APP, "key_reply", handed);
-    // THE FIRST IS TOLD THAT THE APP MUST BE ITS OWN, in the words it is told with somebody signed in: who may ask
-    // is said first. THE SECOND IS TOLD THAT NOBODY IS SIGNED IN, and nothing of the text: that is said before
-    // the account's text is read.
+    // THE FIRST TWO ARE TOLD THAT THE APP MUST BE ITS OWN, in the words they are told with somebody signed in: who
+    // may ask is said first, and a text that is no app's name is told the same. THE LAST IS TOLD THAT NOBODY IS
+    // SIGNED IN, and nothing of the text: that is said before the account's text is read.
     assert_eq!(
-        (another, own.map_err(|words| words.starts_with("not-signed-in"))),
         (
-            Err("an app hands over what came in its own messages: the app is the one whose plugin calls".to_string()),
-            Err(true)
-        )
+            others,
+            own.map_err(|words| words.starts_with("not-signed-in"))
+        ),
+        ([(); 2].map(|_| Err(NOT_ITS_OWN.to_string())), Err(true))
     );
 }
 
@@ -1887,6 +1898,72 @@ fn the_directorys_own_view_is_given_no_ask_about_its_own_app_either() {
             None,
             0,
             &before
+        )
+    );
+}
+
+#[test]
+fn key_reply_refuses_the_directorys_own_view_about_its_own_app_too() {
+    let first = published(0);
+    let mut host = Host::start();
+    host.account("bob", &first);
+    // THIS DEVICE USES BOB'S KEY (the panel asked about him in an app), AND IT HOLDS AN ASK MADE FOR HIM IN THE APP
+    // `key-roots` (put there by hand: no request of the view makes one). The vault would open an answer to it.
+    let _: KeyOf = host
+        .call(PANEL, "key_of", ("bob".to_string(), APP.to_string()))
+        .unwrap();
+    let made = vec![7u8; 49];
+    host.store.apply(&[kept(&AskMade {
+        account: AccountNumber::from_exact("bob").unwrap(),
+        app: AccountNumber::from_exact(SERVICE).unwrap(),
+        first_contact: first.clone(),
+        ask: made.clone(),
+    })]);
+    host.opens_as = Some((key_kind::PLAIN, plain(&first, "one")));
+    let before = host.store.clone();
+    // THE VIEW NAMES THE APP `key-roots`, which is what its own address reads as: once with an ask handed over,
+    // once with an answer that names the ask this device holds.
+    let (theirs, answer) = (Some(vec![3u8; 49]), Some(answer_to(&made, 1)));
+    let handed = [(theirs, None), (None, answer)];
+    let said = handed.map(|(ask, answer)| {
+        host.call::<_, Option<Vec<u8>>>(
+            PANEL,
+            "key_reply",
+            ("bob".to_string(), SERVICE.to_string(), ask, answer),
+        )
+    });
+    // REFUSED BOTH TIMES, in the words of any caller that does not hand over for its own app: the view is no app's
+    // plugin, whatever app it names. THE VAULT WAS CALLED FOR NEITHER (not to answer the ask, not to open the
+    // answer), AND THE DEVICE HOLDS WHAT IT HELD.
+    assert_eq!(
+        (said, host.answered.len(), host.opened.len(), &host.store),
+        ([(); 2].map(|_| Err(NOT_ITS_OWN.to_string())), 0, 0, &before)
+    );
+}
+
+#[test]
+fn an_apps_own_view_hands_over_in_key_reply_as_its_plugin_does() {
+    let mut host = Host::start();
+    host.account("bob", &published(0));
+    // THE VIEW OF THE APP hands over an ask that came in a message from bob, naming its own app.
+    let theirs = vec![3u8; 49];
+    let said: Result<Option<Vec<u8>>, String> = host.call(
+        "notes/view",
+        "key_reply",
+        (
+            "bob".to_string(),
+            APP.to_string(),
+            Some(theirs.clone()),
+            None::<Vec<u8>>,
+        ),
+    );
+    // THE VAULT'S ANSWER TO IT, to put in the message being sent: a view of an app is the app, as its plugin is.
+    // (This host's vault answers every ask with these bytes.)
+    assert_eq!(
+        (said, &host.answered),
+        (
+            Ok(Some(vec![5u8; 66])),
+            &vec![("bob".to_string(), APP.to_string(), theirs)]
         )
     );
 }

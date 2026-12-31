@@ -540,12 +540,10 @@ fn asker(app: Named<'_>) -> AccountNumber {
 ///
 /// THE VAULT'S CALL IS NAMED BY THE ACCOUNT'S NAME (`Who::name`), like the service's query: the host reads the
 /// account's published key by it, and the service answers a name only. It is handed a name or it is not made.
-async fn ask_for(
-    account: &Who,
-    app: Named<'_>,
-    read: &AccountRead,
-    by: AccountNumber,
-) -> Result<Option<Vec<u8>>> {
+///
+/// THE ASK IS COUNTED UNDER THE APP IT IS MADE FOR: only the app's own plugin or view is given one (`key_of`), so
+/// the app that asks is `app` itself.
+async fn ask_for(account: &Who, app: Named<'_>, read: &AccountRead) -> Result<Option<Vec<u8>>> {
     let asks = Table::<api::AskMade>::new();
     let key = (account.number, app.number);
     let before = asks.get(&key).await?;
@@ -556,7 +554,7 @@ async fn ask_for(
         return Ok(Some(made.ask.clone()));
     }
     let asked = Table::<api::AskedBy>::new();
-    let counted = asked.get(&by).await?;
+    let counted = asked.get(&app.number).await?;
     let count = counted.as_ref().map_or(0, |row| row.remembered);
     // (An ask made anew for an account whose published key changed takes the old one's place: nothing more is kept.)
     if before.is_none() && !api::may_remember(count, 1) {
@@ -578,7 +576,7 @@ async fn ask_for(
     if before.is_none() {
         asked
             .put(&api::AskedBy {
-                app: by,
+                app: app.number,
                 remembered: count.saturating_add(1),
                 full: counted.is_some_and(|row| row.full),
             })
@@ -1166,7 +1164,7 @@ impl ApiHandler for KeyRoots {
             && !is_own_view(&host::sender())
             && rt::user_number() != who.number
         {
-            answer.ask = ask_for(&who, app, &read, by).await?;
+            answer.ask = ask_for(&who, app, &read).await?;
         }
         // WHAT THIS DEVICE HELD BEFORE IS THE PERSON'S TO SEE, in their account's panel: an app's plugin or view
         // is told neither the block a key was first read at nor the key that was used before. (The account's key
@@ -1189,8 +1187,12 @@ impl ApiHandler for KeyRoots {
         answer: Option<Vec<u8>>,
     ) -> Result<Option<Vec<u8>>> {
         // WHO MAY ASK, FIRST, as in `key_of` and `review_key`: a plugin that names another app than its own is told
-        // so whether or not somebody is signed in.
-        let Some(app) = Named::app(&app).filter(|app| api::asking_app(&host::sender()) == app.text)
+        // so whether or not somebody is signed in. THE DIRECTORY'S OWN VIEW IS NO APP'S PLUGIN, whatever app it
+        // names: its address reads as the app `key-roots`, so it is told apart by who sent the request, as `key_of`
+        // tells it, and is refused in the same words.
+        let sender = host::sender();
+        let Some(app) = Named::app(&app)
+            .filter(|app| !is_own_view(&sender) && api::asking_app(&sender) == app.text)
         else {
             return Err(Error::new("an app hands over what came in its own messages: the app is the one whose plugin calls"));
         };
