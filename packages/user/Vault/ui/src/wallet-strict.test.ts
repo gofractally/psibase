@@ -129,14 +129,15 @@ describe.each(ROADS)("IN A BROWSER THAT KEEPS NOTHING, a wallet's request %s", (
         expect(await ending(ask({ op: "sign", items: [ITEM, item] }))).toBe("invalid-input: an item names its key and what it signs");
     });
 
-    it("sign, AN ITEM'S KIND IS ONE OF THE TWO WORDS: a third word, with a key and a 32-byte message beside an item that is well formed, is refused before the vault's keys, as `invalid-input`, in one sentence that names the member; so are the word in capitals, a number and no kind; `ecdsa` with its digest and `schnorr` with its message each get as far as the vault's keys", async () => {
+    it("sign, AN ITEM'S KIND IS ONE OF THE TWO WORDS: a third word, with a key and a 32-byte message beside an item that is well formed, is refused before the vault's keys, as `invalid-input`, in one sentence that names the member; so are the word in capitals, a number and no kind; THE KIND IS JUDGED BEFORE THE ITEM'S KEY IS READ: a third word with a key that names no sub-seed is refused in the kind's sentence, not in the key's; `ecdsa` with its digest and `schnorr` with its message each get as far as the vault's keys", async () => {
         const KIND = "invalid-input: an item's kind is ecdsa or schnorr";
-        const withKind = (kind: unknown) => ending(ask({ op: "sign", items: [ITEM, { kind, key: KEY, message: B(32) }] }));
+        const withKind = (kind: unknown, key: Record<string, unknown> = KEY) => ending(ask({ op: "sign", items: [ITEM, { kind, key, message: B(32) }] }));
         expect({
             aThirdWord: await withKind("ed25519"),
             theWordInCapitals: await withKind("SCHNORR"),
             aNumber: await withKind(1),
             noKind: await withKind(undefined),
+            aThirdWordWithAKeyThatNamesNoSubSeed: await withKind("ed25519", { ...KEY, seed: undefined }),
             ecdsa: await ending(ask({ op: "sign", items: [{ kind: "ecdsa", key: KEY, digest: B(32) }] })),
             schnorr: await withKind("schnorr"),
         }).toEqual({
@@ -144,6 +145,7 @@ describe.each(ROADS)("IN A BROWSER THAT KEEPS NOTHING, a wallet's request %s", (
             theWordInCapitals: KIND,
             aNumber: KIND,
             noKind: KIND,
+            aThirdWordWithAKeyThatNamesNoSubSeed: KIND,
             ecdsa: "locked: the vault is locked",
             schnorr: "locked: the vault is locked",
         });
