@@ -95,7 +95,11 @@ export type RootsDoors = {
     activeKey(account: string): Promise<{ checker: unknown; der: Uint8Array }>;
     /** The chain's head as a signer needs it (`GET /common/tapos/head`: the node's packed `SigningHead`), asked of the node now. Throws where it gave none. */
     head(): Promise<SigningHead>;
-    /** Sends the signed transaction and waits for its block. Throws with the node's reason. */
+    /**
+     * Sends the signed transaction and waits for its block. Throws with the node's reason where THE NODE REFUSED it
+     * (it answered that the transaction did not apply and will not), and throws `OutcomeUnknown` where nothing
+     * answered says either that it applied or that it will not.
+     */
     push(signed: Uint8Array): Promise<void>;
     /** Whether the account has its own row (`key-roots`' `Account`: the first-contact key). Throws where that cannot be read. */
     accountRow(account: string): Promise<boolean>;
@@ -162,6 +166,9 @@ export const rootsWhose = (sessionApp: string, channel: { app: string; shell?: s
  * sign (it keeps no key for the one the chain has), and nothing was sent. Throws where the chain could not be read or
  * refused the transaction, and where the vault answered what is no signature (its answer was not understood, and
  * nothing was sent).
+ * THE PUSH IS THE ONE STEP AFTER WHICH SOMETHING MAY HAVE LEFT FOR THE NODE: every failure before it has sent
+ * nothing. Of the push's own failures, `OutcomeUnknown` is the one after which the transaction may still apply
+ * (it lives the 8 seconds said below); every other is the node's answer that it did not and will not.
  *
  * THE ORDER (doc/consensus/claims.md, section 8): the press came first; the chain's head is read here, once; the
  * transaction is built for it (the block its header names, 8 seconds of life from the head's time, the budget for
@@ -223,8 +230,12 @@ const beforeSending = async <T>(door: () => Promise<T>): Promise<T> => {
 };
 /**
  * A MARK THAT COULD NOT BE TAKEN AWAY AFTER ITS ROW'S REMOVE WAS SENT AND APPLIED: the press does not fail for it
- * (the row is gone, and the rows answered after it say so). The store's words go to the console. The mark that
- * stays is one that lapses (./publications.ts `markOf`).
+ * (the row is gone, and the rows answered after it say so). The store's words go to the console.
+ * WHAT THE MARK THAT STAYS DOES. It lapses a day after it was written (./publications.ts `markOf`), and until
+ * then the host goes by it: the app's `app_publish` is answered "another passkey's key" and no row of this
+ * device's is added to a transaction, though the row is gone and the sentence under it said the key may then be
+ * published. THE DOCK'S LISTS READ THE MARK WITH NO LAPSE (`others`, ./publications.ts `isOtherMark`): a row that
+ * is on the chain for the app while the mark is there is listed as another passkey's key.
  */
 const unlifted = (e: unknown) => console.debug("client host: a published key was removed, and this device's mark of it could not be taken away:", e);
 /**
@@ -239,14 +250,36 @@ export class ListChanged extends Error {
     }
 }
 /**
- * WHAT THE DOCK IS TOLD of a `key-rows` request that failed (./frame.ts): the failure's words, cut at 200
- * characters, under the code `changed` where the press was refused because the list changed (`ListChanged`) and
- * `unavailable` for every other failure. A failure that carries another as its cause (`unkept`) has that one
- * written to the console.
+ * A PUSH WHOSE OUTCOME IS NOT KNOWN: the signed transaction left for the node, or may have, and nothing answered
+ * says that it applied or that it will not (no answer at all; an answer that could not be read; an answer of
+ * something on the way; the node's own word that it stopped waiting). The transaction lives 8 seconds (`sendAlone`)
+ * and MAY STILL APPLY. The doors' `push` throws this for it, and a plain failure for what the node refused. The
+ * dock knows it by the answer's code (`keyRowsFailed`), never by its words.
  */
-export const keyRowsFailed = (e: unknown): { code: "changed" | "unavailable"; message: string } => {
+export class OutcomeUnknown extends Error {}
+/**
+ * THE REMOVE FAILED WITH NOTHING LEFT FOR THE NODE, AND THE HOLD THIS PRESS WROTE COULD NOT BE TAKEN BACK: the key
+ * is as it was, and this device keeps the app from publishing it. Its words are what the send failed with; the
+ * store's failure is its cause. The dock is told under a code of its own (`keyRowsFailed`), by which its panel says
+ * the state after those words.
+ */
+export class HoldStands extends Error {
+    constructor(failed: unknown, cause: unknown) {
+        super(String((failed as Error)?.message ?? failed), { cause });
+    }
+}
+/**
+ * WHAT THE DOCK IS TOLD of a `key-rows` request that failed (./frame.ts): the failure's words, cut at 200
+ * characters, under a code. `changed`: the press was refused because the list changed (`ListChanged`).
+ * `not-known`: a Remove left for the node and its outcome is not known (`OutcomeUnknown`). `hold-stands`: a Remove
+ * failed with nothing left for the node, and this press's own hold could not be taken back (`HoldStands`).
+ * `unavailable`: every other failure. THE CODE GOES BY THE FAILURE'S KIND, never by its words. A failure that
+ * carries another as its cause (`unkept`, `HoldStands`) has that one written to the console.
+ */
+export const keyRowsFailed = (e: unknown): { code: "changed" | "not-known" | "hold-stands" | "unavailable"; message: string } => {
     if (e instanceof Error && e.cause !== undefined) console.debug("client host: the press on a published key failed, and what it failed with:", e.cause);
-    return { code: e instanceof ListChanged ? "changed" : "unavailable", message: String((e as Error)?.message ?? e).slice(0, 200) };
+    const code = e instanceof ListChanged ? "changed" : e instanceof OutcomeUnknown ? "not-known" : e instanceof HoldStands ? "hold-stands" : "unavailable";
+    return { code, message: String((e as Error)?.message ?? e).slice(0, 200) };
 };
 
 /**
@@ -255,6 +288,9 @@ export const keyRowsFailed = (e: unknown): { code: "changed" | "unavailable"; me
  * the account's (`removeAppKey`), AND HELD (the app does not publish it again from this device); the rows are read
  * again, and a held app with no row is listed with `kind` 0. The press on such an app (its row showed `kind` 0)
  * LIFTS THE HOLD and sends nothing.
+ * WHAT TAKES A HOLD AWAY: that press ("Publish again"); and the taking back of a hold that the very press wrote,
+ * where its Remove failed with nothing left for the node. Nothing else here does: a hold that stood before the
+ * press stays, and so does the hold of a Remove whose outcome is not known.
  * Without a press nothing is sent and nothing changes, whatever is named. The vault is
  * asked only to sign. (A key published again from the same passkey is the same key: removing makes no new one.)
  *
@@ -276,7 +312,10 @@ export const keyRowsFailed = (e: unknown): { code: "changed" | "unavailable"; me
  *
  * Throws where the rows could not be read, this device's mark of the pressed row could not be read or changed
  * before anything was sent (`unkept`: one sentence of the host's, and nothing is sent then), the vault did not sign
- * (`vault-locked`), its answer was not understood, or the chain refused.
+ * (`vault-locked`), its answer was not understood, or the chain refused; `OutcomeUnknown` where a Remove left for
+ * the node and its outcome is not known (of an app's own key, of a wrong key and of the account's own row alike:
+ * no mark is written or taken away after it); and `HoldStands` where the Remove of this device's own key failed
+ * with nothing left for the node and the hold this press wrote could not be taken back.
  * A MARK THAT CANNOT BE TAKEN AWAY ONCE ITS ROW'S REMOVE WAS SENT AND APPLIED is no failure of the press: the rows
  * are answered as they are read after it (`unlifted`).
  */
@@ -370,17 +409,28 @@ export const keyRowsAsked = async (account: string, row: PressedRow | undefined,
                 // THE REMOVE OF THIS DEVICE'S OWN KEY HOLDS: while the mark is there the app's plugin is answered
                 // `removed` and no row of the app's is added to a transaction (./publications.ts). THE HOLD IS
                 // WRITTEN FIRST, so that a frame closed while the transaction is out leaves the row held, never
-                // removed and free to come back; it is lifted again where nothing was sent (a lift that fails
-                // then leaves it written, and the press fails with what the send failed with).
+                // removed and free to come back.
+                // IT IS TAKEN BACK ONLY WHERE NOTHING LEFT FOR THE NODE (the vault did not sign; a failure from
+                // before the push; the node's answer that the transaction did not apply and will not), AND ONLY
+                // WHERE THIS PRESS WROTE IT: a hold that stood before the press (the mark read above says so; its
+                // row came back by another device) is the person's earlier Remove and stays, whatever the send does.
+                // AN OUTCOME THAT IS NOT KNOWN (`OutcomeUnknown`) LEAVES THE HOLD: the transaction may still apply,
+                // and with the hold gone the app would publish the key again over a Remove that did.
+                // THE TAKING BACK THAT FAILS IS SAID (`HoldStands`): the key is as it was, and the app is kept
+                // from publishing it here until the person presses Remove again.
+                const stood = mark === "removed";
                 await beforeSending(() => doors.hold(account, remove));
+                const takenBack = async (failed: unknown): Promise<unknown> => {
+                    if (stood) return failed;
+                    return doors.release(account, remove).then(
+                        () => failed,
+                        (cause: unknown) => new HoldStands(failed, cause),
+                    );
+                };
                 const sent = await sendAlone(account, "removeAppKey", data, doors).catch(async (e: unknown) => {
-                    await doors.release(account, remove).catch(() => undefined);
-                    throw e;
+                    throw e instanceof OutcomeUnknown ? e : await takenBack(e);
                 });
-                if (!sent) {
-                    await doors.release(account, remove).catch(() => undefined);
-                    throw unsigned();
-                }
+                if (!sent) throw await takenBack(unsigned());
             }
         } else {
             // THE PRESS ON A REMOVED APP ("Publish again"), which showed no row and a hold. NO ROW AND NO HOLD (it

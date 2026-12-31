@@ -199,7 +199,8 @@ export type Payload =
     /** The frame's own answer to the dock's `key-rows` (./publish-roots.ts `keyRowsAsked`): the account's own published keys, an app each. */
     | { kind: "key-rows"; id: number; ok: true; rows: { app: string; kind: number; other?: true }[] }
     // (`changed`: a press was refused because its row is not as the press says it showed; nothing was done. ./publish-roots.ts `ListChanged`)
-    | { kind: "key-rows"; id: number; ok: false; code: "another-account" | "changed" | "refused" | "unavailable"; message: string }
+    // (`not-known`: a Remove left for the node and its outcome is not known. `hold-stands`: a Remove failed with nothing left for the node, and its own hold could not be taken back. ./publish-roots.ts `keyRowsFailed`)
+    | { kind: "key-rows"; id: number; ok: false; code: "another-account" | "changed" | "hold-stands" | "not-known" | "refused" | "unavailable"; message: string }
     /** The frame's own answer to the dock's `roles-wrap` and `roles-send` (./roles-wire.ts): a send in a role, unwound by the dock. */
     | { kind: "roles"; id: number; ok: true; value: unknown }
     // (`code`: WHY a stack is not confirmed, where the request was `roles-use`: "unread" or "refused". ./acting.ts `stackVerdict`)

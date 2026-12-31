@@ -791,8 +791,9 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             // (The row the request names goes with what it showed when it was pressed: `rootsWhose` reads both.)
             const said = await legacy.keyRows(whose.account, tokenOf(page.origin, whose.account), whose.row, whose.press, request.marked === true).then(
                 (rows) => ({ ok: true as const, rows }),
-                // (The failure's words, and its code: `changed` where the press was refused because the list changed.
-                // What a failure carries as its cause goes to the console: `keyRowsFailed`.)
+                // (The failure's words, and its code: `changed` where the press was refused because the list changed,
+                // `not-known` where a Remove's outcome is not known, `hold-stands` where its hold could not be taken
+                // back. What a failure carries as its cause goes to the console: `keyRowsFailed`.)
                 (e: unknown) => ({ ok: false as const, ...keyRowsFailed(e) }),
             );
             if (page.closed || page.user !== whose.account) return;

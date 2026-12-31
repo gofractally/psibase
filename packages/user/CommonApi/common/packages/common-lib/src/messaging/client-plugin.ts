@@ -419,7 +419,9 @@ export type ClientPluginPayload =
     /** The answer to `key-rows`: the account's published keys, an app each (`kind` 1: a plain key; 2: an extended one), or why they could not be read or the row removed. */
     | { kind: "key-rows"; id: number; ok: true; rows: { app: string; kind: number; other?: true }[] }
     /** (`changed`: a press was refused because its row is not as the press says it showed, or it says none: nothing was done, and `message` is the sentence for the person as it is.) */
-    | { kind: "key-rows"; id: number; ok: false; code: ClientPluginErrorCode | "changed"; message: string }
+    /** (`not-known`: a Remove left for the node, and whether it applied is not known: it may still. `message` is the frame's own failure, not a sentence for the person.) */
+    /** (`hold-stands`: a Remove failed with nothing left for the node, and the frame could not take back the hold it had written for it: the key is as it was, and the app is kept from publishing it on this device. `message` is what the Remove failed with.) */
+    | { kind: "key-rows"; id: number; ok: false; code: ClientPluginErrorCode | "changed" | "not-known" | "hold-stands"; message: string }
     /** The answer to `roles-wrap` ({ service, answer }) and `roles-send` (true), or why not. */
     | { kind: "roles"; id: number; ok: true; value: unknown }
     | { kind: "roles"; id: number; ok: false; message: string }

@@ -12,7 +12,7 @@ import { ACCOUNT_MARK, MARKS_TABLE, ROOTS_MARK_KEY, appOfMarkKey, isOtherMark, i
 import { noteResponse, noteSending } from "./signed-log";
 import { HOST_OWN_APP } from "./storage-keys";
 import { MAX_PAGE, indexedDbBackend } from "./tables";
-import { KEY_ROOTS, NO_DIRECTORY, type KeyRow, type RootsDoors } from "./publish-roots";
+import { KEY_ROOTS, NO_DIRECTORY, type KeyRow, OutcomeUnknown, type RootsDoors } from "./publish-roots";
 
 const text = new TextEncoder();
 /**
@@ -50,6 +50,26 @@ const APPS_BEFORE = APPS_AFTER.map((byte, at) => (at === APPS_AFTER.length - 1 ?
  */
 const appMarks = async (chain: string, account: string) =>
     (await marksOf(chain, account).range!({ first: MAX_PAGE, after: APPS_AFTER, last: null, before: APPS_BEFORE })).edges;
+/**
+ * WHAT THE NODE'S ANSWER TO A PUSH THAT WAITS FOR ITS BLOCK SAYS OF THE TRANSACTION
+ * (packages/system/Transact/PUSH-LEVELS.md). `status`: the answer's; `reply`: its body read as JSON (undefined:
+ * none that could be read).
+ * `applied`: status 200 and the outcome `ok` at the level `block` or `final`: it is in a block.
+ * `refused`: THE NODE ANSWERED THAT THIS TRANSACTION DID NOT APPLY AND WILL NOT: status 200 and the outcome
+ * `trial_failed` (the trial failed, and nothing is queued), `failed` (it failed where the node applied it, and is
+ * in no block) or `expired` (it is in no block, and its time has passed). NOT a `trial_failed` whose words end in
+ * `duplicate transaction`: that one says the transaction is in the chain or queued already.
+ * `not-known`: EVERYTHING ELSE. Any other status (A REFUSAL BY ITS STATUS ALONE IS NOT COUNTED, 4xx as 5xx: what
+ * answered may be something on the way, and after the node's own 503 the transaction may still be applied), no body
+ * that could be read, `ok` at another level, an outcome that is none of these.
+ */
+const pushSaid = (status: number, reply: unknown): "applied" | "refused" | "not-known" => {
+    if (status !== 200 || typeof reply !== "object" || reply === null) return "not-known";
+    const { outcome, level, error } = reply as { outcome?: unknown; level?: unknown; error?: unknown };
+    if (outcome === "ok") return level === "block" || level === "final" ? "applied" : "not-known";
+    if (outcome === "trial_failed") return typeof error === "string" && error.endsWith("duplicate transaction") ? "not-known" : "refused";
+    return outcome === "failed" || outcome === "expired" ? "refused" : "not-known";
+};
 /** Whether the key the chain holds (its hex, of either case, made bytes here) is `own`, the vault's bytes. */
 const sameAsChain = (own: Uint8Array, chain: string): boolean => {
     const held = bytesOfCall(chain);
@@ -117,14 +137,26 @@ export const rootsDoors = (chain: string, token: () => Promise<string | undefine
             }),
         push: async (signed) => {
             const sent = noteSending(signed, { path: "key-roots" }, siblingUrl(null, "transact", "/push_transaction"));
-            const res = await fetch(siblingUrl(null, "transact", "/push_transaction?wait_for=block"), {
-                method: "POST",
-                headers: { "Content-Type": "application/octet-stream", Accept: "application/json" },
-                body: new Blob([signed as BlobPart]),
-            });
-            noteResponse(sent, res);
-            const reply = (await res.json().catch(() => undefined)) as { level?: string; outcome?: string; error?: string | null } | undefined;
-            if (!res.ok || reply?.outcome !== "ok" || (reply.level !== "block" && reply.level !== "final")) throw new Error(failure("chain", String(reply?.error ?? `the node answered ${res.status}`).slice(0, 300)));
+            let status: number;
+            let reply: unknown;
+            try {
+                const res = await fetch(siblingUrl(null, "transact", "/push_transaction?wait_for=block"), {
+                    method: "POST",
+                    headers: { "Content-Type": "application/octet-stream", Accept: "application/json" },
+                    body: new Blob([signed as BlobPart]),
+                });
+                noteResponse(sent, res);
+                status = res.status;
+                // (A body that cannot be read as JSON is no answer about the transaction: none, for `pushSaid`.)
+                reply = await res.json().catch(() => undefined);
+            } catch (e) {
+                // THE REQUEST FAILED AS A REQUEST: the bytes may have reached the node all the same.
+                throw new OutcomeUnknown(failure("chain", `no answer came from the node: ${String((e as Error)?.message ?? e)}`.slice(0, 300)));
+            }
+            const said = pushSaid(status, reply);
+            if (said === "applied") return;
+            const words = failure("chain", String((reply as { error?: unknown } | null | undefined)?.error ?? `the node answered ${status}`).slice(0, 300));
+            throw said === "refused" ? new Error(words) : new OutcomeUnknown(words);
         },
         // (The host's own table for the user and network, where it keeps the mark: `marksOf` above, ./publications.ts.)
         hold: (account, app) => marksOf(chain, account).put([[markKey(app), removedMark(Date.now())]]),

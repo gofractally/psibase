@@ -1,12 +1,13 @@
 // THE DOCK'S `key-rows` AT THE SUPERVISOR'S FRAME (frame.ts `handle`), with a person signed in to the dock: the row a
 // request names is handed to the reader of the rows WITH WHAT IT SHOWED, and a press that failed is answered under
-// its code, `changed` where it was refused because the list changed. (What a press does and when it is refused, and
-// who may ask at all: publish-roots.test.ts.)
+// its code: `changed` where it was refused because the list changed, `not-known` where a Remove's outcome is not
+// known, `hold-stands` where its hold could not be taken back. (What a press does and when it is refused, and who
+// may ask at all: publish-roots.test.ts.)
 import { CLIENT_PLUGIN_REQUEST } from "@psibase/common-lib/messaging";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Channel } from "./host";
-import { type KeyRow, ListChanged, type PressedRow } from "./publish-roots";
+import { HoldStands, type KeyRow, ListChanged, OutcomeUnknown, type PressedRow } from "./publish-roots";
 
 vi.mock("./worker.ts?worker&url", () => ({ default: "worker.js" }));
 vi.mock("./deps", () => ({ makeDeps: async (given: unknown) => given }));
@@ -94,10 +95,18 @@ describe("the dock's `key-rows` at the supervisor's frame", () => {
     it.each([
         ["refused because the list changed: the code `changed`, and the one sentence as it is", () => new ListChanged(), { code: "changed", message: "The list changed; look again." }],
         ["any other failure: `unavailable`, in its own words", () => new Error("chain: refused"), { code: "unavailable", message: "chain: refused" }],
+        ["a Remove whose outcome is not known: `not-known`", () => new OutcomeUnknown("chain: the node answered 502"), { code: "not-known", message: "chain: the node answered 502" }],
+        ["a Remove that failed and whose hold could not be taken back: `hold-stands`, in the words the Remove failed with", () => new HoldStands(new Error("chain: refused"), new Error("the tables of this test could not be read")), { code: "hold-stands", message: "chain: refused" }],
     ])("A PRESS THAT FAILED IS ANSWERED UNDER ITS CODE (%s)", async (_which, failure, told) => {
-        answer = () => Promise.reject(failure());
-        dock({ action: "key-rows", id: 2, as: "alice", remove: "chat", shown: 0, press: true });
-        await until(() => answers(2).length > 0);
-        expect(answers(2)).toEqual([{ kind: "key-rows", id: 2, ok: false, ...told }]);
+        // (What a failure carries as its cause goes to the console: not into this run's output.)
+        const debug = vi.spyOn(console, "debug").mockImplementation(() => undefined);
+        try {
+            answer = () => Promise.reject(failure());
+            dock({ action: "key-rows", id: 2, as: "alice", remove: "chat", shown: 0, press: true });
+            await until(() => answers(2).length > 0);
+            expect(answers(2)).toEqual([{ kind: "key-rows", id: 2, ok: false, ...told }]);
+        } finally {
+            debug.mockRestore();
+        }
     });
 });

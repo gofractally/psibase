@@ -7,13 +7,15 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { sha256 } from "@noble/hashes/sha256";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { recordRequest } from "../auth-record";
 import type { AppKeyRequest, AppKeySaid } from "./app-keys";
 import { fakeIndexedDb, fakeKeyRange } from "./idb-fake";
 import { ACCOUNT_MARK, MARKS_TABLE, MARK_FOR_MS, MAX_ACTIONS, OTHER_PASSKEY, PENDING, PUBLISHED, type PublishKind, Publications, REMOVED, ROOTS_MARK_KEY, accountFailedKey, markBytes, markKey, removedMark, rootsFailedKey } from "./publications";
+import { keyRowsFailed } from "./publish-roots";
 import { rootsDoors } from "./publish-roots-doors";
+import { setFold } from "./signed-log";
 import { HOST_OWN_APP, HOST_TABLES_DB, HOST_TABLES_ROWS } from "./storage-keys";
 import { MAX_PAGE, type TableStore, createTableStore, indexedDbBackend } from "./tables";
 import { KEY_EXTENDED, KEY_PLAIN, PUBLISH_ACCOUNT_METHOD, PUBLISH_APP_KEY_METHOD, SET_ROOTS_METHOD, accountNumber, packPublishAppKey } from "./transaction";
@@ -891,5 +893,71 @@ describe("the device's marks of published keys (`hold`, `release`, `held`, `othe
         const others = [await d.again().held("alice"), d.opens()];
         await d.doors.held("bob");
         expect([calls, one, others, d.opens()]).toEqual([[["shop"], [], false], 1, [[], 1], 2]);
+    });
+});
+
+// THE PUSH OF THE DOOR'S ONE TRANSACTION (a Remove the person pressed), AND WHAT THE NODE'S ANSWER SAYS OF IT
+// (packages/system/Transact/PUSH-LEVELS.md): it applied; THE NODE REFUSED it (it did not apply and will not); or THE
+// OUTCOME IS NOT KNOWN, which the door throws as a failure of a kind of its own and the dock is told under the code
+// `not-known`. (What a press does with each of the three: publish-roots.test.ts.)
+describe("the push of a Remove: what the node's answer says of the transaction (`push`)", () => {
+    // (The log's fold reads the store of the notes: nothing of it is these cases'.)
+    beforeAll(() => setFold(undefined));
+    afterEach(() => vi.unstubAllGlobals());
+    /** What the node answers a push with: a response, or none (the request fails as a request). */
+    type Answer = () => Response | Promise<never>;
+    /** ONE PUSH to a node that answers `answer`, and what came of it: "applied", or what the dock is told of the failure (publish-roots.ts `keyRowsFailed`). */
+    const pushed = async (answer: Answer) => {
+        vi.stubGlobal("fetch", async () => answer());
+        const unasked = async (): Promise<AppKeySaid> => ({ ok: false, code: "invalid-input", message: "not asked here" });
+        return rootsDoors("c0ffee", async () => "a-token", unasked, unasked)
+            .push(Uint8Array.of(1, 2, 3))
+            .then(
+                () => "applied" as const,
+                (e: unknown) => keyRowsFailed(e),
+            );
+    };
+    const json =
+        (reply: unknown, status = 200): Answer =>
+        () =>
+            new Response(JSON.stringify(reply), { status, headers: { "Content-Type": "application/json" } });
+    const plain =
+        (text: string, status: number): Answer =>
+        () =>
+            new Response(text, { status, headers: { "Content-Type": "text/plain" } });
+
+    const APPLIED: [string, Answer][] = [
+        ["in its block", json({ level: "block", outcome: "ok" })],
+        ["in a final block", json({ level: "final", outcome: "ok" })],
+    ];
+    it.each(APPLIED)("APPLIED (status 200, `ok`, %s): the push does not fail", async (_which, answer) => {
+        expect(await pushed(answer)).toBe("applied");
+    });
+
+    const REFUSED: [string, Answer, string][] = [
+        ["the trial failed, and nothing is queued (`trial_failed`)", json({ level: "speculative", outcome: "trial_failed", error: "the trial failed: no fuel" }), "chain: the trial failed: no fuel"],
+        ["it failed where the node applied it, and is in no block (`failed`)", json({ level: "block", outcome: "failed", error: "the action failed" }), "chain: the action failed"],
+        ["its time passed, and it is in no block (`expired`)", json({ level: "block", outcome: "expired", error: "the transaction expired" }), "chain: the transaction expired"],
+    ];
+    it.each(REFUSED)("THE NODE REFUSED (status 200: %s): a failure like any other, in the node's words", async (_which, answer, told) => {
+        expect(await pushed(answer)).toEqual({ code: "unavailable", message: told });
+    });
+
+    const NOT_KNOWN: [string, Answer, string][] = [
+        ["the request fails as a request: no answer came", () => Promise.reject(new TypeError("the line dropped")), "chain: no answer came from the node: the line dropped"],
+        ["a 200 whose body is no JSON", plain("<html>", 200), "chain: the node answered 200"],
+        ["a 200 with no body", plain("", 200), "chain: the node answered 200"],
+        ["a 502 of something on the way", plain("Bad Gateway", 502), "chain: the node answered 502"],
+        ["the node's own 503, the block was not kept (`lost`)", json({ outcome: "lost", error: "the block was not kept" }, 503), "chain: the block was not kept"],
+        ["the node's own 503, it stopped waiting (`wait_ended`)", json({ outcome: "wait_ended", error: "the node is stopping" }, 503), "chain: the node is stopping"],
+        ["a refusal by its status alone: 500 with a failed trial as its body", json({ level: "speculative", outcome: "trial_failed", error: "the trial failed: no fuel" }, 500), "chain: the trial failed: no fuel"],
+        ["a refusal by its status alone: 400 and words", plain("not a transaction", 400), "chain: the node answered 400"],
+        ["`ok` at the level of the trial only", json({ level: "speculative", outcome: "ok" }), "chain: the node answered 200"],
+        ["a failed trial whose words say the transaction is in the chain already", json({ level: "speculative", outcome: "trial_failed", error: "the trial failed: duplicate transaction" }), "chain: the trial failed: duplicate transaction"],
+        ["an outcome that is none of a reply's", json({ level: "block", outcome: "queued" }), "chain: the node answered 200"],
+        ["a reply that says no outcome", json({}), "chain: the node answered 200"],
+    ];
+    it.each(NOT_KNOWN)("THE OUTCOME IS NOT KNOWN (%s): the door's own kind of failure, which the dock is told under the code `not-known`", async (_which, answer, told) => {
+        expect(await pushed(answer)).toEqual({ code: "not-known", message: told });
     });
 });
