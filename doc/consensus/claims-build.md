@@ -721,7 +721,7 @@ are refused (V3 of H.3) before any code runs. THE TESTER COUNTS THAT RUN AS A NO
 (4.5), in the tester program written in Rust: a claim's action by itself has no
 transaction, so no budget and no pair, and the run is given one more than the larger
 limit of the record's two pairs, with nothing drawn for a code or a page
-(`run_action`, `rust/node/psitest/src/host.rs`, by `count_pre_check`); a run over that
+(`tester_run_action`, `rust/node/psitest-chain/src/host.rs`, by `count_pre_check`); a run over that
 fails with `a run is over the budget`, and no other run mode is counted. Held by
 `rust/node/psitest/tests/run_action.rs`, a test for each of the three (the run counted;
 the limit, to the unit and with the larger limit in either pair; the three other modes
@@ -5055,7 +5055,7 @@ node asks them is below ("What a check costs a node").
   25c; `a_node_that_trusts_the_producers_takes_blocks_without_proofs_and_asks_what_needs_none`).
   The replay tool keeps one question of its own, which decides nothing of the check:
   bytes that are no transaction are not compared. ONE DOOR IS NOT MENDED: the tester's
-  (`rust/node/psitest/src/host.rs`, where a transaction is pushed), which still asks
+  (`rust/node/psitest-chain/src/host.rs`, where a transaction is pushed), which still asks
   the count before it enters the check, so a transaction pushed in a tester that fails
   both B0 and B0a is refused there with B0a's words. It is mended when the branches of
   this work are joined.
@@ -8848,7 +8848,7 @@ root:
 | the check of a transaction's claim | `block_context.rs`, by `make_verify_of` | the action of `make_verify` | the same call, and the action by hash |
 | the check of a producer's claim | `exec_verify_proof`, `transaction_context.rs`, asked by `VerifyProver::prove` | FORMS THE ACTION BY HAND, with the claim's account as `service` | calls the one place below |
 | a posted row in the mode `verify` | `run_queue.rs`; the row is written by `x-run` | the row's action, as written | the same, held by the root's rule |
-| the tester's call | `run_action`, `rust/node/psitest/src/host.rs` | runs whatever action a test hands it, under any sender, in the run mode asked, counted as a transaction's pre-check (`count_pre_check`). The run mode `verify` is the mode by id (`db_mode.rs`), and no run mode is the listed mode | the same door. The root's rule refuses what is no action by hash, and tests form theirs in the one place |
+| the tester's call | `tester_run_action`, `rust/node/psitest-chain/src/host.rs` | runs whatever action a test hands it, under any sender, in the run mode asked, counted as a transaction's pre-check (`count_pre_check`). The run mode `verify` is the mode by id (`db_mode.rs`), and no run mode is the listed mode | the same door. The root's rule refuses what is no action by hash, and tests form theirs in the one place |
 | the replay tool | `rust/node/psinode-replay/src/lib.rs` | takes a recorded run for a claim's check where its method is `verifySys` and its sender is 0, and runs it as a pre-check | knows a claim's run by the FORM of its action, `service` 0 and `sender` 0, and not by a method's name: a run of `verifyPop` is one too |
 
 Three places look a claim's code up by the claim's number and run nothing. Each takes the

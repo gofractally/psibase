@@ -502,8 +502,7 @@ fn a_decimal_is_its_decimal_number_through_a_schema() {
     let hex = |bytes: &[u8]| -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() };
     let bytes = psio::to_pssz(&value);
     assert_eq!(hex(&bytes), PRICED_PSSZ);
-    // (The schema the pages' tests hold: `PRICED` in pql.test.ts and
-    // action-arguments.test.ts.)
+    // (The schema the browser host's test holds: `PRICED` in pql.test.ts.)
     assert_eq!(psio::to_ijson(&schema), PRICED_SCHEMA);
     let by_schema = |bytes: &[u8]| {
         dynamic::pssz_to_json_with::<psio::IJson>(&schema, &root, bytes, &handlers)
@@ -707,9 +706,9 @@ const PRICED_SCHEMA: &str = r#"{"package":{"name":"","version":"","attributes":[
 /// decimal digits in a string, as the Rust type writes it, and reads back
 /// to the same bytes; what the type's reader refuses, the schema's refuses.
 /// The numbers and texts here are the ones `libraries/psibase/common/tests/
-/// leaf_types.cpp` (C++ `psibase_types()`), `packages/user/Supervisor/ui/
-/// src/host/pql.test.ts` (the browser host's table) and `packages/user/
-/// Config/ui/src/lib/action-arguments.test.ts` hold: one value, four readers.
+/// leaf_types.cpp` (C++ `psibase_types()`) and `packages/user/Supervisor/ui/
+/// src/host/pql.test.ts` (the browser host's table) hold: one value, three
+/// readers.
 ///
 /// THE FAULT this keeps out: with no handler for the id, the node's text
 /// door answered a `Volume` as a JSON number (a reader that holds numbers
@@ -896,8 +895,7 @@ fn a_seq_is_its_digits_in_a_string_through_a_schema() {
         bytes.iter().map(|b| format!("{b:02x}")).collect::<String>(),
         "0807000000000000f0"
     );
-    // (The schema the pages' tests hold: `NUMBERED` in pql.test.ts and
-    // action-arguments.test.ts.)
+    // (The schema the browser host's test holds: `NUMBERED` in pql.test.ts.)
     assert_eq!(
         psio::to_ijson(&schema),
         r#"{"package":{"name":"","version":"","attributes":[]},"interfaces":[],"worlds":[],"uses":[],"types":[{"name":"Numbered","type":{"value":{"Object":{"members":[{"name":"seq","type":{"value":{"Type":{"type":"Seq"}}},"attributes":[]}],"attributes":[]}}},"attributes":[]},{"name":"Seq","type":{"value":{"Custom":{"type":{"value":{"Int":{"bits":64,"isSigned":false}}},"id":"Seq"}}},"attributes":[]}],"ir_version":1}"#

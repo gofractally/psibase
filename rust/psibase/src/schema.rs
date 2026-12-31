@@ -443,10 +443,10 @@ pub trait ToServiceSchema {
 /// in a string (a JSON number does not hold 64 bits, still less 128), and a
 /// `Decimal` (an amount with its decimal places) as its decimal number,
 /// `"12.50"`.
-/// The same ids, with the same texts, are in C++ `psibase::psibase_types()`,
-/// in the browser host's table (`packages/user/Supervisor/ui/src/host/
-/// pql.ts`) and in the Config page's (`packages/user/Config/ui/src/lib/
-/// action-arguments.ts`): a type added here is added there.
+/// The same ids, with the same texts, are in C++
+/// `psibase::psibase_types()` and in the browser host's table
+/// (`packages/user/Supervisor/ui/src/host/pql.ts`): a type added here is
+/// added there.
 pub fn schema_handlers() -> CustomHandlers {
     let mut handlers = CustomHandlers::new();
     handlers

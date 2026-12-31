@@ -40,6 +40,7 @@ import { activeSecret, exportedKeyPem, rootOfSeed, seedOf, vaultSecretOf, vaultW
 import type { Adopted } from "./passkey/wire";
 import type { VaultRecord } from "./store";
 import { openVault } from "./vault.testkit";
+import { overWire } from "./wire.testkit";
 
 const CHAIN = new Uint8Array(32).fill(7);
 /** Another chain's id: the host was moved to a new chain, and what the browser kept for the old one is still in it. */
@@ -161,8 +162,11 @@ const signIn = async (place: Place, secret: number, account = ACCOUNT): Promise<
     const { handle } = await place.ops.holdAndDescribe(await place.passkey.unlockWith(used));
     return ((await place.ops.passkeyOp({ op: "pk/adopt", handle, account, ownerSeq: "0", activeSeq: "0" })) as Adopted).vault;
 };
-/** What the plugins' key store is asked, as the frame's worker answers the supervisor's `host` service, with the accounts' epochs as the frame's page reads them at that moment (frame.ts). */
-const host = (place: Place, request: Record<string, unknown>) => at(place).answer.answer("host", "host", request as never, place.epoch.epochs());
+/**
+ * What the plugins' key store is asked, as the frame's worker answers the supervisor's `host` service, with the accounts' epochs as the frame's page reads them at that moment (frame.ts).
+ * (The message carries bytes; what is written and compared here is their hex: wire.testkit.ts.)
+ */
+const host = (place: Place, request: Record<string, unknown>) => overWire((sent) => at(place).answer.answer("host", "host", sent as never, place.epoch.epochs()))(request);
 /** The code `run` was refused with; nothing where it was answered. A failure with no code is the test's own. */
 const refusal = (run: Promise<unknown>): Promise<string | undefined> =>
     run.then(

@@ -1339,7 +1339,7 @@ answer(asked's master, app, kind, ask) -> nonce || box            66 or 98 bytes
 open_answer(asker's extension in key-roots, asked, asked's first_contact, app, answer) -> (kind, key) | NotOpened
 ```
 
-**The vault** (browser; `keystore.ts`; hex throughout; only Supervisor's `host` asks, as for every `ks/*`):
+**The vault** (browser; `keystore.ts`; bytes throughout, each a `Uint8Array`; only Supervisor's `host` asks, as for every `ks/*`):
 
 ```
 ks/key-ask         { account, to, firstContact, app, nonce }      -> { ask }

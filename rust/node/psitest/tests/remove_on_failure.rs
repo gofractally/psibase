@@ -1,4 +1,4 @@
-//! `removeOnFailure` of the tester (`psitest/src/host.rs`): what a program
+//! `removeOnFailure` of the tester (`psitest-chain/src/host.rs`): what a program
 //! made at a path it named is removed when the program does not end with
 //! success, and kept when it does.
 

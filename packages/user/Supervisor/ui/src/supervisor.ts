@@ -44,6 +44,7 @@ import {
     publicPem,
     signDigest,
 } from "../../../Vault/ui/src/keystore-codec";
+import { bytesExactly } from "../../../Vault/ui/src/keystore-wire";
 import { holdPluginClock } from "./component-loading/loader";
 import { guestBearerFor, requestSignIn } from "./guest-session";
 import {
@@ -70,6 +71,19 @@ import { noteAnswered, noteSending } from "./host/signed-log";
 
 const toHex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 const fromHex = (hex: string) => Uint8Array.from(hex.match(/../g) ?? [], (b) => parseInt(b, 16));
+/**
+ * THE SIGNATURE OF A `ks/sign` ANSWER: exactly 64 bytes, in a new array of this window. Read by what the value is
+ * (Vault ui keystore-wire.ts `bytesExactly`), since the answer may have been heard by the page above
+ * (vault-client.ts). Text, or bytes of another size, is no signature and is not made one: THROWS what `not` makes of
+ * the reader's words (a page and a vault's page of two versions meet so, until both are loaded again).
+ */
+const signatureOf = (answer: VaultAnswer, not: (why: string) => Error): Uint8Array => {
+    try {
+        return bytesExactly((answer.value as { signature?: unknown } | null | undefined)?.signature, 64, "the signature");
+    } catch (e) {
+        throw not((e as Error).message);
+    }
+};
 import {
     OriginationData,
     assert,
@@ -756,9 +770,12 @@ export class Supervisor implements AppInterface {
     /** What was sent to the vault's key store and is not yet known to be done. */
     private keyStoreWork = new Map<string, Promise<VaultAnswer>>();
 
-    /** Sends the key store something that needs no answer in the plugin's hand. Once per call. */
-    private toKeyStore(request: { op: string } & Record<string, unknown>) {
-        const key = JSON.stringify(request);
+    /**
+     * Sends the key store something that needs no answer in the plugin's hand. Once per call for one `key`, which
+     * the caller states FROM THE CONTENT: the operation, then the PEM text or the hex of the public key's bytes. (A
+     * request that holds bytes has no text of its own by which two of one operation are told apart.)
+     */
+    private toKeyStore(key: string, request: { op: string } & Record<string, unknown>) {
         if (!this.keyStoreWork.has(key)) this.keyStoreWork.set(key, vaultRequest("host", "host", request));
     }
 
@@ -766,7 +783,7 @@ export class Supervisor implements AppInterface {
     importKey(privateKey: string): string {
         const key = parsePkcs8(pemBody(privateKey));
         try {
-            this.toKeyStore({ op: "ks/import", privateKey });
+            this.toKeyStore(`ks/import\n${privateKey}`, { op: "ks/import", privateKey });
             return publicPem(key);
         } finally {
             key.secret.fill(0);
@@ -790,7 +807,9 @@ export class Supervisor implements AppInterface {
     }
 
     deleteKey(publicKey: Uint8Array): void {
-        this.toKeyStore({ op: "ks/delete", publicKey: toHex(publicKey) });
+        // The message carries the key's BYTES: a copy made now, because it is posted after this call is over and what
+        // a plugin hands in is the plugin's own. (The hex is the name of the work in this call, and goes nowhere.)
+        this.toKeyStore(`ks/delete\n${toHex(publicKey)}`, { op: "ks/delete", publicKey: new Uint8Array(publicKey) });
     }
 
     /**
@@ -816,18 +835,17 @@ export class Supervisor implements AppInterface {
         // IN A ROLE NOTHING IS SIGNED HERE: the vault is not asked, and what is handed back is no signature.
         if (this.roleCapture) return new Uint8Array(64);
         const der = typeof publicKey === "string" ? pemBody(publicKey) : publicKey;
-        const transient = this.transientKeys.get(idOfPublic(der));
-        const request = {
-            op: "ks/sign",
-            digest: toHex(msg),
-            publicKey: toHex(der),
-            ...(transient ? { transient } : {}),
-        };
-        const key = `host\nks\n${request.digest}\n${request.publicKey}`;
+        // (The answer is kept under the hex of the digest and of the key: made for this name, and sent nowhere.)
+        const key = `host\nks\n${toHex(msg)}\n${toHex(der)}`;
         const answer = this.vaultAnswers.get(key);
-        if (!answer) throw new VaultSignal(key, "host", "host", request);
+        if (!answer) {
+            const transient = this.transientKeys.get(idOfPublic(der));
+            // THE MESSAGE CARRIES THE DIGEST AND THE KEY AS BYTES: copies made now, because the vault is asked after
+            // this call was cut off and what a plugin hands in is the plugin's own.
+            throw new VaultSignal(key, "host", "host", { op: "ks/sign", digest: new Uint8Array(msg), publicKey: new Uint8Array(der), ...(transient ? { transient } : {}) });
+        }
         if (answer.ok) {
-            const signature = fromHex((answer.value as { signature: string }).signature);
+            const signature = signatureOf(answer, (why) => new Error(`The vault's answer was not understood (${why}). Load the page again.`));
             // A CLIENT PLUGIN'S TRANSACTION (hostSubmit): every signature of
             // the legacy path is made here (host:crypto's `sign` is this
             // function), so the frame KNOWS the key the key store signed with
@@ -1792,9 +1810,10 @@ export class Supervisor implements AppInterface {
             again: () => console.debug("client host: the transaction's sequence was used by one signed elsewhere; it is signed again with the next"),
             locked: withTransactionLock,
             sign: async (digest, key) => {
-                const answer = await vaultRequest("host", "host", { op: "ks/sign", digest: toHex(digest), publicKey: toHex(key) });
+                // (The bytes the maker made, as they are: the message carries bytes, and so does its answer.)
+                const answer = await vaultRequest("host", "host", { op: "ks/sign", digest, publicKey: key });
                 if (!answer.ok) throw this.vaultDidNotSign(answer, user);
-                return fromHex((answer.value as { signature: string }).signature);
+                return signatureOf(answer, (why) => new Error(`host: the vault's answer was not understood (${why}): nothing was sent. Load the page again.`));
             },
             entered,
             push: async (signed) => {
@@ -1955,8 +1974,9 @@ export class Supervisor implements AppInterface {
         // (Found by the check's own walk, `publicationSuffix`, of the same numbers: the two never read a suffix differently.)
         const { publicationSuffix } = await import("./host/consent");
         if (publicationSuffix(transaction.actions, page.number) === 0) return undefined;
-        const [{ ownKeysOf }, { vaultRequest }] = await Promise.all([import("./host/app-keys"), import("./vault-client")]);
-        return ownKeysOf((request) => vaultRequest("host", "host", { ...request, account: user }), page.name);
+        // (`ownKeysOf` reads the keys as hex, to be compared with what the transaction publishes: the door turns the answers' bytes, ./vault-door.ts.)
+        const [{ ownKeysOf }, { hostAsksInText }] = await Promise.all([import("./host/app-keys"), import("./vault-door")]);
+        return ownKeysOf((request) => hostAsksInText({ ...request, account: user }), page.name);
     }
 
     // For host/frame.ts only: ONE transaction of `transaction.actions`, as

@@ -581,8 +581,9 @@ subscribes again at once and is answered when the node can be asked.
 ## JSON (`call`, `session`, `describe --typescript`)
 
 psio's interoperable form: bytes are one string of hex digits, a 64-bit
-integer is a string of digits (a number is accepted where it fits), an
-absent optional is `null`. A file goes in as hex (an icon: at most 32 KiB,
+integer is a number while it fits 2^53 - 1 and a string of its digits
+beyond (either is read, a number only while it fits), an absent optional
+is `null`. A file goes in as hex (an icon: at most 32 KiB,
 the method's own limit); in the terminal view the user names a path and
 psicl reads it.
 

@@ -472,8 +472,9 @@ struct test_chain
    psibase::loggers::common_logger              logger;
    // The chain's vault (testerVault): a chain is a node of its own, and so
    // is its vault. Not made until a test asks; a clone starts with none
-   // (psitestr, chain.rs). It is in memory: it does not outlive the
-   // chain object, as the Rust tester's file beside the database does.
+   // (psitestr, psitest-chain/src/chain.rs). It is in memory: it does not
+   // outlive the chain object, as the Rust tester's file beside the
+   // database does.
    // Its keys are its own: the master is random for each vault.
    std::shared_ptr<psibase::SharedTestVault> vault =
        std::make_shared<psibase::SharedTestVault>(psibase::TestVault::NotMade{});
@@ -811,7 +812,7 @@ struct test_chain
    // block is one a node accepted.
    //
    // A block being built is finished first. Returns the block's id. The
-   // twin of TestChain::push_stored_block in rust/node/psitest/src/chain.rs.
+   // twin of TestChain::push_stored_block in rust/node/psitest-chain/src/chain.rs.
    psibase::Checksum256 pushStoredBlock(std::span<const char> row)
    {
       finishBlock();

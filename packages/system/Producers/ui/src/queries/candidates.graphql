@@ -4,7 +4,7 @@
 # begins (candidatesAfter.graphql), when there are more.
 query {
   candidates {
-    candidates { account endpoint keyService keyId key proven finality producer card { peer operator country site contact software } }
+    candidates { account endpoint keyVerifier keyId key proven finality producer card { peer operator country site contact software } }
     next
   }
 }
