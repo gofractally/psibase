@@ -14,6 +14,14 @@
 // tab closed, the network failed) stays as it was written: "sent, outcome
 // not known", never nothing.
 //
+// THE SEAM DOES ONE MORE THING, because it is the one place every push
+// passes: `noteSending` SAYS TO THE DOCK THAT A TRANSACTION IS HANDED TO THE
+// NETWORK (./sent-word.ts, which says who is handed the word and what it
+// holds). It is said once the bytes are known to be there and BEFORE the note
+// is made, in a try of its own: it is said whether or not the log can be
+// written, and a word that cannot be posted stops neither the note nor the
+// push. A caller does nothing for it: no place that pushes can leave it out.
+//
 // WHY A NOTE IN localStorage FIRST. A plugin's push is a SYNCHRONOUS request
 // (plugin/plugin-host.ts): nothing IndexedDB does completes before it
 // returns, and a tab that ends during it would leave no record. So the note
@@ -35,10 +43,13 @@
 // `stateOf`, so that reading a row loads nothing that reads a transaction.)
 //
 // THIS FILE IS ON THE PATH OF EVERY PUSH, of the sign-in pages too: it
-// imports only names, reads nothing of the transaction, and NO FUNCTION OF IT
-// THROWS OR REJECTS: a log that cannot be written is said to the console and
-// the push goes on. What is noted holds no key and no token: the bytes are
-// what is sent to the node in the clear.
+// imports only names and the word to the dock (./sent-word.ts, whose one
+// import is the rule of an origin, ./origin.ts: nothing that reads a
+// transaction), reads nothing of the transaction, and NO FUNCTION OF IT
+// THROWS OR REJECTS: a log that cannot be written, or a word that cannot be
+// posted, is said to the console and the push goes on. What is noted holds no
+// key and no token: the bytes are what is sent to the node in the clear.
+import { saySent } from "./sent-word";
 import { HOST_SIGNED_PENDING_PREFIX } from "./storage-keys";
 
 /** Which of this origin's pushes it was. */
@@ -288,12 +299,19 @@ const write = (name: string, note: Note): boolean => {
 /**
  * A TRANSACTION IS ABOUT TO BE POSTED: noted now, synchronously, before the request. `body`: the signed bytes as the
  * request carries them. `to`: the address posted to (the origin is kept). Returns what `noteAnswered` is given, or
- * undefined where there is nothing to note (no bytes). NEVER THROWS.
+ * undefined where there is nothing to note (no bytes). Where there are bytes, the dock is told first that a
+ * transaction is handed to the network (this file's header). NEVER THROWS.
  */
 export const noteSending = (body: unknown, who: Who, to?: string, now: number = Date.now()): Sent | undefined => {
     try {
         const bytes = toBytes(body);
         if (!bytes || bytes.length === 0) return undefined;
+        // (The word to the dock, before anything of the note: ./sent-word.ts. Whatever it does, the note is made.)
+        try {
+            saySent(who);
+        } catch (e) {
+            complain("the dock could not be told of a push", e);
+        }
         let origin = "";
         try {
             origin = to ? new URL(to, globalThis.location?.href).origin : "";

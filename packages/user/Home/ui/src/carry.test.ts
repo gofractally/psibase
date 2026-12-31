@@ -806,6 +806,26 @@ describe("the supervisor says this device could not sign for the account (`dock-
         carry.back(back("tokens:1:c1", { kind: "dock-key-needed", session: 1, why: "", enter: "rq.A_b~c-9" }));
         expect(keyNeeded).toEqual([{ why: "", app: "tokens" }]);
     });
+    it("THE WORD THAT THIS DEVICE SIGNED IS THE KEY ROUND'S ALONE: it reaches `keyNeeded` once, and the carrier does nothing else with the dock for it (the pulse on the account button has a word of its own, sent-heard.ts: one send, one source)", () => {
+        // (Whatever the carrier is handed, and whatever it might be handed besides: each thing it does with the dock is
+        // kept, by name. `answers`: what only asks the dock something, and does nothing.)
+        const done: string[] = [];
+        const answers: Record<string, () => unknown> = { who: () => "alice", parted: () => false, serves: () => true, asks: () => true };
+        const dock = new Proxy(
+            {},
+            {
+                get:
+                    (_, name) =>
+                    () => (done.push(String(name)), answers[String(name)]?.()),
+            },
+        ) as Parameters<typeof carrier>[0];
+        const carry = carrier(dock);
+        carry.from(1, "tokens", ask("open"));
+        expect(done).toContain("post");
+        done.length = 0;
+        carry.back(back("tokens:1:c1", { kind: "dock-key-needed", session: 1, why: "" }));
+        expect(done.filter((name) => !(name in answers))).toEqual(["keyNeeded"]);
+    });
     it("on a channel no page opened it is dropped", () => {
         const { carry, keyNeeded, told } = made();
         carry.from(1, "tokens", ask("open"));
