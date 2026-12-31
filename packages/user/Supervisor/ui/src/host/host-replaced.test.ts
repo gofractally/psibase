@@ -1425,17 +1425,18 @@ describe("an answer the compiled query cannot read", () => {
 // The host counts, for each app, the subscribe queries it hands to its socket since the person's last moment for
 // that app. EACH HANDING COUNTS ONE, whatever becomes of it (kept, refused, let go of, replaced, lost with a
 // connection that carried it) and whatever the socket does with it (sent at once, sent when a connection opens,
-// replaced or let go of before one opened). ONE THING TAKES ONE OFF AGAIN: a subscription that ends with a
-// connection, or with an attempt at one, and whose query no connection carried (the node was asked nothing for it);
-// never below nought. One that is held counts nothing, and a subscription to the head counts nothing. WITH THE
-// COUNT AT THE FIGURE ONE MORE IS NOT HANDED ON: the app is held as after a refusal, by the same record, the same
-// wait and the same moment, whatever its next ones ask, and its pages are told so in words of their own. A MOMENT OF
-// THE APP SETS THE COUNT TO NOUGHT, inside a wait or not, and NOTHING ELSE DOES: not a clock, not a head, not an
-// answer, not the end of the plugin's instance. What a moment passes on is counted from nought.
+// replaced or let go of before one opened). ONE THING TAKES ONE OFF AGAIN: a subscription whose query no connection
+// carried, where the socket ends its subscriptions together (with a connection, with an attempt at one, or at the
+// node's reset notice on a probe's connection; the node was asked nothing for it); never below nought. One that is
+// held counts nothing, and a subscription to the head counts nothing. WITH THE COUNT AT THE FIGURE ONE MORE IS NOT
+// HANDED ON: the app is held as after a refusal, by the same record, the same wait and the same moment, whatever its
+// next ones ask, and its pages are told so in words of their own. A MOMENT OF THE APP SETS THE COUNT TO NOUGHT,
+// inside a wait or not, and NOTHING ELSE DOES: not a clock, not a head, not an answer, not the end of the plugin's
+// instance. What a moment passes on is counted from nought.
 //
 // So every way a plugin has of having the node asked again and again with nobody acting ends at the figure; a node
-// that cannot be reached holds nobody; and a plugin that opens its one subscription anew a few times as its page
-// opens is nowhere near the figure.
+// that cannot be reached holds no plugin that subscribes again once at each attempt that fails; and a plugin that
+// opens its one subscription anew a few times as its page opens is nowhere near the figure.
 //
 // EVERY TEST NAMES THE FIGURE BY THE CONSTANT. One test holds the constant to the file the figure is written in.
 describe("an app's subscribes that are handed to the socket with no moment of the person's in between", () => {
@@ -1444,6 +1445,8 @@ describe("an app's subscribes that are handed to the socket with no moment of th
     const REPLACED = "host: replaced by a newer subscription";
     /** What an attempt at a connection, or a connection, ends with where the test has it dropped. */
     const GONE = { code: 1006, reason: "gone" };
+    /** What a subscription ends with at that close. */
+    const LOST = "lost: the connection dropped (1006 gone)";
     /** The plugin of `app` opens its one subscription anew, wider: its `n`th query. (Each takes the place of the one before at the socket.) */
     const widens = (h: Made, n: number, app = APP) => h.call("subscribe", ask(`{ markets part${n} }`), app);
     /** It does so `times` times IN ONE TURN, from its `from`th query on: those calls. */
@@ -1835,6 +1838,21 @@ describe("an app's subscribes that are handed to the socket with no moment of th
         await h.pass(10_000);
         await h.up();
         expect([inThatTurn, h.asked()]).toEqual([[[1, 0, 0, 0], 1, [5], [], "none", ["lost: no network"], ["lost: no network"]], [1, 2, 5]]);
+    });
+
+    it("A PLUGIN THAT TRAPS ON HEARING THAT ITS SUBSCRIPTION ENDED DOES NOT KEEP THE APP AFTER IT FROM BEING TOLD: two apps have one subscribe each listed while the connection is being made, the attempt fails, and the first app's plugin traps on hearing of it. The second app's call is failed too, and its one is taken off its count as the first one's is; the page is told that the connection is lost, the throw comes up, and the socket makes its next attempt", async () => {
+        const h = made();
+        const view = await h.page();
+        const first = h.call("subscribe", LIST);
+        const second = h.call("subscribe", LIST, OTHER);
+        h.plugin.heard = (reply) => {
+            if (reply.id === first && reply.method === "error") throw new Error("the plugin's module trapped");
+        };
+        const listed = [handed(h), handed(h, OTHER)];
+        expect(() => h.sockets[0].onclose!(GONE)).toThrow("the plugin's module trapped");
+        const told = [handed(h), handed(h, OTHER), followed(h), answersOf(h, second), view.states().at(-1)];
+        await h.pass(10_000);
+        expect([listed, told, h.sockets.length]).toEqual([[1, 1], [0, 0, [], [LOST], `stale: ${LOST}`], 2]);
     });
 
     it.each([

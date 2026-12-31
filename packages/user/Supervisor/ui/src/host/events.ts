@@ -144,7 +144,7 @@
 //     page refused and a kept connection's 1012, or one that could not be
 //     made): the next one, after a pause that grows to 10 s. A connection
 //     that was lost is being made again; it is no poll of a node that said
-//     no.
+//     no. ONE SUCH TIMER AT A TIME: a drop while one is set sets no second.
 //   - after THE TOKEN'S END: none; unless the holder did not ask, then the
 //     pause of a drop.
 //   - after THE PAGE REFUSED: none, and none that was set before makes a
@@ -295,9 +295,11 @@ export type EventSocketHandlers = {
     /** `time`: the block's, seconds since 1970, as the node said it with the events. */
     events(sub: number, block: number, time: number, bodies: Uint8Array[]): void;
     /**
-     * The subscription is over; `reason` is a failure with a kind. `unsent`: it ends with a connection, or with an
-     * attempt at one, and its query was sent on none. Never said of one that ends another way (another took its
-     * place; the node no longer keeps its blocks), sent or not.
+     * The subscription is over; `reason` is a failure with a kind. `unsent`: its query was sent on no connection,
+     * and it ends where the subscriptions are ended together: with a connection, with an attempt at one, or AT THE
+     * NODE'S RESET NOTICE ON A PROBE'S CONNECTION (a probe holds the queries back; no connection and no attempt ends
+     * there). Never said of one that ends another way (another took its place; the node no longer keeps its
+     * blocks), sent or not.
      */
     ended(sub: number, reason: string, unsent: boolean): void;
     /**
@@ -375,6 +377,12 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
     let probing = false;
     /** Counts the probes scheduled: a timer that is not the last one scheduled does nothing. */
     let probes = 0;
+    /**
+     * A DROP'S RETRY IS SET AND HAS NOT RUN (`lost`). While it is so, another drop sets none: two attempts can fail
+     * in one turn (the making of each throws), and with two timers the later one's connection takes the place of the
+     * earlier one's, which nothing closes.
+     */
+    let retrying = false;
     /**
      * WHAT THE NODE WAS ASKED AND DID NOT KEEP, by service (the last query a service): every query sent on a
      * connection the node had not said is subscribed, and whatever a close for having no place ended (sent or not,
@@ -457,10 +465,23 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
     // may ask again in the same turn (a plugin may ask again at once), and what it asks then is of the
     // next connection, not of the list being ended. Each is told whether its query was sent on any connection: one
     // that was only listed, while nothing was open or a probe held it back, ends here `unsent`.
+    // EVERY ONE IS TOLD, WHATEVER THE TELLING OF ANOTHER THROWS (whoever is told carries out its plugin's turn, which
+    // can throw): the first throw is kept, and comes up once all were told. WHOEVER CALLS THIS DOES WHAT FOLLOWS THE
+    // ENDING IN A `finally`: it is done whatever comes up here, and the throw comes up after it. A STEP OF WHAT
+    // FOLLOWS THAT THROWS ITSELF (the state's telling, the holder's answer, the making of the next connection) is not
+    // carried past: its throw comes up in the kept one's place, and the rest of what follows is not done.
     const endAll = (reason: string) => {
         const ending = [...wanted];
         wanted.clear();
-        for (const [sub, want] of ending) on.ended(sub, reason, !want.sent);
+        const thrown: unknown[] = [];
+        for (const [sub, want] of ending) {
+            try {
+                on.ended(sub, reason, !want.sent);
+            } catch (error) {
+                thrown.push(error);
+            }
+        }
+        if (thrown.length > 0) throw thrown[0];
     };
 
     // THE NEXT PROBE of a node that has no place: one bare connection, 30 to 60 s on. Each one scheduled takes the
@@ -501,18 +522,33 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
             const told = noPlace?.reason === reason;
             noPlace = { at: deps.now(), reason };
             for (const want of wanted.values()) asked.set(want.service, want);
-            endAll(reason);
-            if (!told) on.state({ status: "not live", reason });
-            scheduleProbe();
+            try {
+                endAll(reason);
+            } finally {
+                if (!told) on.state({ status: "not live", reason });
+                scheduleProbe();
+            }
             return;
         }
         // A LOST CONNECTION is made again, after a pause that grows: that is no poll of a node that said no.
         noPlace = undefined;
         asked.clear();
-        endAll(reason);
-        failures += 1;
-        on.state({ status: "stale", reason });
-        deps.setTimeout(connect, pause());
+        try {
+            endAll(reason);
+        } finally {
+            // (THE NEXT ATTEMPT AFTER A LOST CONNECTION IS SCHEDULED HERE AND NOWHERE ELSE: a subscribe only lists
+            // then, and a moment asks only a node that said it has no place.)
+            failures += 1;
+            on.state({ status: "stale", reason });
+            // (ONE RETRY AT A TIME: the one that is set makes the next attempt for this drop too.)
+            if (!retrying) {
+                retrying = true;
+                deps.setTimeout(() => {
+                    retrying = false;
+                    connect();
+                }, pause());
+            }
+        }
     };
 
     /**
@@ -530,19 +566,23 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
         // subscribe again in the same turn, and what it asks then is held for the next connection.)
         noPlace = undefined;
         asked.clear();
-        endAll(SIGN_IN_REFUSED);
-        on.state({ status: "stale", reason: SIGN_IN_REFUSED });
-        // THE HOLDER IS TOLD, once for this close. (Noted first that the next connection is `reconnect`'s: the
-        // holder may know another token already, and say so from inside this call.)
-        tokenAwaited = true;
-        const asks = on.refused?.() === true;
-        // It has the token asked for: nothing is scheduled. (Or a connection was made, or the socket stopped,
-        // from inside that call: nothing is left to do either.)
-        if (asks || !tokenAwaited || stopped) return;
-        // NOBODY ASKS FOR THE TOKEN NOW: the connection is made again after the pause of a drop.
-        tokenAwaited = false;
-        failures += 1;
-        deps.setTimeout(connect, pause());
+        try {
+            endAll(SIGN_IN_REFUSED);
+        } finally {
+            on.state({ status: "stale", reason: SIGN_IN_REFUSED });
+            // THE HOLDER IS TOLD, once for this close. (Noted first that the next connection is `reconnect`'s: the
+            // holder may know another token already, and say so from inside this call.)
+            tokenAwaited = true;
+            const asks = on.refused?.() === true;
+            // It has the token asked for: nothing is scheduled. (Or a connection was made, or the socket stopped,
+            // from inside that call: nothing is left to do either.) NOBODY ASKS FOR THE TOKEN NOW: the connection is
+            // made again after the pause of a drop.
+            if (!asks && tokenAwaited && !stopped) {
+                tokenAwaited = false;
+                failures += 1;
+                deps.setTimeout(connect, pause());
+            }
+        }
     };
 
     /**
@@ -561,8 +601,11 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
         // (The number and the node's words: for whoever reads the console, and for no page and no plugin.)
         const close = `${CLOSE_BETWEEN_HOSTS} ${text}`.trim();
         console.warn(`Supervisor: the node closed the event socket for what this page may ask (${close}): it is not made again`);
-        endAll(NO_LIVE_UPDATES);
-        on.state({ status: "not live", reason: NO_LIVE_UPDATES });
+        try {
+            endAll(NO_LIVE_UPDATES);
+        } finally {
+            on.state({ status: "not live", reason: NO_LIVE_UPDATES });
+        }
     };
 
     /**
@@ -578,8 +621,11 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
         notHeard();
         // As at the node's reset notice: the holder first, once, then the subscriptions. (The close names no block.)
         on.reset?.(0);
-        endAll(failure("reset", "the chain switched forks"));
-        if (!socket) connect();
+        try {
+            endAll(failure("reset", "the chain switched forks"));
+        } finally {
+            if (!socket) connect();
+        }
     };
 
     const received = (data: ArrayBuffer) => {
@@ -592,14 +638,19 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
             // the Supervisor are of one release, so this is a node that is not this Supervisor's: the
             // connection is closed, every subscription ends with the reason, and the state says "not live".
             const mine = socket;
-            lost(
-                failure(
-                    "host",
-                    `the node sent a message this page's software cannot read (${error instanceof Error ? error.message : String(error)}): they are different versions. Reload the page; if this stays, the node needs updating. What is shown is not live.`,
-                ),
-                true,
-            );
-            mine?.close();
+            try {
+                lost(
+                    failure(
+                        "host",
+                        `the node sent a message this page's software cannot read (${error instanceof Error ? error.message : String(error)}): they are different versions. Reload the page; if this stays, the node needs updating. What is shown is not live.`,
+                    ),
+                    true,
+                );
+            } finally {
+                // (Closed whatever the ending of the subscriptions throws: it is this socket's no longer, and nothing
+                // else closes it.)
+                mine?.close();
+            }
             return;
         }
         switch (message.type) {
@@ -892,9 +943,12 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
             open = false;
             live = false;
             notHeard();
-            endAll(failure("lost", why));
-            // (Whoever was told may have asked something new in the same turn, which at a node with no place connects by itself.)
-            if (!socket) connect();
+            try {
+                endAll(failure("lost", why));
+            } finally {
+                // (Whoever was told may have asked something new in the same turn, which at a node with no place connects by itself.)
+                if (!socket) connect();
+            }
         },
         /**
          * A PERSON'S MOMENT, said by whoever holds this socket (host.ts). Where the node's last word was that it

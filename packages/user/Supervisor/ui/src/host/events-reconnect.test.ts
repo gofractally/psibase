@@ -7,9 +7,12 @@
 // until the node says it is subscribed; and the node is asked its queries
 // again at a person's moment only (`moment`), not sooner than the floor
 // after it last said so.
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { NO_PLACE_FLOOR_MS, type SocketLike, type SocketState, createEventSocket } from "./events";
+import { NO_LIVE_UPDATES, SIGN_IN_REFUSED } from "./failure";
+import { CLOSE_BETWEEN_HOSTS, CLOSE_BRANCH_SWITCHED } from "../socket-closes";
+import { CLOSE_TOKEN_ENDED } from "../token-ended";
 
 type Fake = SocketLike & { sent: any[]; closed: boolean };
 
@@ -28,8 +31,11 @@ const setup = () => {
     const spread = { value: 0.5 };
     /** Whether a connection can be made at all. */
     const network = { down: false };
-    /** What whoever is told of an ended subscription does in the same turn. */
-    const then: { onEnded?: (sub: number) => void } = {};
+    /**
+     * What whoever is told of an ended subscription does in the same turn; and what the holder answers where it is
+     * told that the node no longer takes the token (true: it has the token asked for again).
+     */
+    const then: { onEnded?: (sub: number) => void; onRefused?: () => boolean } = {};
     /** What the played bytes of a message stand for; bytes that stand for nothing are the node's word that the socket is subscribed. */
     const messages = new WeakMap<object, unknown>();
     const socket = createEventSocket(
@@ -68,6 +74,7 @@ const setup = () => {
                 if (never) unsent.push(sub);
                 then.onEnded?.(sub);
             },
+            refused: () => then.onRefused?.(),
         },
     );
     /** A connection that is open and that the node said is subscribed: the socket is live. */
@@ -779,6 +786,22 @@ describe("the event socket at a node that has no place (it answers, then closes 
         expect(s.states).toEqual(NOT_LIVE);
     });
 
+    it("the same turn where no connection can be made: TWO ATTEMPTS FAIL IN IT (the new query's, and the one for the new token), and ONE retry is set, with the pause after a first failure; when it runs and its attempt fails too, the next one is set, with the pause after a third", () => {
+        const s = setup();
+        s.turnedAway();
+        s.socket.subscribe(2, "tokens", "{ q }");
+        s.clock.now += NO_PLACE_FLOOR_MS;
+        s.socket.moment();
+        s.made[1].onopen!({});
+        s.then.onEnded = (sub) => sub === 2 && s.socket.subscribe(3, "symbol", "{ q }");
+        s.network.down = true;
+        s.socket.reconnect("the sign-in was renewed");
+        // (The first timer is the probe's, set at the node's close.)
+        expect(s.pauses()).toEqual([PROBE, 1000]);
+        s.timers[1].run();
+        expect(s.pauses()).toEqual([PROBE, 1000, 4000]);
+    });
+
     it("after `stop` neither a moment nor a new query makes a connection", () => {
         const s = setup();
         s.turnedAway();
@@ -796,8 +819,9 @@ describe("the event socket at a node that has no place (it answers, then closes 
 const REPLACED = "host: replaced by a newer subscription";
 
 // WHOEVER HOLDS THE SOCKET IS TOLD, WITH THE END OF A SUBSCRIPTION, WHETHER ANY CONNECTION CARRIED ITS QUERY (`ended`,
-// its third word). Said only of one that ends with a connection, or with an attempt at one; one that ends another way
-// is never told so, sent or not.
+// its third word). Said only where the subscriptions are ended together: with a connection, with an attempt at one, or
+// at the node's reset notice on a probe's connection, where no connection and no attempt ends. One that ends another
+// way is never told so, sent or not.
 describe("the end of a subscription says whether no connection carried its query", () => {
     const DROPPED = "lost: the connection dropped (1006 )";
 
@@ -876,5 +900,98 @@ describe("a subscription whose sending throws", () => {
         };
         expect(() => s.socket.subscribe(2, "tokens", "{ other }")).toThrow("the connection is closing");
         expect(s.ended).toEqual([`1 ${REPLACED}`]);
+    });
+});
+
+// WHERE THE SUBSCRIPTIONS ARE ENDED TOGETHER (events.ts `endAll`, and each place that calls it), WHAT WHOEVER IS TOLD
+// OF ONE THROWS SKIPS NOTHING: the others are told, the socket does what it does after the ending, and the first
+// throw comes up after that. (Where a step of what the socket does after the ending throws itself, that throw comes
+// up in the first one's place and the rest of those steps is not done: no case here has such a step throw.)
+describe("whoever is told that a subscription ended throws", () => {
+    const TRAP = "the plugin's module trapped";
+    const DROPPED = "lost: the connection dropped (1006 )";
+    const RESET = "reset: the chain switched forks";
+    afterEach(() => void vi.restoreAllMocks());
+
+    /** Two subscriptions, of two services, on a connection the node said is subscribed; whoever is told that the first ended throws. */
+    const two = () => {
+        const s = setup();
+        s.socket.subscribe(1, "tokens", "{ q }");
+        s.socket.subscribe(2, "symbol", "{ q }");
+        s.live(s.made[0]);
+        s.then.onEnded = (sub) => {
+            if (sub === 1) throw new Error(TRAP);
+        };
+        return s;
+    };
+
+    it("at a lost connection: the second is told, the state is `stale`, and ONE timer is set, with the pause after a first failure; the throw comes up", () => {
+        const s = two();
+        expect(() => s.made[0].onclose!({ code: 1006 })).toThrow(TRAP);
+        expect(s.ended).toEqual([`1 ${DROPPED}`, `2 ${DROPPED}`]);
+        expect([s.states.at(-1), s.pauses()]).toEqual([{ status: "stale", reason: DROPPED }, [1000]]);
+    });
+
+    it("at the node's close for having no place: the second is told, the state is `not live`, and the one probe is scheduled; the throw comes up", () => {
+        const s = two();
+        expect(() => s.made[0].onclose!(FULL)).toThrow(TRAP);
+        expect([s.ended, s.states.at(-1), s.pauses()]).toEqual([[`1 ${NO_PLACE}`, `2 ${NO_PLACE}`], { status: "not live", reason: NO_PLACE }, [PROBE]]);
+    });
+
+    it("at the node's close for the token, where nobody has it asked for again: the second is told, the state is `stale` in the sign-in's words, the holder is told ONCE, and ONE timer is set; the throw comes up", () => {
+        const s = two();
+        let told = 0;
+        s.then.onRefused = () => {
+            told += 1;
+            return false;
+        };
+        expect(() => s.made[0].onclose!({ code: CLOSE_TOKEN_ENDED })).toThrow(TRAP);
+        expect([s.ended, s.states.at(-1), told, s.pauses()]).toEqual([[`1 ${SIGN_IN_REFUSED}`, `2 ${SIGN_IN_REFUSED}`], { status: "stale", reason: SIGN_IN_REFUSED }, 1, [1000]]);
+    });
+
+    it("at the node's close for the token, where the holder has it asked for again: the holder is told ONCE and NO timer is set, and the connection is made when the token is renewed; the throw comes up", () => {
+        const s = two();
+        let told = 0;
+        s.then.onRefused = () => {
+            told += 1;
+            return true;
+        };
+        expect(() => s.made[0].onclose!({ code: CLOSE_TOKEN_ENDED })).toThrow(TRAP);
+        const after = [told, s.pauses(), s.made.length];
+        s.socket.reconnect("the sign-in was renewed");
+        expect([after, s.made.length]).toEqual([[1, [], 1], 2]);
+    });
+
+    it("at the node's close for what the page may ask: the second is told, and the state is `not live`; the throw comes up", () => {
+        // (The number and the node's words go to the console: kept quiet here.)
+        vi.spyOn(console, "warn").mockImplementation(() => undefined);
+        const s = two();
+        expect(() => s.made[0].onclose!({ code: CLOSE_BETWEEN_HOSTS, reason: "another host" })).toThrow(TRAP);
+        expect([s.ended, s.states.at(-1)]).toEqual([[`1 ${NO_LIVE_UPDATES}`, `2 ${NO_LIVE_UPDATES}`], { status: "not live", reason: NO_LIVE_UPDATES }]);
+    });
+
+    it("at the node's close because the chain goes on from another branch: the second is told, and the connection that follows is made in that turn; the throw comes up", () => {
+        const s = two();
+        expect(() => s.made[0].onclose!({ code: CLOSE_BRANCH_SWITCHED })).toThrow(TRAP);
+        expect([s.ended, s.made.length, s.states.at(-1)]).toEqual([[`1 ${RESET}`, `2 ${RESET}`], 2, { status: "connecting" }]);
+    });
+
+    it("where the sign-in is renewed: the second is told, and the connection that says the new token is made in that turn; the throw comes up", () => {
+        const s = two();
+        expect(() => s.socket.reconnect("the sign-in was renewed")).toThrow(TRAP);
+        expect([s.ended, s.made.length, s.states.at(-1)]).toEqual([["1 lost: the sign-in was renewed", "2 lost: the sign-in was renewed"], 2, { status: "connecting" }]);
+    });
+
+    it("at the node's reset notice: every later one is told; and where two of those told throw, the first one's throw is the one that comes up", () => {
+        const s = setup();
+        s.socket.subscribe(1, "tokens", "{ q }");
+        s.socket.subscribe(2, "symbol", "{ q }");
+        s.socket.subscribe(3, "nft", "{ q }");
+        s.live(s.made[0]);
+        s.then.onEnded = (sub) => {
+            if (sub < 3) throw new Error(`trap ${sub}`);
+        };
+        expect(() => s.say(s.made[0], { type: "reset", block: 5 })).toThrow("trap 1");
+        expect(s.ended).toEqual([`1 ${RESET}`, `2 ${RESET}`, `3 ${RESET}`]);
     });
 });
