@@ -672,6 +672,11 @@ pub mod service {
     // account's number moves: `codeChanged`). After each of them every
     // bit the primary gave stands, and a sub-account goes on acting as
     // it. No rule is here for it; the primary's `signOut` ends every bit.
+    // NOR DOES TAKING AN OWNER END A BIT (`claimOwner`, `newOwned`: the
+    // owner's row is written, and no number moves). And nothing marks a
+    // bit as given through the owner's entry: whoever controls the account
+    // ends it, the owner by `signOut`, `setAuthServ` or `setActAs` with
+    // `false` sent through the entry.
     //
     // Called after the primary's own row is written, by every write that
     // moves a number; a sub-account's own move ends nothing of its
@@ -1020,7 +1025,7 @@ pub mod service {
         let primary = child.base();
         check(get_sender() == primary, ONLY_PRIMARY);
         let rows = AccountTable::read_write();
-        let Some(owner) = rows.get_index_pk().get(&primary) else {
+        let Some(primary_row) = rows.get_index_pk().get(&primary) else {
             abort_message(UNKNOWN_PRIMARY)
         };
         let Some(mut row) = rows.get_index_pk().get(&child) else {
@@ -1034,7 +1039,7 @@ pub mod service {
             return;
         }
         let moved = if enabled {
-            check((owner.state | row.state) & HELD == 0, NOT_AVAILABLE);
+            check((primary_row.state | row.state) & HELD == 0, NOT_AVAILABLE);
             check(
                 AuthWrapper::call_to(row.authService).canActAsSys(child, primary),
                 NOT_SUPPORTED,
