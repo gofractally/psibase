@@ -86,7 +86,8 @@ describe("a page's live query at the supervisor's frame (frame.ts)", () => {
         const told = shop.got.at(-1)!;
         expect(told.to).toBe(`https://shop.${NETWORK}`);
         expect(told.message).toEqual({ type: CLIENT_PLUGIN_MESSAGE, channel: "c", payload: { kind: "live", id: 5, block: 4, pending: false, followed: false, answer: new Uint8Array([9, 0xff, 0]) } });
-        expect(told.message.payload.answer).toBeInstanceOf(Uint8Array);
+        // (THE ARRAY THE HOST SENT, not a copy of it: the buffer handed over below is that array's.)
+        expect(told.message.payload.answer).toBe(answer);
         // (THAT buffer and no other: `toEqual` finds any two ArrayBuffers equal.)
         expect(told.transfer.map((handed) => handed === answer.buffer)).toEqual([true]);
         // The end's words go on as they are.

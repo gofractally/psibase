@@ -85,7 +85,8 @@ describe("the byte values of a page's call through the dock", () => {
         expect(told[0].page).toBe(1);
         expect(told[0].message).toEqual({ type: MESSAGE, channel: "c1", payload });
         expect((told[0].message.payload.beside as typeof beside).bytes[0]).toBe(first);
-        expect(told[0].transfer).toEqual([first.buffer, beside.bytes[1].buffer]);
+        // (THOSE buffers and no others, each in its place: `toEqual` finds any two ArrayBuffers equal.)
+        expect(told[0].transfer?.map((handed, at) => handed === beside.bytes[at].buffer)).toEqual([true, true]);
         carry.back(back("profiles:1:c1", { kind: "reply", id: 5, ok: true, json: "1" }));
         expect(told[1].message.payload).toEqual({ kind: "reply", id: 5, ok: true, json: "1" });
         expect(told[1].transfer).toBeUndefined();
