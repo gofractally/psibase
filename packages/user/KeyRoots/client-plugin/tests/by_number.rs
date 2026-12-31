@@ -20,7 +20,7 @@
 
 use key_roots_client_api::{
     account_text, changed, fingerprint, first_contact_key, key_kind, key_state, state, Changed,
-    ChangedKeys, ChangedSeen, Entry, KeyOf, Remembered, MAX_REMEMBERED_BY_APP, NO_APP,
+    ChangedKeys, ChangedSeen, Entry, KeyOf, Remembered, MAX_REMEMBERED_BY_APP, NO_APP, SERVICE,
 };
 use key_roots_client_plugin::__dispatcher as plugin;
 use psibase::AccountNumber;
@@ -1165,10 +1165,11 @@ fn nobody_signed_in_is_said_before_the_host_is_asked_for_a_name() {
 }
 
 #[test]
-fn nobody_signed_in_is_said_before_a_text_of_the_call_is_read() {
+fn nobody_signed_in_is_said_before_a_text_of_the_call_is_read_to_its_number_at_the_edge() {
     let mut host = Host::start_as("");
-    // A TEXT THAT IS NO ACCOUNT'S (with somebody signed in it is refused as that), handed to the app's two calls
-    // with nobody signed in: each says that nobody is signed in, and nothing of the text.
+    // A TEXT THAT IS NO ACCOUNT'S (with somebody signed in it is refused as that, at the call's edge), handed to the
+    // app's two calls with nobody signed in, by the app's own plugin about its own app: each says that nobody is
+    // signed in, and nothing of the text. (The APP'S text was read before: who may ask comes first, the next case.)
     let said = [
         host.key_of("Not A Name").map(|_| ()).unwrap_err(),
         host.review_key("Not A Name").map(|_| ()).unwrap_err(),
@@ -1176,6 +1177,62 @@ fn nobody_signed_in_is_said_before_a_text_of_the_call_is_read() {
     assert!(
         said.iter().all(|words| words.starts_with("not-signed-in")),
         "{said:?}"
+    );
+}
+
+#[test]
+fn a_plugin_that_names_another_app_is_told_who_may_ask_with_nobody_signed_in_too() {
+    let mut host = Host::start_as("");
+    // AN APP'S PLUGIN THAT NAMES ANOTHER APP, with nobody signed in, in the two calls that answer an app about its
+    // own app.
+    let named = ("bob".to_string(), "chat".to_string());
+    let said = [
+        host.call::<_, KeyOf>(APP, "key_of", named.clone())
+            .map(|_| ()),
+        host.call::<_, bool>(APP, "review_key", named).map(|_| ()),
+    ];
+    // EACH IS TOLD THAT THE APP MUST BE ITS OWN, in the words it is told with somebody signed in, and not that
+    // nobody is signed in: who may ask is said first.
+    assert_eq!(
+        said,
+        [(); 2].map(|_| Err(
+            "an app's plugin is answered for its own app: the app is the one whose plugin calls"
+                .to_string()
+        ))
+    );
+}
+
+#[test]
+fn key_reply_says_who_may_ask_before_it_says_that_nobody_is_signed_in() {
+    let mut host = Host::start_as("");
+    // (Neither an ask nor an answer is handed over.)
+    let none = None::<Vec<u8>>;
+    // AN APP'S PLUGIN THAT NAMES ANOTHER APP, with nobody signed in.
+    let handed = (
+        "bob".to_string(),
+        "chat".to_string(),
+        none.clone(),
+        none.clone(),
+    );
+    let another: Result<Option<Vec<u8>>, String> = host.call(APP, "key_reply", handed);
+    // AND NAMING ITS OWN APP, with a text in the account's place that is no account's (with somebody signed in the
+    // call is refused for the text).
+    let handed = (
+        "Not A Name".to_string(),
+        APP.to_string(),
+        none.clone(),
+        none,
+    );
+    let own: Result<Option<Vec<u8>>, String> = host.call(APP, "key_reply", handed);
+    // THE FIRST IS TOLD THAT THE APP MUST BE ITS OWN, in the words it is told with somebody signed in: who may ask
+    // is said first. THE SECOND IS TOLD THAT NOBODY IS SIGNED IN, and nothing of the text: that is said before
+    // the account's text is read.
+    assert_eq!(
+        (another, own.map_err(|words| words.starts_with("not-signed-in"))),
+        (
+            Err("an app hands over what came in its own messages: the app is the one whose plugin calls".to_string()),
+            Err(true)
+        )
     );
 }
 
@@ -1792,6 +1849,45 @@ fn the_directorys_own_view_asking_about_an_app_is_given_no_ask() {
     assert_eq!(
         (said.state, said.kind, said.ask, host.asks.len()),
         (key_state::KEY, key_kind::FIRST_CONTACT, None, 0)
+    );
+}
+
+#[test]
+fn the_directorys_own_view_is_given_no_ask_about_its_own_app_either() {
+    let first = published(0);
+    let mut host = Host::start();
+    host.account("bob", &first);
+    // THE PANEL has asked about bob in an app before: this device uses his key, and that is counted under the
+    // directory, whose view asked.
+    let _: KeyOf = host
+        .call(PANEL, "key_of", ("bob".to_string(), APP.to_string()))
+        .unwrap();
+    let before = host.store.clone();
+    // NOW IT ASKS ABOUT HIM IN THE APP `key-roots`, the directory's own. The answer is the first-contact child
+    // there too (the directory holds no row of bob's under that name).
+    let said: KeyOf = host
+        .call(PANEL, "key_of", ("bob".to_string(), SERVICE.to_string()))
+        .unwrap();
+    // AND NO ASK, though the app it names is the one its own asks are counted under: the view is no app's plugin,
+    // whatever app it names. The vault was asked for none; AND THE DEVICE HOLDS WHAT IT HELD: no ask was written,
+    // and the count kept under `key-roots` is what it was.
+    assert_eq!(
+        (
+            said.state,
+            said.kind,
+            said.key,
+            said.ask,
+            host.asks.len(),
+            &host.store
+        ),
+        (
+            key_state::KEY,
+            key_kind::FIRST_CONTACT,
+            plain(&first, SERVICE),
+            None,
+            0,
+            &before
+        )
     );
 }
 
