@@ -590,6 +590,71 @@ same call is asked when a terminal is there). A subscription's end has one too:
 asked again (30 to 60 s, spread) is psicl's, for every plugin; a plugin
 subscribes again at once and is answered when the node can be asked.
 
+## How a command's run ends
+
+A command (`psicl call`, `psicl <app> <command>`) that waits for its
+plugin while a subscription of its own is on hold, with nothing on its way
+that could bring the answer, ends at once in a failure of the kind
+`not-live` (`not-live: updates of <app> are on hold …`).
+
+The run's exit status says what is known of the transactions that were
+sent while the command ran:
+
+- `0`: the command was answered.
+- `1`: the command failed; no transaction sent while it ran is known to
+  be applied, and none has an outcome that is not known.
+- `3`: the command failed, and a transaction sent while it ran (by the
+  command, or by a plugin of its own accord) was applied. Its block is
+  said (`psicl: applied in block N`; of one a plugin sent of its own
+  accord the line names the app) and written down for the next command,
+  as after a success.
+- `4`: the command failed, and the outcome of a transaction sent while it
+  ran is not known; none is known to be applied. Look before sending it
+  again.
+
+Where one was applied and the outcome of another is not known the status
+is `3` and both are said. A transaction that another view's request sent
+never counts. Whatever the failure was (the end at the hold, the plugin's
+own failure, the request's time), the status is by this rule. `2` is no
+command's: a line psicl does not take as its own, or a sign-in that no
+browser reached in time.
+
+In `psicl session` the `error` line of a `call` says the same of the
+transactions sent while that call ran, beside `error`:
+`"transaction":"applied","block":N` where one was applied, and
+`"transaction":"unknown-outcome"` where none is known to be applied and
+the outcome of one is not known. An `ok` line says neither.
+
+`psicl send` ends by this rule too, by the transactions that were sent
+while it ran on the network it leaves from. A send that fails ends `1`,
+`3` or `4` and its run says the same lines. That is so whether it fails
+in words of its own or after "Sent …", where the transfer was not
+delivered on the other network although an account is signed in there,
+or its number could not be read, or nobody is signed in there and no
+link could be made for it: that one ends `3`, since the send was
+applied. Where the delivery's call was refused on the other network, the
+send's line says "It was not received on …" only where no transaction
+that was sent there while it ran is known to be applied and none has an
+outcome that is not known (where that call ended at the hold: "No answer
+came on …, so it waits there."). Where one was applied there, or the
+outcome of one is not known, the line says that it is not known whether
+the transfer was received there. Each of these ends `3`. Where a call
+the delivery makes before that one ended at the hold, the line says that
+no answer came ("No answer came on this network, so it waits on …." of
+the network the send leaves from; "No answer came on …, so it waits
+there." of the other) and none of the hold's words: `--details` shows
+them. A refusal of the send itself is said after "Nothing was sent: "
+only where the status is `1`, and in its own words alone otherwise. Where
+that refusal is the end at the hold and the status is `3` or `4`, the
+hold's words are not said (`--details` shows them): the send says "No
+answer came on this network, so the send was not finished from here:
+`psicl bridge` shows under Sent what was sent.", and its run says an
+unknown outcome as after any other failure. A
+send that comes to its end (it arrived; or nobody is signed in on the
+other network, psicl said so before it asked, and the link is printed)
+ends `0` and says none of those lines, and no send writes a block down
+for the next command.
+
 ## JSON (`call`, `session`, `describe --typescript`)
 
 psio's interoperable form: bytes are one string of hex digits, a 64-bit

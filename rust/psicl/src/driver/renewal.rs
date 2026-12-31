@@ -32,8 +32,11 @@
 //!   sign-in screen ([`Driver::sign_in_ended`]).
 //! - THE SIGN-IN COULD NOT BE MADE for another reason (the node was not
 //!   reached, the account's keys could not be read): the plugin is told
-//!   `not-signed-in`, nothing is kept and no screen comes up; the next
-//!   refused request tries again.
+//!   `not-signed-in` and no screen comes up; the next refused read or
+//!   transaction tries again. AN EVENT SOCKET WHOSE CONNECTION WAITED FOR
+//!   IT RESTS, AND A SUBSCRIPTION BEGINS NO SIGN-IN FOR IT until a moment
+//!   of the person's that comes after a wait
+//!   ([`Driver::stopped_for_the_socket`]).
 //! - NOBODY IS SIGNED IN, or the session names no key: there is no sign-in
 //!   of the home's to renew. As before: `not-signed-in`. And where nobody
 //!   is signed in, A SUCCESS THAT CAME WITH THE SIGN IS HANDED ON: the
@@ -77,11 +80,21 @@
 //! without another token IT RESTS: the subscriptions its connection left
 //! unanswered are told as a read is, the screen says "not live". What
 //! moves it then: the session comes to hold another token, or a plugin
-//! subscribes, which goes the road again without a connection. One step
-//! is its own: a connection is not made once more with a token that has no
-//! verdict yet; the close is the verdict. A GUEST'S CONNECTION (nobody is
-//! signed in) gets one new guest's token the same way and under the same
-//! bound, and nobody is led anywhere.
+//! subscribes, which goes the road again without a connection. Two steps
+//! are its own. A connection is not made once more with a token that has
+//! no verdict yet; the close is the verdict. And WHERE A SIGN-IN OF THE
+//! ACCOUNT'S THAT THE CONNECTION WAITED FOR COULD NOT BE MADE, A
+//! SUBSCRIPTION BEGINS NO FURTHER ONE
+//! ([`Driver::stopped_for_the_socket`]): its road ends where it would
+//! come to a sign-in, and what was asked for is told, until a moment of
+//! the person's that comes not sooner than the wait (that of an app's
+//! held subscriptions: 2 s, doubling with each that could not be made, a
+//! minute at most). The next subscription after that moment goes the
+//! whole road again, and so does one that moment passes on. A
+//! GUEST'S CONNECTION (nobody is signed in) gets one new guest's token
+//! the same way and under the same bound, and nobody is led anywhere;
+//! a guest's token that could not be had is asked for again at the next
+//! subscription (no key signs for one).
 //!
 //! A TRANSACTION THE NODE DID NOT TRY FOR WANT OF A SESSION
 //! ([`crate::node::PushAnswer::NoSession`]) goes the road of a refused
@@ -785,15 +798,48 @@ impl Driver {
             .downcast_ref::<QueryRefused>()
             .is_some_and(QueryRefused::of_the_sign_in);
         match (of_the_sign_in, again) {
-            (false, _) => self.done(call.id, Err(told_the_plugin(error))),
+            (false, _) => self.not_answered(&call, told_the_plugin(error)),
             (true, None) => self.not_taken(Sent::Read(call), carried, false),
             (true, Some(Again::TheFiles)) => self.not_taken(Sent::Read(call), carried, true),
             (true, Some(Again::OurOwn)) => {
                 self.did_not_help(carried);
-                self.done(call.id, Err(told_the_plugin(error)))
+                self.not_answered(&call, told_the_plugin(error))
             }
         }
         None
+    }
+
+    /// A REQUEST THE HOST MADE FOR A PLUGIN'S CALL ENDS WITH NO ANSWER, and
+    /// the plugin is told `why` ([`Driver::done`]). Where the call is a
+    /// SUBSCRIPTION (the request was for its service's door), that is a
+    /// subscription that came to nothing: ITS QUERY COULD NOT BE MADE
+    /// READY, in the rule's words (what that is in the browser host is
+    /// said above [`Driver::kept_long`]). Counted ([`Driver::sub_failed`]),
+    /// so the app's next ones are held for a moment of the person's in it:
+    /// a plugin that subscribes again at once does not have the door asked
+    /// for in every turn. ONLY WHERE ITS ASKER STILL WAITS FOR THE CALL: one
+    /// its plugin let go of while the door was asked (or whose asker
+    /// ended) was let go of before any answer, and that counts nothing
+    /// ([`Driver::let_go`]). (What `why` says of the key is the terminals'
+    /// all the same: [`Driver::done`].)
+    fn not_answered(&mut self, call: &HostCall, why: anyhow::Error) {
+        if call.method == "subscribe" && self.broker.is_open(call.id) {
+            self.sub_failed(&call.app);
+        }
+        self.done(call.id, Err(why))
+    }
+
+    /// A CALL IS HELD, AND SO NOT SENT ([`Driver::held_now`]). Where the
+    /// renewal made it again ([`Driver::send_again`]) it kept, by the
+    /// call's number, whose token that send went with ([`Again`]): BUT
+    /// NOTHING WENT. That leaves here, AT THE HOLD. The call is made when
+    /// a moment passes it on, with the token held THEN, as a first send:
+    /// refused for the sign-in, it is renewed for as any first send is
+    /// ([`Driver::answered`]), and says nothing of the token the renewal
+    /// gave. And a held call that ends unmade (its plugin lets go of it,
+    /// its asker ended) leaves nothing behind.
+    pub(super) fn held_unsent(&mut self, call: u64) {
+        self.renewal.again.remove(&call);
     }
 
     /// A PUSHED TRANSACTION HAS THE NODE'S ANSWER ([`Msg::Pushed`]).
@@ -949,15 +995,33 @@ impl Driver {
     }
 
     /// A PLUGIN SUBSCRIBED WHILE THE EVENT SOCKET IS CLOSED FOR THE SIGN-IN.
-    /// No clock ever moves such a socket; this does, on the host's schedule
-    /// for subscriptions: the road is gone again, WITHOUT A CONNECTION, and
-    /// only a road that ends in another token connects. Under the stop,
+    /// No clock ever moves such a socket; this does, and it is called at
+    /// EACH of these:
+    ///   - a subscription to a service's query is given the socket
+    ///     ([`Driver::asks_the_socket`]): one that is held, at the moment
+    ///     that passes it on ([`Driver::pass_on`]); any other, when it is
+    ///     made;
+    ///   - A SUBSCRIPTION TO THE CHAIN'S HEAD IS MADE: that one is never
+    ///     held, and nothing is sent for it, but it wants the socket.
+    /// The road is gone again, WITHOUT A CONNECTION,
+    /// and only a road that ends in another token connects. Under the stop,
     /// and with the key still locked, that is told at once and nothing is
-    /// signed; where the last sign-in could not be made, one is tried.
+    /// signed. And so it is WHERE A SIGN-IN OF THE ACCOUNT'S THAT THE
+    /// CONNECTION WAITED FOR COULD NOT BE MADE: no subscription begins
+    /// another, until a moment of the person's after the wait
+    /// ([`Driver::stopped_for_the_socket`]); after that one is tried.
     pub(super) fn asked_while_closed(&mut self) {
         if let Some(closed) = self.renewal.closed.clone() {
             self.not_taken(Sent::Hello, Some(closed), false)
         }
+    }
+
+    /// Whether THE EVENT SOCKET IS CLOSED FOR THE SIGN-IN, waiting for
+    /// this driver's word ([`Renewal::closed`]), AND A SIGN-IN IS BEING
+    /// MADE for this holder: that word comes of it, or the end of every
+    /// subscription that waits ([`Driver::ended`]).
+    pub(super) fn signs_in_for_the_socket(&self) -> bool {
+        self.renewal.closed.is_some() && self.node.token.renewal(|_, shared| shared.signing)
     }
 
     /// THE SESSION HOLDS ANOTHER TOKEN NOW (this driver just set the
@@ -1100,6 +1164,13 @@ impl Driver {
     /// 8. Otherwise the sign-in is made ([`Driver::renew`]); the read
     ///    waits for it, by its number, and its answer comes as a message
     ///    that carries the number ([`Driver::renewed`]).
+    ///
+    /// ONE END, BETWEEN STEPS 5 AND 6, IS THE SOCKET'S CONNECTION'S ALONE:
+    /// a sign-in of the account's that it waited for could not be made,
+    /// and no moment of the person's came after the wait since
+    /// ([`Driver::stopped_for_the_socket`]). NO SIGN-IN IS BEGUN: what the
+    /// closed connection left unanswered is told, at once, and nobody is
+    /// led anywhere.
     fn not_taken(&mut self, sent: Sent, carried: Option<String>, with_the_files: bool) {
         if self.look_at_session() {
             return self.tell_not_taken(sent);
@@ -1136,6 +1207,12 @@ impl Driver {
                     // A sign-in ended, and this driver's loop has not read
                     // its answer yet: this waits for that answer too.
                     (None, Some(unread)) => return self.waits(unread, sent),
+                    // The connection waited for a sign-in that could not
+                    // be made, and no moment came after the wait: none is
+                    // begun.
+                    (None, None) if refused.hello && self.stopped_for_the_socket() => {
+                        return self.tell_not_taken(sent)
+                    }
                     (None, None) if refused.hello && self.user.is_empty() => by = Some(By::AGuest),
                     (None, None) => match self.way(&carried) {
                         Ok(way) => by = Some(way),
@@ -1148,6 +1225,31 @@ impl Driver {
                 },
             }
         }
+    }
+
+    /// Whether A SIGN-IN OF THE ACCOUNT'S THAT THIS DRIVER'S EVENT SOCKET
+    /// WAITED FOR COULD NOT BE MADE, AND NO MOMENT OF THE PERSON'S CAME
+    /// AFTER THE WAIT SINCE. Then a subscription begins no sign-in for the
+    /// socket ([`Driver::not_taken`]).
+    ///
+    /// IT IS KEPT AS AN APP'S SUBSCRIPTIONS THAT CAME TO NOTHING ARE, in
+    /// the same record under a name of its own
+    /// ([`super::THE_SOCKETS_SIGN_IN`]), and by the same three steps: one
+    /// that could not be made is counted ([`Driver::sub_failed`], in
+    /// [`Driver::renewed`]); while the record is not passed on, this says
+    /// yes ([`Driver::held_now`]); and a moment of any view that comes
+    /// not sooner than the wait passes it on ([`Driver::pass_on`], first
+    /// in [`Driver::moment`]). So the wait is that one's: 2 s after one,
+    /// doubling with each further one that could not be made, a minute at
+    /// most. NO CLOCK ENDS IT, and the moment begins nothing.
+    ///
+    /// THE SOCKET'S ALONE, AND AN ACCOUNT'S ALONE: a read or a transaction
+    /// refused for the sign-in goes its road as before, and so does a
+    /// guest's connection. THE RECORD LEAVES where the socket is told to
+    /// connect ([`Driver::send_again`]): the session came to hold another
+    /// token, and the next that cannot be made is the first again.
+    fn stopped_for_the_socket(&self) -> bool {
+        self.held_now(super::THE_SOCKETS_SIGN_IN, &Default::default())
     }
 
     /// HOW THIS DRIVER WOULD MAKE THE SIGN-IN for what the node refused
@@ -1186,7 +1288,13 @@ impl Driver {
     ///   ([`super::KEY_WAS_REPLACED`]), which leads the terminals to the
     ///   sign-in ([`Driver::done`]);
     /// - not made: each plugin is told that the network no longer takes
-    ///   the sign-in. Nothing is kept: the next refused read tries again.
+    ///   the sign-in. The next refused read tries again. Where this
+    ///   driver's event socket waited for it, and somebody is signed in,
+    ///   it is counted for the socket, ONCE FOR THE SIGN-IN however many
+    ///   subscriptions waited for it
+    ///   ([`Driver::stopped_for_the_socket`]): a subscription begins no
+    ///   further sign-in for it until a moment of the person's after the
+    ///   wait.
     pub(super) fn renewed(&mut self, number: u64, outcome: Renewed) {
         let (waiting, left) = std::mem::take(&mut self.renewal.waiting)
             .into_iter()
@@ -1215,6 +1323,15 @@ impl Driver {
                     "{}: the sign-in the network no longer takes was not renewed: {why}",
                     self.user
                 ));
+                // ONE SIGN-IN THAT COULD NOT BE MADE IS COUNTED ONCE for the
+                // socket, however many subscriptions waited for it: each
+                // one that wanted the socket while it was made waits here.
+                // (Not a guest's connection: no key signs for a guest's
+                // token, and its road is as it was.)
+                let for_the_socket = waiting.iter().any(|(_, sent)| matches!(sent, Sent::Hello));
+                if for_the_socket && !self.user.is_empty() {
+                    self.sub_failed(super::THE_SOCKETS_SIGN_IN);
+                }
                 for (_, sent) in waiting {
                     self.tell_not_taken(sent);
                 }
@@ -1261,10 +1378,13 @@ impl Driver {
             }
             // Only a socket that is closed is told to connect: whatever saw
             // the other token first told it, and its connection may have
-            // had the node's answer since.
+            // had the node's answer since. (And what was counted of
+            // sign-ins for it that could not be made leaves:
+            // [`Driver::stopped_for_the_socket`].)
             Sent::Hello => {
                 if self.renewal.closed.take().is_some() {
                     self.renewal.hello = Some(how);
+                    self.failed_subs.remove(super::THE_SOCKETS_SIGN_IN);
                     let _ = self.events_socket().send(events::Command::Connect);
                 }
             }
@@ -1302,15 +1422,23 @@ impl Driver {
     /// background, its person is told there, once.
     /// A QUERY ON THE EVENT SOCKET: its subscription is over, as one the
     /// node refused is: the socket is told to let go of it, and the app's
-    /// next subscription is held back on the host's schedule
-    /// ([`super::retry_after`]). Where its plugin let go of it meanwhile,
+    /// next subscriptions are held for a moment of the person's in it
+    /// ([`Driver::held_now`]). Where its plugin let go of it meanwhile,
     /// all that was done then and nobody holds the call: what `why` says
     /// of the key is the terminals' all the same, as at a read
     /// ([`Driver::done`]).
+    /// A READ: the call is over; and where the call is a subscription
+    /// whose door was asked, so is that subscription
+    /// ([`Driver::not_answered`]).
     fn ended(&mut self, sent: Sent, why: anyhow::Error) {
         match sent {
-            Sent::Read(call) => self.done(call.id, Err(why)),
-            Sent::Push(signed, _) => self.transaction_ended(signed.id, Err(why)),
+            Sent::Read(call) => self.not_answered(&call, why),
+            // (The node did not try it: for the command that runs it is
+            // known not to be applied, [`Driver::known`].)
+            Sent::Push(signed, _) => {
+                self.sent_meanwhile.ended(signed.id, None, false);
+                self.transaction_ended(signed.id, Err(why))
+            }
             Sent::Query { sub, call, .. } => {
                 if let Some(entry) = self.subs.remove(&sub) {
                     if let Some(socket) = &self.socket {
@@ -1845,13 +1973,14 @@ mod tests {
     use super::*;
     use crate::checker::tests::{is_record_asked, record_answer};
     use crate::checkers::tests::{checkers_answer, the_standard_checkers, CHECKERS_LINE};
+    use crate::driver::status;
     use crate::driver::tests::{
-        a_driver, a_driver_at, alice_can_sign, asks_host, has_a_locked_key, the_users_record,
-        the_view_asks, OwnHome,
+        a_driver, a_driver_at, alice_can_sign, asks_host, error_stream, has_a_locked_key,
+        the_users_record, the_view_asks, OwnHome,
     };
     use crate::node::tests::{
-        a_root, a_signing_head, applied_with, body_of, head_answer, node_holding_back, FarEnd,
-        HeldBack, HEAD_LINE, HELD_BACK,
+        a_root, a_signing_head, applied_with, body_of, head_answer, node_at_a_unix_socket,
+        node_holding_back, FarEnd, HeldBack, HEAD_LINE, HELD_BACK,
     };
     use crate::views::tests::Fake;
     use psibase_client_plugin::envelope::{CANCEL, ERROR};
@@ -2261,6 +2390,18 @@ mod tests {
         sign_in: SignIn,
         takes: Takes,
     ) -> (Node, Played) {
+        such_a_node(None, record, sign_in, takes).await
+    }
+
+    /// [`a_node_that_no_longer_takes_the_token`], LISTENING WHERE `at`
+    /// SAYS: on a unix socket at that path, binding no port
+    /// ([`node_at_a_unix_socket`]); none: on a port of its own.
+    async fn such_a_node(
+        at: Option<&std::path::Path>,
+        record: Vec<u8>,
+        sign_in: SignIn,
+        takes: Takes,
+    ) -> (Node, Played) {
         let given = AtomicUsize::new(0);
         let (sockets, came) = tokio::sync::mpsc::unbounded_channel();
         let (holds, held) = tokio::sync::mpsc::unbounded_channel();
@@ -2346,7 +2487,10 @@ mod tests {
                 ("404 Not Found", String::new(), Vec::new())
             }
         };
-        let (node, lines, requests) = node_holding_back(play, Some(sockets), Some(holds)).await;
+        let (node, lines, requests) = match at {
+            Some(path) => node_at_a_unix_socket(path, play, Some(sockets), Some(holds)),
+            None => node_holding_back(play, Some(sockets), Some(holds)).await,
+        };
         let played = Played {
             lines,
             requests,
@@ -5277,10 +5421,11 @@ mod tests {
     }
 
     /// How many subscriptions of `app` came to nothing by the host's
-    /// count: its next one is held back on the host's schedule for as
-    /// many. None: none did, and its next goes out at once.
+    /// count: its next ones are held for a moment of the person's in it,
+    /// and the wait before that moment is as long as the count says. None:
+    /// none did, and its next goes out at once.
     fn held_back(driver: &Driver, app: &str) -> Option<u32> {
-        driver.failed_subs.get(app).map(|(failures, _)| *failures)
+        driver.failed_subs.get(app).map(|failed| failed.count)
     }
 
     /// THE HOME'S SESSION FILE SAYS ANOTHER ACCOUNT: `user`, signed in on
@@ -5697,8 +5842,8 @@ mod tests {
     /// renewal's sign-in "Login failed". The plugin is told that the key
     /// was replaced, in a read's words; the terminal is told so (which
     /// brings up its sign-in screen); the query went once; and the app's
-    /// next subscription is held back on the host's schedule, as after
-    /// any that came to nothing. THE FAULT: a subscription told in a
+    /// next subscription is held for the person's next moment in it, as
+    /// after any that came to nothing. THE FAULT: a subscription told in a
     /// transaction's words (that nothing was applied); one that ends in
     /// the sign-in and is asked for again as fast as its plugin asks.
     #[tokio::test]
@@ -5782,9 +5927,9 @@ mod tests {
     /// the network no longer takes the sign-in, in a read's words; no
     /// sign-in is made, though the node would give one; no terminal is led
     /// anywhere; the query went once; and the app's next subscription is
-    /// held back on the host's schedule. THE FAULT: a subscription with
-    /// nothing to renew told in a transaction's words (that nothing was
-    /// applied).
+    /// held for the person's next moment in it. THE FAULT: a subscription
+    /// with nothing to renew told in a transaction's words (that nothing
+    /// was applied).
     #[tokio::test]
     async fn a_query_refused_where_the_session_names_no_key_is_told_and_nothing_is_signed() {
         let takes = Takes::of(&[OLD, GIVEN]);
@@ -6485,9 +6630,9 @@ mod tests {
     /// that the key was replaced; the terminal is told so (which brings up
     /// its sign-in screen); the screen says "not live" with that sentence;
     /// the node got one connection and one sign-in; and shop's next
-    /// subscription is held back on the host's schedule. THE FAULT: the
-    /// node's word on the key dropped where it came for the connection,
-    /// and the terminal left as it was.
+    /// subscription is held for the person's next moment in it. THE FAULT:
+    /// the node's word on the key dropped where it came for the
+    /// connection, and the terminal left as it was.
     #[tokio::test]
     async fn a_renewal_the_node_refuses_for_a_closed_connection_tells_that_the_key_was_replaced() {
         let takes = Takes::of(&[]);
@@ -6515,32 +6660,68 @@ mod tests {
         );
     }
 
-    /// A RENEWAL THAT COULD NOT BE MADE LEAVES THE SOCKET CLOSED, AND THE
-    /// NEXT SUBSCRIPTION TRIES AGAIN. The node answers the renewal's
-    /// sign-in with a failure of its own (503). Shop's plugin is told that
-    /// the network no longer takes the sign-in, and the socket rests: no
-    /// terminal is led anywhere, the token is as it was, and NO CLOCK
-    /// MAKES A SIGN-IN. Bank's subscription, asked for after, makes one
-    /// again, and is told the same when that fails too. The node got one
-    /// connection. THE FAULT: a socket that signs in by itself for as long
-    /// as the node fails; one that never tries again.
+    /// How many sign-ins were begun at the holder of the driver's token,
+    /// as the holder counts them: one that is begun is counted before
+    /// anything of it reaches the node.
+    fn begun(driver: &Driver) -> u64 {
+        driver.node.token.renewal(|_, shared| shared.sign_ins)
+    }
+
+    /// The driver's clock is `ms` further on; then A MOMENT of the
+    /// person's in shop's view; then shop's plugin follows the chain's
+    /// head, as its request `number`. How many sign-ins were begun by
+    /// then ([`begun`]).
+    fn a_moment_then_the_head(driver: &mut Driver, plugin: &Fake, ms: u64, number: u64) -> u64 {
+        driver.ahead_ms += ms;
+        driver.moment("shop");
+        follows_the_head(driver, plugin, "shop", number);
+        begun(driver)
+    }
+
+    /// A RENEWAL THAT COULD NOT BE MADE LEAVES THE SOCKET CLOSED, AND NO
+    /// SUBSCRIPTION BEGINS ANOTHER BEFORE A MOMENT THAT COMES AFTER THE
+    /// WAIT. The node answers the renewal's sign-in with a failure of its
+    /// own (503). Shop's plugin is told that the network no longer takes
+    /// the sign-in, and the socket rests: no terminal is led anywhere, the
+    /// token is as it was, and NO CLOCK MAKES A SIGN-IN. A moment at once,
+    /// inside the wait, and a subscription to the chain's head: no sign-in
+    /// is begun. Bank's subscription, asked for after, is told the same,
+    /// and none is begun for it. Two seconds on, a moment: the next
+    /// subscription to the head begins one, and that fails too. THE WAIT
+    /// IS LONGER THEN: a moment two seconds on lifts nothing, and one two
+    /// seconds after that does. The node got one connection. THE FAULT: a
+    /// sign-in begun by each subscription a plugin makes; a moment inside
+    /// the wait that ends the stop; a wait that does not grow; a socket
+    /// that never tries again; a subscription left with no word under the
+    /// stop.
     #[tokio::test]
-    async fn a_renewal_that_could_not_be_made_leaves_the_socket_closed_until_the_next_subscription()
-    {
+    async fn a_renewal_that_could_not_be_made_leaves_the_socket_closed_until_a_moment_after_the_wait(
+    ) {
         let takes = Takes::of(&[]);
         let (mut driver, plugin, _home, played, node) =
             a_session_before_its_socket("h-not-made", false, SignIn::Fails, &takes).await;
         subscribes(&mut driver, &plugin, "shop", 1);
         let shops = told(&mut driver, &plugin, 1, 1, &played, &node, (1, 0)).await;
         let first = (shops, rests(&driver), count(&played.lines, LOGIN_LINE));
+        let inside = a_moment_then_the_head(&mut driver, &plugin, 0, 2);
         let bank = banks_plugin(&mut driver);
         subscribes(&mut driver, &bank, "bank", 1);
-        let banks = told(&mut driver, &bank, 1, 1, &played, &node, (2, 0)).await;
+        let banks = told(&mut driver, &bank, 1, 1, &played, &node, (1, 0)).await;
+        let under = (banks, begun(&driver));
+        let second = a_moment_then_the_head(&mut driver, &plugin, 2000, 3);
+        let failed = until(&mut driver, &played, &node, (2, 1), rests).await;
+        let grown = a_moment_then_the_head(&mut driver, &plugin, 2000, 4);
+        let third = a_moment_then_the_head(&mut driver, &plugin, 2000, 5);
+        let failed_again = until(&mut driver, &played, &node, (3, 1), rests).await;
         let ended = vec![Err(NOT_TAKEN.to_string())];
         assert_eq!(
             (
                 first,
-                banks,
+                inside,
+                under,
+                (second, failed),
+                grown,
+                (third, failed_again),
                 count(&played.lines, LOGIN_LINE),
                 led_to(&driver),
                 hellos(&node),
@@ -6548,11 +6729,246 @@ mod tests {
             ),
             (
                 (ended.clone(), true, 1),
-                ended,
+                1,
+                (ended, 1),
+                (2, true),
                 2,
+                (3, true),
+                3,
                 (false, false, false),
                 named(&[OLD]),
                 Some(OLD)
+            )
+        );
+    }
+
+    /// THE STOP IS THE RESTING SOCKET'S: WHERE THE SOCKET CONNECTS IT IS
+    /// OVER. The renewal's sign-in could not be made, and the socket
+    /// rests. Another terminal of the home renews the sign-in: the look
+    /// takes its token, the socket connects with it and lives. Then that
+    /// token's time is over and the node closes the connection: this
+    /// process signs in for it, with no moment of the person's in
+    /// between. THE FAULT: the stop kept across a connection, so that the
+    /// node's close of a later one is told with no sign-in tried.
+    #[tokio::test]
+    async fn the_stop_a_sign_in_that_could_not_be_made_left_is_over_where_the_socket_connects() {
+        let takes = Takes::of(&["another-terminals"]);
+        let (mut driver, plugin, home, played, node) =
+            a_session_before_its_socket("h-not-made-live", false, SignIn::Fails, &takes).await;
+        subscribes(&mut driver, &plugin, "shop", 1);
+        let shops = told(&mut driver, &plugin, 1, 1, &played, &node, (1, 0)).await;
+        // Another terminal's renewal, which the node takes.
+        the_home_says(&home, "another-terminals", 4);
+        let over = driver.look_at_session();
+        let live = until(&mut driver, &played, &node, (1, 2), lives).await;
+        // That token's time is over.
+        takes.now(&[]);
+        node.says(closes_4401());
+        let rested = until(&mut driver, &played, &node, (2, 2), rests).await;
+        assert_eq!(
+            (
+                (shops, over, live),
+                rested,
+                count(&played.lines, LOGIN_LINE),
+                hellos(&node)
+            ),
+            (
+                (vec![Err(NOT_TAKEN.to_string())], false, true),
+                true,
+                2,
+                named(&[OLD, "another-terminals"])
+            )
+        );
+    }
+
+    /// THE NODE ANSWERS A SIGN-IN IT HELD BACK ([`SignIn::Held`]) with a
+    /// failure of its own, which says nothing of the key; the driver runs
+    /// until that sign-in is over. (Where the node came to hold none,
+    /// nothing.)
+    async fn the_sign_in_fails(driver: &mut Driver, held: Option<(HeldBack, Option<String>)>) {
+        if let Some((held, _)) = held {
+            held.answered(the_node_is_stopping()).await
+        }
+        the_sign_in_is_over(driver).await;
+    }
+
+    /// A SIGN-IN THAT IS MADE ENDS THE COUNT. The first sign-in for the
+    /// closed connection could not be made. Two seconds on, a moment, and
+    /// a subscription to the chain's head begins the second, which the
+    /// node gives: the socket connects with its token and lives. Then that
+    /// token's time is over, the node closes the connection, and the
+    /// sign-in made for it could not be made either. THAT ONE IS THE FIRST
+    /// AGAIN: a moment two seconds on, and the next subscription to the
+    /// head begins one. THE FAULT: the count kept across a sign-in that
+    /// was made, so that the wait after the next one that cannot be made
+    /// is the doubled one.
+    #[tokio::test]
+    async fn a_sign_in_that_is_made_ends_the_count_of_those_that_could_not_be_made() {
+        let takes = Takes::of(&[GIVEN]);
+        let (mut driver, plugin, _home, mut played, node) =
+            a_session_before_its_socket("h-made-ends", false, SignIn::Held, &takes).await;
+        subscribes(&mut driver, &plugin, "shop", 1);
+        let first = the_read_held_back(&mut driver, &mut played).await;
+        the_sign_in_fails(&mut driver, first).await;
+        let shops = told(&mut driver, &plugin, 1, 1, &played, &node, (1, 0)).await;
+        // After the wait: the second, which the node gives.
+        let second = a_moment_then_the_head(&mut driver, &plugin, 2000, 2);
+        let sign_in = the_read_held_back(&mut driver, &mut played).await;
+        the_sign_in_is_given(sign_in).await;
+        let live = until(&mut driver, &played, &node, (2, 2), lives).await;
+        // That token's time is over; the third cannot be made.
+        takes.now(&[]);
+        node.says(closes_4401());
+        let third = the_read_held_back(&mut driver, &mut played).await;
+        the_sign_in_fails(&mut driver, third).await;
+        let rested = (begun(&driver), rests(&driver));
+        // The first wait again.
+        let fourth = a_moment_then_the_head(&mut driver, &plugin, 2000, 3);
+        // (The node holds that one too: it is answered, so that nothing
+        // of the test's is left waiting at its end.)
+        if fourth == 4 {
+            let last = the_read_held_back(&mut driver, &mut played).await;
+            the_sign_in_fails(&mut driver, last).await;
+        }
+        assert_eq!(
+            (
+                shops,
+                (second, live),
+                rested,
+                fourth,
+                count(&played.lines, LOGIN_LINE),
+                hellos(&node)
+            ),
+            (
+                vec![Err(NOT_TAKEN.to_string())],
+                (2, true),
+                (3, true),
+                4,
+                4,
+                named(&[OLD, "alices-renewed-1"])
+            )
+        );
+    }
+
+    /// As [`a_session_before_its_socket`], her key open, AT A NODE THAT
+    /// LISTENS ON A UNIX SOCKET in the test's home and binds no port
+    /// ([`such_a_node`]). The home is a short folder of the test's own (a
+    /// socket's path has a small bound), removed with it.
+    async fn a_session_at_a_socket_before_its_socket(
+        name: &str,
+        sign_in: SignIn,
+        takes: &Takes,
+    ) -> (Driver, Fake, OwnHome, Played, Sockets) {
+        let dir = format!("/tmp/psicl-ns-{}-{name}", std::process::id());
+        let dir = std::path::PathBuf::from(dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        let (mut driver, plugin, home) = a_driver_at(dir, false, "alice", "shop");
+        alice_can_sign(&mut driver, &home);
+        let record = the_users_record(&driver);
+        let socket = home.0.join("node");
+        let (mut node, mut played) =
+            such_a_node(Some(socket.as_path()), record, sign_in, takes.clone()).await;
+        node.token = driver.node.token.clone();
+        node.token.set(Some(OLD.to_string()));
+        driver.node = node;
+        the_home_says(&home, OLD, 4);
+        driver.note_session();
+        let sockets = the_sockets_are_played(&mut played, takes);
+        (driver, plugin, home, played, sockets)
+    }
+
+    /// THE DRIVER RUNS UNTIL `things` THINGS OF ITS OWN WAIT FOR A
+    /// SIGN-IN'S ANSWER: how many do then.
+    async fn wait_for_the_sign_in(driver: &mut Driver, things: usize) -> usize {
+        let end = Instant::now() + Duration::from_secs(60);
+        while driver.renewal.waiting.len() < things && Instant::now() < end {
+            driver.step(Duration::from_millis(50)).await;
+        }
+        driver.renewal.waiting.len()
+    }
+
+    /// ONE SIGN-IN THAT COULD NOT BE MADE IS COUNTED ONCE FOR THE SOCKET,
+    /// HOWEVER MANY SUBSCRIPTIONS WAITED FOR IT. The connection is closed
+    /// 4401, and the sign-in made for it is with the node, unanswered.
+    /// Meanwhile shop's plugin follows the chain's head and bank's plugin
+    /// subscribes: each wants the socket, waits for that same sign-in, and
+    /// begins no other. Then the node answers it with a failure of its
+    /// own. Shop's subscription and bank's are told that the network no
+    /// longer takes the sign-in, the record holds ONE, and THE WAIT IS THE
+    /// FIRST ONE: a moment two seconds on, and the next subscription to
+    /// the head begins the second sign-in. The node got one connection.
+    /// THE FAULT: the one sign-in counted for each subscription that
+    /// waited for it, so that the wait after it is a later, longer one.
+    #[tokio::test]
+    async fn a_sign_in_that_could_not_be_made_is_counted_once_however_many_subscriptions_waited() {
+        let takes = Takes::of(&[]);
+        let (mut driver, plugin, _home, mut played, node) =
+            a_session_at_a_socket_before_its_socket("counted-once", SignIn::Held, &takes).await;
+        subscribes(&mut driver, &plugin, "shop", 1);
+        let first = the_read_held_back(&mut driver, &mut played).await;
+        // Two more want the socket while that sign-in is made.
+        follows_the_head(&mut driver, &plugin, "shop", 2);
+        let bank = banks_plugin(&mut driver);
+        subscribes(&mut driver, &bank, "bank", 1);
+        let waiting = (wait_for_the_sign_in(&mut driver, 3).await, begun(&driver));
+        the_sign_in_fails(&mut driver, first).await;
+        let shops = told(&mut driver, &plugin, 1, 1, &played, &node, (1, 0)).await;
+        let banks = told(&mut driver, &bank, 1, 1, &played, &node, (1, 0)).await;
+        let counted = held_back(&driver, crate::driver::THE_SOCKETS_SIGN_IN);
+        // After the first wait: the second.
+        let second = a_moment_then_the_head(&mut driver, &plugin, 2000, 3);
+        // (The node holds that one too: it is answered, so that nothing
+        // of the test's is left waiting at its end.)
+        if second == 2 {
+            let last = the_read_held_back(&mut driver, &mut played).await;
+            the_sign_in_fails(&mut driver, last).await;
+        }
+        let ended = vec![Err(NOT_TAKEN.to_string())];
+        assert_eq!(
+            (waiting, shops, banks, counted, second, hellos(&node)),
+            ((3, 1), ended.clone(), ended, Some(1), 2, named(&[OLD]))
+        );
+    }
+
+    /// THE NAME THE SOCKET'S RECORD IS KEPT UNDER IS ONE NO APP CAN HAVE
+    /// (`psibase_broker::valid_app`): an app's own record is kept under
+    /// the app's name. THE FAULT: a name an app can have.
+    #[test]
+    fn the_sockets_record_is_kept_under_a_name_no_app_can_have() {
+        assert!(!psibase_broker::valid_app(
+            crate::driver::THE_SOCKETS_SIGN_IN
+        ));
+    }
+
+    /// THE MOMENT THAT ENDS THE STOP IS THE ONE THAT PASSES ON. The
+    /// renewal's sign-in could not be made: shop's subscription was told,
+    /// and its next one is held. Two seconds on, ONE moment in shop's
+    /// view: the held subscription is passed on, and a sign-in is begun
+    /// for the socket in that moment. THE FAULT: the stop looked at only
+    /// after the app's held calls were passed on, so that the one this
+    /// moment passed on is told once more that the network no longer
+    /// takes the sign-in, and nothing is begun for it.
+    #[tokio::test]
+    async fn the_moment_that_ends_the_stop_has_what_it_passes_on_go_the_whole_road() {
+        let takes = Takes::of(&[]);
+        let (mut driver, plugin, _home, played, node) =
+            a_session_before_its_socket("h-not-made-passed", false, SignIn::Fails, &takes).await;
+        subscribes(&mut driver, &plugin, "shop", 1);
+        let shops = told(&mut driver, &plugin, 1, 1, &played, &node, (1, 0)).await;
+        subscribes(&mut driver, &plugin, "shop", 2);
+        let held = (driver.held.len(), begun(&driver));
+        driver.ahead_ms += 2000;
+        driver.moment("shop");
+        let passed = (driver.held.len(), begun(&driver));
+        let again = told(&mut driver, &plugin, 2, 1, &played, &node, (2, 0)).await;
+        assert_eq!(
+            (shops, held, passed, again, count(&played.lines, LOGIN_LINE)),
+            (
+                vec![Err(NOT_TAKEN.to_string())],
+                (1, 1),
+                (0, 2),
+                vec![Err(NOT_TAKEN.to_string())],
+                2
             )
         );
     }
@@ -9650,6 +10066,102 @@ mod tests {
         );
     }
 
+    /// ... AND WHERE THE REQUEST FOR ITS DOOR THEN FAILS, NOTHING OF SHOP'S
+    /// CAME TO NOTHING. The same, and the node ends the door's connection
+    /// with no answer: that request failed as a request. Its subscription
+    /// was let go of before any answer, and that counts nothing. Shop's
+    /// next subscription, made at once, asks the door (answered 403), goes
+    /// as text and has its first answer: nothing is held, shop has no
+    /// record, and the first one was told nothing. THE FAULT: the failed
+    /// request counted whoever waits for its call: shop's next
+    /// subscription is held when it comes back with its door.
+    #[tokio::test]
+    async fn a_subscription_let_go_of_while_its_door_is_asked_counts_nothing_when_that_request_fails(
+    ) {
+        let takes = Takes::of(&[OLD]);
+        takes.the_next_doors_go(&[Then::Held, DOOR_403]);
+        let (mut driver, plugin, _home, mut played, _node) =
+            a_session_with_its_socket("door-let-go-failed", false, SignIn::Gives, &takes).await;
+        subscribes(&mut driver, &plugin, "shop", 1);
+        let door = the_read_held_back(&mut driver, &mut played).await;
+        let asked_for = door.is_some();
+        asks_host(&mut driver, &plugin, "shop", None, 0, CANCEL, &1u64);
+        // (The node ends that connection with no answer.)
+        drop(door);
+        subscribes(&mut driver, &plugin, "shop", 2);
+        // (Until shop's next one was told something, or is held.)
+        let end = Instant::now() + Duration::from_secs(60);
+        while plugin.replies(2).is_empty() && driver.held.is_empty() && Instant::now() < end {
+            driver.step(Duration::from_millis(50)).await;
+        }
+        assert_eq!(
+            (
+                asked_for,
+                what_it_was_told(&plugin, 1),
+                what_it_was_told(&plugin, 2),
+                driver.held.len(),
+                held_back(&driver, "shop"),
+                count(&played.lines, DOOR_LINE)
+            ),
+            (true, vec![], vec![the_first_answer()], 0, None, 2)
+        );
+    }
+
+    /// A SUBSCRIPTION THAT COMES BACK WITH ITS DOOR IS HELD WHERE ONE OF
+    /// ITS APP'S CAME TO NOTHING MEANWHILE, AND KEEPS ITS DOOR. Shop's door
+    /// is not known, and the node holds its answer back; a subscription of
+    /// shop's comes to nothing; the node answers the door (403: text this
+    /// time, and nothing of it is kept). The call is held with what the
+    /// door came to: nothing is asked on the event socket. A moment of
+    /// shop's after the wait has it asked for, as text, and THE DOOR IS
+    /// NOT ASKED A SECOND TIME for that call. THE FAULT: a call that comes
+    /// back with its door let through whatever happened meanwhile; a held
+    /// call made again without its door, which asks the door again.
+    #[tokio::test]
+    async fn a_subscription_that_comes_back_with_its_door_is_held_and_keeps_its_door() {
+        let takes = Takes::of(&[OLD]);
+        takes.the_next_doors_go(&[Then::Held]);
+        let (mut driver, plugin, _home, mut played, node) =
+            a_session_with_its_socket("door-held", false, SignIn::Gives, &takes).await;
+        subscribes(&mut driver, &plugin, "shop", 1);
+        let door = the_read_held_back(&mut driver, &mut played).await;
+        let asked_for = door.is_some();
+        driver.sub_failed("shop");
+        if let Some((door, _)) = door {
+            door.answered(says("403 Forbidden", false, MEMBERS_ONLY))
+                .await
+        }
+        // (Until the door's answer is with the driver: the call is held, or its query is with the node.)
+        let end = Instant::now() + Duration::from_secs(60);
+        while driver.held.is_empty() && node.queries().is_empty() && Instant::now() < end {
+            driver.step(Duration::from_millis(50)).await;
+        }
+        let held = (
+            driver.held.len(),
+            node.queries(),
+            what_it_was_told(&plugin, 1),
+        );
+        driver.ahead_ms += 2000;
+        driver.moment("shop");
+        let shops = told(&mut driver, &plugin, 1, 1, &played, &node, (0, 1)).await;
+        assert_eq!(
+            (
+                asked_for,
+                held,
+                shops,
+                node.queries(),
+                count(&played.lines, DOOR_LINE)
+            ),
+            (
+                true,
+                (1, vec![], vec![]),
+                vec![the_first_answer()],
+                vec![asked(1, OLD)],
+                1
+            )
+        );
+    }
+
     /// A DOOR THE NODE REFUSES WITH ITS SIGN that the token was passed
     /// over ([`THE_SIGN`]): 401, as it answers a read whose token it does
     /// not take.
@@ -9835,6 +10347,47 @@ mod tests {
         );
     }
 
+    /// A SUBSCRIPTION THAT ENDS AT ITS DOOR CAME TO NOTHING, as one the
+    /// node refused on the event socket did. The door is refused with the
+    /// node's sign, and so again after the renewal: the plugin is told,
+    /// and the subscription is counted, so the app's next ones are held
+    /// for the person's next moment in it ([`held_back`]). THE FAULT: an
+    /// end before the event socket counted for nothing: a plugin that
+    /// subscribes again at once has the door asked for in every turn.
+    #[tokio::test]
+    async fn a_subscription_whose_door_is_refused_again_after_the_renewal_came_to_nothing() {
+        let takes = Takes::of(&[OLD, GIVEN]);
+        takes.the_next_doors_go(&[DOOR_401_WITH_THE_SIGN; 3]);
+        let (mut driver, plugin, _home, played, node) =
+            a_session_with_its_socket("door-twice-counted", false, SignIn::Gives, &takes).await;
+        takes.now(&[GIVEN]);
+        subscribes(&mut driver, &plugin, "shop", 1);
+        until_asked_or_told(&mut driver, &plugin, 1, &played, &node, (1, 2)).await;
+        assert_eq!(
+            (what_it_was_told(&plugin, 1), held_back(&driver, "shop")),
+            (vec![Err(NOT_TAKEN.to_string())], Some(1))
+        );
+    }
+
+    /// AND SO WHERE THE RENEWAL'S SIGN-IN COULD NOT BE MADE: the door is
+    /// refused with the node's sign, the node answers the sign-in with a
+    /// failure of its own, the plugin is told that the network no longer
+    /// takes the sign-in, and the subscription is counted. THE FAULT: the
+    /// same, where the call ends with the renewal.
+    #[tokio::test]
+    async fn a_subscription_whose_door_is_refused_where_no_sign_in_can_be_made_came_to_nothing() {
+        let takes = Takes::of(&[OLD]);
+        takes.the_next_doors_go(&[DOOR_401_WITH_THE_SIGN; 3]);
+        let (mut driver, plugin, _home, played, node) =
+            a_session_with_its_socket("door-not-made-counted", false, SignIn::Fails, &takes).await;
+        subscribes(&mut driver, &plugin, "shop", 1);
+        until_asked_or_told(&mut driver, &plugin, 1, &played, &node, (1, 2)).await;
+        assert_eq!(
+            (what_it_was_told(&plugin, 1), held_back(&driver, "shop")),
+            (vec![Err(NOT_TAKEN.to_string())], Some(1))
+        );
+    }
+
     /// A DOOR'S REFUSAL IS OF THE TOKEN ITS REQUEST WENT WITH. Shop's door
     /// is asked with the session's token, which the node no longer takes,
     /// and the node holds its answer back. Meanwhile a read of the
@@ -9872,6 +10425,924 @@ mod tests {
                 1,
                 vec![asked(1, FIRST_GIVEN)]
             )
+        );
+    }
+
+    /// SHOP'S SUBSCRIPTION 1 IS ASKED FOR, AND THE NODE HOLDS ITS DOOR'S
+    /// ANSWER BACK: the door was asked with the session's token. That
+    /// request, as the node holds it (none: the node came to hold none).
+    async fn shops_door_is_held_back(
+        driver: &mut Driver,
+        plugin: &Fake,
+        played: &mut Played,
+    ) -> Option<(HeldBack, Option<String>)> {
+        subscribes(driver, plugin, "shop", 1);
+        the_read_held_back(driver, played).await
+    }
+
+    /// SHOP'S SUBSCRIPTION 1 IS HELD AFTER THE RENEWAL MADE IT AGAIN. The
+    /// node holds its door's answer back (`door`); a subscription of
+    /// shop's comes to nothing; the node refuses the door WITH ITS SIGN.
+    /// The host signs in again and the call is made again: it is held,
+    /// and nothing is sent for it. The driver runs until the call is held,
+    /// OR UNTIL THE PLUGIN WAS TOLD SOMETHING, OR THE NODE GOT MORE THAN
+    /// one sign-in or `doors` requests for a door: then it ends at once.
+    /// How many calls are held then, and for how many the renewal keeps
+    /// whose token a send again went with ([`Again`]).
+    async fn held_after_the_renewal_made_it_again(
+        driver: &mut Driver,
+        plugin: &Fake,
+        played: &Played,
+        door: Option<(HeldBack, Option<String>)>,
+        doors: usize,
+    ) -> (usize, usize) {
+        driver.sub_failed("shop");
+        if let Some((door, _)) = door {
+            door.answered(says("401 Unauthorized", true, b"sign-in required"))
+                .await
+        }
+        let end = Instant::now() + Duration::from_secs(60);
+        while driver.held.is_empty()
+            && plugin.replies(1).is_empty()
+            && sign_ins(played) <= 1
+            && count(&played.lines, DOOR_LINE) <= doors
+            && Instant::now() < end
+        {
+            driver.step(Duration::from_millis(50)).await;
+        }
+        (driver.held.len(), driver.renewal.again.len())
+    }
+
+    /// A CALL THE RENEWAL MADE AGAIN AND THAT IS HELD WAS NOT SENT: THE
+    /// RENEWAL KEEPS NOTHING FOR IT. Shop's subscription is held after the
+    /// renewal made it again ([`held_after_the_renewal_made_it_again`]):
+    /// one call is held, and the renewal keeps whose token a send went
+    /// with for NONE. The plugin lets go of the subscription: nothing is
+    /// held, and nothing is left behind for a call no answer will come
+    /// for. THE FAULT: what the renewal wrote for the send kept at the
+    /// hold, where nothing was sent.
+    #[tokio::test]
+    async fn a_call_the_renewal_made_again_and_that_is_held_was_not_sent_and_nothing_is_kept_for_it(
+    ) {
+        let takes = Takes::of(&[OLD, GIVEN]);
+        takes.the_next_doors_go(&[Then::Held]);
+        let (mut driver, plugin, _home, mut played, _node) =
+            a_session_with_its_socket("again-held", false, SignIn::Gives, &takes).await;
+        takes.now(&[GIVEN]);
+        let door = shops_door_is_held_back(&mut driver, &plugin, &mut played).await;
+        let held =
+            held_after_the_renewal_made_it_again(&mut driver, &plugin, &played, door, 1).await;
+        asks_host(&mut driver, &plugin, "shop", None, 0, CANCEL, &1u64);
+        assert_eq!(
+            (held, (driver.held.len(), driver.renewal.again.len())),
+            ((1, 0), (0, 0))
+        );
+    }
+
+    /// PASSED ON, SUCH A CALL GOES AS A FIRST SEND: REFUSED FOR THE
+    /// SIGN-IN, IT IS RENEWED FOR. Shop's door is asked for its
+    /// subscription with the session's token, and the node holds the
+    /// answer back; a read of shop's goes out with that token, and the
+    /// node holds its answer back too. The door is refused with the
+    /// node's sign: the host signs in again, and the subscription, made
+    /// again, is held ([`held_after_the_renewal_made_it_again`]). Then the
+    /// node refuses the read: it is sent again with the token the renewal
+    /// gave and answered, the node's word that it takes that token. LATER
+    /// THAT TOKEN'S TIME IS OVER. A moment of shop's after the wait passes
+    /// the held call on: the subscription is asked for on the event
+    /// socket with that token, and the node answers 401. THE HOST SIGNS IN
+    /// AGAIN, QUIETLY: the subscription is asked for with the second
+    /// token given, and its plugin has the first answer. Two sign-ins in
+    /// all, and nobody is led anywhere. THE FAULT: the same: what the
+    /// renewal wrote for a send that was never made, kept at the hold.
+    /// Then this refusal is taken for one of a send again with the token
+    /// given (a renewal that did not help): the plugin is told that the
+    /// network no longer takes the sign-in, and the terminal is led to
+    /// its sign-in screen, with the key open and one sign-in made.
+    #[tokio::test]
+    async fn a_held_call_the_renewal_made_again_goes_as_a_first_send_when_a_moment_passes_it_on() {
+        let takes = Takes::of(&[OLD, GIVEN]);
+        takes.the_next_doors_go(&[Then::Held]);
+        takes.the_next_reads_go(&[Then::Held]);
+        let (mut driver, plugin, _home, mut played, node) =
+            a_session_with_its_socket("again-held-first", false, SignIn::Gives, &takes).await;
+        takes.now(&[GIVEN]);
+        let door = shops_door_is_held_back(&mut driver, &plugin, &mut played).await;
+        reads(&mut driver, &plugin, 2, "query");
+        let read = the_read_held_back(&mut driver, &mut played).await;
+        // (How many calls are held; what the renewal keeps for them is
+        // the test's above.)
+        let (held, _) =
+            held_after_the_renewal_made_it_again(&mut driver, &plugin, &played, door, 2).await;
+        let_go(read, false).await;
+        let read = answered_within(&mut driver, &plugin, 2, &played.lines, (1, 2)).await;
+        // That token's time is over; the node takes the next it gives.
+        takes.now(&[SECOND_GIVEN]);
+        driver.ahead_ms += 2000;
+        driver.moment("shop");
+        let shops = told(&mut driver, &plugin, 1, 1, &played, &node, (2, 2)).await;
+        assert_eq!(
+            (
+                held,
+                read,
+                shops,
+                sign_ins(&played),
+                node.queries(),
+                led_to(&driver)
+            ),
+            (
+                1,
+                Ok(psio::to_pssz(&ANSWER.to_vec())),
+                vec![the_first_answer()],
+                2,
+                vec![asked(1, FIRST_GIVEN), asked(1, SECOND_GIVEN)],
+                (false, false, false)
+            )
+        );
+    }
+
+    // -----------------------------------------------------------------
+    // A command at the hold ([`Driver::not_live`]), at a node: what is on
+    // its way to the node, or from it, is waited for.
+
+    /// What a command is told that ends because the updates of `apps` are
+    /// on hold and nothing is on its way, as a run of one command is told
+    /// it (which these tests' commands are).
+    fn told_not_live(apps: &str) -> String {
+        format!("not-live: updates of {apps} are on hold since a subscription came to nothing, and this command has no answer. This run does not ask again; a new run asks again at once.")
+    }
+
+    /// What a command's call came to, with an error as its words.
+    type Came = std::result::Result<String, String>;
+
+    /// A COMMAND IS RUN (the probe's `other`, asked of `app`'s plugin as
+    /// its view would) AT A NODE THAT HOLDS A REQUEST'S ANSWER BACK. The
+    /// command's call runs until the node holds one; then the node answers
+    /// it `answer` (none: it ends the connection with no answer, and the
+    /// request has failed), and the call runs on. WHETHER THE COMMAND
+    /// WAITED until the node held the request (false: it ended before),
+    /// and what it came to (none: it did not end within a minute of the
+    /// answer).
+    async fn a_command_across_a_held_request(
+        driver: &mut Driver,
+        played: &mut Played,
+        app: &str,
+        answer: Option<(&'static str, String, Vec<u8>)>,
+    ) -> (bool, Option<Came>) {
+        let plugin = crate::reflect::tests::plugin_of(app);
+        let mut events = std::collections::VecDeque::new();
+        let mut call = std::pin::pin!(plugin.call(driver, "other", r#"{"x":7}"#, &mut events));
+        let within = Duration::from_secs(60);
+        let held = tokio::select! {
+            biased;
+            ended = &mut call => Err(ended),
+            held = tokio::time::timeout(within, played.held.recv()) => Ok(held),
+        };
+        let ended = match held {
+            Err(ended) => return (false, Some(ended.map_err(|error| format!("{error:#}")))),
+            Ok(Ok(Some(held))) => {
+                match answer {
+                    Some(answer) => held.answered(answer).await,
+                    None => drop(held),
+                }
+                tokio::time::timeout(within, &mut call).await.ok()
+            }
+            Ok(_) => None,
+        };
+        let ended = ended.map(|ended| ended.map_err(|error| format!("{error:#}")));
+        (true, ended)
+    }
+
+    /// SHOP'S PLUGIN, PLAYED, FOR A COMMAND THAT SENDS A TRANSACTION: asked
+    /// by the command (the probe's `other`) it sends a transaction of one
+    /// action of its own while it serves the command, and subscribes. When
+    /// the transaction's answer comes it answers the command (`answers`),
+    /// or says nothing more: it waits for its subscription.
+    fn a_shop_that_pays(answers: bool) -> impl psibase_broker::ModuleIo + 'static {
+        use crate::driver::tests::{a_subscription_to, its_answer_to, to_the_host, Acting};
+        let mut command = None;
+        Acting::of(
+            move |instance, heard| match (heard.in_reply_to, heard.method.as_str()) {
+                (None, "other") => {
+                    command = Some(heard.request);
+                    let pays = psio::to_pssz(&(pay(),));
+                    vec![
+                        to_the_host(instance, command, 61, "submit", pays),
+                        a_subscription_to(instance, 62, "{ orders }"),
+                    ]
+                }
+                // The transaction's answer.
+                (Some(61), _) if answers => {
+                    let command = command.take();
+                    let answer = command.map(|command| its_answer_to(instance, command));
+                    answer.into_iter().collect()
+                }
+                _ => Vec::new(),
+            },
+        )
+    }
+
+    /// A COMMAND OF SHOP'S THAT SENDS A TRANSACTION, WITH ONE OF SHOP'S
+    /// SUBSCRIPTIONS HELD. One of shop's subscriptions came to nothing a
+    /// moment ago. The command asks shop's plugin ([`a_shop_that_pays`]),
+    /// which sends a transaction and subscribes: that subscription is
+    /// held. THE NODE HOLDS THE PUSH'S ANSWER BACK; then it answers as
+    /// `how` says. THE RUN ENDS as a command's does ([`the_run_ends`]).
+    /// Whether the command waited for the node to have the push, how its
+    /// run ended (none: the command did not end), and how often the node
+    /// got a push.
+    async fn a_command_that_pays_at_the_hold(
+        name: &str,
+        answers: bool,
+        how: Push,
+    ) -> (bool, Option<Ended>, usize) {
+        let takes = Takes::of(&[GIVEN]);
+        takes.the_next_pushes_go(&[Push::Held]);
+        let (mut driver, _plugin, home, mut played) =
+            a_session_at_its_node(name, false, SignIn::Gives, &takes, true).await;
+        // (A command's run: shop has no view here, and the command stands
+        // in for it. As in [`shops_view_is_open`]: no fuel app, and this
+        // client's state is of block 70.)
+        driver.stand_in("shop");
+        driver.broker.set_fuel_app("");
+        driver.told_of = 70;
+        driver.sub_failed("shop");
+        let said = error_stream(&mut driver);
+        let shop = a_shop_that_pays(answers);
+        driver.broker.add_plugin("shop", Box::new(shop));
+        driver.settle();
+        let says = Some(a_pushs_answer(how));
+        let (waited, came) =
+            a_command_across_a_held_request(&mut driver, &mut played, "shop", says).await;
+        let ended = came.map(|came| the_run_ends(&mut driver, &home, &said, came));
+        (waited, ended, pushes(&played.lines))
+    }
+
+    /// HOW A COMMAND'S RUN ENDED ([`the_run_ends`]).
+    #[derive(Debug, PartialEq)]
+    struct Ended {
+        /// What the command came to: its answer, or its failure's words.
+        came: Came,
+        /// The exit status of a run that failed. None: the command was
+        /// answered, and its run does not fail.
+        status: Option<i32>,
+        /// What the run said on its error stream, a line each, from when
+        /// the test began to listen.
+        said: Vec<String>,
+        /// The block that is written down for the command after this one.
+        /// 0: none is.
+        written: u32,
+    }
+
+    /// As [`Ended`] is written in a test.
+    fn ended(came: Came, status: Option<i32>, said: &[&str], written: u32) -> Option<Ended> {
+        Some(Ended {
+            came,
+            status,
+            said: said.iter().map(|line| line.to_string()).collect(),
+            written,
+        })
+    }
+
+    /// A COMMAND'S RUN ENDS, having come to `came`, AS `psicl call` AND
+    /// `psicl <app> <command>` END ONE: by the function they end by
+    /// (`crate::command_ended`), which says what is known of the
+    /// transactions that were sent, writes an applied block down (here in
+    /// a file of the test's home) and gives a failed run its status
+    /// (`crate::status_of`: what the process ends with). `said`: the
+    /// driver's error stream, as the test listens to it
+    /// ([`error_stream`]).
+    fn the_run_ends(
+        driver: &mut Driver,
+        home: &OwnHome,
+        said: &std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        came: Came,
+    ) -> Ended {
+        let file = crate::floor_record::file(&home.0);
+        let came = came.map_err(|words| anyhow!("{words}"));
+        let came = crate::command_ended(Some(file.as_path()), driver, came);
+        let status = came.as_ref().err().map(crate::status_of);
+        let said = said.lock().unwrap().clone();
+        Ended {
+            came: came.map_err(|error| format!("{error:#}")),
+            status,
+            said,
+            written: crate::floor_record::stated(&file, crate::driver::now_ms()),
+        }
+    }
+
+    /// What a run says of a transaction of the command's own that was
+    /// applied by the node of these tests ([`Push::Applied`]).
+    const APPLIED_IN_70: &str = "applied in block 70";
+
+    /// A PUSH IS NEVER CUT OFF. The command's plugin has sent a transaction
+    /// and its push is at the node, unanswered, while a subscription of
+    /// the app's is held: the node owes the push its answer, and THE
+    /// COMMAND WAITS. The node says that it was applied, the plugin
+    /// answers the command, and the command has its answer. Pushed once.
+    /// ITS RUN DOES NOT FAIL: it says the block the transaction is in and
+    /// writes it down for the command after it.
+    /// THE FAULTS: only a subscription counted as something owed: the
+    /// command ends as "not live" with its transaction at the node; and
+    /// the block not said, or not written down.
+    #[tokio::test]
+    async fn a_command_whose_push_is_at_the_node_waits_for_it_though_a_subscription_is_held() {
+        let came = a_command_that_pays_at_the_hold("m-push", true, Push::Applied).await;
+        let answered = ended(Ok("null".to_string()), None, &[APPLIED_IN_70], 70);
+        assert_eq!(came, (true, answered, 1));
+    }
+
+    /// WHERE A TRANSACTION OF THE COMMAND'S WAS APPLIED AND THE COMMAND THEN
+    /// ENDS AT THE HOLD, THE WORDS SAY SO. The same, and the plugin does
+    /// not answer the command when the transaction's answer comes: it
+    /// waits for its subscription, which is held. Nothing is owed any
+    /// more: the command ends in the fixed words, WITH THE SENTENCE THAT
+    /// THE TRANSACTION IT SENT WAS APPLIED, so that whoever reads them
+    /// does not send it again. ITS RUN FAILS WITH THE STATUS OF A FAILED
+    /// COMMAND WHOSE TRANSACTION WAS APPLIED, and before it ends the block
+    /// is said and written down exactly as after a command that was
+    /// answered (the test above). THE FAULTS: the sentence left out; the
+    /// transaction not kept as this command's; the plain failure's
+    /// status; and the block not said, or not written down, where the
+    /// command failed. (A command that sent none is told the words
+    /// without the sentence: every other test of these words.)
+    #[tokio::test]
+    async fn a_command_that_ends_at_the_hold_after_its_transaction_was_applied_says_so() {
+        let came = a_command_that_pays_at_the_hold("m-applied", false, Push::Applied).await;
+        let mut words = told_not_live("shop");
+        words.push_str(" The transaction this command sent was applied.");
+        let failed = ended(Err(words), Some(status::APPLIED), &[APPLIED_IN_70], 70);
+        assert_eq!(came, (true, failed, 1));
+    }
+
+    /// ... AND ONLY THEN. The same, and the node does not try the
+    /// transaction (its head did not get to the block in its time): the
+    /// plugin is told so and waits on for its subscription. The command
+    /// ends in the fixed words WITHOUT that sentence, its run with THE
+    /// PLAIN FAILURE'S STATUS, and nothing is said or written down of a
+    /// block: the transaction is known not to be applied. THE FAULTS: a
+    /// transaction that ended otherwise counted as applied; and one the
+    /// node did not try counted as one whose outcome is not known.
+    #[tokio::test]
+    async fn a_command_whose_transaction_was_not_applied_is_not_told_that_it_was() {
+        let came = a_command_that_pays_at_the_hold("m-not-applied", false, Push::TooLate).await;
+        let failed = ended(Err(told_not_live("shop")), Some(status::FAILED), &[], 0);
+        assert_eq!(came, (true, failed, 1));
+    }
+
+    /// SHOP'S PLUGIN, PLAYED, FOR A TRANSACTION THAT IS ANOTHER REQUEST'S.
+    /// It is asked twice (the probe's `other`) and answers neither. The
+    /// first request it keeps open and does nothing for. Asked the second
+    /// time it sends a transaction of one action of its own WHILE IT
+    /// SERVES THE FIRST, and subscribes. When the transaction's answer
+    /// comes it says nothing more: it waits for its subscription.
+    fn a_shop_that_pays_for_an_earlier_request() -> impl psibase_broker::ModuleIo + 'static {
+        use crate::driver::tests::{a_subscription_to, to_the_host, Acting};
+        let mut earlier: Option<u64> = None;
+        Acting::of(
+            move |instance, heard| match (heard.in_reply_to, heard.method.as_str()) {
+                (None, "other") if earlier.is_none() => {
+                    earlier = Some(heard.request);
+                    Vec::new()
+                }
+                (None, "other") => {
+                    let pays = psio::to_pssz(&(pay(),));
+                    vec![
+                        to_the_host(instance, earlier, 61, "submit", pays),
+                        a_subscription_to(instance, 62, "{ orders }"),
+                    ]
+                }
+                _ => Vec::new(),
+            },
+        )
+    }
+
+    /// ... AND ONLY OF A TRANSACTION THAT COMMAND SENT. One of shop's
+    /// subscriptions came to nothing a moment ago, and a request that is
+    /// not the command's is open at shop's plugin, asked as shop's view
+    /// would. The command asks the plugin, which sends a transaction FOR
+    /// THAT OTHER REQUEST and subscribes: the subscription is held. The
+    /// push is at the node, so the command waits; the node says that it
+    /// was applied, and nothing is on its way any more. The command ends
+    /// in the fixed words WITHOUT the sentence: the transaction that was
+    /// applied is not one it sent. Pushed once. ITS RUN ENDS WITH THE
+    /// PLAIN FAILURE'S STATUS, AND NOTHING IS SAID OR WRITTEN DOWN AS
+    /// APPLIED: another view's request is none of this command's.
+    /// THE FAULTS: every transaction sent while a command waits kept as
+    /// that command's; and the driver's own last applied block taken for
+    /// the command's, whoever sent the transaction.
+    #[tokio::test]
+    async fn a_command_is_not_told_that_another_requests_transaction_was_applied() {
+        let takes = Takes::of(&[GIVEN]);
+        takes.the_next_pushes_go(&[Push::Held]);
+        let (mut driver, _plugin, home, mut played) =
+            a_session_at_its_node("m-another-requests", false, SignIn::Gives, &takes, true).await;
+        // (As in [`a_command_that_pays_at_the_hold`].)
+        driver.stand_in("shop");
+        driver.broker.set_fuel_app("");
+        driver.told_of = 70;
+        driver.sub_failed("shop");
+        let said = error_stream(&mut driver);
+        let shop = a_shop_that_pays_for_an_earlier_request();
+        driver.broker.add_plugin("shop", Box::new(shop));
+        driver.settle();
+        // The other request: no command of this run waits for it.
+        let from = psibase_client_plugin::envelope::view_address("shop");
+        driver
+            .broker
+            .request_as(&from, "shop", "other", psio::to_pssz(&(7u32,)));
+        driver.settle();
+        let says = Some(a_pushs_answer(Push::Applied));
+        let (waited, came) =
+            a_command_across_a_held_request(&mut driver, &mut played, "shop", says).await;
+        let run = came.map(|came| the_run_ends(&mut driver, &home, &said, came));
+        let failed = ended(Err(told_not_live("shop")), Some(status::FAILED), &[], 0);
+        assert_eq!((waited, run, pushes(&played.lines)), (true, failed, 1));
+    }
+
+    // -----------------------------------------------------------------
+    // How a command's run ends, and what a session's line says, by what
+    // is known of the transactions that were sent while the command ran
+    // ([`Driver::known`]). AT A NODE THAT LISTENS ON A UNIX SOCKET and
+    // binds no port ([`a_run_at_a_socket`]).
+
+    /// WHAT SHOP'S PLAYED PLUGIN DOES FOR A COMMAND, said by the command's
+    /// number, a sum of these ([`a_shop_told_by_the_command`]).
+    const PAYS_ONCE: u32 = 1;
+    const PAYS_TWICE: u32 = 2;
+    const OF_ITS_OWN_ACCORD: u32 = 4;
+    const SUBSCRIBES: u32 = 8;
+    const THEN_ANSWERS: u32 = 16;
+    const THEN_FAILS: u32 = 32;
+
+    /// The words shop's played plugin fails a command in; and the words it
+    /// sends a transaction in the background under.
+    const NOT_PLACED: &str = "the order was not placed";
+    const RENT: &str = "pay the rent that is due";
+
+    /// What a run says of a transaction shop's plugin sent in the
+    /// background that was applied: the person is told of it when its
+    /// answer comes (`crate::background::Told`), and the run says its
+    /// block and whose it was when it ends.
+    const TOLD_OF_THE_RENT: &str =
+        "shop sent a background transaction. It was applied. shop says: pay the rent that is due";
+    const SHOPS_OWN_IN_70: &str =
+        "applied in block 70: a transaction shop sent of its own accord while this command ran";
+    /// And what a failed run says where the outcome of one is not known.
+    const NO_WORD_OF_ONE: &str = "the outcome of a transaction sent while this command ran is not known: look before sending it again";
+
+    /// SHOP'S PLUGIN, PLAYED, FOR COMMANDS THAT SAY WHAT IT DOES. Asked by
+    /// a command (the probe's `other`, with the number `x`):
+    ///   - [`SUBSCRIBES`]: it subscribes, at once;
+    ///   - it sends transactions of one action of its own, ONE AFTER
+    ///     ANOTHER, each when the one before has its answer, whatever the
+    ///     answer is: first, with [`OF_ITS_OWN_ACCORD`], one that serves no
+    ///     request, in the background (`submit_under`, with the words
+    ///     [`RENT`]); then [`PAYS_ONCE`] or [`PAYS_TWICE`]: so many WHILE
+    ///     IT SERVES THE COMMAND;
+    ///   - when the last of them has its answer (or at once, where it sends
+    ///     none): [`THEN_ANSWERS`]: it answers the command;
+    ///     [`THEN_FAILS`]: it fails the command, in the words
+    ///     [`NOT_PLACED`]; neither: it says nothing more.
+    fn a_shop_told_by_the_command() -> impl psibase_broker::ModuleIo + 'static {
+        use crate::driver::tests::{a_subscription_to, its_answer_to, to_the_host, Acting};
+        use psibase_client_plugin::envelope::Envelope;
+        // The command it serves (its request, and its number `x`); whether
+        // the one of its own accord is still to send, and how many for the
+        // command; the request of its own whose answer it waits for; and
+        // the last number it gave a request of its own.
+        let mut command: Option<(u64, u32)> = None;
+        let (mut own, mut left) = (false, 0);
+        let mut waits: Option<u64> = None;
+        let mut number = 60;
+        Acting::of(move |instance, heard| {
+            let mut says = Vec::new();
+            match (heard.in_reply_to, heard.method.as_str()) {
+                (None, "other") => {
+                    let (x,): (u32,) = psio::from_pssz(&heard.body).unwrap();
+                    command = Some((heard.request, x));
+                    (own, left) = (x & OF_ITS_OWN_ACCORD != 0, x & 3);
+                    if x & SUBSCRIBES != 0 {
+                        number += 1;
+                        says.push(a_subscription_to(instance, number, "{ orders }"));
+                    }
+                }
+                (Some(answered), _) if Some(answered) == waits => waits = None,
+                _ => return says,
+            }
+            let Some((request, x)) = command else {
+                return says;
+            };
+            number += 1;
+            if own {
+                own = false;
+                waits = Some(number);
+                let sends = psio::to_pssz(&(pay(), RENT.to_string()));
+                says.push(to_the_host(instance, None, number, "submit_under", sends));
+            } else if left > 0 {
+                left -= 1;
+                waits = Some(number);
+                let (serves, sends) = (Some(request), psio::to_pssz(&(pay(),)));
+                says.push(to_the_host(instance, serves, number, "submit", sends));
+            } else {
+                command = None;
+                if x & THEN_ANSWERS != 0 {
+                    says.push(its_answer_to(instance, request));
+                } else if x & THEN_FAILS != 0 {
+                    says.push(Envelope {
+                        instance,
+                        in_reply_to: Some(request),
+                        method: ERROR.to_string(),
+                        body: psio::to_pssz(&NOT_PLACED.to_string()),
+                        ..Envelope::default()
+                    });
+                }
+            }
+            says
+        })
+    }
+
+    /// What a run said on its error stream, as a test listens to it
+    /// ([`error_stream`]).
+    type ErrorStream = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+
+    /// ALICE'S SESSION FOR A COMMAND'S RUN OF SHOP'S, AT A NODE THAT
+    /// LISTENS ON A UNIX SOCKET in the test's home and binds no port
+    /// ([`such_a_node`]): as [`a_session_at_its_node`] makes one, her key
+    /// open. The home is a short folder of the test's own (a socket's
+    /// path has a small bound), removed with it. The command stands in
+    /// for shop's view; there is no fuel app; this client's state is of
+    /// block 70; shop's plugin is the played one that does what a command
+    /// says ([`a_shop_told_by_the_command`]); and the test listens to the
+    /// run's error stream from here on.
+    async fn a_run_at_a_socket(
+        name: &str,
+        sign_in: SignIn,
+        takes: &Takes,
+    ) -> (Driver, OwnHome, Played, ErrorStream) {
+        let dir = format!("/tmp/psicl-ns-{}-{name}", std::process::id());
+        let dir = std::path::PathBuf::from(dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        let (mut driver, _plugin, home) = a_driver_at(dir, false, "alice", "shop");
+        alice_can_sign(&mut driver, &home);
+        let record = the_users_record(&driver);
+        let socket = home.0.join("node");
+        let (mut node, played) =
+            such_a_node(Some(socket.as_path()), record, sign_in, takes.clone()).await;
+        node.token = driver.node.token.clone();
+        node.token.set(Some(OLD.to_string()));
+        driver.node = node;
+        the_home_says(&home, OLD, 4);
+        driver.note_session();
+        driver.stand_in("shop");
+        driver.broker.set_fuel_app("");
+        driver.told_of = 70;
+        let said = error_stream(&mut driver);
+        let shop = a_shop_told_by_the_command();
+        driver.broker.add_plugin("shop", Box::new(shop));
+        driver.settle();
+        (driver, home, played, said)
+    }
+
+    /// "Background transactions" is switched on for shop, by the driver's
+    /// user on its network.
+    fn shop_may_send_in_the_background(driver: &Driver) {
+        crate::background::Switches::of(&driver.home, &driver.chain, &driver.user)
+            .set("shop", true, Some("Pay your rent when it is due"), 1)
+            .unwrap();
+    }
+
+    /// `runs` RUNS AT A NODE THAT ENDS THE CONNECTION, UNANSWERED, OF EVERY
+    /// REQUEST IT HOLDS BACK MEANWHILE (`held`: the request has failed,
+    /// and its client has no word of what became of it). What `runs` came
+    /// to; none: it did not end within a minute.
+    async fn with_no_word_of_what_the_node_holds<T>(
+        held: &mut tokio::sync::mpsc::UnboundedReceiver<HeldBack>,
+        runs: impl std::future::Future<Output = T>,
+    ) -> Option<T> {
+        let mut runs = std::pin::pin!(runs);
+        let ends = async {
+            loop {
+                tokio::select! {
+                    biased;
+                    ended = &mut runs => return ended,
+                    Some(request) = held.recv() => drop(request),
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(60), ends)
+            .await
+            .ok()
+    }
+
+    /// A COMMAND OF SHOP'S IS RUN, with the number `x` (what its plugin
+    /// does for it), at a node that gives no word of what it holds back
+    /// ([`with_no_word_of_what_the_node_holds`]), AND ITS RUN ENDS
+    /// ([`the_run_ends`]). None: the command did not end.
+    async fn a_run_of(
+        driver: &mut Driver,
+        home: &OwnHome,
+        played: &mut Played,
+        said: &ErrorStream,
+        x: u32,
+    ) -> Option<Ended> {
+        let plugin = crate::reflect::tests::plugin_of("shop");
+        let mut events = std::collections::VecDeque::new();
+        let json = format!(r#"{{"x":{x}}}"#);
+        let call = plugin.call(driver, "other", &json, &mut events);
+        let came = with_no_word_of_what_the_node_holds(&mut played.held, call).await?;
+        let came = came.map_err(|error| format!("{error:#}"));
+        Some(the_run_ends(driver, home, said, came))
+    }
+
+    /// A FAILED COMMAND WHOSE TRANSACTION HAS NO WORD OF ITS OUTCOME ENDS
+    /// WITH THE STATUS THAT SAYS SO, WHATEVER THE FAILURE WAS. The
+    /// command's plugin sends a transaction for it; the node has the push
+    /// and ends the connection with no answer. The plugin is told that
+    /// the outcome is not known and FAILS THE COMMAND IN ITS OWN WORDS.
+    /// The run ends with the status of an outcome that is not known and
+    /// says so on its error stream; no block is said or written down.
+    /// Pushed once.
+    /// THE FAULTS: a transaction with no word of its outcome not counted
+    /// (the plain failure's status, and nothing said); and the status
+    /// looked for only where the command ended at the hold.
+    #[tokio::test]
+    async fn a_failed_command_whose_transactions_outcome_is_not_known_ends_with_the_status_for_it()
+    {
+        let takes = Takes::of(&[GIVEN]);
+        takes.the_next_pushes_go(&[Push::Held]);
+        let (mut driver, home, mut played, said) =
+            a_run_at_a_socket("unknown", SignIn::Gives, &takes).await;
+        let does = PAYS_ONCE | THEN_FAILS;
+        let run = a_run_of(&mut driver, &home, &mut played, &said, does).await;
+        let failed = Err(NOT_PLACED.to_string());
+        let failed = ended(failed, Some(status::NOT_KNOWN), &[NO_WORD_OF_ONE], 0);
+        assert_eq!((run, pushes(&played.lines)), (failed, 1));
+    }
+
+    /// WHERE ONE WAS APPLIED AND ANOTHER'S OUTCOME IS NOT KNOWN, THE STATUS
+    /// IS THE APPLIED ONE'S AND THE WORDS SAY BOTH. One of shop's
+    /// subscriptions came to nothing a moment ago. The command's plugin
+    /// subscribes (held) and sends two transactions for the command, one
+    /// after the other: the node applies the first, and ends the
+    /// connection of the second with no answer. The plugin says nothing
+    /// more, nothing is owed, and the command ends at the hold: its words
+    /// say that ONE OF THE TWO it sent was applied AND that an outcome is
+    /// not known; the run says the block, with how many of the two were
+    /// applied, writes the block down, and ends with the applied status.
+    /// THE UNKNOWN OUTCOME IS SAID ONCE: by the words, and not again in a
+    /// line of the run's. Pushed twice.
+    /// THE FAULTS: the unknown outcome put before the applied one (its
+    /// status); the unknown outcome left out of the words where one was
+    /// applied; "the transaction" said where two went; and the unknown
+    /// outcome said again by the run after the words said it.
+    #[tokio::test]
+    async fn a_failed_command_with_one_applied_and_one_unknown_ends_as_applied_and_says_both() {
+        let takes = Takes::of(&[GIVEN]);
+        takes.the_next_pushes_go(&[Push::Applied, Push::Held]);
+        let (mut driver, home, mut played, said) =
+            a_run_at_a_socket("both", SignIn::Gives, &takes).await;
+        driver.sub_failed("shop");
+        let does = PAYS_TWICE | SUBSCRIBES;
+        let run = a_run_of(&mut driver, &home, &mut played, &said, does).await;
+        let mut words = told_not_live("shop");
+        words.push_str(" Of the 2 transactions this command sent, 1 was applied.");
+        words.push_str(" The outcome of a transaction sent while this command ran is not known: look before sending it again.");
+        let said = ["applied in block 70: of the 2 transactions this command sent, 1 was applied (the newest in this block)"];
+        let failed = ended(Err(words), Some(status::APPLIED), &said, 70);
+        assert_eq!((run, pushes(&played.lines)), (failed, 2));
+    }
+
+    /// A TRANSACTION A PLUGIN SENT OF ITS OWN ACCORD WHILE THE COMMAND RAN
+    /// COUNTS, AND THE WORDS SAY WHOSE IT WAS. "Background transactions"
+    /// is on for shop, and one of shop's subscriptions came to nothing a
+    /// moment ago. Asked by the command, shop's plugin subscribes (held)
+    /// and sends a transaction THAT SERVES NO REQUEST, in the background;
+    /// the node applies it, and the person is told as of every such one.
+    /// The plugin says nothing more and the command ends at the hold. NO
+    /// TRANSACTION WAS SENT FOR THE COMMAND'S REQUEST, and one was applied
+    /// while it ran: the run ends with the applied status, its block is
+    /// said and written down, and both the command's words and the run's
+    /// line say that shop sent it of its own accord. Neither calls it the
+    /// command's. Pushed once.
+    /// THE FAULTS: a transaction counted by its root alone (the plain
+    /// failure's status, no block said or written, no sentence); and one
+    /// sent of a plugin's own accord said in the words of the command's
+    /// own.
+    #[tokio::test]
+    async fn a_failed_command_during_which_a_plugin_sent_one_of_its_own_accord_says_whose_it_was() {
+        let takes = Takes::of(&[GIVEN]);
+        takes.the_next_pushes_go(&[Push::Applied]);
+        let (mut driver, home, mut played, said) =
+            a_run_at_a_socket("own-accord", SignIn::Gives, &takes).await;
+        shop_may_send_in_the_background(&driver);
+        driver.sub_failed("shop");
+        let does = OF_ITS_OWN_ACCORD | SUBSCRIBES;
+        let run = a_run_of(&mut driver, &home, &mut played, &said, does).await;
+        let mut words = told_not_live("shop");
+        words.push_str(
+            " A transaction shop sent of its own accord while this command ran was applied.",
+        );
+        let said = [TOLD_OF_THE_RENT, SHOPS_OWN_IN_70];
+        let failed = ended(Err(words), Some(status::APPLIED), &said, 70);
+        assert_eq!((run, pushes(&played.lines)), (failed, 1));
+    }
+
+    /// A COMMAND THAT IS ANSWERED DOES NOT FAIL, WHATEVER A PLUGIN SENT OF
+    /// ITS OWN ACCORD. The same, with nothing held: shop's plugin sends
+    /// one in the background, the node applies it, and the plugin answers
+    /// the command. The run does not fail; the block is said, as shop's
+    /// own, and written down.
+    /// THE FAULT: a run given a failed run's status for what is known of
+    /// its transactions, though its command was answered.
+    #[tokio::test]
+    async fn a_command_that_is_answered_does_not_fail_whatever_a_plugin_sent_of_its_own_accord() {
+        let takes = Takes::of(&[GIVEN]);
+        takes.the_next_pushes_go(&[Push::Applied]);
+        let (mut driver, home, mut played, said) =
+            a_run_at_a_socket("own-answered", SignIn::Gives, &takes).await;
+        shop_may_send_in_the_background(&driver);
+        let does = OF_ITS_OWN_ACCORD | THEN_ANSWERS;
+        let run = a_run_of(&mut driver, &home, &mut played, &said, does).await;
+        let said = [TOLD_OF_THE_RENT, SHOPS_OWN_IN_70];
+        let answered = ended(Ok("null".to_string()), None, &said, 70);
+        assert_eq!((run, pushes(&played.lines)), (answered, 1));
+    }
+
+    /// A TRANSACTION THE NODE DID NOT TRY, AND FOR WHICH THE SIGN-IN COULD
+    /// NOT BE RENEWED, IS KNOWN NOT TO BE APPLIED. The node no longer takes
+    /// the session's token: it does not try the command's transaction, for
+    /// want of a session. The host signs in again, and the node fails that
+    /// sign-in: the plugin is told that the transaction was not tried, and
+    /// fails the command. The run ends with THE PLAIN FAILURE'S STATUS and
+    /// says nothing of a transaction: its outcome is known. Pushed once,
+    /// one sign-in.
+    /// THE FAULT: the end of a transaction on this road not told to the
+    /// record: it stays "pushed and not answered", and the run ends with
+    /// the status of an outcome that is not known.
+    #[tokio::test]
+    async fn a_failed_command_whose_transaction_the_node_never_tried_ends_with_the_plain_status() {
+        let takes = Takes::of(&[]);
+        let (mut driver, home, mut played, said) =
+            a_run_at_a_socket("not-tried", SignIn::Fails, &takes).await;
+        let does = PAYS_ONCE | THEN_FAILS;
+        let run = a_run_of(&mut driver, &home, &mut played, &said, does).await;
+        let failed = ended(Err(NOT_PLACED.to_string()), Some(status::FAILED), &[], 0);
+        assert_eq!(
+            (run, pushes(&played.lines), count(&played.lines, LOGIN_LINE)),
+            (failed, 1, 1)
+        );
+    }
+
+    /// WHAT A SESSION'S LINE SAYS OF THE TRANSACTIONS THAT WERE SENT WHILE
+    /// ITS CALL RAN, AND OF NO OTHER. Five `call` lines of one session,
+    /// each carried out as `psicl session` carries one out
+    /// (`crate::reflect::session_line`):
+    ///   1. the plugin sends a transaction for the call, it is applied,
+    ///      and the plugin answers: an `ok` line, WITH NOTHING ADDED;
+    ///   2. the plugin fails the call and sends nothing: `error` alone.
+    ///      THE TRANSACTION OF LINE 1 WAS APPLIED BEFORE THIS CALL BEGAN,
+    ///      and nothing is said of it here;
+    ///   3. one is sent and applied, and the plugin fails the call:
+    ///      `"transaction":"applied"` and its block beside `error`;
+    ///   4. one is sent, the node ends its connection with no answer, and
+    ///      the plugin fails the call: `"transaction":"unknown-outcome"`;
+    ///   5. two are sent, the first applied and the second with no word:
+    ///      `"transaction":"applied"` and the block.
+    /// Pushed five times.
+    /// THE FAULTS: the record not begun anew at a `call` line, and the
+    /// driver's own last applied block taken for the call's, whenever it
+    /// was applied (lines 2 and 4 say `applied`); the members left out;
+    /// members added to an `ok` line.
+    #[tokio::test]
+    async fn a_sessions_error_line_says_what_is_known_of_the_transactions_sent_while_its_call_ran()
+    {
+        let takes = Takes::of(&[GIVEN]);
+        let applied = Push::Applied;
+        takes.the_next_pushes_go(&[applied, applied, Push::Held, applied, Push::Held]);
+        let (mut driver, _home, mut played, _said) =
+            a_run_at_a_socket("lines", SignIn::Gives, &takes).await;
+        let plugin = crate::reflect::tests::plugin_of("shop");
+        let mut answered = Vec::new();
+        for does in [
+            PAYS_ONCE | THEN_ANSWERS,
+            THEN_FAILS,
+            PAYS_ONCE | THEN_FAILS,
+            PAYS_ONCE | THEN_FAILS,
+            PAYS_TWICE | THEN_FAILS,
+        ] {
+            let line = format!(r#"call other {{"x":{does}}}"#);
+            let mut events = std::collections::VecDeque::new();
+            let carried_out =
+                crate::reflect::session_line(&mut driver, &plugin, &line, &mut events);
+            let lines = with_no_word_of_what_the_node_holds(&mut played.held, carried_out).await;
+            answered.push(lines.unwrap_or_default().join("\n"));
+        }
+        let error = |members: &str| format!(r#"{{"error":"{NOT_PLACED}"{members}}}"#);
+        let applied = r#","transaction":"applied","block":70"#;
+        assert_eq!(
+            (answered, pushes(&played.lines)),
+            (
+                vec![
+                    r#"{"ok":null}"#.to_string(),
+                    error(""),
+                    error(applied),
+                    error(r#","transaction":"unknown-outcome""#),
+                    error(applied)
+                ],
+                5
+            )
+        );
+    }
+
+    /// A SUBSCRIPTION THAT WAITS FOR A SIGN-IN THAT IS BEING MADE IS WAITED
+    /// FOR, AND NO LONGER WHEN THAT SIGN-IN HAS ENDED WITH NO TOKEN. With
+    /// the key locked the node closed the event socket's connection for
+    /// the token: shop's subscription is over, its plugin's next one is
+    /// held, and the socket rests. Then the key is opened, and bank's
+    /// plugin subscribes: that subscription moves the socket, and a
+    /// sign-in is being made, of which the socket's next connection
+    /// comes. The command asks shop's plugin, which does not answer it.
+    /// THE COMMAND WAITS: the node has the sign-in. The node fails it: the
+    /// socket rests again, bank's subscription is over and its plugin's
+    /// next one is held. Nothing is on its way: the command ends in the
+    /// fixed words, WHICH NAME SHOP ALONE: bank's held subscription is
+    /// not of the app the command was sent to, and was not made for it.
+    /// One sign-in was asked of the node.
+    /// THE FAULTS: the sign-in not looked at: a socket that rests is
+    /// taken for one that brings nothing, and the command ends as "not
+    /// live" while the sign-in a subscription waits for is at the node;
+    /// and every app that has a held call named: the words name bank too.
+    #[tokio::test]
+    async fn a_command_waits_for_the_sign_in_a_subscription_waits_for_and_ends_when_that_fails() {
+        use crate::reflect::tests::{keeps_up, Answers};
+        let takes = Takes::of(&[GIVEN]);
+        let (mut driver, plugin, _home, mut played, node) =
+            a_session_before_its_socket("m-sign-in", true, SignIn::Held, &takes).await;
+        driver.stand_in("shop");
+        subscribes(&mut driver, &plugin, "shop", 1);
+        told(&mut driver, &plugin, 1, 1, &played, &node, (0, 0)).await;
+        // (Shop's plugin keeps its subscription up: it asks again at once.)
+        subscribes(&mut driver, &plugin, "shop", 2);
+        let rested = (rests(&driver), driver.held.len());
+        driver.vault.unlock("alice", "a passphrase").unwrap();
+        let bank = keeps_up("{ accounts }", Answers::WhenLive);
+        driver.broker.add_plugin("bank", Box::new(bank));
+        driver.broker.notify("bank", "poke", vec![]);
+        driver.settle();
+        let fails = Some(the_node_is_stopping());
+        let (waited, ended) =
+            a_command_across_a_held_request(&mut driver, &mut played, "shop", fails).await;
+        assert_eq!(
+            (
+                rested,
+                waited,
+                ended,
+                count(&played.lines, LOGIN_LINE),
+                driver.held.len()
+            ),
+            ((true, 1), true, Some(Err(told_not_live("shop"))), 1, 2)
+        );
+    }
+
+    /// A SUBSCRIPTION FOR WHICH THE NODE IS STILL ASKED HOW ITS SERVICE
+    /// TAKES A QUERY IS WAITED FOR, AND NO LONGER WHEN THAT REQUEST HAS
+    /// FAILED. One of shop's subscriptions is held. Bank's plugin
+    /// subscribes in GraphQL text: how bank takes a query is not known,
+    /// and the node is asked. The command asks shop's plugin, which does
+    /// not answer it. THE COMMAND WAITS: the node has that request. The
+    /// node ends the connection with no answer: the request failed,
+    /// bank's subscription came to nothing, and its plugin's next one is
+    /// held. Nothing is on its way: the command ends in the fixed words,
+    /// which name shop alone. The door was asked once.
+    /// THE FAULT: a subscription that the socket was not given yet taken
+    /// for one nothing is owed: the command ends as "not live" while the
+    /// node is asked for it.
+    #[tokio::test]
+    async fn a_command_waits_while_a_subscriptions_door_is_asked_and_ends_when_that_fails() {
+        use crate::driver::tests::a_text_subscription_to;
+        use crate::reflect::tests::{keeps_up_as, Answers};
+        let takes = Takes::of(&[OLD, GIVEN]);
+        takes.the_next_doors_go(&[Then::Held]);
+        let (mut driver, plugin, _home, mut played) =
+            a_session_at_its_node("m-door", false, SignIn::Gives, &takes, true).await;
+        driver.stand_in("shop");
+        driver.sub_failed("shop");
+        subscribes(&mut driver, &plugin, "shop", 1);
+        let bank = keeps_up_as(a_text_subscription_to, "{ accounts }", Answers::WhenLive);
+        driver.broker.add_plugin("bank", Box::new(bank));
+        driver.broker.notify("bank", "poke", vec![]);
+        driver.settle();
+        let (waited, ended) =
+            a_command_across_a_held_request(&mut driver, &mut played, "shop", None).await;
+        assert_eq!(
+            (
+                waited,
+                ended,
+                count(&played.lines, DOOR_LINE),
+                driver.held.len()
+            ),
+            (true, Some(Err(told_not_live("shop"))), 1, 2)
         );
     }
 }

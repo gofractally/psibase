@@ -595,6 +595,9 @@ struct Pending {
     /// a decision's, and its requester was told so.
     held: bool,
     redelivered: bool,
+    /// A request TO THE HOST: the method it was made with
+    /// ([`Broker::open_host_calls`]). None for every other request.
+    host: Option<String>,
 }
 
 /// FOR WHOM A MODULE ASKS, when it asks the host for something: whose
@@ -1673,6 +1676,30 @@ impl Broker {
         self.pending.contains_key(&id)
     }
 
+    /// THE CALLS TO THE HOST THAT ARE OPEN, each with the method its module
+    /// made it with, in the order they were made: what some module still
+    /// waits for the host to answer. A transaction the broker holds (for
+    /// who bills it, its fuel, its verify services) is among them, under
+    /// the method its plugin submitted it with: its call is open until
+    /// the host has answered it.
+    pub fn open_host_calls(&self) -> Vec<(u64, String)> {
+        let mut open: Vec<(u64, String)> = self
+            .pending
+            .iter()
+            .filter_map(|(id, pending)| pending.host.clone().map(|method| (*id, method)))
+            .collect();
+        open.sort();
+        open
+    }
+
+    /// Whether a request waits IN THE BROKER for something that is no open
+    /// call to the host: for a plugin the host was asked to load
+    /// ([`LOAD_PLUGIN`]), or for a person's decision in a view that was
+    /// presented to them.
+    pub fn waits_beside_the_host(&self) -> bool {
+        !self.load_parked.is_empty() || self.pending.values().any(|open| open.parked.is_some())
+    }
+
     fn fail(&mut self, id: u64, why: &str) {
         let Some(callee) = self.pending.get(&id).map(|p| p.callee.clone()) else {
             return;
@@ -2006,6 +2033,7 @@ impl Broker {
                         refusal: None,
                         held: false,
                         redelivered: false,
+                        host: Some(envelope.method.clone()),
                     },
                 );
             }
@@ -2259,6 +2287,7 @@ impl Broker {
                     refusal: None,
                     held: false,
                     redelivered: false,
+                    host: None,
                 },
             );
         }
@@ -3323,6 +3352,7 @@ impl Broker {
                 refusal: None,
                 held: false,
                 redelivered: false,
+                host: None,
             },
         );
         self.fuel_waits.insert(id, FuelWait { handle, ..wait });
@@ -12562,6 +12592,68 @@ mod tests {
         assert_eq!(
             psio::from_pssz::<String>(&answer_to(&tokens, 2).body).unwrap(),
             "timed out"
+        );
+    }
+
+    /// THE OPEN CALLS TO THE HOST ARE NAMED WITH THEIR METHODS, EACH UNTIL
+    /// IT IS ANSWERED, and nothing else is: a request from one module to
+    /// another is none (tokens's view asked tokens, tokens asked
+    /// profiles). And A REQUEST THAT WAITS FOR A PERSON'S DECISION WAITS
+    /// BESIDE THE HOST: when the host has answered the `present`, no call
+    /// to the host is open for it, and the request is still parked.
+    /// (Tokens asks the host for a wake of its own meanwhile: a second
+    /// call, named after the first.) THE FAULTS: a list that names no
+    /// call; one that names every open request; and a parked request that
+    /// is not looked at.
+    #[test]
+    fn the_open_calls_to_the_host_are_named_and_a_request_parked_for_a_decision_waits_beside_it() {
+        let (mut broker, _view, tokens, _profiles, _at_profiles, present) = asked();
+        let presenting = (broker.open_host_calls(), broker.waits_beside_the_host());
+        tokens.send_next(Envelope {
+            to: "host".into(),
+            method: "sleep".into(),
+            request: 3,
+            body: psio::to_pssz(&(4000u32,)),
+            ..Envelope::default()
+        });
+        let sleep = poke(&mut broker, "tokens").remove(0);
+        let both = broker.open_host_calls();
+        broker.host_reply(present.id, "ok", vec![]);
+        let presented = (broker.open_host_calls(), broker.waits_beside_the_host());
+        broker.host_reply(sleep.id, "ok", vec![]);
+        let named = |id: u64, method: &str| (id, method.to_string());
+        assert_eq!(
+            (presenting, both, presented, broker.open_host_calls()),
+            (
+                (vec![named(present.id, "present")], true),
+                vec![named(present.id, "present"), named(sleep.id, "sleep")],
+                (vec![named(sleep.id, "sleep")], true),
+                vec![]
+            )
+        );
+    }
+
+    /// A CALL THAT WAITS FOR A PLUGIN THE HOST LOADS WAITS BESIDE THE HOST,
+    /// from the call until the host has said that the plugin is there.
+    /// THE FAULT: the calls that wait for a plugin are not looked at.
+    #[test]
+    fn a_call_that_waits_for_a_plugin_the_host_loads_waits_beside_the_host() {
+        let mut broker = Broker::new("alice", "c");
+        broker.set_host_loads_plugins(true);
+        let (exchange, serving) = an_app_whose_plugin_calls_the_wallets(&mut broker);
+        let before = broker.waits_beside_the_host();
+        exchange.send_next(Envelope {
+            on_behalf_of: Some(serving),
+            ..request("tokens", "request_read", 9)
+        });
+        poke(&mut broker, "exchange");
+        let loading = broker.waits_beside_the_host();
+        broker.add_plugin("tokens", Box::new(Fake::echo()));
+        broker.plugin_loaded("tokens", true);
+        broker.pump();
+        assert_eq!(
+            (before, loading, broker.waits_beside_the_host()),
+            (false, true, false)
         );
     }
 
