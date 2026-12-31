@@ -25,5 +25,9 @@ export const VaultEnvelope = record("VaultEnvelope", {
     ciphertext: boundedBytes(MAX_SEAL + SEAL_TAG),
 });
 
-/** The most a sealed block is: the largest record. */
+/**
+ * The most a sealed block is: the largest record, worked out of the record by the format library. WHO FOLLOWS IT:
+ * Supervisor ui src/host/seal.ts `SEALED_CAP` is this constant, by import. Home ui src/carry.ts `SEAL_HEX` is the
+ * figure written out (twice it, in hex characters), with a test of the figure there.
+ */
 export const MAX_SEALED = Number(VaultEnvelope.maxEncodedSize);

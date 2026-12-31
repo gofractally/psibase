@@ -13,7 +13,13 @@
 //   - THE SEALED BLOCK IS RECORDED AS JSON TEXT (a nonce and a ciphertext in hex), and a sealed block is ONE PACKED
 //     RECORD (sealed-data.ts) and nothing else. So the recorded text itself is refused, as anything is that is not
 //     the record; and THE RECORDED NONCE AND CIPHERTEXT, PACKED AS THE RECORD, open to the recorded data: the key,
-//     the cipher and what a block is bound to are the ones the record was sealed with;
+//     the cipher and what a block is bound to are the ones the record was sealed with.
+//     WHY THE RECORDED BLOCK STAYS: it is the one block in this suite that the key store's DOOR opens and did not
+//     seal itself. Every other test of the door seals and opens with the same code, and the fixed blocks the two
+//     hosts share are opened below the door (session.ts `openBytes`; cli-login/terminal-secret.test.ts). FAULT
+//     CAUGHT (planted, seen to fail in the four cases here that open the block and in no other test of the suite,
+//     then removed): the door handing on the app where the name goes and the name where the app goes, in sealing and
+//     in opening alike;
 //   - THE ROAD OF A DOOR that makes a request out of another protocol's text (`toWire`, the vault, `fromWire`)
 //     answers the record's own text, member for member;
 //   - a public key is taken in every form the tree writes one.

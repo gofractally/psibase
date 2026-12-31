@@ -37,6 +37,7 @@
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use hmac::{Hmac, Mac};
+use psio::pssz::{BoundedBytes, BoundedList};
 use psio::{PsszPack, PsszUnpack};
 use sha2::Sha256;
 
@@ -52,8 +53,6 @@ pub const MAX_SEALED: usize = match psio::pssz::max_encoded_size::<VaultEnvelope
     Some(most) => most,
     None => panic!("a sealed thing has a largest size"),
 };
-// (The bound the record's ciphertext carries is a number in an attribute: it is held to these two here.)
-const _: () = assert!(MAX_SEAL + TAG == 262_160);
 
 /// WHAT A SEALED THING IS: one packed record, the bytes the browser's
 /// vault writes (sealed-data.ts `VaultEnvelope`). What it is bound to (the
@@ -65,8 +64,9 @@ pub struct VaultEnvelope {
     /// New for every sealing.
     pub nonce: [u8; 12],
     /// The ciphertext and its tag: at most [`MAX_SEAL`] + [`TAG`] bytes.
-    #[psio(max = 262160)]
-    pub ciphertext: Vec<u8>,
+    /// THE BOUND IS THE MEMBER'S TYPE, made of those two constants: the
+    /// format library holds a record to it as it writes and as it reads.
+    pub ciphertext: BoundedBytes<{ MAX_SEAL + TAG }>,
 }
 /// What begins the data a sealed thing is bound to.
 pub const DOMAIN: &str = "psibase/vault/app-data/v1";
@@ -262,7 +262,7 @@ pub fn seal(
     psio::try_to_pssz(&VaultEnvelope {
         version: VERSION,
         nonce,
-        ciphertext,
+        ciphertext: BoundedList(ciphertext),
     })
     .map_err(|_| bad("it could not be sealed"))
 }
@@ -296,7 +296,7 @@ pub fn open(
             Aes256Gcm::new(key.into()).decrypt(
                 Nonce::from_slice(&sealed.nonce),
                 Payload {
-                    msg: &sealed.ciphertext,
+                    msg: &sealed.ciphertext.0,
                     aad: &aad,
                 },
             )

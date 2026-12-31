@@ -174,7 +174,7 @@ says so, and when it is turned.
 ```sh
 # Every native test of the client side, in two workspaces:
 cd rust && cargo test -p psicl -p psibase_client_plugin -p psibase_broker -p psibase_vault    # the screen, the vault's process, the runtime, the broker, the vault
-# Two of psicl's tests ask the vault's module as the build makes it (one of them over the vault process's socket), and say "NOT RUN" without it:
+# Three of psicl's tests load the vault's module as the build makes it (one of them over the vault process's socket), and say "NOT RUN" without it:
 #   PSICL_VAULT_WASM=<target>/wasm32-unknown-unknown/<profile>/psibase_vault.wasm   (cargo build -p psibase_vault --target wasm32-unknown-unknown)
 # Under packages/ a native test NEEDS the host as its target: packages/.cargo/config.toml
 # builds for wasm by default, and without --target the tests are built as wasm and do not run.
@@ -315,6 +315,16 @@ first needed, found beside the binary or by `$PSICL_VAULT_WASM`) that owns
 the key files and listens on `~/.psicl/vault.sock` (0600; the peer's user
 is checked, and that its program is this psicl, which stops only a casual
 script). The process stays, like an agent, until `psicl vault stop`.
+
+The process runs the module only if it is this psicl's. The module answers
+which vault it is (its export `form`: `psibase_vault::FORM`, written in that
+crate and nowhere else), psicl is built with the same constant, and it is
+the number the process gives for itself in every answer. A module that
+answers another number, or has no `form`, is refused as it is loaded, before
+the socket is bound: the words name both numbers (or "none") and say to
+build the module from the sources psicl is built from, or to name the right
+file in `$PSICL_VAULT_WASM`. A psicl that started the process says the same
+words.
 
 **The vault is locked** (`src/lock.rs`; `packages/user/KeyRoots/APP-KEYS-DESIGN.md`,
 section 3A). The process starts LOCKED and locks again when nothing was
