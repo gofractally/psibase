@@ -241,20 +241,19 @@ export type RequestWaiting = {
     origin: string;
 };
 
-/** One page (or anything that stands for one) of `app`. */
 /**
+ * One page (or anything that stands for one) of `app`.
+ *
  * `shell`: set only by the frame of the dock's page (./shell.ts): the channel is the view of `app` because that
  * page said so, and the page's own origin is `shell`'s: the dock's (`home`), the one page of the network's own
  * that names the app. (No channel has a member `terminal`: frame.ts `open` and remote.ts `attach` refuse one that
  * says it.)
- */
-/**
+ *
  * `page`: the channel is A PAGE OF `app` THE PERSON HAS OPEN, by the word of the frame that made it (frame.ts): the
  * app's page at its own address, or a page of the app that the dock carries. Not the dock's own channel to an app's
  * plugin (`dock/<app>`: no page of the app is behind it). Absent: not known to be one.
  * Only a background transaction and a wake ask it (`appPage`).
- */
-/**
+ *
  * `number`: `app` BY ITS NUMBER, made with the name by whoever made the channel, where the page's origin (or the
  * dock's word for a view) was read (./origin.ts `appOf`). The name is what the app's stores are asked by and what a
  * sentence says; whether a transaction's record is of this page's app is a compare with the number.
