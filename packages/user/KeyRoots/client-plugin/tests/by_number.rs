@@ -18,8 +18,8 @@
 //! vault's calls, and how many numbers each `account_names` asked about.
 
 use key_roots_client_api::{
-    changed, fingerprint, first_contact_key, key_kind, key_state, state, Changed, ChangedKeys,
-    ChangedSeen, Entry, KeyOf, Remembered, MAX_REMEMBERED_BY_APP, NO_APP,
+    account_text, changed, fingerprint, first_contact_key, key_kind, key_state, state, Changed,
+    ChangedKeys, ChangedSeen, Entry, KeyOf, Remembered, MAX_REMEMBERED_BY_APP, NO_APP,
 };
 use key_roots_client_plugin::__dispatcher as plugin;
 use psibase::AccountNumber;
@@ -614,6 +614,32 @@ fn a_call_about_an_account_the_host_cannot_name_fails_in_words_and_the_directory
 }
 
 #[test]
+fn the_press_for_the_own_key_of_an_account_this_device_never_used_answers_false_and_asks_nobody() {
+    let first = published(0);
+    let mut host = Host::start();
+    // A hashed account that is there, WHOSE KEY THIS DEVICE NEVER USED; and a host that cannot say what a number
+    // is called (it has no such call).
+    host.account(NAME, &first);
+    host.names = Names::NoCall;
+    let before = host.store.clone();
+    // THE PANEL'S PRESS for the account's own key, under the text of its number.
+    let said = host.press("adopt_key", NUMBER, "", &fingerprint(&first));
+    // FALSE, and not a failure for want of a name: there is nothing to adopt, which is found by the number before
+    // a name is needed. NOBODY WAS ASKED (not the host for a name, not the directory, not the person), AND THE
+    // DEVICE HOLDS WHAT IT HELD: no table was written.
+    assert_eq!(
+        (
+            said,
+            host.named,
+            host.queries.len(),
+            host.asked.len(),
+            host.store
+        ),
+        (Ok(false), 0, 0, 0, before)
+    );
+}
+
+#[test]
 fn the_vault_is_handed_no_text_of_a_number_where_the_host_has_no_name_for_the_account() {
     // (The host has no such call; or nobody registered the number, and the host answers the text of it.)
     for unnamed in [Names::NoCall, Names::Registry] {
@@ -695,6 +721,10 @@ const NO_ACCOUNTS: [&str; 8] = [
 #[test]
 fn a_text_that_is_no_accounts_or_no_apps_is_refused_at_the_edge_of_every_call_and_nobody_is_asked()
 {
+    // (WHY THE LAST OF THE EIGHT IS AMONG THEM. `#aaaaaaaaaaaaa` is not a text that is merely wrong, as `#` is: it
+    // is how the number 0 is written wherever a text of it is written at all. The number 1, the first numbered
+    // account of 0, is that text with `+1`. So it reads to 0, the number no account has.)
+    assert_eq!(account_text(1), "#aaaaaaaaaaaaa+1");
     let mut host = Host::start();
     host.account("bob", &published(0));
     host.account(NAME, &published(0));
@@ -1642,6 +1672,58 @@ fn an_answer_that_differed_and_was_shown_before_no_longer_withholds_the_key() {
     assert_eq!(
         sealed_to(host.key_of(NAME)),
         Ok((key_state::KEY, key_kind::FIRST_CONTACT, plain(&first, APP)))
+    );
+}
+
+#[test]
+fn an_answer_that_differed_before_where_the_app_has_a_row_gives_way_to_the_row_and_no_ask_is_made()
+{
+    let first = published(0);
+    let row = plain(&first, "one");
+    let mut host = Host::start();
+    host.account(NAME, &first);
+    // BEFORE: an ask was made for the account; the account published a row in the app, `one`, and this device
+    // used it; the account's answer to the ask then said ANOTHER key, `two`. That differed and WAS SHOWN in the
+    // panel, and `key_of` answered CHANGED with no key.
+    plant_before(
+        &mut host,
+        &first,
+        &first,
+        &[
+            "AccountKey",
+            "AppKey",
+            "DifferingAnswer",
+            "ChangedKey",
+            "Ask",
+        ],
+    );
+    host.row(NAME, &row);
+    // NOW it answers the app's published row, AND NO ASK: one is made only while the key is the first-contact
+    // child. The vault was asked for none.
+    let said = host
+        .key_of(NAME)
+        .map(|said| (said.state, said.kind, said.key, said.ask));
+    assert_eq!(
+        (said, host.asks.len()),
+        (Ok((key_state::KEY, key_kind::PLAIN, row, None)), 0)
+    );
+}
+
+#[test]
+fn the_directorys_own_view_asking_about_an_app_is_given_no_ask() {
+    let first = published(0);
+    let mut host = Host::start();
+    host.account("bob", &first);
+    // THE PANEL asks what to seal to for bob in the app, on a device that never used his key: the first-contact
+    // child, as the app's own plugin would be answered.
+    let said: KeyOf = host
+        .call(PANEL, "key_of", ("bob".to_string(), APP.to_string()))
+        .unwrap();
+    // AND NO ASK: an ask is made for the app whose plugin or view asks about its own app, and the directory's view
+    // is no app's. The vault was asked for none.
+    assert_eq!(
+        (said.state, said.kind, said.ask, host.asks.len()),
+        (key_state::KEY, key_kind::FIRST_CONTACT, None, 0)
     );
 }
 

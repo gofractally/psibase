@@ -84,8 +84,11 @@ is shown.
   no such call): the directory takes a name, so it is not asked, and NO
   WORD IS MADE IN ITS PLACE. `key_of`, `review_key` and `adopt_key` FAIL,
   with "the host could not say what the account `#...` is called" (the
-  text they were asked under); no table is written, and nothing is held
-  for the list of changed keys. The vault's calls are handed an account's
+  text they were asked under); or, for the account's own key with nothing
+  remembered of the account, `adopt_key` answers false: there is nothing
+  to adopt, which is found by the number before a name is needed, and
+  nobody is asked. No table is written, and nothing is held for the list
+  of changed keys. The vault's calls are handed an account's
   name or are not made: `key_reply` answers none for such an account. A
   noted key of such an account is left as it is when the list is made,
   and is not listed. A NOTE IS ERASED ONLY BY WHAT THE DIRECTORY ANSWERED
@@ -131,16 +134,29 @@ and the person is asked nothing about it. That is all of the following:
   account's own or its row in an app. The refusal wrote nothing: it was
   the remembered key and its note, and both are old rows. The key the
   chain holds now is used.
+- AN ACCOUNT'S OWN ANSWER THAT WAS THE KEY IN USE, where the app has no
+  published row (nothing dismissed, nothing that differed). It is no
+  longer used: `key_of` answers the first-contact child with a new ask,
+  until the account answers again.
 - AN ACCOUNT'S OWN ANSWER THE PERSON DISMISSED. Where the app has no
   published row, `key_of` answers the first-contact child with a new ask;
   when the account answers it with the key that was dismissed, that key is
   the key in use.
 - AN ANSWER THAT DIFFERED AND WAS SHOWN, not yet chosen. `key_of` answered
-  `changed` with no key while it waited; it answers the first-contact
-  child now, and the account's next answer is used as in the case before.
-- THE ASKS, of which a new one is made for each account and app, and THE
-  COUNTS of what each app made the device remember: an app that was said
-  to be full is no longer said so.
+  `changed` with no key while it waited. Where the app has no published
+  row, it answers the first-contact child now, and the account's next
+  answer is used as in the case before. Where the app has a published
+  row, it answers that row and no ask is made, so no answer of the
+  account's is taken there (one is taken only for an ask this device
+  made).
+- THE ASKS. The old ones are not sent again. A new ask is made where an
+  app's plugin or view asks `key_of` about its own app, for another
+  account than the signed-in one, the answer is the first-contact child,
+  and the app is under its bound of what one app makes the device
+  remember. (The directory's own view, which asks about any app, is given
+  no ask.)
+- THE COUNTS of what each app made the device remember: an app that was
+  said to be full is no longer said so.
 
 ## The schema
 
