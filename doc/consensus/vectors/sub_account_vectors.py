@@ -360,6 +360,12 @@ def set_act_as(sender, child, enabled, named, auth_sequence, state, primary_stat
 #     as it comes;
 #  5. after BOTH questions BOTH rows, the sub-account's and the primary's, are what they were
 #     before the first.
+# WHO DECIDES FOR THE PRIMARY is asked for when the question of 4 is put, after 3: a primary
+# that came to be held while the sub-account's decider was asked has the accounts service
+# decide for it, which says no. And the primary's row of 5 is the whole of it that counts for
+# authority, the hold too: a primary that came to be held while its own decider was asked is
+# refused by 5 alone. The accounts service alone sends the hold; code that holds the privilege
+# sends as any account, as the accounts service too, and so can have it come at either place.
 # That is of an action of a transaction alone: what the primary has transact run as the
 # sub-account, and a question that runs nothing, are the sub-account's own, and nobody is asked
 # about the primary there.
@@ -402,6 +408,9 @@ YES_TO_THIS = "says yes where it is asked about the sender and the action sent, 
 # (an auth service moves the number of an account it is the auth service of: here it is the
 # primary's too)
 YES_MOVED_PRIMARY = "says yes, having moved the number of the primary account"
+# (code that holds the privilege sends as any account: this one has the accounts service
+# hold the sender's primary account, `freeze`, which that service alone sends)
+YES_HELD_PRIMARY = "says yes, having had the accounts service hold the primary account"
 
 # What who decides for the primary account answers when it is asked whether the primary's own
 # word is enough for the action
@@ -410,7 +419,10 @@ ENOUGH, NOT_ENOUGH = "is enough", "is not enough"
 # the sub-account's auth service too)
 ENOUGH_MOVED = "is enough, said having moved the number of the sub-account"
 ENOUGH_MOVED_PRIMARY = "is enough, said having moved the number of the primary account"
-OWN_WORDS = [ENOUGH, NOT_ENOUGH, ENOUGH_MOVED, ENOUGH_MOVED_PRIMARY]
+# (and one that holds the privilege has the accounts service hold the primary, as above: the
+# hold moves no number, so the sub-account's row is as it was)
+ENOUGH_HELD_PRIMARY = "is enough, said having had the accounts service hold the primary account"
+OWN_WORDS = [ENOUGH, NOT_ENOUGH, ENOUGH_MOVED, ENOUGH_MOVED_PRIMARY, ENOUGH_HELD_PRIMARY]
 NOT_ITS_OWN_WORD = "the primary's auth service does not let a sub-account do this as the primary"
 
 # How the action is sent
@@ -461,6 +473,14 @@ def sent(way, sender, row, state, decider, primary=LIVE, to=ELSEWHERE, own=ENOUG
         # A question, and of the sub-account: nothing is run, as anybody
         assert decider == YES
         return ("asked",)
+    # (a hold of the primary that comes while somebody is asked: stated for a sub-account
+    # that acts as it, the one whose action the primary's hold stops)
+    assert acts or (decider != YES_HELD_PRIMARY and own != ENOUGH_HELD_PRIMARY)
+    if decider == YES_HELD_PRIMARY:
+        # Who decides for the primary is asked for after the sub-account's decider answered:
+        # it is the accounts service now, which says no, whatever the primary's auth service
+        # would say
+        return ("refused", NOT_ITS_OWN_WORD)
     if acts and own == NOT_ENOUGH:
         # Asked after the sub-account's decider, and before either row is read again
         return ("refused", NOT_ITS_OWN_WORD)
@@ -472,6 +492,10 @@ def sent(way, sender, row, state, decider, primary=LIVE, to=ELSEWHERE, own=ENOUG
         # Either row, whichever of the two services changed it. (A move of the primary's
         # number is a change of both: it takes the bit from the sub-account, whose number
         # moves with it: `family_moved`.)
+        return ("refused", CHANGED)
+    if own == ENOUGH_HELD_PRIMARY:
+        # The primary's row alone: a hold moves no number and takes no bit, so the
+        # sub-account's row is what it was
         return ("refused", CHANGED)
     return ("runs", sender.split("+")[0] if acts else sender)
 
@@ -852,6 +876,16 @@ SENDS = [
     ("W07", IN_A_TRANSACTION, SUB, 1, ACTS_AS_PRIMARY, YES, LIVE, ELSEWHERE, ENOUGH_MOVED),
     ("W08", IN_A_TRANSACTION, SUB, 1, ACTS_AS_PRIMARY, YES, LIVE, ELSEWHERE,
      ENOUGH_MOVED_PRIMARY),
+    # A HOLD OF THE PRIMARY THAT COMES WHILE SOMEBODY IS ASKED stops the action, at either
+    # place. While the primary's own decider is asked: the sub-account's row is as it was,
+    # and the second reading of the PRIMARY's row is all that refuses. While the
+    # sub-account's decider is asked: who decides for the primary is asked for after that,
+    # and is the accounts service, which says no; the primary's auth service, which would
+    # say yes, is not asked
+    ("W12", IN_A_TRANSACTION, SUB, 1, ACTS_AS_PRIMARY, YES, LIVE, ELSEWHERE,
+     ENOUGH_HELD_PRIMARY),
+    ("W13", IN_A_TRANSACTION, SUB, 1, ACTS_AS_PRIMARY, YES_HELD_PRIMARY, LIVE, ELSEWHERE,
+     ENOUGH),
     # The primary's auth service is asked about an action that would be run as the primary,
     # and about no other: not the sub-account's own, by its primary or in a transaction, and
     # not where the question is all there is (so that question is answered yes for a
@@ -972,7 +1006,10 @@ NOTE = [
     "it says yes having first had the accounts service add one to the sender's "
     "`authSequence` (incAuthSeq, which an account's auth service may send), or it says yes "
     "only where the account it is asked about is `sender` and the action is the one that was "
-    "sent, which is what it is asked about whatever account the action is then run as. The "
+    "sent, which is what it is asked about whatever account the action is then run as, or it "
+    "says yes having first had the accounts service hold the sender's primary account "
+    "(freeze, which the accounts service alone sends: the code that does it holds the "
+    "privilege, by which the node lets it call as any sender). The "
     "action is "
     "then run as `runsAs`; or it is `refused`, with these words, and nothing is changed; or "
     "`asked` is 1: the question is all there is, its answer is yes, and no action is run. "
@@ -990,7 +1027,11 @@ NOTE = [
     "(isAuthSys(primary, [primary], the action's service and method)), one of `ownWords`: it "
     "is enough, it is not, or it is, said after the service had the accounts service add one "
     "to the `authSequence` of the sub-account (of which it is then the auth service too) or "
-    "of the primary account. It is asked only where the action would be run as the primary. "
+    "of the primary account, or had it hold the primary account (code that holds the "
+    "privilege, as above). It is asked only where the action would be run as the primary, "
+    "and who is asked is who decides for the primary when the question is put: the accounts "
+    "service itself where the primary came to be held while the sub-account's auth service "
+    "was asked, which says no. "
     "In "
     "the words of a refusal `<sender>` stands for the sender's name as its number is written "
     "and `<action>` for the service and the action the way transact writes them. A primary "
@@ -1132,7 +1173,8 @@ def file_bytes():
         own = more[2] if len(more) > 2 else ENOUGH
         assert len(more) <= 3 and own in OWN_WORDS
         assert way in WAYS and sender in (SUB, PRIMARY, ORPHAN)
-        assert decider in (YES, NO, YES_MOVED, YES_MOVED_PRIMARY, YES_TO_THIS)
+        assert decider in (YES, NO, YES_MOVED, YES_MOVED_PRIMARY, YES_TO_THIS,
+                           YES_HELD_PRIMARY)
         assert primary in (LIVE, PRIMARY_HELD, PRIMARY_NO_ROW)
         assert (primary == PRIMARY_NO_ROW) == (sender == ORPHAN)
         assert to == ELSEWHERE or (under_the_floor(to) and to != "staged-tx")

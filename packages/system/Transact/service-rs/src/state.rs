@@ -954,11 +954,17 @@ const NOT_BY_ITS_OWN_WORD: &str =
 
 // Whether two readings of an account's row are of the same account for a
 // question of authority: its auth service, its `authSequence` and its
-// `state`. No row is nobody. (The number is what moves in practice: the
-// accounts service changes an auth service, and bit 1 of `state`, only
-// with the number. Bit 0, the hold, changes without it, but `freeze` and
-// `unfreeze` are sent by the accounts service alone, and nothing that is
-// asked here has it send them. All three are compared all the same.)
+// `state`. No row is nobody. (The accounts service changes an auth
+// service, and bit 1 of `state`, only with the number. Bit 0, the hold,
+// changes without it. `freeze` and `unfreeze` are sent by the accounts
+// service alone, and no auth service of the tree has it send them while
+// it is asked; but code that holds the privilege sends as any account,
+// and `staged-tx` runs a staged hold that was accepted for whoever has
+// it execute it. So a hold can come while a decider is asked, and the
+// `state` is what shows it: a hold of the primary that comes while its
+// own decider is asked changes nothing of the sub-account's row, and the
+// second reading of the primary's row in [`check_sender`] is all that
+// refuses the action.)
 fn same_authority(before: &Option<accounts::Account>, after: &Option<accounts::Account>) -> bool {
     match (before, after) {
         (Some(before), Some(after)) => {
@@ -1013,7 +1019,9 @@ fn same_authority(before: &Option<accounts::Account>, after: &Option<accounts::A
 /// 3. who decides for the sub-account says yes to the action, asked about
 ///    the sub-account ([`check_auth`]);
 /// 4. who decides for THE PRIMARY (`decider` again: never the auth service
-///    of the primary's row by itself) says that the primary's own word is
+///    of the primary's row by itself; and asked for now, after 3, so that
+///    a primary that came to be held while the sub-account's decider was
+///    asked has `accounts` answer, which says no) says that the primary's own word is
 ///    enough for the action: `isAuthSys(primary, [primary], the action's
 ///    service and method)`, which is what the acceptance of a staged
 ///    transaction asks: the account itself stands behind this, by a route

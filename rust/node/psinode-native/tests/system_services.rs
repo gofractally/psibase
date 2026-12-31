@@ -4092,13 +4092,30 @@ fn tells_its_sender() -> Vec<u8> {
 /// asked. Where that call is refused it aborts with the words that came
 /// back.
 fn policy(asked: &str, answer: u8, call: Option<(&str, &str, &[u8])>) -> Vec<u8> {
-    let (service, method, args) = call.unwrap_or(("accounts", "init", &[]));
+    policy_as(
+        asked,
+        answer,
+        call.map(|(service, method, args)| (None, service, method, args)),
+    )
+}
+
+/// [`policy`], whose call is sent as the account `call` names first, where
+/// it names one, and as the service itself where it names none. The node
+/// lets code send as another account only where the code holds the
+/// privilege (the flag of its code row): a test that names an account here
+/// gives the service that flag.
+fn policy_as(asked: &str, answer: u8, call: Option<(Option<&str>, &str, &str, &[u8])>) -> Vec<u8> {
+    let (sent_as, service, method, args) = call.unwrap_or((None, "accounts", "init", &[]));
+    let sent_as = match sent_as {
+        Some(name) => format!("(i64.const {})", account(name).value as i64),
+        None => "(local.get $me)".to_string(),
+    };
     let data: String = args.iter().map(|byte| format!("\\{byte:02x}")).collect();
     assert!(args.len() <= 4096);
     let acts = if call.is_some() {
         format!(
             r#"(local.set $answer
-          (call $call (local.get $me) (i64.const {service}) (i64.const {method})
+          (call $call {sent_as} (i64.const {service}) (i64.const {method})
             (i32.const 4096) (i32.const {size}) (i64.const 0)
             (i32.const 65536) (i32.const 32768)))
         (if (i64.lt_s (local.get $answer) (i64.const 0))
@@ -4326,6 +4343,21 @@ fn trx_traced(
 /// alone, so the last is the auth service of both accounts. (The auth
 /// services of the tree are asked in
 /// `a_sub_account_acts_as_its_primary_for_what_each_auth_service_lets_its_own_word_do`.)
+///
+/// A HOLD OF THE PRIMARY THAT COMES WHILE SOMEBODY IS ASKED (W12, W13). The
+/// hold is `accounts::freeze`, which the accounts service alone sends, and
+/// code that holds the privilege sends as any account: the two services
+/// that do it here (`ownholder`, asked of the primary's own word; `holder`,
+/// asked as the sub-account's auth service) are given the flag, on the
+/// chains of these two cases alone, and have `accounts` hold the primary
+/// before they say yes. A hold moves no number and takes no bit, so the
+/// sub-account's row is as it was. Where the primary's own decider did it
+/// (W12), the second reading of the PRIMARY's row is all that refuses.
+/// Where the sub-account's did (W13), who decides for the primary is asked
+/// for after that and is `accounts` itself, which says no: the refusal is
+/// the question's, and the primary's auth service (`auth-any`, which would
+/// say yes) is not asked. After each the test asks the service itself, and
+/// the primary is then held: the service does do it.
 #[test]
 fn an_action_sent_as_a_sub_account_is_run_or_refused_as_the_vectors_say() {
     let file = sub_account_vectors();
@@ -4366,7 +4398,7 @@ fn an_action_sent_as_a_sub_account_is_run_or_refused_as_the_vectors_say() {
             "F01", "F02", "F03", "C01", "C02", "P01", "P02", "P03", "P04", "P05", "P06", "P07",
             "P08", "P09", "P10", "P11", "P12", "P13", "P14", "X01", "X02", "X03", "X04", "X05",
             "X06", "X07", "X08", "X09", "X10", "X11", "X12", "X13", "W01", "W02", "W03", "W04",
-            "W05", "W06", "W07", "W08", "W09", "W10", "W11", "D01", "D02"
+            "W05", "W06", "W07", "W08", "W12", "W13", "W09", "W10", "W11", "D01", "D02"
         ],
         "the cases this test is known to run"
     );
@@ -4422,26 +4454,47 @@ fn an_action_sent_as_a_sub_account_is_run_or_refused_as_the_vectors_say() {
         said.insert(own.to_string());
         let own_moves = "is enough, said having moved the number of the sub-account";
         let own_moves_primary = "is enough, said having moved the number of the primary account";
+        let holds_primary = "says yes, having had the accounts service hold the primary account";
+        let own_holds_primary =
+            "is enough, said having had the accounts service hold the primary account";
+        let (decider_holds, own_holds) = (does == holds_primary, own == own_holds_primary);
         let (check, own_word) = ("checkAuthSys", "isAuthSys");
         let mover = |asked: &str, whose: AccountNumber| {
             let whose = psio::to_pssz(&(whose,));
             policy(asked, 1, Some(("accounts", "incAuthSeq", &whose)))
         };
-        let mut chain = entries_chain(
-            &format!("sends-{id}"),
-            vec![
-                ("who", 0, tells_its_sender()),
-                ("who-priv", CodeRow::IS_PRIVILEGED, tells_its_sender()),
-                ("yea", 0, policy(check, 1, None)),
-                ("naysayer", 0, policy(check, 0, None)),
-                ("mover", 0, mover(check, sender)),
-                ("moverp", 0, mover(check, primary)),
-                ("nayown", 0, policy(own_word, 0, None)),
-                ("ownmover", 0, mover(own_word, sender)),
-                ("ownmoverp", 0, mover(own_word, primary)),
-                ("strict", 0, strict(sender, account("who"), tell)),
-            ],
-        );
+        // (sent as `accounts`, which alone may send it: by code that holds
+        // the privilege)
+        let holder = |asked: &str| {
+            let whom = psio::to_pssz(&(vec![primary], None::<String>));
+            policy_as(
+                asked,
+                1,
+                Some((Some("accounts"), "accounts", "freeze", &whom)),
+            )
+        };
+        let mut services = vec![
+            ("who", 0, tells_its_sender()),
+            ("who-priv", CodeRow::IS_PRIVILEGED, tells_its_sender()),
+            ("yea", 0, policy(check, 1, None)),
+            ("naysayer", 0, policy(check, 0, None)),
+            ("mover", 0, mover(check, sender)),
+            ("moverp", 0, mover(check, primary)),
+            ("nayown", 0, policy(own_word, 0, None)),
+            ("ownmover", 0, mover(own_word, sender)),
+            ("ownmoverp", 0, mover(own_word, primary)),
+            ("strict", 0, strict(sender, account("who"), tell)),
+        ];
+        // (the two that hold the privilege are on the chains of their own
+        // cases alone: every other chain holds the privileged services the
+        // file lists, and no other)
+        if decider_holds {
+            services.push(("holder", CodeRow::IS_PRIVILEGED, holder(check)));
+        }
+        if own_holds {
+            services.push(("ownholder", CodeRow::IS_PRIVILEGED, holder(own_word)));
+        }
+        let mut chain = entries_chain(&format!("sends-{id}"), services);
 
         // The sender, and its primary, as the case says they are
         let looks = "says yes where it is asked about the sender and the action sent, and no else";
@@ -4475,6 +4528,7 @@ fn an_action_sent_as_a_sub_account_is_run_or_refused_as_the_vectors_say() {
             "says no" => "naysayer",
             does if does == moves => "mover",
             does if does == moves_primary => "moverp",
+            does if does == holds_primary => "holder",
             other => panic!("{id}: an auth service this test does not know: {other}"),
         };
         let hold = |chain: &mut Chain, account: AccountNumber| {
@@ -4530,6 +4584,7 @@ fn an_action_sent_as_a_sub_account_is_run_or_refused_as_the_vectors_say() {
                     "is not enough" => Some("nayown"),
                     own if own == own_moves => Some("ownmover"),
                     own if own == own_moves_primary => Some("ownmoverp"),
+                    own if own == own_holds_primary => Some("ownholder"),
                     other => panic!("{id}: an answer this test does not know: {other}"),
                 };
                 assert!(theirs.is_none() || sender.is_subaccount(), "{id}");
@@ -4725,6 +4780,40 @@ fn an_action_sent_as_a_sub_account_is_run_or_refused_as_the_vectors_say() {
                 saw.iter().all(|(by, _)| *by != sender && *by != primary),
                 "{id}: {saw:?}"
             );
+            // (a service that holds the primary while it is asked does hold
+            // it: asked by the test itself, outside a transaction that is
+            // refused, it leaves the primary held)
+            let holds = match (decider_holds, own_holds) {
+                (true, false) => Some(("holder", check)),
+                (false, true) => Some(("ownholder", own_word)),
+                (false, false) => None,
+                (true, true) => panic!("{id}: two services that hold one primary"),
+            };
+            if let Some((service, asked)) = holds {
+                assert_eq!(words, {
+                    if asked == check {
+                        "the primary's auth service does not let a sub-account do this as the \
+                         primary"
+                    } else {
+                        "subaccount authority changed"
+                    }
+                });
+                assert_eq!(
+                    code_of(&chain, service).unwrap().flags & CodeRow::IS_PRIVILEGED,
+                    CodeRow::IS_PRIVILEGED,
+                    "{id}"
+                );
+                assert!(!account_held(&mut chain, &primary.to_string()), "{id}");
+                assert_eq!(
+                    chain.act(
+                        DbMode::transaction(),
+                        action("bob", service, asked, Vec::new())
+                    ),
+                    Ok(vec![1]),
+                    "{id}"
+                );
+                assert!(account_held(&mut chain, &primary.to_string()), "{id}");
+            }
             refused += 1;
             continue;
         }
@@ -4781,7 +4870,7 @@ fn an_action_sent_as_a_sub_account_is_run_or_refused_as_the_vectors_say() {
         own_words.len(),
         "every answer is the answer of some case"
     );
-    assert_eq!((run, refused, asked), (16, 38, 3));
+    assert_eq!((run, refused, asked), (16, 40, 3));
 }
 
 /// EVERY CASE OF `actsAs` OF THE VECTOR FILE
