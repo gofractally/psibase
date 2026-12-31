@@ -23,7 +23,7 @@
 const supervisor = `${location.protocol}//supervisor.${location.host.slice(location.host.indexOf(".") + 1)}`;
 
 import type { PasskeyOps } from "./passkey/ops-entry";
-import { leftDockAs } from "./enter/dock";
+import { DOCK_APP, leftDockAs } from "./enter/dock";
 import { epochs, raiseEpoch } from "./enter/epoch";
 import { forPost, notPosted } from "./keystore-wire";
 import { here } from "./place";
@@ -31,6 +31,23 @@ import { RUNNER_PAGE, RUNNER_PORT, type RunnerAsked } from "./sealed/wire";
 import { endInTransit } from "./transit";
 
 const PASSKEY_OPS = "/passkey-ops.js";
+
+/** The origin of the page at the top, where the browser lists what is above this frame (nearest first); nothing where it gives no such list. */
+const pageAtTop = (): string | undefined => {
+    const above = location.ancestorOrigins;
+    return above && above.length ? above[above.length - 1] : undefined;
+};
+/** The origin of the pages of `app`, at this host's root. */
+const originOf = (app: string): string => `${location.protocol}//${app}.${location.host.slice(location.host.indexOf(".") + 1)}`;
+/**
+ * WHETHER THE DOCK'S SIGN-OUT AS AN ACCOUNT CAN COME TO THIS FRAME: the page at the top is the dock's, or the browser
+ * does not say which page is at the top (Supervisor's word for the app is then taken: the listener below). Under any
+ * other page a `ks/left` that names the dock is refused before it is looked at as a sign-out.
+ */
+const underDock = (): boolean => {
+    const top = pageAtTop();
+    return top === undefined || top === originOf(DOCK_APP);
+};
 
 /**
  * THE ONE PLACE THIS FRAME POSTS TO SUPERVISOR'S WINDOW. Whatever is posted is walked whole first (keystore-wire.ts
@@ -184,19 +201,21 @@ let runner: HTMLIFrameElement | undefined;
  * Then each request the worker held is answered, and the dock's sign-out as an account among them is done by this
  * page.
  *
- * AND THE PASSKEY OPERATIONS' SCRIPT IS ASKED FOR AT THIS MOMENT, where it is not in the page: the page's own script,
- * from its own host. A dock's sign-out as an account that comes once it has loaded is then taken away first and
- * answered after (`signedOutByPage`); one the worker held, and one that comes while the load is open, follow that
- * same load. A LOAD THAT FAILS HERE IS SAID BY NOBODY and thrown at nobody: a sign-out that waited for it warns of
- * it in its own words, and one that comes later asks for the script again, by another address where this request
- * did not load it (`opsAddress`).
+ * AND THE PASSKEY OPERATIONS' SCRIPT IS ASKED FOR AT THIS MOMENT, where it is not in the page AND THE DOCK'S SIGN-OUT
+ * CAN COME TO THIS FRAME (`underDock`): the page's own script, from its own host. Under another app's page, and
+ * under Supervisor's own, no such sign-out comes, and the script is asked for by nobody at this moment (under
+ * Supervisor's own page a request that begins `pk/` asks for it as it comes: the listener below). A dock's sign-out
+ * as an account that comes once it has loaded is then taken away first and answered after (`signedOutByPage`); one
+ * the worker held, and one that comes while the load is open, follow that same load. A LOAD THAT FAILS HERE IS SAID
+ * BY NOBODY and thrown at nobody: a sign-out that waited for it warns of it in its own words, and one that comes
+ * later asks for the script again, by another address where this request did not load it (`opsAddress`).
  */
 core.onerror = () => {
     workerFailed = true;
     core.terminate();
     runner?.remove();
     runner = undefined;
-    if (!opsInPage()) void passkeyOps().catch(() => undefined);
+    if (underDock() && !opsInPage()) void passkeyOps().catch(() => undefined);
     for (const [id, account] of held) {
         if (account === undefined) failed(id, WORKER_FAILED);
         else signedOutByPage(id, account);
@@ -268,10 +287,8 @@ window.addEventListener("message", (event: MessageEvent) => {
     // browser gives no such list, it is Supervisor's word, as for every
     // other request here.)
     if (message.request?.op === "ks/entered" || message.request?.op === "ks/arrived" || message.request?.op === "ks/left") {
-        const above = location.ancestorOrigins;
-        const top = above && above.length ? above[above.length - 1] : undefined;
-        const root = location.host.slice(location.host.indexOf(".") + 1);
-        if (top !== undefined && top !== `${location.protocol}//${String(message.request.app)}.${root}`) {
+        const top = pageAtTop();
+        if (top !== undefined && top !== originOf(String(message.request.app))) {
             post({ type: "vault-reply", id: message.id, ok: false, code: "invalid-input", message: "not the app this frame is under" });
             return;
         }

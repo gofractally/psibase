@@ -621,18 +621,26 @@ describe("NO REQUEST IS LEFT WITHOUT AN ANSWER where the worker fails or the pas
     let scriptAsked: string[] = [];
     /**
      * The frame's page, loaded where the passkey operations are not there yet and their script is `script`, which is
-     * handed the address it was asked by (and may take its time to load). `under`: what the browser lists above the
-     * frame; none, and the window above is the page at the top, where it is not given.
+     * handed the address it was asked by (and may take its time to load). THAT THE PAGE LOOKS FOR THE OPERATIONS IS
+     * COUNTED HERE TOO (`sought`), while there are none to find. `under`: what the browser lists above the frame,
+     * nearest first, the window above being the page at the top where it lists that one alone; none, and the window
+     * above is the page at the top, where it is not given.
      */
-    const loadWithout = async (script: (address: string) => Record<string, unknown> | Promise<Record<string, unknown>>, under?: string[]) => {
-        delete (globalThis as { vaultPasskeyOps?: unknown }).vaultPasskeyOps;
+    const loadWithout = async (script: (address: string) => Record<string, unknown> | Promise<Record<string, unknown>>, under?: readonly string[]) => {
+        Object.defineProperty(globalThis, "vaultPasskeyOps", {
+            configurable: true,
+            get: () => {
+                sought += 1;
+                return undefined;
+            },
+        });
         scriptAsked = [];
         for (const address of SCRIPT_ADDRESSES)
             vi.doMock(address, () => {
                 scriptAsked.push(address);
                 return script(address);
             });
-        await load(under ? { top: false, ancestors: under } : {});
+        await load(under ? { top: under.length === 1, ancestors: [...under] } : {});
     };
     /** How often the frame's page looked for the passkey operations in the page while `run` ran. */
     const looksIn = (run: () => void): number => {
@@ -668,6 +676,33 @@ describe("NO REQUEST IS LEFT WITHOUT AN ANSWER where the worker fails or the pas
         await vi.waitFor(() => expect(repliesTo("1")).toEqual([failed("1", OPS_FAILED)]));
         hand("2", "supervisor", PASSKEY_DOOR[0][1]);
         expect({ reply: await replyTo("2"), scriptAsked }).toEqual({ reply: { type: "vault-reply", id: "2", ok: true, value: { answered: "pk/keeps-account-key" } }, scriptAsked: [SCRIPT, again(1)] });
+    });
+
+    it.each([
+        ["under the dock's page", [SUPERVISOR, HOME]],
+        ["where the browser gives no list of what is above the frame", undefined],
+    ])("THE WORKER FAILS WITH THE SCRIPT NOT IN THE PAGE, %s, where the dock's sign-out can come: the script is asked for at the failure, by its plain address", async (_where, under) => {
+        await loadWithout(async () => ({}), under);
+        workerFails(FAILURE);
+        await vi.waitFor(() => expect(scriptAsked).toEqual([SCRIPT]));
+    });
+
+    it.each([
+        ["under another app's page", [SUPERVISOR, NOTES]],
+        ["under Supervisor's own page at the top", [SUPERVISOR]],
+    ])("THE WORKER FAILS WITH THE SCRIPT NOT IN THE PAGE, %s, where no sign-out of the dock's comes: THE OPERATIONS ARE NOT LOOKED FOR AT THE FAILURE, which is where a request for their script begins", async (_where, under) => {
+        await loadWithout(async () => ({}), under);
+        expect(looksIn(() => workerFails(FAILURE))).toBe(0);
+    });
+
+    it("UNDER SUPERVISOR'S OWN PAGE AT THE TOP, THE WORKER FAILED AND THE SCRIPT NOT IN THE PAGE: a request that begins `pk/` asks for the script as it comes, and is answered by the door", async () => {
+        await loadWithout(async () => {
+            leaveOps();
+            return {};
+        }, [SUPERVISOR]);
+        workerFails(FAILURE);
+        hand("1", "supervisor", PASSKEY_DOOR[0][1]);
+        expect({ reply: await replyTo("1"), scriptAsked }).toEqual({ reply: { type: "vault-reply", id: "1", ok: true, value: { answered: "pk/keeps-account-key" } }, scriptAsked: [SCRIPT] });
     });
 
     describe("THE DOCK'S SIGN-OUT AS AN ACCOUNT, WITH THE WORKER FAILED: the frame's page signs the account out of this place itself, by the passkey operations' script (keystore.ts `leftDockHere`), and the request is answered `failed` in the worker's words: ONCE THAT HAS ENDED where the script is in the page already, and AT ONCE where it is not", () => {
