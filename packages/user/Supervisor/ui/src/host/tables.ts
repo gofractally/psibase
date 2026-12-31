@@ -318,20 +318,26 @@ export const indexedDbBackend = (chain: string, user: string, idb: IDBFactory = 
             // Made, or brought to this version, as every opener does it (storage-keys.ts).
             request.onupgradeneeded = (event) => upgradeHostTables(request, event.oldVersion);
             // HELD UP: the database is at an older version, and another
-            // connection to it does not close. The browser does not end
-            // such an open: it says `blocked` once and goes on waiting, for
-            // as long as that connection lives. THE OPEN FAILS IN WORDS, AT
-            // ONCE, for the call that made it and for every table call that
-            // comes while it is held up (they are answered by this same
-            // refusal: an open of their own would only wait behind this
-            // one, without a word). THE CONNECTION THAT ARRIVES when the
-            // other one closes IS CLOSED AT ONCE (below): nobody waits for
-            // it any more. The step has run by then, and the next table
-            // call opens the database again.
+            // connection to it HAS NOT CLOSED YET. That is all `blocked`
+            // says. Whether it will close is not known here: one that was
+            // told of the step and closes is closed only when its own
+            // transactions have ended, and one that does not listen stays.
+            // The browser does not end such an open: it says `blocked` once
+            // and goes on waiting, for as long as that connection lives.
+            // THE OPEN FAILS IN WORDS, AT ONCE, for the call that made it
+            // and for every table call that comes while it is held up (they
+            // are answered by this same refusal: an open of their own would
+            // only wait behind this one, without a word). SO A CALL IS
+            // REFUSED THAT A MOMENT'S WAIT WOULD HAVE ANSWERED, where the
+            // other connection is on its way to closing: the words say what
+            // is known (not closed YET), and what a person can do. THE
+            // CONNECTION THAT ARRIVES when the other one closes IS CLOSED
+            // AT ONCE (below): nobody waits for it any more. The step has
+            // run by then, and THE NEXT TABLE CALL OPENS THE DATABASE ANEW.
             let refused = false;
             request.onblocked = () => {
                 refused = true;
-                reject(new Error("the plugins' tables could not be opened: another connection holds them at an older version and does not close"));
+                reject(new Error("the plugins' tables could not be opened: they are open in another tab that has not closed them yet (close the other tabs, or try again)"));
             };
             request.onsuccess = () => {
                 const made = request.result;

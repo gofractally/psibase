@@ -254,7 +254,7 @@ export const fakeIndexedDb = () => {
         /** How many connections to a database are open now: made by an open (its step's too), and not closed since. */
         connections: (database: string): number => connected.get(database) ?? 0,
         /**
-         * FROM NOW ON THE VERSION OF A DATABASE CANNOT BE RAISED, as where another connection to it does not close:
+         * FROM NOW ON THE VERSION OF A DATABASE CANNOT BE RAISED, as while another connection to it has not closed:
          * an open that would raise it has its `onblocked` called, once, and waits. THE FUNCTION THIS RETURNS LETS GO
          * (that connection closed): the opens that waited go on, in the order they came, each as an open does.
          * The fake does not find out by itself that a connection is open: a test says so, here.
