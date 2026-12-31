@@ -584,10 +584,12 @@ describe("A KEY FILE'S KEY IS KEPT FOR ALICE ONLY WHERE SHE WAS NOT SIGNED OUT W
     /** The same state, where the key that was written is read to be there still; and where that could not be read. */
     const KEPT_MEANWHILE_STILL = "What this browser keeps changed while the key was being kept, and the key could not be taken out of this browser again: it is still kept here. Try again.";
     const KEPT_MEANWHILE_MAYBE = "What this browser keeps changed while the key was being kept, and it could not be read whether the key was taken out of this browser again: it may still be kept here. Try again.";
-    /** What a keep ends with where her epoch cannot be read; and the same two for that state. */
-    const NOT_KEPT = "This browser did not keep what the vault has to remember about alice, so the key was not kept here.";
-    const NOT_KEPT_STILL = "This browser did not keep what the vault has to remember about alice, and the key could not be taken out of this browser again: it is still kept here.";
-    const NOT_KEPT_MAYBE = "This browser did not keep what the vault has to remember about alice, and it could not be read whether the key was taken out of this browser again: it may still be kept here.";
+    /** What a keep ends with where her epoch cannot be read RIGHT AFTER ITS WRITE, the key taken out again; and the same two for that state. Each ends "Try again." */
+    const NOT_KEPT = "This browser did not keep what the vault has to remember about alice, so the key was not kept here. Try again.";
+    const NOT_KEPT_STILL = "This browser did not keep what the vault has to remember about alice, and the key could not be taken out of this browser again: it is still kept here. Try again.";
+    const NOT_KEPT_MAYBE = "This browser did not keep what the vault has to remember about alice, and it could not be read whether the key was taken out of this browser again: it may still be kept here. Try again.";
+    /** What a keep ends with where her epoch cannot be read back AS THE KEEP BEGINS: nothing was written, and it does not end "Try again." */
+    const NOT_KEPT_BEGINS = "This browser did not keep what the vault has to remember about alice, so the key was not kept here. It cannot be kept here until this browser does.";
     /** What the store fails with where a test has it fail as the place is closed; and where the key's row is read after that. */
     const STORE_FAILED = "the store failed";
     const READ_FAILED = "the store failed again";
@@ -728,14 +730,60 @@ describe("A KEY FILE'S KEY IS KEPT FOR ALICE ONLY WHERE SHE WAS NOT SIGNED OUT W
         expect({ landed, then, bobs, names, epochNow: jar.value(EPOCH), ended }).toEqual({ landed: true, then: 1, bobs: "kept", names: [[{ account: "bob", epoch: 1 }]], epochNow: "1", ended: KEPT_MEANWHILE });
     });
 
-    it("HER EPOCH WAS READ BEFORE THE KEEP AND CANNOT BE READ RIGHT AFTER ITS WRITE (its cookie is gone): missing counts as behind, as it does for a kept key. NO RECORD IS UNDER THE KEY'S ID, the key store signs nothing with the key, and the keep fails with THE SENTENCE IT HAS WHERE HER EPOCH CANNOT BE READ AS IT BEGINS (asked here too, of a browser that keeps no cookie of the vault's): one sentence for that state", async () => {
+    it('HER EPOCH WAS READ BEFORE THE KEEP AND CANNOT BE READ RIGHT AFTER ITS WRITE (its cookie is gone): missing counts as behind, as it does for a kept key. NO RECORD IS UNDER THE KEY\'S ID, the key store signs nothing with the key, and the keep fails with the sentence that look has, WHICH ENDS "Try again." THE SAME KEY FILE, BROUGHT IN AGAIN IN A BROWSER THAT KEEPS NO COOKIE OF THE VAULT\'S BY THEN, ends as the keep begins, with that look\'s own sentence, which ends "It cannot be kept here until this browser does.": EACH ENDING IS SAID AT ITS OWN LOOK AND NOT AT THE OTHER, and nothing is kept', async () => {
         const frame = await sharingFrame();
         const key = brought();
         const { landed, ended } = await broughtWith(frame, key, () => jar.remove(EPOCH));
         const after = { landed, ended, keys: keysIn(own), signs: await signsWith(frame, key) };
         jar.refuses = "writes";
-        const begins = await ending(inPlace(frame, () => frame.ops.passkeyOp({ op: "pk/keep-brought", account: "alice", privateKey: exportedKeyPem(brought().secret) })));
-        expect({ after, begins }).toEqual({ after: { landed: true, ended: NOT_KEPT, keys: 0, signs: "no-key" }, begins: NOT_KEPT });
+        const again = await keeps(frame, key);
+        expect({ after, again, keys: keysIn(own) }).toEqual({ after: { landed: true, ended: NOT_KEPT, keys: 0, signs: "no-key" }, again: NOT_KEPT_BEGINS, keys: 0 });
+    });
+
+    it('IN A BROWSER THAT KEEPS NO COOKIE OF THE VAULT\'S, A KEY FILE\'S KEEP ENDS AS IT BEGINS: "..., so the key was not kept here. It cannot be kept here until this browser does." Nothing is written under the key\'s id. THE SAME KEY FILE BROUGHT IN AGAIN THERE ENDS WITH THE SAME SENTENCE: "Try again." is not said at that look. Where the browser drops the cookie\'s write, and where it refuses it with an error; in a frame whose storage is kept apart, and in a frame that shares the vault\'s own storage', async () => {
+        const said: unknown[] = [];
+        for (const refuses of ["writes", "throws"] as const) {
+            for (const shared of [false, true]) {
+                fresh();
+                const frame = shared ? await sharingFrame() : await open("frame");
+                jar.refuses = refuses;
+                const key = brought();
+                said.push({ refuses, shared, first: await keeps(frame, key), again: await keeps(frame, key), keys: keysIn(frame) });
+            }
+        }
+        const NOTHING_KEPT = { first: NOT_KEPT_BEGINS, again: NOT_KEPT_BEGINS, keys: 0 };
+        expect(said).toEqual([
+            { refuses: "writes", shared: false, ...NOTHING_KEPT },
+            { refuses: "writes", shared: true, ...NOTHING_KEPT },
+            { refuses: "throws", shared: false, ...NOTHING_KEPT },
+            { refuses: "throws", shared: true, ...NOTHING_KEPT },
+        ]);
+    });
+
+    it('"Try again." WHERE HER EPOCH COULD NOT BE READ RIGHT AFTER THE WRITE AND ITS COOKIE HAD ONLY GONE: THE SAME KEY FILE BROUGHT IN AGAIN IS KEPT. Her epoch was 5 as the first keep began; the cookie went after that keep had read it and before it wrote. The keep asked again makes her epoch 1 anew as it begins (enter/epoch.ts `presentEpoch`); the record under the key\'s id then NAMES HER ONCE, AT THAT EPOCH, and the key store signs with the key. After each of the three sentences that look has: the key was not kept here; it is still kept here (the record that lay there named her at 5); it could not be read whether it is. In a frame whose storage is kept apart, and in a frame that shares the vault\'s own storage', async () => {
+        vi.spyOn(console, "warn").mockImplementation(() => undefined);
+        const said: unknown[] = [];
+        for (const shared of [false, true]) {
+            for (const fails of [{}, { removal: true }, { removal: true, read: true }] as const) {
+                fresh();
+                const frame = shared ? await sharingFrame() : await open("frame");
+                jar.rewrite(EPOCH, "5");
+                const key = brought();
+                const { ended, then, lay } = await broughtWith(frame, key, () => void jar.remove(EPOCH), fails);
+                const again = await keeps(frame, key);
+                const names = [...frame.rows].filter(([id]) => id.startsWith("key:")).map(([, row]) => (row as { broughtFor?: unknown }).broughtFor);
+                said.push({ shared, ended, then, lay, again, epochNow: jar.value(EPOCH), names, signs: await signsWith(frame, key) });
+            }
+        }
+        const KEPT_AT_ONE = { then: 5, lay: { stamp: 5, stood: false }, again: "kept", epochNow: "1", names: [[{ account: "alice", epoch: 1 }]], signs: true };
+        expect(said).toEqual([
+            { shared: false, ended: NOT_KEPT, ...KEPT_AT_ONE },
+            { shared: false, ended: NOT_KEPT_STILL, ...KEPT_AT_ONE },
+            { shared: false, ended: NOT_KEPT_MAYBE, ...KEPT_AT_ONE },
+            { shared: true, ended: NOT_KEPT, ...KEPT_AT_ONE },
+            { shared: true, ended: NOT_KEPT_STILL, ...KEPT_AT_ONE },
+            { shared: true, ended: NOT_KEPT_MAYBE, ...KEPT_AT_ONE },
+        ]);
     });
 
     it("HER EPOCH READS A LOWER NUMBER RIGHT AFTER THE WRITE THAN IT READ BEFORE THE KEEP (its cookie was written anew meanwhile): it is not the epoch that was read, and the keep ends as where she was signed out meanwhile: with the sentence a keep has where what is kept changed under it, no record under the key's id, and nothing signed with the key", async () => {
