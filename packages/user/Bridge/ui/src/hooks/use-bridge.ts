@@ -104,13 +104,18 @@ export const useBridge = (plugin: BridgePlugin) => {
     // again: the answer to "more" that comes back after its list was read
     // again belongs to the list as it was, and is dropped.
     const paging = useRef({ after: NO_MORE, started: { deposits: 0, wrapped: 0 } });
+    /** A press for more of a list is out: its call has not come back. */
+    const asking = useRef<Record<Paged, boolean>>({ deposits: false, wrapped: false });
     const goesOn = useCallback(
         (list: Paged, after: string | null, again: boolean) => {
             paging.current.after = { ...paging.current.after, [list]: after };
             if (again) {
                 paging.current.started[list] += 1;
-                // (What was said of the last press was said of the list as it was.)
-                press(list, { failed: null, none: false });
+                // A press that is out asked for more of the list as it was: its call is abandoned (`showMore` drops
+                // what it answers), and the button can be pressed at once, whether or not that call ever comes back.
+                // (What was said of the last press was said of the list as it was, too.)
+                asking.current[list] = false;
+                press(list, NOT_PRESSED);
             }
             setMore(paging.current.after);
         },
@@ -171,7 +176,6 @@ export const useBridge = (plugin: BridgePlugin) => {
     // press, one call, and its rows go after those shown. One call at a
     // time for a list. What became of the press is said by that list's
     // button (`pressed`): never in the page's own line of failure.
-    const asking = useRef<Record<Paged, boolean>>({ deposits: false, wrapped: false });
     const showMore = useCallback(
         async (list: Paged) => {
             const after = paging.current.after[list];
@@ -202,8 +206,11 @@ export const useBridge = (plugin: BridgePlugin) => {
             } catch (error) {
                 if (!readAgain()) press(list, { failed: why(error) });
             } finally {
-                asking.current[list] = false;
-                press(list, { loading: false });
+                // (An abandoned call ends nothing: the read freed the button, and a later press may be out.)
+                if (!readAgain()) {
+                    asking.current[list] = false;
+                    press(list, { loading: false });
+                }
             }
         },
         [plugin, goesOn, press],

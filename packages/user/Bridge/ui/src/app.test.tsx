@@ -286,6 +286,75 @@ describe("the page", () => {
         expect(one("more-deposits")).toBeNull();
     });
 
+    it("after a read while a press is out the button can be pressed at once, and what the abandoned call answers is dropped", async () => {
+        const plugin = full();
+        plugin.deposits = deposits(201);
+        await show(plugin);
+        // A press whose answer is held back; before it comes something changes, and the list is read again.
+        let first = () => {};
+        plugin.waitFor.deposits = new Promise<void>((done) => {
+            first = done;
+        });
+        await press(one("more-deposits"));
+        expect(words(one("more-deposits"))).toBe("Loading…");
+        delete plugin.waitFor.deposits;
+        plugin.changed();
+        await settle();
+        // The list from its start, and its button as before any press: the call that is out is abandoned.
+        expect(all("deposit")).toHaveLength(100);
+        expect(words(one("more-deposits"))).toBe("Show more");
+        expect((one("more-deposits") as HTMLButtonElement).disabled).toBe(false);
+        // Pressed at once: a call of its own (held back too).
+        let second = () => {};
+        plugin.waitFor.deposits = new Promise<void>((done) => {
+            second = done;
+        });
+        await press(one("more-deposits"));
+        delete plugin.waitFor.deposits;
+        expect(askedAfter(plugin, "deposits")).toEqual(["C99", "C99"]);
+        expect(words(one("more-deposits"))).toBe("Loading…");
+        // THE ABANDONED CALL ANSWERS: none of its rows is shown, and the press that is out is still out.
+        await act(async () => { first(); });
+        await settle();
+        expect(all("deposit")).toHaveLength(100);
+        expect(words(one("more-deposits"))).toBe("Loading…");
+        expect((one("more-deposits") as HTMLButtonElement).disabled).toBe(true);
+        // The answer to the press that is out: its rows once, under those shown; the list still goes on.
+        await act(async () => { second(); });
+        await settle();
+        expect(all("deposit").map((row) => row.dataset.token)).toEqual(plugin.deposits.slice(0, 200).map((row) => String(row.token)));
+        expect(words(one("more-deposits"))).toBe("Show more");
+        expect((one("more-deposits") as HTMLButtonElement).disabled).toBe(false);
+    });
+
+    it("says nothing of an abandoned call that fails, or that never comes back", async () => {
+        const plugin = full();
+        plugin.deposits = deposits(201);
+        await show(plugin);
+        // A press whose answer is held back, and a read before it comes.
+        let late = () => {};
+        plugin.waitFor.deposits = new Promise<void>((done) => {
+            late = done;
+        });
+        await press(one("more-deposits"));
+        delete plugin.waitFor.deposits;
+        plugin.changed();
+        await settle();
+        // The call has not come back, and the button is not left at "Loading…".
+        expect(words(one("more-deposits"))).toBe("Show more");
+        expect((one("more-deposits") as HTMLButtonElement).disabled).toBe(false);
+        // It comes back refused: nothing is said of it, and the button stays as it is.
+        plugin.refuse.deposits = "host: the bridge cannot be reached right now";
+        await act(async () => { late(); });
+        await settle();
+        delete plugin.refuse.deposits;
+        expect(one("more-deposits-failed")).toBeNull();
+        expect(one("failure")).toBeNull();
+        expect(all("deposit")).toHaveLength(100);
+        expect(words(one("more-deposits"))).toBe("Show more");
+        expect((one("more-deposits") as HTMLButtonElement).disabled).toBe(false);
+    });
+
     it("says beside the button why a press failed, not at the top of the page, and the next press that works takes it away", async () => {
         const plugin = full();
         plugin.deposits = deposits(201);
