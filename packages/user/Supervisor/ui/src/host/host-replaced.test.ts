@@ -388,9 +388,9 @@ describe("a subscription that came to nothing and that its plugin did not let go
 //     (`KEPT_MS`). Its FIRST answer, strictly later on the host's clock: an update of one that stood before, or an
 //     answer the node gives such a one again, is no such answer.
 //   - AND ONLY WHILE NO CALL OF THE APP'S IS HELD.
-// Any kept subscription of the app's used to end it. One that stood BEFORE what came to nothing did so at the next
-// head: the wait was no least time between two askings, the count never grew, and a plugin that paused and
-// subscribed anew was not held.
+// Were any kept subscription of the app's to end it, one that stood BEFORE what came to nothing would end it at the
+// next head: the wait would be no least time between two askings, the count would never grow, and a plugin that
+// pauses and subscribes anew would not be held.
 //
 // WHERE ONE STANDS WHILE ANOTHER OF ITS APP'S COMES TO NOTHING: the event socket follows ONE query of an app, and
 // one that is sent takes the place of the one before (events.ts `subscribe`). So the other is one that DOES NOT

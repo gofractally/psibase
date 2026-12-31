@@ -584,9 +584,9 @@ export const keptLong = (sub: { head: boolean; at?: number }, now: number): bool
  * its row, together). ONLY ONE THAT WAS ANSWERED AFTER WHAT THE RECORD IS OF SAYS SO: its FIRST answer came later
  * than `since` (the record's `at`: STRICTLY later, on the host's clock), and it has been kept for `KEPT_MS` since
  * that answer. One that stood before says nothing of what came to nothing after it: not by standing on, not by an
- * update, and not by an answer the node gives it again. (While any kept subscription of the app's ended the record,
- * one that stood before did at the next head: the wait was no least time, the count never grew, and a plugin that
- * paused and subscribed anew was not held.)
+ * update, and not by an answer the node gives it again. (Were any kept subscription of the app's to end the record,
+ * one that stood before would end it at the next head: the wait would be no least time, the count would never grow,
+ * and a plugin that pauses and subscribes anew would not be held.)
  */
 export const endsRecord = (sub: { head: boolean; first?: number }, since: number, now: number): boolean =>
     !sub.head && sub.first !== undefined && sub.first > since && now - sub.first >= KEPT_MS;
