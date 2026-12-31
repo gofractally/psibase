@@ -445,11 +445,19 @@ mod service {
     /// about this action, whatever it would answer: the transaction
     /// carries the owner's claim instead, with the same 32 bytes of its
     /// checker's code hash and the same bytes of the key, so the owner's
-    /// key has signed the transaction (`accounts::ownerAuth`). The owner
-    /// of an account so replaces an auth service that refuses:
-    /// `asOwner(accounts::setAuthServ(..))`.
+    /// key has signed the transaction (`accounts::ownerAuth`).
     ///
-    /// Refused unless all of these hold:
+    /// The owner of an account so takes it back from an auth service
+    /// that refuses. In one transaction, each action through `asOwner`,
+    /// it writes the account's record at the auth service it moves the
+    /// account to (`auth-sig::setKeys`), removes or replaces the code
+    /// the account runs (`setcode::setCode`), and then switches
+    /// (`accounts::setAuthServ`). `asOwner(accounts::setAuthServ(..))`
+    /// alone leaves the account to whoever wrote the record that service
+    /// keeps for it, or gave it its code.
+    ///
+    /// Refused unless all of these hold. While the chain checks no
+    /// action's authority (as it boots), it does not ask the last two:
     /// * it is one of the transaction's own actions, called by nobody
     /// * `action.sender` is the sender of `asOwner`
     /// * that account has an owner, whose claim the transaction carries

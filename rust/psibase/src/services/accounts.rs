@@ -218,7 +218,15 @@ mod service {
     /// Sets the sender's auth service. The account's auth service
     /// decides whether it is sent, as for any action of the account;
     /// the account's owner sends it through `transact::asOwner`, and so
-    /// replaces an auth service that would refuse.
+    /// takes the account back from an auth service that would refuse.
+    ///
+    /// The record the new auth service keeps for the account is in force
+    /// from then on, whoever wrote it, and code the account runs can set
+    /// the auth service again. So an owner that takes an account back
+    /// writes that record and removes or replaces the code first, in the
+    /// same transaction and each through `asOwner`. This action alone
+    /// leaves the account to whoever wrote the record or gave the
+    /// account its code.
     #[action]
     fn setAuthServ(authService: AccountNumber) {
         unimplemented!()
