@@ -6,8 +6,9 @@
 // node, and the host's word that an app sent one reaches the frame's channel for that page and no other.
 import { describe, expect, it } from "vitest";
 
-import type { Channel, ClientHost, Payload, SubmitRequest } from "./host";
+import type { Channel, ClientHost, Payload, SubmitRequest, Submitted } from "./host";
 import { type FromHost, type Port, type ToHost, remoteHost, serveHost } from "./remote";
+import { byNumber, channelOf, numberNamed } from "../test/named";
 
 /** Two ends that deliver to each other in order, a turn later (as ports do). */
 const pair = () => {
@@ -27,7 +28,7 @@ const until = async <T>(there: () => T | undefined): Promise<T> => {
     throw new Error("it did not come");
 };
 
-const setup = (sign: (r: SubmitRequest) => Promise<{ id: string }> = async () => ({ id: "tx" })) => {
+const setup = (sign: (r: SubmitRequest) => Promise<Submitted> = async () => ({})) => {
     const attached: Channel[] = [];
     const answered: [Channel, number, string][] = [];
     let services!: Parameters<Parameters<typeof serveHost>[0]>[1];
@@ -51,7 +52,7 @@ const setup = (sign: (r: SubmitRequest) => Promise<{ id: string }> = async () =>
     /** What each of the frame's channels was sent by the host. */
     const got = new Map<Channel, Payload[]>();
     const channel = (app: string, rest: Partial<Channel> = {}): Channel => {
-        const made: Channel = { app, send: (payload: Payload) => void got.get(made)!.push(payload), ...rest };
+        const made: Channel = channelOf({ app, send: (payload: Payload) => void got.get(made)!.push(payload), ...rest });
         got.set(made, []);
         return made;
     };
@@ -118,13 +119,13 @@ describe("the dock's answer to an app's question", () => {
 describe("a transaction sent in the background", () => {
     it("reaches the frame that has the page it is signed through with its mark; a page's own has none", async () => {
         const signed: SubmitRequest[] = [];
-        const s = setup(async (r) => (signed.push(r), { id: "tx" }));
+        const s = setup(async (r) => (signed.push(r), { block: 7 }));
         const page = s.channel("ex", { shell: "home", page: true });
         s.host.attach(page);
         const at = await until(() => s.attached[0]);
-        const request: SubmitRequest = { actions: [{ service: "ex", method: "cancel", data: new Uint8Array([1]) }], confirm: false, app: "ex", origin: "ex", under: "ex", channel: at };
-        expect(await s.services().submit({ ...request, background: { words: "cancel order 7 at its time" } })).toMatchObject({ id: "tx" });
-        expect(await s.services().submit({ ...request, under: undefined })).toMatchObject({ id: "tx" });
+        const request: SubmitRequest = { actions: [byNumber({ service: "ex", method: "cancel", data: new Uint8Array([1]) })], confirm: false, app: "ex", origin: "ex", under: numberNamed("ex"), channel: at };
+        expect(await s.services().submit({ ...request, background: { words: "cancel order 7 at its time" } })).toMatchObject({ block: 7 });
+        expect(await s.services().submit({ ...request, under: undefined })).toMatchObject({ block: 7 });
         expect(signed.map((r) => [r.channel === page, r.background])).toEqual([[true, { words: "cancel order 7 at its time" }], [true, undefined]]);
     });
 
@@ -136,7 +137,7 @@ describe("a transaction sent in the background", () => {
         });
         s.host.attach(s.channel("ex", { shell: "home", page: true }));
         const at = await until(() => s.attached[0]);
-        const request: SubmitRequest = { actions: [{ service: "ex", method: "cancel", data: new Uint8Array([1]) }], confirm: false, app: "ex", origin: "ex", under: "ex", background: { words: "cancel order 7 at its time" }, channel: at };
+        const request: SubmitRequest = { actions: [byNumber({ service: "ex", method: "cancel", data: new Uint8Array([1]) })], confirm: false, app: "ex", origin: "ex", under: numberNamed("ex"), background: { words: "cancel order 7 at its time" }, channel: at };
         const failedWith = () => s.services().submit(request).then(() => undefined, (e: Error & { sent?: unknown }) => [e.message, e.sent]);
         expect(await failedWith()).toEqual(["chain: the order is gone", true]);
         expect(await failedWith()).toEqual([REFUSED, undefined]);

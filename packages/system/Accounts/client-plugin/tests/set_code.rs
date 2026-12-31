@@ -191,7 +191,7 @@ fn accounts_own_view_sends_one_transaction_with_setcodes_action_packed_as_the_se
     let answer = host.view("set_code", set_code("alice", MODULE)).unwrap();
     assert_eq!(
         psio::from_pssz::<Option<String>>(&answer).unwrap(),
-        Some("abcd".to_string()),
+        Some(applied_text()),
         "the transaction's id"
     );
     assert_eq!(host.submitted, vec![the_action("alice", MODULE)]);
@@ -582,7 +582,7 @@ fn a_file_longer_than_one_read_is_read_whole_in_the_hosts_pieces() {
     assert_eq!(chosen.code_hash, hash);
     assert_eq!(host.reads[..2], [(5, 0), (5, MAX_READ as u64)]);
 
-    assert_eq!(host.replace("alice", 5, &hash), Ok("abcd".to_string()));
+    assert_eq!(host.replace("alice", 5, &hash), Ok(applied_text()));
     assert_eq!(host.submitted, vec![the_action("alice", &module)]);
 }
 
@@ -596,7 +596,7 @@ fn the_confirmed_file_is_sent_as_it_was_shown_or_not_at_all() {
     // stream that holds them not compressed, with the file's length as the stated size.
     assert_eq!(
         host.replace("alice", chosen.handle, &chosen.code_hash),
-        Ok("abcd".to_string())
+        Ok(applied_text())
     );
     assert_eq!(host.submitted, vec![the_action("alice", MODULE)]);
     let sent: setCode = psio::from_pssz(&host.submitted[0][0].data).unwrap();

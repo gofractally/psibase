@@ -748,7 +748,7 @@ impl Host {
                         }
                         self.node.block += 1;
                         psio::to_pssz(&Applied {
-                            id: "cd".repeat(32),
+                            id: Some([0xcd; 32]),
                             block: self.stamp(),
                             answers: None,
                         })
@@ -832,7 +832,7 @@ impl Host {
         for request in std::mem::take(&mut self.held) {
             self.node.block += 1;
             let body = psio::to_pssz(&Applied {
-                id: "cd".repeat(32),
+                id: Some([0xcd; 32]),
                 block: self.stamp(),
                 answers: None,
             });

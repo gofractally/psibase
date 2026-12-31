@@ -58,7 +58,7 @@ export const sealWhose = (sessionApp: string, channel: SealChannel, user: string
     return { ok: true, op: request.action === "seal" ? "ks/seal" : "ks/open", account: user, app, name: request.name, data: request.data };
 };
 
-/** What the vault's frame answered, as it comes (vault-client.ts `VaultAnswer`). */
+/** What the vault's frame answered, as the door hands it on: its bytes as hex (../vault-door.ts; vault-client.ts `VaultAnswer`). */
 export type VaultSaid = { ok: boolean; value?: unknown; code?: string; message?: string };
 export type SealAnswer = { ok: true; data: string } | { ok: false; code: SealCode; message: string };
 

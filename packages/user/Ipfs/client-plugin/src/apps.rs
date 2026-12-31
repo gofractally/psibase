@@ -23,7 +23,7 @@ use crate::node;
 use ipfs_core::{self as core, Cid};
 use psibase::AccountNumber;
 use psibase_client_plugin::{
-    self as pcp, envelope, host, kind, table, Error, Notify, Result, Table,
+    self as pcp, envelope, host, kind, method, table, Error, MethodNumber, Notify, Result, Table,
 };
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
@@ -344,7 +344,7 @@ async fn write_actions(
     path: &str,
     bytes: Vec<u8>,
     was: Option<Option<Cid>>,
-) -> Result<(Cid, Vec<(String, Vec<u8>)>)> {
+) -> Result<(Cid, Vec<(MethodNumber, Vec<u8>)>)> {
     let names = inside(path)?;
     let Some(last) = names.last() else {
         return Err(Error::new("name a file"));
@@ -376,7 +376,7 @@ async fn write_actions(
     let mut actions = Vec::new();
     if !stored {
         actions.push((
-            "putChunks".to_string(),
+            method!("putChunks"),
             psio::to_pssz(&(
                 vec![ipfs::ChunkIn {
                     hash: digest.into(),
@@ -390,11 +390,11 @@ async fn write_actions(
         AccountNumber::from_exact(app).map_err(|_| Error::new("the caller is not an app"))?;
     actions.push(match was {
         None => (
-            "setAppPath".to_string(),
+            method!("setAppPath"),
             psio::to_pssz(&(app_number, names.join("/"), cid.to_string())),
         ),
         Some(was) => (
-            "setAppPathIf".to_string(),
+            method!("setAppPathIf"),
             set_app_path_if_args(app_number, &names.join("/"), &cid, was.as_ref()),
         ),
     });
@@ -441,7 +441,7 @@ async fn id_now(user: &str, at: &str) -> Result<Option<Cid>> {
 }
 
 /// The action that takes `path` out of `app`'s folder.
-fn remove_action(app: &str, path: &str) -> Result<(String, Vec<u8>)> {
+fn remove_action(app: &str, path: &str) -> Result<(MethodNumber, Vec<u8>)> {
     let names = inside(path)?;
     if names.is_empty() {
         return Err(Error::new("name a file or folder"));
@@ -449,7 +449,7 @@ fn remove_action(app: &str, path: &str) -> Result<(String, Vec<u8>)> {
     let app_number =
         AccountNumber::from_exact(app).map_err(|_| Error::new("the caller is not an app"))?;
     Ok((
-        "setAppPath".to_string(),
+        method!("setAppPath"),
         psio::to_pssz(&(app_number, names.join("/"), String::new())),
     ))
 }
@@ -462,7 +462,7 @@ fn remove_action(app: &str, path: &str) -> Result<(String, Vec<u8>)> {
 /// user's grant to that app was just read from the chain and is there.
 /// The grant is the standing permission; the chain checks it and the
 /// quota again in the transaction (`setAppPath`).
-async fn add_under_grant(actions: Vec<(String, Vec<u8>)>) -> Result<()> {
+async fn add_under_grant(actions: Vec<(MethodNumber, Vec<u8>)>) -> Result<()> {
     let transaction = host::join_callers_transaction().await?;
     for (method, data) in actions {
         transaction
@@ -686,11 +686,11 @@ impl ApiHandler for Apps {
         user()?;
         let number = app_named(&app)?;
         let mut transaction = host::transaction();
-        transaction.add("grant", psio::to_pssz(&(number, quota)));
+        transaction.add(method!("grant"), psio::to_pssz(&(number, quota)));
         let applied = transaction.submit().await?;
         Table::<GrantDeclined>::new().erase(&app).await?;
         emit().apps_changed();
-        Ok(applied.id)
+        Ok(crate::id_text(&applied))
     }
 
     async fn app_end(&self, app: String, delete: bool) -> Result<String> {
@@ -699,13 +699,16 @@ impl ApiHandler for Apps {
         let number = app_named(&app)?;
         let folder = node::app_folder(&user, &app).await?;
         let mut transaction = host::transaction();
-        transaction.add("revoke", psio::to_pssz(&(number,)));
+        transaction.add(method!("revoke"), psio::to_pssz(&(number,)));
         if delete && folder.used > 0 {
-            transaction.add("unpin", psio::to_pssz(&(format!("/{APPS}/{app}"),)));
+            transaction.add(
+                method!("unpin"),
+                psio::to_pssz(&(format!("/{APPS}/{app}"),)),
+            );
         }
         let applied = transaction.submit().await?;
         emit().apps_changed();
-        Ok(applied.id)
+        Ok(crate::id_text(&applied))
     }
 
     async fn grant_request(&self, id: String) -> Result<Option<GrantRequest>> {
@@ -741,7 +744,7 @@ impl ApiHandler for Apps {
             // The grant is the user's own action, on chain: that row, and
             // nothing kept here, is what lets the app write.
             let mut transaction = host::transaction();
-            transaction.add("grant", psio::to_pssz(&(number, quota)));
+            transaction.add(method!("grant"), psio::to_pssz(&(number, quota)));
             transaction.submit().await?;
             Table::<GrantDeclined>::new().erase(&row.app).await?;
         } else {

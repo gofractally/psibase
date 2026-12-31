@@ -8,6 +8,7 @@ import type { AppKeyRequest, AppKeySaid } from "./app-keys";
 import type { HostCall } from "./broker";
 import { type Channel, ClientHost, type HostDeps } from "./host";
 import { MAX_SEALED_INPUT, MAX_SEALED_MODULE, MAX_SEALED_RECORDS, type SealedRunRequest, sealedModulePath, sealedRunAsked } from "./sealed-run";
+import { channelOf } from "../test/named";
 
 const turns = () => new Promise((r) => setTimeout(r, 50));
 const MODULE = Uint8Array.from([0, 97, 115, 109, 1, 0, 0, 0, 7, 7]);
@@ -74,7 +75,7 @@ const made = (vault: Vault = runs, how: { user?: string; told?: string; door?: b
     const ask = async (app: string, args: object, call: Partial<HostCall> = {}) => {
         const id = ++last;
         const answered = new Promise<void>((resolve) => waiting.set(id, resolve));
-        inner.hostCall({ id, from: app, app, origin: app, root: 0, notification: false, confirm: false, method: "sealed_run", json: JSON.stringify(args), ...call } as unknown as HostCall);
+        inner.hostCall({ id, from: app, app, origin: app, root: 0, notification: false, method: "sealed_run", json: JSON.stringify(args), ...call } as unknown as HostCall);
         await (call.notification ? turns() : answered);
         const answer = answers.find((a) => a.id === id);
         return answer && { method: answer.method, value: JSON.parse(answer.json) };
@@ -209,7 +210,7 @@ describe("the host call `sealed_run`", () => {
 
     it("is refused inside a call that may only read, in a role, with nobody signed in, and answers a notification nothing", async () => {
         const reads = made();
-        reads.inner.open.set(7, { channel: { app: "home", send: () => undefined }, id: 1, reads: true });
+        reads.inner.open.set(7, { channel: channelOf({ app: "home", send: () => undefined }), id: 1, reads: true });
         expect(String((await reads.ask("notes", SUM, { root: 7 }))?.value)).toContain("host: sealed_run: ");
         const role = made(runs, { told: "treasury" });
         expect(String((await role.ask("notes", SUM))?.value)).toContain("host: sealed_run: ");
@@ -278,7 +279,7 @@ describe("the host call `sealed_run_shared`", () => {
         const refuses = made(() => ({ ok: false, code: "invalid-input", detail: { reason: "not-sealed-here", index: 0 } }), { site: { "tools/prove": MODULE } });
         expect(String((await refuses.ask("notes", PROVE, SHARED))?.value)).toBe("host: sealed_run_shared: record 0 was not sealed by tools's prove for this app and account, or was changed");
         const reads = made(runs, { site: { "tools/prove": MODULE } });
-        reads.inner.open.set(7, { channel: { app: "home", send: () => undefined }, id: 1, reads: true });
+        reads.inner.open.set(7, { channel: channelOf({ app: "home", send: () => undefined }), id: 1, reads: true });
         expect(String((await reads.ask("notes", PROVE, { ...SHARED, root: 7 }))?.value)).toContain("host: sealed_run_shared: ");
         expect(reads.asked).toEqual([]);
     });

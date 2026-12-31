@@ -17,6 +17,7 @@ import type { HostCall, Outcome, Outside } from "./broker";
 import { type SocketRequest, socketCodec } from "./codec";
 import { type Channel, ClientHost, HELD_REASON, type HostDeps, type Payload, reloadWords, toHex } from "./host";
 import { memorySubscribed } from "./subscribed";
+import { channelOf } from "../test/named";
 
 const { record, field, list, nested, variant, bytes, fixedBytes, utf8, u8, u16, u32, u64, i64 } = psio;
 
@@ -33,19 +34,19 @@ const idle = async () => {
     for (let i = 0; i < 4; ++i) await new Promise((r) => setTimeout(r, 0));
 };
 
-/** A smallest client plugin (wasm-module.test.ts) whose schema is `version` bytes long: which file a module was made from can be read off it. */
+/** A smallest client plugin (wasm-module.test.ts) whose schema is `version` bytes long: which file a module was made from can be read off it. It says contract 4. */
 const pluginFile = (version: number): Uint8Array => {
     const text = (s: string) => [s.length, ...new TextEncoder().encode(s)];
     const section = (id: number, body: number[]) => [id, body.length, ...body];
     const exported = (name: string, kind: number, index: number) => [...text(name), kind, index];
-    const exports = [exported("memory", 2, 0), exported("alloc", 0, 1), exported("deliver", 0, 2), exported("schema", 0, 3), exported("_initialize", 0, 4)];
+    const exports = [exported("memory", 2, 0), exported("alloc", 0, 1), exported("deliver", 0, 2), exported("schema", 0, 3), exported("contract", 0, 0), exported("_initialize", 0, 4)];
     return Uint8Array.from([
         0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
         ...section(1, [4, 0x60, 0, 1, 0x7f, 0x60, 1, 0x7f, 1, 0x7f, 0x60, 2, 0x7f, 0x7f, 0, 0x60, 0, 0]),
         ...section(3, [5, 0, 1, 2, 1, 3]),
         ...section(5, [1, 0, 1]),
         ...section(7, [exports.length, ...exports.flat()]),
-        ...section(10, [5, ...[4, 0, 0x41, 1, 0x0b], ...[4, 0, 0x41, 0, 0x0b], ...[2, 0, 0x0b], ...[4, 0, 0x41, version, 0x0b], ...[2, 0, 0x0b]]),
+        ...section(10, [5, ...[4, 0, 0x41, 4, 0x0b], ...[4, 0, 0x41, 0, 0x0b], ...[2, 0, 0x0b], ...[4, 0, 0x41, version, 0x0b], ...[2, 0, 0x0b]]),
     ]);
 };
 
@@ -208,7 +209,7 @@ const made = (user = "alice") => {
     /** A page of `app` (its channel, as the frame makes it for the app's own page). */
     const page = (app: string, over: Partial<Channel> = { page: true }) => {
         const said: Payload[] = [];
-        const channel: Channel = { app, ...over, send: (payload) => void (said.push(payload), told.push(`${app}: ${payload.kind}`)) };
+        const channel: Channel = channelOf({ app, ...over, send: (payload) => void (said.push(payload), told.push(`${app}: ${payload.kind}`)) });
         let calls = 0;
         const replies = () => said.flatMap((p) => (p.kind === "reply" ? [p.ok ? `${p.id} ok ${p.json}` : `${p.id} ${p.source} ${p.code ?? "-"} ${p.message}`] : []));
         return {
@@ -245,7 +246,7 @@ const made = (user = "alice") => {
     const socket = {
         /** A plugin follows the chain's head: the host opens its one connection, and the node says from which block on it is told. */
         open: (block = node.head, app = "shop") => {
-            inner.hostCall({ id: 900 + connections.length, from: app, app, origin: app, root: 0, own: false, notification: false, confirm: false, method: "subscribe", json: JSON.stringify({ request: { content_type: "application/x-psibase-head", body: "" } }) });
+            inner.hostCall({ id: 900 + connections.length, from: app, app, origin: app, root: 0, own: false, notification: false, method: "subscribe", json: JSON.stringify({ request: { content_type: "application/x-psibase-head", body: "" } }) });
             connections.at(-1)!.onopen({});
             tell("EventsSubscribed", { block });
         },
@@ -264,12 +265,12 @@ const made = (user = "alice") => {
 
     /** A module makes a host call (as the broker hands it out). */
     const hostCall = (app: string, id: number, method: string, args: unknown, from = app) =>
-        inner.hostCall({ id, from, app, origin: app, root: 0, own: false, notification: from === "host", confirm: false, method, json: JSON.stringify(args) });
+        inner.hostCall({ id, from, app, origin: app, root: 0, own: false, notification: from === "host", method, json: JSON.stringify(args) });
     /** `app`'s plugin subscribes to its own service with a query: the host's subscription number is the count of those made. */
     const subscribes = (app: string, id: number) => hostCall(app, id, "subscribe", { request: { content_type: "application/graphql", body: toHex(new TextEncoder().encode("{ q }")) } });
     /** A TURN OF `app`'s PLUGIN in which it lets go of the stream of its call `id` (the broker's word for it): one outcome, as the broker hands it over. */
     const letsGo = (app: string, id: number) =>
-        inner.process(outcome({ hostCalls: [{ id, from: app, app, origin: app, root: 0, own: false, notification: true, confirm: false, method: "cancelled", json: "{}" }] }));
+        inner.process(outcome({ hostCalls: [{ id, from: app, app, origin: app, root: 0, own: false, notification: true, method: "cancelled", json: "{}" }] }));
     /** What was sent on the connection now, each request as it was asked. */
     const sent = () => connections.at(-1)!.sent;
     return { host, inner, node, broker, runs, starts, page, told, socket, connections, logs, timers, clock, hostCall, subscribes, letsGo, sent };

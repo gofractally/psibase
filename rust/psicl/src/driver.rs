@@ -11,9 +11,9 @@ use crate::node::Node;
 use crate::vaultd::{SignFor, VaultClient};
 use crate::views::{SeatId, Views};
 use anyhow::{anyhow, Result};
-use psibase::{AccountNumber, MethodNumber, TimePointSec, Transaction};
+use psibase::{AccountNumber, TimePointSec, Transaction};
 use psibase_broker::broker::{
-    Asker, Broker, HostCall, Kind, Presentation, Submit, TxAction, DISMISS, PRESENT,
+    Asker, Broker, HostCall, Kind, Presentation, Submit, SubmitCall, TxAction, DISMISS, PRESENT,
 };
 use psibase_client_plugin::envelope::{NEXT, OK};
 use psibase_client_plugin::host::{self, api::args, Evidence};
@@ -23,7 +23,6 @@ use psibase_client_plugin::term::{self, Frame};
 use psibase_client_plugin::{failure, kind};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::str::FromStr;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc;
 
@@ -428,9 +427,7 @@ pub fn account_said(text: &str) -> Option<AccountNumber> {
 
 /// Whether `account` is one of the chain's key verifiers ([`host::KEY_VERIFIERS`]).
 fn key_verifier(account: AccountNumber) -> bool {
-    host::KEY_VERIFIERS
-        .iter()
-        .any(|name| account_said(name) == Some(account))
+    host::KEY_VERIFIERS.contains(&account)
 }
 
 /// The most services of an app's package(s) whose owners are read for
@@ -917,8 +914,10 @@ pub struct Signed {
     /// The block it is to be tried at or after ([`Driver::push_after`]),
     /// as it was when the transaction was signed.
     after: Option<u32>,
-    /// Its id, in hex: for the plugin's receipt and the developer's log.
-    txid: String,
+    /// Its id, the 32 bytes: what the plugin's receipt holds
+    /// (`host::Applied::id`). The developer's log writes them in hex
+    /// ([`hex_of`]).
+    txid: [u8; 32],
     /// What `transact` says when the sender's auth service refuses the claim.
     refused_key: String,
     /// Whose answers the plugin is handed when the node has applied it.
@@ -927,13 +926,62 @@ pub struct Signed {
     first: Option<AccountNumber>,
 }
 
+/// A transaction's id as a person and a log read it: small hex letters.
+fn hex_of(id: &[u8; 32]) -> String {
+    id.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// THE BROKER'S RECORD OF A TRANSACTION, out of the body of its host call
+/// (`psibase_broker::broker::SUBMIT`): one packed `SubmitCall`, READ
+/// STRICTLY, as the broker reads what a host gives it. It reads as the
+/// record, and the record packs again to the very same bytes. So a
+/// transaction has one form here and everything a host decides by is in
+/// what was read: bytes of another record, or a record with a member this
+/// code does not know, are no transaction, and why is said.
+pub(crate) fn submit_said(body: &[u8]) -> std::result::Result<SubmitCall, String> {
+    let said: SubmitCall = psio::from_pssz(body).map_err(|why| why.to_string())?;
+    if psio::to_pssz(&said) != body {
+        return Err("the bytes are not the ones a transaction's record packs to".to_string());
+    }
+    Ok(said)
+}
+
+/// How a joined service's plugin said the user allowed its actions, as a
+/// log line says it: the library's word for the number (`once`,
+/// `standing`); the number itself where it is no way this code knows.
+fn how_said(how: u8) -> String {
+    host::Allowed::from_wire(how).map_or_else(|| how.to_string(), |how| how.word().to_string())
+}
+
+/// THE ACTIONS A TRANSACTION IS SIGNED WITH, out of the broker's record of
+/// it: each in its place, sent by `sender`. The service is the broker's
+/// word (the app of the plugin that added the action, by the number kept
+/// for it) and the method is the plugin's own number. BOTH ARE MOVED into
+/// what is signed, the eight bytes each as they came: no name is turned on
+/// the way.
+pub(crate) fn actions_to_sign(
+    sender: AccountNumber,
+    actions: Vec<TxAction>,
+) -> Vec<psibase::Action> {
+    actions
+        .into_iter()
+        .map(|action| psibase::Action {
+            sender,
+            service: action.service,
+            method: action.method,
+            rawData: action.data.into(),
+        })
+        .collect()
+}
+
 fn outcome_of(
     pushed: Result<crate::node::PushAnswer>,
-    txid: String,
+    id: [u8; 32],
     refused_key: &str,
     whose: &OwnActions,
 ) -> (Result<Vec<u8>>, Option<LastApplied>) {
     use crate::node::PushAnswer;
+    let txid = hex_of(&id);
     // THE ACCOUNT'S SEQUENCE WAS USED: a transaction of the account signed
     // somewhere else was applied first. This one was not (it was sent
     // once, and this is the answer to that push). It is NOT signed again
@@ -1016,7 +1064,7 @@ fn outcome_of(
                 ));
                 (
                     Ok(psio::to_pssz(&host::Applied {
-                        id: txid,
+                        id: Some(id),
                         block: Some(block.clone()),
                         answers,
                     })),
@@ -1629,7 +1677,8 @@ pub struct Driver {
     /// signed and handed to the node (`push`), by the broker's number of
     /// the call, each with the terminal it was signed for, its app, and the
     /// app's words. The person is told of each ONCE: when its answer comes
-    /// (`Msg::Done`), or when this run ends first ([`Driver::run_ended`]).
+    /// ([`Driver::transaction_ended`]), or when this run ends first
+    /// ([`Driver::run_ended`]).
     acting: HashMap<u64, (Option<SeatId>, String, String)>,
     /// Where a line for a person at a terminal WITH NO SCREEN goes (a
     /// command's run: `psicl <app> <command>`, `call`, `session`): this
@@ -1888,20 +1937,28 @@ impl Driver {
     ///   - with a broker of its own the views are the broker's members and
     ///     `root` is the view's own number: there is no second record, and
     ///     a `root` that is not 0 is taken on the broker's word.
-    fn view_that_asked(&self, call: &HostCall) -> std::result::Result<SeatId, String> {
+    ///
+    /// `root` and `origin` are the record's (`SubmitCall::root`,
+    /// `SubmitCall::origin`): the origin is a NUMBER, and the app of the
+    /// view that asked, which this process's own record holds by name, is
+    /// compared with it as a number.
+    fn view_that_asked(
+        &self,
+        root: u64,
+        origin: AccountNumber,
+    ) -> std::result::Result<SeatId, String> {
         let none = || crate::background::NO_VIEW_ASKED.to_string();
-        if call.root == 0 {
+        if root == 0 {
             return Err(none());
         }
         let Some(views) = &self.views else {
-            return self.whose(call.root).ok_or_else(none);
+            return self.whose(root).ok_or_else(none);
         };
-        match views.asked_by(call.root) {
+        match views.asked_by(root) {
             Some((seat, app)) if self.terminals.contains_key(&seat) => {
-                if app != call.origin {
+                if account_said(app) != Some(origin) {
                     return Err(format!(
-                        "a view of {app} asked, and the transaction is said to start at {}",
-                        call.origin
+                        "a view of {app} asked, and the transaction is said to start at {origin}"
                     ));
                 }
                 Ok(seat)
@@ -1947,7 +2004,8 @@ impl Driver {
     /// SENT IN THE BACKGROUND, and then the terminal it is signed for; or
     /// WHICH CONDITION FAILED, in the sentence a plugin is told after "no
     /// view asked for this transaction: ". The rule every host keeps, on
-    /// the broker's own fields of the call (no plugin can set any of them):
+    /// the broker's own members of the record (no plugin can set any of
+    /// them but the words):
     ///   - not `confirm`: a plain `submit` nobody's view asked for comes
     ///     with it, and nobody is asked here;
     ///   - no `joined`, no evidence;
@@ -1959,8 +2017,8 @@ impl Driver {
     ///     fuel prefix is the first `fuel` actions of what is handed here
     ///     and would be signed with the rest, so one with a prefix is
     ///     refused whole, before the switch is read or anything is packed;
-    ///   - `words` (the broker's `permission_of` the call): the plugin's
-    ///     words for it, plain, at most `WORDS_MAX` characters;
+    ///   - `permission`: the plugin's words for it (what it gave
+    ///     `submit_under`), plain, at most `WORDS_MAX` characters;
     /// on what this host knows itself:
     ///   - A VIEW OF THE APP IS OPEN at a terminal of this run
     ///     ([`Driver::view_open`]): the transaction is THAT terminal's, as
@@ -1980,40 +2038,53 @@ impl Driver {
     /// switch alone decides, attended or not. This host has no role in
     /// use, and publishes nothing with a transaction (`app_publish`): the
     /// browser's conditions about those hold here by themselves.
+    ///
+    /// EVERY ONE OF THE BROKER'S WORDS IS READ FROM THE RECORD (`said`, the
+    /// call's packed `SubmitCall`), and every account in them is compared
+    /// AS A NUMBER. `call` gives the app's NAME, for the sentences and for
+    /// what this host keeps by an app's name (its open views, the switch),
+    /// and the ADDRESS of the module that asked.
     fn in_background(
         &self,
         call: &HostCall,
-        actions: &[TxAction],
-        evidence: bool,
-        words: Option<&str>,
+        said: &SubmitCall,
     ) -> std::result::Result<SeatId, String> {
         use crate::background::{switch_off, words_fault, Switches, NEEDS_FUEL, WORDS_MAX};
         let app = call.app.as_str();
-        if call.confirm {
+        if said.confirm {
             return Err(format!("{app}'s plugin sent it with `submit`, which would have the person asked: in the background a plugin sends with `submit_under`, with words that say what it is"));
         }
-        if !call.joined.is_empty() {
+        if !said.joined.is_empty() {
             return Err(
                 "a transaction several apps' plugins built is not sent in the background"
                     .to_string(),
             );
         }
-        if evidence {
+        if said
+            .submit
+            .evidence
+            .as_ref()
+            .is_some_and(|evidence| !evidence.is_empty())
+        {
             return Err("a transaction with evidence is not sent in the background".to_string());
         }
-        if call.under.as_deref() != Some(app) {
+        if said.under != Some(said.app) {
             return Err(format!("it is not {app}'s own plugin's alone: in the background a plugin sends its own service's actions, with `submit_under`"));
         }
-        if call.from != app || call.origin != app {
+        // (WHICH MODULE asked is an address, and the call's: the app's
+        // plugin's is the app's name. The record's `from` is the app's
+        // number for its view and for its plugin alike.)
+        if call.from != app || said.from != said.app || said.origin != said.app {
             return Err(format!(
                 "{} started this: in the background an app sends only what its own plugin started",
                 call.origin
             ));
         }
-        if call.fuel != 0 {
+        if said.fuel != 0 {
             return Err(NEEDS_FUEL.to_string());
         }
-        if let Some(fault) = words_fault(words.unwrap_or_default(), WORDS_MAX) {
+        if let Some(fault) = words_fault(said.permission.as_deref().unwrap_or_default(), WORDS_MAX)
+        {
             return Err(format!("the words it is sent under: {fault}"));
         }
         let Some(seat) = self.view_open(app) else {
@@ -2025,12 +2096,14 @@ impl Driver {
         if !Switches::of(&self.home, &self.chain, &self.user).on(app) {
             return Err(switch_off(app, &self.user));
         }
-        if psibase_broker::broker::guarded(app) {
+        if psibase_broker::broker::guarded(said.app) {
             return Err(format!("an action of {app} is sent from its own view with the person there, never in the background"));
         }
-        if actions
+        if said
+            .submit
+            .actions
             .iter()
-            .any(|action| psibase_broker::broker::owner_of(&action.service) != app)
+            .any(|action| psibase_broker::broker::owner_of(action.service) != said.app)
         {
             return Err(format!(
                 "an action of another service is not sent in the background for {app}"
@@ -2185,8 +2258,46 @@ impl Driver {
             .map_or(0, |terminal| terminal.at_least)
     }
 
-    /// What the node made of the pushed transaction `id` is handed to the
-    /// plugin that sent it.
+    /// WHAT BECAME OF THE TRANSACTION OF CALL `id` is handed to the plugin
+    /// that sent it: the packed `host::Applied` the node's answer made
+    /// ([`outcome_of`]), or why it was not applied.
+    ///   - APPLIED: by the one door every host answers a transaction by
+    ///     (`Broker::host_applied`), which reads the record strictly. What
+    ///     it does not take it tells the plugin itself, in its own words,
+    ///     and they are written to the developer's log here;
+    ///   - not applied: an error, as any host call's is ([`Driver::done`]).
+    /// One that was SENT IN THE BACKGROUND has its person told first, once
+    /// ([`Driver::acted`]): its answer is known now, or that none will come.
+    fn transaction_ended(&mut self, id: u64, result: Result<Vec<u8>>) {
+        if let Some((seat, app, words)) = self.acting.remove(&id) {
+            use crate::background::Acted;
+            let outcome = match &result {
+                Ok(_) => Acted::Applied,
+                Err(error)
+                    if psibase_client_plugin::failure_parts(&format!("{error:#}")).0
+                        == kind::UNKNOWN_OUTCOME =>
+                {
+                    Acted::NoAnswer
+                }
+                Err(_) => Acted::NotApplied,
+            };
+            self.acted(seat, &app, &words, outcome);
+        }
+        match result {
+            Ok(applied) => {
+                if let Err(why) = self.broker.host_applied(id, applied) {
+                    crate::dev_log(&format!(
+                        "the answer to the transaction of call {id} was not taken: {why}"
+                    ));
+                }
+            }
+            Err(error) => self.done(id, Err(error)),
+        }
+    }
+
+    /// The answer to the host call `id`, from the network, is handed to
+    /// the module that asked. (A transaction's:
+    /// [`Driver::transaction_ended`].)
     fn done(&mut self, id: u64, result: Result<Vec<u8>>) {
         match result {
             Ok(body) => self.broker.host_reply(id, OK, body),
@@ -2215,8 +2326,8 @@ impl Driver {
     ///     colour, until its person lets it go (`tui.rs` takes it from
     ///     `Terminal::acted`); a terminal with no screen (a command's run)
     ///     as one line on its error stream, at once.
-    /// Called ONCE for a transaction: by `Msg::Done` for what `acting` held,
-    /// or by [`Driver::run_ended`].
+    /// Called ONCE for a transaction: by [`Driver::transaction_ended`] for
+    /// what `acting` held, or by [`Driver::run_ended`].
     fn acted(
         &mut self,
         seat: Option<SeatId>,
@@ -2951,25 +3062,7 @@ impl Driver {
                 }
             }
             Msg::PluginWake { app, turn } => self.wake_due(&app, turn),
-            Msg::Done { id, result } => {
-                // ONE SENT IN THE BACKGROUND: its answer is known now (or
-                // that none will come), and THE PERSON IS TOLD, once.
-                if let Some((seat, app, words)) = self.acting.remove(&id) {
-                    use crate::background::Acted;
-                    let outcome = match &result {
-                        Ok(_) => Acted::Applied,
-                        Err(error)
-                            if psibase_client_plugin::failure_parts(&format!("{error:#}")).0
-                                == kind::UNKNOWN_OUTCOME =>
-                        {
-                            Acted::NoAnswer
-                        }
-                        Err(_) => Acted::NotApplied,
-                    };
-                    self.acted(seat, &app, &words, outcome);
-                }
-                self.done(id, result)
-            }
+            Msg::Done { id, result } => self.done(id, result),
             // The node's answer to a plugin's `account_names` or
             // `account_of`. (None waits: the answer of a lookup that is
             // over, which nobody is told.) IT IS A READ'S ANSWER: what
@@ -3013,11 +3106,7 @@ impl Driver {
                                 .join(", ")
                         }
                     ));
-                    // (The broker's own type for the same number: it cannot name `psibase`'s.)
-                    let list = list
-                        .iter()
-                        .map(|account| names::AccountNumber::new(account.value))
-                        .collect();
+                    // (The numbers as they are: the broker's type for an account is this one.)
                     self.broker.set_allowed_verifiers(&app, list);
                 }
                 Err(error) => {
@@ -3793,16 +3882,14 @@ impl Driver {
                 }
             }
             // From the broker: one transaction, its actions stamped with
-            // the service of the plugin that added each.
+            // the service of the plugin that added each. THE BODY IS THE
+            // BROKER'S RECORD OF IT (a packed `SubmitCall`), read strictly
+            // ([`submit_said`]): bytes that are not that record are no
+            // transaction, and nothing is signed for them.
             psibase_broker::broker::SUBMIT => {
-                let a: Submit = psio::from_pssz(&call.body).map_err(bad)?;
-                self.submit(
-                    call,
-                    a.actions,
-                    a.evidence.unwrap_or_default(),
-                    a.evidence_by.unwrap_or_default(),
-                    a.own,
-                )?;
+                let said = submit_said(&call.body)
+                    .map_err(|why| anyhow!("{}: bad arguments: {why}", call.method))?;
+                self.submit(call, said)?;
             }
             // From the broker: which verify services may this app's plugin
             // name in evidence? The chain says (see `verifiers_of`);
@@ -4814,18 +4901,43 @@ impl Driver {
     // (with the psibase library). In the design this is the work of the
     // `transact` client plugin and of `auth-sig`'s, which are not moved yet.
 
-    /// `by`: for each piece of evidence, the app whose plugin attached it (the broker's word: `Submit::evidence_by`).
-    /// `own`: the positions in `actions` of those the submitting plugin itself added (the broker's word:
-    /// `Submit::own`), kept with the transaction and not read here.
-    fn submit(
-        &mut self,
-        call: HostCall,
-        actions: Vec<TxAction>,
-        evidence: Vec<Evidence>,
-        by: Vec<String>,
-        own: Option<Vec<u32>>,
-    ) -> Result<()> {
-        // WHICH VIEW ASKED, before anything else: a transaction that no
+    /// `said`: THE BROKER'S RECORD OF THE TRANSACTION (the call's body,
+    /// [`submit_said`]). WHAT IS DECIDED HERE IS DECIDED BY IT: whether the
+    /// person is asked (`confirm`), under whose permission and with whose
+    /// word it is not (`under`, `joined`), what leads for fuel (`fuel`),
+    /// the words of one sent in the background (`permission`), and the
+    /// transaction itself. Every account in it is a NUMBER and is compared
+    /// as one; an action's service and method are moved into what is
+    /// signed as the two numbers they are, and no name is turned.
+    ///   - `said.submit.evidence_by`: for each piece of evidence, the app
+    ///     whose plugin attached it;
+    ///   - `said.submit.own`: the positions in the actions of those the
+    ///     submitting plugin itself added, kept with the transaction and
+    ///     not read here.
+    /// `call`: which call it answers (`id`), and the NAMES of the app and
+    /// of where it started, for a person's eyes and for what this host
+    /// keeps by an app's name (its open views, the background switch, the
+    /// question, the waiting transaction's app). THE TWO NAMES ARE HELD TO
+    /// THE RECORD'S NUMBERS FIRST: a call that names another app than its
+    /// record does is no transaction, and nothing is signed for it. (And
+    /// the address of the module that asked, for one sent in the
+    /// background: [`Driver::in_background`].)
+    fn submit(&mut self, call: HostCall, said: SubmitCall) -> Result<()> {
+        // THE NAMES BESIDE THE RECORD ARE THE RECORD'S NUMBERS, before
+        // anything else is read: what is decided below by an app's NAME is
+        // then decided for the app the record holds, and for no other. (An
+        // app whose number is a hash: its name gives that number here as it
+        // did where the broker kept it.) Refused in the words the browser's
+        // host says it in.
+        if account_said(&call.app) != Some(said.app)
+            || account_said(&call.origin) != Some(said.origin)
+        {
+            return Err(anyhow!(
+                "{}: the call names another app than its record does",
+                call.method
+            ));
+        }
+        // WHICH VIEW ASKED, before anything more: a transaction that no
         // view's open request accounts for (one a plugin starts from an
         // event or a timer) is refused here, whatever it is sent with.
         // Nothing of it is packed, approved or kept. ONE WAY THROUGH for
@@ -4835,22 +4947,28 @@ impl Driver {
         // view open. What that rule refuses is refused in the same words
         // as ever, and then which condition failed.
         // (THE WORDS of one sent in the background: what its plugin gave
-        // `submit_under`, by the broker's word. They go with it to where it
-        // is sent, and are what the person is told then.)
-        let background: Option<String> = (call.root == 0).then(|| {
-            self.broker
-                .permission_of(call.id)
-                .unwrap_or_default()
-                .to_string()
-        });
+        // `submit_under`, by the record's `permission`. They go with it to
+        // where it is sent, and are what the person is told then.)
+        let background: Option<String> =
+            (said.root == 0).then(|| said.permission.clone().unwrap_or_default());
         let seat = match &background {
-            Some(words) => self
-                .in_background(&call, &actions, !evidence.is_empty(), Some(words))
+            Some(_) => self
+                .in_background(&call, &said)
                 .map_err(|why| anyhow!("{}", crate::background::not_in_background(&why)))?,
             None => self
-                .view_that_asked(&call)
+                .view_that_asked(said.root, said.origin)
                 .map_err(|why| anyhow!("{}", failure(kind::HOST, why)))?,
         };
+        let Submit {
+            actions,
+            evidence,
+            evidence_by,
+            own,
+        } = said.submit;
+        let (evidence, by) = (
+            evidence.unwrap_or_default(),
+            evidence_by.unwrap_or_default(),
+        );
         // The broker checked the evidence; the host checks once more what
         // it is about to sign: the bounds, never a key verifier, and never
         // on a transaction the user would have to be asked about.
@@ -4858,15 +4976,16 @@ impl Driver {
             if let Some(why) = psibase_client_plugin::host::evidence_out_of_bounds(&evidence) {
                 return Err(anyhow!("{why}"));
             }
-            if let Some(piece) = evidence.iter().find(|piece| {
-                psibase_client_plugin::host::KEY_VERIFIERS.contains(&piece.verify_service.as_str())
-            }) {
+            if let Some(piece) = evidence
+                .iter()
+                .find(|piece| key_verifier(piece.verify_service))
+            {
                 return Err(anyhow!(
                     "{} checks the signatures of accounts: no evidence names it",
                     piece.verify_service
                 ));
             }
-            if call.confirm {
+            if said.confirm {
                 return Err(anyhow!("a transaction with evidence is one app's own"));
             }
             // Every piece is somebody's: the broker checked its verify
@@ -4883,7 +5002,7 @@ impl Driver {
                     .iter()
                     .zip(&by)
                     .map(|(piece, by)| {
-                        let whose = if *by == call.app {
+                        let whose = if *by == said.app {
                             String::new()
                         } else {
                             format!(", attached by {by}")
@@ -4909,45 +5028,28 @@ impl Driver {
         // would be asked about that holds an account-control service's
         // action is not handed here: the broker refuses it where it leaves
         // (`Broker::hand_to_driver`).
-        if let Some(why) = psibase_broker::broker::guarded_refusal(
-            &call.origin,
-            &call.app,
-            call.under.as_deref(),
-            &call.joined,
-        ) {
+        if let Some(why) =
+            psibase_broker::broker::guarded_refusal(said.origin, said.app, said.under, &said.joined)
+        {
             return Err(anyhow!("{why}"));
         }
         let sender = AccountNumber::from_exact(&self.user)
             .map_err(|_| anyhow!("not an account: {}", self.user))?;
-        let mut packed = Vec::new();
-        for action in actions {
-            // The service is the broker's word: the app of the plugin that
-            // added the action. A plugin has no way to name another.
-            let service = AccountNumber::from_exact(&action.service)
-                .map_err(|_| anyhow!("not a service: {}", action.service))?;
-            let method = MethodNumber::from_str(&action.method)
-                .map_err(|_| anyhow!("not a method: {}", action.method))?;
-            packed.push(psibase::Action {
-                sender,
-                service,
-                method,
-                rawData: action.data.into(),
-            });
-        }
+        let packed = actions_to_sign(sender, actions);
         let id = call.id;
         crate::dev_log(&format!(
             "transaction for {} (origin {}{}): {}",
             call.app,
             call.origin,
-            if call.confirm {
+            if said.confirm {
                 ", the user is asked".to_string()
-            } else if !call.joined.is_empty() {
+            } else if !said.joined.is_empty() {
                 // (gofractally/psibase#2463: each of these apps' own plugins said the user allowed its actions.)
                 format!(
                     ", allowed by {}",
-                    call.joined
+                    said.joined
                         .iter()
-                        .map(|j| format!("{} ({})", j.service, j.how))
+                        .map(|j| format!("{} ({})", j.service, how_said(j.how)))
                         .collect::<Vec<_>>()
                         .join(", ")
                 )
@@ -4979,7 +5081,7 @@ impl Driver {
         // The signed-in user's own view asked its own app's plugin to act
         // on its own service: nothing is asked (the vault is unlocked once
         // per run). What crosses apps is asked.
-        if !call.confirm {
+        if !said.confirm {
             self.approved(id);
             return Ok(());
         }
@@ -5126,15 +5228,13 @@ impl Driver {
     fn ask_head(&mut self, id: u64) {
         self.heads_asked += 1;
         let (node, tx, user) = (self.node.clone(), self.tx.clone(), self.user.clone());
-        // (The accounts the waiting transaction's evidence names.)
-        let named: Vec<String> = self
+        // (The accounts the waiting transaction's evidence names, by
+        // their numbers.)
+        let named: Vec<AccountNumber> = self
             .waiting
             .get(&id)
             .map(|(_, _, _, evidence, _, _)| {
-                evidence
-                    .iter()
-                    .map(|piece| piece.verify_service.clone())
-                    .collect()
+                evidence.iter().map(|piece| piece.verify_service).collect()
             })
             .unwrap_or_default();
         tokio::spawn(async move {
@@ -5143,8 +5243,7 @@ impl Driver {
                 let account = AccountNumber::from_exact(&user)
                     .map_err(|_| anyhow!("`{user}` is not an account"))?;
                 let read = node.for_claim(account).await?;
-                let named =
-                    crate::checker::EvidenceCode::accounts(named.iter().map(String::as_str))?;
+                let named = crate::checker::EvidenceCode::accounts(named.into_iter())?;
                 Ok((head, read, node.evidence_code(&named).await))
             }
             .await;
@@ -5228,7 +5327,7 @@ impl Driver {
         }
         // The account the sequence is of.
         let first = actions.first().map(|action| action.sender);
-        let signed = (|| -> Result<(Vec<u8>, String)> {
+        let signed = (|| -> Result<(Vec<u8>, [u8; 32])> {
             let first = first.ok_or_else(|| anyhow!("a transaction with no action"))?;
             let transaction = Transaction {
                 tapos: head.sequenced_tapos(first),
@@ -5242,10 +5341,9 @@ impl Driver {
                 claims: evidence
                     .iter()
                     .map(|piece| -> Result<psibase::Claim> {
-                        let account = AccountNumber::from_exact(&piece.verify_service)
-                            .map_err(|_| anyhow!("not a service: {}", piece.verify_service))?;
+                        // (The account is the piece's own number.)
                         Ok(read
-                            .evidence_checker(account, &codes)?
+                            .evidence_checker(piece.verify_service, &codes)?
                             .claim(piece.claim.clone()))
                     })
                     .collect::<Result<Vec<_>>>()?,
@@ -5265,7 +5363,8 @@ impl Driver {
                 .sign(id, signing.signed_hash.to_vec())
                 .map_err(|why| anyhow!("{}", failure(kind::HOST, why)))?;
             let signature = self.vault.sign_digest(&key, &call.digest)?;
-            let txid: String = signing.id.iter().map(|b| format!("{b:02x}")).collect();
+            // (Its id, the 32 bytes: what the plugin's receipt holds.)
+            let txid: [u8; 32] = signing.id;
             Ok((
                 VaultClient::assemble_with(
                     signing.packed,
@@ -5280,9 +5379,9 @@ impl Driver {
             Err(error) => return self.broker.host_fail(id, &format!("{error:#}")),
         };
         // SENT IN THE BACKGROUND, AND SIGNED: from here it is sent, and the
-        // person is told of it when its answer is known (`Msg::Done`), or
-        // that this run ended first. What was refused above was not signed,
-        // and is not told.
+        // person is told of it when its answer is known
+        // (`transaction_ended`), or that this run ended first. What was
+        // refused above was not signed, and is not told.
         if let Some(words) = background {
             self.acting.insert(id, (seat, app, words));
         }
@@ -5291,11 +5390,12 @@ impl Driver {
         // The block this client's state is of: the node tries the
         // transaction at that block or later, and not before.
         let after = self.push_after(seat);
+        let shown = hex_of(&txid);
         crate::dev_log(&match after {
             Some(block) => {
-                format!("transaction {txid}: pushed once, to be tried at or after block {block}")
+                format!("transaction {shown}: pushed once, to be tried at or after block {block}")
             }
-            None => format!("transaction {txid}: pushed once"),
+            None => format!("transaction {shown}: pushed once"),
         });
         self.push_signed(Signed {
             id,
@@ -5332,7 +5432,7 @@ impl Driver {
     /// a sign-in to renew for it ([`Driver::push_answered`]). A refusal is
     /// a refusal, "not tried" is said as that, and neither is sent again
     /// (see `NOT_TRIED`). One sent in the background has its person told
-    /// here, as every end of one is told ([`Msg::Done`]).
+    /// here, as every end of one is told ([`Driver::transaction_ended`]).
     fn push_ended(&mut self, signed: Signed, answer: Result<crate::node::PushAnswer>) {
         use crate::node::PushAnswer;
         let Signed {
@@ -5345,7 +5445,8 @@ impl Driver {
         } = signed;
         if let Ok(PushAnswer::NotTried(words) | PushAnswer::NoSession(words)) = &answer {
             crate::dev_log(&format!(
-                "transaction {txid}: NOT TRIED by the node, and not sent again: {words}"
+                "transaction {}: NOT TRIED by the node, and not sent again: {words}",
+                hex_of(&txid)
             ));
         }
         // Refused for its sequence: this process's next one for the
@@ -5357,7 +5458,7 @@ impl Driver {
         if let Some(applied) = applied {
             self.last_applied = Some(applied);
         }
-        self.handle(Msg::Done { id, result })
+        self.transaction_ended(id, result)
     }
 }
 
@@ -6357,14 +6458,14 @@ pub(crate) mod tests {
                 );
             }
         }
-        // And the list has no other name: each one in it verifies some type of key.
-        for name in psibase_client_plugin::host::KEY_VERIFIERS {
+        // And the list has no other account: each one in it verifies some type of key. (By number.)
+        for listed in psibase_client_plugin::host::KEY_VERIFIERS {
             assert!(
                 every.iter().any(|key_type| key_type
                     .allowed_verifiers()
                     .iter()
-                    .any(|verifier| verifier.to_string() == *name)),
-                "{name} is in KEY_VERIFIERS and verifies no type of key"
+                    .any(|verifier| verifier == listed)),
+                "{listed} is in KEY_VERIFIERS and verifies no type of key"
             );
         }
     }
@@ -6373,7 +6474,7 @@ pub(crate) mod tests {
     // Several terminals on one driver (a broker process)
 
     use crate::views::tests::Fake;
-    use psibase_broker::broker::{Asker, Joined};
+    use psibase_broker::broker::{Asker, Joined, TxAction};
     use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, VIEWS};
 
     /// A home in a directory of this test's own, removed with it.
@@ -6445,11 +6546,28 @@ pub(crate) mod tests {
         a_driver_of(name, outside, "alice", "shop")
     }
 
-    /// The same for `user`, with the plugin of `app`.
+    /// The same for `user`, with the plugin of `app`. THE HOME IS THIS
+    /// CALL'S OWN: the folder's name holds the process's id, a count of
+    /// the calls made in it, and `name`. Tests run side by side in one
+    /// process and each removes its home when it ends: two that hand in
+    /// one name do not share one.
     fn a_driver_of(name: &str, outside: bool, user: &str, app: &str) -> (Driver, Fake, OwnHome) {
-        let dir =
-            std::env::temp_dir().join(format!("psicl-driver-test-{}-{name}", std::process::id()));
+        static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "psicl-driver-test-{}-{call}-{name}",
+            std::process::id()
+        ));
         a_driver_at(dir, outside, user, app)
+    }
+
+    /// FAULT CAUGHT (planted alone, seen to fail here, taken out): the
+    /// count left out of the folder's name.
+    #[tokio::test]
+    async fn two_drivers_made_under_one_name_have_homes_of_their_own() {
+        let (_one, _, first) = a_driver("one-name", false);
+        let (_two, _, second) = a_driver("one-name", false);
+        assert_ne!(first.0, second.0);
     }
 
     /// The same on the home `dir` (for a test that binds a socket in it:
@@ -6719,10 +6837,7 @@ pub(crate) mod tests {
     /// Shop's plugin submits one action of its own service while it
     /// serves `serving`, as its request `number`.
     fn the_plugin_submits(driver: &mut Driver, plugin: &Fake, serving: u64, number: u64) {
-        let actions = vec![host::Action {
-            method: "credit".to_string(),
-            data: vec![1, 2],
-        }];
+        let actions = vec![an_action("credit", &[1, 2])];
         plugin.will_say(Envelope {
             instance: plugin.instance(),
             request: number,
@@ -6734,6 +6849,23 @@ pub(crate) mod tests {
         });
         driver.broker.notify("shop", "poke", vec![]);
         driver.settle();
+    }
+
+    /// An action of a plugin's own service as the plugin hands it to the
+    /// host: the method by its number, the service not named.
+    pub(crate) fn an_action(method: &str, data: &[u8]) -> host::Action {
+        host::Action {
+            method: a_method(method),
+            data: data.to_vec(),
+            service: None,
+        }
+    }
+
+    /// The number of the method a test names: a name's, and not 0.
+    pub(crate) fn a_method(name: &str) -> psibase::MethodNumber {
+        let number = psibase::MethodNumber::from_name(name);
+        assert_ne!(number.value, 0, "{name} names a method");
+        number
     }
 
     #[test]
@@ -7597,7 +7729,7 @@ pub(crate) mod tests {
     /// `fill`, and a proof of 40 bytes `fill + 1`.
     fn a_piece(account: &str, fill: u8) -> Evidence {
         Evidence {
-            verify_service: account.to_string(),
+            verify_service: number(account),
             claim: vec![fill; 32],
             proof: vec![fill + 1; 40],
         }
@@ -7651,13 +7783,9 @@ pub(crate) mod tests {
         alice_can_sign(&mut driver, &home);
         // (No fuel app in these tests: nothing is loaded from a node.)
         driver.broker.set_fuel_app("");
-        driver.broker.set_allowed_verifiers(
-            "shop",
-            numbers(&["shop", "shop+255", "verify-shp"])
-                .iter()
-                .map(|account| names::AccountNumber::new(account.value))
-                .collect(),
-        );
+        driver
+            .broker
+            .set_allowed_verifiers("shop", numbers(&["shop", "shop+255", "verify-shp"]));
         let story = Story::default();
         let (node, requests) = a_node_that_tells_of_code(
             &story,
@@ -7695,10 +7823,7 @@ pub(crate) mod tests {
             evidence: Vec<Evidence>,
         ) -> String {
             let serving = a_view_asks(&mut self.driver, &self.plugin, &self.view, 2, "shop", local);
-            let actions = vec![host::Action {
-                method: "credit".to_string(),
-                data: vec![1, 2],
-            }];
+            let actions = vec![an_action("credit", &[1, 2])];
             asks_host(
                 &mut self.driver,
                 &self.plugin,
@@ -8081,12 +8206,7 @@ pub(crate) mod tests {
         })
         .await;
         driver.node = node;
-        let action = |method: &str| {
-            vec![host::Action {
-                method: method.to_string(),
-                data: vec![1, 2],
-            }]
-        };
+        let action = |method: &str| vec![an_action(method, &[1, 2])];
 
         // Terminal 2's view of shop asks shop's plugin, which opens a
         // transaction and adds its first action.
@@ -8177,10 +8297,7 @@ pub(crate) mod tests {
     }
 
     fn pay() -> Vec<host::Action> {
-        vec![host::Action {
-            method: "pay".to_string(),
-            data: vec![],
-        }]
+        vec![an_action("pay", &[])]
     }
 
     #[tokio::test]
@@ -8469,10 +8586,7 @@ pub(crate) mod tests {
             &(),
         );
         let handle: u64 = answer_of(&mall, 10);
-        let receive = vec![host::Action {
-            method: "receive".to_string(),
-            data: vec![],
-        }];
+        let receive = vec![an_action("receive", &[])];
         asks_host(
             &mut driver,
             &mall,
@@ -8557,16 +8671,54 @@ pub(crate) mod tests {
         services
             .iter()
             .map(|service| TxAction {
-                service: service.to_string(),
-                method: "pay".to_string(),
+                service: number(service),
+                method: a_method("pay"),
                 data: vec![],
             })
             .collect()
     }
 
+    /// THE RECORD THE BROKER MAKES OF `call` (a `SubmitCall`, the call's body): each member from the call's
+    /// own field, as the broker's `submit_call` makes it, with every app by its number. The transaction: one
+    /// action of each of `services`, and `evidence`, each piece attached by the call's own app. `words`: what
+    /// it was sent under, where it was sent with `submit_under`.
+    fn the_record_of(
+        call: &HostCall,
+        services: &[&str],
+        evidence: Vec<Evidence>,
+        words: Option<&str>,
+    ) -> SubmitCall {
+        let app = number(&call.app);
+        SubmitCall {
+            // (The number kept for the module that asked: its app's, for a view as for a plugin.)
+            from: number(call.from.strip_suffix("/view").unwrap_or(&call.from)),
+            app,
+            origin: number(&call.origin),
+            root: call.root,
+            fuel: call.fuel,
+            own_view: call.asker == Asker::OwnView,
+            confirm: call.confirm,
+            joined: call.joined.clone(),
+            submit: Submit {
+                actions: actions_of(services),
+                evidence_by: Some(vec![app; evidence.len()]).filter(|by| !by.is_empty()),
+                evidence: Some(evidence).filter(|evidence| !evidence.is_empty()),
+                own: None,
+            },
+            permission: words.map(str::to_string),
+            under: call.under,
+        }
+    }
+
     /// What `submit` makes of `call` with one action of each of `services`: "taken", or its refusal.
     fn tried(driver: &mut Driver, call: HostCall, services: &[&str]) -> String {
-        match driver.submit(call, actions_of(services), Vec::new(), Vec::new(), None) {
+        let said = the_record_of(&call, services, Vec::new(), None);
+        tried_as(driver, call, said)
+    }
+
+    /// What `submit` makes of `call` handed with the record `said`: "taken", or its refusal.
+    fn tried_as(driver: &mut Driver, call: HostCall, said: SubmitCall) -> String {
+        match driver.submit(call, said) {
             Ok(()) => "taken".to_string(),
             Err(error) => format!("{error:#}"),
         }
@@ -8586,7 +8738,7 @@ pub(crate) mod tests {
             (
                 "under a standing permission, with no words",
                 HostCall {
-                    under: Some("shop".to_string()),
+                    under: Some(number("shop")),
                     ..a_submit(0)
                 },
                 "the words it is sent under: no words".to_string(),
@@ -8600,8 +8752,8 @@ pub(crate) mod tests {
                 "allowed by the plugins that joined",
                 HostCall {
                     joined: vec![Joined {
-                        service: "mall".to_string(),
-                        how: "once".to_string(),
+                        service: number("mall"),
+                        how: host::Allowed::Once as u8,
                     }],
                     ..a_submit(0)
                 },
@@ -8628,7 +8780,7 @@ pub(crate) mod tests {
         // refusal begins with: the two are one text.)
         assert_eq!(
             driver
-                .view_that_asked(&a_submit(0))
+                .view_that_asked(0, number("shop"))
                 .map_err(|why| format!("host: {why}: x")),
             Err(crate::background::not_in_background("x"))
         );
@@ -8662,6 +8814,98 @@ pub(crate) mod tests {
             NO_LONGER_OPEN
         );
         nothing_was_signed(&driver);
+    }
+
+    /// A TRANSACTION'S EVIDENCE IS CHECKED ONCE MORE BY THIS HOST, ON THE
+    /// RECORD IT IS HANDED. The broker refuses each of these before it
+    /// hands a transaction out, so the records are handed here as no broker
+    /// makes them: a piece that names a key verifier; evidence on a
+    /// transaction the user would be asked about (the record's `confirm`,
+    /// whatever the call beside it says); a piece with nobody said to have
+    /// attached it; and two pieces with one attacher said. Each is refused
+    /// in this host's own words. The record a broker does make of the same
+    /// send (one piece, attached by the app's own plugin, nobody asked) is
+    /// taken.
+    #[tokio::test]
+    async fn the_evidence_of_a_record_is_checked_by_this_host_whatever_a_broker_let_through() {
+        let (mut driver, shop, one, _two, home) = two_terminals("evidence-once-more");
+        alice_can_sign(&mut driver, &home);
+        the_view_asks(&mut driver, &shop, &one, 1);
+        let root = open_request_of(&driver, 1);
+        let record = |evidence: Vec<Evidence>| {
+            the_record_of(&a_submit_of("shop", root), &["shop"], evidence, None)
+        };
+        let own = record(vec![a_piece("verify-shp", 1)]);
+        let handed = [
+            record(vec![a_piece("verify-k1", 1)]),
+            SubmitCall {
+                confirm: true,
+                ..own.clone()
+            },
+            SubmitCall {
+                submit: Submit {
+                    evidence_by: None,
+                    ..own.submit.clone()
+                },
+                ..own.clone()
+            },
+            SubmitCall {
+                submit: Submit {
+                    evidence_by: Some(vec![number("shop")]),
+                    ..record(vec![a_piece("verify-shp", 1), a_piece("verify-shp", 3)]).submit
+                },
+                ..own.clone()
+            },
+            own,
+        ];
+        // (One comparison of the five: a fault in one check does not hide
+        // what became of the others.)
+        assert_eq!(
+            handed.map(|said| tried_as(&mut driver, a_submit_of("shop", root), said)),
+            [
+                "verify-k1 checks the signatures of accounts: no evidence names it",
+                "a transaction with evidence is one app's own",
+                "a transaction's evidence says who attached each piece",
+                "a transaction's evidence says who attached each piece",
+                "taken",
+            ]
+        );
+    }
+
+    /// THE NAMES BESIDE A RECORD ARE THE RECORD'S NUMBERS, OR NOTHING IS
+    /// SIGNED. This host keeps things by an app's name and decides by them
+    /// (which view is open, the background switch, the question's first
+    /// line, whose the waiting transaction is), so a call whose `app` or
+    /// whose `origin` names another app than the record beside it holds is
+    /// refused, in the words the browser's host says it in. No broker makes
+    /// such a pair: they are handed here. The call and the record that
+    /// agree are taken.
+    #[tokio::test]
+    async fn a_call_that_names_another_app_than_its_record_does_is_refused_and_one_that_agrees_is_taken(
+    ) {
+        let (mut driver, shop, one, _two, home) = two_terminals("names-beside-record");
+        alice_can_sign(&mut driver, &home);
+        the_view_asks(&mut driver, &shop, &one, 1);
+        let root = open_request_of(&driver, 1);
+        let agrees = the_record_of(&a_submit_of("shop", root), &["shop"], Vec::new(), None);
+        let handed = [
+            SubmitCall {
+                app: number("mall"),
+                ..agrees.clone()
+            },
+            SubmitCall {
+                origin: number("mall"),
+                ..agrees.clone()
+            },
+            agrees,
+        ];
+        let another = "submit: the call names another app than its record does";
+        // (One comparison of the three: a fault in one half of the check
+        // does not hide what became of the other.)
+        assert_eq!(
+            handed.map(|said| tried_as(&mut driver, a_submit_of("shop", root), said)),
+            [another, another, "taken"]
+        );
     }
 
     // -----------------------------------------------------------------
@@ -8730,7 +8974,7 @@ pub(crate) mod tests {
     /// plugin's own app.
     fn sent_under(app: &str) -> HostCall {
         HostCall {
-            under: Some(app.to_string()),
+            under: Some(number(app)),
             ..a_submit_of(app, 0)
         }
     }
@@ -8974,7 +9218,10 @@ pub(crate) mod tests {
         }
         // No words at all (what the broker hands out for a call it has no words of).
         assert_eq!(
-            driver.in_background(&sent_under(EX), &actions_of(&[EX]), false, None),
+            driver.in_background(
+                &sent_under(EX),
+                &the_record_of(&sent_under(EX), &[EX], Vec::new(), None)
+            ),
             Err("the words it is sent under: no words".to_string())
         );
         sends_unasked(&mut driver, &ex, 63, &"w".repeat(120));
@@ -8989,7 +9236,10 @@ pub(crate) mod tests {
         call: &HostCall,
         services: &[&str],
     ) -> std::result::Result<SeatId, String> {
-        driver.in_background(call, &actions_of(services), false, Some(WORDS))
+        driver.in_background(
+            call,
+            &the_record_of(call, services, Vec::new(), Some(WORDS)),
+        )
     }
 
     #[tokio::test]
@@ -9043,8 +9293,8 @@ pub(crate) mod tests {
             (
                 HostCall {
                     joined: vec![Joined {
-                        service: "tokens".to_string(),
-                        how: "standing".to_string(),
+                        service: number("tokens"),
+                        how: host::Allowed::Standing as u8,
                     }],
                     ..sent_under(EX)
                 },
@@ -9054,7 +9304,7 @@ pub(crate) mod tests {
             (a_submit_of(EX, 0), alone.to_string()),
             (
                 HostCall {
-                    under: Some("chat2".to_string()),
+                    under: Some(number("chat2")),
                     ..sent_under(EX)
                 },
                 alone.to_string(),
@@ -9076,30 +9326,34 @@ pub(crate) mod tests {
                     .to_string(),
             ),
         ];
-        for (call, why) in cases {
-            assert_eq!(judged(&driver, &call, &[EX]), Err(why));
-        }
+        let proof = vec![Evidence {
+            verify_service: number(EX),
+            claim: vec![1],
+            proof: vec![2],
+        }];
+        let with_evidence = the_record_of(&sent_under(EX), &[EX], proof, Some(WORDS));
+        // (One comparison of them all: a fault in one condition does not
+        // hide what became of the others.)
+        let (calls, whys): (Vec<HostCall>, Vec<String>) = cases.into_iter().unzip();
         assert_eq!(
-            driver.in_background(&sent_under(EX), &actions_of(&[EX]), true, Some(WORDS)),
-            Err("a transaction with evidence is not sent in the background".to_string())
+            (
+                calls
+                    .iter()
+                    .map(|call| judged(&driver, call, &[EX]))
+                    .collect::<Vec<_>>(),
+                driver.in_background(&sent_under(EX), &with_evidence),
+            ),
+            (
+                whys.into_iter().map(Err).collect::<Vec<_>>(),
+                Err("a transaction with evidence is not sent in the background".to_string()),
+            )
         );
         // Through the broker and `submit`: a plain `submit` of the plugin's own accord; and evidence.
         asks_host(&mut driver, &ex, EX, None, 60, "submit", &(pay(),));
         assert_eq!(refusal(&ex, 60), not_sent(&plain_submit(EX)));
-        let proof = vec![Evidence {
-            verify_service: EX.to_string(),
-            claim: vec![1],
-            proof: vec![2],
-        }];
         assert_eq!(
             driver
-                .submit(
-                    sent_under(EX),
-                    actions_of(&[EX]),
-                    proof,
-                    vec![EX.to_string()],
-                    None
-                )
+                .submit(sent_under(EX), with_evidence)
                 .map_err(|error| format!("{error:#}")),
             Err(not_sent(
                 "a transaction with evidence is not sent in the background"
@@ -9152,7 +9406,7 @@ pub(crate) mod tests {
     //
     // EVERY TRANSACTION SENT IN THE BACKGROUND IS TOLD TO THE PERSON, ONCE,
     // when the network's answer is known. (These tests hand the answer in
-    // as the push's task would: `Msg::Done`. No push runs.)
+    // where the push's end hands it: `transaction_ended`. No push runs.)
 
     /// What the driver's terminals WITH NO SCREEN are told on their error
     /// stream, from here on.
@@ -9169,12 +9423,22 @@ pub(crate) mod tests {
     fn the_answer_comes(driver: &mut Driver, result: Result<Vec<u8>>) -> u64 {
         let on_their_way: Vec<u64> = driver.acting.keys().copied().collect();
         assert_eq!(on_their_way.len(), 1, "one waits for its answer");
-        driver.handle(Msg::Done {
-            id: on_their_way[0],
-            result,
-        });
+        driver.transaction_ended(on_their_way[0], result);
         driver.settle();
         on_their_way[0]
+    }
+
+    /// The answer of a transaction that was applied, as the host makes it for the plugin: a packed
+    /// `host::Applied`, with an id, the block it is in, and no action's answer.
+    fn an_applied() -> Vec<u8> {
+        psio::to_pssz(&host::Applied {
+            id: Some([0x5a; 32]),
+            block: Some(psibase_client_plugin::stamp::Stamp {
+                number: 9,
+                id: "0000000900".to_string(),
+            }),
+            answers: None,
+        })
     }
 
     /// What a person is told of one that exchange1 sent under [`WORDS`].
@@ -9199,24 +9463,18 @@ pub(crate) mod tests {
         assert!(was_signed(&mut driver, &ex, 60));
         // Signed and on its way: what became of it is not known, and nobody is told yet.
         assert!(driver.term(1).acted.is_empty() && driver.term(2).acted.is_empty());
-        let id = the_answer_comes(&mut driver, Ok(b"applied".to_vec()));
+        let id = the_answer_comes(&mut driver, Ok(an_applied()));
         // Terminal 1, where exchange1's view is open, is told: psicl's sentence, and the app's words apart
         // from it, as its plugin gave them.
         assert_eq!(driver.term(1).acted, [told("It was applied.")]);
         // No other terminal is; and a terminal with a screen has nothing on its error stream.
         assert!(driver.term(2).acted.is_empty());
         assert!(stream.lock().unwrap().is_empty());
-        // The plugin has its answer as ever.
+        // The plugin has its answer as ever: the packed receipt, byte for byte, as an `ok`.
         let answers = ex.replies(60);
-        assert!(
-            answers.len() == 1 && answers[0].1 == b"applied",
-            "{answers:?}"
-        );
+        assert_eq!(answers, [(OK.to_string(), an_applied())]);
         // ONCE: an answer handed in again tells nothing more.
-        driver.handle(Msg::Done {
-            id,
-            result: Ok(vec![]),
-        });
+        driver.transaction_ended(id, Ok(an_applied()));
         driver.settle();
         assert_eq!(driver.term(1).acted.len(), 1);
     }
@@ -9311,12 +9569,13 @@ pub(crate) mod tests {
             driver.waiting.is_empty() && ex.replies(63).is_empty(),
             "signed"
         );
-        driver.handle(Msg::Done {
-            id,
-            result: Ok(b"applied".to_vec()),
-        });
+        driver.transaction_ended(id, Ok(an_applied()));
         driver.settle();
-        assert_eq!(ex.replies(63).len(), 1, "the plugin has its answer");
+        assert_eq!(
+            ex.replies(63),
+            [(OK.to_string(), an_applied())],
+            "the plugin has its answer"
+        );
         nobody_was_told(&mut driver, &stream);
     }
 
@@ -9333,7 +9592,7 @@ pub(crate) mod tests {
         sends_unasked(&mut driver, &ex, 60, WORDS);
         assert!(was_signed(&mut driver, &ex, 60));
         assert!(stream.lock().unwrap().is_empty());
-        the_answer_comes(&mut driver, Ok(vec![]));
+        the_answer_comes(&mut driver, Ok(an_applied()));
         assert_eq!(*stream.lock().unwrap(), [line]);
         assert!(driver.term(1).acted.is_empty() && driver.term(2).acted.is_empty());
         // THE TERMINAL IT WAS SIGNED FOR LEFT before the answer: every terminal that is attached now is told,
@@ -9344,7 +9603,7 @@ pub(crate) mod tests {
         sends_unasked(&mut driver, &ex, 61, WORDS);
         assert!(was_signed(&mut driver, &ex, 61));
         driver.detach(1);
-        the_answer_comes(&mut driver, Ok(vec![]));
+        the_answer_comes(&mut driver, Ok(an_applied()));
         assert_eq!(driver.term(2).acted, [told("It was applied.")]);
         assert_eq!(*stream.lock().unwrap(), [line]);
     }
@@ -9366,10 +9625,7 @@ pub(crate) mod tests {
         sends_unasked(&mut driver, &ex, 61, "cancel order 8 at its time");
         assert!(was_signed(&mut driver, &ex, 61));
         // The first is answered while the command runs.
-        driver.handle(Msg::Done {
-            id: first,
-            result: Ok(vec![]),
-        });
+        driver.transaction_ended(first, Ok(an_applied()));
         driver.settle();
         assert_eq!(
             *stream.lock().unwrap(),
@@ -10653,6 +10909,9 @@ pub(crate) mod tests {
         }
     }
 
+    /// The id of the transaction these tests' pushes are of: 32 bytes.
+    const AB: [u8; 32] = [0xab; 32];
+
     fn kind_and_text(result: Result<Vec<u8>>) -> (String, String) {
         let text = format!("{:#}", result.expect_err("a failure"));
         let (kind, words) = psibase_client_plugin::failure_parts(&text);
@@ -10666,7 +10925,7 @@ pub(crate) mod tests {
         // (Each of a transaction the broker said nothing of whose its
         // actions are: what its plugin is handed of answers is the tests'
         // below.)
-        let outcome_of = |pushed, txid: String, key: &str| {
+        let outcome_of = |pushed, txid: [u8; 32], key: &str| {
             super::outcome_of(pushed, txid, key, &OwnActions::default())
         };
         let stamp = psibase_client_plugin::stamp::Stamp {
@@ -10674,16 +10933,10 @@ pub(crate) mod tests {
             id: "7a".repeat(32),
         };
         // Applied: the receipt, and the block the node named, with its id.
-        let (result, applied) = outcome_of(
-            Ok(PushAnswer::Answered(reply("ok", None))),
-            "ab".into(),
-            key,
-        );
+        let (result, applied) = outcome_of(Ok(PushAnswer::Answered(reply("ok", None))), AB, key);
+        // (The id is the 32 bytes the transaction was signed under, and not a text of them.)
         let receipt: host::Applied = psio::from_pssz(&result.unwrap()).unwrap();
-        assert_eq!(
-            (receipt.id.as_str(), receipt.block),
-            ("ab", Some(stamp.clone()))
-        );
+        assert_eq!((receipt.id, receipt.block), (Some(AB), Some(stamp.clone())));
         assert_eq!(applied, Some(LastApplied { block: stamp }));
         // Refused by a service in the trial: its own sentence, kind `chain`; nothing applied.
         let (result, applied) = outcome_of(
@@ -10691,7 +10944,7 @@ pub(crate) mod tests {
                 "trial_failed",
                 Some("insufficient balance"),
             ))),
-            "ab".into(),
+            AB,
             key,
         );
         assert_eq!(
@@ -10705,7 +10958,7 @@ pub(crate) mod tests {
                 "failed",
                 Some("insufficient balance"),
             ))),
-            "ab".into(),
+            AB,
             key,
         );
         assert_eq!(
@@ -10719,7 +10972,7 @@ pub(crate) mod tests {
                 "expired",
                 Some("The transaction expired before it was in a block."),
             ))),
-            "ab".into(),
+            AB,
             key,
         );
         assert_eq!(
@@ -10733,13 +10986,12 @@ pub(crate) mod tests {
         // "ok" of a trial is NOT applied: no receipt is made of it.
         let mut passed = reply("ok", None);
         (passed.level, passed.block) = ("speculative".to_string(), None);
-        let (result, applied) = outcome_of(Ok(PushAnswer::Answered(passed)), "ab".into(), key);
+        let (result, applied) = outcome_of(Ok(PushAnswer::Answered(passed)), AB, key);
         assert_eq!(kind_and_text(result).0, kind::UNKNOWN_OUTCOME);
         assert_eq!(applied, None);
         // Not tried: the node's words, kind `host`, and it says that nothing was applied.
         let said = "Not tried: the transaction asked to be tried at or after block 70, and this node's head is at block 68 after 3 s";
-        let (result, applied) =
-            outcome_of(Ok(PushAnswer::NotTried(said.to_string())), "ab".into(), key);
+        let (result, applied) = outcome_of(Ok(PushAnswer::NotTried(said.to_string())), AB, key);
         let (kind_word, words) = kind_and_text(result);
         assert_eq!(kind_word, kind::HOST);
         assert!(
@@ -10758,7 +11010,7 @@ pub(crate) mod tests {
         let credit = r#","actionIndex":1,"service":"tokens","method":"credit""#;
         let (result, applied) = outcome_of(
             Ok(refused(credit, "service", "00", "insufficient balance")),
-            "ab".into(),
+            AB,
             key,
         );
         assert_eq!(
@@ -10767,11 +11019,7 @@ pub(crate) mod tests {
         );
         assert_eq!(applied, None);
         // The node's own cause: the sentence of its code.
-        let (result, _) = outcome_of(
-            Ok(refused(credit, "node", "01000000", "timeout")),
-            "ab".into(),
-            key,
-        );
+        let (result, _) = outcome_of(Ok(refused(credit, "node", "01000000", "timeout")), AB, key);
         assert_eq!(
             kind_and_text(result),
             (
@@ -10787,7 +11035,7 @@ pub(crate) mod tests {
                 "00",
                 "Authorization for alice -> auth-sig failed",
             )),
-            "ab".into(),
+            AB,
             key,
         );
         assert_eq!(kind_and_text(result).0, kind::KEY_REPLACED);
@@ -10798,14 +11046,14 @@ pub(crate) mod tests {
                 "00",
                 "alice has insufficient resource balance",
             )),
-            "ab".into(),
+            AB,
             key,
         );
         assert_eq!(kind_and_text(result).0, kind::OUT_OF_FUEL);
         // A sequence that was used: said as "signed elsewhere".
         let used = refused("", "service", "00", "transaction sequence 5 is not above the last of alice, 9: this or a later transaction of the account was applied");
         assert_eq!(sequence_refusal_of(&Ok(refused("", "service", "00", "transaction sequence 5 is not above the last of alice, 9: this or a later transaction of the account was applied"))), Some(9));
-        let (result, _) = outcome_of(Ok(used), "ab".into(), key);
+        let (result, _) = outcome_of(Ok(used), AB, key);
         assert_eq!(
             kind_and_text(result),
             (kind::CHAIN.to_string(), SIGNED_ELSEWHERE.to_string())
@@ -10816,7 +11064,7 @@ pub(crate) mod tests {
                 "trial_failed",
                 Some("Authorization for alice -> auth-sig failed"),
             ))),
-            "ab".into(),
+            AB,
             key,
         );
         assert_eq!(kind_and_text(result).0, kind::KEY_REPLACED);
@@ -10825,7 +11073,7 @@ pub(crate) mod tests {
                 "trial_failed",
                 Some("alice has insufficient resource balance"),
             ))),
-            "ab".into(),
+            AB,
             key,
         );
         assert_eq!(kind_and_text(result).0, kind::OUT_OF_FUEL);
@@ -10834,11 +11082,11 @@ pub(crate) mod tests {
             Err(anyhow!(
                 "the block the transaction was in was not published (503 Service Unavailable)"
             )),
-            "ab".into(),
+            AB,
             key,
         );
         assert_eq!(kind_and_text(result).0, kind::UNKNOWN_OUTCOME);
-        let (result, _) = outcome_of(Err(anyhow!("connection reset")), "ab".into(), key);
+        let (result, _) = outcome_of(Err(anyhow!("connection reset")), AB, key);
         assert_eq!(kind_and_text(result).0, kind::UNKNOWN_OUTCOME);
     }
 
@@ -10862,7 +11110,7 @@ pub(crate) mod tests {
             Ok(crate::node::PushAnswer::Answered(applied_with(a_root(&[
                 b"zero", b"one", b"two",
             ])))),
-            "ab".into(),
+            AB,
             "Authorization for alice -> ",
             &whose,
         );
@@ -10994,10 +11242,10 @@ pub(crate) mod tests {
         let mall = a_mall(&mut driver);
         driver
             .broker
-            .set_allowed_verifiers("shop", vec![names::typed_number("shop").unwrap().into()]);
+            .set_allowed_verifiers("shop", vec![number("shop")]);
         driver
             .broker
-            .set_allowed_verifiers("mall", vec![names::typed_number("mall").unwrap().into()]);
+            .set_allowed_verifiers("mall", vec![number("mall")]);
         let at_shop = the_mall_asks_the_shop(&mut driver, &mall, &shop, 1, 5);
         let at_mall = mall
             .got()
@@ -11008,17 +11256,12 @@ pub(crate) mod tests {
             .request;
         let piece = |verify: &str| {
             vec![Evidence {
-                verify_service: verify.to_string(),
+                verify_service: number(verify),
                 claim: vec![7; 32],
                 proof: vec![9; 40],
             }]
         };
-        let action = || {
-            vec![host::Action {
-                method: "receive".to_string(),
-                data: vec![],
-            }]
-        };
+        let action = || vec![an_action("receive", &[])];
         let open = |driver: &mut Driver, number: u64| -> u64 {
             asks_host(driver, &mall, "mall", Some(at_mall), number, "tx_open", &());
             let handle: u64 = answer_of(&mall, number);
@@ -11160,13 +11403,7 @@ pub(crate) mod tests {
             Some(at_shop),
             41,
             "tx_add",
-            &(
-                handle,
-                vec![host::Action {
-                    method: "pay".to_string(),
-                    data: vec![],
-                }],
-            ),
+            &(handle, vec![an_action("pay", &[])]),
         );
         asks_host(
             &mut driver,
@@ -11192,13 +11429,7 @@ pub(crate) mod tests {
             Some(at_shop),
             60,
             "tx_add",
-            &(
-                handle,
-                vec![host::Action {
-                    method: "pay".to_string(),
-                    data: vec![],
-                }],
-            ),
+            &(handle, vec![an_action("pay", &[])]),
         );
         asks_host(
             &mut driver,
@@ -11228,12 +11459,7 @@ pub(crate) mod tests {
             .find(|e| e.method == "checkout")
             .unwrap()
             .request;
-        let pay = || {
-            vec![host::Action {
-                method: "pay".to_string(),
-                data: vec![],
-            }]
-        };
+        let pay = || vec![an_action("pay", &[])];
         let open = |driver: &mut Driver, number: u64| -> u64 {
             asks_host(driver, &mall, "mall", Some(at_mall), number, "tx_open", &());
             let handle: u64 = answer_of(&mall, number);
@@ -11244,13 +11470,7 @@ pub(crate) mod tests {
                 Some(at_mall),
                 number + 1,
                 "tx_add",
-                &(
-                    handle,
-                    vec![host::Action {
-                        method: "receive".to_string(),
-                        data: vec![],
-                    }],
-                ),
+                &(handle, vec![an_action("receive", &[])]),
             );
             handle
         };
@@ -11370,10 +11590,14 @@ pub(crate) mod tests {
         };
         let at_packages = asked(&mut driver, "packages", &packages, 6);
         let at_accounts = asked(&mut driver, "accounts", &accounts, 7);
-        let one = |method: &str| {
+        let one = |method: &str| vec![an_action(method, &[])];
+        // The action of the service accounts is the front of, as accounts' plugin adds it: the service is
+        // named, by its number (`Transaction::add_for`).
+        let fronted = || {
             vec![host::Action {
-                method: method.to_string(),
+                method: psibase_client_plugin::method!("setCode"),
                 data: vec![],
+                service: Some(psibase_client_plugin::account!("setcode")),
             }]
         };
         let open = |driver: &mut Driver, number: u64| -> u64 {
@@ -11425,11 +11649,7 @@ pub(crate) mod tests {
             Some(at_accounts),
             22,
             "tx_add_allowed",
-            &(
-                handle,
-                one(&host::fronted_method("setcode", "setCode")),
-                1u8,
-            ),
+            &(handle, fronted(), 1u8),
         );
         asks_host(
             &mut driver,
@@ -11512,7 +11732,7 @@ pub(crate) mod tests {
                     &packages,
                     "packages",
                     at_packages,
-                    "install".to_string(),
+                    one("install"),
                     "packages",
                     "install",
                 ),
@@ -11520,7 +11740,7 @@ pub(crate) mod tests {
                     &accounts,
                     "accounts",
                     at_accounts,
-                    host::fronted_method("setcode", "setCode"),
+                    fronted(),
                     "setcode",
                     "setAuthServ",
                 ),
@@ -11548,7 +11768,7 @@ pub(crate) mod tests {
                                 Some(serving),
                                 number + 2,
                                 "tx_add",
-                                &(handle, one(&added)),
+                                &(handle, added.clone()),
                             );
                         } else {
                             asks_host(
@@ -11558,7 +11778,7 @@ pub(crate) mod tests {
                                 Some(serving),
                                 number + 2,
                                 "tx_add_allowed",
-                                &(handle, one(&added), 1u8),
+                                &(handle, added.clone(), 1u8),
                             );
                             asks_host(
                                 &mut driver,
@@ -12671,6 +12891,229 @@ pub(crate) mod tests {
             );
             assert!(why.contains(says), "{answer}: {why}");
         }
+    }
+
+    // -----------------------------------------------------------------
+    // The broker's record of a transaction, and the transaction signed
+    // for it, held to bytes
+
+    /// The broker's records as every host reads them: each of `calls` is
+    /// the body of a host call `submit`, and each names the case of
+    /// `submits` that states its transaction's members.
+    const SUBMIT_VECTORS: &str =
+        include_str!("../../psibase_broker/tests/data/packed-submits.json");
+
+    /// This crate's own file, in the same form: for each of those calls,
+    /// the transaction the terminal signs for it.
+    const SENDS_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/packed-sends.json");
+
+    const SENDS_ABOUT: &str = "The transaction the terminal signs for each call of rust/psibase_broker/tests/data/packed-submits.json (its section calls: the body of the host call submit), packed (psibase::Transaction). Every number is decimal digits in a string; every byte string is lower-case hex; a member that ends in Text is for a person reading this file and decides nothing. sender: the signed-in account, which sends every action. tapos: the transaction's header, the same for every row (a terminal takes it from the node's head; flags 2: the transaction is sequenced, and expiration is the sender's sequence number). sends: one row for each call, in the calls' order. name: the call's name there. transaction: the packed transaction: the call's actions in their order, each with its service's and its method's number as the record holds them, sent by sender. Its claims are empty here: the key's claim, and one for each piece of evidence, name the code a node says an account holds, and no node is asked. WRITTEN BY rust/psicl/src/driver.rs (UPDATE_VECTORS=1), whose test holds this file to what the driver makes.";
+
+    fn hex_text(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    fn unhex(text: &str) -> Vec<u8> {
+        assert!(text.len() % 2 == 0, "{text}");
+        (0..text.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&text[at..at + 2], 16).expect("hex"))
+            .collect()
+    }
+
+    /// The header every row of the file is packed with.
+    fn stated_tapos() -> psibase::Tapos {
+        psibase::Tapos {
+            expiration: TimePointSec::from_ticks(41),
+            flags: psibase::Tapos::SEQUENCED_FLAG,
+            refBlockIndex: 7,
+            claimBudget: 0,
+        }
+    }
+
+    /// `actions` under the stated header, packed: what a key signs the
+    /// hash of once the claims are put in.
+    fn packed_with(actions: Vec<psibase::Action>) -> Vec<u8> {
+        psio::to_pssz(&Transaction {
+            tapos: stated_tapos(),
+            actions,
+            claims: Vec::new(),
+        })
+    }
+
+    /// EVERY CALL OF THE BROKER'S VECTORS, read as the driver reads the
+    /// body of a `submit` ([`submit_said`]), gives the transaction this
+    /// crate's file states for it, byte for byte: the actions are made by
+    /// the driver's own function ([`actions_to_sign`], which `submit`
+    /// calls), so a service's or a method's number that is not moved whole
+    /// into what is signed fails here.
+    ///
+    /// THE SAME SEND BY ITS NAMES: the transaction made from the texts the
+    /// vectors state for a person (each service's and each method's name
+    /// turned to its number, as a host that carried names made it) is the
+    /// same bytes, for every call.
+    ///
+    /// THE FILE IS WHAT THE DRIVER MAKES: it is written again only on
+    /// purpose (`UPDATE_VECTORS=1`).
+    #[test]
+    fn the_transaction_signed_for_each_call_of_the_brokers_vectors_is_these_bytes() {
+        let vectors: serde_json::Value = serde_json::from_str(SUBMIT_VECTORS).unwrap();
+        let text = |value: &serde_json::Value| value.as_str().unwrap().to_string();
+        let sender = number("alice");
+        let submits = vectors["submits"].as_array().unwrap();
+        let mut rows = Vec::new();
+        for call in vectors["calls"].as_array().unwrap() {
+            let name = text(&call["name"]);
+            let said = submit_said(&unhex(&text(&call["packed"])))
+                .unwrap_or_else(|why| panic!("{name}: {why}"));
+            let signed = packed_with(actions_to_sign(sender, said.submit.actions));
+            let stated = submits
+                .iter()
+                .find(|row| row["name"] == call["submit"])
+                .unwrap_or_else(|| panic!("{name}: the submit it names is no case"));
+            let by_names = packed_with(
+                stated["actions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|action| psibase::Action {
+                        sender,
+                        service: AccountNumber::from_exact(&text(&action["serviceText"])).unwrap(),
+                        method: text(&action["methodText"]).parse().unwrap(),
+                        rawData: unhex(&text(&action["data"])).into(),
+                    })
+                    .collect(),
+            );
+            assert_eq!(hex_text(&signed), hex_text(&by_names), "{name}");
+            rows.push(format!(
+                "  {{\"name\": \"{name}\", \"transaction\": \"{}\"}}",
+                hex_text(&signed)
+            ));
+        }
+        let tapos = stated_tapos();
+        let now = format!(
+            "{{\n \"about\": \"{SENDS_ABOUT}\",\n \"sender\": \"{}\", \"senderText\": \"{sender}\",\n \"tapos\": {{\"expiration\": \"{}\", \"flags\": \"{}\", \"refBlockIndex\": \"{}\", \"claimBudget\": \"{}\"}},\n \"sends\": [\n{}\n ]\n}}\n",
+            sender.value,
+            tapos.expiration.ticks(),
+            tapos.flags,
+            tapos.refBlockIndex,
+            tapos.claimBudget,
+            rows.join(",\n")
+        );
+        if std::env::var("UPDATE_VECTORS").is_ok() {
+            std::fs::create_dir_all(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data")).unwrap();
+            std::fs::write(SENDS_PATH, &now).unwrap();
+        }
+        assert_eq!(
+            std::fs::read_to_string(SENDS_PATH).unwrap_or_default(),
+            now,
+            "run once with UPDATE_VECTORS=1 if the change is meant"
+        );
+    }
+
+    /// A record a newer broker packed: a `SubmitCall` and one member more,
+    /// which this reader does not know.
+    fn a_newer_record(known: &SubmitCall) -> Vec<u8> {
+        #[derive(psio::PsszPack)]
+        struct Newer {
+            from: AccountNumber,
+            app: AccountNumber,
+            origin: AccountNumber,
+            root: u64,
+            fuel: u32,
+            own_view: bool,
+            confirm: bool,
+            joined: Vec<Joined>,
+            submit: Submit,
+            permission: Option<String>,
+            under: Option<AccountNumber>,
+            more: Option<u32>,
+        }
+        let known = known.clone();
+        psio::to_pssz(&Newer {
+            from: known.from,
+            app: known.app,
+            origin: known.origin,
+            root: known.root,
+            fuel: known.fuel,
+            own_view: known.own_view,
+            confirm: known.confirm,
+            joined: known.joined,
+            submit: known.submit,
+            permission: known.permission,
+            under: known.under,
+            more: Some(7),
+        })
+    }
+
+    /// THE BODY OF A `submit` IS THE RECORD IN ITS ONE FORM, OR NO
+    /// TRANSACTION: the packed record reads as itself; bytes that are no
+    /// record do not read; and bytes that READ as the record but are not
+    /// the ones it packs to (a newer broker's, with a member this code
+    /// does not know and would decide without) are refused in words.
+    #[test]
+    fn the_body_of_a_submit_is_the_record_in_its_one_form_or_no_transaction() {
+        let record = SubmitCall {
+            from: number("shop"),
+            app: number("shop"),
+            origin: number("mall"),
+            root: 3,
+            fuel: 0,
+            own_view: false,
+            confirm: true,
+            joined: vec![Joined {
+                service: number("tokens"),
+                how: host::Allowed::Once as u8,
+            }],
+            submit: Submit {
+                actions: actions_of(&["shop", "tokens"]),
+                evidence: None,
+                evidence_by: None,
+                own: Some(vec![0]),
+            },
+            permission: Some("pay the rent".to_string()),
+            under: None,
+        };
+        // (One comparison of the three: a fault in one reading does not
+        // hide what became of the others.)
+        assert_eq!(
+            (
+                submit_said(&psio::to_pssz(&record)),
+                submit_said(&[0xff; 7]).is_err(),
+                submit_said(&a_newer_record(&record)),
+            ),
+            (
+                Ok(record.clone()),
+                true,
+                Err("the bytes are not the ones a transaction's record packs to".to_string()),
+            )
+        );
+    }
+
+    /// HOW A JOINED SERVICE'S ACTIONS WERE ALLOWED is written to the log in
+    /// the library's own word for the record's number; a number that is no
+    /// way this code knows is written as the number, and never as a word.
+    #[test]
+    fn how_a_joined_service_was_allowed_is_logged_in_the_librarys_word_or_as_the_number() {
+        assert_eq!(
+            [
+                how_said(host::Allowed::Once as u8),
+                how_said(host::Allowed::Standing as u8),
+                how_said(0),
+                how_said(9),
+            ],
+            ["once", "standing", "0", "9"]
+        );
+    }
+
+    /// A TRANSACTION'S ID IS WRITTEN FOR A PERSON AND FOR THE LOG AS 64
+    /// SMALL HEX LETTERS: two for each of its 32 bytes, in their order, a
+    /// byte under 16 with its leading 0.
+    #[test]
+    fn a_transactions_id_is_written_as_two_small_hex_letters_for_each_byte() {
+        let mut id = [0u8; 32];
+        (id[0], id[1], id[2], id[31]) = (0x0a, 0xf0, 0x07, 0xff);
+        assert_eq!(hex_of(&id), format!("0af007{}ff", "00".repeat(28)));
     }
 
     // -----------------------------------------------------------------

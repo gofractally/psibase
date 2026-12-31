@@ -34,6 +34,7 @@
 import { type Beside, transferOfBeside } from "./beside";
 import { type KeyNeeded, type NotEntered, asKeyNeeded, asNotEntered, failure, keyNeededOf, markKeyNeeded, markNotEntered, markSent, notEnteredOf, wasSent } from "./failure";
 import { statedBlock } from "./floor-record";
+import { appOf } from "./origin";
 import { isShell } from "./shell";
 import type { OutsideRequest, OutsideResponse } from "./outside";
 import type { OutsideDoor } from "./outside-client";
@@ -91,7 +92,8 @@ export type ToHost =
     /** The dock's answer to the question `ask` that was put to it on the page `ch` (host.ts `backgroundAnswered`). */
     | { t: "background-answer"; ch: string; ask: number; answer: string }
     /** `answers`: what every action of the pushed transaction answered, as the frame that signed read it from the node's reply (host.ts `Submitted.answers`); absent: not said. */
-    | { t: "submitted"; n: number; ok: true; id: string; block?: number; floor?: number; answers?: Uint8Array[] }
+    /** `id`: the transaction's id, 32 bytes as they are, where the frame that signed says it (host.ts `Submitted.id`); absent: not said. */
+    | { t: "submitted"; n: number; ok: true; id?: Uint8Array; block?: number; floor?: number; answers?: Uint8Array[] }
     /**
      * `sent`: the signed transaction left for the node before it failed (./failure.ts `wasSent`); absent: it did not, or it is not known.
      * `keyNeeded`: the vault would not sign for the account on this device (./failure.ts `keyNeededOf`); absent: that is not why.
@@ -673,9 +675,14 @@ export const serveHost = (
                 // says another mark, or says `terminal` (whatever it says), makes NO CHANNEL. It is not made without
                 // the mark either: that would be a page's own channel of the app the frame named.
                 if ((message.shell !== undefined && !isShell(message.shell)) || "terminal" in message) return;
+                // THE CHANNEL'S APP WITH ITS NUMBER, made HERE, where the worker reads the frame's word for it
+                // (./origin.ts `appOf`). A text that is no account's name has no number: no channel is made for it.
+                const app = appOf(message.app);
+                if (!app) return;
                 const ch = message.ch;
                 const channel: Channel = {
-                    app: message.app,
+                    app: app.name,
+                    number: app.number,
                     ...(message.shell !== undefined ? { shell: message.shell } : {}),
                     ...(message.page === true ? { page: true } : {}),
                     send: (payload) => port.post({ t: "payload", ch, payload }),

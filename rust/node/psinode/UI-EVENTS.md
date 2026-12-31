@@ -455,7 +455,7 @@ median from the answer to the event under 250 ms).
 
 * The notify mark (#2853): `psinode-native/src/ui_events.rs`,
   `the_notify_mark_is_kept_only_on_a_ui_event_with_named_readers` and the
-  mask cases in `type_masks`; the tester's twin in `psitest/src/chain.rs`;
+  mask cases in `type_masks`; the tester's twin in `psitest-chain/src/chain.rs`;
   the SDK's bytes in `rust/psibase/src/history_event.rs`; a service on a
   chain in `rust/test_contract`. The C++ node's twins are in
   `UiEventsTests.cpp` and `packages/psibase_tests/test/test_emitted_events.cpp`

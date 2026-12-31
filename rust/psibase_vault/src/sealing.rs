@@ -88,7 +88,7 @@ pub fn number_of(name: &str) -> u64 {
     if name.starts_with('#') {
         return 0;
     }
-    crate::account_number::account_number_from_str(name)
+    psibase_names::account_number_from_str(name)
 }
 
 fn k(key: &[u8; 32], kind: u8, chain: &[u8; 32], account: u64, fields: &[&[u8]]) -> [u8; 32] {

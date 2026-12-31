@@ -12,6 +12,7 @@ import { transactionBytes } from "@psibase/common-lib";
 import { type SigningHead, readSigningHead } from "@psibase/common-lib/tapos";
 
 import * as psio from "../../../../../external/psio/js/src/index";
+import { accountNumberFromString } from "../../../CommonApi/common/packages/common-lib/src/account-number";
 import { recordRequest } from "./auth-record";
 import { idbBackground } from "./host/background-store";
 import type { Evidence } from "./host/consent";
@@ -22,6 +23,7 @@ import { heldPluginClock } from "./component-loading/loader";
 import { methodNumber } from "./host/transaction";
 import { chainMoved, queryRoundsOpen } from "./plugin/plugin-host";
 import { hashText } from "./stored-checker";
+import { byNumber, named, numberNamed, spelt } from "./test/named";
 
 vi.mock("./plugin/plugin-loader", () => ({
     PluginLoader: class {
@@ -75,6 +77,14 @@ vi.mock("./utils", () => ({
 }));
 
 type Call = { plugin: string; method: string; params: unknown[]; caller: string | undefined };
+/**
+ * THE ENTRY OF THE LEGACY `transact` PLUGIN THE HOST ADDS AN ACTION BY (its interface `supervisor`): for the
+ * supervisor alone, the service and the method by their two numbers, then the arguments.
+ */
+const ADD = "add-action";
+/** Each action the host added, in order, as it handed it over: the service and the method by what the two numbers spell, the arguments, and who called. */
+const addsOf = (calls: Call[]) =>
+    calls.filter((c) => c.method === ADD).map((c) => ({ ...spelt({ service: c.params[0] as bigint, method: c.params[1] as bigint }), data: c.params[2] as Uint8Array, caller: c.caller }));
 
 /**
  * A supervisor whose plugins record what they are asked. `failAt`: the add
@@ -93,7 +103,8 @@ const spki = (point: string) => Uint8Array.from(("3036301006072a8648ce3d02010605
 const KEY = spki("0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798");
 const OTHER_KEY = spki("02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5");
 const THIRD_KEY = spki("02f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9");
-const SIGNATURE = new Uint8Array([7, 7]);
+// (A signature is 64 bytes, and the vault's frame answers it as bytes: `sign` takes no other.)
+const SIGNATURE = new Uint8Array(64).fill(7);
 
 // THE HEAD every transaction of this file is signed for, unless a case has the node answer otherwise: the vector
 // file's first (doc/consensus/vectors/signed-transaction.json; read, not copied). The node is stood in for by the
@@ -155,7 +166,7 @@ const transactionFor = (
 ) => {
     const claims = [...(key ? [{ verifier: checker, data: key }] : []), ...evidence.map((e) => e.claim)];
     return packTransaction(
-        actions,
+        named(actions),
         {
             expiration: THE_HEAD.headTime + 8n,
             flags: 0,
@@ -282,7 +293,16 @@ const supervisorWith = (
                 return null;
             }
             if (adds++ === failAt) throw new Error("the action could not be added");
-            added.push({ sender: user ?? "", service: callerNow() ?? "", method: params[0] as string, data: params[1] as Uint8Array });
+            // THE STAND-IN HAS BOTH ENTRIES OF THE PLUGIN THAT ADD AN ACTION. `add-action` (its interface
+            // `supervisor`): the service and the method BY NUMBER, for the supervisor alone. And a plugin's own,
+            // `add-action-to-transaction`: the method by name, the service its caller. WHICH ONE THE HOST TAKES is held
+            // by the first case of this file, on its own lines.
+            if (method === ADD) {
+                if (callerNow() !== "supervisor") throw new Error("add-action is the supervisor's alone");
+                const [service, number, data] = params as [bigint, bigint, Uint8Array];
+                // (Kept as this file writes an action, by what the numbers spell: `transactionFor` numbers it again by the same codec.)
+                added.push({ sender: user ?? "", ...spelt({ service, method: number }), data });
+            } else added.push({ sender: user ?? "", service: callerNow() ?? "", method: params[0] as string, data: params[1] as Uint8Array });
             return null;
         }),
         // The key store: it answers a signature for whatever it is asked to sign with.
@@ -317,14 +337,14 @@ const node = {
 
 const action = (service: string, method = "transfer") => ({ service, method, data: new Uint8Array([1, 2, 3]) });
 const txCalls = (calls: Call[]) => calls.filter((c) => c.plugin.startsWith("transact")).map((c) => c.method);
-/** A transaction as the host hands it over: the broker's words with the actions. */
+/** A transaction as the host hands it over: the broker's words with the actions, each written by name here and held by its two numbers there; `under` likewise, by its number. */
 const tx = (
     actions: { service: string; method: string; data: Uint8Array }[],
     words: { confirm?: boolean; under?: string; evidence?: Evidence[] } = {},
 ) => ({
-    actions,
+    actions: actions.map(byNumber),
     confirm: words.confirm ?? false,
-    under: words.under,
+    under: words.under === undefined ? undefined : numberNamed(words.under),
     opener: "tokens",
     ...(words.evidence ? { evidence: words.evidence } : {}),
 });
@@ -348,7 +368,7 @@ describe("Supervisor.hostSubmit", () => {
         vi.clearAllMocks();
         // The key store of this group answers a signature for whatever it is asked to sign with.
         vault.request.mockReset();
-        vault.request.mockResolvedValue({ ok: true, value: { signature: "0707" } });
+        vault.request.mockResolvedValue({ ok: true, value: { signature: SIGNATURE } });
         sealed.users = {};
     });
     afterEach(() => vi.restoreAllMocks());
@@ -358,14 +378,25 @@ describe("Supervisor.hostSubmit", () => {
         expect(actionsOf(transactionOfSigned(signedTransaction(list)))).toHaveLength(1);
     });
 
-    it("signs the page's own app's actions, each added as that service", async () => {
+    it("signs the page's own app's actions, EACH ADDED BY ITS TWO NUMBERS through the plugin's entry that is the supervisor's alone: no name is handed to the plugin, and no service stands on the call stack for it", async () => {
         const { supervisor, calls, pushed } = supervisorWith("alice");
-        await supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens", "transfer"), action("tokens", "burn")]));
-        expect(txCalls(calls)).toEqual(["start-tx", "add-action-to-transaction", "add-action-to-transaction", "finish-tx"]);
-        const adds = calls.filter((c) => c.method === "add-action-to-transaction");
-        expect(adds.map((c) => c.params[0])).toEqual(["transfer", "burn"]);
-        expect(adds.every((c) => c.caller === "tokens")).toBe(true);
-        expect(pushed).toHaveLength(1);
+        // (How the submit ended is looked at LAST: what was asked of the plugin is on the lines before it.)
+        const ended = await supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens", "transfer"), action("tokens", "burn")])).then(
+            () => "sent",
+            (e: Error) => e.message,
+        );
+        // THE FAULTS: the host adds by the entry a plugin's own call comes by (the method's name handed, the service
+        // its caller); or it adds by the supervisor's entry with a service standing on the call stack, which that
+        // entry refuses, as the real one does (the calls end at the first add).
+        expect(txCalls(calls)).toEqual(["start-tx", ADD, ADD, "finish-tx"]);
+        // THE FAULT: a number is another's (the two changed places), or the arguments are not the action's.
+        const data = new Uint8Array([1, 2, 3]);
+        expect(calls.filter((c) => c.plugin === "transact:plugin").map((c) => c.params)).toEqual([
+            [n("tokens"), methodNumber("transfer"), data],
+            [n("tokens"), methodNumber("burn"), data],
+        ]);
+        // THE FAULT: the actions are added as they should be, and the submit is not answered as sent.
+        expect([ended, pushed.length]).toEqual(["sent", 1]);
     });
 
     it("THE KEY'S CLAIM IS HELD TO THE HASHES THE ROUND'S CHECK READ, WHOLE (gofractally/psibase#3275): a claim whose hash that reading lacks is not pushed, though the reading holds one that differs from it in its last byte only", async () => {
@@ -414,7 +445,7 @@ describe("Supervisor.hostSubmit", () => {
         expect(finishes).toBe(2);
         // Two transactions left, one for each signing; both have exactly the checked actions.
         expect(pushed).toHaveLength(2);
-        for (const sent of pushed) expect(actionsOf(transactionOfSigned(sent))).toEqual(actionsOf(packTransaction(actions.map((a) => ({ sender: "alice", ...a })))));
+        for (const sent of pushed) expect(actionsOf(transactionOfSigned(sent))).toEqual(actionsOf(packTransaction(named(actions.map((a) => ({ sender: "alice", ...a }))))));
         // The second making began again from `start-tx`.
         expect(txCalls(calls).filter((m) => m === "start-tx").length).toBeGreaterThanOrEqual(2);
         // Nothing of the submit is left open.
@@ -452,7 +483,7 @@ describe("Supervisor.hostSubmit", () => {
         const actions = [action("tokens", "transfer"), action("tokens", "burn")];
         await supervisor.hostSubmit(ORIGIN, "alice", tx(actions));
         const sent = actionsOf(transactionOfSigned(pushed[0]));
-        expect(sent).toEqual(actionsOf(packTransaction(actions.map((a) => ({ sender: "alice", ...a })))));
+        expect(sent).toEqual(actionsOf(packTransaction(named(actions.map((a) => ({ sender: "alice", ...a }))))));
     });
 
     it("refuses to send a transaction that is not the checked one: an action appended, one missing, one changed; and a second transaction", async () => {
@@ -515,13 +546,16 @@ describe("Supervisor.hostSubmit", () => {
         const pubRoots = (enc = ENC, sig = SIG) => ({ service: "key-roots", method: "set", data: packSetRoots(bytesOf(enc), bytesOf(sig)) });
         const vaultSays = (refuse?: string, roots?: { enc: string; sig: string }) => {
             const asked: { account: string; op: string; app?: string; label?: string }[] = [];
+            // (As the vault's frame answers: every key and the signature as BYTES. The check compares hex, which the door makes of them: vault-door.ts.)
             vault.request.mockImplementation(async (_service: string, _as: string, request: { op: string; account: string; app?: string; label?: string }) => {
-                if (request.op === "ks/roots") return roots && request.account === "alice" ? { ok: true, value: roots } : { ok: false, code: "invalid-input" };
-                if (!request.op.startsWith("ks/account-keys") && !request.op.startsWith("ks/app-")) return { ok: true, value: { signature: "0707" } };
+                if (request.op === "ks/roots") return roots && request.account === "alice" ? { ok: true, value: { enc: bytesOf(roots.enc), sig: bytesOf(roots.sig) } } : { ok: false, code: "invalid-input" };
+                if (!request.op.startsWith("ks/account-keys") && !request.op.startsWith("ks/app-")) return { ok: true, value: { signature: SIGNATURE } };
                 asked.push({ account: request.account, op: request.op, ...(request.app ? { app: request.app, label: request.label } : {}) });
                 if (refuse) return { ok: false, code: refuse };
                 if (request.account !== "alice") return { ok: false, code: "not-here" };
-                return request.op === "ks/account-keys" ? { ok: true, value: { firstContact: FIRST } } : { ok: true, value: { key: request.op === "ks/app-pub" && request.app === "tokens" ? PLAIN : request.op === "ks/app-xpub" && request.app === "tokens" ? EXTENDED : "02" + "99".repeat(request.op === "ks/app-pub" ? 32 : 64) } };
+                return request.op === "ks/account-keys"
+                    ? { ok: true, value: { firstContact: bytesOf(FIRST) } }
+                    : { ok: true, value: { key: bytesOf(request.op === "ks/app-pub" && request.app === "tokens" ? PLAIN : request.op === "ks/app-xpub" && request.app === "tokens" ? EXTENDED : "02" + "99".repeat(request.op === "ks/app-pub" ? 32 : 64)) } };
             });
             return asked;
         };
@@ -541,7 +575,7 @@ describe("Supervisor.hostSubmit", () => {
             expect(sent[1].data).toEqual(list[1].data);
             expect(sent[2].data).toEqual(list[2].data);
             // Each added as its own service's, as every action is.
-            expect(calls.filter((c) => c.method === "add-action-to-transaction").map((c) => c.caller)).toEqual(["tokens", "key-roots", "key-roots"]);
+            expect(addsOf(calls).map((a) => a.service)).toEqual(["tokens", "key-roots", "key-roots"]);
             // The vault was asked ONCE for the keys (three questions), for the account that signs and the page's app.
             expect(asked).toEqual([
                 { account: "alice", op: "ks/account-keys" },
@@ -564,7 +598,7 @@ describe("Supervisor.hostSubmit", () => {
                 [accountNumber("key-roots"), methodNumber("publishAppKey")],
             ]);
             expect(sent[1].data).toEqual(list[1].data);
-            expect(calls.filter((c) => c.method === "add-action-to-transaction").map((c) => c.caller).slice(0, 4)).toEqual(["tokens", "key-roots", "key-roots", "key-roots"]);
+            expect(addsOf(calls).map((a) => a.service).slice(0, 4)).toEqual(["tokens", "key-roots", "key-roots", "key-roots"]);
             // REFUSED, each before anything is started: roots that are not this vault's (the two swapped; another
             // pair), one byte changed, a vault that says the keys and no roots, and `set` alone.
             const flipped = pubRoots();
@@ -684,7 +718,7 @@ describe("Supervisor.hostSubmit", () => {
         sealed.users = { symbol: "alice" };
         await supervisor.hostSubmit(ORIGIN, "alice", pay);
         expect(pushed).toHaveLength(1);
-        expect(calls.filter((c) => c.method === "add-action-to-transaction").map((c) => c.caller)).toEqual(["symbol"]);
+        expect(addsOf(calls).map((a) => a.service)).toEqual(["symbol"]);
         // The granting app logged out, or entered as another account, in this browser.
         sealed.users = { symbol: "bob" };
         await expect(supervisor.hostSubmit(ORIGIN, "alice", pay)).rejects.toThrow(/not-signed-in: symbol, which keeps the permission/);
@@ -699,7 +733,13 @@ describe("Supervisor.hostSubmit", () => {
 
     describe("EVIDENCE (a plugin's `submit_with`)", () => {
         const BRIDGE = "http://bridge.psibase.localhost:8080";
-        const piece = (verifyService = "bridgev", claim = Uint8Array.of(7, 7), proof = Uint8Array.of(9, 9, 9), by = "bridge"): Evidence => ({ verifyService, claim, proof, by });
+        /** A piece written by name, as the host holds it: the verify service (an account, or `app+255`) and who attached it, each by its number. */
+        const piece = (verifyService = "bridgev", claim = Uint8Array.of(7, 7), proof = Uint8Array.of(9, 9, 9), by = "bridge"): Evidence => ({
+            verifyService: accountNumberFromString(verifyService),
+            claim,
+            proof,
+            by: accountNumberFromString(by),
+        });
         /**
          * The chain, as the list's requests see it (host/verifiers.ts): `own` owns the app
          * `bridge` and installed a package that lists it with `bridgev`, which `own` still owns
@@ -766,7 +806,7 @@ describe("Supervisor.hostSubmit", () => {
             const { supervisor, calls, pushed } = supervisorWith("alice");
             const evidence = [piece("bridgev", Uint8Array.of(1), Uint8Array.of(2, 3)), piece("bridge", Uint8Array.of(4, 5), Uint8Array.of(6))];
             await supervisor.hostSubmit(BRIDGE, "alice", tx(deposit, { evidence }));
-            expect(txCalls(calls)).toEqual(["start-tx", "add-action-to-transaction", "add-evidence", "add-evidence", "finish-tx"]);
+            expect(txCalls(calls)).toEqual(["start-tx", ADD, "add-evidence", "add-evidence", "finish-tx"]);
             const adds = calls.filter((c) => c.method === "add-evidence");
             expect(adds.map((c) => c.caller)).toEqual(["bridge", "bridge"]);
             // ONLY THE HOST WRITES THE HASH: the plugin named two accounts; the signer is handed 32 bytes for each, and no name.
@@ -996,7 +1036,7 @@ describe("Supervisor.hostSubmit", () => {
             chain(true, () => {
                 if (changed) return;
                 changed = true;
-                evidence[0].verifyService = "evilv";
+                evidence[0].verifyService = accountNumberFromString("evilv");
                 evidence[0].claim[0] = 0xff;
                 evidence[0].proof = new Uint8Array(300000);
                 evidence.push(piece("verify-k1"));
@@ -1149,8 +1189,8 @@ describe("Supervisor.hostSubmit", () => {
         expect(pushed.map((p) => actionsOf(transactionOfSigned(p)).length)).toEqual([2, 3]);
         // One after the other, whole: start, its adds, finish; then the next.
         expect(txCalls(calls)).toEqual([
-            "start-tx", "add-action-to-transaction", "add-action-to-transaction", "finish-tx",
-            "start-tx", "add-action-to-transaction", "add-action-to-transaction", "add-action-to-transaction", "finish-tx",
+            "start-tx", ADD, ADD, "finish-tx",
+            "start-tx", ADD, ADD, ADD, "finish-tx",
         ]);
         // The same when the first is refused where it is pushed: the second is still its own, whole.
         finished.length = 0;
@@ -1275,11 +1315,11 @@ describe("Supervisor.hostSubmit", () => {
             supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens", "a"), action("tokens", "b"), action("tokens", "c")])),
         ).rejects.toThrow(/could not be added/);
         // start, the first add, the second add (throws), then start again to empty it. Never finish.
-        expect(txCalls(calls)).toEqual(["start-tx", "add-action-to-transaction", "add-action-to-transaction", "start-tx"]);
+        expect(txCalls(calls)).toEqual(["start-tx", ADD, ADD, "start-tx"]);
         // The next transaction is its own.
         calls.length = 0;
         await supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens", "d")]));
-        expect(txCalls(calls)).toEqual(["start-tx", "add-action-to-transaction", "finish-tx"]);
+        expect(txCalls(calls)).toEqual(["start-tx", ADD, "finish-tx"]);
     });
 
     it("refuses a caller that names another origin than the frame's page, where the browser says the page", async () => {
@@ -1306,7 +1346,7 @@ describe("Supervisor.hostSubmit", () => {
 const PUBLIC_KEY = KEY;
 const DIGEST = new Uint8Array(32).fill(7);
 const hex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-const SIGNED = { ok: true, value: { signature: "ab".repeat(64) } };
+const SIGNED = { ok: true, value: { signature: new Uint8Array(64).fill(0xab) } };
 
 /**
  * A supervisor whose `finish-tx` has the transaction signed by the key
@@ -1357,23 +1397,24 @@ describe("Supervisor.hostSubmit, signed by the vault", () => {
         vault.request.mockResolvedValue(SIGNED);
         await supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens", "transfer"), action("tokens", "burn")]));
         expect(vault.request).toHaveBeenCalledTimes(1);
-        // (What it is asked to sign: the hash for the head's block and the transaction that then left.)
-        expect(vault.request).toHaveBeenCalledWith("host", "host", { op: "ks/sign", digest: hex(signsFor(transactionOfSigned(pushed[0]))), publicKey: hex(PUBLIC_KEY) });
+        // (What it is asked to sign: the hash for the head's block and the transaction that then left. THE DIGEST AND
+        // THE KEY ARE BYTES in what the vault's frame is handed: their hex in their place is another request.)
+        expect(vault.request).toHaveBeenCalledWith("host", "host", { op: "ks/sign", digest: signsFor(transactionOfSigned(pushed[0])), publicKey: PUBLIC_KEY });
         // Cut off at the signature, then made again from the start and finished.
         expect(txCalls(calls)).toEqual([
             "start-tx",
-            "add-action-to-transaction",
-            "add-action-to-transaction",
+            ADD,
+            ADD,
             "finish-tx",
             "start-tx",
-            "add-action-to-transaction",
-            "add-action-to-transaction",
+            ADD,
+            ADD,
             "finish-tx",
         ]);
         expect(signatures).toEqual(["ab".repeat(64)]);
         expect(pushed).toHaveLength(1);
         expect(actionsOf(transactionOfSigned(pushed[0])).map((a) => a.method)).toEqual([methodNumber("transfer"), methodNumber("burn")]);
-        expect(calls.filter((c) => c.method === "add-action-to-transaction").every((c) => c.caller === "tokens")).toBe(true);
+        expect(addsOf(calls).every((a) => a.service === "tokens")).toBe(true);
         expect(vault.signIn).not.toHaveBeenCalled();
     });
 
@@ -1386,17 +1427,17 @@ describe("Supervisor.hostSubmit, signed by the vault", () => {
         const submit = supervisor.hostSubmit(ORIGIN, "alice", handed);
         await vi.waitFor(() => expect(vault.request).toHaveBeenCalledTimes(1));
         // The caller changes its own object while the vault is asked.
-        handed.actions.push(action("tokens", "burn"));
-        handed.actions[0].method = "freeze";
+        handed.actions.push(byNumber(action("tokens", "burn")));
+        handed.actions[0].method = methodNumber("freeze");
         handed.actions[0].data[0] = 99;
         answer.resolve(SIGNED);
         await submit;
         expect(check).toHaveBeenCalledTimes(2);
         expect(check.mock.calls[0][2]).toBe(check.mock.calls[1][2]);
         expect(Object.isFrozen(check.mock.calls[0][2])).toBe(true);
-        const adds = calls.filter((c) => c.method === "add-action-to-transaction");
-        expect(adds.map((c) => c.params[0])).toEqual(["transfer", "transfer"]);
-        expect(adds.every((c) => (c.params[1] as Uint8Array)[0] === 1)).toBe(true);
+        const adds = addsOf(calls);
+        expect(adds.map((a) => a.method)).toEqual(["transfer", "transfer"]);
+        expect(adds.every((a) => a.data[0] === 1)).toBe(true);
     });
 
     it("THE DOOR STAYS ARMED ACROSS ROUNDS: what a round added that the check did not see is not pushed, though the vault signed for it", async () => {
@@ -1666,12 +1707,12 @@ describe("Supervisor.hostSubmit, signed by the vault", () => {
             send(packSignedTransaction(packed, [signature]));
         }, true);
         vault.request
-            .mockResolvedValueOnce({ ok: true, value: { signature: "11".repeat(64) } })
-            .mockResolvedValueOnce({ ok: true, value: { signature: "22".repeat(64) } });
+            .mockResolvedValueOnce({ ok: true, value: { signature: new Uint8Array(64).fill(0x11) } })
+            .mockResolvedValueOnce({ ok: true, value: { signature: new Uint8Array(64).fill(0x22) } });
         await made.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]));
         expect(vault.request).toHaveBeenCalledTimes(2);
         // (Three rounds: the first is cut off for its own hash, the second for the other, the third pushes what the second built.)
-        expect(vault.request.mock.calls.map((c) => (c[2] as { digest: string }).digest)).toEqual([hex(signsFor(built[0])), hex(signsFor(built[1]))]);
+        expect(vault.request.mock.calls.map((c) => hex((c[2] as { digest: Uint8Array }).digest))).toEqual([hex(signsFor(built[0])), hex(signsFor(built[1]))]);
         // The signature that was used is the one made for the transaction that was pushed.
         expect(signatures).toEqual(["22".repeat(64)]);
         expect(made.pushed).toHaveLength(1);
@@ -1860,7 +1901,7 @@ describe("Supervisor.hostSubmit: a transaction no page asked for (sent in the ba
         node.sentTo = [];
         vi.clearAllMocks();
         vault.request.mockReset();
-        vault.request.mockResolvedValue({ ok: true, value: { signature: "0707" } });
+        vault.request.mockResolvedValue({ ok: true, value: { signature: SIGNATURE } });
         sealed.users = {};
         vi.stubGlobal("indexedDB", kept.idb);
         // (The test's supervisor asks which services each plugin's names map to: answered here, "no map", so that
@@ -1891,10 +1932,31 @@ describe("Supervisor.hostSubmit: a transaction no page asked for (sent in the ba
         const { supervisor, calls, pushed } = supervisorWith("alice");
         await supervisor.hostSubmit(HOME, "alice", background());
         expect(pushed).toHaveLength(1);
-        expect(calls.filter((c) => c.method === "add-action-to-transaction").map((c) => [c.caller, c.params[0]])).toEqual([["tokens", "burn"]]);
+        expect(addsOf(calls).map((a) => [a.service, a.method])).toEqual([["tokens", "burn"]]);
         const plain = supervisorWith("alice");
         await expect(plain.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens", "burn")], { under: "tokens" }))).rejects.toThrow(/a standing permission is another app's/);
         expect(plain.pushed).toEqual([]);
+    });
+
+    it("A VIEW IS TAKEN FROM THE DOCK'S ORIGIN ALONE (the origin's app is the dock's BY NUMBER), and the page's app is an account's name: refused before anything is checked, though the switch is on", async () => {
+        await switches.set("chain-id", "alice", "tokens", true);
+        /** What the submit failed with, and how many transactions left. */
+        const refused = async (origin: string, transaction: Parameters<Supervisor["hostSubmit"]>[2]) => {
+            const { supervisor, pushed } = supervisorWith("alice");
+            const said = await failedWith(supervisor.hostSubmit(origin, "alice", transaction));
+            return [said?.[0], pushed.length];
+        };
+        // THE FAULT: the view is taken from any origin, and the transaction is signed for the app it names.
+        expect(await refused(ORIGIN, background())).toEqual(["host: only the dock speaks for an app it names", 0]);
+        // THE FAULT: an origin is the dock's by how its name begins.
+        expect(await refused("http://homes.psibase.localhost:8080", background())).toEqual(["host: only the dock speaks for an app it names", 0]);
+        // AN ORIGIN WHOSE FIRST LABEL IS NO ACCOUNT'S NAME has no number: it is not the dock's, and it is no app's page.
+        // THE FAULT: an origin with no number is turned away before the view is looked at, in the other sentence.
+        expect(await refused("http://a_b.psibase.localhost:8080", background())).toEqual(["host: only the dock speaks for an app it names", 0]);
+        // THE FAULT: the origin's app is not looked at where no view is named, and what follows reads the name of no app.
+        expect(await refused("http://a_b.psibase.localhost:8080", tx([action("tokens", "burn")]))).toEqual(["host: the page that asked is not an app's", 0]);
+        // THE DOCK NAMES WHAT IS NO ACCOUNT'S NAME: it has no number either. THE FAULT: the same, where a view is named.
+        expect(await refused(HOME, { ...background(), view: "Not An App" })).toEqual(["host: the page that asked is not an app's", 0]);
     });
 
     it("THE LOG OF WHAT IS SENT is told it is one, with its host's words and the app it is for (`sendingFor`, which the push reads: plugin/plugin-host.ts); a transaction a page asked for is told neither", async () => {
@@ -2011,7 +2073,7 @@ const headSigner = (how: How = {}, nodeSays: () => { status: number; body?: Uint
         (added, _push, _carried, { send }) => {
             const head = readSigningHead(made.supervisor.headForSigning()!.body!.val as Uint8Array);
             const packed = packTransaction(
-                how.actions ? how.actions(added) : added,
+                named(how.actions ? how.actions(added) : added),
                 {
                     expiration: how.expiration ?? head.headTime + 8n,
                     flags: how.flags ?? 0,
@@ -2125,7 +2187,7 @@ describe("Supervisor.hostSubmit: the head a transaction is signed for", () => {
         const outside: unknown[] = [];
         const call = made.supervisor.call.bind(made.supervisor);
         vi.spyOn(made.supervisor, "call").mockImplementation((args) => {
-            if (args.method === "add-action-to-transaction") outside.push([made.supervisor.headForSigning(), made.state.reads]);
+            if (args.method === ADD) outside.push([made.supervisor.headForSigning(), made.state.reads]);
             return call(args);
         });
         await made.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]));
@@ -2140,7 +2202,8 @@ describe("Supervisor.hostSubmit: the head a transaction is signed for", () => {
         const made = headSigner();
         await made.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]));
         const signs = sha256(transactionBytes.signedPreimage(THE_HEAD.refBlockId, sha256(transactionOfSigned(made.pushed[0]))));
-        expect(vault.request.mock.calls.map((c) => (c[2] as { digest: string }).digest)).toEqual([hex(signs)]);
+        // (Its 32 bytes, as bytes: the hex of them in their place is not what the vault's frame reads.)
+        expect(vault.request.mock.calls.map((c) => (c[2] as { digest: Uint8Array }).digest)).toEqual([signs]);
     });
 
     it("WHAT IS NOT SIGNED FOR THE HEAD DOES NOT LEAVE: a signature over the bare id (as the form that left was signed); a header that names another block; claims with a budget of 0", async () => {
@@ -2228,7 +2291,7 @@ describe("Supervisor.hostSubmit: the head a transaction is signed for", () => {
             uri: PUSH,
             method: "POST",
             headers: [],
-            body: { tag: "bytes", val: packSignedTransaction(packTransaction([{ sender: "alice", ...action("tokens") }], { expiration: THE_HEAD.headTime + 8n, flags: 0, refBlockIndex: THE_HEAD.refBlockIndex, claimBudget: 0 }), []) },
+            body: { tag: "bytes", val: packSignedTransaction(packTransaction(named([{ sender: "alice", ...action("tokens") }]), { expiration: THE_HEAD.headTime + 8n, flags: 0, refBlockIndex: THE_HEAD.refBlockIndex, claimBudget: 0 }), []) },
         });
 
     it.each<[string, () => ReturnType<typeof headSigner>]>([
@@ -2279,7 +2342,7 @@ describe("Supervisor.hostSubmit: the head a transaction is signed for", () => {
             if (args.service !== "transact" || args.method !== "finish-tx") return null;
             const head = readSigningHead(supervisor.headForSigning()!.body!.val as Uint8Array);
             const packed = packTransaction(
-                [{ sender: "alice", ...action("tokens") }],
+                named([{ sender: "alice", ...action("tokens") }]),
                 { expiration: head.headTime + 8n, flags: 0, refBlockIndex: head.refBlockIndex, claimBudget: transactionBytes.signatureBudget(head.claimGasLimit, head.claimGasSetup, 1)! },
                 [{ verifier: KEY_CHECKER, data: KEY }],
             );

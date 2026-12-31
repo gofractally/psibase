@@ -93,7 +93,7 @@ const given = async () => {
         chain: "c0ffee",
         session: 1,
         sibling: (app: string, path: string) => `https://${app}.example${path}`,
-        submit: async () => ({ id: "", block: 0, floor: 0 }),
+        submit: async () => ({ block: 0, floor: 0 }),
         refused,
         outside: () => Promise.reject(new Error("no outside request in this test")),
         log: () => undefined,
@@ -175,7 +175,7 @@ describe("a plugin's calls that read the node through that door (host.ts over de
         inner.answer = (id, method, json) => void replies.push({ id, method, json });
         /** `app`'s plugin asks the host, as the broker hands the call on; its answer. */
         return async (app: string, method: string, args: unknown) => {
-            inner.hostCall({ id: 1, from: app, app, origin: app, root: 0, own: false, notification: false, confirm: false, method, json: JSON.stringify(args) } as HostCall);
+            inner.hostCall({ id: 1, from: app, app, origin: app, root: 0, own: false, notification: false, method, json: JSON.stringify(args) } as HostCall);
             for (let i = 0; i < 50 && replies.length === 0; ++i) await new Promise((r) => setTimeout(r, 0));
             const reply = replies[0];
             return reply && { method: reply.method, value: JSON.parse(reply.json) as unknown };
@@ -337,7 +337,7 @@ describe("a subscription whose answer is read with a lookup of names (host.ts `n
         const inner = made as unknown as { hostCall(call: HostCall): void; answer(id: number, method: string, json: string): void };
         inner.answer = (id, method, json) => void replies.push({ id, method, json });
         const request = { content_type: GRAPHQL, body: toHex(text(OWNER.text)) };
-        inner.hostCall({ id: 1, from: "forum", app: "forum", origin: "forum", root: 0, own: false, notification: false, confirm: false, method: "subscribe", json: JSON.stringify({ request }) } as HostCall);
+        inner.hostCall({ id: 1, from: "forum", app: "forum", origin: "forum", root: 0, own: false, notification: false, method: "subscribe", json: JSON.stringify({ request }) } as HostCall);
         for (let i = 0; i < 50 && sockets.length === 0 && replies.length === 0; ++i) await new Promise((r) => setTimeout(r, 0));
         sockets[0]?.onopen?.({});
         // (The service's answer to the subscription, as the socket hands it on: the host's first subscription is number 1.)

@@ -14,6 +14,7 @@ use common::*;
 use producers_client_plugin::api::{self, kind, live::OWN_VIEW, KeyRead, Says};
 use producers_core::{AccountRelease, Card, Change, CodeOf, Release};
 use psibase::Claim;
+use psibase_client_plugin::{method, MethodNumber};
 use psio::pssz::{BoundedList, BoundedString};
 
 /// THE TEXT A NODE GIVES for a key it holds, as `psibase prove-key`
@@ -124,9 +125,9 @@ fn calls() -> Vec<(&'static str, Vec<u8>)> {
 }
 
 /// What each of `calls` hands the host, in their order: the actions of
-/// one transaction, each by the name the service has for it and with
-/// the arguments as the service takes them.
-fn handed_for_calls() -> Vec<Vec<(&'static str, Vec<u8>)>> {
+/// one transaction, each by the number of the name the service has for it
+/// and with the arguments as the service takes them.
+fn handed_for_calls() -> Vec<Vec<(MethodNumber, Vec<u8>)>> {
     let endpoint = ENDPOINT.to_string();
     let set = Change::Set {
         bft: true,
@@ -134,55 +135,53 @@ fn handed_for_calls() -> Vec<Vec<(&'static str, Vec<u8>)>> {
     };
     vec![
         vec![(
-            "regCandidate",
+            method!("regCandidate"),
             psio::to_pssz(&(endpoint.clone(), a_claim(), bytes_of(PROOF))),
         )],
         // (The same key again: no proof. Then the card.)
         vec![
             (
-                "regCandidate",
+                method!("regCandidate"),
                 psio::to_pssz(&(endpoint, a_claim(), Vec::<u8>::new())),
             ),
-            ("setCard", psio::to_pssz(&(a_card("alice"),))),
+            (method!("setCard"), psio::to_pssz(&(a_card("alice"),))),
         ],
-        vec![("unregCand", psio::to_pssz(&()))],
-        vec![("takeKey", psio::to_pssz(&()))],
-        vec![("propose", psio::to_pssz(&(Change::Admit(account("dave")),)))],
-        vec![("propose", psio::to_pssz(&(Change::MaxBlockSize(2 << 20),)))],
-        vec![("propose", psio::to_pssz(&(set,)))],
+        vec![(method!("unregCand"), psio::to_pssz(&()))],
+        vec![(method!("takeKey"), psio::to_pssz(&()))],
         vec![(
-            "propose",
+            method!("propose"),
+            psio::to_pssz(&(Change::Admit(account("dave")),)),
+        )],
+        vec![(
+            method!("propose"),
+            psio::to_pssz(&(Change::MaxBlockSize(2 << 20),)),
+        )],
+        vec![(method!("propose"), psio::to_pssz(&(set,)))],
+        vec![(
+            method!("propose"),
             psio::to_pssz(&(Change::Upgrade { release: [6; 32] },)),
         )],
-        vec![("vote", psio::to_pssz(&(7u32, 1u8)))],
-        vec![("withdraw", psio::to_pssz(&(7u32,)))],
-        vec![("nameRelease", psio::to_pssz(&(a_release(),)))],
+        vec![(method!("vote"), psio::to_pssz(&(7u32, 1u8)))],
+        vec![(method!("withdraw"), psio::to_pssz(&(7u32,)))],
+        vec![(method!("nameRelease"), psio::to_pssz(&(a_release(),)))],
     ]
 }
 
 /// The actions the host was handed, a transaction each.
-fn handed(host: &Host) -> Vec<Vec<(String, Vec<u8>)>> {
+fn handed(host: &Host) -> Vec<Vec<(MethodNumber, Vec<u8>)>> {
     host.submitted
         .iter()
         .map(|actions| {
             actions
                 .iter()
-                .map(|action| (action.method.clone(), action.data.clone()))
+                .map(|action| (action.method, action.data.clone()))
                 .collect()
         })
         .collect()
 }
 
-fn same(handed: &[Vec<(String, Vec<u8>)>], expected: &[Vec<(&str, Vec<u8>)>]) {
+fn same(handed: &[Vec<(MethodNumber, Vec<u8>)>], expected: &[Vec<(MethodNumber, Vec<u8>)>]) {
     for (at, (handed, expected)) in handed.iter().zip(expected).enumerate() {
-        let handed: Vec<(&str, &Vec<u8>)> = handed
-            .iter()
-            .map(|(method, data)| (method.as_str(), data))
-            .collect();
-        let expected: Vec<(&str, &Vec<u8>)> = expected
-            .iter()
-            .map(|(method, data)| (*method, data))
-            .collect();
         assert_eq!(handed, expected, "transaction {at}");
     }
     assert_eq!(handed.len(), expected.len());
@@ -300,29 +299,35 @@ fn every_kind_of_change_is_proposed_by_what_it_is_about() {
     assert_eq!(named, (0..13).collect::<Vec<u8>>());
 
     let mut host = Host::start_as("alice", chain_as("alice"));
-    let mut expected: Vec<Vec<(&str, Vec<u8>)>> = Vec::new();
+    let mut expected: Vec<Vec<(MethodNumber, Vec<u8>)>> = Vec::new();
     for (kind, change) in &accounts {
         host.view(
             "propose_account",
             psio::to_pssz(&(*kind, "dave".to_string())),
         )
         .unwrap_or_else(|why| panic!("{change:?}: {why}"));
-        expected.push(vec![("propose", psio::to_pssz(&(change.clone(),)))]);
+        expected.push(vec![(
+            method!("propose"),
+            psio::to_pssz(&(change.clone(),)),
+        )]);
     }
     for (kind, value, change) in &numbers {
         host.view("propose_number", psio::to_pssz(&(*kind, *value as u32)))
             .unwrap_or_else(|why| panic!("{change:?}: {why}"));
-        expected.push(vec![("propose", psio::to_pssz(&(change.clone(),)))]);
+        expected.push(vec![(
+            method!("propose"),
+            psio::to_pssz(&(change.clone(),)),
+        )]);
     }
     host.view(
         "propose_set",
         psio::to_pssz(&(false, vec!["carol".to_string(), "dave".to_string()])),
     )
     .unwrap();
-    expected.push(vec![("propose", psio::to_pssz(&(set,)))]);
+    expected.push(vec![(method!("propose"), psio::to_pssz(&(set,)))]);
     host.view("propose_upgrade", psio::to_pssz(&(vec![8u8; 32],)))
         .unwrap();
-    expected.push(vec![("propose", psio::to_pssz(&(upgrade,)))]);
+    expected.push(vec![(method!("propose"), psio::to_pssz(&(upgrade,)))]);
     same(&handed(&host), &expected);
 
     // What is not proposed, and is handed to nobody.
@@ -405,7 +410,7 @@ fn an_offer_is_read_from_the_nodes_text() {
         )
     };
     let registration = (
-        "regCandidate",
+        method!("regCandidate"),
         psio::to_pssz(&(ENDPOINT.to_string(), a_claim(), bytes_of(PROOF))),
     );
     let read = KeyRead {
@@ -431,7 +436,7 @@ fn an_offer_is_read_from_the_nodes_text() {
         &[
             vec![registration.clone()],
             vec![registration.clone()],
-            vec![registration, ("setCard", psio::to_pssz(&(card,)))],
+            vec![registration, (method!("setCard"), psio::to_pssz(&(card,)))],
         ],
     );
 
@@ -522,24 +527,24 @@ fn what_an_account_says_of_its_node_is_typed_as_words() {
         &[
             vec![
                 (
-                    "regCandidate",
+                    method!("regCandidate"),
                     psio::to_pssz(&(ENDPOINT.to_string(), a_claim(), Vec::<u8>::new())),
                 ),
-                ("setCard", psio::to_pssz(&(a_card("alice"),))),
+                (method!("setCard"), psio::to_pssz(&(a_card("alice"),))),
             ],
             vec![
                 (
-                    "regCandidate",
+                    method!("regCandidate"),
                     psio::to_pssz(&(ENDPOINT.to_string(), no_claim.clone(), Vec::<u8>::new())),
                 ),
-                ("setCard", psio::to_pssz(&(Card::default(),))),
+                (method!("setCard"), psio::to_pssz(&(Card::default(),))),
             ],
             vec![
                 (
-                    "regCandidate",
+                    method!("regCandidate"),
                     psio::to_pssz(&(ENDPOINT.to_string(), no_claim, Vec::<u8>::new())),
                 ),
-                ("setCard", psio::to_pssz(&(Card::default(),))),
+                (method!("setCard"), psio::to_pssz(&(Card::default(),))),
             ],
         ],
     );

@@ -41,6 +41,7 @@
 // browser's list of ancestors where it gives one. This document approves
 // nothing and shows nothing; what it keeps, it keeps in this origin's
 // storage, which no app's script reads.
+import { forPost } from "../keystore-wire";
 import * as store from "../store";
 import { isAppName, keysFor, leaveOtk, take } from "../transit";
 import { decodeGrant } from "./grant";
@@ -195,7 +196,10 @@ window.addEventListener("message", (event: MessageEvent) => {
     if (answered.has(id)) return;
     answered.add(id);
     const origin = event.origin;
+    // WHAT IS POSTED IS THE WALKED MESSAGE (../keystore-wire.ts `forPost`), as everything this origin posts to another
+    // window is: an array in an answer that is a window onto a larger buffer would take that whole buffer to the app's
+    // page. What the walk cannot look into is not posted, and the page above goes on as it does with no answer.
     void (message.type === "enter/begin" ? begin(app) : message.type === "enter/collect" ? collect(app) : finish(app, message.grant ?? null)).then((answer) =>
-        window.parent.postMessage({ v: 1, id: message.id, ...answer }, origin),
+        window.parent.postMessage(forPost({ v: 1, id: message.id, ...answer }), origin),
     );
 });

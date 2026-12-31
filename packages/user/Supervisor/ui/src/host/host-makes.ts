@@ -88,11 +88,13 @@ export const publishingLine = (user: string, sequence: number | null, actions: r
 const NOT_CHECKED = "the transaction about to be sent is not the one that was checked";
 
 /**
- * Makes, signs and pushes the checked transaction of `user`. Resolves to the node's reply (its body) once the
- * transaction is in a block; rejects with why not, as text with a kind (`host`, `chain`, `not-signed-in`). A
- * refusal of the node's is on the error as `refusal`.
+ * Makes, signs and pushes the checked transaction of `user`. Resolves once the transaction is in a block, to the
+ * node's reply (its body) and THE ID OF THE TRANSACTION THAT REPLY IS OF: the 32 bytes the maker gave for the one
+ * that was pushed last. A transaction refused for its sequence is made again, and what is applied then is another
+ * transaction with another id: the first one's is handed to nobody. Rejects with why not, as text with a kind
+ * (`host`, `chain`, `not-signed-in`). A refusal of the node's is on the error as `refusal`.
  */
-export const hostMakes = async (user: string, signer: Signer, doors: MakeDoors): Promise<string> => {
+export const hostMakes = async (user: string, signer: Signer, doors: MakeDoors): Promise<{ reply: string; id: Uint8Array }> => {
     for (let again = false; ; again = true) {
         const { checked, made, head } = await doors.locked(async () => {
             const checked = await doors.check();
@@ -127,7 +129,8 @@ export const hostMakes = async (user: string, signer: Signer, doors: MakeDoors):
         } catch (e) {
             throw new Error(`chain: ${(e as Error).message}`);
         }
-        if (judged.applied) return answer.body;
+        // (`made` is this round's: the transaction that was just pushed, and no earlier one.)
+        if (judged.applied) return { reply: answer.body, id: made.id };
         if (judged.sequenceLast !== null) {
             doors.raise(Math.max(judged.sequenceLast, (await doors.chainLast()) ?? 0));
             if (!again) {

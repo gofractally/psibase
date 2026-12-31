@@ -104,8 +104,13 @@ authService }`), is `auth-delg`: that service answers an owner row whether or no
   carried. `packages/deprecated/EthBridge/tests/evidence_test.py`, run by hand, publishes an
   ETH bridge deposit with its proof from a client plugin against a node.
 - **Browser host.** `supervisor.wasm` exports `host_lists_verifiers` and `set_verifiers`
-  and hands the host call `verifiers` (`{"app"}`) and a submit's `evidence` to the host
-  as JSON. The host reads the list from the chain with nothing of the plugin's
+  and hands the host call `verifiers` (`{"app"}`) to the host as JSON; a submit's evidence
+  comes inside the transaction's one packed record (`SubmitCall`: each piece's verify
+  service by its account's number, the claim and the proof as bytes, and for each piece
+  the number of the app whose plugin attached it), and the list goes back to
+  `set_verifiers` as one packed record too (`Verifiers`: each account by its number, or
+  the record's word that the list could not be read, which is not an empty list).
+  The host reads the list from the chain with nothing of the plugin's
   (`host/verifiers.ts`, the terminal's rule and requests: `accounts` `getAccount`,
   `auth-delg` `owner`, `packages` `installed`, the auth services and the owners now)
   and answers the broker. The signing check reads it again at each of its three places (the

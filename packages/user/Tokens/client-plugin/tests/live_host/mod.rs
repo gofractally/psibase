@@ -647,7 +647,7 @@ pub fn submitted() -> u64 {
 /// The host's word that a submitted transaction was applied in `block`.
 pub fn applied_in(block: u32) -> Vec<u8> {
     psio::to_pssz(&host::Applied {
-        id: "ab".repeat(32),
+        id: Some([0xab; 32]),
         block: Some(psibase_client_plugin::stamp::Stamp {
             number: block,
             id: String::new(),

@@ -5,6 +5,8 @@
 // to the person in the dock, once, when the network's answer is known.
 //
 // No broker runs here: the host is handed the broker's host calls as records, and what it would answer is recorded.
+// A transaction is handed to it as the broker hands one out, ONE PACKED RECORD (../test/handed-out.ts writes it from
+// what a test says by name), and what the host answers one that was applied is read from the packed `Applied`.
 // Nothing waits on a clock: the clock and the timers are the test's own, and every wait is for the thing itself.
 import { describe, expect, it } from "vitest";
 
@@ -12,6 +14,10 @@ import { REASON_MAX, TIMER_MAX_MS, WORDS_MAX, notInBackground } from "./backgrou
 import { type BackgroundStore, memoryBackground } from "./background-store";
 import type { HostCall, Outcome } from "./broker";
 import { type Channel, ClientHost, type HostDeps, type Payload, type SubmitRequest, type Submitted, pageThatAsked } from "./host";
+import { accountNumber, methodNumber } from "./transaction";
+import { accountName } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
+import { type Account, type WrittenHostCall, type WrittenSend, appliedOf, handedOut } from "../test/handed-out";
+import { channelOf, spelt } from "../test/named";
 
 const CHAIN = "c0ffee";
 /** The host's clock at the start (ms). */
@@ -46,7 +52,7 @@ const made = (options: { user?: string; told?: string; store?: BackgroundStore |
         ...(options.told ? { told: options.told } : {}),
         chain: CHAIN,
         session: 3,
-        submit: async (request: SubmitRequest) => (submitted.push(request), (fates.shift() ?? (async () => ({ id: "tx", block: 12 })))(request)),
+        submit: async (request: SubmitRequest) => (submitted.push(request), (fates.shift() ?? (async () => ({ block: 12 })))(request)),
         query: async () => {
             throw new Error("the node is asked nothing here");
         },
@@ -69,14 +75,17 @@ const made = (options: { user?: string; told?: string; store?: BackgroundStore |
         channels: Set<Channel>;
         hostCall(call: HostCall): void;
         answer(id: number, method: string, json: string): void;
+        applied(id: number, packed: Uint8Array): void;
         process(outcome: Outcome): void;
         pendingKeys: unknown;
     };
-    inner.answer = (id, method, json) => {
-        const answer = { method, value: JSON.parse(json) as unknown };
+    const answered = (id: number, answer: Answer) => {
         answers.set(id, answer);
         waiting.get(id)?.(answer);
     };
+    inner.answer = (id, method, json) => answered(id, { method, value: JSON.parse(json) as unknown });
+    // (A transaction that was applied is answered by one packed `Applied`, and by nothing written as JSON: noted as `applied`, with the members the record has.)
+    inner.applied = (id, packed) => answered(id, { method: "applied", value: appliedOf(packed) });
     inner.pendingKeys = {
         suffix: async (_app: string, _count: number, allowed: boolean) => (publishedWith.push(allowed), { actions: [], account: false, carrier: "" }),
         applied: () => undefined,
@@ -86,7 +95,7 @@ const made = (options: { user?: string; told?: string; store?: BackgroundStore |
     const page = (app: string, change: Partial<Channel> = {}, at: "dock" | "own address" = "dock") => {
         const sent: Payload[] = [];
         const told: (() => void)[] = [];
-        const channel: Channel = { app, ...(at === "dock" ? { shell: "home" } : {}), page: true, send: (p) => (sent.push(p), told.splice(0).forEach((run) => run())), ...change };
+        const channel: Channel = channelOf({ app, ...(at === "dock" ? { shell: "home" } : {}), page: true, send: (p) => (sent.push(p), told.splice(0).forEach((run) => run())), ...change });
         if (channel.page !== true) delete channel.page;
         inner.channels.add(channel);
         const of = <K extends Payload["kind"]>(kind: K) => sent.filter((p): p is Extract<Payload, { kind: K }> => p.kind === kind);
@@ -100,13 +109,13 @@ const made = (options: { user?: string; told?: string; store?: BackgroundStore |
     };
     let last = 100;
     /** A host call as the broker stamps one that `ex`'s plugin makes of its own accord (no page's call at its root). */
-    const call = (method: string, args: unknown = {}, change: Partial<HostCall> = {}) => {
+    const call = (method: string, args: unknown = {}, change: Partial<WrittenHostCall> = {}) => {
         const id = ++last;
-        inner.hostCall({ id, from: "ex", app: "ex", origin: "ex", root: 0, own: false, method, json: JSON.stringify(args), notification: false, confirm: false, ...change });
+        inner.hostCall(handedOut({ id, from: "ex", app: "ex", origin: "ex", root: 0, own: false, method, json: JSON.stringify(args), notification: false, confirm: false, ...change }));
         return id;
     };
     /** The same, made inside the call `root` that `channel`'s page made of its own app's plugin. */
-    const callIn = (channel: Channel, root: number, method: string, args: unknown = {}, change: Partial<HostCall> = {}) => {
+    const callIn = (channel: Channel, root: number, method: string, args: unknown = {}, change: Partial<WrittenHostCall> = {}) => {
         inner.open.set(root, { channel, id: root });
         return call(method, args, { from: channel.app, app: channel.app, origin: channel.app, root, own: true, ...change });
     };
@@ -135,18 +144,107 @@ const ready = async (on: boolean | "never asked" = true, options: Parameters<typ
     return { ...h, p };
 };
 
+describe("A TRANSACTION IS READ FROM ITS ONE PACKED RECORD, each account and method by its number (host.ts `handedOut`, `submit`; ./transaction.ts `callOf`)", () => {
+    const send = (service: Account, method: string | bigint): WrittenSend => ({ actions: [{ service, method, data: "010203" }], evidence: null, evidence_by: null });
+    /** An app's name that its number does not spell: it is numbered by a hash, as the tree's codec numbers a name of this length. */
+    const LONG = "an-app-with-a-long-name";
+    /** A method's number that spells no name (the broker's own case `hashed-service-and-hashed-method`). */
+    const HASHED_METHOD = 12260055885296307062n;
+    // THE FAULT: a number is made a double on the way (its low bits are lost), or a name is made of it and numbered again.
+    it("what is handed on to be signed holds each action by the two numbers the record holds, whole: the service of an app numbered by a hash, and a method numbered by one", async () => {
+        const h = made();
+        const p = h.page(LONG);
+        const service = accountNumber(LONG)!;
+        // (The name is one its number does not give back, and the number is more than a double holds exactly.)
+        expect([accountName(service).startsWith("#"), BigInt(Number(service)) === service, BigInt(Number(HASHED_METHOD)) === HASHED_METHOD]).toEqual([true, false, false]);
+        expect((await h.answerTo(h.callIn(p.channel, 8, "submit", undefined, { send: send(service, HASHED_METHOD) }))).method).toBe("applied");
+        expect(h.submitted.map((s) => s.actions.map((a) => [a.service, a.method, [...a.data]]))).toEqual([[[service, HASHED_METHOD, [1, 2, 3]]]]);
+        // (And a name its number spells, as every other test here writes one: the same two numbers the tree's codec gives the names.)
+        const ex = h.page("ex");
+        expect((await h.answerTo(h.callIn(ex.channel, 9, "submit", send("ex", "setPrice")))).method).toBe("applied");
+        expect(h.submitted[1].actions.map((a) => [a.service, a.method])).toEqual([[accountNumber("ex"), methodNumber("setprice")]]);
+    });
+    // THE FAULT: `under` is asked whether its number spells an app's name before it is compared with the page's own
+    // number: an app numbered by a hash is then no app to the check, and what its own plugin sends in the background is refused.
+    it("an app numbered by a hash sends in the background as any app does: `under` is its own number, compared with the page's and handed on as that number", async () => {
+        const h = made();
+        await h.store!.set(CHAIN, "alice", LONG, true, REASON);
+        const p = h.page(LONG);
+        const id = h.call("submit", undefined, { from: LONG, app: LONG, origin: LONG, under: LONG, joined: [], permission: WORDS, send: send(LONG, "cancel") });
+        expect([await h.answerTo(id), h.submitted.map((s) => [s.channel === p.channel, s.under, s.background])]).toEqual([{ method: "applied", value: { block: { number: 12, id: "" } } }, [[true, accountNumber(LONG), { words: WORDS }]]]);
+    });
+    // THE FAULT: a method that is none is handed on to be signed; or it is refused in another place's words.
+    it("a method that is none (the number 0) is refused in the host's words and nothing is handed on: for a page's send, and for one no page asked for (said as every refusal of such a one is)", async () => {
+        const h = await ready();
+        /** What the call was answered, and how many transactions were handed on by then. */
+        const answered = async (id: number) => [await h.answerTo(id), h.submitted.length];
+        expect(await answered(h.callIn(h.p.channel, 8, "submit", undefined, { send: send("ex", 0n) }))).toEqual([{ method: "error", value: "host: the transaction cannot be packed: Missing action method" }, 0]);
+        // THE FAULT: the refusal of a send no page asked for is said as a page's is, and a plugin cannot tell which it was.
+        expect(await answered(h.call("submit", undefined, { ...UNDER, send: send("ex", 0n) }))).toEqual([no("the transaction cannot be packed: Missing action method"), 0]);
+        // (Every other number is a method's: 1 is handed on as 1.)
+        expect(await answered(h.callIn(h.p.channel, 9, "submit", undefined, { send: send("ex", 1n) }))).toEqual([{ method: "applied", value: { block: { number: 12, id: "" } } }, 1]);
+        expect(h.submitted[0].actions.map((a) => a.method)).toEqual([1n]);
+    });
+    // THE FAULT: bytes that are no such record are read as far as they go, or the call is left unanswered.
+    it("bytes that are not exactly the broker's record are refused here, in the host's words, and nothing is handed on: none, a record cut short, a record with a byte after it", async () => {
+        const h = await ready();
+        /** One that ex's plugin sends of its own accord, as the broker hands it out: the routing, and the record's bytes. */
+        const routing = { from: "ex", app: "ex", origin: "ex", root: 0, own: false, method: "submit", notification: false };
+        const whole = handedOut({ id: 0, ...routing, json: JSON.stringify(tx("ex")), ...UNDER }).packed!;
+        const handed = async (id: number, packed: Uint8Array | null) => {
+            (h.host as unknown as { hostCall(call: HostCall): void }).hostCall({ id, ...routing, json: "", packed });
+            return [await h.answerTo(id), h.submitted.length];
+        };
+        const NOT_ONE = expect.stringMatching(/^host: submit: not a transaction as the broker hands it out( in its one form)?$/);
+        const refused = (value: unknown) => [{ method: "error", value }, 0];
+        // (Compared together: a fault shows each row it turns.)
+        expect([await handed(901, null), await handed(902, new Uint8Array(0)), await handed(903, whole.subarray(0, whole.length - 1)), await handed(904, Uint8Array.of(...whole, 0))]).toEqual([
+            refused("host: submit: no packed record came with the call"),
+            refused("host: submit: not a transaction as the broker hands it out"),
+            refused(NOT_ONE),
+            refused(NOT_ONE),
+        ]);
+        // (The same bytes whole are a transaction, and it is handed on.)
+        expect(await handed(905, whole)).toEqual([{ method: "applied", value: { block: { number: 12, id: "" } } }, 1]);
+    });
+    // THE FAULT: the routing's name is taken for the app (its stores, its words) though the record names another.
+    it("a call whose routing names another app than its record, or another origin, is refused and nothing is handed on", async () => {
+        const h = await ready();
+        const chat = h.page("chat");
+        expect(await h.answerTo(h.callIn(h.p.channel, 7, "submit", tx("ex"), { record: { app: "chat" } }))).toEqual({ method: "error", value: "host: submit: the call names another app than its record does" });
+        expect(await h.answerTo(h.callIn(chat.channel, 8, "submit", tx("ex"), { from: "ex", app: "ex", origin: "chat", own: false, record: { origin: "ex" } }))).toEqual({
+            method: "error",
+            value: "host: submit: the call names another app than its record does",
+        });
+        expect(h.submitted).toEqual([]);
+    });
+    // THE FAULT: the root is read as a double: one that is not the number of the page's open call is taken for it.
+    it("THE ROOT IS COMPARED WHOLE: a root that differs from an open call's number only where a double cannot tell is the number of no call, and nothing is signed", async () => {
+        const h = await ready();
+        // (2^53 is a number a double holds, and 2^53 + 1 read as a double is that same number: the page's call is open under it.)
+        const OPEN = 2 ** 53;
+        expect(Number(BigInt(OPEN) + 1n)).toBe(OPEN);
+        expect(await h.answerTo(h.callIn(h.p.channel, OPEN, "submit", tx("ex"), { record: { root: BigInt(OPEN) + 1n } }))).toEqual({ method: "error", value: "host: the call this transaction answers is no longer open" });
+        expect(h.submitted).toEqual([]);
+        // (A root that is the very number of an open call: signed for its page.)
+        expect((await h.answerTo(h.callIn(h.p.channel, 7, "submit", tx("ex")))).method).toBe("applied");
+        expect(h.submitted.map((s) => s.channel)).toEqual([h.p.channel]);
+    });
+});
+
 describe("A TRANSACTION NO PAGE ASKED FOR: sent in the background only by the rule", () => {
     it("is signed when all holds: the switch is on for this account, a page of the app is open, the app's own plugin sent it with words, every action is the app's own", async () => {
         const h = await ready();
         const id = h.call("submit", tx("ex", "ex"), UNDER);
-        expect(await h.answerTo(id)).toEqual({ method: "ok", value: { id: "tx", block: { number: 12, id: "" } } });
+        expect(await h.answerTo(id)).toEqual({ method: "applied", value: { block: { number: 12, id: "" } } });
         expect(h.submitted).toHaveLength(1);
         const sent = h.submitted[0];
         // Signed through the app's open page, marked with the words, and as the broker said it: nobody is asked.
         expect(sent.channel).toBe(h.p.channel);
         expect(sent.background).toEqual({ words: WORDS });
-        expect({ app: sent.app, origin: sent.origin, under: sent.under, confirm: sent.confirm }).toEqual({ app: "ex", origin: "ex", under: "ex", confirm: false });
-        expect(sent.actions.map((a) => [a.service, a.method, [...a.data]])).toEqual([["ex", "cancel", [1, 2, 3]], ["ex", "cancel", [1, 2, 3]]]);
+        expect({ app: sent.app, origin: sent.origin, under: sent.under, confirm: sent.confirm }).toEqual({ app: "ex", origin: "ex", under: accountNumber("ex"), confirm: false });
+        // (Each action is its two numbers by now: read here by what they spell.)
+        expect(sent.actions.map((a) => [spelt(a).service, spelt(a).method, [...a.data]])).toEqual([["ex", "cancel", [1, 2, 3]], ["ex", "cancel", [1, 2, 3]]]);
     });
 
     it("says first what was always said of it, then which condition failed", () => {
@@ -220,7 +318,7 @@ describe("A TRANSACTION NO PAGE ASKED FOR: sent in the background only by the ru
         expect(h.publishedWith).toEqual([]);
         // A page of ex that Home carries, opened after the one at its own address: signed through that one, not the first.
         const docked = h.page("ex");
-        expect((await h.answerTo(h.call("submit", tx("ex"), UNDER))).method).toBe("ok");
+        expect((await h.answerTo(h.call("submit", tx("ex"), UNDER))).method).toBe("applied");
         expect(h.submitted.map((s) => s.channel)).toEqual([docked.channel]);
         expect(own.of("dock-background-acted")).toEqual([]);
     });
@@ -253,7 +351,7 @@ describe("A TRANSACTION NO PAGE ASKED FOR: sent in the background only by the ru
         expect(await said("w".repeat(WORDS_MAX + 1))).toBe(no(`the words it is sent under: more than ${WORDS_MAX} characters`).value);
         expect(await said("cancel\norder")).toBe(no("the words it is sent under: not plain text (one line, no control characters)").value);
         expect(h.submitted).toEqual([]);
-        expect(await said("w".repeat(WORDS_MAX))).toEqual({ id: "tx", block: { number: 12, id: "" } });
+        expect(await said("w".repeat(WORDS_MAX))).toEqual({ block: { number: 12, id: "" } });
         expect(h.submitted[0].background).toEqual({ words: "w".repeat(WORDS_MAX) });
     });
 
@@ -284,14 +382,16 @@ describe("A TRANSACTION NO PAGE ASKED FOR: sent in the background only by the ru
         expect(h.publishedWith).toEqual([]);
     });
 
-    it("REFUSED: not the app's own plugin's alone, or not of its own accord: under nothing, under another app, sent by another module, started by another app's plugin", async () => {
+    it("REFUSED: not the app's own plugin's alone, or not of its own accord: under nothing, under another app, asked of the host by another app's module, started by another app's plugin", async () => {
         const h = await ready();
         const own = "it is not ex's own plugin's alone: in the background a plugin sends its own service's actions, with `submit_under`";
         expect(await h.answerTo(h.call("submit", tx("ex"), { ...UNDER, under: null }))).toEqual(no(own));
         expect(await h.answerTo(h.call("submit", tx("ex"), { ...UNDER, under: "chat" }))).toEqual(no(own));
         const started = "chat started this: in the background an app sends only what its own plugin started";
         expect(await h.answerTo(h.call("submit", tx("ex"), { ...UNDER, origin: "chat" }))).toEqual(no(started));
-        expect(await h.answerTo(h.call("submit", tx("ex"), { ...UNDER, from: "ex/view" }))).toEqual(no("ex started this: in the background an app sends only what its own plugin started"));
+        // (The record's `from` is the app of the module that asked the host, by its number: for a transaction the
+        // broker writes the submitting plugin's own. One that is another app's is not that plugin's own accord.)
+        expect(await h.answerTo(h.call("submit", tx("ex"), { ...UNDER, record: { from: "chat" } }))).toEqual(no("ex started this: in the background an app sends only what its own plugin started"));
         expect(h.submitted).toEqual([]);
     });
 
@@ -325,7 +425,7 @@ describe("EVERY TRANSACTION SENT IN THE BACKGROUND IS TOLD TO THE PERSON, ONCE, 
     const heldSubmit = (h: H) => {
         let settle!: { applied: (answer: Submitted) => void; failed: (why: unknown) => void };
         const reached = new Promise<void>((there) => h.fates.push(() => (there(), new Promise<Submitted>((applied, failed) => (settle = { applied, failed })))));
-        return { reached, applied: () => settle.applied({ id: "tx", block: 12 }), failed: (why: unknown) => settle.failed(why) };
+        return { reached, applied: () => settle.applied({ block: 12 }), failed: (why: unknown) => settle.failed(why) };
     };
     /** A failure of where it is signed that says the signed transaction had left for the node (failure.ts `markSent`). */
     const afterItWasSent = (text: string) => Object.assign(new Error(text), { sent: true });
@@ -344,9 +444,9 @@ describe("EVERY TRANSACTION SENT IN THE BACKGROUND IS TOLD TO THE PERSON, ONCE, 
         expect(h.p.of("dock-background-acted")).toEqual([]);
         h.clock.now = T0 + 4000;
         wait.applied();
-        expect((await h.answerTo(id)).method).toBe("ok");
+        expect((await h.answerTo(id)).method).toBe("applied");
         expect(h.p.of("dock-background-acted")).toEqual([acted(true, { at: T0 + 4000 })]);
-        for (const other of rest) expect(other.of("dock-background-acted"), `${other.channel.app} ${JSON.stringify(other.channel)}`).toEqual([]);
+        for (const other of rest) expect(other.of("dock-background-acted"), `${other.channel.app} ${JSON.stringify({ shell: other.channel.shell, page: other.channel.page })}`).toEqual([]);
         // A second one is told as a second one.
         h.clock.now = T0 + 9000;
         await h.answerTo(h.call("submit", tx("ex"), UNDER));
@@ -355,7 +455,7 @@ describe("EVERY TRANSACTION SENT IN THE BACKGROUND IS TOLD TO THE PERSON, ONCE, 
 
     it("A TRANSACTION A PAGE ASKED FOR (the person is there and pressed) is never told, applied or refused by the network, with the switch on", async () => {
         const h = await ready();
-        expect((await h.answerTo(h.callIn(h.p.channel, 7, "submit", tx("ex")))).method).toBe("ok");
+        expect((await h.answerTo(h.callIn(h.p.channel, 7, "submit", tx("ex")))).method).toBe("applied");
         failing(h, afterItWasSent("chain: the order is gone"));
         expect(await h.answerTo(h.callIn(h.p.channel, 8, "submit", tx("ex")))).toEqual({ method: "error", value: "chain: the order is gone" });
         expect(h.submitted).toHaveLength(2);
@@ -408,7 +508,7 @@ describe("EVERY TRANSACTION SENT IN THE BACKGROUND IS TOLD TO THE PERSON, ONCE, 
     it("THE WORDS ARE THE APP'S, exactly as its plugin gave them: nothing added, nothing taken away, nothing cut", async () => {
         for (const words of ["  cancel order #7 <b>now</b> for “Ålice” & co  ", "w".repeat(WORDS_MAX)]) {
             const h = await ready();
-            expect((await h.answerTo(h.call("submit", tx("ex"), { ...UNDER, permission: words }))).method).toBe("ok");
+            expect((await h.answerTo(h.call("submit", tx("ex"), { ...UNDER, permission: words }))).method).toBe("applied");
             expect(h.p.of("dock-background-acted")).toEqual([acted(true, { words })]);
         }
     });
@@ -460,7 +560,7 @@ describe("A TRANSACTION WITH A PAGE BEHIND IT is as it was", () => {
             const h = await ready(on);
             const second = h.page("ex");
             const id = h.callIn(second.channel, 7, "submit", tx("ex"));
-            expect(await h.answerTo(id)).toEqual({ method: "ok", value: { id: "tx", block: { number: 12, id: "" } } });
+            expect(await h.answerTo(id)).toEqual({ method: "applied", value: { block: { number: 12, id: "" } } });
             expect(h.submitted).toHaveLength(1);
             expect(h.submitted[0].channel).toBe(second.channel);
             expect("background" in h.submitted[0]).toBe(false);
@@ -558,7 +658,7 @@ describe("`background_ask`: the app asks the person, once", () => {
         expect(await h.answerTo(id)).toEqual({ method: "ok", value: true });
         expect((await h.store!.list(CHAIN, "alice")).map((r) => [r.app, r.on, r.reason])).toEqual([["ex", true, REASON]]);
         // From now on a background transaction of ex is sent.
-        expect((await h.answerTo(h.call("submit", tx("ex"), UNDER))).method).toBe("ok");
+        expect((await h.answerTo(h.call("submit", tx("ex"), UNDER))).method).toBe("applied");
     });
 
     it("NOT NOW is kept as off and answers false; asked again, false with no question", async () => {

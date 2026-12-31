@@ -1,5 +1,5 @@
 // @vitest-environment node
-// A PAGE'S LIVE QUERY THROUGH THE REAL `supervisor.wasm` AND A REAL CLIENT PLUGIN OF CONTRACT 2, driven by the host
+// A PAGE'S LIVE QUERY THROUGH THE REAL `supervisor.wasm` AND A REAL CLIENT PLUGIN OF CONTRACT 4, driven by the host
 // (host.ts) as a page's frame drives it. No node and no chain: the plugin (rust/psibase_broker/tests/live-plugin)
 // keeps one text in memory and answers a live query with the query's bytes and that text.
 //
@@ -7,13 +7,14 @@
 //
 //   (cd rust && cargo build --release -p psibase_broker --target wasm32-unknown-unknown)
 //   (cd rust/psibase_broker/tests/live-plugin && cargo build --release --target wasm32-unknown-unknown \
-//      && cargo build --release --target wasm32-unknown-unknown --features contract-1 --target-dir target/contract-1)
+//      && cargo build --release --target wasm32-unknown-unknown --features no-streams --target-dir target/no-streams)
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { accountName, accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
+import { byNumber, channelOf, writtenWith } from "../test/named";
 import type { AppKeyRequest, AppKeySaid } from "./app-keys";
 import { memoryBackground } from "./background-store";
 import type { HostCall } from "./broker";
@@ -22,17 +23,19 @@ import type { SubmitRequest } from "./host";
 import { createPql } from "./pql";
 import type { SealedRunRequest } from "./sealed-run";
 import { memorySubscribed } from "./subscribed";
+import { callOf } from "./transaction";
 
 const ROOT = resolve(import.meta.dirname, "../../../../../..");
 // A build names its own files (the ctest entry `Supervisor-live-wasm-test` of rust/CMakeLists.txt: the
 // `supervisor.wasm` the build ships, and the plugin as that entry's two set-up entries build it). Where a file
 // is named, nothing is skipped: a named file that is not there fails the test.
-const NAMED = [process.env.LIVE_WASM_SUPERVISOR, process.env.LIVE_WASM_PLUGIN, process.env.LIVE_WASM_PLUGIN_OF_CONTRACT_1];
+const NAMED = [process.env.LIVE_WASM_SUPERVISOR, process.env.LIVE_WASM_PLUGIN, process.env.LIVE_WASM_PLUGIN_NO_STREAMS];
 const SUPERVISOR = NAMED[0] ?? `${ROOT}/rust/target/wasm32-unknown-unknown/release/psibase_broker.wasm`;
 const PLUGIN = NAMED[1] ?? `${ROOT}/rust/psibase_broker/tests/live-plugin/target/wasm32-unknown-unknown/release/live_plugin.wasm`;
-const PLUGIN_OF_CONTRACT_1 =
-    NAMED[2] ?? `${ROOT}/rust/psibase_broker/tests/live-plugin/target/contract-1/wasm32-unknown-unknown/release/live_plugin.wasm`;
-const built = NAMED.some((file) => file !== undefined) || [SUPERVISOR, PLUGIN, PLUGIN_OF_CONTRACT_1].every((file) => existsSync(file));
+/** The same plugin built without streams: of contract 3, the oldest this host runs. */
+const PLUGIN_NO_STREAMS =
+    NAMED[2] ?? `${ROOT}/rust/psibase_broker/tests/live-plugin/target/no-streams/wasm32-unknown-unknown/release/live_plugin.wasm`;
+const built = NAMED.some((file) => file !== undefined) || [SUPERVISOR, PLUGIN, PLUGIN_NO_STREAMS].every((file) => existsSync(file));
 
 const turns = (ms = 30) => new Promise((r) => setTimeout(r, ms));
 /** A query that is no text, and what the board answers it with while its text is `text`. */
@@ -57,7 +60,7 @@ const made = (plugin: string, more: Partial<HostDeps> = {}) => {
     } as unknown as HostDeps);
     const page = async () => {
         const got: Payload[] = [];
-        const channel: Channel = { app: "board", send: (payload) => void got.push(payload) };
+        const channel: Channel = channelOf({ app: "board", send: (payload) => void got.push(payload) });
         host.attach(channel);
         for (let i = 0; i < 100 && !got.some((p) => p.kind === "state" && p.state.status === "live"); ++i) await turns();
         const of = <K extends Payload["kind"]>(kind: K) => got.filter((p): p is Extract<Payload, { kind: K }> => p.kind === kind);
@@ -76,7 +79,7 @@ const made = (plugin: string, more: Partial<HostDeps> = {}) => {
     return { host, page };
 };
 
-describe.skipIf(!built)("a page's live query through the real supervisor.wasm and a plugin of contract 2", () => {
+describe.skipIf(!built)("a page's live query through the real supervisor.wasm and a plugin of contract 4", () => {
     it("is answered at once and again after a change, in the plugin's own bytes; stopped, the plugin evaluates no more; a page that goes is stopped at the plugin too", async () => {
         const h = made(PLUGIN);
         const board = await h.page();
@@ -141,13 +144,13 @@ describe.skipIf(!built)("a page's live query through the real supervisor.wasm an
         h.host.end();
     });
 
-    it("of a plugin exported without a contract is refused in words, and the plugin is not asked; its calls are answered as ever", async () => {
-        const h = made(PLUGIN_OF_CONTRACT_1);
+    it("of a plugin built without streams is refused in words, and the plugin is not asked; its calls are answered as ever", async () => {
+        const h = made(PLUGIN_NO_STREAMS);
         const board = await h.page();
         h.host.live(board.channel, 1, QUERY);
         await turns();
         expect(board.of("live-end")).toEqual([
-            { kind: "live-end", id: 1, message: "board's client plugin answers no live query: it is of contract 1, and only a module of contract 2 answers more than once" },
+            { kind: "live-end", id: 1, message: "board's client plugin answers no live query: it is of contract 3, and only a module of contract 4 answers more than once" },
         ]);
         expect(await board.call("evaluated")).toBe(0);
         h.host.end();
@@ -171,8 +174,8 @@ describe.skipIf(!built)("the byte values of a page's call through the real super
     };
 
     for (const [name, plugin] of [
-        ["of contract 2", PLUGIN],
-        ["exported without a contract", PLUGIN_OF_CONTRACT_1],
+        ["of contract 4", PLUGIN],
+        ["built without streams", PLUGIN_NO_STREAMS],
     ] as const)
         it(`a plugin ${name} is given the bytes the page gave and its answer's bytes come back as bytes, each one as it is`, async () => {
             const { unpackBeside } = await import("@psibase/common-lib/messaging");
@@ -260,9 +263,15 @@ describe.skipIf(!built)("sending in the background through the real supervisor.w
     const REASON = "Stamp the board when its time comes";
     const OFF = `host: no page asked for this transaction: "Background transactions" is not switched on for board as alice on this device`;
     type Timer = { run: () => void; ms: number; cleared: boolean; real?: ReturnType<typeof setTimeout> };
+    /** The id of the transaction that was pushed, as whoever signed says it (32 bytes, made up), and as the plugin writes it. */
+    const TX_ID = Uint8Array.from({ length: 32 }, (_, i) => 0xc0 + i);
+    const TX_HEX = Array.from(TX_ID, (b) => b.toString(16).padStart(2, "0")).join("");
 
-    /** A host for alice (no node) whose app `board` has the plugin, with a page of it open in the dock. */
-    const signedIn = async () => {
+    /**
+     * A host for alice (no node) whose app `board` has the plugin, with a page of it open in the dock.
+     * `signer`: what whoever signs says of the transaction's id; no `id`: it does not say.
+     */
+    const signedIn = async (signer: { id?: Uint8Array } = { id: TX_ID }) => {
         const clock = { now: T0 };
         const timers: Timer[] = [];
         const submitted: SubmitRequest[] = [];
@@ -288,7 +297,7 @@ describe.skipIf(!built)("sending in the background through the real supervisor.w
             loadPlugin: async (app: string) => (app === "board" ? WebAssembly.compile(readFileSync(PLUGIN)) : undefined),
             subscribed: memorySubscribed(),
             backgroundStore: store,
-            submit: async (request: SubmitRequest) => (submitted.push(request), happened(), { id: "tx1", block: 12 }),
+            submit: async (request: SubmitRequest) => (submitted.push(request), happened(), { ...signer, block: 12 }),
             headStamp: async () => 12,
             query: async () => {
                 throw new Error("no node is asked here");
@@ -311,7 +320,7 @@ describe.skipIf(!built)("sending in the background through the real supervisor.w
             log: () => undefined,
         } as unknown as HostDeps);
         const got: Payload[] = [];
-        const channel: Channel = { app: "board", shell: "home", page: true, send: (payload) => (got.push(payload), happened()) };
+        const channel: Channel = channelOf({ app: "board", shell: "home", page: true, send: (payload) => (got.push(payload), happened()) });
         host.attach(channel);
         await until(() => got.some((p) => p.kind === "state" && p.state.status === "live"));
         const of = <K extends Payload["kind"]>(kind: K) => got.filter((p): p is Extract<Payload, { kind: K }> => p.kind === kind);
@@ -356,19 +365,22 @@ describe.skipIf(!built)("sending in the background through the real supervisor.w
         const second = h.timers[before];
         h.clock.now = AT * 1000;
         second.run();
-        expect(await h.call("sent", { count: 1 })).toEqual(["applied tx1"]);
+        // (The plugin is handed the packed `Applied` through the broker's `host_applied`, and in it the transaction's id as
+        // whoever signed said it: 32 bytes, which the plugin writes as 64 hex digits.)
+        expect(await h.call("sent", { count: 1 })).toEqual([`applied ${TX_HEX}`]);
         // THE DOCK IS TOLD, on the board's page's channel: the board, when, applied, no fuel figure, and the board's words as the board gave them.
         const told = [{ kind: "dock-background-acted", session: 1, app: "board", at: AT * 1000, fuel: "", applied: true, words: WORDS }];
         expect(h.of("dock-background-acted")).toEqual(told);
         // What was signed: the board's own action, as the board's own (nobody's call at its root, nothing to
         // confirm, no other app's part), through the board's open page, marked with the words it was sent under.
+        // (The action is its two numbers, as the broker's packed record holds it and as the host hands it on.)
         expect(h.submitted).toEqual([
             {
-                actions: [{ service: "board", method: "stamp", data: new Uint8Array([1, 2, 3]) }],
+                actions: [byNumber({ service: "board", method: "stamp", data: new Uint8Array([1, 2, 3]) })],
                 confirm: false,
                 app: "board",
                 origin: "board",
-                under: "board",
+                under: accountNumberFromString("board"),
                 background: { words: WORDS },
                 channel: h.channel,
             },
@@ -377,10 +389,19 @@ describe.skipIf(!built)("sending in the background through the real supervisor.w
         await h.store.set("c0ffee", "alice", "board", false);
         expect(await h.call("may")).toBe(false);
         await h.call("arm", { at: AT - 60, words: WORDS });
-        expect(await h.call("sent", { count: 2 })).toEqual(["applied tx1", OFF]);
+        expect(await h.call("sent", { count: 2 })).toEqual([`applied ${TX_HEX}`, OFF]);
         expect(h.submitted).toHaveLength(1);
         // (Nothing was sent for it, and nothing more is told.)
         expect(h.of("dock-background-acted")).toEqual(told);
+        h.host.end();
+    });
+
+    it("WHOEVER SIGNED DID NOT SAY THE TRANSACTION'S ID: the plugin is told that it was applied, and no id; none is made up for it", async () => {
+        const h = await signedIn({});
+        await h.store.set("c0ffee", "alice", "board", true, REASON);
+        // (Its time is past: the board is woken at once, and sends.)
+        await h.call("arm", { at: AT - 7200, words: WORDS });
+        expect(await h.call("sent", { count: 1 })).toEqual(["applied"]);
         h.host.end();
     });
 
@@ -429,8 +450,8 @@ describe.skipIf(!built)("a plugin's account_names and account_of through the rea
     };
 
     for (const [name, plugin] of [
-        ["of contract 2", PLUGIN],
-        ["exported without a contract", PLUGIN_OF_CONTRACT_1],
+        ["of contract 4", PLUGIN],
+        ["built without streams", PLUGIN_NO_STREAMS],
     ] as const)
         it(`a plugin ${name} is answered the names in the order it asked, and the number of a typed name, each 64 bits whole`, async () => {
             const h = named(plugin);
@@ -489,8 +510,8 @@ describe.skipIf(!built)("a plugin's sealed run through the real supervisor.wasm 
     const holdsNothingYet = (answer: AppKeySaid) => (request: SealedRunRequest): AppKeySaid => (request.module ? answer : { ok: false, code: "invalid-input", detail: { reason: "module-needed" } });
 
     for (const [name, plugin] of [
-        ["of contract 2", PLUGIN],
-        ["exported without a contract", PLUGIN_OF_CONTRACT_1],
+        ["of contract 4", PLUGIN],
+        ["built without streams", PLUGIN_NO_STREAMS],
     ] as const)
         it(`a plugin ${name} has its own app's module run: the vault is asked with the plugin's bytes as they are, and the plugin reads the answer's bytes as they are`, async () => {
             const h = sealing(plugin, holdsNothingYet({ ok: true, value: { result: EVERY_BYTE, sealed: ["01" + "ab".repeat(40), "", "00ff"] } }));
@@ -609,7 +630,7 @@ describe.skipIf(!built)("what a plugin's own actions answered, through the real 
             submit: async (request: SubmitRequest) => {
                 submitted.push({ ...request, actions: request.actions.map((a) => ({ ...a })) });
                 const said = answers(request);
-                return { id: "tx1", block: 12, ...(said ? { answers: said } : {}) };
+                return { block: 12, ...(said ? { answers: said } : {}) };
             },
             headStamp: async () => 12,
             query: async (service: string, _type: string, body: Uint8Array) => {
@@ -621,15 +642,15 @@ describe.skipIf(!built)("what a plugin's own actions answered, through the real 
                 return text({ data: { keysOf: [{ account: "alice", state: "no-account", kind: 0, key: "", firstContact: "" }] } });
             },
         } as unknown as Partial<HostDeps>);
-        /** THE REAL BROKER'S RECORD `own` in each `submit` it handed this host, as its JSON says it: read here on the way to the host, which reads the same text. */
+        /** THE REAL BROKER'S RECORD `own` in each `submit` it handed this host, as its one packed record says it: read here on the way to the host, which reads the same bytes. */
         const owns: unknown[] = [];
         const inner = host as unknown as { hostCall(call: HostCall): void };
         const hostCall = inner.hostCall.bind(host);
         inner.hostCall = (call) => {
-            if (call.method === "submit") owns.push((JSON.parse(call.json) as { own?: unknown }).own);
+            if (call.method === "submit") owns.push(callOf(call.packed!).submit.own);
             hostCall(call);
         };
-        const channel: Channel = { app: "board", send: (payload) => (got.push(payload), looks.splice(0).forEach((look) => look())) };
+        const channel: Channel = channelOf({ app: "board", send: (payload) => (got.push(payload), looks.splice(0).forEach((look) => look())) });
         host.attach(channel);
         await until(() => got.some((p) => p.kind === "state" && p.state.status === "live"));
         let last = 100;
@@ -640,8 +661,12 @@ describe.skipIf(!built)("what a plugin's own actions answered, through the real 
             const reply = await until(() => got.find((p): p is Extract<Payload, { kind: "reply" }> => p.kind === "reply" && p.id === id));
             return reply.ok ? (JSON.parse(reply.json) as unknown) : reply;
         };
-        /** Each transaction that was handed on to be signed: its actions in order (the board's with their one byte). */
-        const pushed = () => submitted.map((request) => request.actions.map((a) => (a.service === "board" ? `board.${a.method} ${[...a.data]}` : `${a.service}.${a.method}`)));
+        /**
+         * Each transaction that was handed on to be signed: its actions in order (the board's with their one byte).
+         * An action is its two numbers there; each is read here by its numbers (../test/named.ts `writtenWith`).
+         */
+        const text = writtenWith("publishAccount");
+        const pushed = () => submitted.map((request) => request.actions.map((a) => (accountName(a.service) === "board" ? `${text(a)} ${[...a.data]}` : text(a))));
         return { host, owns, pushed, answered };
     };
 
@@ -671,6 +696,157 @@ describe.skipIf(!built)("what a plugin's own actions answered, through the real 
             [[0, 1]],
             [["board.stamp 0", "board.stamp 1", "key-roots.publishAccount"]],
         ]);
+        h.host.end();
+    });
+});
+
+// A SEND THAT CARRIES EVIDENCE, THROUGH THE SAME TWO REAL MODULES (host.ts `verifiers`; ./verifiers.ts; ./transaction.ts
+// `packVerifiers`; rust/psibase_broker/src/broker.rs `verifiers_said`). The board's `proved(verify, claim, proof)` sends
+// one action `stamp` of its own with ONE piece of evidence, for the page that asks: the claim, which the account
+// numbered `verify` checks against the proof.
+// REAL HERE, and made by hand nowhere: the broker's wait (it asks this host `verifiers` for the board and hands out
+// nothing meanwhile), the host's packed list as the module's own export `set_verifiers` reads it, the record of the
+// transaction the broker then hands out, and the broker's refusal of a piece whose verify service the list it was
+// handed does not hold. STOOD IN FOR: the chain (the requests of ./verifiers.ts, answered when a test says so), and
+// whoever signs and pushes (`submit`).
+describe.skipIf(!built)("a plugin's send with evidence and the host's packed list, through the real supervisor.wasm and a real plugin", () => {
+    const BOARD = accountNumberFromString("board");
+    const VERIFY = accountNumberFromString("verify-brd");
+    /** A claim and its proof, in hex as a page writes bytes: no byte of one is a byte of the other, and the claim has a 0 and a 255. */
+    const CLAIM = "00ff7f80";
+    const PROOF = "c328";
+    /** What the board's action answers here: the u32 0x01020304 as a service packs it, and that number as the plugin says it. */
+    const ANSWERED = Uint8Array.of(4, 3, 2, 1);
+    const NUMBER = String(0x01020304);
+    const DELEGATED = { authService: "auth-delg" };
+    /**
+     * The chain as the list's requests see it (./verifiers.ts): `own` owns the board and installed the one package,
+     * whose services are the board and `verify-brd`; who owns `verify-brd` NOW is `keeper`; the board has no validator.
+     */
+    const chain = (service: string, query: string, keeper: string): unknown => {
+        // (The requests that ask of each service of the package at once name them `a0`, `a1`, ...: here there is the one.)
+        const each = query.includes("a0:");
+        if (service === "accounts") return each ? { a0: DELEGATED } : { getAccount: query.includes("+255") ? null : DELEGATED };
+        if (service === "auth-delg") return each ? { a0: { owner: keeper } } : { owner: { owner: "own" } };
+        if (service === "packages")
+            return { installed: { edges: [{ node: { owner: "own", accounts: ["board", "verify-brd"], services: ["board", "verify-brd"] } }], pageInfo: { hasNextPage: false, endCursor: "" } } };
+        throw new Error(`refused: ${service} is not asked for a list`);
+    };
+
+    /**
+     * A host for alice (no node) whose app `board` has the plugin, with the board's own page open, over the chain of
+     * `chain` with `keeper`. THE CHAIN ANSWERS NOTHING until `answers()` is called: each request is noted when it is
+     * asked, and waits.
+     */
+    const proving = async (plugin: string, keeper: string) => {
+        const submitted: SubmitRequest[] = [];
+        const got: Payload[] = [];
+        /** The service each request to the chain was sent to, in order: noted when it is ASKED, answered or not. */
+        const asked: string[] = [];
+        /** The app of each list the module's own `set_verifiers` was called with, noted when the module has taken it. */
+        const handed: string[] = [];
+        /** Every host call the real broker handed this host: its name and the app the broker stamped on it. */
+        const calls: [string, string][] = [];
+        /** THE REAL BROKER'S RECORD of each `submit` among them, as its one packed record says it: the submitting app, each piece (its bytes in hex), and who attached each. */
+        const records: unknown[] = [];
+        /** Looked at again each time one of the above is noted, and each time the host says something to the page. */
+        const looks: (() => void)[] = [];
+        const noted = () => looks.splice(0).forEach((look) => look());
+        const until = <T>(look: () => T | undefined | false) =>
+            new Promise<T>((resolve) => {
+                const again = () => {
+                    const found = look();
+                    if (found) resolve(found);
+                    else looks.push(again);
+                };
+                again();
+            });
+        let answers!: () => void;
+        const answering = new Promise<void>((resolve) => (answers = resolve));
+        const { host } = made(plugin, {
+            user: "alice",
+            submit: async (request: SubmitRequest) => (submitted.push(request), { block: 12, answers: request.actions.map(() => ANSWERED) }),
+            query: async (service: string, _type: string, body: Uint8Array) => {
+                asked.push(service);
+                noted();
+                await answering;
+                return new TextEncoder().encode(JSON.stringify({ data: chain(service, new TextDecoder().decode(body), keeper) }));
+            },
+        } as unknown as Partial<HostDeps>);
+        const channel: Channel = channelOf({ app: "board", send: (payload) => (got.push(payload), noted()) });
+        host.attach(channel);
+        await until(() => got.some((p) => p.kind === "state" && p.state.status === "live"));
+        const inner = host as unknown as { hostCall(call: HostCall): void; broker: { setVerifiers(app: string, packed: Uint8Array, now: number): unknown } };
+        const hostCall = inner.hostCall.bind(host);
+        inner.hostCall = (call) => {
+            calls.push([call.method, call.app]);
+            if (call.method === "submit") {
+                const { app, submit } = callOf(call.packed!);
+                records.push({ app, evidence: submit.evidence?.map((piece) => [piece.verifyService, Buffer.from(piece.claim).toString("hex"), Buffer.from(piece.proof).toString("hex")]), by: submit.evidenceBy });
+            }
+            hostCall(call);
+        };
+        // (The module's own `set_verifiers` is called as the host calls it, with the host's app and the host's bytes. Noted, once the module answered: the app. The bytes are read by the module alone.)
+        const setVerifiers = inner.broker.setVerifiers.bind(inner.broker);
+        inner.broker.setVerifiers = (app, packed, now) => {
+            const outcome = setVerifiers(app, packed, now);
+            handed.push(app);
+            noted();
+            return outcome;
+        };
+        let last = 100;
+        /** The board's page asks its plugin `proved` with the piece that names the account numbered `verify`: the call's number. */
+        const proves = (verify: bigint) => {
+            const id = ++last;
+            host.call(channel, id, "proved", JSON.stringify({ verify: String(verify), claim: CLAIM, proof: PROOF }));
+            return id;
+        };
+        const reply = (id: number) => got.find((p): p is Extract<Payload, { kind: "reply" }> => p.kind === "reply" && p.id === id);
+        /** What the page's call is answered AS OF NOW: what the plugin said; where the call failed, the words it failed in; undefined: it still waits. */
+        const answered = (id: number) => {
+            const answer = reply(id);
+            return answer && (answer.ok ? (JSON.parse(answer.json) as unknown) : { failed: answer.message });
+        };
+        /** The same, once the call is answered. */
+        const said = async (id: number) => (await until(() => reply(id)), answered(id));
+        return { host, asked, handed, calls, records, submitted, until, answers: () => answers(), proves, reply, answered, said };
+    };
+    /** The one piece as the broker's record says it, attached by the board. */
+    const piece = (verify: bigint) => ({ app: BOARD, evidence: [[verify, CLAIM, PROOF]], by: [BOARD] });
+
+    for (const [name, plugin] of [
+        ["of contract 4", PLUGIN],
+        ["built without streams", PLUGIN_NO_STREAMS],
+    ] as const)
+        it(`a plugin ${name}: NOTHING IS HANDED OUT while the host reads the board's list; handed the packed list by the module's own \`set_verifiers\`, the broker hands out the transaction with the piece and who attached it, and the page's call is answered`, async () => {
+            const h = await proving(plugin, "own");
+            const id = h.proves(VERIFY);
+            // The chain is asked (or the call ended with nothing asked): the broker asked for the board's list, and nothing else came of the call.
+            await h.until(() => h.asked.length > 0 || h.reply(id));
+            expect([h.calls, h.records, h.submitted.length, h.answered(id)]).toEqual([[["verifiers", "board"]], [], 0, undefined]);
+            h.answers();
+            // The module has taken the list (or the call ended without): in that same turn the broker handed out the transaction.
+            await h.until(() => h.handed.length > 0 || h.reply(id));
+            expect([h.handed, h.records]).toEqual([["board"], [piece(VERIFY)]]);
+            // The check read the list again, the transaction was pushed, and the plugin was handed what its action answered.
+            expect([await h.said(id), h.calls]).toEqual([[NUMBER], [["verifiers", "board"], ["submit", "board"]]]);
+            h.host.end();
+        });
+
+    it("A LIST THAT DOES NOT HOLD THE VERIFY SERVICE: the broker, handed it, refuses the send in its own words and hands out nothing; it keeps the list, so the board's next send, whose piece names the board itself, goes on with the host not asked again", async () => {
+        // (`verify-brd` has another owner now than the board's: the chain's list for the board is the board alone.)
+        const h = await proving(PLUGIN, "buyer");
+        h.answers();
+        const refused = h.proves(VERIFY);
+        // The module has taken the list: in that same turn the broker refused what waited for it.
+        await h.until(() => h.handed.length > 0 || h.reply(refused));
+        expect([h.answered(refused), h.handed, h.calls, h.submitted.length]).toEqual([
+            { failed: "verify-brd is not a verify service of board's (its own account, its own validator, or one its package installed with it)" },
+            ["board"],
+            [["verifiers", "board"]],
+            0,
+        ]);
+        expect([await h.said(h.proves(BOARD)), h.calls, h.records]).toEqual([[NUMBER], [["verifiers", "board"], ["submit", "board"]], [piece(BOARD)]]);
         h.host.end();
     });
 });

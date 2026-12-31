@@ -20,10 +20,29 @@ const supervisor = `${location.protocol}//supervisor.${location.host.slice(locat
 import type { PasskeyOps } from "./passkey/ops-entry";
 import { leftDockAs } from "./enter/dock";
 import { epochs, raiseEpoch } from "./enter/epoch";
+import { forPost } from "./keystore-wire";
 import { here } from "./place";
 import { RUNNER_PAGE, RUNNER_PORT, type RunnerAsked } from "./sealed/wire";
 
 const PASSKEY_OPS = "/passkey-ops.js";
+
+/**
+ * THE ONE PLACE THIS FRAME POSTS TO SUPERVISOR'S WINDOW. Whatever is posted is walked whole first (keystore-wire.ts
+ * `forPost`): every typed array in it, at any depth, leaves as a new array of exactly its own size, because a
+ * browser copies the WHOLE buffer a typed array is a window onto, and the rest of such a buffer may hold a secret.
+ * A message that holds what cannot be made so (a bare ArrayBuffer, a DataView) is NOT POSTED: the one who asked is
+ * told that, in words and nothing else, in its place. No transfer list is ever passed.
+ */
+const post = (message: { type: string; id?: unknown } & Record<string, unknown>): void => {
+    let out: unknown;
+    try {
+        out = forPost(message);
+    } catch (e) {
+        if (typeof message.id !== "string") return;
+        out = { type: "vault-reply", id: message.id, ok: false, code: "failed", message: e instanceof Error ? e.message : String(e) };
+    }
+    window.parent.postMessage(out, supervisor);
+};
 
 /** Loaded by its address, not through the bundler: see passkey/ops-entry.ts. */
 const passkeyOps = async (): Promise<PasskeyOps> => {
@@ -57,7 +76,7 @@ const sealedRunner = (asked: RunnerAsked) => {
 
 core.onmessage = (event: MessageEvent<{ id: string } | RunnerAsked>) => {
     if ("runner" in event.data) return sealedRunner(event.data);
-    window.parent.postMessage({ type: "vault-reply", ...event.data }, supervisor);
+    post({ type: "vault-reply", ...event.data });
 };
 
 window.addEventListener("message", (event: MessageEvent) => {
@@ -70,7 +89,7 @@ window.addEventListener("message", (event: MessageEvent) => {
     // for Supervisor itself, and only when its page is the one at the top
     // (not Supervisor inside an app, which passes on an app's calls).
     if (typeof message.request?.op === "string" && message.request.op.startsWith("pk/")) {
-        const reply = (answer: object) => window.parent.postMessage({ type: "vault-reply", id: message.id, ...answer }, supervisor);
+        const reply = (answer: object) => post({ type: "vault-reply", id: message.id, ...answer });
         if (message.service !== "supervisor" || window.parent !== window.top) {
             reply({ ok: false, code: "invalid-input", message: "not a request an app can make" });
             return;
@@ -100,7 +119,7 @@ window.addEventListener("message", (event: MessageEvent) => {
         const top = above && above.length ? above[above.length - 1] : undefined;
         const root = location.host.slice(location.host.indexOf(".") + 1);
         if (top !== undefined && top !== `${location.protocol}//${String(message.request.app)}.${root}`) {
-            window.parent.postMessage({ type: "vault-reply", id: message.id, ok: false, code: "invalid-input", message: "not the app this frame is under" }, supervisor);
+            post({ type: "vault-reply", id: message.id, ok: false, code: "invalid-input", message: "not the app this frame is under" });
             return;
         }
     }
@@ -118,4 +137,4 @@ window.addEventListener("message", (event: MessageEvent) => {
 });
 
 // Not framed by Supervisor: nothing to do here.
-if (window.parent !== window) window.parent.postMessage({ type: "vault-ready" }, supervisor);
+if (window.parent !== window) post({ type: "vault-ready" });

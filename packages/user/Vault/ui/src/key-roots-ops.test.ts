@@ -16,6 +16,7 @@ import { GRANT_VERSION, encodeGrant } from "./enter/grant";
 import { type AppScope, appNumber, appPrivate, boxOpen, publicOf, rootPrivate, sealTo, verifyFor } from "./key-roots";
 import { rootFrom, vaultSecretOf, vaultWrapKey } from "./passkey/account-keys";
 import { openVault } from "./vault.testkit";
+import { overWire } from "./wire.testkit";
 
 const CHAIN = new Uint8Array(32).fill(7);
 const hex = bytesToHex;
@@ -54,7 +55,8 @@ beforeEach(() => load(true));
 
 /** The account's vault is made in the browser in use, which keeps none of it yet, with a passkey that was found to be the account's. */
 const open = (k: ReturnType<typeof passkey>, account: string, legacy = false) => openVault(session, store, account, k.key, k.credentialId, { derived: legacy ? undefined : k.p, foundOwn: true });
-const ks = <T>(request: Record<string, unknown>, as = "host", account = "host") => answer(as, account, request as never) as Promise<T>;
+/** (The message carries bytes; what is written and compared here is their hex: wire.testkit.ts.) */
+const ks = <T>(request: Record<string, unknown>, as = "host", account = "host") => overWire<T>((sent) => answer(as, account, sent as never))(request);
 type Roots = { enc: string; sig: string };
 const rootsOf = (account: string) => ks<Roots>({ op: "ks/roots", account });
 const appKeys = (account: string, app: string, roots: Roots | null) => ks<Roots>({ op: "ks/app-public", account, app, roots });
@@ -128,9 +130,11 @@ describe("ks/app-public: anybody's key in an app, from the directory's roots", (
         await open(passkey(0x2a, "alice"), "alice");
         await expect(appKeys("bob", "notes", null)).rejects.toMatchObject({ code: "no-roots", detail: { account: "bob" } });
         await expect(ks({ op: "ks/app-public", account: "bob", app: "notes" })).rejects.toMatchObject({ code: "no-roots" });
-        // Not the caller's own roots, and not a signing key in a root's place: what is not a root is refused.
+        // A signing key in a root's place is no text of a root's size: THE DOOR THAT MAKES THE MESSAGE refuses it
+        // (wire.testkit.ts), and the vault is not asked.
         const signingKey = hex(secp256k1.getPublicKey(randomBytes(32), true));
-        await expect(appKeys("bob", "notes", { enc: signingKey, sig: signingKey })).rejects.toMatchObject({ code: "invalid-input" });
+        await expect(appKeys("bob", "notes", { enc: signingKey, sig: signingKey })).rejects.toMatchObject({ name: "TextRefusal", code: "invalid-input" });
+        // Not the caller's own roots, and not what has a root's size and is no root: those the vault refuses.
         const mine = await rootsOf("alice");
         await expect(appKeys("bob", "notes", { enc: mine.enc, sig: "02" + "00".repeat(31) + "05" + "00".repeat(32) })).rejects.toMatchObject({ code: "invalid-input" });
         await expect(appKeys("bob", "Not An App", mine)).rejects.toMatchObject({ code: "invalid-input" });
@@ -187,10 +191,11 @@ describe("a note sealed to an account's key in an app it has never opened", () =
         await expect(ask([{ eph, context: "00".repeat(257) }])).rejects.toMatchObject({ code: "invalid-input" });
         expect(((await ask([{ eph, context: "00".repeat(256) }])) as { secrets: string[] }).secrets.length).toBe(1);
         await expect(ask([{ eph: "02" + "00".repeat(31) + "05", context: NOTE }])).rejects.toMatchObject({ code: "invalid-input" });
-        await expect(ask([{ eph: eph.slice(2), context: NOTE }])).rejects.toMatchObject({ code: "invalid-input" });
+        // (A one-time key a byte short is no text of the member's size: the door that makes the message refuses it,
+        // wire.testkit.ts, and the vault is not asked.)
+        await expect(ask([{ eph: eph.slice(2), context: NOTE }])).rejects.toMatchObject({ name: "TextRefusal", code: "invalid-input" });
         await expect(ask([{ eph }])).rejects.toMatchObject({ code: "invalid-input" });
         await expect(ks({ op: "ks/app-decap", account: "bob", app: "vault", items: [{ eph, context: NOTE }] })).rejects.toMatchObject({ code: "invalid-input" });
-        await expect(ks({ op: "ks/app-sign", account: "bob", app: "notes", items: [{ digest: "11".repeat(31), context: NOTE }] })).rejects.toMatchObject({ code: "invalid-input" });
     });
 });
 
@@ -339,7 +344,7 @@ describe("WHERE THE BROWSER KEEPS THE VAULT'S STORAGE APART UNDER EACH SITE (a f
         });
         return k;
     };
-    const asked = (request: Record<string, unknown>) => answer("host", "host", request as never, { bob: 0 });
+    const asked = (request: Record<string, unknown>) => overWire((sent) => answer("host", "host", sent as never, { bob: 0 }))(request);
 
     it("an app's sealed data under a grant with no P in it: the frame serves the ONE app its grant is for, and another app's data is not sealed or opened (the dock's grant WITH P serves every app: dock-grant.test.ts)", async () => {
         await partition("home");

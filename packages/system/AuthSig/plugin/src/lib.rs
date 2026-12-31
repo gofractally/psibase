@@ -4,6 +4,8 @@ use psibase_plugin_workspace_hack as _;
 mod bindings;
 mod errors;
 use errors::ErrorType::*;
+mod headline;
+use headline::own_headline;
 mod helpers;
 use helpers::*;
 mod keys;
@@ -415,29 +417,6 @@ mod roles {
     pub use crate::bindings::supervisor::roles::types::{
         Action, KeySet, Level, Rendered, Working, WorkingState, WrapAnswer,
     };
-}
-
-/// What one of auth-sig's own actions says, in at most 60 characters.
-fn own_headline(method: &str) -> String {
-    match method {
-        "setActive" => "Replace the sign-in key",
-        "setKeys" => "Set the owner key and the sign-in key",
-        "requestOwnerChange" => "Ask for a new owner key (after the wait)",
-        "requestPartnerChange" => "Ask for another recovery partner (after the wait)",
-        "requestDelays" => "Ask for other wait lengths (after the wait)",
-        "pause" => "Pause the account",
-        "freeze" => "Freeze the account",
-        "proposeRecovery" => "Ask the recovery partner for new keys",
-        "confirm" => "Confirm an account's pending change, as its partner",
-        "reject" => "Reject an account's pending change, as its partner",
-        "endPause" => "End an account's pause, as its partner",
-        "unfreeze" | "unfreezeWith" => "Release a frozen account, as its partner",
-        "rejectRecovery" => "Drop an account's recovery request, as its partner",
-        "newAccount" => "Create an account",
-        "refresh" => "Read an account's state again",
-        _ => return format!("auth-sig · {}", method.chars().take(40).collect::<String>()),
-    }
-    .to_string()
 }
 
 impl roles::Guest for AuthSig {

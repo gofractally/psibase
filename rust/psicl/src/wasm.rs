@@ -425,20 +425,48 @@ mod tests {
         wasm
     }
 
+    /// THE CONTRACTS THIS CLIENT RUNS ARE THE LIBRARY'S RANGE ([`CONTRACTS`],
+    /// from the library's two constants): a module of either end is run
+    /// and says which. One of a contract above the range is refused, when
+    /// it is started, as built for a newer client; one of a contract below
+    /// it, and one with no `contract` export at all (which is contract 1),
+    /// as built for an older contract: each in the words a person reads.
     #[test]
-    fn a_module_of_contract_1_or_2_is_run_and_says_which_and_a_newer_one_is_refused() {
+    fn a_module_of_the_librarys_contracts_is_run_and_says_which_and_an_older_or_a_newer_one_is_refused(
+    ) {
         let engine = engine().unwrap();
         let start = |contract: Option<u8>| {
             Code::load(&engine, "tiny", &module(contract), None)
                 .unwrap()
                 .start()
         };
-        for (declared, is) in [(None, 1), (Some(1), 1), (Some(2), 2)] {
-            let running = start(declared).unwrap();
-            assert_eq!(ModuleIo::contract(&running), is, "{declared:?}");
+        let (oldest, newest) = (*CONTRACTS.start() as u8, *CONTRACTS.end() as u8);
+        assert_eq!(
+            (oldest as u32, newest as u32),
+            (
+                psibase_client_plugin::CONTRACT,
+                psibase_client_plugin::CONTRACT_STREAMS
+            )
+        );
+        for declared in [oldest, newest] {
+            let running = start(Some(declared)).unwrap();
+            assert_eq!(ModuleIo::contract(&running), declared as u32, "{declared}");
         }
-        let refused = start(Some(3)).err().expect("contract 3 is not run");
-        assert_eq!(format!("{refused}"), format!("tiny: {BUILT_FOR_NEWER}"));
+        let refused = |contract: Option<u8>| start(contract).err().map(|why| format!("{why}"));
+        assert_eq!(
+            refused(Some(newest + 1)),
+            Some(format!("tiny: {BUILT_FOR_NEWER}"))
+        );
+        let older = Some(format!("tiny: {BUILT_FOR_OLDER}"));
+        assert_eq!(
+            [
+                refused(None),
+                refused(Some(1)),
+                refused(Some(2)),
+                refused(Some(oldest - 1))
+            ],
+            [older.clone(), older.clone(), older.clone(), older]
+        );
         assert_eq!(contract_refusal(0), Some(BUILT_FOR_OLDER));
     }
 }

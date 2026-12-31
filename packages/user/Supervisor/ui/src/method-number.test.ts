@@ -1,12 +1,13 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 
-import { actionsOf, packTransaction } from "./host/transaction";
+import { actionsOf, numbered, packTransaction, sentBy } from "./host/transaction";
 import { methodName, methodNumber } from "./method-number";
 
-const pack = (method: string | bigint) => packTransaction([
-    { sender: "alice", service: "tokens", method, data: new Uint8Array() },
-]);
+const TOKENS = numbered({ service: "tokens", method: "credit", data: new Uint8Array() }).service;
+/** One action of `tokens` sent by alice, packed: its method BY NAME (numbered as the host numbers one) or BY NUMBER (packed as it is). */
+const pack = (method: string | bigint) =>
+    packTransaction(sentBy("alice", [typeof method === "bigint" ? { service: TOKENS, method, data: new Uint8Array() } : numbered({ service: "tokens", method, data: new Uint8Array() })]));
 
 describe("MethodNumber in the browser host", () => {
     it("folds case but keeps digits and underscores distinct through a transaction", () => {

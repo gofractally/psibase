@@ -15,6 +15,7 @@ import { Broker } from "./broker";
 import { type Channel, ClientHost, type HostDeps, type Payload } from "./host";
 import { ROOM_ROUNDS } from "./room";
 import { type PluginModule, startPlugin } from "./wasm-module";
+import { channelOf } from "../test/named";
 
 vi.mock("./wasm-module", async (original) => ({ ...(await original<typeof import("./wasm-module")>()), startPlugin: vi.fn() }));
 
@@ -59,7 +60,7 @@ const made = (o: { brokerFails?: unknown[]; pluginFails?: unknown[]; room?: "non
     vi.mocked(startPlugin).mockImplementation(async (name: string) => {
         const failure = (o.pluginFails ?? [])[n.pluginStarts++];
         if (failure !== undefined) throw failure;
-        return { name, contract: 2, schema: () => new Uint8Array(), deliver: () => ({ sent: [], trapped: false }) } satisfies PluginModule;
+        return { name, contract: 4, schema: () => new Uint8Array(), deliver: () => ({ sent: [], trapped: false }) } satisfies PluginModule;
     });
     const host = new ClientHost({
         user: "alice",
@@ -77,7 +78,7 @@ const made = (o: { brokerFails?: unknown[]; pluginFails?: unknown[]; room?: "non
     } as unknown as HostDeps);
     const page = (app: string) => {
         const said: Payload[] = [];
-        const channel: Channel = { app, send: (payload) => void said.push(payload) };
+        const channel: Channel = channelOf({ app, send: (payload) => void said.push(payload) });
         const states = () => said.flatMap((p) => (p.kind === "state" ? [`${p.state.status}${p.state.reason ? `: ${p.state.reason}` : ""}`] : []));
         const replies = () => said.flatMap((p) => (p.kind === "reply" ? [p.ok ? "ok" : `${p.code}: ${p.message}`] : []));
         /** Everything the page was told, in order: its states, the replies to its calls, its live queries' answers and ends. */

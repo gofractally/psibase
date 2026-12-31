@@ -23,6 +23,8 @@ import { memoryBackground } from "./background-store";
 import type { HostCall, Outcome } from "./broker";
 import { type NotEntered, asNotEntered, markKeyNeeded, markNotEntered, notEnteredOf } from "./failure";
 import { type Channel, ClientHost, type HostDeps, type Payload, type SubmitRequest, type Submitted, notEnteredWords } from "./host";
+import { appliedOf, handedOut } from "../test/handed-out";
+import { channelOf } from "../test/named";
 
 const CHAIN = "c0ffee";
 /** The check's three sentences (./consent.ts), for the account `alice`: what the plugin is told. */
@@ -51,7 +53,7 @@ const made = (options: { enteredAs?: (app: string) => Promise<string | undefined
         user: "alice",
         chain: CHAIN,
         session: 3,
-        submit: async (request: SubmitRequest) => (submitted.push(request), (fates.shift() ?? (async () => ({ id: "tx", block: 12 })))(request)),
+        submit: async (request: SubmitRequest) => (submitted.push(request), (fates.shift() ?? (async () => ({ block: 12 })))(request)),
         query: async () => {
             throw new Error("the node is asked nothing here");
         },
@@ -69,20 +71,23 @@ const made = (options: { enteredAs?: (app: string) => Promise<string | undefined
         channels: Set<Channel>;
         hostCall(call: HostCall): void;
         answer(id: number, method: string, json: string): void;
+        applied(id: number, packed: Uint8Array): void;
         process(outcome: Outcome): void;
         gone(app: string, asOf: number): void;
         pendingKeys: unknown;
     };
-    inner.answer = (id, method, json) => {
-        const answer = { method, value: JSON.parse(json) as unknown };
+    const answered = (id: number, answer: Answer) => {
         answers.set(id, answer);
         waiting.get(id)?.(answer);
     };
+    inner.answer = (id, method, json) => answered(id, { method, value: JSON.parse(json) as unknown });
+    // (A transaction that was applied is answered by one packed `Applied`, and by nothing written as JSON: noted as `applied`, with the members the record has.)
+    inner.applied = (id, packed) => answered(id, { method: "applied", value: appliedOf(packed) });
     inner.pendingKeys = { suffix: async () => ({ actions: [], account: false, carrier: "" }), applied: () => undefined, failed: async () => undefined };
     /** A page of `app` the host has attached: carried by Home, or at the app's own address. */
     const page = (app: string, at: "home" | "own address" = "home") => {
         const sent: Payload[] = [];
-        const channel: Channel = { app, ...(at === "own address" ? {} : { shell: "home" }), page: true, send: (p) => void sent.push(p) };
+        const channel: Channel = channelOf({ app, ...(at === "own address" ? {} : { shell: "home" }), page: true, send: (p) => void sent.push(p) });
         inner.channels.add(channel);
         return { channel, sent };
     };
@@ -93,14 +98,14 @@ const made = (options: { enteredAs?: (app: string) => Promise<string | undefined
         if (inner.open.get(root)?.channel !== channel) inner.open.set(root, { channel, id: root });
         const id = ++calls;
         const args = { actions: [{ service: channel.app, method: "send", data: "010203" }], evidence: null, evidence_by: null };
-        inner.hostCall({ id, from: channel.app, app: channel.app, origin: channel.app, root, own: true, method: "submit", json: JSON.stringify(args), notification: false, confirm: false } as unknown as HostCall);
+        inner.hostCall(handedOut({ id, from: channel.app, app: channel.app, origin: channel.app, root, own: true, method: "submit", json: JSON.stringify(args), notification: false, confirm: false }));
         return answerTo(id);
     };
     /** `app`'s plugin sends a transaction of its own accord (no page's call at its root), as the broker stamps a `submit_under`. */
     const submitInBackground = (app: string) => {
         const id = ++calls;
         const args = { actions: [{ service: app, method: "cancel", data: "010203" }], evidence: null, evidence_by: null };
-        inner.hostCall({ id, from: app, app, origin: app, root: 0, own: false, method: "submit", json: JSON.stringify(args), notification: false, confirm: false, under: app, joined: [], permission: "cancel order 7 at its time" } as unknown as HostCall);
+        inner.hostCall(handedOut({ id, from: app, app, origin: app, root: 0, own: false, method: "submit", json: JSON.stringify(args), notification: false, confirm: false, under: app, joined: [], permission: "cancel order 7 at its time" }));
         return answerTo(id);
     };
     /** The plugin ends the page's call `root`: with a failure's `text` (what the broker hands out when a plugin fails a request), or with `ok`. */

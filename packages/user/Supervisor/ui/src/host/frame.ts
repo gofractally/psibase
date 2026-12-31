@@ -64,11 +64,11 @@ import { accountsOf } from "./accounts-of";
 import { refusedAs } from "./call-as";
 import { blockNumber } from "./floor";
 import { freshFloor, recordFloor } from "./floor-record";
-import { DOCK_APP, serviceFromOrigin, underDock } from "./origin";
+import { type App, DOCK_APP, appOf, serviceFromOrigin, underDock } from "./origin";
 import { hostSet, onePageEach } from "./host-set";
 import { NOT_SHARED, afterFailure, hostWay, madeHere, sharesHost } from "./one-host";
 import { type Acting, type NotConfirmed, actingOf, hostKey, readOf, stackVerdict, toldAs } from "./acting";
-import { viewOf } from "./shell";
+import { markOf, viewOf } from "./shell";
 import { type VaultSaid, sealAnswer, sealWhose } from "./seal";
 import { askTicket, ticketWhose } from "./intro-ticket";
 import { type KeyRow, rootsWhose } from "./publish-roots";
@@ -112,7 +112,8 @@ export type Legacy = {
     /** `answers`: what each action of THAT transaction answered in the block, in its order, where the node's reply said (./answers.ts); absent: not said, or what went out was not this transaction. */
     /** `told`: the role account the plugin that made the transaction was told it runs as; absent: none; null: the app is the auth service of an account on the stack (it acts for the person). */
     /** `checked`: THE DOOR'S ANSWER for this transaction, as this frame's own check just gave it. What a role's send hands the dock is held to it (./roles-handed.ts). */
-    submit(origin: string, user: string, transaction: HostTransaction, told?: string | null, checked?: Checked): Promise<{ block: number; floor: number; answers?: Uint8Array[] }>;
+    /** `id`: the transaction's id (32 bytes) where whoever signed made the transaction itself and says it; absent: not said (the legacy plugin's road; a send that went to the dock in a role). */
+    submit(origin: string, user: string, transaction: HostTransaction, told?: string | null, checked?: Checked): Promise<{ block: number; floor: number; answers?: Uint8Array[]; id?: Uint8Array }>;
     /** Takes up, for `origin`'s app, a sign-in that this frame's own storage does not record yet (see `seeded`). Optional. */
     /** `again`: although it was taken up for this origin before (the app has just been entered as another account: `reread`). */
     /** `behind`: the key store's record of who the app is entered as is behind the sign-in pages' (./entered-as.ts `behind`). */
@@ -262,15 +263,17 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         // the origin the browser gave for the page, and this origin's own
         // stores (the key store's record of who is entered where, the
         // host's record of standing permissions in IndexedDB).
-        const app = serviceFromOrigin(origin);
+        // (The origin's app with its number, made here, where this check reads the origin for itself: ./origin.ts `appOf`.)
+        const app = appOf(serviceFromOrigin(origin));
         if (!app) throw new Error(failure("host", "the page that asked is not an app's"));
         // THE PAGE'S APP FOR THE CHECK: the origin's, as the browser gave it. Only for a channel of the
         // dock's (./shell.ts: this frame made that channel so because the ORIGIN was the dock's, and for
         // no other origin) it is the app that channel is the view of, and the origin's app is said
         // beside it (`shell`): the check then holds the session to the origin's app.
+        // (Whether the origin's app IS the mark's is a compare of numbers: this reading's with the list's.)
         const shell = request.channel.shell;
-        if (shell !== undefined && shell !== app) throw new Error(failure("host", "the page that asked is not the dock's"));
-        const page = shell !== undefined ? request.channel.app : app;
+        if (shell !== undefined && markOf(shell)?.number !== app.number) throw new Error(failure("host", "the page that asked is not the dock's"));
+        const page: App = shell !== undefined ? { name: request.channel.app, number: request.channel.number } : app;
         const transaction: HostTransaction = {
             actions: request.actions,
             confirm: request.confirm,
@@ -278,7 +281,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             ...(request.joined?.length ? { joined: request.joined } : {}),
             opener: request.app,
             ...(request.evidence ? { evidence: request.evidence } : {}),
-            ...(shell !== undefined ? { view: page } : {}),
+            ...(shell !== undefined ? { view: page.name } : {}),
             ...(request.background ? { background: request.background } : {}),
         };
         // SENT IN THE BACKGROUND (host.ts `inBackground`): nobody asked for it, and it is signed through this page.
@@ -302,14 +305,15 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         // (null: the page's app is the auth service of an account on the stack; it acts for the person, and nobody is asked.)
         const asked = [...pages.values()].find((p) => p.channel === request.channel && p.origin === origin);
         const told = asked?.told ?? (asked && acting && acting.person === user && asked.channel.shell === DOCK_APP && acting.auth.includes(asked.channel.app) ? null : undefined);
-        const { block, floor, answers } = await legacy.submit(origin, user, transaction, told, checked);
+        const { block, floor, answers, id } = await legacy.submit(origin, user, transaction, told, checked);
         // The receipt's block is written down for a host that starts in the next moment (this tab
         // reloaded: the host that holds the floor ends with it). A block number and a time, at this
         // origin: no credential, nothing of the page or of the transaction (floor-record.ts).
         recordFloor(storage(), await chainIdPromise, user, { block, floor }, Date.now());
-        // The key store does not say the transaction's id; the node said its block, and what the transaction's actions
-        // answered in it where its reply did (for the host alone: it hands a plugin its own actions' answers).
-        return { id: "", block, floor, answers };
+        // The transaction's id is handed on where whoever signed says it, and is not there otherwise; the node said its
+        // block, and what the transaction's actions answered in it where its reply did (for the host alone: it hands a
+        // plugin its own actions' answers).
+        return { id, block, floor, answers };
     };
     /** This origin's localStorage, where there is one. */
     const storage = () => {
@@ -641,7 +645,15 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             // WHICH APP'S VIEW THE CHANNEL IS: the origin's own app; or, for the dock's page ONLY, the app it
             // names (./shell.ts, which says why that one origin may). A request that names a view from any other
             // origin is refused whole: nothing is opened for it.
-            const viewed = viewOf(app, request.view);
+            // THE ORIGIN'S APP WITH ITS NUMBER, made HERE, where the origin is read (./origin.ts `appOf`), and held by
+            // the channel from then on. A first label that is no account's name has no number: no channel is opened
+            // for it, so no send can come from it.
+            const origin = appOf(app);
+            if (!origin) {
+                console.error(`client host: a page at ${event.origin} is the page of no account: no channel is opened`);
+                return;
+            }
+            const viewed = viewOf(origin, request.view);
             if (!viewed) {
                 console.error(`client host: a page of ${app} named the app it is a view of: refused (only the dock does)`);
                 return;
@@ -652,7 +664,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             const isPage = viewed.shell === undefined || (viewed.shell === DOCK_APP && request.channel !== "dock" && !request.channel.startsWith("dock/"));
             const page: Page = {
                 key,
-                channel: { app: viewed.app, ...(viewed.shell ? { shell: viewed.shell } : {}), ...(isPage ? { page: true } : {}), send: post },
+                channel: { app: viewed.app.name, number: viewed.app.number, ...(viewed.shell ? { shell: viewed.shell } : {}), ...(isPage ? { page: true } : {}), send: post },
                 sessionApp: app,
                 origin: event.origin,
                 window: from,

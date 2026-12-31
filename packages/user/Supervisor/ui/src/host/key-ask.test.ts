@@ -9,6 +9,7 @@ import type { HostCall } from "./broker";
 import { type Channel, ClientHost, type HostDeps } from "./host";
 import { ASKS_AN_HOUR, ASKS_AN_HOUR_OF_ONE, ASK_EVERY_MS, AskBounds, type KeyAskRequest, firstContactOf, keyAskAnswer, keyAskRequest } from "./key-ask";
 import { markKey, MARKS_TABLE, removedMark } from "./publications";
+import { channelOf } from "../test/named";
 
 const turns = () => new Promise((r) => setTimeout(r, 5));
 const FIRST = "03" + "55".repeat(64);
@@ -74,8 +75,8 @@ const made = (options: { user?: string; door?: boolean } = {}) => {
     const ask = async (method: string, args: object, page?: string, from = "key-roots", notification = false) => {
         const id = ++last;
         let root = 0;
-        if (page) inner.open.set((root = ++roots), { channel: { app: page, send: () => undefined } as unknown as Channel, id: 1 });
-        inner.hostCall({ id, from, app: from, origin: page ?? from, root, notification, confirm: false, method, json: JSON.stringify(args) } as unknown as HostCall);
+        if (page) inner.open.set((root = ++roots), { channel: channelOf({ app: page, send: () => undefined }), id: 1 });
+        inner.hostCall({ id, from, app: from, origin: page ?? from, root, notification, method, json: JSON.stringify(args) } as unknown as HostCall);
         await turns();
         const answer = answers.find((a) => a.id === id);
         return answer && { method: answer.method, value: JSON.parse(answer.json) };

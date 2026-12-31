@@ -1,4 +1,4 @@
-//! `testerCutRuns` (`psitest/src/host.rs`): a limit that a service arms for
+//! `testerCutRuns` (`psitest-chain/src/host.rs`): a limit that a service arms for
 //! a run (the host function `setMaxCpuTime`) ends no run of a test chain
 //! until its test asks for that, and ends it once the test has asked.
 //!

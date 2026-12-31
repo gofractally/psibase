@@ -72,7 +72,10 @@
 //!   whose plugin said its standing permission covers the transaction
 //!   (when that is why nobody is asked), and [`HostCall::fuel`], how many
 //!   LEADING actions the broker itself obtained from the fuel app's
-//!   plugin. A plugin can set neither.
+//!   plugin. A plugin can set neither. All of it reaches a host in ONE
+//!   PACKED RECORD, the same bytes on every host ([`SubmitCall`], the
+//!   body of the host call `submit`), and a transaction's result comes
+//!   back by one door ([`Broker::host_applied`]: one packed `Applied`).
 //! - **A standing permission is its plugin's, and nobody else's.** The
 //!   plugin that keeps one decides, each time, whether it covers what is
 //!   asked, from its own saved rows (which it reads and writes through the
@@ -86,9 +89,9 @@ use psibase_client_plugin::envelope::{
     self, Envelope, CANCEL, ERROR, HELD, HOST, LOGIN, NEXT, OK, VAULT, VIEWS,
 };
 use psibase_client_plugin::host::api::args;
-use psibase_client_plugin::host::{app_key, Allowed, AppKey, Evidence, MAX_APP_LABELS};
+use psibase_client_plugin::host::{app_key, Allowed, AppKey, Applied, Evidence, MAX_APP_LABELS};
 use psibase_client_plugin::live::MAX_ITEM_BYTES;
-use psibase_client_plugin::names::AccountNumber;
+use psibase_client_plugin::names::{AccountNumber, MethodNumber};
 use psibase_client_plugin::{failure, kind, CONTRACT, CONTRACT_STREAMS};
 use psio::{JsonText, PsszPack, PsszUnpack};
 use std::collections::{HashMap, VecDeque};
@@ -110,30 +113,50 @@ pub const FUEL_TIMEOUT_MS: u64 = 8_000;
 pub const TOP_UP: &str = "top_up";
 
 /// The host service the broker hands the driver for a transaction: its
-/// body is a packed [`Submit`].
+/// body is a packed [`SubmitCall`], and it is answered by
+/// [`Broker::host_applied`] (or failed by [`Broker::host_fail`]).
 pub const SUBMIT: &str = "submit";
 
+/// Why an `ok` or a `next` for a transaction is refused
+/// ([`Broker::host_reply`]): said to the plugin that submitted, and by a
+/// host's edge to the host.
+pub const SUBMIT_BY_APPLIED: &str =
+    "a transaction is answered by one packed Applied (host_applied), not as another host call is";
+
+/// Why a packed `Applied` for a host call that is no transaction is refused
+/// ([`Broker::host_applied`]).
+const APPLIED_FOR_SUBMIT: &str =
+    "only a transaction is answered by a packed Applied (host_applied): this host call is not one";
+
 /// An action of a transaction, with the service the broker wrote: the app
-/// of the plugin that added it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, JsonText)]
+/// of the plugin that added it. BOTH ARE NUMBERS, the 8 bytes the chain
+/// reads each by: the service's is the adding plugin's app's, kept since
+/// that plugin was added, and the method's is the plugin's own. No name is
+/// turned on the way to a signature. (It has no JSON form: a host reads it
+/// packed, in a [`SubmitCall`].)
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack)]
 pub struct TxAction {
-    pub service: String,
-    pub method: String,
+    pub service: AccountNumber,
+    pub method: MethodNumber,
     pub data: Vec<u8>,
 }
 
 /// A service whose plugin added actions to another app's transaction and
-/// said the user allowed them ([`HostCall::joined`]).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// said the user allowed them ([`HostCall::joined`], [`SubmitCall::joined`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PsszPack, PsszUnpack)]
 pub struct Joined {
-    pub service: String,
-    /// `once` or `standing` (`psibase_client_plugin::host::Allowed::word`);
-    /// `standing` if any of the service's actions was allowed that way.
-    pub how: String,
+    pub service: AccountNumber,
+    /// How, as the plugin sent it and the library numbers it
+    /// (`psibase_client_plugin::host::Allowed`): 1 once, 2 standing;
+    /// standing if any of the service's actions was allowed that way. The
+    /// broker writes no other value, and whoever reads one refuses it
+    /// ([`guarded_refusal`]).
+    pub how: u8,
 }
 
 /// One transaction for the driver to sign and push, as the signed-in user.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, JsonText)]
+/// A host is handed it inside a [`SubmitCall`]. (It has no JSON form.)
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack)]
 pub struct Submit {
     pub actions: Vec<TxAction>,
     /// Evidence the transaction carries (a trailing optional, added
@@ -144,14 +167,14 @@ pub struct Submit {
     /// through ([`Broker::set_allowed_verifiers`]) and checked the bounds;
     /// the host checks the bounds once more before it signs.
     pub evidence: Option<Vec<Evidence>>,
-    /// For each piece of `evidence`, the app whose plugin attached it (a
-    /// trailing optional, added later; as long as `evidence`): the
-    /// plugin's own app for `submit_with`, the attaching plugin's for
-    /// `tx_prove`. The broker's word, as an action's service is: a plugin
-    /// cannot say whose a piece is. The broker let each verify service
-    /// through against THAT app's list; a host that checks again asks for
-    /// that app's.
-    pub evidence_by: Option<Vec<String>>,
+    /// For each piece of `evidence`, the app whose plugin attached it, by
+    /// its number (a trailing optional, added later; as long as
+    /// `evidence`): the plugin's own app for `submit_with`, the attaching
+    /// plugin's for `tx_prove`. The broker's word, as an action's service
+    /// is: a plugin cannot say whose a piece is. The broker let each verify
+    /// service through against THAT app's list; a host that checks again
+    /// asks for that app's.
+    pub evidence_by: Option<Vec<AccountNumber>>,
     /// The positions in `actions` (what leads for fuel is counted) of the
     /// actions the SUBMITTING plugin itself added, in the order it added
     /// them (a trailing optional, added later; gofractally/psibase#3303).
@@ -170,11 +193,93 @@ pub struct Submit {
     pub own: Option<Vec<u32>>,
 }
 
+/// WHAT A HOST IS HANDED FOR A TRANSACTION: the body of the host call
+/// [`SUBMIT`], packed, the same bytes for every host. It is made in one
+/// place (`Broker::submit_call`), when the transaction is handed out, and a
+/// host decides a transaction by this record and by nothing else: every
+/// account in it is a NUMBER the broker kept, no name is turned, and no
+/// member is a plugin's to set but the bytes of its own actions, its own
+/// evidence and the words of `permission`.
+///
+/// `permission` and `under` are trailing optionals, in this order: a plain
+/// send writes neither, and a `submit_under` that crosses nothing writes
+/// the words alone.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack)]
+pub struct SubmitCall {
+    /// The app whose module asked the host: for a transaction always the
+    /// submitting plugin's own, so it is `app`'s number.
+    pub from: AccountNumber,
+    /// The app whose plugin submitted.
+    pub app: AccountNumber,
+    /// The app whose view started the chain of requests the transaction
+    /// belongs to ([`HostCall::origin`]); the plugin's own app where no
+    /// view did.
+    pub origin: AccountNumber,
+    /// The view's request at the root of that chain ([`HostCall::root`]);
+    /// 0: none. The broker's counter: a reader compares it as a whole
+    /// number of 64 bits, and never as a number of less.
+    pub root: u64,
+    /// How many of `submit.actions` lead, added for fuel ([`HostCall::fuel`]).
+    pub fuel: u32,
+    /// The submitting plugin's own app's view asked it for the transaction,
+    /// directly ([`HostCall::asker`] is [`Asker::OwnView`]).
+    pub own_view: bool,
+    /// The user is asked before it is signed ([`HostCall::confirm`]).
+    pub confirm: bool,
+    /// The services whose plugins added actions with their word that the
+    /// user allowed them, when that is why the user is not asked
+    /// ([`HostCall::joined`]). Always there; empty: nobody joined.
+    pub joined: Vec<Joined>,
+    /// The transaction.
+    pub submit: Submit,
+    /// The words of a `submit_under` ([`Broker::permission_of`]): the
+    /// plugin's text, for a person's eyes and for a log. None for every
+    /// other transaction. Nothing is decided by them.
+    pub permission: Option<String>,
+    /// The service whose plugin submitted under a standing permission it
+    /// keeps, when that is why the user is not asked ([`HostCall::under`]).
+    /// There only where `permission` is.
+    pub under: Option<AccountNumber>,
+}
+
+/// A host's answer to [`VERIFIERS`], packed ([`Broker::verifiers_said`]):
+/// which verify services an app's plugin may name in evidence. A record of
+/// one optional member, so that "could not be read" and "none" are two
+/// answers: `list` is None where the host could not read it, and an empty
+/// list where the app has none.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack)]
+pub struct Verifiers {
+    pub list: Option<Vec<AccountNumber>>,
+}
+
+/// A PACKED RECORD A HOST GIVES THE BROKER IS READ STRICTLY: it reads as a
+/// `T`, and the `T` it reads as packs again to the very same bytes. So
+/// each answer has one form: bytes that are another record's, or that say
+/// the same value in another form, are nobody's answer. The words say why.
+fn strict<T>(bytes: &[u8]) -> std::result::Result<T, String>
+where
+    T: psio::pssz::PsszPack<psio::pssz::Pssz> + psio::pssz::PsszUnpack<psio::pssz::Pssz>,
+{
+    let read: T = psio::from_pssz(bytes).map_err(|why| why.to_string())?;
+    if psio::to_pssz(&read) != bytes {
+        return Err("the bytes are not the ones this record packs to".to_string());
+    }
+    Ok(read)
+}
+
+/// The words a module is failed with when its host answered a host call
+/// with what is no result of it.
+fn not_a_result(why: &str) -> String {
+    format!("the host answered what is not a result: {why}")
+}
+
 /// The host call (a notification) by which the broker asks a host that
 /// said it answers ([`Broker::set_host_lists_verifiers`]) which verify
 /// services an app's plugin may name in evidence: its body is the packed
-/// name of the app. The host answers with
-/// [`Broker::set_allowed_verifiers`]; the transaction that needed it waits.
+/// name of the app. The host answers with [`Broker::verifiers_said`] (a
+/// packed [`Verifiers`]) or, where it holds the list as numbers already,
+/// with [`Broker::set_allowed_verifiers`]; the transaction that needed it
+/// waits.
 pub const VERIFIERS: &str = "verifiers";
 
 /// How long a request waits for the user's decision in another app's view.
@@ -372,8 +477,9 @@ struct Tx {
     /// For each action, how its plugin said the user allowed it
     /// (`tx_add_allowed`); None: it did not say. As long as `actions`.
     allowed: Vec<Option<Allowed>>,
-    /// What was attached with `tx_prove`: the app whose plugin attached it, and the piece.
-    evidence: Vec<(String, Evidence)>,
+    /// What was attached with `tx_prove`: the app whose plugin attached it
+    /// (its number), and the piece.
+    evidence: Vec<(AccountNumber, Evidence)>,
     /// For each action, whether THE OPENER'S OWN MODULE added it (`tx_add`
     /// sent by the opener): what [`Submit::own`] is made from. False for
     /// an action another plugin added, whatever service it is stamped
@@ -444,6 +550,11 @@ pub enum Kind {
 
 struct Member {
     app: String,
+    /// The app's NUMBER, made from its name once, when the module is added
+    /// ([`Broker::add_plugin`], [`Broker::add_view`]): what an action is
+    /// stamped with and what every rule of a send compares. A send turns
+    /// no name.
+    number: AccountNumber,
     kind: Kind,
     instance: u64,
     module: Box<dyn ModuleIo>,
@@ -542,6 +653,11 @@ pub struct HostCall {
     /// was submitted.
     pub asker: Asker,
     pub method: String,
+    /// The call's packed arguments. For [`SUBMIT`]: one packed
+    /// [`SubmitCall`], which says everything a host decides a transaction
+    /// by. The members below that are a transaction's (`confirm`, `under`,
+    /// `joined`, `fuel`) are what the broker carries between its own
+    /// steps, and the record holds the same of each.
     pub body: Vec<u8>,
     /// A notification: there is nobody to answer.
     pub notification: bool,
@@ -555,16 +671,17 @@ pub struct HostCall {
     /// false. None for every other transaction, also for a `submit_under`
     /// that would not have been asked about anyway (the plugin's own app's
     /// view, its own service's actions). Never set together with
-    /// `confirm`. It is the broker's word: the plugin's own app, not
-    /// anything the plugin passed.
-    pub under: Option<String>,
+    /// `confirm`. It is the broker's word: the plugin's own app, by the
+    /// number kept for it, not anything the plugin passed.
+    pub under: Option<AccountNumber>,
     /// For [`SUBMIT`]: the services, other than the submitting plugin's
     /// own, whose plugins added actions to this shared transaction with
     /// their word that the user allowed them (`tx_add_allowed`), when THAT
     /// is why the user is not asked. Empty for every other transaction.
     /// Never set together with `confirm` or `under`. It is the broker's
     /// word: each service is the app of the plugin that added the action
-    /// and said so; no plugin can say it for another.
+    /// and said so, by the number kept for it; no plugin can say it for
+    /// another.
     pub joined: Vec<Joined>,
     /// For [`SUBMIT`]: how many LEADING actions of the transaction are
     /// what the broker itself obtained from the fuel app's plugin
@@ -634,6 +751,10 @@ pub struct Counters {
 
 pub struct Broker {
     user: String,
+    /// The user's NUMBER, made from the name once, where the broker starts
+    /// ([`Broker::user_number`]). None: nobody is signed in, or the text is
+    /// no account's; nothing is handed out to be signed then.
+    user_number: Option<AccountNumber>,
     chain: String,
     members: HashMap<String, Member>,
     pending: HashMap<u64, Pending>,
@@ -663,8 +784,10 @@ pub struct Broker {
     /// The app whose plugin is asked, before a transaction is signed,
     /// whether it adds anything to keep the payer's fuel up. The host's
     /// word, by its setting ([`Broker::set_fuel_app`]) or by its answer
-    /// ([`Broker::who_bills_said`]); none: nobody is asked.
-    fuel_app: Option<String>,
+    /// ([`Broker::who_bills_said`]); none: nobody is asked. Its name (its
+    /// plugin's address) and its NUMBER, made from the name once, where the
+    /// host names it: a transaction's services are held against the number.
+    fuel_app: Option<(String, AccountNumber)>,
     /// The host said who that is (an app, or nobody), by either. Until it
     /// has, `fuel_app` being none says nothing of the network; and it
     /// stays so when the app is given up for having no plugin here.
@@ -697,7 +820,7 @@ pub struct Broker {
     shown_roots: std::collections::HashSet<u64>,
     /// For an app, the verify services its plugin may name in evidence:
     /// the HOST's word ([`Broker::set_allowed_verifiers`]). No entry: none.
-    /// Accounts are held by NUMBER ([`names_one_of`]).
+    /// Accounts are held by NUMBER, and a piece's is compared as one.
     allowed_verifiers: HashMap<String, Vec<AccountNumber>>,
     /// The host answers [`VERIFIERS`].
     host_lists_verifiers: bool,
@@ -705,7 +828,7 @@ pub struct Broker {
     verifier_parked: Vec<(HostCall, u64, Option<u64>)>,
     /// For a transaction with evidence on its way to the driver, by its
     /// call: who attached each piece ([`Submit::evidence_by`]).
-    evidence_by: HashMap<u64, Vec<String>>,
+    evidence_by: HashMap<u64, Vec<AccountNumber>>,
     /// For a transaction a plugin sent by `submit_under`, by its call: the
     /// words it said it is sent under ([`Broker::permission_of`]). Kept
     /// while the call is open.
@@ -723,6 +846,7 @@ impl Broker {
     pub fn new(user: &str, chain: &str) -> Broker {
         Broker {
             user: user.to_string(),
+            user_number: AccountNumber::from_text(user),
             chain: chain.to_string(),
             members: HashMap::new(),
             pending: HashMap::new(),
@@ -769,6 +893,14 @@ impl Broker {
         &self.user
     }
 
+    /// The signed-in user's number: who sends what is signed. Made from
+    /// the name where the broker started, and by nothing after. None:
+    /// nobody is signed in, or the name the broker was started with is no
+    /// account's; no transaction is handed out then.
+    pub fn user_number(&self) -> Option<AccountNumber> {
+        self.user_number
+    }
+
     pub fn set_loader(&mut self, loader: Loader) {
         self.loader = Some(loader);
     }
@@ -803,14 +935,33 @@ impl Broker {
     /// once, and nobody is asked for fuel again (the log says so once).
     /// Not asked for the fuel app's own transactions, nor for one that
     /// already has an action of its service.
+    /// THE APP'S NUMBER IS MADE HERE, once: text that is no account's has
+    /// none, and names nobody (the log says so).
     pub fn set_fuel_app(&mut self, app: &str) {
-        self.fuel_app = Some(app.to_string()).filter(|app| !app.is_empty());
+        self.fuel_app = self.fuel_named(app);
         self.fuel_said = true;
         self.release_who_bills(true);
     }
 
     pub fn fuel_app(&self) -> Option<&str> {
-        self.fuel_app.as_deref()
+        self.fuel_app.as_ref().map(|(app, _)| app.as_str())
+    }
+
+    /// The fuel app as it is kept: the name the host gave, and its number.
+    /// None for the empty name (nobody bills here) and for text that is no
+    /// account's: no service can be held against it, so it keeps nobody's
+    /// fuel up, and the log says so.
+    fn fuel_named(&mut self, app: &str) -> Option<(String, AccountNumber)> {
+        if app.is_empty() {
+            return None;
+        }
+        let number = AccountNumber::from_text(app);
+        if number.is_none() {
+            self.log.push(format!(
+                "fuel is not kept up: {app:?} is not an account's name, so no app keeps it up"
+            ));
+        }
+        number.map(|number| (app.to_string(), number))
     }
 
     /// The host can say who bills on this network (it reads the chain's
@@ -837,7 +988,7 @@ impl Broker {
             return self.who_bills_not_said();
         }
         if !self.fuel_said {
-            self.fuel_app = Some(app.to_string()).filter(|app| !app.is_empty());
+            self.fuel_app = self.fuel_named(app);
             self.fuel_said = true;
         }
         self.release_who_bills(true);
@@ -1020,8 +1171,8 @@ impl Broker {
     /// it calls) was added, or cannot be (`false`: nobody is asked for
     /// fuel again in this session). The transactions that waited go on.
     pub fn fuel_loaded(&mut self, added: bool) {
-        if !added || !self.fuel_app.as_ref().map_or(false, |fuel| self.has(fuel)) {
-            if let Some(fuel) = self.fuel_app.take() {
+        if !added || !self.fuel_app().map_or(false, |fuel| self.has(fuel)) {
+            if let Some((fuel, _)) = self.fuel_app.take() {
                 self.log.push(format!(
                     "fuel is not kept up: the fuel app {fuel} has no client plugin here"
                 ));
@@ -1117,6 +1268,29 @@ impl Broker {
         self.allowed_verifiers.remove(app);
     }
 
+    /// The host's answer to [`VERIFIERS`] for `app`, as the bytes it gave:
+    /// one packed [`Verifiers`], read strictly (`strict`). A list, the
+    /// empty one too, is kept for the app
+    /// ([`Broker::set_allowed_verifiers`]). COULD NOT BE READ is three
+    /// things and one answer: the host's own word for it (`list` is None),
+    /// bytes that are not that record, and an `app` that is no account's
+    /// name. Then what waited for the list is refused, as by an empty one,
+    /// and nothing is kept, so that the host is asked again by the next
+    /// transaction with evidence. No name is turned: the list is numbers.
+    pub fn verifiers_said(&mut self, app: &str, packed: &[u8]) {
+        let list = Some(app)
+            .filter(|app| valid_app(app))
+            .and_then(|_| strict::<Verifiers>(packed).ok())
+            .and_then(|said| said.list);
+        match list {
+            Some(list) => self.set_allowed_verifiers(app, list),
+            None => {
+                self.set_allowed_verifiers(app, Vec::new());
+                self.forget_allowed_verifiers(app);
+            }
+        }
+    }
+
     /// The host answers [`VERIFIERS`]: a transaction with evidence whose
     /// app has no list yet WAITS while the host is asked, once, instead of
     /// being refused. A host that does not say so is never asked.
@@ -1156,35 +1330,54 @@ impl Broker {
     /// `app` or `app/view`: a plugin registered under a name of a view's
     /// form would be taken for a view.)
     pub fn add_plugin(&mut self, app: &str, module: Box<dyn ModuleIo>) -> bool {
-        if !self.named(app) {
+        let Some(number) = self.named(app) else {
             return false;
-        }
-        self.add(app.to_string(), app, Kind::Plugin, module);
+        };
+        self.add(app.to_string(), app, number, Kind::Plugin, module);
         true
     }
 
     /// Starts an app's view. `false`: `app` is not an account's name and
     /// nothing was started.
     pub fn add_view(&mut self, app: &str, module: Box<dyn ModuleIo>) -> bool {
-        if !self.named(app) {
+        let Some(number) = self.named(app) else {
             return false;
-        }
-        self.add(envelope::view_address(app), app, Kind::View, module);
+        };
+        self.add(envelope::view_address(app), app, number, Kind::View, module);
         true
     }
 
-    fn named(&mut self, app: &str) -> bool {
-        let valid = valid_app(app);
-        if !valid {
+    /// THE APP'S NUMBER IS MADE HERE, once, from the name a module is
+    /// added under, and kept with the module ([`Member::number`]). None:
+    /// `app` is not an account's name, so no number is made, nothing is
+    /// started, and the log says so.
+    fn named(&mut self, app: &str) -> Option<AccountNumber> {
+        let number = Some(app)
+            .filter(|app| valid_app(app))
+            .and_then(AccountNumber::from_text);
+        if number.is_none() {
             self.counters.refused += 1;
             self.log.push(format!(
                 "{app:?} is not an account's name: no module is started under it"
             ));
         }
-        valid
+        number
     }
 
-    fn add(&mut self, address: String, app: &str, kind: Kind, module: Box<dyn ModuleIo>) {
+    /// The number kept for the app of the module at `address`; none: no
+    /// module was ever added there. A table read: no name is turned.
+    fn number_of(&self, address: &str) -> Option<AccountNumber> {
+        self.members.get(address).map(|member| member.number)
+    }
+
+    fn add(
+        &mut self,
+        address: String,
+        app: &str,
+        number: AccountNumber,
+        kind: Kind,
+        module: Box<dyn ModuleIo>,
+    ) {
         self.end_instance(
             &address,
             &failure(kind::INSTANCE_ENDED, "the module was started again"),
@@ -1196,6 +1389,7 @@ impl Broker {
             address.clone(),
             Member {
                 app: app.to_string(),
+                number,
                 kind,
                 instance,
                 module,
@@ -1410,12 +1604,68 @@ impl Broker {
     }
 
     /// Answers a host call: `method` is `ok`, `error` or `next` (more follow).
+    ///
+    /// NOT A TRANSACTION'S: the result of a call handed out as [`SUBMIT`]
+    /// comes by one door, [`Broker::host_applied`], on every host. An `ok`
+    /// or a `next` for one is refused here: the plugin that submitted is
+    /// failed in words, and nothing the host passed reaches it. (An error
+    /// for one is an error, by this door or by [`Broker::host_fail`].)
     pub fn host_reply(&mut self, id: u64, method: &str, body: Vec<u8>) {
+        if method != ERROR && self.handed_out_as_submit(id) {
+            self.counters.refused += 1;
+            return self.host_fail(id, &not_a_result(SUBMIT_BY_APPLIED));
+        }
         self.reply(HOST, id, method, body);
     }
 
     pub fn host_fail(&mut self, id: u64, why: &str) {
         self.reply(HOST, id, ERROR, psio::to_pssz(&why.to_string()));
+    }
+
+    /// The host call `id` is open and was handed out as a transaction.
+    fn handed_out_as_submit(&self, id: u64) -> bool {
+        self.submits.contains_key(&id) && self.pending.contains_key(&id)
+    }
+
+    /// THE ANSWER TO A TRANSACTION, on every host: `applied` is one packed
+    /// `psibase_client_plugin::host::Applied`, read strictly (`strict`). It
+    /// is handed to the plugin that submitted as the host gave it, byte
+    /// for byte.
+    ///   - `id` is no open host call: nothing is delivered (an answer that
+    ///     came late is counted, as any is), and that is no error;
+    ///   - `id` is an open host call that was not handed out as a
+    ///     transaction, or the bytes are not that record: the module that
+    ///     asked is failed in words, and the words are the error here,
+    ///     for the host's own log.
+    pub fn host_applied(&mut self, id: u64, applied: Vec<u8>) -> std::result::Result<(), String> {
+        match self.pending.get(&id) {
+            None => {
+                self.counters.stale_replies += 1;
+                return Ok(());
+            }
+            Some(open) if open.callee != HOST => {
+                // Not a call to the host: not the host's to answer.
+                self.counters.refused += 1;
+                return Ok(());
+            }
+            Some(_) => {}
+        }
+        let read = if self.handed_out_as_submit(id) {
+            strict::<Applied>(&applied).map(|_| ())
+        } else {
+            Err(APPLIED_FOR_SUBMIT.to_string())
+        };
+        match read {
+            Ok(()) => {
+                self.reply(HOST, id, OK, applied);
+                Ok(())
+            }
+            Err(why) => {
+                self.counters.refused += 1;
+                self.host_fail(id, &not_a_result(&why));
+                Err(why)
+            }
+        }
     }
 
     /// Whether a host call is still wanted (its asker has not ended).
@@ -1457,7 +1707,8 @@ impl Broker {
         }
         // One more answer from a MODULE, with more to follow (the host's
         // own services answer as they did): carried only from a module of
-        // contract 2 and only to one, an item of at most
+        // the contract that carries streams ([`CONTRACT_STREAMS`]) and only
+        // to one, an item of at most
         // [`MAX_ITEM_BYTES`]. What is not carried ends the request, in
         // words. The time a request has is for its FIRST answer: once an
         // item was carried the request is timed no more (a live query whose
@@ -1843,6 +2094,25 @@ impl Broker {
             if matches!(call.method.as_str(), KEY_ASK | KEY_ANSWER | KEY_ANSWER_OPEN) {
                 return self.key_ask_call(call);
             }
+            // THE HOST CALL `submit` IS THE BROKER'S OWN: what it hands a
+            // host for a transaction a plugin sent, with a body the broker
+            // made. A module's own call by that name is never handed on (a
+            // plugin's is a transaction, above; what comes here is a
+            // view's, with a body the view wrote): a host reads who sends
+            // and what from that body, and only the broker writes it.
+            if call.method == SUBMIT {
+                self.counters.refused += 1;
+                if !call.notification {
+                    self.fail(
+                        call.id,
+                        &failure(
+                            kind::HOST,
+                            format!("{SUBMIT}: a transaction is sent by an app's plugin: a view asks its plugin for it"),
+                        ),
+                    );
+                }
+                return;
+            }
             self.host_calls.push(call);
             return;
         }
@@ -1940,7 +2210,16 @@ impl Broker {
             };
             match loaded {
                 Ok(module) => {
-                    self.add_plugin(&to, module);
+                    // (Not added: no number could be made for the name. The
+                    // caller is answered, in the words of the check above.)
+                    if !self.add_plugin(&to, module) {
+                        return self.refuse(
+                            sender,
+                            instance,
+                            &envelope,
+                            &format!("{to:?} is not an account's name"),
+                        );
+                    }
                 }
                 Err(error) => {
                     return self.refuse(sender, instance, &envelope, &format!("{error:#}"))
@@ -2272,13 +2551,24 @@ impl Broker {
     ) -> std::result::Result<Option<Vec<u8>>, String> {
         let bad = |e: psio::pssz::PsszError| format!("{}: bad arguments: {e}", call.method);
         const GONE: &str = "no such transaction (it ends with the request it was opened for)";
+        // THE SENDING PLUGIN'S APP, by the number kept since the plugin was
+        // added: what its actions and its evidence are stamped with and what
+        // every rule below compares. No name is turned on a send. (A module
+        // that sends is one that was added, so the number is there.)
+        let Some(app) = self.number_of(&call.from) else {
+            self.counters.refused += 1;
+            return Err(format!(
+                "{}: no module was added as {}: nothing is taken from it",
+                call.method, call.from
+            ));
+        };
         match call.method.as_str() {
             "submit" => {
                 let a: args::submit = psio::from_pssz(&call.body).map_err(bad)?;
                 let actions =
-                    stamp(&call.app, a.actions).inspect_err(|_| self.counters.refused += 1)?;
+                    stamp(app, &call.app, a.actions).inspect_err(|_| self.counters.refused += 1)?;
                 let own = all_own(&actions);
-                self.hand_to_driver(call, actions, own, false, Vec::new())
+                self.hand_to_driver(call, app, actions, own, false, Vec::new())
             }
             "submit_with" => {
                 // Evidence: claims and their proofs, on a transaction of
@@ -2290,13 +2580,11 @@ impl Broker {
                     return Err(why);
                 }
                 for piece in &a.evidence {
-                    if !valid_verifier(&piece.verify_service) {
+                    if !valid_verifier(piece.verify_service, app) {
                         self.counters.refused += 1;
-                        return Err(not_named(&piece.verify_service));
+                        return Err(not_named(piece.verify_service));
                     }
-                    if psibase_client_plugin::host::KEY_VERIFIERS
-                        .contains(&piece.verify_service.as_str())
-                    {
+                    if psibase_client_plugin::host::KEY_VERIFIERS.contains(&piece.verify_service) {
                         self.counters.refused += 1;
                         return Err(format!(
                             "{} checks the signatures of accounts: no evidence names it",
@@ -2305,9 +2593,9 @@ impl Broker {
                     }
                     // A validator is named only by its own app's plugin,
                     // whatever a host listed.
-                    if anothers_validator(&piece.verify_service, &call.app) {
+                    if anothers_validator(piece.verify_service, app) {
                         self.counters.refused += 1;
-                        return Err(not_listed(&piece.verify_service, &call.app));
+                        return Err(not_listed(piece.verify_service, &call.app));
                     }
                 }
                 if !a.evidence.is_empty() {
@@ -2360,19 +2648,19 @@ impl Broker {
                     if let Some(piece) = a
                         .evidence
                         .iter()
-                        .find(|piece| !names_one_of(&piece.verify_service, allowed))
+                        .find(|piece| !allowed.contains(&piece.verify_service))
                     {
                         self.counters.refused += 1;
-                        return Err(not_listed(&piece.verify_service, &call.app));
+                        return Err(not_listed(piece.verify_service, &call.app));
                     }
                 }
                 let actions =
-                    stamp(&call.app, a.actions).inspect_err(|_| self.counters.refused += 1)?;
+                    stamp(app, &call.app, a.actions).inspect_err(|_| self.counters.refused += 1)?;
                 // Every piece is this plugin's own.
-                let (id, by) = (call.id, vec![call.app.clone(); a.evidence.len()]);
+                let (id, by) = (call.id, vec![app; a.evidence.len()]);
                 self.evidence_by.insert(id, by);
                 let own = all_own(&actions);
-                let handed = self.hand_to_driver(call, actions, own, false, a.evidence);
+                let handed = self.hand_to_driver(call, app, actions, own, false, a.evidence);
                 if handed.is_err() {
                     self.evidence_by.remove(&id);
                 }
@@ -2389,14 +2677,14 @@ impl Broker {
                     call.app, a.permission
                 ));
                 let actions =
-                    stamp(&call.app, a.actions).inspect_err(|_| self.counters.refused += 1)?;
+                    stamp(app, &call.app, a.actions).inspect_err(|_| self.counters.refused += 1)?;
                 // The words, for the host ([`Broker::permission_of`]): the
                 // plugin's text, by the call the transaction is handed out
                 // as. Nothing here decides by them. (Those of a transaction
                 // that is refused here go with its call: `pump`.)
                 self.permissions.insert(call.id, a.permission);
                 let own = all_own(&actions);
-                self.hand_to_driver(call, actions, own, true, Vec::new())
+                self.hand_to_driver(call, app, actions, own, true, Vec::new())
             }
             "tx_open" => {
                 self.next_id += 1;
@@ -2441,7 +2729,7 @@ impl Broker {
                     );
                 }
                 let stamped =
-                    stamp(&call.app, a.actions).inspect_err(|_| self.counters.refused += 1)?;
+                    stamp(app, &call.app, a.actions).inspect_err(|_| self.counters.refused += 1)?;
                 let tx = self.txs.get_mut(&a.handle).unwrap();
                 if tx.actions.len() + stamped.len() > MAX_ACTIONS {
                     return Err(format!("a transaction has at most {MAX_ACTIONS} actions"));
@@ -2499,14 +2787,15 @@ impl Broker {
                             .to_string(),
                     );
                 }
+                // (For the log: each method by the text of its number.)
                 let said = a
                     .actions
                     .iter()
-                    .map(|action| action.method.as_str())
+                    .map(|action| action.method.to_string())
                     .collect::<Vec<_>>()
                     .join(" + ");
                 let stamped =
-                    stamp(&call.app, a.actions).inspect_err(|_| self.counters.refused += 1)?;
+                    stamp(app, &call.app, a.actions).inspect_err(|_| self.counters.refused += 1)?;
                 let tx = self.txs.get_mut(&a.handle).unwrap();
                 if tx.actions.len() + stamped.len() > MAX_ACTIONS {
                     return Err(format!("a transaction has at most {MAX_ACTIONS} actions"));
@@ -2555,13 +2844,11 @@ impl Broker {
                     return Ok(Some(Vec::new()));
                 }
                 for piece in &a.evidence {
-                    if !valid_verifier(&piece.verify_service) {
+                    if !valid_verifier(piece.verify_service, app) {
                         self.counters.refused += 1;
-                        return Err(not_named(&piece.verify_service));
+                        return Err(not_named(piece.verify_service));
                     }
-                    if psibase_client_plugin::host::KEY_VERIFIERS
-                        .contains(&piece.verify_service.as_str())
-                    {
+                    if psibase_client_plugin::host::KEY_VERIFIERS.contains(&piece.verify_service) {
                         self.counters.refused += 1;
                         return Err(format!(
                             "{} checks the signatures of accounts: no evidence names it",
@@ -2570,9 +2857,9 @@ impl Broker {
                     }
                     // A validator is named only by its own app's plugin,
                     // whatever a host listed.
-                    if anothers_validator(&piece.verify_service, &call.app) {
+                    if anothers_validator(piece.verify_service, app) {
                         self.counters.refused += 1;
-                        return Err(not_listed(&piece.verify_service, &call.app));
+                        return Err(not_listed(piece.verify_service, &call.app));
                     }
                 }
                 // The bounds, over what is attached already and this.
@@ -2623,17 +2910,16 @@ impl Broker {
                 if let Some(piece) = a
                     .evidence
                     .iter()
-                    .find(|piece| !names_one_of(&piece.verify_service, listed))
+                    .find(|piece| !listed.contains(&piece.verify_service))
                 {
                     self.counters.refused += 1;
-                    return Err(not_listed(&piece.verify_service, &call.app));
+                    return Err(not_listed(piece.verify_service, &call.app));
                 }
-                let by = call.app.clone();
                 self.txs
                     .get_mut(&a.handle)
                     .unwrap()
                     .evidence
-                    .extend(a.evidence.into_iter().map(|piece| (by.clone(), piece)));
+                    .extend(a.evidence.into_iter().map(|piece| (app, piece)));
                 Ok(Some(Vec::new()))
             }
             "tx_submit" | "tx_drop" => {
@@ -2653,7 +2939,8 @@ impl Broker {
                 if call.method == "tx_drop" {
                     return Ok(Some(Vec::new()));
                 }
-                let (by, evidence): (Vec<String>, Vec<Evidence>) = tx.evidence.into_iter().unzip();
+                let (by, evidence): (Vec<AccountNumber>, Vec<Evidence>) =
+                    tx.evidence.into_iter().unzip();
                 let id = call.id;
                 if !evidence.is_empty() {
                     self.evidence_by.insert(id, by);
@@ -2669,7 +2956,7 @@ impl Broker {
                     .actions
                     .iter()
                     .zip(&tx.allowed)
-                    .filter(|(action, _)| owner_of(&action.service) != call.app)
+                    .filter(|(action, _)| owner_of(action.service) != app)
                     .collect();
                 if tx.allowed.len() == tx.actions.len()
                     && others.iter().all(|(_, how)| how.is_some())
@@ -2678,13 +2965,13 @@ impl Broker {
                         let how = how.unwrap();
                         // (WHO JOINED is the app whose plugin said the word: for an action of
                         // a service that names a front, its front.)
-                        let owner = owner_of(&action.service);
+                        let owner = owner_of(action.service);
                         match call.joined.iter_mut().find(|j| j.service == owner) {
-                            Some(j) if how == Allowed::Standing => j.how = how.word().to_string(),
+                            Some(j) if how == Allowed::Standing => j.how = how as u8,
                             Some(_) => {}
                             None => call.joined.push(Joined {
-                                service: owner.to_string(),
-                                how: how.word().to_string(),
+                                service: owner,
+                                how: how as u8,
                             }),
                         }
                     }
@@ -2696,7 +2983,7 @@ impl Broker {
                     .filter(|(_, by_opener)| **by_opener)
                     .map(|(at, _)| at)
                     .collect();
-                let handed = self.hand_to_driver(call, tx.actions, own, false, evidence);
+                let handed = self.hand_to_driver(call, app, tx.actions, own, false, evidence);
                 if handed.is_err() {
                     self.evidence_by.remove(&id);
                 }
@@ -2709,11 +2996,13 @@ impl Broker {
         }
     }
 
-    /// `own`: the positions in `actions` of the submitting plugin's own
-    /// adds ([`Submit::own`]).
+    /// `app`: the submitting plugin's app, by its kept number. `own`: the
+    /// positions in `actions` of the submitting plugin's own adds
+    /// ([`Submit::own`]).
     fn hand_to_driver(
         &mut self,
         mut call: HostCall,
+        app: AccountNumber,
         actions: Vec<TxAction>,
         own: Vec<u32>,
         approved_before: bool,
@@ -2725,6 +3014,15 @@ impl Broker {
         if self.user.is_empty() {
             return Err(failure(kind::NOT_SIGNED_IN, "sign in first"));
         }
+        // WHO SENDS IS A NUMBER, made where the broker started. A name it
+        // was started with that is no account's has none: nothing is
+        // handed out to be signed as nobody.
+        if self.user_number.is_none() {
+            return Err(format!(
+                "{:?} is not an account's name: nothing is signed for it",
+                self.user
+            ));
+        }
         if actions.is_empty() {
             return Err("a transaction has actions".to_string());
         }
@@ -2734,7 +3032,7 @@ impl Broker {
         // Whether the user is asked is decided by what was asked for,
         // before anything is added for fuel.
         let own_view_asked = call.asker == Asker::OwnView;
-        let crosses = must_confirm(own_view_asked, &call.app, &actions);
+        let crosses = must_confirm(own_view_asked, app, &actions);
         // A SHARED TRANSACTION WHOSE OTHER APPS' ACTIONS ARE ALL ALLOWED BY
         // THEIR OWN PLUGINS (`call.joined`, set by `tx_submit` and by nothing
         // else): not asked about, but only when the submitting plugin's own
@@ -2773,17 +3071,17 @@ impl Broker {
             // named. (With evidence too, the refusal above is the one
             // answered. A transaction that is NOT asked about is not this
             // rule's: [`guarded_refusal`].)
-            if let Some(action) = actions.iter().find(|action| guarded(&action.service)) {
+            if let Some(action) = actions.iter().find(|action| guarded(action.service)) {
                 self.counters.refused += 1;
                 return Err(format!(
                     "an action of {} is never signed on a confirmation: it is approved in a page of {}",
                     action.service,
-                    owner_of(&action.service)
+                    owner_of(action.service)
                 ));
             }
         }
         // Said to the host only when the permission is WHY nobody is asked.
-        call.under = (approved_before && crosses).then(|| call.app.clone());
+        call.under = (approved_before && crosses).then_some(app);
         call.fuel = 0;
         if let Some(wait) = self.ask_for_fuel(call, actions, own, confirm, evidence) {
             self.hand_out(
@@ -2815,14 +3113,61 @@ impl Broker {
             .remove(&call.id)
             .filter(|by| !evidence.is_empty() && by.len() == evidence.len());
         // (Evidence with nobody who attached it is handed on as that: the host refuses it.)
-        call.body = psio::to_pssz(&Submit {
+        let submit = Submit {
             actions,
             evidence: Some(evidence).filter(|e| !e.is_empty()),
             evidence_by: by,
             own: Some(own),
-        });
-        self.submits.insert(call.id, false);
-        self.host_calls.push(call);
+        };
+        match self.submit_call(&call, submit) {
+            Ok(record) => {
+                call.body = psio::to_pssz(&record);
+                self.submits.insert(call.id, false);
+                self.host_calls.push(call);
+            }
+            Err(why) => {
+                // No host is handed a transaction without its record: the
+                // plugin that submitted is told why, and that is all.
+                self.counters.refused += 1;
+                self.host_fail(call.id, &why);
+            }
+        }
+    }
+
+    /// THE ONE PLACE THE RECORD OF A TRANSACTION IS MADE ([`SubmitCall`]):
+    /// from the call's own fields as the broker's steps left them, from the
+    /// numbers kept for the apps it names ([`Broker::number_of`]: a table
+    /// read, no name is turned) and from the words kept for a
+    /// `submit_under`. Every host reads these bytes, and each member a host
+    /// decides by is the member the broker's own steps decided by.
+    ///
+    /// An app with no kept number is a refusal in words. (None is known to
+    /// come here: the module that submits was added, and so was the plugin
+    /// of the app whose view began the chain, before anything was
+    /// delivered to it; a number once kept is never dropped.)
+    fn submit_call(
+        &self,
+        call: &HostCall,
+        submit: Submit,
+    ) -> std::result::Result<SubmitCall, String> {
+        let kept = |address: &str| {
+            self.number_of(address).ok_or_else(|| {
+                format!("{SUBMIT}: no module was added as {address}: no number is kept for it, and nothing is handed out to be signed")
+            })
+        };
+        Ok(SubmitCall {
+            from: kept(&call.from)?,
+            app: kept(&call.app)?,
+            origin: kept(&call.origin)?,
+            root: call.root,
+            fuel: call.fuel,
+            own_view: call.asker == Asker::OwnView,
+            confirm: call.confirm,
+            joined: call.joined.clone(),
+            submit,
+            permission: self.permissions.get(&call.id).cloned(),
+            under: call.under,
+        })
     }
 
     /// Asks the fuel app's plugin what it adds to this transaction. `None`:
@@ -2872,11 +3217,13 @@ impl Broker {
             self.who_bills_parked.push(wait);
             return None;
         }
-        let Some(fuel) = self.fuel_app.clone() else {
+        let Some((fuel, fuel_number)) = self.fuel_app.clone() else {
             return Some(wait);
         };
+        // (Whose transaction: by its plugin's address. Whose action: by the
+        // number it is stamped with, against the fuel app's kept number.)
         if wait.call.app == fuel
-            || wait.actions.iter().any(|a| a.service == fuel)
+            || wait.actions.iter().any(|a| a.service == fuel_number)
             || wait.actions.len() + 2 > MAX_ACTIONS
         {
             return Some(wait);
@@ -3003,7 +3350,7 @@ impl Broker {
             .unwrap_or_default();
         let mut actions = wait.actions;
         if ok && !added.is_empty() && added.len() + actions.len() <= MAX_ACTIONS {
-            if let Some(action) = added.iter().find(|action| guarded(&action.service)) {
+            if let Some(action) = added.iter().find(|action| guarded(action.service)) {
                 // WHAT LEADS HOLDS NO ACTION OF AN ACCOUNT-CONTROL SERVICE
                 // ([`guarded`]; a service that names a front is judged as
                 // its front). Such an action is approved in a page of its
@@ -3045,8 +3392,8 @@ impl Broker {
             // It answered, and what it said is that it keeps nobody's fuel
             // up: nobody is asked again in this broker's life. Said once
             // (a second transaction that waited on it finds it given up).
-            if asked.is_some() && self.fuel_app == asked {
-                if let Some(fuel) = self.fuel_app.take() {
+            if asked.is_some() && self.fuel_app() == asked.as_deref() {
+                if let Some((fuel, _)) = self.fuel_app.take() {
                     self.log.push(format!(
                         "fuel is not kept up: the fuel app {fuel}'s client plugin has no {TOP_UP}"
                     ));
@@ -3674,12 +4021,26 @@ fn not_its_own_views(call: &HostCall, what: &str) -> String {
     )
 }
 
-/// Whether the account a plugin NAMED (`name`: an account's name, as
-/// `verify_service` in a piece of evidence) is one of `accounts`. By
-/// number: the host's list is of numbers, as the chain gives them, and the
-/// text of a hashed account's number (`#...`) is not the account's name.
-fn names_one_of(name: &str, accounts: &[AccountNumber]) -> bool {
-    AccountNumber::from_text(name).is_some_and(|account| accounts.contains(&account))
+/// THE NAME AN ACCOUNT'S NUMBER SPELLS, and the one place a rule turns a
+/// number to text. None where the number spells no name: the null account,
+/// a number made by hashing a name too long for the code, and a number that
+/// is no name's code (each has only the `#` text of the number, which is
+/// not what the account is called). A numbered account of a service spells
+/// its primary's name, `+` and its number.
+///
+/// WHERE A RULE NEEDS AN ACCOUNT'S NAME AND ITS NUMBER DOES NOT SPELL IT,
+/// THE ANSWER IS THE REFUSING ONE, on every host: such an account is an
+/// account-control service ([`guarded`]), and it is no app's name
+/// ([`names_an_app`]).
+fn spelled(account: AccountNumber) -> Option<String> {
+    let text = account.text();
+    (!text.is_empty() && !text.starts_with('#')).then_some(text)
+}
+
+/// Whether `account`'s number spells AN APP'S NAME ([`valid_app`]). Not
+/// where it spells none ([`spelled`]).
+fn names_an_app(account: AccountNumber) -> bool {
+    spelled(account).is_some_and(|name| valid_app(&name))
 }
 
 /// Whether `name` can be an app: a psibase account name, by a rule at
@@ -3715,13 +4076,25 @@ pub fn valid_app(name: &str) -> bool {
 /// (`account_number_from_str`, rust/psibase_names/src/account_number.rs).
 pub const VALIDATOR_SUFFIX: &str = "+255";
 
-/// Whether `name` can be WHAT A PIECE OF EVIDENCE NAMES as its verify
-/// service (gofractally/psibase#2954): an app's name ([`valid_app`]), or
-/// an app's name followed by exactly [`VALIDATOR_SUFFIX`], the app's
-/// validator. No other sub-account of an app, and no other spelling of
-/// this one (a leading zero, a space, upper case, a second `+`).
+/// The same as a number: the sub-account an app's validator is.
+const VALIDATOR_SUB: u8 = 255;
+
+/// Whether `named` can be WHAT A PIECE OF EVIDENCE NAMES as its verify
+/// service (gofractally/psibase#2954), in a piece the plugin of `app`
+/// attached. By number, and the whole rule is written here:
+///   - it is not the null account;
+///   - it is a primary account or a primary's sub-account
+///     [`VALIDATOR_SUB`] (its validator), and no other sub-account;
+///   - and its primary is (a) `app` itself, the number kept for the
+///     attaching plugin's app, or (b) a number that spells an app's name
+///     ([`names_an_app`]).
+/// In (a) nothing is asked of the number: it was made from the address the
+/// plugin was added under, which is an app's name ([`valid_app`]), and the
+/// comparison is of two numbers. So an app names its own account and its
+/// own validator whatever its name is. In (b) the rule needs the name, and
+/// a number that spells none ([`spelled`]) is refused, listed or not.
 ///
-/// This is only what the TEXT may be. WHOSE validator a plugin may name
+/// This is only what the ACCOUNT may be. WHOSE validator a plugin may name
 /// is its own app's and no other's, whatever a host listed
 /// ([`anothers_validator`]); WHETHER that account is one is the host's
 /// word ([`Broker::set_allowed_verifiers`]: it exists and holds code the
@@ -3729,8 +4102,11 @@ pub const VALIDATOR_SUFFIX: &str = "+255";
 /// verifier is refused whatever is listed. [`valid_app`] is unchanged by
 /// it: an app's name, an address and what a host fetches for are never a
 /// sub-account.
-pub fn valid_verifier(name: &str) -> bool {
-    valid_app(name) || name.strip_suffix(VALIDATOR_SUFFIX).is_some_and(valid_app)
+pub fn valid_verifier(named: AccountNumber, app: AccountNumber) -> bool {
+    let primary = named.base();
+    primary.value != 0
+        && matches!(named.subaccount().0, 0 | VALIDATOR_SUB)
+        && (primary == app || names_an_app(primary))
 }
 
 /// Whether `named` (what a piece names: [`valid_verifier`]) is a
@@ -3740,23 +4116,23 @@ pub fn valid_verifier(name: &str) -> bool {
 /// authorises that sub-account's code (`accounts.preapproveAcc`,
 /// `setcode.authCode`), so `app+255` is `app`'s own word about its claims;
 /// another app's is not, though one package installed both.
-fn anothers_validator(named: &str, app: &str) -> bool {
-    named
-        .strip_suffix(VALIDATOR_SUFFIX)
-        .is_some_and(|of| AccountNumber::from_text(of) != AccountNumber::from_text(app))
+fn anothers_validator(named: AccountNumber, app: AccountNumber) -> bool {
+    named.subaccount().0 == VALIDATOR_SUB && named.base() != app
 }
 
 /// Why a piece of evidence is refused whose `verify_service` is `named`
-/// and is not what a piece may name ([`valid_verifier`]).
-fn not_named(named: &str) -> String {
+/// and is not what a piece may name ([`valid_verifier`]). The account is
+/// said by the text of its number.
+fn not_named(named: AccountNumber) -> String {
     format!(
-        "{named:?} is not what a piece of evidence may name: an app's name, or an app's name and +255 (its validator)"
+        "{:?} is not what a piece of evidence may name: an app's name, or an app's name and +255 (its validator)",
+        named.text()
     )
 }
 
 /// Why a piece of evidence is refused whose `verify_service`, `named`,
 /// the host did not list for `app`.
-fn not_listed(named: &str, app: &str) -> String {
+fn not_listed(named: AccountNumber, app: &str) -> String {
     format!(
         "{named} is not a verify service of {app}'s (its own account, its own validator, or one its package installed with it)"
     )
@@ -3795,8 +4171,8 @@ fn valid_person(name: &str) -> bool {
 /// An action of a service that names a front ([`FRONT`]) is its front's:
 /// the front's own view, its plugin, and the actions that plugin builds for
 /// the service it fronts cross no app.
-pub fn must_confirm(own_view_asked: bool, opener_app: &str, actions: &[TxAction]) -> bool {
-    !own_view_asked || actions.iter().any(|a| owner_of(&a.service) != opener_app)
+pub fn must_confirm(own_view_asked: bool, opener_app: AccountNumber, actions: &[TxAction]) -> bool {
+    !own_view_asked || actions.iter().any(|a| owner_of(a.service) != opener_app)
 }
 
 /// A FRONT: a service that names a front has no client plugin of its own;
@@ -3807,13 +4183,49 @@ pub fn must_confirm(own_view_asked: bool, opener_app: &str, actions: &[TxAction]
 /// two to be the same).
 pub const FRONT: &[(&str, &str)] = &[("setcode", "accounts")];
 
+/// THE LISTS ARE WRITTEN AS NAMES AND COMPARED AS NUMBERS: the number of
+/// a name written on [`FRONT`], [`GUARDED`] or [`JOINABLE_GUARDED`], made
+/// when this crate is compiled. A name there that is no account's, or
+/// whose number does not spell it, does not compile: a rule that names an
+/// account by a list holds only for a number that gives the name back.
+const fn listed(name: &str) -> AccountNumber {
+    let number = AccountNumber::constant(name);
+    assert!(
+        !number.is_hashed(),
+        "a listed account's number spells its name"
+    );
+    number
+}
+
+/// The numbers of a list of names ([`listed`]), in its order.
+const fn listed_all<const N: usize>(names: &[&str]) -> [AccountNumber; N] {
+    let mut numbers = [AccountNumber::new(0); N];
+    let mut at = 0;
+    while at < N {
+        numbers[at] = listed(names[at]);
+        at += 1;
+    }
+    numbers
+}
+
+/// [`FRONT`] as numbers: (service, its front).
+const FRONT_NUMBERS: [(AccountNumber, AccountNumber); FRONT.len()] = {
+    let mut numbers = [(AccountNumber::new(0), AccountNumber::new(0)); FRONT.len()];
+    let mut at = 0;
+    while at < FRONT.len() {
+        numbers[at] = (listed(FRONT[at].0), listed(FRONT[at].1));
+        at += 1;
+    }
+    numbers
+};
+
 /// Whose an action of `service` is, wherever the broker asks: its front's,
 /// or its own.
-pub fn owner_of(service: &str) -> &str {
-    FRONT
+pub fn owner_of(service: AccountNumber) -> AccountNumber {
+    FRONT_NUMBERS
         .iter()
         .find(|(fronted, _)| *fronted == service)
-        .map_or(service, |(_, front)| front)
+        .map_or(service, |(_, front)| *front)
 }
 
 /// THE ACCOUNT-CONTROL SERVICES, by name, and every account whose name
@@ -3827,11 +4239,23 @@ pub const GUARDED_PREFIX: &str = "auth-";
 /// transaction (consent.ts `JOINABLE_GUARDED`): one, and no pattern.
 pub const JOINABLE_GUARDED: &[&str] = &["accounts"];
 
+/// [`GUARDED`] and [`JOINABLE_GUARDED`] as numbers.
+const GUARDED_NUMBERS: [AccountNumber; GUARDED.len()] = listed_all(GUARDED);
+const JOINABLE_GUARDED_NUMBERS: [AccountNumber; JOINABLE_GUARDED.len()] =
+    listed_all(JOINABLE_GUARDED);
+
 /// Whether `service` is an account-control service, judged as its front
-/// where it names one.
-pub fn guarded(service: &str) -> bool {
+/// where it names one: it is on [`GUARDED`], or its name begins
+/// [`GUARDED_PREFIX`], or ITS NUMBER DOES NOT SPELL ITS NAME ([`spelled`]).
+/// The prefix is a rule about a name, and this is the one place a number
+/// is turned to text for it. A number that spells no name (a name too long
+/// for the code is numbered by a hash) cannot be shown not to begin with
+/// the prefix, so it is guarded: the same answer on every host, from the
+/// number alone and from no name a host happens to hold.
+pub fn guarded(service: AccountNumber) -> bool {
     let owner = owner_of(service);
-    owner.starts_with(GUARDED_PREFIX) || GUARDED.contains(&owner)
+    GUARDED_NUMBERS.contains(&owner)
+        || spelled(owner).map_or(true, |name| name.starts_with(GUARDED_PREFIX))
 }
 
 /// Why a transaction is not signed, BY THE RULES FOR GUARDED SERVICES AND
@@ -3848,27 +4272,38 @@ pub fn guarded(service: &str) -> bool {
 ///     names a front is never what joined (its front is).
 /// What a guarded service's own view sends of its own actions is not this
 /// rule's: it is allowed here.
+///
+/// Every account is its NUMBER, and is said in the words by the text of
+/// its number. A joined service whose `how` is not a way this code knows
+/// ([`Joined::how`]) is refused: nothing is signed on a word nobody can
+/// read.
 pub fn guarded_refusal(
-    origin: &str,
-    app: &str,
-    under: Option<&str>,
+    origin: AccountNumber,
+    app: AccountNumber,
+    under: Option<AccountNumber>,
     joined: &[Joined],
 ) -> Option<String> {
-    if let Some(page) = [origin, app].into_iter().find(|a| owner_of(a) != *a) {
+    if let Some(page) = [origin, app].into_iter().find(|a| owner_of(*a) != *a) {
         let front = owner_of(page);
         return Some(format!("{page} has no page of its own: the plugin of {front} builds its actions, and they are sent from a page of {front}"));
     }
-    if let Some(under) = under.filter(|under| guarded(under)) {
+    if let Some(under) = under.filter(|under| guarded(*under)) {
         return Some(format!(
             "an action of {under} is never signed under a standing permission"
         ));
     }
     for j in joined {
-        let front = owner_of(&j.service);
+        if Allowed::from_wire(j.how).is_none() {
+            return Some(format!(
+                "{} is not a way the user allows an action that this client knows",
+                j.how
+            ));
+        }
+        let front = owner_of(j.service);
         if front != j.service {
             return Some(format!("{} has no client plugin of its own: the plugin of {front} builds its actions, and it is {front} that joins", j.service));
         }
-        if guarded(&j.service) && !JOINABLE_GUARDED.contains(&j.service.as_str()) {
+        if guarded(j.service) && !JOINABLE_GUARDED_NUMBERS.contains(&j.service) {
             return Some(format!(
                 "an action of {} is sent from its own page only, never from another app's",
                 j.service
@@ -3885,40 +4320,61 @@ fn all_own(actions: &[TxAction]) -> Vec<u32> {
     (0..actions.len() as u32).collect()
 }
 
-/// What separates the service from the method in an action a front's plugin
-/// adds for a service it fronts (`psibase_client_plugin::host::FRONTED`: one
-/// character that neither a method's name nor an account's has).
-const FRONTED: char = psibase_client_plugin::host::FRONTED;
-
-/// The service the broker writes on each action a plugin of `app` added.
-/// It is `app`: a plugin has no way to name another service. THE ONE
-/// EXCEPTION is a front ([`FRONT`]): a method written `<service>.<method>`
+/// The service the broker writes on each action a plugin of `app` added
+/// (`app`: its app's kept number; `said`: the app's name, for the words).
+/// An action that names NO service is `app`'s own: a plugin has no way to
+/// name another service. THE ONE EXCEPTION is a front ([`FRONT`]): an
+/// action that names a service
 /// (`psibase_client_plugin::host::Transaction::add_for`) is that service's
-/// action IF `app` is that service's front. Any other qualified name is
-/// refused whole: not stamped as `app`'s, and not guessed.
+/// IF `app` is that service's front.
+///
+/// REFUSED WHOLE, never stamped as `app`'s and never guessed, each in
+/// words that say the service and the method by the text of their numbers:
+///   - a method of 0 (no method has that number);
+///   - a service of 0 (no account has that number);
+///   - the plugin's own app, named (its own service is said by naming none:
+///     one form for one thing);
+///   - a service `app` is not the front of.
+/// Nothing is split and no name is read: the numbers are the plugin's own,
+/// and the comparison is of numbers.
 fn stamp(
-    app: &str,
+    app: AccountNumber,
+    said: &str,
     actions: Vec<psibase_client_plugin::host::Action>,
 ) -> std::result::Result<Vec<TxAction>, String> {
     actions
         .into_iter()
         .map(|a| {
-            let Some((service, method)) = a.method.split_once(FRONTED) else {
-                return Ok(TxAction {
-                    service: app.to_string(),
-                    method: a.method,
-                    data: a.data,
-                });
-            };
-            if service == app || owner_of(service) != app || method.is_empty() || method.contains(FRONTED) {
+            if a.method.value == 0 {
+                // (Whose it would have been, for the words: the service it
+                // names, or the plugin's own.)
+                let of = match a.service.filter(|service| service.value != 0) {
+                    Some(service) => service.text(),
+                    None => said.to_string(),
+                };
                 return Err(format!(
-                    "{}: a plugin adds its own service's actions, or those of a service it is the front of: {app} is not the front of {service}",
-                    a.method
+                    "an action of {of} names no method: 0 is no method's number"
                 ));
             }
+            let service = match a.service {
+                None => app,
+                Some(service) if service.value == 0 => {
+                    return Err(format!(
+                        "the method {}: an action names an account as its service, or none (its plugin's own): 0 is no account's number",
+                        a.method
+                    ));
+                }
+                Some(service) if service == app || owner_of(service) != app => {
+                    return Err(format!(
+                        "{service}.{}: a plugin adds its own service's actions, or those of a service it is the front of: {said} is not the front of {service}",
+                        a.method
+                    ));
+                }
+                Some(service) => service,
+            };
             Ok(TxAction {
-                service: service.to_string(),
-                method: method.to_string(),
+                service,
+                method: a.method,
                 data: a.data,
             })
         })
@@ -3932,6 +4388,51 @@ mod tests {
     /// An account by its name, as a host hands one over: its number.
     fn account(name: &str) -> AccountNumber {
         AccountNumber::from_text(name).unwrap()
+    }
+
+    /// A method by its name, as a plugin's source names one: its number.
+    /// (Text that is no method's name is a mistake of the test's.)
+    fn method_number(name: &str) -> MethodNumber {
+        let number = MethodNumber::from_name(name);
+        assert_ne!(number.value, 0, "{name:?} is no method's name");
+        number
+    }
+
+    /// (service, method) of each action, as a test writes what it expects:
+    /// by name. What is compared is the numbers.
+    fn by_name<const N: usize>(actions: [(&str, &str); N]) -> Vec<(AccountNumber, MethodNumber)> {
+        actions
+            .into_iter()
+            .map(|(service, method)| (account(service), method_number(method)))
+            .collect()
+    }
+
+    /// (service, method) of each action a host is handed.
+    fn services(submit: &Submit) -> Vec<(AccountNumber, MethodNumber)> {
+        submit
+            .actions
+            .iter()
+            .map(|a| (a.service, a.method))
+            .collect()
+    }
+
+    /// The record a host is handed as the body of a `submit`.
+    fn record_in(body: &[u8]) -> SubmitCall {
+        psio::from_pssz(body).expect("a submit's body is one packed SubmitCall")
+    }
+
+    /// The transaction in that record.
+    fn submit_in(body: &[u8]) -> Submit {
+        record_in(body).submit
+    }
+
+    /// A transaction's result as a host gives it: packed, with the id `id`
+    /// repeated and nothing else known.
+    fn applied(id: u8) -> Vec<u8> {
+        psio::to_pssz(&Applied {
+            id: Some([id; 32]),
+            ..Applied::default()
+        })
     }
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -4003,7 +4504,7 @@ mod tests {
     }
 
     impl Fake {
-        /// A module that declares contract 2.
+        /// A module that declares the contract that carries streams.
         fn streams() -> Fake {
             let fake = Fake::default();
             fake.0.borrow_mut().contract = CONTRACT_STREAMS;
@@ -4498,10 +4999,12 @@ mod tests {
         }
     }
 
+    /// One action of the plugin's own service: it names none.
     fn action(method: &str) -> Vec<Action> {
         vec![Action {
-            method: method.into(),
+            method: method_number(method),
             data: vec![1, 2],
+            service: None,
         }]
     }
 
@@ -4530,12 +5033,12 @@ mod tests {
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].method, SUBMIT);
         assert!(!calls[0].confirm, "signed in is the approval");
-        let submit: Submit = psio::from_pssz(&calls[0].body).unwrap();
+        let submit = submit_in(&calls[0].body);
         assert_eq!(
             submit.actions,
             [TxAction {
-                service: "tokens".into(),
-                method: "credit".into(),
+                service: account("tokens"),
+                method: method_number("credit"),
                 data: vec![1, 2]
             }]
         );
@@ -4543,9 +5046,14 @@ mod tests {
 
     // ---- evidence: `submit_with` ----
 
+    /// A piece that names the account called `verify`, by its number.
     fn piece(verify: &str, claim: usize, proof: usize) -> Evidence {
+        piece_of(account(verify), claim, proof)
+    }
+
+    fn piece_of(verify_service: AccountNumber, claim: usize, proof: usize) -> Evidence {
         Evidence {
-            verify_service: verify.into(),
+            verify_service,
             claim: vec![9; claim],
             proof: vec![8; proof],
         }
@@ -4606,12 +5114,12 @@ mod tests {
             !calls[0].confirm,
             "its own view, its own service: nobody is asked"
         );
-        let submit: Submit = psio::from_pssz(&calls[0].body).unwrap();
+        let submit = submit_in(&calls[0].body);
         assert_eq!(
             submit.actions,
             [TxAction {
-                service: "ethbridge".into(),
-                method: "deposit".into(),
+                service: account("ethbridge"),
+                method: method_number("deposit"),
                 data: vec![1, 2]
             }]
         );
@@ -4622,16 +5130,13 @@ mod tests {
         );
         assert_eq!(
             submit.evidence_by,
-            Some(vec!["ethbridge".to_string(); 2]),
+            Some(vec![account("ethbridge"); 2]),
             "each piece is the submitting plugin's own"
         );
         // With none it is `submit`, and the host is handed no evidence.
         bridge.send_next(host_request("submit_with", 8, with(vec![]), serving));
         let calls = poke(&mut broker, "ethbridge");
-        assert_eq!(
-            psio::from_pssz::<Submit>(&calls[0].body).unwrap().evidence,
-            None
-        );
+        assert_eq!(submit_in(&calls[0].body).evidence, None);
         // A transaction without evidence packs as it did before the member existed... and is read by a reader of now.
         #[derive(PsszPack)]
         struct Before {
@@ -4651,15 +5156,19 @@ mod tests {
         );
     }
 
-    // The host's list is the chain's word: accounts by number, and what
-    // the chain says for a hashed account is the text of its number
-    // (`#...`). A plugin names its verify service by NAME. The two are one
-    // account: evidence that names a hashed verify service the host listed
-    // rides, on the plugin's own transaction (`submit_with`) and attached
-    // to another plugin's (`tx_prove`); a hashed one the host did not list
-    // is refused as any other.
+    // A piece names an account by its NUMBER, and what a piece may name of
+    // another account than the attaching app's own is an app: a number
+    // that spells an app's name. A number that spells none (a name too
+    // long for the code is numbered by a hash, and the chain says such an
+    // account as `#...`) gives no name to hold to that rule. So a verify
+    // service with such a number is named by no evidence, though the host
+    // listed the very account: on the plugin's own transaction
+    // (`submit_with`) and attached to another plugin's (`tx_prove`). One
+    // the host did not list is refused in the same words: what an account
+    // is comes before whose it is. A listed service whose number spells its
+    // name rides beside them.
     #[test]
-    fn evidence_names_a_hashed_verify_service_by_its_name() {
+    fn a_verify_service_whose_number_spells_no_name_is_named_by_no_evidence_though_listed() {
         // Hashed: `tkbznonku`, and every name of 24 characters.
         let (long, unlisted) = ("abcdefghijklmnopqrstuvwx", "abcdefghijklmnopqrstuvwy");
         let said_by_the_chain = |name: &str| {
@@ -4668,6 +5177,7 @@ mod tests {
             AccountNumber::from_text(&text).unwrap()
         };
         assert_eq!(account("tkbznonku").text(), "#lahl5g6q6hxia");
+        let refused = |name: &str| (ERROR.to_string(), not_named(&account(name).text()));
 
         let mut broker = Broker::new("alice", "c");
         let (_view, bridge, serving) = a_bridge(&mut broker);
@@ -4675,14 +5185,26 @@ mod tests {
             "ethbridge",
             vec![
                 account("ethbridge"),
+                account("verify-eth"),
                 said_by_the_chain("tkbznonku"),
                 said_by_the_chain(long),
             ],
         );
-        let evidence = vec![piece("tkbznonku", 32, 5000), piece(long, 1, 0)];
+        for (local, verify) in [(7u64, "tkbznonku"), (8, long), (9, unlisted)] {
+            bridge.send_next(host_request(
+                "submit_with",
+                local,
+                with(vec![piece("verify-eth", 32, 10), piece(verify, 32, 10)]),
+                serving,
+            ));
+            assert!(poke(&mut broker, "ethbridge").is_empty(), "{verify}");
+            assert_eq!(said(&bridge, local), refused(verify), "{verify}");
+        }
+        // The listed service whose number spells its name, alone: it rides.
+        let evidence = vec![piece("verify-eth", 32, 5000)];
         bridge.send_next(host_request(
             "submit_with",
-            7,
+            10,
             with(evidence.clone()),
             serving,
         ));
@@ -4696,43 +5218,39 @@ mod tests {
                 .last()
                 .map(|e| psio::from_pssz::<String>(&e.body))
         );
-        let submit: Submit = psio::from_pssz(&calls[0].body).unwrap();
+        let submit = submit_in(&calls[0].body);
         assert_eq!(submit.evidence, Some(evidence));
-        bridge.send_next(host_request(
-            "submit_with",
-            8,
-            with(vec![piece("tkbznonku", 32, 10), piece(unlisted, 32, 10)]),
-            serving,
-        ));
-        assert!(poke(&mut broker, "ethbridge").is_empty());
-        assert_eq!(
-            said(&bridge, 8),
-            (ERROR.to_string(), not_listed(unlisted, "ethbridge"))
-        );
 
         // Attached to a transaction another plugin opened.
         let mut broker = Broker::new("alice", "c");
         let c = a_carry(&mut broker);
-        broker.set_allowed_verifiers("relay", vec![account("relay"), said_by_the_chain(long)]);
+        broker.set_allowed_verifiers(
+            "relay",
+            vec![
+                account("relay"),
+                account("verify-rly"),
+                said_by_the_chain("tkbznonku"),
+                said_by_the_chain(long),
+            ],
+        );
+        for (local, verify) in [(5u64, long), (6, "tkbznonku"), (7, unlisted)] {
+            c.relay.send_next(host_request(
+                "tx_prove",
+                local,
+                prove(c.handle, vec![piece(verify, 32, 10)]),
+                c.at_relay,
+            ));
+            assert!(poke(&mut broker, "relay").is_empty(), "{verify}");
+            assert_eq!(said(&c.relay, local), refused(verify), "{verify}");
+        }
         c.relay.send_next(host_request(
             "tx_prove",
-            5,
-            prove(c.handle, vec![piece(long, 32, 4000)]),
+            8,
+            prove(c.handle, vec![piece("verify-rly", 32, 4000)]),
             c.at_relay,
         ));
         assert!(poke(&mut broker, "relay").is_empty());
-        assert_eq!(said(&c.relay, 5), (OK.to_string(), String::new()));
-        c.relay.send_next(host_request(
-            "tx_prove",
-            6,
-            prove(c.handle, vec![piece("tkbznonku", 32, 10)]),
-            c.at_relay,
-        ));
-        poke(&mut broker, "relay");
-        assert_eq!(
-            said(&c.relay, 6),
-            (ERROR.to_string(), not_listed("tkbznonku", "relay"))
-        );
+        assert_eq!(said(&c.relay, 8), (OK.to_string(), String::new()));
     }
 
     #[test]
@@ -4804,15 +5322,15 @@ mod tests {
                 said(&bridge, local)
             );
         }
-        // A name that is no account's.
+        // The number that is no account's.
         bridge.send_next(host_request(
             "submit_with",
             14,
-            with(vec![piece("Verify/Eth", 32, 10)]),
+            with(vec![piece_of(AccountNumber::new(0), 32, 10)]),
             serving,
         ));
         assert!(poke(&mut broker, "ethbridge").is_empty());
-        assert_eq!(said(&bridge, 14).0, ERROR);
+        assert_eq!(said(&bridge, 14), (ERROR.to_string(), not_named("")));
         // Another app's list is not this app's.
         broker.set_allowed_verifiers("btcbridge", vec![account("verify-btc")]);
         bridge.send_next(host_request(
@@ -4897,11 +5415,11 @@ mod tests {
                         .last()
                         .map(|e| psio::from_pssz::<String>(&e.body))
                 );
-                let submit: Submit = psio::from_pssz(&calls[0].body).unwrap();
+                let submit = submit_in(&calls[0].body);
                 assert_eq!(submit.evidence, Some(evidence), "{user}, {app}");
                 assert_eq!(
                     submit.evidence_by,
-                    Some(vec![app.to_string(); 2]),
+                    Some(vec![account(app); 2]),
                     "{user}, {app}"
                 );
             }
@@ -4936,48 +5454,32 @@ mod tests {
                 .iter()
                 .find(|call| call.method == SUBMIT)
                 .expect("handed to the driver");
-            let submit: Submit = psio::from_pssz(&call.body).unwrap();
+            let submit = submit_in(&call.body);
             assert_eq!(
                 submit.evidence,
                 Some(vec![piece("relay+255", 32, 4000)]),
                 "{user}"
             );
-            assert_eq!(
-                submit.evidence_by,
-                Some(vec!["relay".to_string()]),
-                "{user}"
-            );
+            assert_eq!(submit.evidence_by, Some(vec![account("relay")]), "{user}");
         }
     }
 
-    // What a piece may name is an app's name, or an app's name and exactly
-    // `+255`. No other sub-account of the app, and no other spelling of
-    // this one, though the host listed the very account the text is of.
+    // What a piece may name is an app, or an app's sub-account 255. No
+    // other sub-account of the app, no account whose name is not an app's
+    // (a node-local service, a name that begins with a digit), and no
+    // account whose number spells no name, though the host listed the very
+    // account. (A piece names an account by its NUMBER: text that is no
+    // account's has none, and cannot be put in a piece at all.)
     #[test]
-    fn no_other_sub_account_and_no_other_spelling_of_the_validator_is_named_in_evidence() {
+    fn no_other_sub_account_and_no_account_that_is_no_apps_is_named_in_evidence() {
         for user in SIGNED_IN {
             for (n, bad) in [
                 "ethrelay+1",
                 "ethrelay+2",
                 "ethrelay+254",
-                "ethrelay+256",
-                "ethrelay+2550",
-                "ethrelay+0255",
-                "ethrelay+ 255",
-                "ethrelay +255",
-                "ethrelay+255 ",
-                " ethrelay+255",
-                "ethrelay+",
-                "ethrelay++255",
-                "ethrelay+255+255",
-                "ethrelay+1+255",
-                "Ethrelay+255",
-                "ETHRELAY+255",
-                "ethrelay/view+255",
                 "x-relay+255",
                 "1relay+255",
                 "#lahl5g6q6hxia+255",
-                "+255",
                 "255",
             ]
             .into_iter()
@@ -4987,8 +5489,8 @@ mod tests {
                 let mut broker = Broker::new(user, "c");
                 let (_view, plugin, serving) = an_app(&mut broker, "ethrelay");
                 let mut listed = vec![account("ethrelay"), account("ethrelay+255")];
-                // (Where the text is an account's at all, the host listed that account.)
-                listed.extend(AccountNumber::from_text(bad));
+                // (The host listed that very account.)
+                listed.push(account(bad));
                 broker.set_allowed_verifiers("ethrelay", listed.clone());
                 plugin.send_next(host_request(
                     "submit_with",
@@ -5006,11 +5508,8 @@ mod tests {
                 let mut broker = Broker::new(user, "c");
                 let c = a_carry(&mut broker);
                 let mut listed = vec![account("relay"), account("relay+255")];
-                let bad = bad
-                    .replace("ethrelay", "relay")
-                    .replace("Ethrelay", "Relay")
-                    .replace("ETHRELAY", "RELAY");
-                listed.extend(AccountNumber::from_text(&bad));
+                let bad = bad.replace("ethrelay", "relay");
+                listed.push(account(&bad));
                 broker.set_allowed_verifiers("relay", listed);
                 c.relay.send_next(host_request(
                     "tx_prove",
@@ -5138,16 +5637,15 @@ mod tests {
                 let (_view, plugin, serving) = an_app(&mut broker, "ethrelay");
                 broker.set_allowed_verifiers(
                     "ethrelay",
-                    vec![
-                        account("ethrelay"),
-                        account("ethrelay+255"),
-                        account(verify),
-                    ],
+                    vec![account("ethrelay"), account("ethrelay+255"), *verify],
                 );
                 plugin.send_next(host_request(
                     "submit_with",
                     7,
-                    with(vec![piece("ethrelay+255", 32, 10), piece(verify, 32, 10)]),
+                    with(vec![
+                        piece("ethrelay+255", 32, 10),
+                        piece_of(*verify, 32, 10),
+                    ]),
                     serving,
                 ));
                 poke(&mut broker, "ethrelay");
@@ -5325,15 +5823,8 @@ mod tests {
             (call.app.as_str(), call.origin.as_str()),
             ("bridge", "bridge")
         );
-        let submit: Submit = psio::from_pssz(&call.body).unwrap();
-        assert_eq!(
-            submit
-                .actions
-                .iter()
-                .map(|a| (a.service.as_str(), a.method.as_str()))
-                .collect::<Vec<_>>(),
-            [("bridge", "receive")]
-        );
+        let submit = submit_in(&call.body);
+        assert_eq!(services(&submit), by_name([("bridge", "receive")]));
         assert_eq!(
             submit.evidence,
             Some(vec![piece("verify-rly", 32, 4000), piece("bridge", 8, 1)])
@@ -5341,7 +5832,7 @@ mod tests {
         // Each piece says whose it is: the broker's word, for the host that checks again.
         assert_eq!(
             submit.evidence_by,
-            Some(vec!["relay".to_string(), "bridge".to_string()])
+            Some(vec![account("relay"), account("bridge")])
         );
     }
 
@@ -5396,7 +5887,7 @@ mod tests {
             c.relay.send_next(host_request(
                 "tx_prove",
                 n,
-                prove(c.handle, vec![piece(verify, 32, 10)]),
+                prove(c.handle, vec![piece_of(*verify, 32, 10)]),
                 c.at_relay,
             ));
             poke(&mut broker, "relay");
@@ -5451,14 +5942,13 @@ mod tests {
             c.at_bridge,
         ));
         let calls = poke(&mut broker, "bridge");
-        let submit: Submit = psio::from_pssz(
+        let submit = submit_in(
             &calls
                 .iter()
                 .find(|call| call.method == SUBMIT)
                 .unwrap()
                 .body,
-        )
-        .unwrap();
+        );
         assert_eq!((submit.evidence, submit.evidence_by), (None, None));
     }
 
@@ -5618,14 +6108,13 @@ mod tests {
             c.at_bridge,
         ));
         let calls = poke(&mut broker, "bridge");
-        let submit: Submit = psio::from_pssz(
+        let submit = submit_in(
             &calls
                 .iter()
                 .find(|call| call.method == SUBMIT)
                 .unwrap()
                 .body,
-        )
-        .unwrap();
+        );
         assert_eq!(submit.evidence.map(|e| e.len()), Some(MAX_EVIDENCE));
         assert_eq!(submit.evidence_by.map(|by| by.len()), Some(MAX_EVIDENCE));
     }
@@ -5805,15 +6294,14 @@ mod tests {
             c.at_bridge,
         ));
         let calls = poke(&mut broker, "bridge");
-        let submit: Submit = psio::from_pssz(
+        let submit = submit_in(
             &calls
                 .iter()
                 .find(|call| call.method == SUBMIT)
                 .unwrap()
                 .body,
-        )
-        .unwrap();
-        assert_eq!(submit.evidence_by, Some(vec!["relay".to_string()]));
+        );
+        assert_eq!(submit.evidence_by, Some(vec![account("relay")]));
     }
 
     #[test]
@@ -5871,14 +6359,13 @@ mod tests {
             shop_serving,
         ));
         let calls = poke(&mut broker, "shop");
-        let submit: Submit = psio::from_pssz(
+        let submit = submit_in(
             &calls
                 .iter()
                 .find(|c| c.method == SUBMIT)
                 .expect("the shared transaction")
                 .body,
-        )
-        .unwrap();
+        );
         assert_eq!(submit.evidence, None);
         assert!(
             calls.iter().find(|c| c.method == SUBMIT).unwrap().confirm,
@@ -5909,9 +6396,8 @@ mod tests {
             shop_serving,
         ));
         let calls = poke(&mut broker, "shop");
-        let submit: Submit =
-            psio::from_pssz(&calls.iter().find(|c| c.method == SUBMIT).unwrap().body).unwrap();
-        assert!(submit.actions.iter().all(|a| a.service == "shop"));
+        let submit = submit_in(&calls.iter().find(|c| c.method == SUBMIT).unwrap().body);
+        assert!(submit.actions.iter().all(|a| a.service == account("shop")));
         // Under a standing permission there is none: `submit_under` takes actions and words.
         bridge.send_next(host_request(
             "submit_under",
@@ -5925,10 +6411,7 @@ mod tests {
         ));
         let calls = poke(&mut broker, "ethbridge");
         for call in calls.iter().filter(|c| c.method == SUBMIT) {
-            assert_eq!(
-                psio::from_pssz::<Submit>(&call.body).unwrap().evidence,
-                None
-            );
+            assert_eq!(submit_in(&call.body).evidence, None);
         }
         // A view sends no transaction at all.
         shop_view.send_next(Envelope {
@@ -6580,13 +7063,11 @@ mod tests {
         ));
         let calls = poke(&mut p.broker, "symbol");
         assert_eq!(calls.len(), 1);
-        let submit: Submit = psio::from_pssz(&calls[0].body).unwrap();
-        let named: Vec<(&str, &str)> = submit
-            .actions
-            .iter()
-            .map(|a| (a.service.as_str(), a.method.as_str()))
-            .collect();
-        assert_eq!(named, [("symbol", "create"), ("tokens", "credit")]);
+        let submit = submit_in(&calls[0].body);
+        assert_eq!(
+            services(&submit),
+            by_name([("symbol", "create"), ("tokens", "credit")])
+        );
         assert!(calls[0].confirm, "another app's actions are in it");
         assert_eq!(
             (calls[0].app.as_str(), calls[0].origin.as_str()),
@@ -6594,8 +7075,13 @@ mod tests {
         );
         assert_eq!(p.broker.open_transactions(), 0);
         // The driver's answer reaches the opener.
-        p.broker.host_reply(calls[0].id, "ok", vec![9]);
-        assert_eq!(answer_to(&p.symbol, 9).body, [9]);
+        assert_eq!(
+            (
+                p.broker.host_applied(calls[0].id, applied(9)),
+                answer_to(&p.symbol, 9).body
+            ),
+            (Ok(()), applied(9))
+        );
     }
 
     // ---- an action with its own plugin's word that the user allowed it (gofractally/psibase#2463) ----
@@ -6629,13 +7115,11 @@ mod tests {
         poke(&mut p.broker, "tokens");
         assert_eq!(answer_to(&p.tokens, 5).method, "ok");
         let call = handed_on(&mut p, 9);
-        let submit: Submit = psio::from_pssz(&call.body).unwrap();
-        let named: Vec<(&str, &str)> = submit
-            .actions
-            .iter()
-            .map(|a| (a.service.as_str(), a.method.as_str()))
-            .collect();
-        assert_eq!(named, [("symbol", "create"), ("tokens", "credit")]);
+        let submit = submit_in(&call.body);
+        assert_eq!(
+            services(&submit),
+            by_name([("symbol", "create"), ("tokens", "credit")])
+        );
         assert!(
             !call.confirm,
             "the wallet's plugin said the user allowed its action"
@@ -6643,8 +7127,8 @@ mod tests {
         assert_eq!(
             call.joined,
             [Joined {
-                service: "tokens".into(),
-                how: "once".into()
+                service: account("tokens"),
+                how: Allowed::Once as u8
             }]
         );
         assert_eq!(
@@ -6725,16 +7209,16 @@ mod tests {
             p.at_symbol,
         ));
         let call = handed_on(&mut p, 9);
-        let submit: Submit = psio::from_pssz(&call.body).unwrap();
+        let submit = submit_in(&call.body);
         assert_eq!(
             (services(&submit), submit.own.clone()),
             (
-                vec![
+                by_name([
                     ("symbol", "create"),
                     ("tokens", "credit"),
                     ("tokens", "accept"),
                     ("symbol", "name")
-                ],
+                ]),
                 Some(vec![0, 3])
             )
         );
@@ -6796,16 +7280,16 @@ mod tests {
             .iter()
             .find(|call| call.method == SUBMIT)
             .expect("handed to the driver");
-        let submit: Submit = psio::from_pssz(&call.body).unwrap();
+        let submit = submit_in(&call.body);
         assert_eq!(
             (services(&submit), submit.own.clone()),
             (
-                vec![
+                by_name([
                     ("accounts", "setauth"),
                     ("setcode", "setcode"),
                     ("setcode", "setflags"),
                     ("accounts", "setkey")
-                ],
+                ]),
                 Some(vec![0, 1, 3])
             )
         );
@@ -6880,17 +7364,17 @@ mod tests {
             .iter()
             .find(|call| call.method == SUBMIT)
             .expect("handed to the driver with its fuel");
-        let submit: Submit = psio::from_pssz(&call.body).unwrap();
+        let submit = submit_in(&call.body);
         assert_eq!(
             (services(&submit), call.fuel, submit.own.clone()),
             (
-                vec![
+                by_name([
                     ("symbol", "refuel"),
                     ("vserver", "refresh_res"),
                     ("symbol", "create"),
                     ("tokens", "credit"),
                     ("symbol", "name")
-                ],
+                ]),
                 2,
                 Some(vec![2, 4])
             )
@@ -6913,7 +7397,7 @@ mod tests {
             serving,
         ));
         let calls = poke(&mut broker, "tokens");
-        let submit: Submit = psio::from_pssz(&calls[0].body).unwrap();
+        let submit = submit_in(&calls[0].body);
         assert_eq!((calls[0].fuel, submit.own), (0, Some(vec![0, 1])));
     }
 
@@ -6925,7 +7409,7 @@ mod tests {
         let own_of = |broker: &mut Broker, method: &str, local: u64, body: Vec<u8>| {
             tokens.send_next(host_request(method, local, body, serving));
             let calls = poke(broker, "tokens");
-            psio::from_pssz::<Submit>(&calls[0].body).unwrap().own
+            submit_in(&calls[0].body).own
         };
         let plain = own_of(&mut broker, "submit", 4, psio::to_pssz(&(two_actions(),)));
         let under = own_of(
@@ -6943,11 +7427,13 @@ mod tests {
         assert_eq!([under, with], [plain.clone(), plain]);
     }
 
-    /// What a host that reads JSON is handed (the browser's: `wasm.rs`
-    /// writes a submit's body with `psio::to_json`): the member is `own`,
-    /// an array of numbers.
+    /// WHAT EVERY HOST IS HANDED FOR A TRANSACTION IS ONE PACKED RECORD
+    /// ([`SubmitCall`]): the transaction is its member `submit`, and the
+    /// positions of the plugin's own actions are there as numbers. The
+    /// body is not the transaction alone, and the records have no JSON
+    /// form: no host is handed a transaction as text.
     #[test]
-    fn a_host_that_reads_json_is_handed_the_positions_as_the_member_own_an_array_of_numbers() {
+    fn a_host_is_handed_one_packed_record_with_the_positions_of_the_plugins_own_actions() {
         let (mut broker, tokens, serving) = own_view("tokens");
         tokens.send_next(host_request(
             "submit",
@@ -6956,8 +7442,12 @@ mod tests {
             serving,
         ));
         let calls = poke(&mut broker, "tokens");
-        let json = psio::to_json(&psio::from_pssz::<Submit>(&calls[0].body).unwrap());
-        assert!(json.contains(r#""own":[0,1]"#), "{json}");
+        let record = psio::from_pssz::<SubmitCall>(&calls[0].body).ok();
+        assert_eq!(
+            record.and_then(|record| record.submit.own),
+            Some(vec![0, 1]),
+            "the body is one packed SubmitCall"
+        );
     }
 
     /// What the host answers a transaction with reaches its opener, and no
@@ -6988,10 +7478,15 @@ mod tests {
         ));
         calls.extend(poke(&mut p.broker, "symbol"));
         // The host answers every transaction it was handed.
-        let answer = b"what the actions answered".to_vec();
-        for call in calls.iter().filter(|call| call.method == SUBMIT) {
-            p.broker.host_reply(call.id, "ok", answer.clone());
-        }
+        let answer = psio::to_pssz(&Applied {
+            id: Some([3; 32]),
+            block: None,
+            answers: Some(vec![b"what the action answered".to_vec()]),
+        });
+        let taken = calls
+            .iter()
+            .filter(|call| call.method == SUBMIT)
+            .all(|call| p.broker.host_applied(call.id, answer.clone()) == Ok(()));
         let told = |module: &Fake| {
             module
                 .seen()
@@ -7000,16 +7495,732 @@ mod tests {
                 .map(|e| e.in_reply_to)
                 .collect::<Vec<_>>()
         };
-        assert_eq!((told(&p.tokens), told(&p.symbol)), (vec![], vec![Some(9)]));
+        assert_eq!(
+            (taken, told(&p.tokens), told(&p.symbol)),
+            (true, vec![], vec![Some(9)])
+        );
+    }
+
+    // ---- the one record every host reads for a transaction (`SubmitCall`), the one door its result comes back
+    // by (`host_applied`), and the host's packed list of verifiers (`Verifiers`) ----
+
+    /// The vectors of this crate every host reads (`tests/data/packed-submits.json`), as these tests read them:
+    /// each case of `calls` by its name and its bytes, each of `verifiers` with the list it states. (What the
+    /// bytes of a call say, member by member, is held by `tests/packed_submits.rs`.) Numbers are decimal digits
+    /// in a string, bytes are hex.
+    #[derive(Debug, Default, JsonText)]
+    #[psio(rename_all = "camelCase")]
+    struct CallRow {
+        name: String,
+        packed: String,
+    }
+
+    #[derive(Debug, Default, JsonText)]
+    #[psio(rename_all = "camelCase")]
+    struct VerifiersRow {
+        name: String,
+        list: Option<Vec<String>>,
+        packed: String,
+    }
+
+    #[derive(Debug, Default, JsonText)]
+    #[psio(rename_all = "camelCase")]
+    struct SubmitVectors {
+        calls: Vec<CallRow>,
+        verifiers: Vec<VerifiersRow>,
+    }
+
+    fn submit_vectors() -> SubmitVectors {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/data/packed-submits.json"
+        );
+        psio::from_json(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    /// An action of the plugin's own service, with these arguments.
+    fn act(method: &str, data: &[u8]) -> Action {
+        Action {
+            method: method_number(method),
+            data: data.to_vec(),
+            service: None,
+        }
+    }
+
+    /// The wallet's one transfer, as the vectors' transactions hold it.
+    fn a_transfer() -> Vec<Action> {
+        vec![act("transfer", &[0, 7, 0])]
+    }
+
+    /// `opener`'s own view asked it; it opens a transaction and asks `joiner`'s plugin, which adds `theirs` with
+    /// its word `how` that the user allowed them; then the opener adds `own` (where it has any) and submits.
+    fn a_shared_send(
+        opener: &str,
+        joiner: &str,
+        theirs: Vec<Action>,
+        how: Allowed,
+        own: Vec<Action>,
+    ) -> (Broker, Vec<HostCall>) {
+        let (mut broker, first, serving) = own_view(opener);
+        let second = Fake::default();
+        broker.add_plugin(joiner, Box::new(second.clone()));
+        first.send_next(host_request("tx_open", 1, vec![], serving));
+        poke(&mut broker, opener);
+        let handle: u64 = psio::from_pssz(&answer_to(&first, 1).body).unwrap();
+        first.send_next(Envelope {
+            on_behalf_of: Some(serving),
+            ..request(joiner, "join", 2)
+        });
+        poke(&mut broker, opener);
+        second.send_next(host_request(
+            "tx_add_allowed",
+            5,
+            psio::to_pssz(&(handle, theirs, how as u8)),
+            second.last().request,
+        ));
+        poke(&mut broker, joiner);
+        if !own.is_empty() {
+            first.send_next(host_request(
+                "tx_add",
+                3,
+                psio::to_pssz(&(handle, own)),
+                serving,
+            ));
+        }
+        first.send_next(host_request(
+            "tx_submit",
+            9,
+            psio::to_pssz(&(handle,)),
+            serving,
+        ));
+        let calls = poke(&mut broker, opener);
+        (broker, calls)
+    }
+
+    /// The send the vectors call `name`, made here by modules: the broker it went through and the host call
+    /// handed out for it. None: no send is made here under that name.
+    fn the_send(name: &str) -> Option<(Broker, HostCall)> {
+        let plain = psio::to_pssz(&(a_transfer(),));
+        let under = |words: &str| psio::to_pssz(&(a_transfer(), words.to_string()));
+        let (broker, calls) = match name {
+            "own-send" => {
+                let (mut broker, tokens, serving) = own_view("tokens");
+                tokens.send_next(host_request("submit", 7, plain, serving));
+                let calls = poke(&mut broker, "tokens");
+                (broker, calls)
+            }
+            "asked-about" | "under-a-permission" => {
+                let mut broker = Broker::new("alice", "c");
+                let (_view, _shop, tokens, serving) = a_checkout(&mut broker);
+                tokens.send_next(match name {
+                    "asked-about" => host_request("submit", 7, plain, serving),
+                    _ => host_request(
+                        "submit_under",
+                        7,
+                        under("shop: a payment of up to 5 a day"),
+                        serving,
+                    ),
+                });
+                let calls = poke(&mut broker, "tokens");
+                (broker, calls)
+            }
+            "words-that-cross-nothing" => {
+                let (mut broker, tokens, serving) = own_view("tokens");
+                tokens.send_next(host_request("submit_under", 7, under("mine"), serving));
+                let calls = poke(&mut broker, "tokens");
+                (broker, calls)
+            }
+            "in-the-background" => {
+                let mut broker = Broker::new("alice", "c");
+                let tokens = Fake::default();
+                broker.add_plugin("tokens", Box::new(tokens.clone()));
+                tokens.send_next(host_request(
+                    "submit_under",
+                    7,
+                    under("cancel order 7 at its time"),
+                    0,
+                ));
+                let calls = poke(&mut broker, "tokens");
+                (broker, calls)
+            }
+            "fuel-leads" => {
+                let (mut broker, tokens, serving) = own_view("tokens");
+                broker.set_fuel_app("meter");
+                let meter = Fake::default();
+                broker.add_plugin("meter", Box::new(meter.clone()));
+                let two = vec![act("transfer", &[0, 7, 0]), act("credit", &[3])];
+                tokens.send_next(host_request("submit", 7, psio::to_pssz(&(two,)), serving));
+                // (The fuel app is asked first: nothing is handed out yet.)
+                poke(&mut broker, "tokens");
+                let asked = meter.last();
+                let handle = fuel_transaction(&mut broker, &meter, "meter", &asked);
+                meter.send_next(host_request(
+                    "tx_add",
+                    8,
+                    psio::to_pssz(&(handle, vec![act("refill", &[])])),
+                    asked.request,
+                ));
+                meter.send_next(Envelope {
+                    in_reply_to: Some(asked.request),
+                    method: "ok".into(),
+                    ..Envelope::default()
+                });
+                let calls = poke(&mut broker, "meter");
+                (broker, calls)
+            }
+            "joined-standing" => a_shared_send(
+                "tokens",
+                "meter",
+                vec![act("refill", &[])],
+                Allowed::Standing,
+                vec![act("transfer", &[0, 7, 0]), act("credit", &[3])],
+            ),
+            "joined-once-and-none-its-own" => {
+                a_shared_send("symbol", "tokens", a_transfer(), Allowed::Once, Vec::new())
+            }
+            "a-hashed-apps-own-send" => {
+                let app = "abcdefghijklmnopqrstuvwx";
+                let (mut broker, plugin, serving) = own_view(app);
+                let one = vec![act("someVeryLongMethodNameThatHashes", &[1])];
+                plugin.send_next(host_request("submit", 7, psio::to_pssz(&(one,)), serving));
+                let calls = poke(&mut broker, app);
+                (broker, calls)
+            }
+            "a-fronts-own-send" => {
+                let (mut broker, accounts, serving) = own_view("accounts");
+                let two = vec![
+                    Action {
+                        method: method_number("setCode"),
+                        data: vec![0, 0, 0, 0, 255, 0, 0, 0, 0, 1, 0],
+                        service: Some(account("setcode")),
+                    },
+                    act("init", &[]),
+                ];
+                accounts.send_next(host_request("submit", 7, psio::to_pssz(&(two,)), serving));
+                let calls = poke(&mut broker, "accounts");
+                (broker, calls)
+            }
+            "evidence-and-two-joined" => {
+                let (mut broker, bridge, serving) = own_view("ethbridge");
+                let (tokens, meter) = (Fake::default(), Fake::default());
+                broker.add_plugin("tokens", Box::new(tokens.clone()));
+                broker.add_plugin("meter", Box::new(meter.clone()));
+                // What the host listed: a verify service of the bridge's package, and the wallet's own validator.
+                let validator = AccountNumber::from_text("tokens+255").expect("a sub-account");
+                broker.set_allowed_verifiers("ethbridge", vec![account("verify-eth")]);
+                broker.set_allowed_verifiers("tokens", vec![validator]);
+                let a_piece = |verify_service, claim: &[u8], proof: &[u8]| Evidence {
+                    verify_service,
+                    claim: claim.to_vec(),
+                    proof: proof.to_vec(),
+                };
+                bridge.send_next(host_request("tx_open", 2, Vec::new(), serving));
+                poke(&mut broker, "ethbridge");
+                let handle: u64 = psio::from_pssz(&answer_to(&bridge, 2).body).unwrap();
+                // The opener's own action, and its own piece.
+                bridge.send_next(host_request(
+                    "tx_add",
+                    3,
+                    psio::to_pssz(&(handle, vec![act("deposit", &[5])])),
+                    serving,
+                ));
+                bridge.send_next(host_request(
+                    "tx_prove",
+                    4,
+                    prove(
+                        handle,
+                        vec![a_piece(account("verify-eth"), &[0xaa; 4], &[0xbb, 0xcc])],
+                    ),
+                    serving,
+                ));
+                // The wallet's plugin, asked: its action with its word (once), and its own validator's piece.
+                bridge.send_next(Envelope {
+                    on_behalf_of: Some(serving),
+                    ..request("tokens", "join", 5)
+                });
+                poke(&mut broker, "ethbridge");
+                let at_tokens = tokens.last().request;
+                tokens.send_next(host_request(
+                    "tx_add_allowed",
+                    6,
+                    psio::to_pssz(&(handle, vec![act("credit", &[1, 2])], Allowed::Once as u8)),
+                    at_tokens,
+                ));
+                tokens.send_next(host_request(
+                    "tx_prove",
+                    7,
+                    prove(handle, vec![a_piece(validator, &[1], &[9])]),
+                    at_tokens,
+                ));
+                poke(&mut broker, "tokens");
+                // The meter's plugin, asked: its action with its word of a standing permission.
+                bridge.send_next(Envelope {
+                    on_behalf_of: Some(serving),
+                    ..request("meter", "join", 8)
+                });
+                poke(&mut broker, "ethbridge");
+                let at_meter = meter.last().request;
+                meter.send_next(host_request(
+                    "tx_add_allowed",
+                    9,
+                    psio::to_pssz(&(handle, vec![act("refill", &[])], Allowed::Standing as u8)),
+                    at_meter,
+                ));
+                poke(&mut broker, "meter");
+                bridge.send_next(host_request(
+                    "tx_submit",
+                    10,
+                    psio::to_pssz(&(handle,)),
+                    serving,
+                ));
+                let calls = poke(&mut broker, "ethbridge");
+                (broker, calls)
+            }
+            _ => return None,
+        };
+        let call = calls.into_iter().find(|call| call.method == SUBMIT)?;
+        Some((broker, call))
+    }
+
+    /// The cases of `calls` that are no send: records a host's reader is held to and no broker hands out.
+    const NOT_SENT: &[&str] = &[
+        // (A broker always says which actions are the submitting plugin's.)
+        "own-not-said",
+        // (A claim of no bytes is out of bounds: the broker refuses the piece.)
+        "evidence-of-two-apps",
+        // (A broker always says whose each piece is, and which actions are the plugin's.)
+        "evidence-who-not-said",
+        // (No module is added under a sub-account's name, and no app is the front of one.)
+        "a-numbered-service-and-the-largest-root",
+    ];
+
+    /// WHAT THE BROKER HANDS OUT IS THE VECTORS' BYTES, AND THE RECORD SAYS WHAT THE CALL CARRIES. Each send of
+    /// the vectors is made here by modules (the app's own view, another app's, a plugin of its own accord, a
+    /// shared transaction, one that carries evidence, the fuel app's top-up): the body of the host call is, byte
+    /// for byte, the record every host reads for that send, and each member of the record a host decides by is
+    /// the member the broker's own steps left on the call. Every case of the vectors is a send made here or is
+    /// named as none (`NOT_SENT`).
+    #[test]
+    fn each_send_of_the_vectors_is_handed_out_as_its_bytes_and_the_record_says_what_the_call_carries(
+    ) {
+        let vectors = submit_vectors();
+        let mut wrong = Vec::new();
+        for row in &vectors.calls {
+            let not_sent = NOT_SENT.contains(&row.name.as_str());
+            let Some((broker, call)) = the_send(&row.name) else {
+                if !not_sent {
+                    wrong.push(format!("{}: no send is made here for it", row.name));
+                }
+                continue;
+            };
+            if not_sent {
+                wrong.push(format!("{}: named as no send, and made here", row.name));
+            }
+            if call.body != unhex(&row.packed) {
+                wrong.push(format!("{}: the body is not the vectors' bytes", row.name));
+            }
+            let record = record_in(&call.body);
+            for (member, same) in [
+                (
+                    "from",
+                    Some(record.from) == AccountNumber::from_text(&call.from),
+                ),
+                (
+                    "app",
+                    Some(record.app) == AccountNumber::from_text(&call.app),
+                ),
+                (
+                    "origin",
+                    Some(record.origin) == AccountNumber::from_text(&call.origin),
+                ),
+                ("root", record.root == call.root),
+                ("fuel", record.fuel == call.fuel),
+                ("ownView", record.own_view == (call.asker == Asker::OwnView)),
+                ("confirm", record.confirm == call.confirm),
+                ("joined", record.joined == call.joined),
+                (
+                    "permission",
+                    record.permission.as_deref() == broker.permission_of(call.id),
+                ),
+                ("under", record.under == call.under),
+            ] {
+                if !same {
+                    wrong.push(format!(
+                        "{}: the record's {member} is not the call's",
+                        row.name
+                    ));
+                }
+            }
+        }
+        for name in NOT_SENT {
+            if !vectors.calls.iter().any(|row| row.name == *name) {
+                wrong.push(format!(
+                    "{name}: named as no send, and no case of the vectors"
+                ));
+            }
+        }
+        assert_eq!(wrong, Vec::<String>::new());
+    }
+
+    /// A TRANSACTION IS NOT HANDED OUT WITHOUT ITS RECORD. A call that names an app no number is kept for (as
+    /// whose view began the chain, or as who asks) is refused to the plugin in words, and no host sees it.
+    /// (No module can bring this about: the steps before keep a number for every app they name. The call is
+    /// made here as those steps would leave it, but for the name.)
+    #[test]
+    fn a_transaction_for_an_app_with_no_kept_number_is_refused_in_words_and_not_handed_out() {
+        // For each member that names an app: how many calls a host is handed, what the plugin is answered, and
+        // how many refusals are counted.
+        let outcome = |nobody: &str| {
+            let (mut broker, tokens, serving) = own_view("tokens");
+            // An open host call of the plugin's, to be handed out as a transaction.
+            tokens.send_next(host_request("table_get", 7, vec![7], serving));
+            let mut call = poke(&mut broker, "tokens").remove(0);
+            match nobody {
+                "origin" => call.origin = "ghost".into(),
+                "app" => call.app = "ghost".into(),
+                _ => call.from = "ghost".into(),
+            }
+            let before = broker.counters.refused;
+            let one = vec![TxAction {
+                service: account("tokens"),
+                method: method_number("transfer"),
+                data: vec![0, 7, 0],
+            }];
+            broker.hand_out(call, one, vec![0], false, Vec::new());
+            (
+                nobody.to_string(),
+                broker.pump().len(),
+                heard(&tokens, 7),
+                broker.counters.refused - before,
+            )
+        };
+        let refused = |nobody: &str| {
+            (
+                nobody.to_string(),
+                0,
+                Some((
+                    ERROR.to_string(),
+                    "submit: no module was added as ghost: no number is kept for it, and nothing is handed out to be signed".to_string(),
+                )),
+                1,
+            )
+        };
+        assert_eq!(
+            ["from", "app", "origin"].map(outcome),
+            ["from", "app", "origin"].map(refused)
+        );
+    }
+
+    /// A row of `applied` in the plugin library's vectors
+    /// (`rust/psibase_client_plugin/tests/data/packed-actions.json`): a transaction's result as every host
+    /// packs it.
+    #[derive(Debug, Default, JsonText)]
+    #[psio(rename_all = "camelCase")]
+    struct AppliedRow {
+        name: String,
+        packed: String,
+    }
+
+    #[derive(Debug, Default, JsonText)]
+    #[psio(rename_all = "camelCase")]
+    struct AppliedTable {
+        applied: Vec<AppliedRow>,
+    }
+
+    /// A TRANSACTION'S RESULT COMES BY ONE DOOR, as one packed `Applied`. Each case of the library's vectors is
+    /// taken, and the plugin that submitted is handed the host's bytes as they came.
+    #[test]
+    fn a_transactions_result_is_one_packed_applied_and_reaches_its_plugin_byte_for_byte() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../psibase_client_plugin/tests/data/packed-actions.json"
+        );
+        let table: AppliedTable = psio::from_json(&std::fs::read_to_string(path).unwrap()).unwrap();
+        // (A table with no rows would hold nothing.)
+        assert!(table.applied.len() >= 5, "{}", table.applied.len());
+        for row in &table.applied {
+            let mut broker = Broker::new("alice", "c");
+            let (_view, tokens, calls) = a_send(&mut broker);
+            let result = unhex(&row.packed);
+            let taken = broker.host_applied(calls[0].id, result.clone());
+            let answer = answer_to(&tokens, 4);
+            assert_eq!(
+                (taken, answer.method.as_str(), answer.body),
+                (Ok(()), OK, result),
+                "{}",
+                row.name
+            );
+        }
+    }
+
+    /// A record a newer host packed: an `Applied` and one member more, which this reader does not know.
+    fn a_newer_applied() -> Vec<u8> {
+        #[derive(PsszPack)]
+        struct Newer {
+            id: Option<[u8; 32]>,
+            block: Option<psibase_client_plugin::stamp::Stamp>,
+            answers: Option<Vec<Vec<u8>>>,
+            more: Option<u32>,
+        }
+        psio::to_pssz(&Newer {
+            id: Some([9; 32]),
+            block: None,
+            answers: None,
+            more: Some(7),
+        })
+    }
+
+    /// WHAT IS NOT THAT RECORD IS NO ANSWER. Bytes that do not read as an `Applied`, and bytes that read as one
+    /// but are not the bytes it packs to (a newer host's record with a member more reads, and the member is
+    /// lost): the plugin that submitted is failed in words that say why, the host is given the same why, it is
+    /// counted, and nothing of the host's bytes reaches the plugin.
+    #[test]
+    fn bytes_that_are_not_the_one_form_of_an_applied_fail_the_transaction_in_words() {
+        // (The words of the second case are said only of bytes that READ as the record.)
+        const OTHER_BYTES: &str = "the bytes are not the ones this record packs to";
+        for (case, bytes, why) in [
+            ("does not read", vec![0xff; 7], None),
+            (
+                "reads, and packs again to other bytes",
+                a_newer_applied(),
+                Some(OTHER_BYTES),
+            ),
+        ] {
+            let mut broker = Broker::new("alice", "c");
+            let (_view, tokens, calls) = a_send(&mut broker);
+            let before = broker.counters.refused;
+            let refused = broker.host_applied(calls[0].id, bytes);
+            // The why the host is told: the one this test names, or (where it names none) whatever was said.
+            let told = match (&refused, why) {
+                (_, Some(why)) => why.to_string(),
+                (Err(told), None) => told.clone(),
+                (Ok(()), None) => String::new(),
+            };
+            let answer = answer_to(&tokens, 4);
+            assert_eq!(
+                (
+                    refused,
+                    answer.method.as_str(),
+                    psio::from_pssz::<String>(&answer.body).ok(),
+                    broker.counters.refused - before
+                ),
+                (
+                    Err(told.clone()),
+                    ERROR,
+                    Some(format!("the host answered what is not a result: {told}")),
+                    1
+                ),
+                "{case}"
+            );
+        }
+    }
+
+    /// The door is a transaction's alone, and an answer for nothing that is open is nothing. A packed `Applied`
+    /// for an open host call that is no transaction fails that call in words; for a number no host call is
+    /// open under, and for a request one plugin made of another, nothing is delivered to anybody.
+    #[test]
+    fn a_packed_applied_answers_only_an_open_transaction() {
+        let (mut broker, tokens, serving) = own_view("tokens");
+        tokens.send_next(host_request("table_get", 7, vec![7], serving));
+        let call = poke(&mut broker, "tokens").remove(0);
+        assert_eq!(
+            (broker.host_applied(call.id, applied(9)), said(&tokens, 7)),
+            (
+                Err("only a transaction is answered by a packed Applied (host_applied): this host call is not one".to_string()),
+                (
+                    ERROR.to_string(),
+                    "the host answered what is not a result: only a transaction is answered by a packed Applied (host_applied): this host call is not one".to_string()
+                )
+            )
+        );
+        // No such call (it was answered just now), and the view's request to the plugin, which is no host call.
+        let (seen, stale, refused) = (
+            tokens.seen().len(),
+            broker.counters.stale_replies,
+            broker.counters.refused,
+        );
+        assert_eq!(
+            (
+                broker.host_applied(call.id, applied(9)),
+                broker.host_applied(serving, applied(9)),
+                tokens.seen().len() - seen,
+                broker.counters.stale_replies - stale,
+                broker.counters.refused - refused,
+                broker.is_open(serving)
+            ),
+            (Ok(()), Ok(()), 0, 1, 1, true)
+        );
+    }
+
+    /// `host_reply` IS NOT A TRANSACTION'S DOOR, on any host: an `ok` or a `next` for a call handed out as a
+    /// transaction fails the plugin that submitted, in words, and what the host passed does not reach it. The
+    /// same answers to another host call are taken as they always were.
+    #[test]
+    fn an_ok_or_a_next_for_a_transaction_is_refused_and_for_another_host_call_it_is_taken() {
+        for method in [OK, NEXT] {
+            let mut broker = Broker::new("alice", "c");
+            let (_view, tokens, calls) = a_send(&mut broker);
+            let before = broker.counters.refused;
+            broker.host_reply(calls[0].id, method, applied(9));
+            assert_eq!(
+                (
+                    said(&tokens, 4),
+                    broker.counters.refused - before,
+                    broker.is_open(calls[0].id)
+                ),
+                (
+                    (
+                        ERROR.to_string(),
+                        "the host answered what is not a result: a transaction is answered by one packed Applied (host_applied), not as another host call is".to_string()
+                    ),
+                    1,
+                    false
+                ),
+                "{method}"
+            );
+            // Another host call of the same plugin's: the answer is its own.
+            tokens.send_next(host_request("table_get", 8, vec![7], 0));
+            let other = poke(&mut broker, "tokens").remove(0);
+            broker.host_reply(other.id, method, vec![5]);
+            let answer = answer_to(&tokens, 8);
+            assert_eq!(
+                (answer.method.as_str(), answer.body),
+                (method, vec![5]),
+                "{method}"
+            );
+        }
+    }
+
+    /// An error for a transaction is an error, by `host_reply` too: the plugin hears the host's own words.
+    #[test]
+    fn an_error_for_a_transaction_by_host_reply_is_the_hosts_error() {
+        let mut broker = Broker::new("alice", "c");
+        let (_view, tokens, calls) = a_send(&mut broker);
+        broker.host_reply(calls[0].id, ERROR, psio::to_pssz(&"no".to_string()));
+        assert_eq!(said(&tokens, 4), (ERROR.to_string(), "no".to_string()));
+    }
+
+    /// THE HOST'S LIST OF VERIFIERS IS ONE PACKED RECORD, and each case of the vectors is kept as the vectors
+    /// state it: a list as that list of numbers, the empty list as a list of none, and "not read" as nothing.
+    #[test]
+    fn the_hosts_packed_list_of_verifiers_is_kept_as_the_vectors_state_each_case() {
+        let vectors = submit_vectors();
+        let (mut lists, mut none) = (0, 0);
+        for row in &vectors.verifiers {
+            let mut broker = Broker::new("alice", "c");
+            broker.verifiers_said("ethbridge", &unhex(&row.packed));
+            let stated: Option<Vec<AccountNumber>> = row.list.as_ref().map(|list| {
+                list.iter()
+                    .map(|digits| AccountNumber::new(digits.parse().expect("decimal digits")))
+                    .collect()
+            });
+            assert_eq!(
+                broker.allowed_verifiers.get("ethbridge"),
+                stated.as_ref(),
+                "{}",
+                row.name
+            );
+            match stated {
+                Some(_) => lists += 1,
+                None => none += 1,
+            }
+        }
+        // (Vectors of one kind only would hold half of it.)
+        assert!(lists >= 2 && none >= 1, "{lists} lists, {none} not read");
+    }
+
+    /// COULD NOT BE READ, in each of its forms: the host's own word for it, bytes that are no such record (the
+    /// JSON a host passed before the record was), and a record that reads but is not the bytes it packs to.
+    /// The transaction that waited for the list is refused as by an empty one, nothing is kept, and the next
+    /// transaction with evidence has the host asked again. (The third: a newer host's record, a list and a
+    /// member more. It reads as a list, the member lost; it is not kept.)
+    #[test]
+    fn a_list_of_verifiers_that_could_not_be_read_refuses_what_waited_and_the_host_is_asked_again()
+    {
+        #[derive(PsszPack)]
+        struct Newer {
+            list: Option<Vec<AccountNumber>>,
+            more: Option<u32>,
+        }
+        let newer = psio::to_pssz(&Newer {
+            list: Some(vec![account("ethbridge"), account("verify-eth")]),
+            more: Some(7),
+        });
+        let evidence = || with(vec![piece("verify-eth", 32, 10)]);
+        for (case, packed) in [
+            (
+                "the host's own word",
+                psio::to_pssz(&Verifiers { list: None }),
+            ),
+            ("the JSON of before", b"[\"verify-eth\"]".to_vec()),
+            ("reads, and packs again to other bytes", newer),
+        ] {
+            let mut broker = Broker::new("alice", "c");
+            broker.set_host_lists_verifiers(true);
+            let (_view, bridge, serving) = a_bridge(&mut broker);
+            // It waits while the host is asked.
+            bridge.send_next(host_request("submit_with", 7, evidence(), serving));
+            poke(&mut broker, "ethbridge");
+            broker.verifiers_said("ethbridge", &packed);
+            let handed_out = broker.pump().len();
+            let kept = broker.allowed_verifiers.len();
+            bridge.send_next(host_request("submit_with", 8, evidence(), serving));
+            assert_eq!(
+                (
+                    handed_out,
+                    heard(&bridge, 7),
+                    kept,
+                    methods(&poke(&mut broker, "ethbridge"))
+                ),
+                (
+                    0,
+                    Some((ERROR.to_string(), not_listed("verify-eth", "ethbridge"))),
+                    0,
+                    vec![VERIFIERS]
+                ),
+                "{case}"
+            );
+        }
+    }
+
+    /// A list that reads, for a name that is no account's, is kept under no name.
+    #[test]
+    fn a_list_of_verifiers_for_a_name_that_is_no_accounts_is_not_kept() {
+        let mut broker = Broker::new("alice", "c");
+        let listed = Verifiers {
+            list: Some(vec![account("verify-eth")]),
+        };
+        broker.verifiers_said("Not An App", &psio::to_pssz(&listed));
+        assert_eq!(
+            broker.allowed_verifiers.keys().collect::<Vec<_>>(),
+            Vec::<&String>::new()
+        );
+    }
+
+    /// What `module` was answered to its request `local`, where it was answered: the reply's method and, of a
+    /// failure, its words.
+    fn heard(module: &Fake, local: u64) -> Option<(String, String)> {
+        let reply = module
+            .seen()
+            .into_iter()
+            .rev()
+            .find(|e| e.in_reply_to == Some(local))?;
+        let words = match reply.method.as_str() {
+            ERROR => psio::from_pssz::<String>(&reply.body).unwrap_or_default(),
+            _ => String::new(),
+        };
+        Some((reply.method, words))
     }
 
     // ---- a front: the plugin of `accounts` builds the actions of `setcode`, which has no plugin ----
 
-    /// The method name as `Transaction::add_for` writes it.
+    /// One action as `Transaction::add_for` makes it: it names its service.
     fn for_service(service: &str, method: &str) -> Vec<Action> {
-        action(&psibase_client_plugin::host::fronted_method(
-            service, method,
-        ))
+        vec![Action {
+            method: method_number(method),
+            data: vec![1, 2],
+            service: Some(account(service)),
+        }]
     }
 
     /// A view of `app` asked `app`'s plugin something; the plugin is serving it.
@@ -7024,44 +8235,122 @@ mod tests {
         (broker, plugin, serving)
     }
 
-    fn services(submit: &Submit) -> Vec<(&str, &str)> {
-        submit
-            .actions
-            .iter()
-            .map(|a| (a.service.as_str(), a.method.as_str()))
-            .collect()
-    }
-
     #[test]
     fn step_0_is_one_front_and_an_action_of_a_fronted_service_is_its_fronts() {
         assert_eq!(FRONT, [("setcode", "accounts")]);
-        assert_eq!(owner_of("setcode"), "accounts");
-        for service in ["accounts", "tokens", "auth-sig", ""] {
+        assert_eq!(owner_of(account("setcode")), account("accounts"));
+        for service in [
+            account("accounts"),
+            account("tokens"),
+            account("auth-sig"),
+            AccountNumber::new(0),
+        ] {
             assert_eq!(owner_of(service), service);
         }
         let of = |service: &str| TxAction {
-            service: service.into(),
-            method: "act".into(),
+            service: account(service),
+            method: method_number("act"),
             data: vec![],
         };
+        let accounts = account("accounts");
         // What the front's own view asked its plugin for: its own actions and its fronted service's cross no app.
         assert!(!must_confirm(
             true,
-            "accounts",
+            accounts,
             &[of("accounts"), of("setcode")]
         ));
-        assert!(!must_confirm(true, "accounts", &[of("setcode")]));
+        assert!(!must_confirm(true, accounts, &[of("setcode")]));
         // For every other app they do, and for the fronted service's own name.
-        assert!(must_confirm(true, "tokens", &[of("setcode")]));
-        assert!(must_confirm(true, "setcode", &[of("setcode")]));
+        assert!(must_confirm(true, account("tokens"), &[of("setcode")]));
+        assert!(must_confirm(true, account("setcode"), &[of("setcode")]));
         // What its own view did not ask it for is asked about, whoever's the actions are.
-        assert!(must_confirm(false, "accounts", &[of("setcode")]));
-        assert!(must_confirm(false, "accounts", &[of("accounts")]));
-        assert!(must_confirm(
-            true,
-            "accounts",
-            &[of("setcode"), of("tokens")]
-        ));
+        assert!(must_confirm(false, accounts, &[of("setcode")]));
+        assert!(must_confirm(false, accounts, &[of("accounts")]));
+        assert!(must_confirm(true, accounts, &[of("setcode"), of("tokens")]));
+    }
+
+    /// THE LISTS ARE WRITTEN AS NAMES AND COMPARED AS NUMBERS: every name
+    /// written on them gives a number that gives the name back, and the
+    /// numbers the rules compare are those, in the lists' order. (A name
+    /// that gave no number, or a hash, would be a rule that names nobody,
+    /// or one no number could be held to.)
+    #[test]
+    fn every_listed_name_gives_a_number_that_gives_the_name_back() {
+        let numbers = |names: &[&str]| names.iter().map(|name| account(name)).collect::<Vec<_>>();
+        for name in FRONT
+            .iter()
+            .flat_map(|(service, front)| [*service, *front])
+            .chain(GUARDED.iter().copied())
+            .chain(JOINABLE_GUARDED.iter().copied())
+        {
+            let number = account(name);
+            assert!(!number.is_hashed(), "{name}");
+            assert_eq!(number.text(), name);
+            assert_eq!(spelled(number).as_deref(), Some(name));
+        }
+        assert_eq!(GUARDED_NUMBERS.to_vec(), numbers(GUARDED));
+        assert_eq!(JOINABLE_GUARDED_NUMBERS.to_vec(), numbers(JOINABLE_GUARDED));
+        assert_eq!(
+            FRONT_NUMBERS.to_vec(),
+            FRONT
+                .iter()
+                .map(|(service, front)| (account(service), account(front)))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    /// AN ACCOUNT WHOSE NUMBER DOES NOT SPELL ITS NAME IS GUARDED: the
+    /// prefix rule is about a name, and such a number gives none to hold it
+    /// to. The same account by a name that is spelled, and does not begin
+    /// with the prefix, is not. From the number alone: no name is passed.
+    #[test]
+    fn an_account_whose_number_spells_no_name_is_an_account_control_service() {
+        let long = "abcdefghijklmnopqrstuvwx";
+        for hashed in [
+            account(long),
+            account("tkbznonku"),
+            account("auth-abcdefghijklmnopqrs"),
+        ] {
+            assert!(hashed.is_hashed() && spelled(hashed).is_none(), "{hashed}");
+            assert!(guarded(hashed), "{hashed}");
+            assert!(!names_an_app(hashed), "{hashed}");
+        }
+        // The same names cut to where the number spells them.
+        for name in ["abcdefgh", "tkbz"] {
+            let number = account(name);
+            assert_eq!(spelled(number).as_deref(), Some(name));
+            assert!(!guarded(number), "{name}");
+            assert!(names_an_app(number), "{name}");
+        }
+        // The null account spells nothing either.
+        assert!(guarded(AccountNumber::new(0)));
+        // A hashed app in the places the rule is asked: never under a
+        // standing permission, never a joined service; its own page's own
+        // send is not this rule's.
+        let hashed = account(long);
+        let shop = account("shop");
+        let text = hashed.text();
+        assert_eq!(guarded_refusal(hashed, hashed, None, &[]), None);
+        assert_eq!(
+            guarded_refusal(shop, hashed, Some(hashed), &[]),
+            Some(format!(
+                "an action of {text} is never signed under a standing permission"
+            ))
+        );
+        assert_eq!(
+            guarded_refusal(
+                shop,
+                shop,
+                None,
+                &[Joined {
+                    service: hashed,
+                    how: 1
+                }]
+            ),
+            Some(format!(
+                "an action of {text} is sent from its own page only, never from another app's"
+            ))
+        );
     }
 
     #[test]
@@ -7076,17 +8365,19 @@ mod tests {
             "auth-sig",
             "auth-any",
         ] {
-            assert!(guarded(service), "{service}");
+            assert!(guarded(account(service)), "{service}");
         }
         for service in ["tokens", "symbol", "vserver", "authority", "xauth-sig"] {
-            assert!(!guarded(service), "{service}");
+            assert!(!guarded(account(service)), "{service}");
         }
-        let j = |service: &str, how: &str| Joined {
-            service: service.into(),
-            how: how.into(),
+        let j = |service: &str, how: u8| Joined {
+            service: account(service),
+            how,
         };
+        let (once, standing) = (Allowed::Once as u8, Allowed::Standing as u8);
         let refused = |origin: &str, app: &str, under: Option<&str>, joined: &[Joined]| {
-            guarded_refusal(origin, app, under, joined).unwrap_or_default()
+            guarded_refusal(account(origin), account(app), under.map(account), joined)
+                .unwrap_or_default()
         };
         // Allowed: an app's own, a guarded service's own view, a plain standing permission, a plain joined
         // service, and accounts joined (once or standing).
@@ -7095,19 +8386,27 @@ mod tests {
             ("accounts", "accounts", None, vec![]),
             ("auth-sig", "auth-sig", None, vec![]),
             ("shop", "tokens", Some("tokens"), vec![]),
-            ("shop", "shop", None, vec![j("tokens", "once")]),
-            ("app-store", "app-store", None, vec![j("accounts", "once")]),
+            ("shop", "shop", None, vec![j("tokens", once)]),
+            ("app-store", "app-store", None, vec![j("accounts", once)]),
             (
                 "app-store",
                 "app-store",
                 None,
-                vec![j("tokens", "once"), j("accounts", "standing")],
+                vec![j("tokens", once), j("accounts", standing)],
             ),
         ] {
             assert_eq!(
-                guarded_refusal(origin, app, under, &joined),
+                guarded_refusal(account(origin), account(app), under.map(account), &joined),
                 None,
                 "{origin} {app} {under:?} {joined:?}"
+            );
+        }
+        // A way of allowing that this code does not know: refused, though
+        // the same service joined in a way it knows is allowed (above).
+        for how in [0u8, 3, 255] {
+            assert_eq!(
+                refused("shop", "shop", None, &[j("tokens", how)]),
+                format!("{how} is not a way the user allows an action that this client knows")
             );
         }
         // A service that names a front: no view, no plugin, never what joined.
@@ -7122,7 +8421,7 @@ mod tests {
             "app-store",
             "app-store",
             None,
-            &[j("accounts", "once"), j("setcode", "once")]
+            &[j("accounts", once), j("setcode", once)]
         )
         .starts_with("setcode has no client plugin of its own"));
         // Under a guarded service: never, accounts too.
@@ -7142,9 +8441,9 @@ mod tests {
         );
         // Joined: every guarded service but accounts.
         for service in ["auth-sig", "staged-tx", "packages", "transact", "key-roots"] {
-            for how in ["once", "standing"] {
+            for how in [once, standing] {
                 assert_eq!(
-                    refused("shop", "shop", None, &[j("tokens", "once"), j(service, how)]),
+                    refused("shop", "shop", None, &[j("tokens", once), j(service, how)]),
                     format!("an action of {service} is sent from its own page only, never from another app's")
                 );
             }
@@ -7166,10 +8465,10 @@ mod tests {
         ));
         let calls = poke(&mut broker, "accounts");
         assert_eq!(calls.len(), 1);
-        let submit: Submit = psio::from_pssz(&calls[0].body).unwrap();
+        let submit = submit_in(&calls[0].body);
         assert_eq!(
             services(&submit),
-            [("accounts", "setAuthServ"), ("setcode", "setCode")]
+            by_name([("accounts", "setAuthServ"), ("setcode", "setCode")])
         );
         assert!(
             !calls[0].confirm,
@@ -7180,45 +8479,75 @@ mod tests {
     }
 
     #[test]
-    fn a_qualified_method_is_refused_from_a_plugin_that_is_not_that_services_front_and_in_any_other_form(
+    fn an_action_that_names_a_service_is_refused_from_a_plugin_that_is_not_that_services_front_and_in_any_other_form(
     ) {
+        let of = |service: AccountNumber, method: MethodNumber| {
+            vec![Action {
+                method,
+                data: vec![1, 2],
+                service: Some(service),
+            }]
+        };
         // Another app's plugin names setcode: refused, in every call that takes actions.
-        for (app, methods) in [
-            ("tokens", vec!["setcode.setCode"]),
-            // The front itself: a service it does not front, its own name, no method, two dots.
+        for (app, cases) in [
+            (
+                "tokens",
+                vec![(
+                    for_service("setcode", "setCode"),
+                    "setcode.setcode: a plugin adds its own service's actions, or those of a service it is the front of: tokens is not the front of setcode",
+                )],
+            ),
+            // The front itself: a service it does not front, its own app named, no method, no account.
             (
                 "accounts",
                 vec![
-                    "tokens.credit",
-                    "accounts.setAuthServ",
-                    "setcode.",
-                    ".setCode",
-                    "setcode.set.Code",
+                    (
+                        for_service("tokens", "credit"),
+                        "accounts is not the front of tokens",
+                    ),
+                    (
+                        for_service("accounts", "setAuthServ"),
+                        "accounts is not the front of accounts",
+                    ),
+                    (
+                        of(account("setcode"), MethodNumber::new(0)),
+                        "an action of setcode names no method: 0 is no method's number",
+                    ),
+                    (
+                        of(AccountNumber::new(0), method_number("setCode")),
+                        "the method setcode: an action names an account as its service, or none (its plugin's own): 0 is no account's number",
+                    ),
                 ],
             ),
             // The fronted service's own name is no front of itself.
-            ("setcode", vec!["setcode.setCode"]),
+            (
+                "setcode",
+                vec![(
+                    for_service("setcode", "setCode"),
+                    "setcode is not the front of setcode",
+                )],
+            ),
         ] {
-            for method in methods {
+            for (actions, why) in cases {
                 let (mut broker, plugin, serving) = own_view(app);
                 let before = broker.counters.refused;
                 plugin.send_next(host_request(
                     "submit",
                     7,
-                    psio::to_pssz(&(action(method),)),
+                    psio::to_pssz(&(actions.clone(),)),
                     serving,
                 ));
                 plugin.send_next(host_request(
                     "submit_under",
                     8,
-                    psio::to_pssz(&(action(method), "a permission".to_string())),
+                    psio::to_pssz(&(actions, "a permission".to_string())),
                     serving,
                 ));
-                assert!(poke(&mut broker, app).is_empty(), "{app}: {method}");
+                assert!(poke(&mut broker, app).is_empty(), "{app}: {why}");
                 for local in [7, 8] {
                     let (reply, words) = said(&plugin, local);
-                    assert_eq!(reply, ERROR, "{app}: {method}");
-                    assert!(words.contains("is not the front of"), "{words}");
+                    assert_eq!(reply, ERROR, "{app}: {why}");
+                    assert!(words.contains(why), "{app}: {words}");
                 }
                 assert_eq!(broker.counters.refused, before + 2);
             }
@@ -7244,15 +8573,386 @@ mod tests {
                 .contains("tokens is not the front of setcode"));
         }
         let call = handed_on(&mut p, 9);
-        let submit: Submit = psio::from_pssz(&call.body).unwrap();
-        assert_eq!(services(&submit), [("symbol", "create")]);
+        let submit = submit_in(&call.body);
+        assert_eq!(services(&submit), by_name([("symbol", "create")]));
         assert!(!call.confirm && call.joined.is_empty());
+    }
+
+    // ---- the stamp: the four refusals, and the table every host reads ----
+
+    /// What comes of it when `app`'s own view asked its plugin and the
+    /// plugin submits `actions`: the (service, method) of each action a
+    /// host is handed, or the words the plugin is refused with; and how
+    /// many refusals the broker counted.
+    fn stamped_or_refused(
+        app: &str,
+        actions: Vec<Action>,
+    ) -> (
+        std::result::Result<Vec<(AccountNumber, MethodNumber)>, String>,
+        u64,
+    ) {
+        let (mut broker, plugin, serving) = own_view(app);
+        let before = broker.counters.refused;
+        plugin.send_next(host_request(
+            "submit",
+            7,
+            psio::to_pssz(&(actions,)),
+            serving,
+        ));
+        let calls = poke(&mut broker, app);
+        let counted = broker.counters.refused - before;
+        match calls.as_slice() {
+            [call] => {
+                assert_eq!(call.method, SUBMIT);
+                let submit = submit_in(&call.body);
+                (Ok(services(&submit)), counted)
+            }
+            [] => (Err(said(&plugin, 7).1), counted),
+            more => panic!("{} host calls", more.len()),
+        }
+    }
+
+    /// One action that names `service` (as a number, whatever it is).
+    fn naming(service: AccountNumber, method: MethodNumber) -> Vec<Action> {
+        vec![Action {
+            method,
+            data: vec![1, 2],
+            service: Some(service),
+        }]
+    }
+
+    /// ITS OWN SERVICE IS SAID BY NAMING NONE: an action that names the
+    /// adding plugin's own app is refused whole, and counted; the same
+    /// action naming no service is the app's own.
+    #[test]
+    fn an_action_that_names_its_plugins_own_app_is_refused_and_naming_none_it_is_the_apps_own() {
+        assert_eq!(
+            stamped_or_refused(
+                "tokens",
+                naming(account("tokens"), method_number("credit"))
+            ),
+            (
+                Err("tokens.credit: a plugin adds its own service's actions, or those of a service it is the front of: tokens is not the front of tokens".to_string()),
+                1
+            )
+        );
+        assert_eq!(
+            stamped_or_refused("tokens", action("credit")),
+            (Ok(by_name([("tokens", "credit")])), 0)
+        );
+    }
+
+    /// NO ACCOUNT HAS THE NUMBER 0: an action that names it as its service
+    /// is refused whole, and counted; the same action naming the service
+    /// its plugin is the front of is that service's.
+    #[test]
+    fn an_action_of_the_account_0_is_refused_and_of_a_fronted_service_it_is_that_services() {
+        assert_eq!(
+            stamped_or_refused(
+                "accounts",
+                naming(AccountNumber::new(0), method_number("setCode"))
+            ),
+            (
+                Err("the method setcode: an action names an account as its service, or none (its plugin's own): 0 is no account's number".to_string()),
+                1
+            )
+        );
+        assert_eq!(
+            stamped_or_refused("accounts", for_service("setcode", "setCode")),
+            (Ok(by_name([("setcode", "setCode")])), 0)
+        );
+    }
+
+    /// NO METHOD HAS THE NUMBER 0: an action of it is refused whole, and
+    /// counted, of the plugin's own service and of one it fronts; the same
+    /// actions with a method are taken.
+    #[test]
+    fn an_action_of_the_method_0_is_refused_and_with_a_method_it_is_taken() {
+        let no_method = MethodNumber::new(0);
+        assert_eq!(
+            stamped_or_refused(
+                "tokens",
+                vec![Action {
+                    method: no_method,
+                    data: vec![1, 2],
+                    service: None,
+                }]
+            ),
+            (
+                Err("an action of tokens names no method: 0 is no method's number".to_string()),
+                1
+            )
+        );
+        assert_eq!(
+            stamped_or_refused("accounts", naming(account("setcode"), no_method)),
+            (
+                Err("an action of setcode names no method: 0 is no method's number".to_string()),
+                1
+            )
+        );
+        assert_eq!(
+            stamped_or_refused("tokens", action("credit")),
+            (Ok(by_name([("tokens", "credit")])), 0)
+        );
+        assert_eq!(
+            stamped_or_refused("accounts", for_service("setcode", "setCode")),
+            (Ok(by_name([("setcode", "setCode")])), 0)
+        );
+    }
+
+    /// A SERVICE IS NAMED ONLY BY ITS FRONT: an action for a service the
+    /// adding plugin's app is not the front of is refused, and counted,
+    /// and with it everything else of the request; the same action from
+    /// the front's plugin is that service's.
+    #[test]
+    fn an_action_for_a_service_its_plugin_is_not_the_front_of_is_refused_whole_and_the_fronts_is_taken(
+    ) {
+        const NOT_THE_FRONT: &str = "setcode.setcode: a plugin adds its own service's actions, or those of a service it is the front of: tokens is not the front of setcode";
+        assert_eq!(
+            stamped_or_refused("tokens", for_service("setcode", "setCode")),
+            (Err(NOT_THE_FRONT.to_string()), 1)
+        );
+        // Beside an action of its own: none of the request is taken.
+        assert_eq!(
+            stamped_or_refused(
+                "tokens",
+                [action("credit"), for_service("setcode", "setCode")].concat()
+            ),
+            (Err(NOT_THE_FRONT.to_string()), 1)
+        );
+        assert_eq!(
+            stamped_or_refused(
+                "accounts",
+                [action("setAuthServ"), for_service("setcode", "setCode")].concat()
+            ),
+            (
+                Ok(by_name([
+                    ("accounts", "setAuthServ"),
+                    ("setcode", "setCode")
+                ])),
+                0
+            )
+        );
+    }
+
+    fn unhex(text: &str) -> Vec<u8> {
+        assert!(text.len() % 2 == 0, "{text}");
+        (0..text.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&text[at..at + 2], 16).expect("hex"))
+            .collect()
+    }
+
+    /// A row of the `stamping` table of the vectors every host reads (the
+    /// plugin library's `tests/data/packed-actions.json`): the app whose
+    /// plugin adds an action, the action as stated and as packed, and the
+    /// service the broker writes on it (none: it refuses the request).
+    /// Numbers are decimal digits in a string, bytes are hex.
+    #[derive(Debug, Default, JsonText)]
+    #[psio(rename_all = "camelCase")]
+    struct StampRow {
+        name: String,
+        app: String,
+        method: String,
+        service: Option<String>,
+        data: String,
+        packed: String,
+        stamped: Option<String>,
+    }
+
+    #[derive(Debug, Default, JsonText)]
+    #[psio(rename_all = "camelCase")]
+    struct StampTable {
+        stamping: Vec<StampRow>,
+    }
+
+    /// THE STAMP IS THE TABLE'S: for each row, the action a plugin packed
+    /// reads as the row states and packs to the row's bytes again, and the
+    /// service written on it for that app is the row's, or the request is
+    /// refused where the row says so. The browser's check reads the same
+    /// rows, so the two hosts stamp alike.
+    #[test]
+    fn the_service_written_on_an_action_is_what_the_table_every_host_reads_says() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../psibase_client_plugin/tests/data/packed-actions.json"
+        );
+        let table: StampTable = psio::from_json(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let number = |digits: &str| digits.parse::<u64>().expect("decimal digits");
+        let (mut stamped, mut refused) = (0, 0);
+        for row in &table.stamping {
+            let app = AccountNumber::new(number(&row.app));
+            let packed = unhex(&row.packed);
+            let action: Action = psio::from_pssz(&packed).expect(&row.name);
+            assert_eq!(
+                action,
+                Action {
+                    method: MethodNumber::new(number(&row.method)),
+                    data: unhex(&row.data),
+                    service: row
+                        .service
+                        .as_deref()
+                        .map(|service| AccountNumber::new(number(service))),
+                },
+                "{}",
+                row.name
+            );
+            assert_eq!(psio::to_pssz(&action), packed, "{}", row.name);
+            let made = stamp(app, &app.text(), vec![action.clone()]);
+            match &row.stamped {
+                Some(service) => {
+                    assert_eq!(
+                        made,
+                        Ok(vec![TxAction {
+                            service: AccountNumber::new(number(service)),
+                            method: action.method,
+                            data: action.data,
+                        }]),
+                        "{}",
+                        row.name
+                    );
+                    stamped += 1;
+                }
+                None => {
+                    assert!(made.is_err(), "{}: {made:?}", row.name);
+                    refused += 1;
+                }
+            }
+        }
+        // (A table with no rows, or of one kind only, would hold nothing.)
+        assert!(
+            stamped >= 2 && refused >= 5,
+            "{stamped} stamped, {refused} refused"
+        );
+    }
+
+    /// THE HOST CALL `submit` IS THE BROKER'S OWN: a host reads who sends
+    /// and what from its body, and only the broker writes that body. A
+    /// view's own host call by that name, with a body the view wrote, is
+    /// refused in words and counted, and no host is handed it; as a
+    /// notification it is dropped. Any other host call of a view's goes to
+    /// the host as it came.
+    #[test]
+    fn a_views_own_host_call_named_submit_is_refused_and_no_host_is_handed_it() {
+        let mut broker = Broker::new("alice", "c");
+        let (view, tokens) = (Fake::default(), Fake::default());
+        broker.add_plugin("tokens", Box::new(tokens.clone()));
+        broker.add_view("tokens", Box::new(view.clone()));
+        broker.pump();
+        let before = broker.counters.refused;
+        // A body as the broker itself writes one.
+        let body = psio::to_pssz(&SubmitCall {
+            from: account("tokens"),
+            app: account("tokens"),
+            origin: account("tokens"),
+            root: 1,
+            own_view: true,
+            submit: Submit {
+                actions: vec![TxAction {
+                    service: account("tokens"),
+                    method: method_number("credit"),
+                    data: vec![1, 2],
+                }],
+                evidence: None,
+                evidence_by: None,
+                own: Some(vec![0]),
+            },
+            ..SubmitCall::default()
+        });
+        let to_host = |method: &str, request: u64, body: &[u8]| Envelope {
+            to: "host".into(),
+            method: method.into(),
+            request,
+            body: body.to_vec(),
+            ..Envelope::default()
+        };
+        view.send_next(to_host(SUBMIT, 5, &body));
+        view.send_next(to_host("table_get", 6, &[7]));
+        let calls = poke(&mut broker, "tokens/view");
+        assert_eq!(
+            calls
+                .iter()
+                .map(|call| call.method.as_str())
+                .collect::<Vec<_>>(),
+            ["table_get"]
+        );
+        assert_eq!(
+            said(&view, 5),
+            (
+                ERROR.to_string(),
+                "host: submit: a transaction is sent by an app's plugin: a view asks its plugin for it".to_string()
+            )
+        );
+        assert_eq!(broker.counters.refused - before, 1);
+        view.send_next(to_host(SUBMIT, 0, &body));
+        assert!(poke(&mut broker, "tokens/view").is_empty());
+        assert_eq!(broker.counters.refused - before, 2);
+    }
+
+    /// WHO SENDS IS A NUMBER, made from the name the broker is started
+    /// with and by nothing after. A name that is an account's has one, a
+    /// hashed one too, and its transaction is handed out; text that is no
+    /// account's has none, and nothing is handed out to be signed for it.
+    #[test]
+    fn the_users_number_is_made_where_the_broker_starts_and_nothing_is_signed_for_a_name_without_one(
+    ) {
+        for user in ["alice", "tkbznonku"] {
+            let mut broker = Broker::new(user, "c");
+            assert_eq!(broker.user_number(), Some(account(user)));
+            let (_view, _tokens, calls) = a_send(&mut broker);
+            assert_eq!(methods(&calls), [SUBMIT], "{user}");
+        }
+        for user in ["Alice", "alice/view", "alice bob"] {
+            let mut broker = Broker::new(user, "c");
+            assert_eq!(broker.user_number(), None, "{user}");
+            let (_view, tokens, calls) = a_send(&mut broker);
+            assert!(calls.is_empty(), "{user}");
+            assert_eq!(
+                said(&tokens, 4),
+                (
+                    ERROR.to_string(),
+                    format!("{user:?} is not an account's name: nothing is signed for it")
+                )
+            );
+        }
+        // Nobody signed in has no number either, and is told to sign in.
+        let mut broker = Broker::new("", "c");
+        assert_eq!(broker.user_number(), None);
+        let (_view, tokens, calls) = a_send(&mut broker);
+        assert!(calls.is_empty());
+        assert_eq!(said(&tokens, 4).1, "not-signed-in: sign in first");
+    }
+
+    /// THE FUEL APP'S NUMBER IS MADE WHERE THE HOST NAMES IT: text that is
+    /// no account's has none, so it names nobody, the log says so, and a
+    /// transaction goes out with nobody asked for fuel. A name that is an
+    /// account's is kept.
+    #[test]
+    fn a_fuel_app_named_by_text_that_is_no_accounts_is_nobody_and_the_log_says_so() {
+        let said_so = |broker: &Broker| {
+            broker
+                .log
+                .iter()
+                .filter(|line| line.contains("is not an account's name, so no app keeps it up"))
+                .count()
+        };
+        let mut broker = Broker::new("alice", "c");
+        broker.set_fuel_app("Meter/view");
+        assert_eq!((broker.fuel_app(), said_so(&broker)), (None, 1));
+        let (_view, _tokens, calls) = a_send(&mut broker);
+        assert_eq!(methods(&calls), [SUBMIT]);
+        let mut broker = Broker::new("alice", "c");
+        broker.set_fuel_app("meter");
+        assert_eq!((broker.fuel_app(), said_so(&broker)), (Some("meter"), 0));
     }
 
     #[test]
     fn the_front_joins_another_apps_transaction_with_its_fronted_services_action_and_it_is_the_front_that_joined(
     ) {
-        for (how, word, own_too) in [(1u8, "once", false), (2, "standing", true)] {
+        for (how, own_too) in [
+            (Allowed::Once as u8, false),
+            (Allowed::Standing as u8, true),
+        ] {
             let mut broker = Broker::new("alice", "c");
             let (view, store, accounts) = (Fake::default(), Fake::default(), Fake::default());
             broker.add_plugin("app-store", Box::new(store.clone()));
@@ -7303,18 +9003,18 @@ mod tests {
                 .into_iter()
                 .find(|call| call.method == SUBMIT)
                 .expect("handed to the driver");
-            let submit: Submit = psio::from_pssz(&call.body).unwrap();
-            let mut expected = vec![("app-store", "publish"), ("setcode", "setCode")];
+            let submit = submit_in(&call.body);
+            let mut expected = by_name([("app-store", "publish"), ("setcode", "setCode")]);
             if own_too {
-                expected.push(("accounts", "newAccount"));
+                expected.extend(by_name([("accounts", "newAccount")]));
             }
             assert_eq!(services(&submit), expected);
             assert!(!call.confirm, "accounts' plugin said the user allowed it");
             assert_eq!(
                 call.joined,
                 [Joined {
-                    service: "accounts".into(),
-                    how: word.into()
+                    service: account("accounts"),
+                    how
                 }],
                 "who joined is the front, once, whichever of the two services the action is of"
             );
@@ -7427,19 +9127,14 @@ mod tests {
         ));
         poke(&mut p.broker, "tokens");
         let call = handed_on(&mut p, 9);
-        let submit: Submit = psio::from_pssz(&call.body).unwrap();
-        let named: Vec<(&str, &str)> = submit
-            .actions
-            .iter()
-            .map(|a| (a.service.as_str(), a.method.as_str()))
-            .collect();
+        let submit = submit_in(&call.body);
         assert_eq!(
-            named,
-            [
+            services(&submit),
+            by_name([
                 ("symbol", "create"),
                 ("shop", "credit"),
                 ("tokens", "credit")
-            ],
+            ]),
             "shop's action is shop's, whatever it is called"
         );
         assert!(
@@ -7482,12 +9177,12 @@ mod tests {
             call.joined,
             [
                 Joined {
-                    service: "shop".into(),
-                    how: "once".into()
+                    service: account("shop"),
+                    how: Allowed::Once as u8
                 },
                 Joined {
-                    service: "tokens".into(),
-                    how: "standing".into()
+                    service: account("tokens"),
+                    how: Allowed::Standing as u8
                 }
             ],
             "a service allowed both ways is said to be standing: the stricter check"
@@ -7554,7 +9249,7 @@ mod tests {
         }
         // Nothing of all that is in the transaction.
         let call = handed_on(&mut p, 9);
-        let submit: Submit = psio::from_pssz(&call.body).unwrap();
+        let submit = submit_in(&call.body);
         assert_eq!(submit.actions.len(), 1);
         assert!(!call.confirm && call.joined.is_empty());
     }
@@ -7648,19 +9343,19 @@ mod tests {
             .iter()
             .find(|call| call.method == SUBMIT)
             .expect("handed to the driver");
-        let submit: Submit = psio::from_pssz(&call.body).unwrap();
+        let submit = submit_in(&call.body);
         assert!(!call.confirm);
         assert_eq!(
             call.joined,
             [Joined {
-                service: "relay".into(),
-                how: "once".into()
+                service: account("relay"),
+                how: Allowed::Once as u8
             }]
         );
         assert_eq!(submit.evidence.map(|e| e.len()), Some(1));
         assert_eq!(
             submit.evidence_by,
-            Some(vec!["relay".to_string()]),
+            Some(vec![account("relay")]),
             "whose the piece is is still said, and still checked against relay's list"
         );
     }
@@ -7729,8 +9424,8 @@ mod tests {
         assert_eq!(
             call.joined,
             [Joined {
-                service: "tokens".into(),
-                how: "once".into()
+                service: account("tokens"),
+                how: Allowed::Once as u8
             }],
             "the fuel app is not a joined service"
         );
@@ -7858,7 +9553,7 @@ mod tests {
             p.at_symbol,
         ));
         let calls = poke(&mut p.broker, "symbol");
-        let submit: Submit = psio::from_pssz(&calls[0].body).unwrap();
+        let submit = submit_in(&calls[0].body);
         assert_eq!(submit.actions.len(), 1, "only the opener's own action");
         assert!(!calls[0].confirm, "symbol's own view, symbol's own actions");
     }
@@ -7981,10 +9676,10 @@ mod tests {
             asked_into(&mut p.broker, &p.symbol, "symbol", 8, p.at_symbol),
             Ok(None)
         );
-        let submit: Submit = psio::from_pssz(&handed_on(&mut p, 9).body).unwrap();
+        let submit = submit_in(&handed_on(&mut p, 9).body);
         assert_eq!(
             services(&submit),
-            [("symbol", "create"), ("tokens", "credit")]
+            by_name([("symbol", "create"), ("tokens", "credit")])
         );
     }
 
@@ -8084,10 +9779,10 @@ mod tests {
         poke(&mut p.broker, "symbol");
         assert_eq!(answer_to(&p.symbol, 7).method, "ok");
         let call = handed_on(&mut p, 9);
-        let submit: Submit = psio::from_pssz(&call.body).unwrap();
+        let submit = submit_in(&call.body);
         assert_eq!(
             services(&submit),
-            [("symbol", "create"), ("symbol", "name")]
+            by_name([("symbol", "create"), ("symbol", "name")])
         );
         assert_eq!(submit.own, Some(vec![0, 1]));
     }
@@ -8246,14 +9941,15 @@ mod tests {
         assert_eq!(calls[0].method, SUBMIT);
         assert!(!calls[0].confirm, "the user said so before, to tokens");
         assert_eq!(
-            calls[0].under.as_deref(),
-            Some("tokens"),
+            calls[0].under,
+            Some(account("tokens")),
             "the host is told whose permission: the broker's word, the plugin's own app"
         );
         assert_eq!(calls[0].fuel, 0);
-        let submit: Submit = psio::from_pssz(&calls[0].body).unwrap();
+        let submit = submit_in(&calls[0].body);
         assert_eq!(
-            submit.actions[0].service, "tokens",
+            submit.actions[0].service,
+            account("tokens"),
             "and it is tokens's own action, nobody else's"
         );
         assert!(broker
@@ -9681,8 +11377,7 @@ mod tests {
 
     fn submitted(call: &HostCall) -> Vec<String> {
         assert_eq!(call.method, SUBMIT);
-        psio::from_pssz::<Submit>(&call.body)
-            .unwrap()
+        submit_in(&call.body)
             .actions
             .iter()
             .map(|a| format!("{}.{}", a.service, a.method))
@@ -9764,11 +11459,16 @@ mod tests {
         );
         assert!(!calls[0].confirm);
         // The host is told how many lead, and that it is under nobody's permission.
-        assert_eq!((calls[0].fuel, calls[0].under.as_deref()), (2, None));
+        assert_eq!((calls[0].fuel, calls[0].under), (2, None));
         assert_eq!(broker.open_transactions(), 0);
         // The transaction is the wallet's: its answer goes to the wallet.
-        broker.host_reply(calls[0].id, "ok", vec![9]);
-        assert_eq!(answer_to(&tokens, 4).body, [9]);
+        assert_eq!(
+            (
+                broker.host_applied(calls[0].id, applied(9)),
+                answer_to(&tokens, 4).body
+            ),
+            (Ok(()), applied(9))
+        );
     }
 
     #[test]
@@ -10892,7 +12592,7 @@ mod tests {
         let mut broker = Broker::new("alice", "c");
         let (_view, _tokens, calls) = a_send(&mut broker);
         assert_eq!(
-            (calls[0].confirm, calls[0].under.as_deref(), calls[0].fuel),
+            (calls[0].confirm, calls[0].under, calls[0].fuel),
             (false, None, 0)
         );
         // One that crosses apps with no permission: asked, and under nobody's.
@@ -10905,7 +12605,7 @@ mod tests {
             serving,
         ));
         let calls = poke(&mut broker, "tokens");
-        assert_eq!((calls[0].confirm, calls[0].under.as_deref()), (true, None));
+        assert_eq!((calls[0].confirm, calls[0].under), (true, None));
         // `submit_under` from the plugin's own app's view, its own
         // service's actions: it would not have been asked anyway, so it is
         // an own transaction to the host, not one under a permission.
@@ -10918,7 +12618,7 @@ mod tests {
         let body = psio::to_pssz(&(action("transfer"), "mine".to_string()));
         tokens.send_next(host_request("submit_under", 4, body, tokens.last().request));
         let calls = poke(&mut broker, "tokens");
-        assert_eq!((calls[0].confirm, calls[0].under.as_deref()), (false, None));
+        assert_eq!((calls[0].confirm, calls[0].under), (false, None));
     }
 
     #[test]
@@ -10929,14 +12629,17 @@ mod tests {
         let body = psio::to_pssz(&(action("transfer"), "auth-sig".to_string()));
         tokens.send_next(host_request("submit_under", 7, body, serving));
         let calls = poke(&mut broker, "tokens");
-        assert_eq!(calls[0].under.as_deref(), Some("tokens"));
+        assert_eq!(calls[0].under, Some(account("tokens")));
         assert_eq!(
             (calls[0].app.as_str(), calls[0].origin.as_str()),
             ("tokens", "shop")
         );
         assert!(!calls[0].confirm);
-        let submit: Submit = psio::from_pssz(&calls[0].body).unwrap();
-        assert!(submit.actions.iter().all(|a| a.service == "tokens"));
+        let submit = submit_in(&calls[0].body);
+        assert!(submit
+            .actions
+            .iter()
+            .all(|a| a.service == account("tokens")));
     }
 
     #[test]
@@ -10992,8 +12695,8 @@ mod tests {
             ["vserver.refresh_res", "tokens.transfer"]
         );
         assert_eq!(
-            (calls[0].fuel, calls[0].under.as_deref(), calls[0].confirm),
-            (1, Some("tokens"), false)
+            (calls[0].fuel, calls[0].under, calls[0].confirm),
+            (1, Some(account("tokens")), false)
         );
     }
 
@@ -11952,7 +13655,7 @@ mod tests {
     }
 
     #[test]
-    fn a_module_of_contract_2_answers_a_request_more_than_once_until_it_ends() {
+    fn a_module_that_carries_streams_answers_a_request_more_than_once_until_it_ends() {
         let mut broker = Broker::new("alice", "c");
         let (plugin, view) = (Fake::streams(), Fake::streams());
         let id = a_view_asked_its_plugin(&mut broker, &plugin, &view);
@@ -12030,8 +13733,8 @@ mod tests {
     }
 
     #[test]
-    fn more_than_one_answer_is_carried_only_from_a_module_of_contract_2_and_only_to_one() {
-        // From a module of contract 1.
+    fn more_than_one_answer_is_carried_only_from_a_module_that_carries_streams_and_only_to_one() {
+        // From a module of the contract that carries none.
         let mut broker = Broker::new("alice", "c");
         let (plugin, view) = (Fake::default(), Fake::streams());
         let id = a_view_asked_its_plugin(&mut broker, &plugin, &view);
@@ -12042,13 +13745,15 @@ mod tests {
         let why = words(&got[0]);
         assert!(
             why.starts_with("host: tokens answered more than once")
-                && why.ends_with("it is of contract 1"),
+                && why.ends_with(&format!(
+                    "which only a module of contract {CONTRACT_STREAMS} does: it is of contract {CONTRACT}"
+                )),
             "{why}"
         );
         assert_eq!(broker.open_requests(), 0);
         assert!(
             withdrawn(&plugin).is_empty(),
-            "a module of contract 1 does not know the word"
+            "a module of that contract does not know the word"
         );
         // Its one answer is carried as it always was.
         let mut broker = Broker::new("alice", "c");
@@ -12057,7 +13762,7 @@ mod tests {
         plugin.send_next(item(id, OK, b"once"));
         poke(&mut broker, "tokens");
         assert_eq!(answers(&view, 5), [(OK.to_string(), b"once".to_vec())]);
-        // To a module of contract 1.
+        // To a module of the contract that carries none.
         let mut broker = Broker::new("alice", "c");
         let (plugin, view) = (Fake::streams(), Fake::default());
         let id = a_view_asked_its_plugin(&mut broker, &plugin, &view);
@@ -12066,7 +13771,12 @@ mod tests {
         let got = answers(&view, 5);
         assert_eq!(got.len(), 1, "{got:?}");
         let why = words(&got[0]);
-        assert!(why.contains("tokens/view is of contract 1"), "{why}");
+        assert!(
+            why.contains(&format!(
+                "which only a module of contract {CONTRACT_STREAMS} is answered: tokens/view is of contract {CONTRACT}"
+            )),
+            "{why}"
+        );
         assert_eq!(withdrawn(&plugin), [id]);
         assert_eq!(broker.open_requests(), 0);
     }
@@ -12255,18 +13965,18 @@ mod tests {
                 call.method.as_str(),
                 call.root,
                 call.confirm,
-                call.under.as_deref(),
+                call.under,
                 call.joined.len(),
                 call.fuel
             ),
-            (SUBMIT, 0, false, Some("ex"), 0, 0)
+            (SUBMIT, 0, false, Some(account("ex")), 0, 0)
         );
         assert_eq!(
             (call.from.as_str(), call.app.as_str(), call.origin.as_str()),
             ("ex", "ex", "ex")
         );
         assert_ne!(call.asker, Asker::OwnView);
-        let submit: Submit = psio::from_pssz(&call.body).unwrap();
+        let submit = submit_in(&call.body);
         assert_eq!(submitted(call), ["ex.cancel"]);
         assert_eq!((submit.evidence, submit.evidence_by), (None, None));
         // And the words, by the call: the plugin's text as it wrote it.
@@ -12330,7 +14040,7 @@ mod tests {
             psio::to_pssz(&(action("cancel"),)),
         );
         assert_eq!(
-            (calls[0].root, calls[0].confirm, calls[0].under.as_deref()),
+            (calls[0].root, calls[0].confirm, calls[0].under),
             (0, true, None)
         );
         assert_eq!(broker.permission_of(calls[0].id), None);
@@ -12346,7 +14056,7 @@ mod tests {
         let body = psio::to_pssz(&(action("transfer"), "mine".to_string()));
         tokens.send_next(host_request("submit_under", 4, body, tokens.last().request));
         let calls = poke(&mut broker, "tokens");
-        assert_eq!((calls[0].confirm, calls[0].under.as_deref()), (false, None));
+        assert_eq!((calls[0].confirm, calls[0].under), (false, None));
         assert_ne!(calls[0].root, 0);
         assert_eq!(broker.permission_of(calls[0].id), Some("mine"));
     }
@@ -12398,10 +14108,10 @@ mod tests {
             (
                 calls[0].root,
                 calls[0].fuel,
-                calls[0].under.as_deref(),
+                calls[0].under,
                 calls[0].confirm
             ),
-            (0, 1, Some("ex"), false)
+            (0, 1, Some(account("ex")), false)
         );
         assert_eq!(
             broker.permission_of(calls[0].id),

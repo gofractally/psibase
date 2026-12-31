@@ -10,6 +10,7 @@ import { MAX_INPUT, MAX_RECORDS, pack, unpack } from "./sealed/module";
 import { fillRandom, serveRunner } from "./sealed/runner-core";
 import { CALLS, RUN, libraryName, sealedModule } from "./sealed/wasm.testkit";
 import { openVault } from "./vault.testkit";
+import { overWire } from "./wire.testkit";
 
 const CHAIN = new Uint8Array(32).fill(7);
 const OTHER_CHAIN = new Uint8Array(32).fill(8);
@@ -65,7 +66,8 @@ const MODULE = sealedModule();
 const HASH = hex(sha256(MODULE));
 const ANOTHER = sealedModule({ onlyChangesTheHash: 1 });
 
-const ks = (request: Record<string, unknown>, as = "host") => answer(as, "host", request as never) as Promise<Said>;
+/** (The message carries the hash, the records, the arguments and the answer as bytes; what is written and compared here is their hex: wire.testkit.ts.) */
+const ks = (request: Record<string, unknown>, as = "host") => overWire<Said>((sent) => answer(as, "host", sent as never))(request);
 const HASH_ALONE = null;
 const run = (account: string, method: string, records: string[], args: string, module: Uint8Array | null = MODULE, hash?: string, app = "notes") =>
     ks({ op: "ks/sealed-run", account, app, hash: hash ?? hex(sha256(module ?? MODULE)), ...(module ? { module: module.slice() } : {}), method, records, args });
@@ -198,14 +200,17 @@ describe("a sealed run", () => {
         const record = await sealedOf("alice", "x");
         await store.lock(`${hex(CHAIN)}:alice`);
         const not = { said: "invalid-input" };
-        expect(await refusal(ks({ op: "ks/sealed-run", account: "alice", app: "notes", hash: "00", method: "wrap", records: [], args: "" }))).toEqual(not);
         expect(await refusal(run("alice", "Wrap", [], ""))).toEqual(not);
-        expect(await refusal(run("alice", "wrap", ["xyz"], ""))).toEqual(not);
-        expect(await refusal(run("alice", "wrap", [], "0"))).toEqual(not);
         expect(await refusal(run("alice", "wrap", Array(MAX_RECORDS + 1).fill(record), ""))).toEqual(not);
         expect(await refusal(run("alice", "wrap", [], "00".repeat(MAX_INPUT)))).toEqual(not);
         expect(await refusal(ks({ op: "ks/sealed-run", account: "alice", app: "notes", hash: HASH, module: Array.from(MODULE), method: "wrap", records: [], args: "" }))).toEqual(not);
         expect(await refusal(ks({ op: "ks/sealed-run", account: "alice", app: "notes", hash: HASH, module: new Uint8Array(), method: "wrap", records: [], args: "" }))).toEqual(not);
+        // (A hash of another size, and a record and arguments that are no hex, are no text of the member: the door that
+        // makes the message refuses them, wire.testkit.ts, and the vault is not asked.)
+        const atTheDoor = { name: "TextRefusal", code: "invalid-input" };
+        await expect(ks({ op: "ks/sealed-run", account: "alice", app: "notes", hash: "00", method: "wrap", records: [], args: "" })).rejects.toMatchObject(atTheDoor);
+        await expect(run("alice", "wrap", ["xyz"], "")).rejects.toMatchObject(atTheDoor);
+        await expect(run("alice", "wrap", [], "0")).rejects.toMatchObject(atTheDoor);
     });
 
     it("takes the opened input up to its most, the count and each record's length counted in", async () => {

@@ -10,6 +10,8 @@ license.workspace = true
 
 [dependencies]
 psio.workspace = true
+# The account and method numbers: the one pair of types, and their codec.
+psibase_names.workspace = true
 paste = "1"
 # The terminal view's drawing library, with a back end that draws into a
 # frame message. Only views enable it.
