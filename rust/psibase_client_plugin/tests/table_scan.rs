@@ -2313,6 +2313,10 @@ fn the_scan_vectors_every_side_reads_are_these_bytes() {
         assert_eq!(info.end_cursor, Some(vec![end]), "{name}");
         let bytes: usize = got.edges.iter().map(|edge| edge.node.len()).sum();
         assert!(bytes <= MAX_PAGE_BYTES, "{name}: {bytes}");
+        // No figure handed to the scan is more than the constant: asked
+        // with the largest there is, the page ends where it did.
+        let asked_more = large.scan_within("t", &page, usize::MAX).expect(name);
+        assert_eq!(keys(&asked_more), handed, "{name}");
     }
     drop(large);
 
