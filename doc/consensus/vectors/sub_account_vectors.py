@@ -570,6 +570,30 @@ BY_AUTH_SERVICE = [
 ]
 
 
+# WHO SETS THE BIT. accounts.setActAs says who may act as the account, and that is a change of
+# who controls it. Each auth service of the tree that keeps for its account's control what
+# changes who controls the account has the action among those: under auth-sig the owner key
+# sends it and the active key does not, and a staged transaction that the account accepted
+# does not run it (the account's own word is not enough for it); under auth-multi it needs
+# the approvals of a change of control, not those of a send. To clear the bit is the same
+# action and needs the same. STATED, as the answers above are: each list is that service's
+# own, written in that service and in no other place.
+BY_ACTIVE, BY_OWNER = "the active key signs", "the owner key signs"
+BY_STAGED = ("the active key signs the proposal of a staged transaction of it, to be run when "
+             "it is accepted")
+BY_SEND = "as many member keys sign as a send needs"
+BY_CONTROL = "as many member keys sign as a change of control needs"
+SETTER = "principal"
+TAKEN, STAYS_STAGED = "taken", "staged, and not run"
+WHO_SETS = [
+    ("K01", U_SIG, BY_ACTIVE, NOT_AUTHORIZED),
+    ("K02", U_SIG, BY_OWNER, TAKEN),
+    ("K03", U_SIG, BY_STAGED, STAYS_STAGED),
+    ("K04", U_MULTI, BY_SEND, NOT_AUTHORIZED),
+    ("K05", U_MULTI, BY_CONTROL, TAKEN),
+]
+
+
 # ---------------------------------------------------------------------------------------------
 # The cases
 # ---------------------------------------------------------------------------------------------
@@ -869,8 +893,8 @@ DEFINITION = (
     "(`authSequence`): which moves of an account add one to it, which leave it, and what "
     "becomes of the byte `state` of the row with each. And accounts.setActAs(child, enabled, "
     "expectedAuth, expectedSeq), by which a primary account lets one of its sub-accounts act "
-    "as it, or no more; and what a move of the primary's own number takes from its "
-    "sub-accounts. And an action sent as a sub-account: the account transact runs it as, "
+    "as it, or no more, and who of the primary's keys may send it; and what a move of the "
+    "primary's own number takes from its sub-accounts. And an action sent as a sub-account: the account transact runs it as, "
     "or the words it is refused with, for a primary account under each auth service too.")
 
 NOTE = [
@@ -989,6 +1013,16 @@ NOTE = [
     "the service answers so, and what else would refuse the action. Three cases are of a "
     "service that holds the privilege (`staged-tx`, and `setcode` twice): each is refused "
     "whatever the answer.",
+    "A case of `setActAsBy` is one setActAs(`child`, true, ..) for a sub-account whose own "
+    "auth service takes it (a stand-in of the test, as in `byAuthService`), sent by its "
+    "primary account `sender`, which is under the auth service `under`, on a chain of its own "
+    "that runs the auth services of the tree. `by` is how it is sent. Under auth-sig the "
+    "primary has an owner key and another key as its active key; under auth-multi it has two "
+    "keys as its members, and needs one of them for a send and both for a change of control. "
+    "The action is `taken` (1: the bit is set), or `refused` with these words and nothing is "
+    "changed, or `staged` (1): the proposal is taken, the staged transaction is not run, and "
+    "the bit is not set. In each case an action that changes nothing of who controls the "
+    "account, sent the same way, is taken (and, where it is staged, run).",
     "A case of `links` is one sub-account from its making on: after each step, `child` is "
     "the sub-account's `authSequence` and `service` that of the service it names as its auth "
     "service, in decimal. A step is a move of `account`, as in `moveSteps`; \"newAccount\" is "
@@ -1138,11 +1172,25 @@ def file_bytes():
         case["note"] = why + STAND_IN
         by_service.append(case)
     assert {case["under"] for case in by_service} == set(UNDER)
+    setters = []
+    for name, under, by, answer in WHO_SETS:
+        assert under in UNDER
+        case = {"case": name, "sender": SETTER, "child": SETTER + "+2", "under": under,
+                "by": by}
+        if answer == TAKEN:
+            case["taken"] = 1
+        elif answer == STAYS_STAGED:
+            case["staged"] = 1
+        else:
+            case["refused"] = answer.replace("<sender>", SETTER)
+        setters.append(case)
     assert len({case["case"] for case in sends} | {case["case"] for case in moves}
                | {case["case"] for case in cases} | {case["case"] for case in acts}
                | {case["case"] for case in by_service}
-               | {case["case"] for case in families}) \
-        == len(sends) + len(moves) + len(cases) + len(acts) + len(by_service) + len(families)
+               | {case["case"] for case in families}
+               | {case["case"] for case in setters}) \
+        == len(sends) + len(moves) + len(cases) + len(acts) + len(by_service) \
+        + len(families) + len(setters)
     members = [
         ("definition", DEFINITION),
         ("note", NOTE),
@@ -1171,6 +1219,7 @@ def file_bytes():
         ("sends", sends),
         ("under", UNDER),
         ("byAuthService", by_service),
+        ("setActAsBy", setters),
     ]
     lines = ["{"]
     for at, (name, value) in enumerate(members):

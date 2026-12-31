@@ -359,8 +359,12 @@ pub mod service {
                 .iter()
                 .any(|name| action.method == method(name));
         }
+        // (`setActAs`: who may act as the account is who controls it)
         if action.service == ACCOUNTS {
-            return any || action.method == method("setAuthServ");
+            return any
+                || ["setAuthServ", "setActAs"]
+                    .iter()
+                    .any(|name| action.method == method(name));
         }
         if action.service == TRANSACT {
             return any || action.method == method("runAs");

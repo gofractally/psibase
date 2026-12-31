@@ -5970,6 +5970,210 @@ fn a_sub_account_that_acts_as_its_primary_gives_the_primary_no_code() {
     assert!(wrong.is_empty(), "not as the file says: {wrong:#?}");
 }
 
+/// EVERY CASE OF THE VECTOR FILE'S `setActAsBy`
+/// (doc/consensus/vectors/sub-accounts.json), on the stored modules of
+/// `auth-sig`, `auth-multi`, `staged-tx`, `accounts` and `transact`: WHO
+/// LETS A SUB-ACCOUNT ACT AS AN ACCOUNT IS WHO CONTROLS THE ACCOUNT.
+/// `accounts::setActAs` is among the actions each of the two auth services
+/// keeps for a change of control.
+///
+/// A case is one `setActAs` for the sub-account `principal+2`, sent by its
+/// primary on a chain of its own. Under `auth-sig` the primary has an
+/// owner key and another key as its active key; under `auth-multi` it has
+/// those two keys as its members, and needs one for a send and both for a
+/// change of control. The sub-account's own auth service is a stand-in
+/// that says yes to everything (no auth service of the tree answers
+/// `canActAsSys`). Where the case is of a staged transaction, the active
+/// key signs `staged-tx::propose` of the action, to be run when it is
+/// accepted: the proposer's word is the account's acceptance, and
+/// `staged-tx` asks `auth-sig` whether that is enough.
+///
+/// BEFORE IT, AN ACTION THAT CHANGES NOTHING OF WHO CONTROLS THE ACCOUNT IS
+/// SENT THE SAME WAY (`accounts::signOut`, which moves the account's
+/// number): it is taken, and where it is staged it is run. So what
+/// refuses `setActAs` is the action, not the key or the road. Every case
+/// that is not as the file says is named, not the first alone.
+#[test]
+fn who_lets_a_sub_account_act_as_an_account_is_who_controls_the_account() {
+    let file = sub_account_vectors();
+    let text = |case: &serde_json::Value, member: &str| case[member].as_str().unwrap().to_string();
+    let cases = file["setActAsBy"].as_array().unwrap();
+    assert_eq!(
+        cases
+            .iter()
+            .map(|case| text(case, "case"))
+            .collect::<Vec<_>>(),
+        ["K01", "K02", "K03", "K04", "K05"],
+        "the cases this test is known to run"
+    );
+    let k1 = genesis_hash(VERIFY_K1_WASM);
+    let sets = MethodNumber::from("setActAs");
+    let (mut taken, mut refused, mut left_staged) = (0, 0, 0);
+    let mut wrong: Vec<String> = Vec::new();
+
+    for case in cases {
+        let id = text(case, "case");
+        let (name, under, by) = (text(case, "sender"), text(case, "under"), text(case, "by"));
+        let sub = account(&text(case, "child"));
+        let primary = account(&name);
+        assert!(sub.is_subaccount() && sub.base() == primary, "{id}");
+        let (owner, active) = (k1_key(61), k1_key(62));
+        let (mut chain, mut now) = multi_chain(
+            &format!("set-act-as-by-{id}"),
+            vec![
+                ("yea", 0, policy("checkAuthSys", 1, None)),
+                ("staged-tx", CodeRow::IS_PRIVILEGED, STAGED_TX_WASM.to_vec()),
+                ("events", 0, answers(None)),
+            ],
+        );
+        let mut nonce = 0u32;
+        assert_eq!(
+            by_itself(
+                &mut chain,
+                &mut now,
+                action("staged-tx", "staged-tx", "init", Vec::new())
+            ),
+            Ok(Vec::new()),
+            "{id}"
+        );
+
+        // The primary, under the auth service the case names
+        match under.as_str() {
+            "auth-sig" => {
+                let made = by_itself(
+                    &mut chain,
+                    &mut now,
+                    action(
+                        "accounts",
+                        "auth-sig",
+                        "newAccount",
+                        psio::to_pssz(&(
+                            primary,
+                            owner.spec(),
+                            active.spec(),
+                            None::<AccountNumber>,
+                        )),
+                    ),
+                );
+                assert_eq!(made.map(|_| ()), Ok(()), "{id}");
+            }
+            "auth-multi" => {
+                plain_account(&mut chain, &mut now, &name);
+                let members = vec![key_member(k1, &owner.spki), key_member(k1, &active.spki)];
+                // (one of the two for a send, both for a change of control)
+                let record = action(
+                    &name,
+                    "auth-multi",
+                    "setRecord",
+                    psio::to_pssz(&(primary, members, 1u8, 2u8, false, 3600u32)),
+                );
+                assert_eq!(
+                    by_itself(&mut chain, &mut now, record),
+                    Ok(Vec::new()),
+                    "{id}"
+                );
+                select_multi(&mut chain, &mut now, &name);
+            }
+            other => panic!("{id}: a primary this test does not know: {other}"),
+        }
+        // Its sub-account, whose auth service takes it
+        let made = action(
+            &name,
+            "accounts",
+            "newAccount",
+            psio::to_pssz(&(sub, account("yea"), NewAccountMode::RequireNew)),
+        );
+        assert_eq!(
+            by_itself(&mut chain, &mut now, made),
+            Ok(psio::to_pssz(&true)),
+            "{id}"
+        );
+
+        // How it is sent
+        let (keys, staged): (Vec<&Key>, bool) = match by.as_str() {
+            "the active key signs" => (vec![&active], false),
+            "the owner key signs" => (vec![&owner], false),
+            "the active key signs the proposal of a staged transaction of it, to be run when \
+             it is accepted" => (vec![&active], true),
+            "as many member keys sign as a send needs" => (vec![&owner], false),
+            "as many member keys sign as a change of control needs" => {
+                (vec![&owner, &active], false)
+            }
+            other => panic!("{id}: a way this test does not know: {other}"),
+        };
+        assert_eq!(staged, case.get("staged").is_some(), "{id}");
+        let sent = |inner: Action| {
+            if staged {
+                action(
+                    &name,
+                    "staged-tx",
+                    "propose",
+                    psio::to_pssz(&(vec![inner], true)),
+                )
+            } else {
+                inner
+            }
+        };
+        let rows = |chain: &Chain| {
+            let row = stored_account_row(chain, sub).unwrap();
+            (
+                (row.authSequence, row.state),
+                stored_account_row(chain, primary).unwrap().authSequence,
+            )
+        };
+
+        // An action that changes nothing of who controls the account,
+        // sent the same way: taken, and run
+        let ((first, state), number) = rows(&chain);
+        assert_eq!(state, 0, "{id}");
+        // (no arguments: the packed empty list)
+        let ordinary = action(&name, "accounts", "signOut", psio::to_pssz(&()));
+        let (proofs, answer) =
+            run_naming(&mut chain, &mut now, &mut nonce, k1, sent(ordinary), &keys);
+        assert_eq!(proofs, Ok(()), "{id}");
+        assert!(answer.is_ok(), "{id}: an ordinary action: {answer:?}");
+        assert_eq!(
+            rows(&chain),
+            ((first, 0), number + 1),
+            "{id}: an ordinary action was run"
+        );
+
+        // The action of the case
+        let row = stored_account_row(&chain, sub).unwrap();
+        let lets = action(
+            &name,
+            "accounts",
+            "setActAs",
+            psio::to_pssz(&(sub, true, row.authService, row.authSequence)),
+        );
+        let (proofs, answer) = run_naming(&mut chain, &mut now, &mut nonce, k1, sent(lets), &keys);
+        assert_eq!(proofs, Ok(()), "{id}");
+        let after = rows(&chain);
+        let unchanged = ((first, 0), number + 1);
+        let as_said = if let Some(words) = case.get("refused") {
+            refused += 1;
+            let words = words
+                .as_str()
+                .unwrap()
+                .replace("<action>", &format!("accounts::{sets}"));
+            answer == Err(words) && after == unchanged
+        } else if staged {
+            left_staged += 1;
+            // (the proposal is taken, and the action it stages is not run)
+            answer.is_ok() && after == unchanged
+        } else {
+            assert_eq!(case["taken"], 1, "{id}");
+            taken += 1;
+            answer == Ok(Vec::new()) && after == ((first + 1, 2), number + 1)
+        };
+        if !as_said {
+            wrong.push(format!("{id} ({under}; {by}): {answer:?}, {after:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "not as the file says: {wrong:#?}");
+    assert_eq!((taken, refused, left_staged), (2, 2, 1));
+}
+
 // ---------------------------------------------------------------------
 // setcode
 

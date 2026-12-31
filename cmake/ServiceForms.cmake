@@ -163,7 +163,8 @@ psibase_service_form(AuthSig DEFAULT rust CRATE auth-sig-service PACKAGE AuthSig
     CPP_NOT_BUILT "its source reads the first member of a claim as an account, where a claim"
                   "names its code by the hash of the code, and it stores a key with the"
                   "account of its checker, where the Rust form stores and holds that code"
-                  "and the query service RAuthSig reads the Rust form's rows")
+                  "and the query service RAuthSig reads the Rust form's rows, and it does not"
+                  "keep setActAs of accounts for the owner key, which the Rust form does")
 
 psibase_service_form(CpuLimit DEFAULT cpp CRATE cpu-limit-service PACKAGE CpuLimit)
 

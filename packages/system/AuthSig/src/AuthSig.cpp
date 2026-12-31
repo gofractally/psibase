@@ -132,6 +132,12 @@ namespace SystemService
                       action.method == requestDelaysMethod || action.method == setKeysMethod ||
                       action.method == pauseMethod || action.method == freezeMethod ||
                       action.method == proposeRecoveryMethod;
+            // TODO(cpp-catch-up): the Rust form (../service-rs/src/lib.rs,
+            // `is_control_pattern`) has `setActAs` here too
+            // (gofractally/psibase#3612): by it a primary account lets a
+            // sub-account act as it, and who may act as the account is who
+            // controls it. Only the owner key sends it there, and a staged
+            // transaction the account accepted does not.
             if (action.service == Accounts::service)
                return any || action.method == MethodNumber{"setAuthServ"};
             if (action.service == Transact::service)
