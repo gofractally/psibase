@@ -2698,7 +2698,7 @@ pub(crate) mod tests {
     }
 
     /// (A test's own directory, file by file: nothing is removed by a tree.)
-    pub(crate) fn tidy(dir: &std::path::Path) {
+    fn tidy(dir: &std::path::Path) {
         let mut left = std::collections::BTreeMap::new();
         files_under(dir, dir, &mut left);
         for name in left.keys() {
@@ -4885,7 +4885,7 @@ pub(crate) mod tests {
     /// A folder of a test's own making at `dir`. One that is already there
     /// is not of the test's making: it is refused in words and left as it
     /// is, and the test that asked does not run in it.
-    fn made(dir: std::path::PathBuf) -> std::path::PathBuf {
+    pub(crate) fn made(dir: std::path::PathBuf) -> std::path::PathBuf {
         match std::fs::create_dir(&dir) {
             Ok(()) => dir,
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => panic!(

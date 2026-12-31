@@ -38,18 +38,77 @@ struct Answer {
     version: Option<u32>,
 }
 
-/// The process is ended, and the test's home taken away file by file (nothing is removed by a tree), whatever the test does.
-struct Served(Child, PathBuf);
+/// A home of a test's own making, taken away when the test ends, whatever
+/// it did: its files by their names, then its two folders (nothing is
+/// removed by a tree). One that is already there is not of the test's
+/// making: it is refused in words and left as it is, and there is no home
+/// whose end would remove from it.
+struct Home(PathBuf);
+impl Home {
+    fn made(dir: PathBuf) -> Home {
+        match std::fs::create_dir(&dir) {
+            Ok(()) => Home(dir),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => panic!(
+                "{} is already there: a folder this test did not make is not its home, and is left as it is",
+                dir.display()
+            ),
+            Err(error) => panic!("{}: {error}", dir.display()),
+        }
+    }
+}
+impl Drop for Home {
+    fn drop(&mut self) {
+        for name in ["vault.sock", "vault.pid", "vault.lock", "dev.log"] {
+            let _ = std::fs::remove_file(self.0.join(name));
+        }
+        let _ = std::fs::remove_dir(self.0.join("keys"));
+        let _ = std::fs::remove_dir(&self.0);
+    }
+}
+
+/// A home's vault process, and the home: the process is ended whatever the
+/// test does, and only then is the home taken away (the home is this
+/// one's field, so its end comes after this one's).
+struct Served {
+    process: Child,
+    _home: Home,
+}
 impl Drop for Served {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-        for name in ["vault.sock", "vault.pid", "vault.lock", "dev.log"] {
-            let _ = std::fs::remove_file(self.1.join(name));
-        }
-        let _ = std::fs::remove_dir(self.1.join("keys"));
-        let _ = std::fs::remove_dir(&self.1);
+        let _ = self.process.kill();
+        let _ = self.process.wait();
     }
+}
+
+/// A FOLDER THAT IS ALREADY THERE IS NOT A TEST'S HOME ([`Home::made`]):
+/// it is refused in words that name it, and left with what is in it.
+/// (The folder here is this test's own: made a line before, and removed
+/// by this test, its one file by name. The file has a name that a home's
+/// end removes.)
+/// FAULT CAUGHT: a folder that is already there taken for the test's home
+/// (what the home removes when it ends is then removed there).
+#[test]
+fn a_home_that_is_already_there_is_refused_in_words_and_left_as_it_is() {
+    let dir = PathBuf::from(format!("/tmp/psicl-vp-there-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("dev.log"), "as it is").unwrap();
+    let refused = std::panic::catch_unwind(|| drop(Home::made(dir.clone())));
+    let said = refused
+        .err()
+        .and_then(|why| why.downcast_ref::<String>().cloned());
+    let left = std::fs::read_to_string(dir.join("dev.log")).ok();
+    let _ = std::fs::remove_file(dir.join("dev.log"));
+    let _ = std::fs::remove_dir(&dir);
+    assert_eq!(
+        (said, left.as_deref()),
+        (
+            Some(format!(
+                "{} is already there: a folder this test did not make is not its home, and is left as it is",
+                dir.display()
+            )),
+            Some("as it is")
+        )
+    );
 }
 
 fn psicl(home: &Path) -> Command {
@@ -66,20 +125,23 @@ fn the_vault_process_refuses_a_program_that_is_not_psicl_and_answers_psicl() {
         "no vault.wasm beside {PSICL}: build it (rust/psicl/dev-build.sh) or set PSICL_VAULT_WASM; this test runs the real vault process"
     );
     // (A short path: a socket's name is at most about a hundred bytes.)
-    let home = PathBuf::from(format!("/tmp/psicl-vp-{}", std::process::id()));
-    std::fs::create_dir_all(&home).unwrap();
+    let made = Home::made(PathBuf::from(format!(
+        "/tmp/psicl-vp-{}",
+        std::process::id()
+    )));
+    let home = made.0.clone();
     let socket = home.join("vault.sock");
     let log = home.join("dev.log");
-    let _served = Served(
-        psicl(&home)
+    let _served = Served {
+        process: psicl(&home)
             .args(["vault", "serve"])
             .env("PSICL_LOG", &log)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .unwrap(),
-        home.clone(),
-    );
+        _home: made,
+    };
     // THE WAIT IS BY THE PROCESS'S `vault.pid` FILE, which it writes once its socket is bound, listening and the
     // user's alone; NOT by trying whether the socket answers. A probe that connects is itself a peer that is
     // not psicl: Linux still says whose program it was after it closed, and the vault turns it away by name,

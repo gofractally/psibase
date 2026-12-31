@@ -29,8 +29,23 @@ struct Answer {
     version: Option<u32>,
 }
 
-/// The test's home, taken away file by file whatever the test does.
+/// A home of a test's own making, taken away when the test ends, whatever
+/// it did: its two files by their names, then the folder. One that is
+/// already there is not of the test's making: it is refused in words and
+/// left as it is, and there is no home whose end would remove from it.
 struct Home(PathBuf);
+impl Home {
+    fn made(dir: PathBuf) -> Home {
+        match std::fs::create_dir(&dir) {
+            Ok(()) => Home(dir),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => panic!(
+                "{} is already there: a folder this test did not make is not its home, and is left as it is",
+                dir.display()
+            ),
+            Err(error) => panic!("{}: {error}", dir.display()),
+        }
+    }
+}
 impl Drop for Home {
     fn drop(&mut self) {
         for name in ["vault.sock", "vault.pid"] {
@@ -40,14 +55,44 @@ impl Drop for Home {
     }
 }
 
+/// A FOLDER THAT IS ALREADY THERE IS NOT A TEST'S HOME ([`Home::made`]):
+/// it is refused in words that name it, and left with what is in it.
+/// (The folder here is this test's own: made a line before, and removed
+/// by this test, its one file by name. The file has a name that a home's
+/// end removes.)
+/// FAULT CAUGHT: a folder that is already there taken for the test's home
+/// (what the home removes when it ends is then removed there).
+#[test]
+fn a_home_that_is_already_there_is_refused_in_words_and_left_as_it_is() {
+    let dir = PathBuf::from(format!("/tmp/psicl-vst-there-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("vault.pid"), "as it is").unwrap();
+    let refused = std::panic::catch_unwind(|| drop(Home::made(dir.clone())));
+    let said = refused
+        .err()
+        .and_then(|why| why.downcast_ref::<String>().cloned());
+    let left = std::fs::read_to_string(dir.join("vault.pid")).ok();
+    let _ = std::fs::remove_file(dir.join("vault.pid"));
+    let _ = std::fs::remove_dir(&dir);
+    assert_eq!(
+        (said, left.as_deref()),
+        (
+            Some(format!(
+                "{} is already there: a folder this test did not make is not its home, and is left as it is",
+                dir.display()
+            )),
+            Some("as it is")
+        )
+    );
+}
+
 #[test]
 fn psicl_vault_stop_fails_in_words_where_the_vault_process_refuses_the_stop() {
     // (A short path: a socket's name is at most about a hundred bytes.)
-    let home = Home(PathBuf::from(format!(
+    let home = Home::made(PathBuf::from(format!(
         "/tmp/psicl-vst-{}",
         std::process::id()
     )));
-    std::fs::create_dir_all(&home.0).unwrap();
     std::fs::write(home.0.join("vault.pid"), "4242").unwrap();
     let listener = UnixListener::bind(home.0.join("vault.sock")).unwrap();
     std::thread::spawn(move || {
