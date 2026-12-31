@@ -651,10 +651,6 @@ pub fn run_as_count(
     }
 }
 
-// What `callFrame` answers from: the service the transaction's own action
-// that is running was sent to, or the service an owner's entry sent its
-// action to, with the account whose owner it is. None while no such action
-// runs, and none around an action `runAs` runs.
 #[derive(Clone, Copy)]
 pub struct Frame {
     pub service: AccountNumber,
@@ -667,14 +663,14 @@ pub fn frame() -> Option<Frame> {
     unsafe { FRAME }
 }
 
-/// Sets the frame and answers the one it replaces.
 pub fn set_frame(frame: Option<Frame>) -> Option<Frame> {
     unsafe { std::mem::replace(&mut FRAME, frame) }
 }
 
-// Set where a transaction's own action is `asOwner`, right before it is
-// called, and taken by that action as it begins: a call of `asOwner` from
-// anywhere else finds it unset.
+// SAFETY OF THE OWNER'S ENTRY: the owner's claim is checked for the actions
+// a transaction lists and for no call. This is set only where such an
+// action is `asOwner`, right before it is called, and `asOwner` takes it
+// as it begins: a call of `asOwner` from anywhere else finds it unset.
 static mut OWNER_ENTRY: bool = false;
 
 pub fn take_owner_entry() -> bool {
