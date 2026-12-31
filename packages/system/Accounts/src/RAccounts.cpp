@@ -37,18 +37,42 @@ namespace SystemService
 
    namespace
    {
+      // The row of an account's primary account, which holds the name the
+      // account's number is written with: the row itself for a primary
+      // account. No sub-account is made without it.
+      Account primaryOf(const AccountTable& rows, const Account& row)
+      {
+         if (!row.accountNum.subaccount())
+            return row;
+         auto primary = rows.get(row.accountNum.base());
+         check(primary.has_value(), "missing account");
+         return std::move(*primary);
+      }
+
+      // THE TEXT AN ACCOUNT IS ANSWERED AS, and asked for by: the name its
+      // number is written with (services/system/Accounts.hpp,
+      // numberedName), so `<primary>+N` for a sub-account, with a label or
+      // without. A sub-account's label is no member of an answer here, and
+      // nothing here is asked by one: `accounts.getSub` finds a
+      // sub-account by its label.
+      std::string nameOf(const AccountTable& rows, const Account& row)
+      {
+         return numberedName(row, primaryOf(rows, row));
+      }
+
       std::string spelling(const AccountTable& rows, AccountNumber id)
       {
          if (!id.isHashed())
             return id.str();
          auto row = rows.get(id);
          check(row.has_value(), "missing account");
-         return row->displayName();
+         return nameOf(rows, *row);
       }
 
-      AccountView present(const AccountTable& rows, const Account& row)
+      AccountView present(const AccountTable& rows, const Account& row, const Account& primary)
       {
-         return {row.displayName(), spelling(rows, row.authService), row.authSequence, row.txSequence};
+         return {numberedName(row, primary), spelling(rows, row.authService), row.authSequence,
+                 row.txSequence};
       }
 
       class HeldAccounts
@@ -115,7 +139,7 @@ namespace SystemService
          FrozenView            row() const
          {
             auto account = *at;
-            return {account.displayName(), spelling(rows, account.authService)};
+            return {nameOf(rows, account), spelling(rows, account.authService)};
          }
       };
 
@@ -124,9 +148,16 @@ namespace SystemService
          if (input.empty() || !isAccountNumberText(input))
             return std::nullopt;
          auto row = rows.get(AccountNumber{input});
-         if (!row || (!input.starts_with('#') && row->displayName() != input))
+         if (!row)
             return std::nullopt;
-         return present(rows, *row);
+         // The row the number of `input` names is the account asked for
+         // where its name is `input` as it is written: a sub-account is
+         // found by `<primary>+N`, with its primary's name as it was
+         // registered.
+         auto primary = primaryOf(rows, *row);
+         if (!input.starts_with('#') && numberedName(*row, primary) != input)
+            return std::nullopt;
+         return present(rows, *row, primary);
       }
 
       psio::graphql::key_bounds accountPrefixBounds(std::string_view prefix)
@@ -144,7 +175,10 @@ namespace SystemService
       }
 
       // Cursors and bounds are on packed spelling keys. Values are empty:
-      // fetch precisely the primary rows needed for the requested page.
+      // fetch precisely the rows needed for the requested page. A key
+      // holds a primary account's name, and the number of a sub-account
+      // after it: the name is held to the PRIMARY's row, for a
+      // sub-account too, whose own row holds no such name.
       struct NameIndex : IndexView<Account, AccountNumber>
       {
          AccountTable rows;
@@ -153,15 +187,11 @@ namespace SystemService
          {
             auto [base, sub] = AccountIndex::decode(key(it));
             auto account = rows.get(AccountNumber{AccountNumber{base}, sub});
-            // TODO(cpp-catch-up): the spelling of the index is the
-            // PRIMARY's. A sub-account's row, as the Rust form of accounts
-            // writes it, holds the sub-account's own label in `fullName`
-            // (0 while it has none), so this check ends the query at the
-            // first sub-account of a page: it has to be made against the
-            // primary's row (gofractally/psibase#3612; see
-            // `Account::displayName`).
-            check(account && account->fullName == packAccountName(base), "invalid account name index");
-            return present(rows, *account);
+            check(account.has_value(), "invalid account name index");
+            auto primary = sub ? rows.get(account->accountNum.base()) : account;
+            check(primary && primary->fullName == packAccountName(base),
+                  "invalid account name index");
+            return present(rows, *account, *primary);
          }
       };
    }
@@ -192,7 +222,7 @@ namespace SystemService
          for (auto id : accountNames)
          {
             auto row = rows.get(id);
-            result.push_back(row ? std::optional{row->displayName()} : std::nullopt);
+            result.push_back(row ? std::optional{nameOf(rows, *row)} : std::nullopt);
          }
          return result;
       }

@@ -44,24 +44,29 @@ namespace SystemService
       }
 
       // A debug spelling must never become an origin, a login name or a
-      // redirect. Direct spellings need no extra database access.
+      // redirect. Direct spellings need no extra database access. The
+      // name of a number made from a hash is asked of accounts
+      // (services/system/Accounts.hpp, numberedName): `<primary>+N` for a
+      // sub-account, with the primary's name as it was registered.
       std::string registeredName(AccountNumber id)
       {
          if (!id.isHashed())
             return id.str();
-         auto row = to<Accounts>().getAccount(id);
-         check(row.has_value(), "unknown account");
-         return row->displayName();
+         auto name = numberedName(id);
+         check(name.has_value(), "unknown account");
+         return std::move(*name);
       }
 
+      // Whether `label`, a host's, is the name of the account `id`. A
+      // label is a primary account's name (it holds no `+`), so a
+      // sub-account, whose name has one, matches no host.
       bool matchesHost(AccountNumber id, std::string_view label)
       {
          if (!isAccountName(label))
             return false;
          if (!id.isHashed())
             return true;
-         auto row = to<Accounts>().getAccount(id);
-         return row && row->fullName == packAccountName(label);
+         return numberedName(id) == label;
       }
 
       std::optional<AccountNumber> getTargetService(const HttpRequest& req,
@@ -1683,8 +1688,8 @@ namespace SystemService
       std::string label = target.str();
       if (target.isHashed())
       {
-         if (auto row = to<Accounts>().getAccount(target))
-            label = row->displayName();
+         if (auto name = numberedName(target))
+            label = std::move(*name);
       }
       req.host = label + "." + root;
       return refusedBetweenHosts(req, root, target);

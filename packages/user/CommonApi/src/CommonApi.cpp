@@ -873,9 +873,11 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
       //
       // An account's name AS IT IS WRITTEN is `text`. It is the sign-up
       // service's rule (XSignup.cpp, serveCheckName): a text that can be
-      // an account's, the row its number names, and that row's own
-      // spelling. So a name too long for a number, which is kept as a
-      // hash, is compared as it is written; and an account's number
+      // an account's, the row its number names, and the name that
+      // account's number is written with (services/system/Accounts.hpp,
+      // numberedName). So a name too long for a number, which is kept as a
+      // hash, is compared as it is written; a sub-account holds
+      // `<primary>+N`, whatever label it has; and an account's number
       // written out ("#" and 13 characters) is nobody's name.
       //
       // Asked of the chain's account service as the head is now, by both
@@ -885,8 +887,7 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
       {
          if (text.empty() || text.starts_with('#') || !isAccountNumberText(text))
             return false;
-         auto row = to<Accounts>().getAccount(AccountNumber{text});
-         return row && row->displayName() == text;
+         return numberedName(AccountNumber{text}) == text;
       }
 
       // NO SESSION AT A NAME NO ACCOUNT HOLDS (gofractally/psibase#3443).

@@ -17,6 +17,8 @@
 #include <psibase/testerApi.hpp>
 #include <psibase/verifier.hpp>
 #include <psio/json.hpp>
+#include <services/system/Accounts.hpp>
+#include <services/system/AuthAny.hpp>
 #include <services/system/CommonApi.hpp>
 #include <services/system/SetCode.hpp>
 #include <services/system/Transact.hpp>
@@ -804,4 +806,84 @@ TEST_CASE("the chain's id is answered as the status row holds it and never out o
    CHECK(textOf(reply) == psio::to_ijson(status->chainId));
    CHECK(header(reply, "Access-Control-Allow-Origin") == "*");
    CHECK(header(reply, "Cache-Control") == "no-store");
+}
+
+// WHETHER AN ACCOUNT HOLDS A NAME, FOR A SUB-ACCOUNT
+// (gofractally/psibase#3612). `/common/account-exists?name=<name>` says
+// whether the name an account's number is written with is that text
+// (services/system/Accounts.hpp, numberedName): for a sub-account its
+// primary's name, `+` and its number, whatever label it has. A
+// sub-account's row holds its label and not its primary's name, which is
+// read in the primary's row.
+//
+// Fails where the answer for a sub-account that exists is false (the
+// row's own name read as the primary's: `+2`, and once the sub-account is
+// named after another account, `qsubd`, the text of THAT account's
+// sub-account), where a sub-account that does not exist is said to, and
+// where a text that is no account's number as it is written (the label
+// after `/`) is taken for one.
+namespace
+{
+   // The action of accounts that names a sub-account, which the service's
+   // C++ class does not declare (the C++ build of accounts has none)
+   struct SubNames
+   {
+      static constexpr auto service = Accounts::service;
+
+      void setSubName(AccountNumber child, std::string label) {}
+   };
+   PSIO_REFLECT(SubNames, method(setSubName, child, attr(label, utf8)))
+}  // namespace
+
+TEST_CASE("account-exists answers for a sub-account by its primary's name and its number")
+{
+   DefaultTestChain t;
+   const auto       direct = t.addAccount("qsuba");
+   const auto       hashed = t.addAccount("qsubbbbbbbbbbbbbbbbbbbbb");
+   // Another account: two sub-accounts below are named after it
+   const auto other = t.addAccount("qsubd");
+   REQUIRE(!direct.isHashed());
+   REQUIRE(hashed.isHashed());
+   const AccountNumber plain{direct, std::uint8_t{2}};
+   const AccountNumber named{direct, std::uint8_t{3}};
+   const AccountNumber farther{hashed, std::uint8_t{255}};
+   // ... and its own sub-account 3 is not made until the end
+   const AccountNumber others{other, std::uint8_t{3}};
+   auto                make = [&](AccountNumber child)
+   {
+      REQUIRE(t.from(child.base())
+                  .to<Accounts>()
+                  .newAccount(child, AuthAny::service, NewAccountMode::requireNew)
+                  .succeeded());
+   };
+   for (auto child : {plain, named, farther})
+      make(child);
+   for (auto child : {named, farther})
+      REQUIRE(t.from(child.base()).to<SubNames>().setSubName(child, "qsubd").succeeded());
+
+   // (`+` is written %2B in a query, and `/` %2F)
+   auto exists = [&](const std::string& name)
+   {
+      const auto reply = t.get(CommonApi::service, "/common/account-exists?name=" + name);
+      INFO(name << ": " << static_cast<int>(reply.status) << " " << textOf(reply));
+      REQUIRE(reply.status == HttpStatus::ok);
+      return textOf(reply);
+   };
+   CHECK(exists("qsuba") == "true");
+   CHECK(exists("qsuba%2B2") == "true");
+   CHECK(exists("qsuba%2B3") == "true");
+   CHECK(exists("qsubbbbbbbbbbbbbbbbbbbbb") == "true");
+   CHECK(exists("qsubbbbbbbbbbbbbbbbbbbbb%2B255") == "true");
+   // No such sub-account, and texts no account's number is written as. A
+   // label makes no account of the name it is: `qsubd+3` is the other
+   // account's sub-account 3, and there is none yet.
+   CHECK(exists("qsuba%2B4") == "false");
+   CHECK(exists("qsubbbbbbbbbbbbbbbbbbbbb%2B1") == "false");
+   CHECK(exists("qsubd%2B3") == "false");
+   CHECK(exists("qsubd%2B255") == "false");
+   CHECK(exists("qsuba%2Fqsubd") == "false");
+   // ... and once there is one, each of the two holds its own name
+   make(others);
+   CHECK(exists("qsubd%2B3") == "true");
+   CHECK(exists("qsuba%2B3") == "true");
 }

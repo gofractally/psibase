@@ -97,6 +97,23 @@ def set_sub_name(primary, sub, label):
     return ("named", packed(label), [[index_key(primary, label).hex(), "%02x" % sub]])
 
 
+def numbered_name(primary_name, sub):
+    """The name an account's number is written as, by which the account is found: a primary
+    account's registered name, and for a sub-account its primary's name, `+` and its number in
+    decimal, whatever label it has. The primary's name is the one in the primary's row: a
+    sub-account's row holds its label and not that name."""
+    return primary_name if sub == 0 else "%s+%d" % (primary_name, sub)
+
+
+def shown_name(primary_name, sub, label):
+    """How an account is shown to a person: a sub-account that has a label as its primary's
+    name, `/` and the label; every other account by `numbered_name`. It is for reading only:
+    it is no account's number."""
+    if sub != 0 and label:
+        return "%s/%s" % (primary_name, label)
+    return numbered_name(primary_name, sub)
+
+
 # ---------------------------------------------------------------------------------------------
 # The rule of `authSequence`
 # ---------------------------------------------------------------------------------------------
@@ -214,6 +231,9 @@ LABELS = [
     ("N09", "bob", 0, "", 0, "pit"),
     ("N10", "bob", 2, "", 0, "0"),
     ("N11", "bob", 2, "", 0, "ab-10"),
+    # The label is the name of another account (`alice`, and `alice+2` is how the number of
+    # that account's sub-account 2 is written): the sub-account's names are its primary's
+    ("N12", "bob", 2, "", 0, "alice"),
     ("NB0", "bob", 2, "", 0, "-a"),
     ("NB1", "bob", 2, "", 0, "ab-"),
     ("NB2", "bob", 2, "", 0, "a--b"),
@@ -315,14 +335,21 @@ NOTE = [
     "significant first. A key and a value are the bytes as they lie in the service's "
     "database, in hexadecimal; the key is whole, with the table before it (`labelTable`).",
     "A case of `labels` is one call of setSubName(`child`, `label`), sent by the primary "
-    "account, on a chain of its own where `primary` is registered by that name and, where "
-    "`child` is a sub-account, `child` has a row too. Before the call the sub-account has the "
+    "account, on a chain of its own where `primary` is registered by that name, as is every "
+    "other primary account a case of `labels` names, and, where `child` is a sub-account, "
+    "`child` has a row too. Before the call the sub-account has the "
     "label `had` (the empty text: none), given by a call of the same action, and the byte "
     "`state` of its row is `state` (2: the bit that says the account acts as its primary).",
     "After a call that is taken: `fullName` of the sub-account's row is `fullName`; `index` "
     "is every row the index holds under the primary, key and value (so the row of the label "
     "it had is there no more); the row's `state`, auth service and `authSequence` are what "
-    "they were, and no event is emitted.",
+    "they were, and no event is emitted. `numbered` is then the name the sub-account's number "
+    "is written as, by which it is found: its primary's name as the primary's row holds it, "
+    "`+` and its number, whatever its label. `shown` is how it is shown to a person: its "
+    "primary's name, `/` and its label, and `numbered` while it has none. Of the primary "
+    "account both are its name, `primary`. No name of a sub-account begins with its label: "
+    "the label and `+` and a number is how a sub-account of the account of that name is "
+    "written, where there is one (N12).",
     "After a call that is `refused` (the words the service aborts with), nothing is changed.",
     "`calls`: each action as a caller packs it. `method` is the action's number, written as "
     "an account's number is; `arguments` the packed arguments of setSubName(5c5dc00000000002, "
@@ -366,6 +393,8 @@ def file_bytes():
         else:
             case["fullName"] = "%032x" % answer[1]
             case["index"] = answer[2]
+            case["numbered"] = numbered_name(primary, sub)
+            case["shown"] = shown_name(primary, sub, label)
         cases.append(case)
     assert len({case["case"] for case in cases}) == len(cases)
     steps = [{"move": name, "sender": sender, "action": action, "with": sent, "number": moves,

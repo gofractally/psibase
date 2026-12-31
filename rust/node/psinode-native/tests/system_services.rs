@@ -1203,10 +1203,11 @@ fn hashed_account_row_and_index() {
 /// Run the C++ services on the Rust node with Rust action and row codecs.
 ///
 /// TODO(cpp-catch-up): the C++ form of accounts writes the primary's name
-/// into a sub-account's row, and RAccounts reads it there. This test holds
-/// the row to the rule of the Rust form (`register_and_check_name`: a
-/// sub-account's `fullName` is its own label, 0 at first), so it fails at
-/// that line until the two C++ modules follow (gofractally/psibase#3612).
+/// into a sub-account's row. This test holds the row to the rule of the
+/// Rust form (`register_and_check_name`: a sub-account's `fullName` is its
+/// own label, 0 at first), so it fails at that line until that form
+/// follows (gofractally/psibase#3612). RAccounts reads the name in the
+/// primary's row, and so answers the same over the rows of either form.
 #[test]
 #[ignore = "set PSIBASE_ACCOUNT_WASM to the CMake directory with Db, Accounts and RAccounts WASM"]
 fn a_hash_is_not_a_registration_and_a_child_inherits_the_spelling() {
@@ -2113,11 +2114,18 @@ fn a_sub_accounts_label_is_as_the_vectors_say() {
             .map(|case| text(case, "case"))
             .collect::<Vec<_>>(),
         [
-            "N01", "N02", "N03", "N04", "N05", "N06", "N07", "N08", "N09", "N10", "N11", "NB0",
-            "NB1", "NB2", "NB3", "NB4", "NB5", "NB6"
+            "N01", "N02", "N03", "N04", "N05", "N06", "N07", "N08", "N09", "N10", "N11", "N12",
+            "NB0", "NB1", "NB2", "NB3", "NB4", "NB5", "NB6"
         ],
         "the cases this test is known to run"
     );
+    // Every primary account a case names is registered on every case's
+    // chain: a label may be the name of another account that exists (N12)
+    let mut primaries: Vec<String> = cases.iter().map(|case| text(case, "primary")).collect();
+    primaries.sort();
+    primaries.dedup();
+    assert_eq!(primaries, ["alice", "bob", "zzzzzzzzzzzzzzzzzzzzzzzz"]);
+    let primaries: Vec<&str> = primaries.iter().map(String::as_str).collect();
     let (mut taken, mut refused) = (0, 0);
     for case in cases {
         let id = text(case, "case");
@@ -2128,7 +2136,7 @@ fn a_sub_accounts_label_is_as_the_vectors_say() {
         let (had, label) = (text(case, "had"), text(case, "label"));
         let state = u8::try_from(case["state"].as_u64().unwrap()).unwrap();
 
-        let mut chain = chain_with_primaries(&format!("label-{id}"), &[name.as_str()]);
+        let mut chain = chain_with_primaries(&format!("label-{id}"), &primaries);
         if child.is_subaccount() {
             assert_eq!(new_sub_account(&mut chain, child), Ok(psio::to_pssz(&true)));
             assert_eq!(
@@ -2198,19 +2206,27 @@ fn a_sub_accounts_label_is_as_the_vectors_say() {
         );
         // The primary's row is not touched either
         assert_eq!(primary_row.fullName, psibase::pack_account_name(&name));
-        // The label finds the sub-account, the one it had finds nobody,
-        // and the names a reader is shown are the label's and the number's
-        let numbered = format!("{name}+{}", child.subaccount().0);
+        // The two names of the sub-account are the ones the file states
+        // (the C++ readers of a row are held to the same member,
+        // `numbered`: Accounts-subaccounts-test.cpp): the one its number
+        // is written as, which read back is its number, and the one it
+        // is shown by. Of the primary both are its registered name.
+        let numbered = text(case, "numbered");
         assert_eq!(row.numbered_name(&primary_row), numbered, "{id}");
+        assert_eq!(account(&numbered), child, "{id}");
+        assert_eq!(row.display_name(&primary_row), text(case, "shown"), "{id}");
+        assert_eq!(primary_row.numbered_name(&primary_row), name, "{id}");
+        assert_eq!(primary_row.display_name(&primary_row), name, "{id}");
         assert_eq!(row.own_name(), label, "{id}");
-        if label.is_empty() {
-            assert_eq!(row.display_name(&primary_row), numbered, "{id}");
-        } else {
-            assert_eq!(
-                row.display_name(&primary_row),
-                format!("{name}/{label}"),
-                "{id}"
-            );
+        // No name of the sub-account begins with its label: that text and
+        // `+N` is the number of another account's sub-account
+        if !label.is_empty() && label != name {
+            let others = format!("{label}+{}", child.subaccount().0);
+            assert_ne!(numbered, others, "{id}");
+            assert_ne!(account(&others), child, "{id}");
+        }
+        // The label finds the sub-account, and the one it had finds nobody
+        if !label.is_empty() {
             assert_eq!(
                 get_sub(&mut chain, primary, &label),
                 Ok(Some(child)),
@@ -2222,7 +2238,7 @@ fn a_sub_accounts_label_is_as_the_vectors_say() {
         }
         taken += 1;
     }
-    assert_eq!((taken, refused), (10, 8));
+    assert_eq!((taken, refused), (11, 8));
 }
 
 /// The rules of the two actions the vector file does not hold: who may
