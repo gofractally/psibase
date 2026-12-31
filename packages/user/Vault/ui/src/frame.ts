@@ -142,7 +142,7 @@ const signedOutByPage = (id: string, account: string): void => {
     answered();
     void passkeyOps()
         .then((loaded) => loaded.leftDockHere(account))
-        .catch((e: unknown) => console.warn(`vault: ${account} was signed out of the dock with the worker failed, and what is kept here for it was not taken away:`, e));
+        .catch((e: unknown) => console.warn(`vault: ${account} was signed out of the dock with the worker failed, and not all that this sign-out takes away here was taken away:`, e));
 };
 
 let runner: HTMLIFrameElement | undefined;

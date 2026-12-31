@@ -593,7 +593,8 @@ describe("NO REQUEST IS LEFT WITHOUT AN ANSWER where the worker fails or the pas
 
     describe("THE DOCK'S SIGN-OUT AS AN ACCOUNT, WITH THE WORKER FAILED: the frame's page signs the account out of this place itself, by the passkey operations' script (keystore.ts `leftDockHere`), and the request is answered `failed` in the worker's words: ONCE THAT HAS ENDED where the script is in the page already, and AT ONCE where it is not", () => {
         const LEFT = { op: "ks/left", app: "home", account: "bob" };
-        const NOT_TAKEN_AWAY = "vault: bob was signed out of the dock with the worker failed, and what is kept here for it was not taken away:";
+        /** What the page warns of where the script did not load (nothing went) and where a part of the taking away failed (the rest went): the one sentence is true of both. */
+        const NOT_ALL_TAKEN_AWAY = "vault: bob was signed out of the dock with the worker failed, and not all that this sign-out takes away here was taken away:";
 
         it("THE SCRIPT IS IN THE PAGE ALREADY: the account's epoch is raised and the page has the account signed out; NO ANSWER IS POSTED WHILE THAT RUNS, and the worker is handed nothing; once it has ended the request is answered `failed` in the worker's words, once", async () => {
             jar.rewrite("__Host-VE-bob", "3");
@@ -647,7 +648,7 @@ describe("NO REQUEST IS LEFT WITHOUT AN ANSWER where the worker fails or the pas
             });
             workerFails(FAILURE);
             hand("1", "host", LEFT);
-            await vi.waitFor(() => expect({ scriptAsked, signedOut, warned: warned.mock.calls.map((call) => [call[0], ofFirst(call[1])]) }).toEqual({ scriptAsked: 1, signedOut: [], warned: [[NOT_TAKEN_AWAY, true]] }));
+            await vi.waitFor(() => expect({ scriptAsked, signedOut, warned: warned.mock.calls.map((call) => [call[0], ofFirst(call[1])]) }).toEqual({ scriptAsked: 1, signedOut: [], warned: [[NOT_ALL_TAKEN_AWAY, true]] }));
         });
 
         it("THE SIGN-OUT WAS HANDED TO THE WORKER BEFORE IT FAILED, AND THE SCRIPT IS NOT IN THE PAGE: the sign-out is answered at the failure, at once, while the script's load is open and nobody is signed out here yet. ONCE THE LOAD HAS ENDED the page has the account signed out, and the sign-out still has its one answer", async () => {
@@ -696,16 +697,16 @@ describe("NO REQUEST IS LEFT WITHOUT AN ANSWER where the worker fails or the pas
             expect(warned.mock.calls).toEqual([]);
             hand("1", "host", LEFT);
             expect(repliesTo("1")).toEqual([failed("1", WORKER_FAILED)]);
-            await vi.waitFor(() => expect({ scriptAsked, warned: warned.mock.calls.map((call) => call[0]) }).toEqual({ scriptAsked: 2, warned: [NOT_TAKEN_AWAY] }));
+            await vi.waitFor(() => expect({ scriptAsked, warned: warned.mock.calls.map((call) => call[0]) }).toEqual({ scriptAsked: 2, warned: [NOT_ALL_TAKEN_AWAY] }));
         });
 
-        it.each(NOT_LOADING)("THE SCRIPT IS NOT IN THE PAGE YET, AND %s: the request is answered at once, in the same words; that nothing was taken away is warned of once, by the account's name, and thrown at nobody", async (_what, script) => {
+        it.each(NOT_LOADING)("THE SCRIPT IS NOT IN THE PAGE YET, AND %s: the request is answered at once, in the same words; that not all was taken away is warned of once, by the account's name, and thrown at nobody", async (_what, script) => {
             const warned = vi.spyOn(console, "warn").mockImplementation(() => undefined);
             await loadWithout(script);
             workerFails(FAILURE);
             hand("1", "host", LEFT);
             expect(repliesTo("1")).toEqual([failed("1", WORKER_FAILED)]);
-            await vi.waitFor(() => expect(warned.mock.calls.map((call) => call[0])).toEqual([NOT_TAKEN_AWAY]));
+            await vi.waitFor(() => expect(warned.mock.calls.map((call) => call[0])).toEqual([NOT_ALL_TAKEN_AWAY]));
             expect(repliesTo("1")).toEqual([failed("1", WORKER_FAILED)]);
         });
 
@@ -833,7 +834,7 @@ describe("NO REQUEST IS LEFT WITHOUT AN ANSWER where the worker fails or the pas
             expect({ replies: repliesTo("1"), grants: grantsIn(kept) }).toEqual({ replies: [failed("1", WORKER_FAILED)], grants: ["dave"] });
         });
 
-        it("WITH THE OPERATIONS' OWN SCRIPT, in such a frame, AND THE STORE FAILS WHERE THE ACCOUNT'S OWN GRANT IS TAKEN OUT: another account's grant that carries a vault secret is in the store no longer all the same, and what was not taken away is warned of once", async () => {
+        it("WITH THE OPERATIONS' OWN SCRIPT, in such a frame, AND THE STORE FAILS WHERE THE ACCOUNT'S OWN GRANT IS TAKEN OUT: another account's grant that carries a vault secret is in the store no longer all the same, and that not all was taken away is warned of once, in the words the page has where the script does not load", async () => {
             const warned = vi.spyOn(console, "warn").mockImplementation(() => undefined);
             const kept: Stored = new Map();
             const ended = ownScriptOver(kept, (op, key) => (op === "delete" && key.endsWith(":bob") ? new Error("what the store said") : undefined));
@@ -844,7 +845,7 @@ describe("NO REQUEST IS LEFT WITHOUT AN ANSWER where the worker fails or the pas
             workerFails(FAILURE);
             hand("1", "host", LEFT);
             await vi.waitFor(() => expect(ended()).toBe(true));
-            await vi.waitFor(() => expect(warned.mock.calls.map((call) => call[0])).toEqual([NOT_TAKEN_AWAY]));
+            await vi.waitFor(() => expect(warned.mock.calls.map((call) => call[0])).toEqual([NOT_ALL_TAKEN_AWAY]));
             expect({ replies: repliesTo("1"), grants: grantsIn(kept) }).toEqual({ replies: [failed("1", WORKER_FAILED)], grants: ["bob"] });
         });
 
