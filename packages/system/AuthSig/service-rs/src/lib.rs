@@ -385,7 +385,11 @@ pub mod service {
     // account's `setRecord` and `setDefiner` and for `auth-dyn`'s
     // `set_mgmt`, while `inviteMembers`, which is not on this list, still
     // takes its active key. (On (b) the member answers by `auth-multi`'s
-    // list.)
+    // list.) ROAD (a) IS TIGHTER THAN THE ROAD OF A PROPOSAL, which this
+    // list does not reach: `auth-multi`'s `approve` reads no claim and is
+    // on no list, so by a proposal, or by `inviteMembers` and
+    // `acceptInvite` and then the new members' own keys, members' ACTIVE
+    // keys carry a change of control of the shared account.
     //
     // THE LIST BINDS WHO MANAGES AN ACCOUNT: its keys, and a sub-account
     // that acts as it. IT DOES NOT BIND THE ACCOUNT'S OWNER: the key the
