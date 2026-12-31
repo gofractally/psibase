@@ -3735,6 +3735,10 @@ impl Driver {
                         call.app
                     ));
                     self.held.insert(id, (call.clone(), door));
+                    // (Held, it is not sent: where the renewal of the
+                    // sign-in made this call again, what it kept for that
+                    // send leaves here.)
+                    self.held_unsent(id);
                     return Ok(());
                 }
                 if self.user.is_empty() && self.node.token.is_some() {
@@ -3865,11 +3869,8 @@ impl Driver {
             }
             // From the broker: a subscription its plugin let go of.
             psibase_broker::broker::CANCELLED => {
-                // (One that is HELD was not asked for, and now never is:
-                // what the renewal kept for it leaves with it.)
-                if self.held.remove(&id).is_some() {
-                    self.held_is_over(id);
-                }
+                // (One that is HELD was not asked for, and now never is.)
+                self.held.remove(&id);
                 let found = self
                     .subs
                     .iter()
@@ -4790,10 +4791,8 @@ impl Driver {
             let Some((call, door)) = self.held.remove(&id) else {
                 continue;
             };
-            // (Its asker may have ended meanwhile: nobody waits for it,
-            // and what the renewal kept for it leaves with it.)
+            // (Its asker may have ended meanwhile: nobody waits for it.)
             if !self.broker.is_open(id) {
-                self.held_is_over(id);
                 continue;
             }
             crate::dev_log(&format!("{app}: its held subscription is passed on"));
