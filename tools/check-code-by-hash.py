@@ -516,6 +516,9 @@ BUILD_TEXT = ('the text of the build itself. Its sections 3 to 5 stand as they w
 RECORDED = ('the bytes are answers a node gave, recorded as they came, with a claim in the form that node '
             'spoke: no code makes them, and they stay until answers are recorded anew on a node that '
             'speaks the whole hash')
+PLUGIN_ACTION = ("the 8 bytes are a method's number before an action's packed arguments, in the record a "
+                 'client plugin hands its host: a method whose name is numbered by a hash, and the method 0, '
+                 'which a host refuses. No claim, and no name of code')
 
 LISTED = together(
     listed(SET, 'Hc', FORMS, '''
@@ -642,6 +645,9 @@ LISTED = together(
     listed(SET, 'none', STAYS, '''
         rust/node/psinode-native/tests/data/index-block-vectors.txt  eight zero bytes packed before bytes=1
     ''', why=PRODUCER_ZERO),
+    listed(SET, 'none', STAYS, '''
+        rust/psibase_client_plugin/tests/data/packed-actions.json  eight bytes, none of them zero, packed before bytes=2  eight zero bytes packed before bytes=1
+    ''', why=PLUGIN_ACTION),
     listed(SET, 'none', STAYS, '''
         doc/consensus/claims.md  code's id=1  code id=1
     ''', why=BINDING_LEFT),
