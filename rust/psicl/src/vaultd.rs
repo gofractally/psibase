@@ -335,10 +335,14 @@ impl Wasm {
 /// a module; 4: what `app_seal` answers and `app_open` is handed is one
 /// packed record, `psibase_vault::sealing::VaultEnvelope`). The process
 /// outlives the program that started it, so after psicl is replaced an
-/// older process may still run, with the older rules. psicl does not
-/// talk to it: every answer carries the number, and another number is
-/// refused IN WORDS that say what to do (`VaultClient::ask`). `stop` is
-/// the one thing still said to it.
+/// older process may still run, with the older rules. psicl uses
+/// nothing that such a process answers: every answer carries the number,
+/// and an answer of another number is refused IN WORDS that say what to
+/// do (`VaultClient::ask`). The number comes in the answer and nowhere
+/// else, so the request is written before it is known: a process of
+/// another number has the request, and has done what it does with it,
+/// when psicl refuses its answer. A `stop` ends such a process too: the
+/// number of its answer is not looked at (`told_to_stop`).
 ///
 /// THE NUMBER IS THE VAULT'S OWN, `psibase_vault::FORM`, written there
 /// and not here: what an operation answers is made by the vault's
@@ -1692,8 +1696,9 @@ impl VaultClient {
 
     fn ask(&self, ask: Ask) -> Result<Answer> {
         let answer = self.answered(ask)?;
-        // A PROCESS OF ANOTHER VERSION IS NOT TALKED TO: whatever it answered is not used. (`stop`, which does not
-        // come this way and looks at no answer, is how it ends.)
+        // WHAT A PROCESS OF ANOTHER VERSION ANSWERED IS NOT USED. (The request is with that process by now:
+        // `answered` writes it and then reads the answer, which is where the number comes. `stop`, which does
+        // not come this way and does not look at the number of its answer, is how such a process ends.)
         if answer.version != Some(VERSION) {
             bail!("{}", other_version(answer.version));
         }
@@ -4486,9 +4491,11 @@ pub(crate) mod tests {
         tidy(&dir);
     }
 
-    /// psicl DOES NOT TALK TO A VAULT PROCESS OF ANOTHER VERSION (one started by the psicl of before, still
+    /// psicl USES NOTHING THAT A VAULT PROCESS OF ANOTHER VERSION ANSWERS (one started by the psicl of before, still
     /// running with the rules of before: it would answer an export without the vault's password). A process
     /// is played here on the home's socket, answering as one of before does (no `version`), then as this one.
+    /// EACH REQUEST REACHES THE PLAYED PROCESS ALL THE SAME, the refused ones too (the list this test ends
+    /// with): a request is written before the answer that carries the number is read.
     /// FAULTS CAUGHT: the answer of another version's process used (status, export, anything); the refusal
     /// not saying what to do; `stop` refused to it too (it could then only be killed); this version's own
     /// process refused.

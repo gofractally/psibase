@@ -10,6 +10,7 @@ use hmac::{Hmac, Mac};
 use psibase_vault::roots::fault as roots_fault;
 use psibase_vault::sealing::{fault, Sealing, VaultEnvelope, MAX_SEAL, MAX_SEALED};
 use psibase_vault::{method, Reply, Request, Vault};
+use psio::pssz::BoundedList;
 use psio::{PsszPack, PsszUnpack};
 use sha2::Sha256;
 
@@ -203,7 +204,7 @@ fn what_is_sealed_is_under_the_browsers_settings_key_and_bound_as_the_browser_bi
         .decrypt(
             Nonce::from_slice(&block.nonce),
             Payload {
-                msg: &block.ciphertext,
+                msg: &block.ciphertext.0,
                 aad: aad.as_bytes(),
             },
         )
@@ -223,7 +224,7 @@ fn what_is_sealed_is_under_the_browsers_settings_key_and_bound_as_the_browser_bi
     let file = psio::to_pssz(&VaultEnvelope {
         version: 1,
         nonce: [0x2c; 12],
-        ciphertext: theirs,
+        ciphertext: BoundedList(theirs),
     });
     let reply = open(&mut vault, "alice", "home", "preferences", &file);
     assert_eq!(reply.error, None);
@@ -254,7 +255,7 @@ fn the_record_packs_to_the_bytes_the_browsers_record_packs_to() {
     let record = VaultEnvelope {
         version: 1,
         nonce: [0x1b; 12],
-        ciphertext: (0xa0..0xb4).collect(),
+        ciphertext: BoundedList((0xa0..0xb4).collect()),
     };
     assert_eq!(hex(&psio::to_pssz(&record)), RECORD);
     assert_eq!(read(&unhex(RECORD)), record);
@@ -356,14 +357,14 @@ fn what_was_changed_since_it_was_sealed_is_refused() {
         (
             "a bit of the ciphertext",
             psio::to_pssz(&VaultEnvelope {
-                ciphertext: flipped(&block.ciphertext, 0),
+                ciphertext: BoundedList(flipped(&block.ciphertext.0, 0)),
                 ..block.clone()
             }),
         ),
         (
             "a bit of the tag",
             psio::to_pssz(&VaultEnvelope {
-                ciphertext: flipped(&block.ciphertext, last),
+                ciphertext: BoundedList(flipped(&block.ciphertext.0, last)),
                 ..block.clone()
             }),
         ),
@@ -600,7 +601,7 @@ fn what_is_not_the_record_is_refused_as_no_sealed_data() {
     };
     let with_ciphertext = |ciphertext: &[u8]| {
         psio::to_pssz(&VaultEnvelope {
-            ciphertext: ciphertext.to_vec(),
+            ciphertext: BoundedList(ciphertext.to_vec()),
             ..block.clone()
         })
     };
@@ -612,7 +613,7 @@ fn what_is_not_the_record_is_refused_as_no_sealed_data() {
             format!(
                 r#"{{"v":1,"alg":"A256GCM","nonce":"{}","data":"{}"}}"#,
                 hex(&block.nonce),
-                hex(&block.ciphertext)
+                hex(&block.ciphertext.0)
             )
             .into_bytes(),
         ),
@@ -623,7 +624,7 @@ fn what_is_not_the_record_is_refused_as_no_sealed_data() {
             psio::to_pssz(&NonceOf11 {
                 version: 1,
                 nonce: block.nonce[..11].try_into().unwrap(),
-                ciphertext: block.ciphertext.clone(),
+                ciphertext: block.ciphertext.0.clone(),
             }),
         ),
         (
@@ -631,12 +632,12 @@ fn what_is_not_the_record_is_refused_as_no_sealed_data() {
             psio::to_pssz(&NonceOf13 {
                 version: 1,
                 nonce: [&block.nonce[..], &[0]].concat().try_into().unwrap(),
-                ciphertext: block.ciphertext.clone(),
+                ciphertext: block.ciphertext.0.clone(),
             }),
         ),
         (
             "a ciphertext of 15 bytes",
-            with_ciphertext(&block.ciphertext[..15]),
+            with_ciphertext(&block.ciphertext.0[..15]),
         ),
         ("no ciphertext", with_ciphertext(&[])),
         (
@@ -644,7 +645,7 @@ fn what_is_not_the_record_is_refused_as_no_sealed_data() {
             psio::to_pssz(&OneMore {
                 version: 1,
                 nonce: block.nonce,
-                ciphertext: block.ciphertext.clone(),
+                ciphertext: block.ciphertext.0.clone(),
                 more: Some(7),
             }),
         ),
