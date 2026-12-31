@@ -690,6 +690,55 @@ fn a_held_account_has_no_owners_entry(chain: psibase::Chain) -> Result<(), psiba
     Ok(())
 }
 
+// AUTH-SIG'S PAUSE AND FREEZE DO NOT STOP THE OWNER'S ENTRY. They are
+// states the manager keeps for an account under it: paused, its keys send
+// `freeze` and nothing else; frozen, `proposeRecovery` and nothing else.
+// The owner's entry asks no auth service, so it asks neither state: in
+// each, an ordinary action signed with alice's key is refused, and the
+// same action through her owner's entry runs with no auth service asked.
+// (The hold that does stop the entry is the accounts service's own: the
+// test above.) Held as the entry is now: it goes red if the entry comes
+// to ask the manager's state, or if a paused or frozen account sends
+// under `auth-sig`.
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn auth_sigs_pause_and_freeze_do_not_stop_the_owners_entry(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    use auth_sig::AccountState::{Frozen, Normal, Paused};
+    let [a, ..] = four_keyed(&chain);
+    let owner = owner_key();
+    take_owner(&chain, ALICE, &a, &owner);
+    let no = no_authority(ALICE);
+    let at_auth_sig = || auth_sig::Wrapper::pack_from(ALICE);
+    let state_of_alice = || {
+        auth_sig::Wrapper::push_from(&chain, ASKER)
+            .getRecord(ALICE)
+            .get()
+            .unwrap()
+            .unwrap()
+            .state
+    };
+    assert_eq!(state_of_alice(), Normal);
+    ok(push(&chain, vec![mint(ALICE, 762)], &[&a]));
+
+    for (stop, state, id) in [
+        (at_auth_sig().pause(), Paused, 763),
+        (at_auth_sig().freeze(), Frozen, 764),
+    ] {
+        ok(push(&chain, vec![stop], &[&a]));
+        assert_eq!(state_of_alice(), state);
+        refused(push(&chain, vec![mint(ALICE, id)], &[&a]), &no);
+        assert_eq!(issuer_of(&chain, id), None);
+
+        let trace = push(&chain, vec![as_owner(mint(ALICE, id))], &[&owner]);
+        assert_eq!(trace.error_text(), None);
+        assert_eq!(asked(&trace), 0);
+        assert_eq!(issuer_of(&chain, id), Some(ALICE));
+        assert_eq!(state_of_alice(), state);
+    }
+    Ok(())
+}
+
 // THE OWNER REPLACES THE MANAGER: `asOwner(accounts::setAuthServ(..))`.
 // Alice's manager is `auth-sig` with her key. Her owner, whose key alone
 // signs, puts her under `auth-delg` with bob as the one who decides. From
