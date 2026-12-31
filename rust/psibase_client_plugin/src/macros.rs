@@ -205,8 +205,8 @@ macro_rules! __export_rest {
         /// or the one THIS BUILD says in its place
         /// (`PSIBASE_CLIENT_CONTRACT`, for the test of a client refusing
         /// a module it does not know). Worked out as the module is built:
-        /// an override that is no number, or is 5 or 6, does not compile
-        /// (see `__said_contract`).
+        /// an override that is no number, or is not above every contract
+        /// of this library, does not compile (see `__said_contract`).
         pub const __CONTRACT_SAID: u32 = $crate::__said_contract(
             __CONTRACT,
             ::core::option_env!("PSIBASE_CLIENT_CONTRACT"),
