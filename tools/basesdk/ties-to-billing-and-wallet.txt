@@ -103,7 +103,7 @@ stays    src/trace.rs reads the `endTransaction` that `transact` sends in a trac
 WHAT A BOOT OR A TEST INSTALLS BY NAME
 stays    rust/psibase/src/main.rs:1551: `psibase boot` with no package named takes DevDefault
 stays    rust/psibase/src/tester.rs:183, :235 and the test_case macro: TestDefault
-c++      libraries/psibase/tester/src/DefaultTestChain.cpp:381-385 names Nft, Tokens,
+c++      libraries/psibase/tester/src/DefaultTestChain.cpp:493-501 names Nft, Tokens,
          Credentials, Explorer, and VirtualServer itself since Explorer's cut (it had it
          through Explorer): Transact's tests and the service-count tests, on the default
          chain, rely on billing; tester/include/psibase/tester.hpp:17 includes
