@@ -68,6 +68,9 @@ pub const HELD: u8 = 1;
 /// - the primary is under `auth-delg`, and its OWNER account gets new
 ///   keys or is recovered: the owner's number moves; the owned
 ///   account's moves only where it names another owner;
+/// - the primary is a shared account (`auth-multi`), and a member of
+///   it that is itself an account gets new keys or is recovered: the
+///   member's number moves, the shared account's does not;
 /// - the primary is a shared account whose members a definer answers
 ///   (`auth-multi`), and that answer changes: no number moves;
 /// - the primary is under `auth-dyn`, and its manager, or what the
@@ -503,9 +506,10 @@ mod service {
     /// AND IT IS GIVEN BY WHOEVER SPEAKS FOR THE PRIMARY THEN, AND
     /// STAYS WHEN THAT CHANGES WITHOUT THE PRIMARY'S OWN NUMBER: a
     /// primary whose keys are another account's (an owner under
-    /// `auth-delg`, a definer of `auth-multi`, a manager under
-    /// `auth-dyn`, the code of its auth service) keeps every bit it
-    /// gave through a change of those keys
+    /// `auth-delg`, a member of a shared account that is itself an
+    /// account, a definer of `auth-multi`, a manager under `auth-dyn`,
+    /// the code of its auth service) keeps every bit it gave through a
+    /// change of those keys
     /// ([`ACTS_AS_PRIMARY`](super::ACTS_AS_PRIMARY)). After such a
     /// change, take the bits back by `signOut`.
     ///

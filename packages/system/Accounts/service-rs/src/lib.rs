@@ -492,14 +492,16 @@ pub mod service {
     // account's auth service and nothing of whose keys that service goes
     // by, and nobody calls it for them: the owner of a primary under
     // `auth-delg` gets new keys or is recovered (the OWNER's number moves;
-    // `auth-delg` moves the owned account's only at `setOwner`); the
-    // answer of a definer of `auth-multi` changes (no number moves); the
-    // manager of a primary under `auth-dyn` changes (`auth-dyn` moves no
-    // number); the account that is the primary's auth service gets other
-    // code (that account's number moves: `codeChanged`). After each of
-    // them every bit the primary gave stands, and a sub-account goes on
-    // acting as it. No rule is here for it; the primary's `signOut` ends
-    // every bit.
+    // `auth-delg` moves the owned account's only at `setOwner`); a member
+    // of a shared account that is itself an account gets new keys or is
+    // recovered (the MEMBER's number moves; `auth-multi` moves the shared
+    // account's only where its own record changes); the answer of a
+    // definer of `auth-multi` changes (no number moves); the manager of a
+    // primary under `auth-dyn` changes (`auth-dyn` moves no number); the
+    // account that is the primary's auth service gets other code (that
+    // account's number moves: `codeChanged`). After each of them every
+    // bit the primary gave stands, and a sub-account goes on acting as
+    // it. No rule is here for it; the primary's `signOut` ends every bit.
     //
     // Called after the primary's own row is written, by every write that
     // moves a number; a sub-account's own move ends nothing of its
