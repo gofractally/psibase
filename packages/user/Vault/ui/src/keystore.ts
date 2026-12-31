@@ -338,11 +338,16 @@ export const keptKeysThen = async (account: string): Promise<store.Beside> => {
 export const KEY_REQUEST = "signer-key";
 
 /**
- * THE ACCOUNT IS SIGNED OUT IN THIS PLACE, by either of the two sign-outs: the dock's "Sign out" (`ks/left`) and the
- * sign-in page's (passkey/ops.ts `pk/forget-account`). AND BY AN UNLOCK THAT FINDS THE ACCOUNT WAS SIGNED OUT SINCE IT
- * BEGAN, in a place whose storage that sign-out did not reach (passkey/ops.ts `givesUpSignedOut`; gofractally/
- * psibase#3462): what the unlock opened or kept here meanwhile is closed as the sign-out would have closed it. By
- * nothing else. Three things, and the account's passkey is what brings each back: its signing key kept here goes
+ * THE ACCOUNT IS SIGNED OUT IN THIS PLACE. BY FOUR, AND BY NOTHING ELSE. The two sign-outs: the dock's "Sign out" as
+ * an account (`leftDockHere`: the frame's worker at `ks/left`, or the frame's page where its worker failed) and the
+ * sign-in page's (passkey/ops.ts `pk/forget-account`). AND THE TWO THAT FIND THE ACCOUNT WAS SIGNED OUT MEANWHILE, in
+ * a place whose storage that sign-out did not reach, and close this place as the sign-out would have closed it: an
+ * unlock that finds the account's epoch moved since it began (passkey/ops.ts `givesUpSignedOut`; gofractally/
+ * psibase#3462), which opened or kept something here meanwhile; and a keep with no unlock behind it, of a key a
+ * person brought in or of a key carried to this place, that finds the epoch moved between its look at it and its
+ * write (passkey/ops.ts `closedAsSignedOut`).
+ *
+ * THREE THINGS, and the account's passkey is what brings each back: its signing key kept here goes
  * (`forgetAccountKey`), every grant kept here for it goes (enter/kept.ts), and ITS VAULT HERE IS LOCKED
  * (gofractally/psibase#3453; #2334, section 8: signing out clears the cache). Another account's are not touched.
  *
