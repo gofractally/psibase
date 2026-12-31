@@ -263,7 +263,12 @@ export const createTableStore = (
     return store;
 };
 
-/** Tables in memory: for tests, and for a browser that refuses IndexedDB. */
+/**
+ * Tables in memory: for tests, and for a context that has no `indexedDB` at all. ./deps.ts falls back to this only
+ * where making `indexedDbBackend` throws, which is where that name is not defined. A browser that has the name and
+ * refuses the open is NOT served from memory: the open is lazy (`db` below, at the first call), so there every table
+ * call is rejected with the open's error, and the next call tries the open again.
+ */
 export const memoryBackend = () => {
     const tables = new Map<string, BytesMap<Uint8Array>>();
     return (app: string, table: string): TableBackend => {
@@ -406,17 +411,18 @@ export const indexedDbBackend = (chain: string, user: string, idb: IDBFactory = 
                     tx.abort();
                 }
             };
-            let pending = 0;
+            // (The checks of this batch that are not read yet. Not the read group `pending` above.)
+            let unchecked = 0;
             for (const w of writes) {
                 if (!w.check) continue;
-                ++pending;
+                ++unchecked;
                 const request = store.get(key(w));
                 request.onsuccess = () => {
                     if (!equalBytes(request.result ?? null, w.expect)) matches = false;
-                    if (--pending === 0 && matches) write();
+                    if (--unchecked === 0 && matches) write();
                 };
             }
-            if (!pending) write();
+            if (!unchecked) write();
         });
     };
 

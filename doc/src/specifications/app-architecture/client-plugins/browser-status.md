@@ -161,13 +161,26 @@ the store and the store's bytes into text for the answer: hex of either case is 
 case is answered, and what is not hex is refused before the store is called. A cursor that
 is null or the empty text is no cursor.
 
+A stated limit follows from those two rules. Through a plugin's call, the cursor of the row
+at the key of no bytes is the empty text, which is no cursor: a page that ends at that row
+cannot be paged past, because a page asked after its cursor begins at the table's first row
+again. The store itself pages past that row.
+
 The database is at version 2. Version 1 kept keys and rows as hex text. A database of
-version 1 is emptied when it is first opened, and is at version 2 after.
+version 1 is emptied when it is first opened, and is at version 2 after. A tab that still
+runs the older host closes its connection when another tab takes that step, and each table
+call after that asks for version 1 again, which the browser refuses (`VersionError`): the
+table calls of that tab's plugins fail until the tab is loaded again.
 
 Reads of one app that are started in the same turn share one read-only IndexedDB
 transaction, point reads and pages alike, up to 64 of them; the 65th starts another, and so
-does a read of another app. A write is a transaction of its own: a read started before it
-and a read started after it are not in one transaction. If a shared transaction aborts,
+does a read of another app. A write is a transaction of its own. In the backend, a read
+started before a write and a read started after it are not in one transaction. A caller of
+the store does not start the write where it calls `apply`: the store hands the write to a
+lock for the user and app, and the browser grants a lock in a later turn. So reads asked of
+the store in the same turn as an `apply`, before the call or after it, share one
+transaction that is made before the write's, and are answered from the rows as they were;
+a read asked once the `apply` was answered sees the write. If a shared transaction aborts,
 every read in it fails, and the next read opens a new one.
 
 In such a transaction the pages of one table share one probe of the table's first key and
