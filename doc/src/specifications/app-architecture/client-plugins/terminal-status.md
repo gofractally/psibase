@@ -180,17 +180,24 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   head BEFORE it sends the query (on a timer too), and sends it once.
   (13) Answers are handed to a plugin as they come; past 200 with no turn in between, the
   browser host hands each further one over 50 ms later.
-  (14) Whether a subscription ends the row and the count (`Driver::ends_the_record`: the
-  subscription said above, and no other) it asks when the chain's head moves, of every one
-  it follows, before any plugin hears of that head, and when one is let go of; one that
-  ends at its socket leaves unasked. The browser host asks in the three ways said above.
+  (14) It asks in the same three ways whether a subscription ends the row and the count
+  (`Driver::ends_the_record`), but at a head it asks every one it follows before any
+  plugin hears of that head; the browser host asks each when its turn comes, after the
+  plugins before it heard of that head and if it is still followed then.
   (15) Each question of a let-go (whether it ends them, whether it was kept, when the
   row's entry is made) reads the clock; in the browser host one reading judges all three.
+  (16) With two calls held, a moment passes both on before the socket's word of the first
+  is heard, so where the first takes the place of one that was answered after the row and
+  kept, the row and the count end; in the browser host the first's query goes to the
+  socket in the moment's own turn where nothing is left to make ready for it, the second
+  is still held when that one ends, and they stay.
   BOTH EVENT SOCKETS KEEP ONE SUBSCRIPTION FOR A SERVICE: a newer one takes the older
   one's place, and the older one's call is failed in the words `replaced by a newer
-  subscription` and counts nothing. So in the terminal a subscription comes to nothing
-  BESIDE one of its service that stands only where it was never sent: the request for its
-  door failed.
+  subscription` and counts nothing. So a held subscription that a moment passes on takes
+  the place of the one that stood, and where that one was answered after the row and kept,
+  the row and the count end there: the person asked for it, and the wait does not double
+  on that road. And in the terminal a subscription comes to nothing BESIDE one of its
+  service that stands only where it was never sent: the request for its door failed.
   A COMMAND IN A VIEW'S PLACE (`psicl <app> <command>`, `psicl call`, a line of `psicl
   session`: `reflect::Plugin::call`) has no bar to say "not live" on. Where it waits for
   its plugin, a subscription of any app's is held whose plugin still waits for it, and

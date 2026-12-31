@@ -3511,6 +3511,33 @@ impl Driver {
                 if psibase_client_plugin::failure_parts(&reason).0 == kind::RESET {
                     self.names.forget();
                 }
+                // A SUBSCRIPTION ENDS AT THE SOCKET, whatever ended it there
+                // (`events`: a newer one of its service took its place; the
+                // node no longer keeps the blocks since its answer; the
+                // chain switched forks; the connection is gone). IT IS
+                // ASKED WHAT ONE LET GO OF IS ASKED
+                // ([`Driver::ends_the_record`]): one that was answered
+                // after its app's record and kept says the record is over
+                // when it stops being followed, as it would have said at
+                // the next head. Asked FIRST, while it is on the list; then
+                // it leaves, and its call is failed. NOTHING MORE OF A
+                // LET-GO IS ASKED: one that ends here is not counted as
+                // short-lived, however soon after its answer, and no
+                // record is made of it.
+                // (So a held call that a moment passed on, and that takes
+                // the place of such a one, ends the record: the person
+                // asked for it. Whatever that moment passed on is no
+                // longer held when this is heard, also where it passed on
+                // more than one: the socket's words come with a later step
+                // of the driver, [`Driver::pass_on`].)
+                let ends = self
+                    .subs
+                    .get(&sub)
+                    .filter(|entry| self.ends_the_record(entry))
+                    .map(|entry| entry.app.clone());
+                if let Some(app) = ends {
+                    self.failed_subs.remove(&app);
+                }
                 if let Some(entry) = self.subs.remove(&sub) {
                     self.broker.host_fail(entry.call, &reason);
                 }
@@ -4725,16 +4752,24 @@ impl Driver {
     //     answered after the app's last failure (strictly later) and
     //     kept since ([`KEPT_MS`]), and none while a call of the app's
     //     is held that is still waited for
-    //     ([`Driver::ends_the_record`]; there `recordEnds`). WHERE EACH
-    //     LOOKS differs. Here: when the chain's head moves, at every
-    //     subscription on the list before any plugin hears of that
-    //     head, and when its plugin lets go of one. There: at each
-    //     head, at each one still followed when its turn comes (a
-    //     plugin that hears of the head may let go of another, or
-    //     subscribe anew, in the same turn); at a let-go; AND WHEN ONE
-    //     ENDS AT THE SOCKET (`ended`). Here one that ends at the socket
-    //     leaves the list unasked ([`Driver::socket_event`]). In
-    //     neither is such a one counted as short-lived.
+    //     ([`Driver::ends_the_record`]; there `recordEnds`). AND WHERE A
+    //     HOST LOOKS: when the chain's head moves, when a plugin lets go
+    //     of one, and when one ends at the socket
+    //     ([`Driver::socket_event`]; there `ended`). In neither is one
+    //     that ends at the socket counted as short-lived.
+    //   - THE HEAD'S LOOK differs in its order. Here every subscription
+    //     on the list is asked before any plugin hears of that head.
+    //     There each is asked when its turn comes, if it is still
+    //     followed then: a plugin that heard of the head a turn before
+    //     may have let go of another, or subscribed anew.
+    //   - WITH TWO CALLS HELD, a moment here passes both on before the
+    //     socket's word of the first is heard (it comes with a later
+    //     step of the driver: [`Driver::pass_on`]): where the first
+    //     takes the place of one that was answered after the record
+    //     and kept, the record ends. There the first's query goes to
+    //     the socket in the moment's own turn where nothing is left to
+    //     make ready for it, and the second is still held when that
+    //     one ends: the record stays.
     //   - Each question of a let-go reads the clock ([`Driver::let_go`]:
     //     whether it ends the record, whether it was kept, when the
     //     row's entry is made); there ONE reading judges all three.
@@ -4804,9 +4839,10 @@ impl Driver {
 
     /// WHETHER `sub` ENDS ITS APP'S RECORD OF WHAT CAME TO NOTHING (the row
     /// and the count go together: where the record ends, both end). Looked
-    /// at when the chain's head moves, for every subscription there is,
-    /// and when a subscription is let go of. Only the record of the
-    /// subscription's OWN app is looked at.
+    /// at when the chain's head moves, for every subscription there is;
+    /// when a subscription is let go of; and when one ends at the event
+    /// socket, before it leaves the list ([`Driver::socket_event`]). Only
+    /// the record of the subscription's OWN app is looked at.
     ///
     /// ONLY ONE ANSWERED AFTER THE FAILURE DOES: its FIRST answer came
     /// later than the record's last failure (strictly, by the driver's
@@ -4994,6 +5030,13 @@ impl Driver {
     /// the wait does. (An app with no record has no held call that
     /// somebody waits for: its record ends only where none is,
     /// [`Driver::ends_the_record`].)
+    ///
+    /// EVERY CALL OF THE APP'S THAT IS HELD IS PASSED ON HERE, in this
+    /// turn, each when its turn comes. What the event socket says of them
+    /// (a query that went to it took an earlier one's place) is heard
+    /// with a later step of the driver: by then none of them is held. So
+    /// a moment's passing on is ONE event for the record, however many
+    /// calls it passed on ([`Driver::socket_event`], where one ends).
     fn pass_on(&mut self, app: &str) {
         if self
             .failed_subs
@@ -16000,6 +16043,305 @@ pub(crate) mod tests {
                 m.driver.held.len()
             ),
             (Some((1, 1)), None, Some((1, 0)), 1)
+        );
+    }
+
+    // A SUBSCRIPTION THAT ENDS AT THE SOCKET is asked what one let go of
+    // is asked ([`Driver::socket_event`]): one that was answered after
+    // its app's record and kept says the record is over when it stops
+    // being followed, whatever stopped it. No other does, and none is
+    // counted as short-lived for it. (ON THE PLAYED SOCKET the test says
+    // the socket's word, as the program's socket says it when a newer
+    // subscription of a service is sent: `events.rs`.)
+
+    const THIRD: &str = "{ markets mine: orders first: market }";
+
+    /// What the event socket says of a subscription whose place a newer
+    /// one of its service took; of one the node no longer keeps the blocks
+    /// for; and of every one it had when its connection was lost.
+    fn replaced() -> String {
+        failure(kind::HOST, "replaced by a newer subscription")
+    }
+    fn not_kept_by_the_node() -> String {
+        failure(
+            kind::RESET,
+            "the node no longer keeps the blocks since the answer",
+        )
+    }
+    fn lost() -> String {
+        failure(kind::LOST, "the connection was lost")
+    }
+
+    /// The event socket says that the subscription `sub` is over, in the
+    /// words `reason`.
+    fn ends_at_the_socket(m: &mut Live, sub: u32, reason: String) {
+        m.socket_says(events::Event::Ended { sub, reason });
+    }
+
+    /// The words of each failure the plugin's request `number` was
+    /// answered.
+    fn failed_in(m: &Live, number: u64) -> Vec<String> {
+        let replies = m.plugin.replies(number);
+        let failures = replies.iter().filter(|(how, _)| how == ERROR);
+        failures
+            .map(|(_, said)| psio::from_pssz::<String>(said).unwrap_or_default())
+            .collect()
+    }
+
+    /// THE ROW, THEN THE WIDER QUERY. The list (the subscription 1) is
+    /// answered and let go of at once: the market's record, a count of 1
+    /// and a row of 1. `holds`: the plugin asks the list again at once,
+    /// which is held. A millisecond later it asks the wider query (2),
+    /// which is answered; `stands`: and stands for the kept time. What the
+    /// socket was sent is looked at. The numbers of the plugin's requests:
+    /// the held one (0: none) and the wider one.
+    fn the_row_then_the_wider(name: &str, stands: bool, holds: bool) -> (Live, u64, u64) {
+        let mut m = Live::made(name);
+        let list = m.subscribes(LIST);
+        m.answers(1);
+        m.lets_go(list);
+        let same = if holds { m.subscribes(LIST) } else { 0 };
+        m.pass(1);
+        let wider = m.subscribes(WIDER);
+        m.answers(2);
+        if stands {
+            m.pass(KEPT_MS);
+        }
+        m.sent();
+        (m, same, wider)
+    }
+
+    /// ONE THAT WAS ANSWERED AFTER THE RECORD AND KEPT ENDS THE RECORD WHEN
+    /// A NEWER ONE TAKES ITS PLACE. The row, and the wider query answered
+    /// after it and kept. The plugin subscribes to a third query, and the
+    /// socket says that the wider one is over: THE RECORD IS OVER, the
+    /// wider one's call is failed in the socket's words, and the row's
+    /// query asked again is asked of the node at once. THE FAULT: an end
+    /// at the socket that asks nothing: the record stays, and the row's
+    /// query asked again is held.
+    #[test]
+    fn a_kept_subscription_answered_after_the_record_ends_it_when_a_newer_one_takes_its_place() {
+        let (mut m, _, wider) = the_row_then_the_wider("end-replaced", true, false);
+        m.subscribes(THIRD);
+        ends_at_the_socket(&mut m, 2, replaced());
+        let over = record(&m);
+        m.subscribes(LIST);
+        assert_eq!(
+            (over, failed_in(&m, wider), m.sent(), m.driver.held.len()),
+            (
+                None,
+                vec![replaced()],
+                sent_as(&[
+                    "ask 3 { markets mine: orders first: market }",
+                    "ask 4 { markets }"
+                ]),
+                0
+            )
+        );
+    }
+
+    /// ONE THAT ENDS AT THE SOCKET BEFORE IT WAS KEPT ENDS NOTHING, AND IS
+    /// NOT COUNTED AS SHORT-LIVED. The same, and the third query takes the
+    /// wider one's place as soon as the wider one was answered. The record
+    /// is as it was (a count of 1, a row of 1), and the row's query asked
+    /// again is held: the node is not asked. THE FAULTS: an end at the
+    /// socket that ends the record whatever ended (the row's query is
+    /// asked for at once); and one counted as a let-go is (a row of 2).
+    #[test]
+    fn a_subscription_that_ends_at_the_socket_before_it_was_kept_ends_nothing_and_counts_nothing() {
+        let (mut m, _, wider) = the_row_then_the_wider("end-not-kept", false, false);
+        m.subscribes(THIRD);
+        ends_at_the_socket(&mut m, 2, replaced());
+        let again = m.subscribes(LIST);
+        assert_eq!(
+            (
+                record(&m),
+                failed_in(&m, wider),
+                m.sent(),
+                m.driver.held.len(),
+                m.plugin.replies(again).len()
+            ),
+            (
+                Some((1, 1)),
+                vec![replaced()],
+                sent_as(&["ask 3 { markets mine: orders first: market }"]),
+                1,
+                0
+            )
+        );
+    }
+
+    /// ONE THAT WAS FIRST ANSWERED BEFORE THE RECORD ENDS NOTHING WHEN IT
+    /// ENDS AT THE SOCKET, however long it was kept. The list stands; the
+    /// wider query is refused, and the plugin's next one is held. A
+    /// moment after the wait passes that one on, which takes the list's
+    /// place: the socket says that the list is over. THE RECORD IS STILL
+    /// THERE: refused again, the count is 2, a moment 2 s later is inside
+    /// the doubled wait, and one 2 s after that passes on. THE FAULT: an
+    /// end at the socket that ends the record whatever ended: the second
+    /// refusal counts from one, and the moment 2 s later has the node
+    /// asked.
+    #[test]
+    fn a_subscription_first_answered_before_the_record_ends_nothing_when_it_ends_at_the_socket() {
+        let (mut m, list) = the_list_stands_and_the_wider_is_asked_for("end-stood-before");
+        m.will_subscribe(WIDER);
+        m.refuses(2);
+        m.sent();
+        m.pass(2000);
+        m.key();
+        let passed_on = m.sent();
+        ends_at_the_socket(&mut m, 1, replaced());
+        let after = (record(&m), failed_in(&m, list));
+        m.will_subscribe(WIDER);
+        m.refuses(3);
+        m.sent();
+        let again = record(&m);
+        m.pass(2000);
+        m.key();
+        let inside_the_doubled = m.sent();
+        m.pass(2000);
+        m.key();
+        assert_eq!(
+            (passed_on, after, again, inside_the_doubled, m.sent()),
+            (
+                sent_as(&["ask 3 { markets mine: orders }"]),
+                (Some((1, 0)), vec![replaced()]),
+                Some((2, 0)),
+                sent_as(&[]),
+                sent_as(&["ask 4 { markets mine: orders }"])
+            )
+        );
+    }
+
+    /// A KEPT ONE THAT ENDS AT THE SOCKET WHILE A CALL OF THE APP'S IS HELD
+    /// ENDS NOTHING. The row; the plugin asks the list again at once,
+    /// which is held; the wider query is answered after the record and
+    /// kept. A third query takes its place. The record is as it was, the
+    /// held call is still held and unanswered, and the list asked once
+    /// more is held too: the node is not asked for it. THE FAULT: an end
+    /// at the socket that ends the record whatever is held.
+    #[test]
+    fn a_kept_subscription_that_ends_at_the_socket_while_a_call_is_held_ends_nothing() {
+        let (mut m, same, wider) = the_row_then_the_wider("end-held", true, true);
+        m.subscribes(THIRD);
+        ends_at_the_socket(&mut m, 2, replaced());
+        let more = m.subscribes(LIST);
+        assert_eq!(
+            (
+                record(&m),
+                failed_in(&m, wider),
+                m.sent(),
+                m.driver.held.len(),
+                m.plugin.replies(same).len(),
+                m.plugin.replies(more).len()
+            ),
+            (
+                Some((1, 1)),
+                vec![replaced()],
+                sent_as(&["ask 3 { markets mine: orders first: market }"]),
+                2,
+                0,
+                0
+            )
+        );
+    }
+
+    /// THE SOCKET'S OTHER ENDS, AND THE SAME RULE. The row, and the wider
+    /// query answered after it and kept. THE NODE NO LONGER KEEPS THE
+    /// BLOCKS SINCE ITS ANSWER: the record is over, the call is failed in
+    /// the socket's words, and the row's query asked again is asked of
+    /// the node at once. And where THE CONNECTION IS LOST, and the socket
+    /// ends what it had: the same. THE FAULT: only one whose place a newer
+    /// one took is asked.
+    #[test]
+    fn a_kept_subscription_the_socket_ends_otherwise_ends_the_record_too() {
+        let (mut m, _, wider) = the_row_then_the_wider("end-gap", true, false);
+        ends_at_the_socket(&mut m, 2, not_kept_by_the_node());
+        let no_blocks = (record(&m), failed_in(&m, wider));
+        m.subscribes(LIST);
+        let (mut n, _, widers) = the_row_then_the_wider("end-lost", true, false);
+        ends_at_the_socket(&mut n, 2, lost());
+        let no_connection = (record(&n), failed_in(&n, widers));
+        n.subscribes(LIST);
+        assert_eq!(
+            (no_blocks, m.sent(), no_connection, n.sent()),
+            (
+                (None, vec![not_kept_by_the_node()]),
+                sent_as(&["ask 3 { markets }"]),
+                (None, vec![lost()]),
+                sent_as(&["ask 3 { markets }"])
+            )
+        );
+    }
+
+    /// A HELD CALL THAT A MOMENT PASSES ON, WHERE IT TAKES THE PLACE AT THE
+    /// SOCKET OF ONE THAT WAS ANSWERED AFTER THE RECORD AND KEPT, ENDS THE
+    /// RECORD THERE: the person asked for it. The row; the list asked
+    /// again is held; the wider query is answered after the record and
+    /// stands. A moment after the wait passes the held list on, and the
+    /// socket says that the wider one is over: THE RECORD IS NONE. The
+    /// list is answered and let go of at once again: A NEW RECORD, a count
+    /// of 1 and a row of 1, and the list asked once more waits the first
+    /// wait: a moment 2 s later passes it on. THE FAULT: an end at the
+    /// socket that asks nothing: the record stays, the let-go counts on
+    /// it (a count of 2, a row of 2), and the moment 2 s later is inside
+    /// the doubled wait.
+    #[test]
+    fn a_held_call_a_moment_passes_on_ends_the_record_where_it_takes_a_kept_ones_place() {
+        let (mut m, same, _) = the_row_then_the_wider("end-road", true, true);
+        m.pass(2000);
+        m.key();
+        let passed_on = m.sent();
+        ends_at_the_socket(&mut m, 2, replaced());
+        let over = record(&m);
+        m.answers(3);
+        m.lets_go(same);
+        let anew = record(&m);
+        m.subscribes(LIST);
+        m.sent();
+        m.pass(2000);
+        m.key();
+        assert_eq!(
+            (passed_on, over, anew, m.sent()),
+            (
+                sent_as(&["ask 3 { markets }"]),
+                None,
+                Some((1, 1)),
+                sent_as(&["ask 4 { markets }"])
+            )
+        );
+    }
+
+    /// ... AND WITH TWO HELD: A MOMENT'S PASSING ON IS ONE EVENT FOR THE
+    /// RECORD. The same, with the list asked for twice while it is held:
+    /// two calls are held. The moment passes BOTH on, each when its turn
+    /// comes; what the socket says of them is heard after that. It says
+    /// that the wider one is over (the first took its place) and that the
+    /// first is (the second took its): the record is none when the wider
+    /// one ends, nothing is held, and the first is failed in the socket's
+    /// words. THE FAULT: a moment that passes on only the first of what
+    /// is held: a call of the app's is held when the wider one ends, and
+    /// the record stays.
+    #[test]
+    fn a_moment_that_passes_two_held_calls_on_is_one_event_for_the_record() {
+        let (mut m, first, _) = the_row_then_the_wider("end-road-two", true, true);
+        m.subscribes(LIST);
+        let held = m.driver.held.len();
+        m.pass(2000);
+        m.key();
+        let passed_on = (m.sent(), m.driver.held.len());
+        ends_at_the_socket(&mut m, 2, replaced());
+        let over = record(&m);
+        ends_at_the_socket(&mut m, 3, replaced());
+        assert_eq!(
+            (held, passed_on, over, failed_in(&m, first), record(&m)),
+            (
+                2,
+                (sent_as(&["ask 3 { markets }", "ask 4 { markets }"]), 0),
+                None,
+                vec![replaced()],
+                None
+            )
         );
     }
 
