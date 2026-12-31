@@ -1997,10 +1997,11 @@ set_tests_properties(rust-node-live-admin-config PROPERTIES
 
 # The terminal client's live drivers (tools/landing/psicl-drivers.sh:
 # wallet_test.py, pty_test.py, landing_many_apps.py) have NO entry here.
-# The script refuses to start without the two modules of the app `www`,
-# and this tree has no www crates (rust/psicl/dev-build.sh says the same),
-# so an entry could only fail. The script stays for a tree that builds
-# them; an entry returns with it, under the label `live`.
+# The script starts and builds; two of its three drivers (wallet_test.py,
+# pty_test.py) then end with "missing: ..." for want of the two modules
+# of the app `www`, and this tree has no www crates (rust/psicl/dev-build.sh
+# says the same), so an entry could only fail. The script stays for a
+# tree that builds them; an entry returns with it, under the label `live`.
 
 # The ignored tests of psinode-net/tests/live.rs, run by
 # psinode-net/live/p2p_live.py against a node it boots (the Rust node: see
