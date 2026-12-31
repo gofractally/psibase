@@ -432,8 +432,10 @@ I. A VAULT PROCESS OUTLIVES THE psicl THAT STARTED IT. After psicl is replaced, 
    runs with the rules of before (one from before the export rule answers an export without the password).
    Every answer of the process carries the number of what it speaks (`vaultd.rs` `VERSION`), and psicl uses no
    answer with another number or none: it refuses in words that say how to end that process and to do it
-   again. A process that answers psicl is ended by `psicl vault stop`, which is still said to it; one that
-   turned this psicl away as another program is ended by the psicl that started it, or as a process.
+   again. A process that answers psicl is ended by `psicl vault stop`, which is still said to it. One that
+   turned this psicl away as another program turns its stop away too: psicl says to end it directly, as a
+   process, and names the psicl that started it as a way before that one only where the process's reason is
+   that this psicl is another file, or where it gave none (`vaultd.rs` `Known::ends`).
    Processes from before this number are refused the same way.
 J. THE SETTINGS VIEW IS NOT BUILT: the lock has commands only (`psicl vault status | unlock | lock | password
    | idle | reset`).
@@ -486,9 +488,11 @@ and the fault taken out. In `rust/psicl/src/vaultd.rs` and `lock.rs`:
 - the account's name left out of a box's seal; a `vault.lock` of lower cost read as a lock (`lock.rs`);
 - `take_in` writing the roots to a file of the home, or answering them; `put_aside` leaving the box (the two
   older tests of section 3, which now ask the lock's operations too).
-With the real processes (`KeyNotes/e2e/key-roots-terminal.mjs`, a scratch chain, headless browser):
+With the real processes (the walk `key-roots-terminal.mjs` of the KeyNotes package, which is not in this
+tree; a scratch chain, headless browser):
 - the peer's program not looked at: a program that is not psicl (the walk's own node) opens `vault.sock` and
-  must be told "the vault process answers psicl only";
+  must be turned away: the refusal BEGINS with the standing words "the vault process answers psicl only"
+  (`vaultd.rs` `ANSWERS_PSICL_ONLY`) and goes on to its reason;
 - a locked take-in going on to sign the terminal in: with the vault locked, the sign-in through the browser
   must leave `whoami` naming nobody, the tab told the terminal was NOT signed in, the locked `status` counting
   one and naming nobody, and the unlock naming the account.
