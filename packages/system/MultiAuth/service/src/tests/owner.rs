@@ -194,6 +194,26 @@ fn an_account_with_no_owner_is_as_it_was(chain: psibase::Chain) -> Result<(), ps
         "guest has no owner",
     );
     assert_eq!(owner_changes(&chain), (vec![], vec![]));
+
+    for name in [
+        "newOwned",
+        "claimOwner",
+        "ownerOf",
+        "ownerAuth",
+        "ownerChanged",
+        "asOwner",
+        "callFrame",
+        "watchCheck",
+        "seenInCheck",
+        "frame",
+        "relay",
+    ] {
+        assert_eq!(
+            MethodNumber::from(name).to_string(),
+            name.to_lowercase(),
+            "the number of {name} spells another name"
+        );
+    }
     Ok(())
 }
 
