@@ -1378,6 +1378,25 @@ name = "event-wire"
 version = "0.29.0"
 
 [[package]]
+name = "explorer-client-api"
+version = "0.29.0"
+dependencies = [
+ "psibase_client_plugin",
+ "psio",
+]
+
+[[package]]
+name = "explorer-client-plugin"
+version = "0.29.0"
+dependencies = [
+ "explorer-client-api",
+ "psibase_client_plugin",
+ "psio",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "fast_chemail"
 version = "0.9.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"

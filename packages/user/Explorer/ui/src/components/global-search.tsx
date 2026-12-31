@@ -1,18 +1,9 @@
-import { useQuery } from "@tanstack/react-query";
-import {
-    ArrowRight,
-    Box,
-    KeyRound,
-    Loader2,
-    Search,
-    User,
-} from "lucide-react";
+import { ArrowRight, Box, Loader2, Search } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { formatNumber, shortHash } from "@/lib/format";
-import { fetchInstalledPackages } from "@/lib/queries";
-import { classify, resolveSearch } from "@/lib/search";
+import { type SearchKind, classify, resolveSearch } from "@/lib/search";
 import { useLiveChain } from "@/store/use-live-chain";
 
 import { cn } from "@shared/lib/utils";
@@ -28,11 +19,9 @@ import { Dialog, DialogContent, DialogTitle } from "@shared/shadcn/ui/dialog";
 
 import { SEARCH_WORDS, leaveField, quietProps } from "@/lib/quiet";
 
-const KIND_HINT: Record<string, string> = {
+const KIND_HINT: Record<SearchKind, string> = {
     "block-number": "Go to block",
     hash: "Look up block",
-    "public-key": "Find accounts with public key",
-    account: "Open account",
     text: "Search",
 };
 
@@ -62,50 +51,10 @@ export const GlobalSearch = ({ className }: { className?: string }) => {
         return () => window.removeEventListener("keydown", onKey);
     }, [open]);
 
-    const { data: packages } = useQuery({
-        queryKey: ["packages", "installed"],
-        queryFn: fetchInstalledPackages,
-        staleTime: 5 * 60_000,
-        enabled: open,
-    });
-
-    const producers = useLiveChain((s) => s.stats.producers);
     const recentBlocks = useLiveChain((s) => s.blocks);
 
     const term = value.trim();
-    const lower = term.toLowerCase();
     const { kind } = classify(term);
-
-    const serviceMatches = useMemo(() => {
-        if (!packages || lower.length < 1) return [];
-        const seen = new Set<string>();
-        const out: { name: string; pkg: string }[] = [];
-        for (const p of packages) {
-            for (const acct of p.accounts) {
-                if (acct.includes(lower) && !seen.has(acct)) {
-                    seen.add(acct);
-                    out.push({ name: acct, pkg: p.name });
-                }
-            }
-            if (
-                p.name.toLowerCase().includes(lower) &&
-                p.accounts[0] &&
-                !seen.has(p.accounts[0])
-            ) {
-                seen.add(p.accounts[0]);
-                out.push({ name: p.accounts[0], pkg: p.name });
-            }
-        }
-        return out.slice(0, 6);
-    }, [packages, lower]);
-
-    const producerMatches = useMemo(
-        () =>
-            lower.length > 0
-                ? producers.filter((p) => p.name.includes(lower)).slice(0, 4)
-                : producers.slice(0, 4),
-        [producers, lower],
-    );
 
     const blockMatches = useMemo(() => {
         if (kind !== "block-number" || !term) return [];
@@ -156,9 +105,7 @@ export const GlobalSearch = ({ className }: { className?: string }) => {
                 <Search className="size-4 shrink-0" />
                 <span className="min-w-0 flex-1 truncate text-left">
                     <span className="sm:hidden">Search…</span>
-                    <span className="hidden sm:inline">
-                        Search blocks, accounts…
-                    </span>
+                    <span className="hidden sm:inline">Search blocks…</span>
                 </span>
                 <kbd className="bg-muted text-muted-foreground hidden rounded border px-1.5 py-0.5 font-mono text-[10px] sm:inline md:hidden lg:inline">
                     ⌘K
@@ -255,46 +202,9 @@ export const GlobalSearch = ({ className }: { className?: string }) => {
                                     ))}
                                 </CommandGroup>
                             )}
-                            {serviceMatches.length > 0 && (
-                                <CommandGroup heading="Services & accounts">
-                                    {serviceMatches.map((s) => (
-                                        <CommandItem
-                                            key={s.name}
-                                            value={`svc-${s.name}`}
-                                            onSelect={() => go(`/accounts/${s.name}`)}
-                                            className="flex items-center gap-3"
-                                        >
-                                            <User className="size-4" />
-                                            <span className="font-mono">{s.name}</span>
-                                            <span className="text-muted-foreground ml-auto text-xs">
-                                                {s.pkg}
-                                            </span>
-                                        </CommandItem>
-                                    ))}
-                                </CommandGroup>
-                            )}
-                            {producerMatches.length > 0 && (
-                                <CommandGroup heading="Providers">
-                                    {producerMatches.map((p) => (
-                                        <CommandItem
-                                            key={p.name}
-                                            value={`prod-${p.name}`}
-                                            onSelect={() => go(`/accounts/${p.name}`)}
-                                            className="flex items-center gap-3"
-                                        >
-                                            <KeyRound className="size-4" />
-                                            <span className="font-mono">{p.name}</span>
-                                            <span className="text-muted-foreground ml-auto text-xs">
-                                                {p.blocks} recent blocks
-                                            </span>
-                                        </CommandItem>
-                                    ))}
-                                </CommandGroup>
-                            )}
                             {!term && (
                                 <CommandEmpty className="text-muted-foreground py-6 text-center text-xs">
-                                    Type a block number, a block ID, an
-                                    account name, or a public key.
+                                    Type a block number or a block ID.
                                 </CommandEmpty>
                             )}
                         </CommandList>

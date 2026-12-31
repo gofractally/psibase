@@ -23,20 +23,13 @@ import {
 } from "@shared/shadcn/ui/sidebar";
 
 const SECTION_LABELS: Record<string, string> = {
-    me: "My dashboard",
     blocks: "Blocks",
     "merkle-events": "Merkle events",
     consensus: "Consensus",
     forks: "Forks",
     "time-gaps": "Time gaps",
-    services: "Services",
     network: "Network",
-    accounts: "Accounts",
     search: "Search",
-};
-
-const SECTION_LINKS: Record<string, string> = {
-    accounts: "/services",
 };
 
 const useCrumbs = () => {
@@ -46,10 +39,9 @@ const useCrumbs = () => {
     if (segments.length === 0) return crumbs;
     const [section, ...rest] = segments;
     const sectionLabel = SECTION_LABELS[section] ?? section;
-    const sectionTo = SECTION_LINKS[section] ?? `/${section}`;
     crumbs.push({
         label: sectionLabel,
-        to: rest.length ? sectionTo : undefined,
+        to: rest.length ? `/${section}` : undefined,
     });
     if (rest.length) {
         const leaf = decodeURIComponent(rest.join("/"));

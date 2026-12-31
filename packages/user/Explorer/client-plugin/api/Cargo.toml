@@ -1,0 +1,11 @@
+[package]
+name = "explorer-client-api"
+description = "The interface of Explorer's client plugin: the chain's newest blocks as they come, and the block log read by page"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+psio.workspace = true
+psibase_client_plugin = { path = "../../../../../rust/psibase_client_plugin" }

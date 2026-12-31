@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, ChevronsRight } from "lucide-react";
+import { useEffect } from "react";
 import { Link, useParams } from "react-router-dom";
 
 import {
@@ -9,18 +10,16 @@ import {
     formatUtc,
     pct,
 } from "@/lib/format";
-import { fetchBlock, fetchBlockMerkleEvents } from "@/lib/queries";
+import { fetchBlock } from "@/lib/queries";
 import { GENESIS_BLOCK } from "@/lib/types";
 import { hasEventRoot } from "@/store/live-chain";
 import { useHead } from "@/store/use-live-chain";
 
-import { AccountLink } from "@/components/account-link";
-import { DocLabel } from "@/components/doc-link";
+import { AccountName } from "@/components/account-name";
 import { Hash } from "@/components/hash";
 import { KeyValue, PageHeader, Panel } from "@/components/page-header";
 import { TimeAgo } from "@/components/time-ago";
 import { MerkleEventsNotice } from "@/components/merkle-events-notice";
-import { DOC_PATHS, consensusDocPath } from "@/lib/docs";
 
 import { Badge } from "@shared/shadcn/ui/badge";
 import { Button } from "@shared/shadcn/ui/button";
@@ -34,21 +33,17 @@ export const BlockDetailPage = () => {
     const valid = Number.isInteger(blockNum) && blockNum >= 0;
     const future = valid && head !== null && blockNum > head.blockNum;
 
-    const { data: block, isPending, error } = useQuery({
+    const { data: block, isPending, error, refetch } = useQuery({
         queryKey: ["block", blockNum],
         queryFn: () => fetchBlock(blockNum),
         enabled: valid,
-        // A block that hasn't arrived yet: keep polling until it exists.
-        refetchInterval: (q) => (q.state.data === null ? 1000 : false),
         staleTime: Infinity,
     });
 
-    const merkleEvents = useQuery({
-        queryKey: ["block", blockNum, "merkle-events"],
-        queryFn: () => fetchBlockMerkleEvents(blockNum),
-        enabled: valid,
-        staleTime: Infinity,
-    });
+    const arrived = valid && head !== null && blockNum <= head.blockNum;
+    useEffect(() => {
+        if (arrived && block === null) void refetch({ cancelRefetch: false });
+    }, [arrived, block, refetch]);
 
     const nav = (
         <div className="flex items-center overflow-hidden rounded-md border">
@@ -171,7 +166,7 @@ export const BlockDetailPage = () => {
                         <span className="font-mono text-xs">{formatUtc(block.header.time)}</span>
                     </KeyValue>
                     <KeyValue label="Provider">
-                        <AccountLink name={block.header.producer} />
+                        <AccountName name={block.header.producer} />
                     </KeyValue>
                     <KeyValue label="Previous block">
                         {block.header.blockNum > GENESIS_BLOCK ? (
@@ -191,13 +186,7 @@ export const BlockDetailPage = () => {
                             </span>
                         </span>
                     </KeyValue>
-                    <KeyValue
-                        label={
-                            <DocLabel path={DOC_PATHS.peerConsensus} topic="term and commit">
-                                Term / Commit
-                            </DocLabel>
-                        }
-                    >
+                    <KeyValue label="Term / Commit">
                         <span className="font-mono text-xs tabular-nums">
                             term {block.header.term} · commit #{formatNumber(block.header.commitNum)}
                         </span>
@@ -230,19 +219,11 @@ export const BlockDetailPage = () => {
                     title="Consensus change"
                     description="This block announces a new set of producers or a new mode. It takes effect once this block can no longer be undone."
                 >
-                    <KeyValue
-                        label={
-                            <DocLabel path={consensusDocPath(ncMode)} topic={ncMode ?? "consensus modes"}>
-                                Mode
-                            </DocLabel>
-                        }
-                    >
-                        {ncMode ?? "unknown"}
-                    </KeyValue>
+                    <KeyValue label="Mode">{ncMode ?? "unknown"}</KeyValue>
                     <KeyValue label="Providers">
                         <div className="flex flex-wrap gap-2">
                             {ncProducers.map((p) => (
-                                <AccountLink key={p.name} name={p.name} />
+                                <AccountName key={p.name} name={p.name} />
                             ))}
                         </div>
                     </KeyValue>
@@ -250,7 +231,7 @@ export const BlockDetailPage = () => {
                         <div className="flex flex-col gap-1 font-mono text-xs">
                             {nc.services.map((s) => (
                                 <span key={s.codeNum} className="flex flex-wrap items-center gap-2">
-                                    <AccountLink name={s.codeNum} />
+                                    <AccountName name={s.codeNum} />
                                     <Hash value={s.codeHash} head={8} tail={8} />
                                     <span className="text-muted-foreground">
                                         vm {s.vmType}.{s.vmVersion}
@@ -282,59 +263,7 @@ export const BlockDetailPage = () => {
                         </span>
                     )}
                 </KeyValue>
-                {events && typeof merkleEvents.data === "object" && (
-                    <>
-                        <KeyValue label="Events">
-                            <span className="tabular-nums">
-                                {formatNumber(merkleEvents.data.count)}
-                            </span>
-                        </KeyValue>
-                        <div className="scrollbar-thin overflow-x-auto border-t">
-                            <table className="w-full text-[13px]">
-                                <thead className="bg-muted/30 border-b">
-                                    <tr className="text-muted-foreground text-left text-[11px] tracking-wider uppercase">
-                                        <th className="h-8 px-3 font-medium">#</th>
-                                        <th className="h-8 px-3 font-medium">Published by</th>
-                                        <th className="h-8 px-3 font-medium">Key</th>
-                                        <th className="h-8 px-3 font-medium">Message</th>
-                                        <th className="h-8 px-3 font-medium">Leaf hash</th>
-                                        <th className="h-8 px-3 font-medium">Proof kept until</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    {merkleEvents.data.events.map((e) => (
-                                        <tr key={e.event} className="border-b align-top last:border-b-0">
-                                            <td className="px-3 py-1.5 font-mono text-xs tabular-nums">
-                                                {e.event}
-                                            </td>
-                                            <td className="px-3 py-1.5">
-                                                <AccountLink name={e.emitter} />
-                                            </td>
-                                            <td className="px-3 py-1.5 font-mono text-xs break-all">
-                                                {e.key}
-                                            </td>
-                                            <td className="px-3 py-1.5 font-mono text-xs break-all">
-                                                {e.value}
-                                            </td>
-                                            <td className="px-3 py-1.5">
-                                                <Hash value={e.hash} head={10} tail={8} />
-                                            </td>
-                                            <td className="text-muted-foreground px-3 py-1.5 font-mono text-xs">
-                                                {formatTime(e.expires)}
-                                            </td>
-                                        </tr>
-                                    ))}
-                                </tbody>
-                            </table>
-                        </div>
-                    </>
-                )}
-                {events && typeof merkleEvents.data !== "object" && (
-                    <MerkleEventsNotice
-                        className="border-t p-4"
-                        reason={merkleEvents.data}
-                    />
-                )}
+                {events && <MerkleEventsNotice className="border-t p-4" />}
             </Panel>
 
             <p className="text-muted-foreground text-[11px]">

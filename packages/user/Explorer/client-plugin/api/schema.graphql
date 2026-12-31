@@ -1,0 +1,305 @@
+scalar UInt64
+
+type Query {
+  """
+  The chain's newest blocks as the plugin holds them, with the
+  heights at which a block it held was replaced. Answered again at
+  each new block the node says, for as long as a live query is open:
+  the block log is then read from the newest block held on, and
+  nothing is read because time passed. A query that is answered once
+  says what is held at that moment.
+  """
+  recent: Recent!
+  """
+  A page of the block log, oldest first: the blocks whose numbers
+  are above `gt` and below `lt`; the `first` or the `last` of them.
+  The explorer service cuts a page short by size: `hasPreviousPage`
+  and `hasNextPage` say where the log goes on. Read when the query
+  is opened.
+  """
+  blocks(gt: Int, lt: Int, first: Int, last: Int): BlockPage
+  """
+  One block with its whole header. Null: the block log does not
+  hold a block of that number. Read when the query is opened.
+  """
+  block(blockNum: Int!): WholeBlock
+  """
+  The blocks at which the consensus changed, among at most
+  `maxBlocks` blocks before `before` (the newest, where it is not
+  given). Read when the query is opened.
+  """
+  consensusChanges(before: Int, maxBlocks: Int): ConsensusChanges
+  """
+  The blocks that came late, among at most `maxBlocks` blocks before
+  `before` (the newest, where it is not given). Read when the query
+  is opened.
+  """
+  timeGaps(before: Int, maxBlocks: Int): TimeGaps
+  """
+  The blocks in which merkle events were emitted, among at most
+  `maxBlocks` blocks before `before` (the newest, where it is not
+  given). Read when the query is opened.
+  """
+  merkleEventBlocks(before: Int, maxBlocks: Int): EventRootBlocks
+}
+
+"""
+The chain's newest blocks as the plugin holds them while a live query
+is open.
+"""
+type Recent {
+  "The newest blocks, oldest first: at most 720."
+  blocks: [Block!]!
+  "The block log has been read at least once."
+  read: Boolean!
+  """
+  Why the block log could not be read at the newest block the node
+  said; empty: it was read. It is read again at the next block.
+  """
+  failure: String!
+  """
+  The heights at which a block that was held was replaced, newest
+  first: at most 100, and only what this plugin saw since it began
+  to watch, from the node it is connected to.
+  """
+  forks: [Fork!]!
+}
+
+"One block as a list shows it: what its header says, and its size."
+type Block {
+  "The block's id: 32 bytes."
+  id: [Int!]!
+  "Its number."
+  blockNum: Int!
+  "The id of the block before it."
+  previous: [Int!]!
+  "When it was produced: seconds since 1970."
+  time: Int!
+  "The account that produced it."
+  producer: String!
+  "The term it was produced in."
+  term: Int!
+  "The newest block that was committed when it was produced."
+  commitNum: Int!
+  """
+  The root of the merkle events emitted in it: 32 bytes, all zero
+  where none were.
+  """
+  eventMerkleRoot: [Int!]!
+  "Bytes of the block as the node stores it."
+  size: Int!
+  "How many of those bytes are the header."
+  headerSize: Int!
+}
+
+"""
+One height at which the plugin held a block and the chain then had
+another.
+"""
+type Fork {
+  "The height."
+  blockNum: Int!
+  """
+  When the plugin saw the other block there: milliseconds since
+  1970, by this device's clock.
+  """
+  seenAt: UInt64!
+  "The blocks that were held there and are not on the chain."
+  abandoned: [ForkBlock!]!
+  "The block that is there now."
+  adopted: ForkBlock!
+}
+
+"A block that was held at a height where another block is now."
+type ForkBlock {
+  "The block's id: 32 bytes."
+  id: [Int!]!
+  "The account that produced it."
+  producer: String!
+  "When it was produced: seconds since 1970."
+  time: Int!
+}
+
+"A page of the block log."
+type BlockPage {
+  "The page's blocks, oldest first."
+  blocks: [Block!]!
+  "The log has blocks before the first of these."
+  hasPreviousPage: Boolean!
+  "The log has blocks after the last of these."
+  hasNextPage: Boolean!
+}
+
+"One block with its whole header."
+type WholeBlock {
+  "What a list shows of it."
+  block: Block!
+  "The hash of the consensus in force: 32 bytes."
+  consensusState: [Int!]!
+  """
+  The hash of the block's transactions and what their subjective
+  calls returned, with the hash of its proofs: 32 bytes.
+  """
+  trxHash: [Int!]!
+  "The state delta of the block before, where the header names one."
+  previousDelta: Delta
+  "The consensus the header announces, where it announces one."
+  newConsensus: Consensus
+}
+
+"The state delta of the block before, where a header names one."
+type Delta {
+  "The delta's id: 32 bytes."
+  id: [Int!]!
+  "Its size in bytes."
+  size: UInt64!
+}
+
+"A consensus that a block's header announces."
+type Consensus {
+  """
+  The producers tolerate Byzantine faults (BFT); false: crash faults
+  only (CFT).
+  """
+  bft: Boolean!
+  "The producers' accounts."
+  producers: [String!]!
+  "The services that check block signatures."
+  services: [ServiceCode!]!
+  "How services are run."
+  wasmConfig: WasmConfig!
+}
+
+"The code of a service that checks block signatures."
+type ServiceCode {
+  "The service's account."
+  codeNum: String!
+  "The hash of its code: 32 bytes."
+  codeHash: [Int!]!
+  "The kind of machine the code is for."
+  vmType: Int!
+  "That machine's version."
+  vmVersion: Int!
+}
+
+"How services are run."
+type WasmConfig {
+  "How many execution memories a node keeps."
+  numExecutionMemories: Int!
+  "The limits on service code."
+  vmOptions: VmOptions!
+}
+
+"The chain's limits on service code."
+type VmOptions {
+  "Bytes of mutable globals."
+  maxMutableGlobalBytes: Int!
+  "Linear memory, in 64 KiB pages."
+  maxPages: Int!
+  "Table elements."
+  maxTableElements: Int!
+  "The stack budget of a transaction, in bytes."
+  maxStackBytes: Int!
+}
+
+"The changes of consensus among the blocks a walk looked at."
+type ConsensusChanges {
+  "The changes, newest first."
+  changes: [ConsensusChange!]!
+  "The blocks looked at."
+  scanned: ScannedRange!
+}
+
+"A block at which the consensus changed."
+type ConsensusChange {
+  "The block's number."
+  blockNum: Int!
+  "Its id: 32 bytes."
+  id: [Int!]!
+  "When it was produced: seconds since 1970."
+  time: Int!
+  "The account that produced it."
+  producer: String!
+  "The term it was produced in."
+  term: Int!
+  "The newest block that was committed when it was produced."
+  commitNum: Int!
+  """
+  What changed, as the explorer service says it: a consensus was
+  announced, one took over, or the term changed.
+  """
+  kind: String!
+  "The term before, where the term changed."
+  previousTerm: Int
+  "The hash of the consensus in force: 32 bytes."
+  consensusState: [Int!]!
+  "The consensus the header announces, where it announces one."
+  newConsensus: Consensus
+}
+
+"The blocks a walk back through the headers looked at."
+type ScannedRange {
+  "The oldest block looked at."
+  first: Int!
+  "The newest block looked at."
+  last: Int!
+  "The block log has blocks before `first`."
+  hasOlder: Boolean!
+}
+
+"The gaps among the blocks a walk looked at."
+type TimeGaps {
+  """
+  The gaps, newest first; the longest ones if there were too many
+  to list.
+  """
+  gaps: [TimeGap!]!
+  "How many gaps there were."
+  total: Int!
+  "The usual time between two blocks, in milliseconds."
+  usualIntervalMs: Int!
+  "The longest gap, in milliseconds."
+  longestMs: Int!
+  "The blocks looked at."
+  scanned: ScannedRange!
+}
+
+"A block that came later after the block before it than blocks usually do."
+type TimeGap {
+  "The block's number."
+  blockNum: Int!
+  "When it was produced: seconds since 1970."
+  time: Int!
+  "The account that produced it."
+  producer: String!
+  "When the block before it was produced: seconds since 1970."
+  previousTime: Int!
+  "The account that produced the block before it."
+  previousProducer: String!
+  "The time between the two, in milliseconds."
+  gapMs: Int!
+  "How many blocks would have fit in it at the usual interval."
+  missedBlocks: Int!
+}
+
+"The blocks with merkle events among the blocks a walk looked at."
+type EventRootBlocks {
+  "The blocks, newest first."
+  blocks: [EventRootBlock!]!
+  "The blocks looked at."
+  scanned: ScannedRange!
+}
+
+"A block in which merkle events were emitted."
+type EventRootBlock {
+  "The block's number."
+  blockNum: Int!
+  "Its id: 32 bytes."
+  id: [Int!]!
+  "When it was produced: seconds since 1970."
+  time: Int!
+  "The account that produced it."
+  producer: String!
+  "The root of the merkle events emitted in it: 32 bytes."
+  eventMerkleRoot: [Int!]!
+}

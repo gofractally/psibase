@@ -6,16 +6,14 @@ import type { ConsensusChange } from "@/lib/types";
 
 import { formatClock, formatNumber } from "@/lib/format";
 import { fetchConsensusChanges } from "@/lib/queries";
-import { useHead } from "@/store/use-live-chain";
+import { useHead, useRereadWithChain } from "@/store/use-live-chain";
 
-import { AccountLink } from "@/components/account-link";
-import { DocLabel } from "@/components/doc-link";
+import { AccountName } from "@/components/account-name";
 import { EmptyState } from "@/components/empty-state";
 import { PageHeader, Panel } from "@/components/page-header";
 import { ScanRange } from "@/components/scan-range";
 import { StatCard } from "@/components/stat-card";
 import { TimeAgo } from "@/components/time-ago";
-import { DOC_PATHS } from "@/lib/docs";
 
 import { Badge } from "@shared/shadcn/ui/badge";
 import { Skeleton } from "@shared/shadcn/ui/skeleton";
@@ -44,8 +42,8 @@ export const ConsensusPage = () => {
     const found = useQuery({
         queryKey: ["blocks", "consensus-changes", before ?? "latest"],
         queryFn: () => fetchConsensusChanges(before),
-        refetchInterval: before === undefined ? 10_000 : false,
     });
+    useRereadWithChain(found.refetch, before === undefined);
 
     const changes = useMemo(
         () =>
@@ -71,11 +69,7 @@ export const ConsensusPage = () => {
                     sub={head ? `term ${head.term}` : undefined}
                 />
                 <StatCard
-                    label={
-                        <DocLabel path={DOC_PATHS.peerConsensus} topic="block finality">
-                            Last irreversible block
-                        </DocLabel>
-                    }
+                    label="Last irreversible block"
                     accent="var(--chart-3)"
                     value={
                         head ? (
@@ -185,7 +179,7 @@ export const ConsensusPage = () => {
                                                         {modeOf(c) ?? "unknown"}
                                                     </span>
                                                     {producersOf(c).map((p) => (
-                                                        <AccountLink key={p.name} name={p.name} />
+                                                        <AccountName key={p.name} name={p.name} />
                                                     ))}
                                                 </div>
                                             ) : c.kind === "activated" ? (
@@ -200,7 +194,7 @@ export const ConsensusPage = () => {
                                             )}
                                         </td>
                                         <td className="px-3 py-1.5">
-                                            <AccountLink name={c.producer} />
+                                            <AccountName name={c.producer} />
                                         </td>
                                     </tr>
                                 ))}
