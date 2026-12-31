@@ -320,7 +320,15 @@ impl Drop for Run {
             let _ = served.kill();
             let _ = served.wait();
         }
-        for name in ["vault.sock", "vault.pid", "vault.lock", PROCESS, ASKER] {
+        // (`vault.process.lock`: a vault process makes it in its home as it starts, and never removes it.)
+        for name in [
+            "vault.sock",
+            "vault.pid",
+            "vault.lock",
+            "vault.process.lock",
+            PROCESS,
+            ASKER,
+        ] {
             let _ = std::fs::remove_file(self.home.join(name));
         }
         let _ = std::fs::remove_dir(self.home.join("keys"));

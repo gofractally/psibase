@@ -16,11 +16,15 @@
 //! And that the vault process says each refusal, with its reason, in the
 //! log a developer asked for (`PSICL_LOG`).
 //!
+//! And that the process holds its home's lock (`vault.process.lock`) while
+//! it runs: one vault process a home.
+//!
 //! It needs `vault.wasm` beside the psicl that cargo built, or named by
 //! `PSICL_VAULT_WASM` (rust/psicl/dev-build.sh makes it).
 use psio::{PsszPack, PsszUnpack};
 use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
+use std::os::unix::fs::MetadataExt;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -58,7 +62,14 @@ impl Home {
 }
 impl Drop for Home {
     fn drop(&mut self) {
-        for name in ["vault.sock", "vault.pid", "vault.lock", "dev.log"] {
+        // (`vault.process.lock`: a vault process makes it in its home as it starts, and never removes it.)
+        for name in [
+            "vault.sock",
+            "vault.pid",
+            "vault.lock",
+            "vault.process.lock",
+            "dev.log",
+        ] {
             let _ = std::fs::remove_file(self.0.join(name));
         }
         let _ = std::fs::remove_dir(self.0.join("keys"));
@@ -117,6 +128,78 @@ fn psicl(home: &Path) -> Command {
     command
 }
 
+/// How a psicl ended: its status, what it printed, what it said.
+fn ended(psicl: &std::process::Output) -> (Option<i32>, String, String) {
+    (
+        psicl.status.code(),
+        String::from_utf8_lossy(&psicl.stdout).into_owned(),
+        String::from_utf8_lossy(&psicl.stderr).into_owned(),
+    )
+}
+
+/// What a vault process says that is not given its home's lock, whole.
+const NOT_GIVEN: &str = "psicl: another vault process of this home holds the home's lock (it runs, or it is starting), so this one ends. Where nothing answers at the home's socket, that process has to be ended before a new one can serve.\n";
+
+/// A VAULT PROCESS THAT IS NOT GIVEN ITS HOME'S LOCK SAYS SO AND ENDS, here
+/// where the holder does not answer at the socket. This test holds the
+/// lock itself (it stands for a vault process that lives), and a plain
+/// file is at the socket's path, which answers no connect. The process
+/// that is started ends with status 0, says the one line on its standard
+/// error and touches nothing: the file at the socket's path is as it was,
+/// and no `vault.pid` is written. (It needs no module: it ends before it
+/// loads one.)
+/// FAULTS CAUGHT: the line left out (a person who runs `psicl vault serve`
+/// in a terminal, as psicl's last words say to, is told nothing); the
+/// file at the socket's path removed though another holds the home.
+#[test]
+fn a_vault_process_that_is_not_given_its_homes_lock_says_so_and_ends() {
+    let home = Home::made(PathBuf::from(format!(
+        "/tmp/psicl-vp-held-{}",
+        std::process::id()
+    )));
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(home.0.join("vault.process.lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    std::fs::write(home.0.join("vault.sock"), "as it is").unwrap();
+    let second = psicl(&home.0).args(["vault", "serve"]).output().unwrap();
+    assert_eq!(
+        (
+            ended(&second),
+            std::fs::read_to_string(home.0.join("vault.sock")).ok(),
+            home.0.join("vault.pid").exists()
+        ),
+        (
+            (Some(0), String::new(), NOT_GIVEN.to_string()),
+            Some("as it is".to_string()),
+            false
+        )
+    );
+}
+
+/// AND WHERE NO PROCESS HOLDS THE LOCK AND ONE ANSWERS AT THE SOCKET (a
+/// vault process of a psicl made before there was a lock), the process
+/// that is started ends with status 0 AND NO WORDS: the line above is not
+/// true of that home, and something answers there. This test listens at
+/// the socket's path itself and holds no lock.
+/// FAULT CAUGHT: the line said of a home whose lock nobody holds.
+#[test]
+fn a_vault_process_that_finds_another_answering_with_no_lock_ends_with_no_words() {
+    let home = Home::made(PathBuf::from(format!(
+        "/tmp/psicl-vp-answers-{}",
+        std::process::id()
+    )));
+    let _answers = UnixListener::bind(home.0.join("vault.sock")).unwrap();
+    let second = psicl(&home.0).args(["vault", "serve"]).output().unwrap();
+    assert_eq!(
+        (ended(&second), home.0.join("vault.sock").exists()),
+        ((Some(0), String::new(), String::new()), true)
+    );
+}
+
 #[test]
 fn the_vault_process_refuses_a_program_that_is_not_psicl_and_answers_psicl() {
     let beside = Path::new(PSICL).with_file_name("vault.wasm");
@@ -154,6 +237,41 @@ fn the_vault_process_refuses_a_program_that_is_not_psicl_and_answers_psicl() {
         );
         std::thread::sleep(Duration::from_millis(50));
     }
+
+    // ONE VAULT PROCESS A HOME: the process holds its home's lock (`vault.process.lock`) as long as it lives,
+    // so this program, which asks for that lock without waiting, is not given it.
+    // FAULT CAUGHT (planted, seen to fail here, taken out): the lock given back once the start is over.
+    let lock = std::fs::OpenOptions::new()
+        .write(true)
+        .open(home.join("vault.process.lock"))
+        .expect("the vault process made no lock file in its home");
+    assert!(
+        matches!(lock.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
+        "the vault process that runs does not hold its home's lock"
+    );
+    drop(lock);
+
+    // A SECOND `psicl vault serve` OF THIS HOME, while the first runs and answers: it is not given the lock,
+    // says the one line, ends with status 0 and touches nothing: the socket's file and `vault.pid` are the
+    // first's still. (It ends before it looks at the socket, so it is no peer of the first.)
+    let the_firsts = |home: &Path| {
+        (
+            std::fs::metadata(home.join("vault.sock"))
+                .map(|socket| socket.ino())
+                .ok(),
+            std::fs::read_to_string(home.join("vault.pid")).ok(),
+        )
+    };
+    let before = the_firsts(&home);
+    let second = psicl(&home).args(["vault", "serve"]).output().unwrap();
+    assert_eq!(
+        (ended(&second), the_firsts(&home), before.0.is_some()),
+        (
+            (Some(0), String::new(), NOT_GIVEN.to_string()),
+            before,
+            true
+        )
+    );
 
     // THIS PROGRAM asks: one frame (its length, then what a request would be). It is told off, and nothing else.
     let mut stream = UnixStream::connect(&socket).unwrap();

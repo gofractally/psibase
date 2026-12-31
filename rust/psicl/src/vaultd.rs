@@ -1609,21 +1609,101 @@ async fn next_client<C>(
     }
 }
 
+/// The home's file for the one lock of a vault process ([`started`]). It
+/// is for this alone: psicl never renames it and never removes it. (The
+/// files psicl writes by a rename, `vault.pid` and `vault.lock`, would
+/// not do: the name moves to another file then, and a lock on the file
+/// of before covers nothing.)
+const PROCESS_LOCK: &str = "vault.process.lock";
+
+/// WHAT A VAULT PROCESS SAYS THAT IS NOT GIVEN ITS HOME'S LOCK, on its
+/// standard error, before it ends with status 0. ONE SENTENCE FOR EVERY
+/// ROAD THAT ENDS THERE: the holder runs and answers, the holder is
+/// starting, the holder lives and does not answer at the socket. It
+/// names no process: a number read from a file of the home may be
+/// another process's by the time a person acts on it.
+///
+/// A psicl that starts a vault process gives it nobody's standard error,
+/// so whoever reads this is a person who runs `psicl vault serve` in a
+/// terminal, where psicl's last words send them
+/// ([`VaultClient::connect`]).
+const LOCK_NOT_GIVEN: &str = "another vault process of this home holds the home's lock (it runs, or it is starting), so this one ends. Where nothing answers at the home's socket, that process has to be ended before a new one can serve.";
+
+/// What the start of a vault process came to ([`started`]).
+enum Start {
+    /// Another vault process holds the home's lock: it is starting, or it
+    /// runs. This one is not needed.
+    Held,
+    /// This process was given the lock, or the lock is not to be had,
+    /// and a vault process answers at the home's socket (one of a psicl
+    /// made before there was a lock; one of a home whose file system
+    /// gives no locks). This one is not needed.
+    Answered,
+    /// This process is the home's, and nothing is at the socket's path.
+    /// With it, the home's lock where it was given: it is held as long
+    /// as this file is open, and the kernel drops it when its holder
+    /// ends, however it ends.
+    Mine(Option<std::fs::File>),
+}
+
+/// THE START OF A VAULT PROCESS, UP TO A SOCKET'S PATH THAT IS FREE TO
+/// BIND: ONE STARTING-OR-RUNNING VAULT PROCESS A HOME.
+///
+/// The home's lock ([`PROCESS_LOCK`]; 0600, made where it is not there) is
+/// asked for WITHOUT WAITING, before the look. Only its holder looks
+/// whether another answers, removes what is at the socket's path, and
+/// binds. So no process removes the socket's file of another that bound
+/// it after this one looked; and a socket's file that a process left
+/// when it was ended is removed by the next holder.
+///
+/// - HELD BY ANOTHER: that one is starting or runs, and this one is not
+///   needed. It looks at nothing and removes nothing.
+/// - NOT TO BE HAD FOR ANOTHER REASON (the file cannot be opened; the
+///   home's file system gives no locks): the start goes on with no lock,
+///   by the look alone.
+fn started(home: &Home) -> Result<Start> {
+    let path = socket_path(home);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    use std::os::unix::fs::OpenOptionsExt;
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(home.path(PROCESS_LOCK));
+    let held = match lock.map(|file| file.try_lock().map(|()| file)) {
+        Ok(Ok(file)) => Some(file),
+        Ok(Err(std::fs::TryLockError::WouldBlock)) => return Ok(Start::Held),
+        Ok(Err(std::fs::TryLockError::Error(_))) | Err(_) => None,
+    };
+    // One vault for a home: if another answers, this one is not needed.
+    if UnixStream::connect(&path).is_ok() {
+        return Ok(Start::Answered);
+    }
+    let _ = std::fs::remove_file(&path);
+    Ok(Start::Mine(held))
+}
+
 /// `psicl vault serve`: the vault process. Runs until it is told to stop.
 /// A vault nobody has asked anything for the idle time locks, and the
 /// process goes on waiting.
 pub async fn serve(home: Home) -> Result<()> {
     // This process holds keys in its memory: it writes no core file.
     crate::handoff::no_core_file()?;
+    // (The home's lock is kept to the end of this function: as long as this process lives.)
+    let _held = match started(&home)? {
+        Start::Held => {
+            eprintln!("psicl: {LOCK_NOT_GIVEN}");
+            return Ok(());
+        }
+        // (No words: no process holds the lock here, so the sentence above is not true of it; and something
+        // answers, so no psicl is left without a vault.)
+        Start::Answered => return Ok(()),
+        Start::Mine(held) => held,
+    };
     let path = socket_path(&home);
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    // One vault for a home: if another answers, this one is not needed.
-    if UnixStream::connect(&path).is_ok() {
-        return Ok(());
-    }
-    let _ = std::fs::remove_file(&path);
     // (Before the socket is bound: where the module is refused, there is no socket and nothing was asked.)
     let module = Module::Wasm(Wasm::load()?);
     let listener = tokio::net::UnixListener::bind(&path)
@@ -4572,17 +4652,24 @@ pub(crate) mod tests {
         );
         assert_eq!(large.sealed[0].len(), 4 + most.len() + RECORD_OVERHEAD);
 
-        // Told to stop, the process ends, and leaves the keys' files and the lock's in its home: no socket,
-        // no pid, nothing of a module or a record.
+        // Told to stop, the process ends, and leaves in its home the keys' files, the password lock's file and
+        // the file of the one-process lock (it never removes that one): no socket, no pid, nothing of a module
+        // or a record.
         assert_eq!(vault.stop(), super::Stopped::Ended);
         process.join().unwrap().unwrap();
         let mut left = std::collections::BTreeMap::new();
         files_under(&dir, &dir, &mut left);
+        // (The home is taken away before what was in it is judged: a red here leaves no folder.)
+        tidy(&dir);
         assert_eq!(
             left.keys().map(String::as_str).collect::<Vec<_>>(),
-            ["keys/alice.key", "keys/bob.key", "vault.lock"]
+            [
+                "keys/alice.key",
+                "keys/bob.key",
+                "vault.lock",
+                "vault.process.lock"
+            ]
         );
-        tidy(&dir);
         assert!(!dir.exists());
     }
 
@@ -6393,6 +6480,168 @@ pub(crate) mod tests {
         assert_eq!(
             super::VaultClient::new(&home).stop(),
             super::Stopped::NoProcess
+        );
+    }
+
+    /// A home of a test's own for the start of a vault process
+    /// ([`super::started`]): made by the test, and taken away name by name
+    /// when the test ends, whatever the test did.
+    struct Starting(crate::config::Home);
+    impl Starting {
+        fn made(tag: &str) -> Starting {
+            // (A short path: a socket's name is at most about a hundred bytes.)
+            Starting(crate::config::Home(made(std::path::PathBuf::from(
+                format!("/tmp/psicl-vs-start-{tag}-{}", std::process::id()),
+            ))))
+        }
+        /// A file at the socket's path that answers no connect: what a
+        /// process that was ended left there, or the socket of one that
+        /// lives, at a moment it does not answer.
+        fn leave_at_the_socket(&self) {
+            std::fs::write(super::socket_path(&self.0), b"").unwrap();
+        }
+        fn has_at_the_socket(&self) -> bool {
+            super::socket_path(&self.0).exists()
+        }
+        /// What a start comes to in this home, and the lock it was given.
+        fn started(&self) -> (&'static str, Option<std::fs::File>) {
+            match super::started(&self.0) {
+                Ok(super::Start::Held) => ("another holds the home's lock", None),
+                Ok(super::Start::Answered) => ("another answers at the socket", None),
+                Ok(super::Start::Mine(Some(held))) => {
+                    ("this one, with the home's lock", Some(held))
+                }
+                Ok(super::Start::Mine(None)) => ("this one, with no lock", None),
+                Err(_) => ("the start failed", None),
+            }
+        }
+        /// The home's lock, taken by the test itself: the test stands for
+        /// a vault process of this home that lives.
+        fn held_by_another(&self) -> std::fs::File {
+            let lock = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(self.0.path("vault.process.lock"))
+                .unwrap();
+            lock.try_lock().unwrap();
+            lock
+        }
+    }
+    impl Drop for Starting {
+        fn drop(&mut self) {
+            for name in ["vault.sock", "vault.process.lock"] {
+                let _ = std::fs::remove_file(self.0.path(name));
+            }
+            // (One test puts a folder at the lock's name.)
+            let _ = std::fs::remove_dir(self.0.path("vault.process.lock"));
+            let _ = std::fs::remove_dir(&self.0 .0);
+        }
+    }
+
+    /// ONE STARTING-OR-RUNNING VAULT PROCESS A HOME. Where another holds
+    /// the home's lock, a vault process that starts is not needed, AND IT
+    /// LEAVES WHAT IS AT THE SOCKET'S PATH: the file there may be the
+    /// holder's socket at a moment it answers no connect (here: a plain
+    /// file, which never answers one). The test holds the lock itself.
+    /// FAULT CAUGHT: the look and the removal done whoever holds the lock
+    /// (the holder's socket file is removed, and a second process binds in
+    /// its place).
+    #[test]
+    fn a_vault_process_that_starts_where_another_holds_the_home_leaves_its_socket() {
+        let home = Starting::made("held");
+        let _another = home.held_by_another();
+        home.leave_at_the_socket();
+        assert_eq!(
+            (home.started().0, home.has_at_the_socket()),
+            ("another holds the home's lock", true)
+        );
+    }
+
+    /// WHERE NOBODY HOLDS THE HOME'S LOCK, THE START IS GIVEN IT, and
+    /// removes what a process that was ended left at the socket's path, as
+    /// a start did before there was a lock. The lock's file is
+    /// `vault.process.lock`, the user's alone (0600). AND THE LOCK THAT IS
+    /// GIVEN IS HELD: while it is kept, a second start is not needed and
+    /// leaves what is at the socket's path.
+    /// FAULTS CAUGHT: the leftover never removed (no vault process starts
+    /// in that home again); the file made for others to read; a lock that
+    /// is asked for and not kept.
+    #[test]
+    fn a_vault_process_that_starts_where_nobody_holds_the_home_is_given_it_and_frees_the_socket() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = Starting::made("free");
+        home.leave_at_the_socket();
+        let (first, held) = home.started();
+        let freed = !home.has_at_the_socket();
+        let mode = std::fs::metadata(home.0.path("vault.process.lock"))
+            .map(|file| file.permissions().mode() & 0o777)
+            .ok();
+        home.leave_at_the_socket();
+        let second = home.started().0;
+        assert_eq!(
+            (first, freed, mode, held.is_some()),
+            ("this one, with the home's lock", true, Some(0o600), true)
+        );
+        assert_eq!(
+            (second, home.has_at_the_socket()),
+            ("another holds the home's lock", true)
+        );
+    }
+
+    /// THE LOCK ENDS WITH ITS HOLDER: once the file that held it is closed
+    /// (as the kernel closes it of a process that ends, however it ends),
+    /// the next start is given it. Nothing is cleared by hand.
+    /// FAULT CAUGHT: a lock that outlives its holder (the file's presence
+    /// taken for the lock: a home whose vault process ended starts none
+    /// again).
+    #[test]
+    fn a_vault_process_starts_once_the_holder_of_the_home_is_gone() {
+        let home = Starting::made("gone");
+        let another = home.held_by_another();
+        let while_held = home.started().0;
+        drop(another);
+        assert_eq!(
+            (while_held, home.started().0),
+            (
+                "another holds the home's lock",
+                "this one, with the home's lock"
+            )
+        );
+    }
+
+    /// WHERE THE LOCK IS NOT TO BE HAD FOR ANOTHER REASON THAN THAT IT IS
+    /// HELD, THE START GOES ON AS IT DID WITH NO LOCK: by the look alone.
+    /// Here a folder stands at the lock's name, so the file cannot be
+    /// opened.
+    /// FAULT CAUGHT: a start that fails, or ends as not needed, where the
+    /// lock cannot be asked for (no vault process starts in such a home).
+    #[test]
+    fn a_vault_process_starts_by_the_look_alone_where_the_homes_lock_is_not_to_be_had() {
+        let home = Starting::made("nolock");
+        std::fs::create_dir(home.0.path("vault.process.lock")).unwrap();
+        home.leave_at_the_socket();
+        assert_eq!(
+            (home.started().0, home.has_at_the_socket()),
+            ("this one, with no lock", false)
+        );
+    }
+
+    /// AND THE LOOK STAYS: a vault process that answers at the socket and
+    /// holds no lock (one of a psicl made before there was a lock) is
+    /// found by it. The start is given the lock, is not needed all the
+    /// same, and leaves the socket. It is told apart from a start that
+    /// was not given the lock: no process holds the lock here.
+    /// FAULTS CAUGHT: the look left out where the lock is given (the
+    /// socket of a process that answers is removed); this ending taken
+    /// for a lock that another holds.
+    #[test]
+    fn a_vault_process_that_starts_where_another_answers_with_no_lock_is_not_needed() {
+        let home = Starting::made("answers");
+        let _answers = std::os::unix::net::UnixListener::bind(super::socket_path(&home.0)).unwrap();
+        assert_eq!(
+            (home.started().0, home.has_at_the_socket()),
+            ("another answers at the socket", true)
         );
     }
 
