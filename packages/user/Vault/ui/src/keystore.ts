@@ -291,6 +291,13 @@ export const forgetAccountKey = async (account: string): Promise<void> => {
 };
 
 /**
+ * WHETHER THE KEY KEPT UNDER `publicId` IS STILL HERE FOR `account`, as the store reads now: the one record under the
+ * key's id, asked what `forgetAccountKey` asks of it (`keptFor`). For who tells a person what became of a key after
+ * `forgetAccountKey` failed (passkey/ops.ts `closedAsSignedOut`). A store that fails at the read fails this.
+ */
+export const stillKeptFor = async (account: string, publicId: string): Promise<boolean> => keptFor(await store.getRecord<Kept>(recordId(publicId)), account);
+
+/**
  * THE KEYS KEPT HERE FOR `account` AS THEY ARE NOW, FOR AN UNLOCK THAT BEGINS WHERE THE ACCOUNT HAS NO VAULT HERE
  * (store.ts `Begun.beside`; gofractally/psibase#3462). An account signed in from a key file has a key here and no
  * vault, so no count of locks tells an unlock of its that the account was signed out since. But either sign-out
@@ -390,9 +397,9 @@ export const signedOutHere = async (account: string): Promise<void> => {
  * the frame's worker (`ks/left` for the dock, with the account), and the frame's page itself where its worker failed
  * (frame.ts). The account is signed out of this place (`signedOutHere`); AND THE DOCK'S GRANTS KEPT HERE THAT CARRY A
  * VAULT SECRET GO, WHOEVER'S (enter/kept.ts `dropSecretGrants`: records of the same kind as the account's own grant,
- * deleted unopened). NOT WHERE THIS IS THE VAULT'S OWN STORAGE, which keeps no grant: no grant is looked at there for
- * what it carries. The account's own first: Supervisor goes on with its sign-out at the answer, and that may take
- * the page away before both are done.
+ * deleted unopened, each whatever became of the others). NOT WHERE THIS IS THE VAULT'S OWN STORAGE, which keeps no
+ * grant: no grant is looked at there for what it carries. The account's own first: Supervisor goes on with its
+ * sign-out at the answer, and that may take the page away before both are done.
  *
  * EACH IS TRIED WHATEVER BECAME OF THE OTHER, and it fails with the first failure once both were tried. Else it
  * answers HOW MANY GRANTS WENT FOR THE VAULT SECRET THEY CARRY: the account's own grant went with its sign-out,
@@ -602,8 +609,10 @@ export const signAsAccount = async (account: string, digest: Uint8Array): Promis
     return undefined;
 };
 
+/** How the sentence of a keep begins where what is kept for its key changed while the key was being kept; what became of the key ends it. */
+export const KEPT_CHANGED = "What is kept for this key changed while the key was being kept";
 /** What a keep ends with where what is kept under the key's id was written or removed while the key was being sealed: these words may be shown. */
-export const KEPT_MEANWHILE = "What is kept for this key changed while the key was being kept, and nothing was written. Try again.";
+export const KEPT_MEANWHILE = `${KEPT_CHANGED}, and nothing was written. Try again.`;
 export class KeptMeanwhile extends Error {
     constructor() {
         super(KEPT_MEANWHILE);

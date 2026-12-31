@@ -581,6 +581,18 @@ describe("THE SIGN-IN PAGE'S SIGN-OUT IS UNDER WAY IN A FRAME THAT SHARES THE VA
 describe("A KEY FILE'S KEY IS KEPT FOR ALICE ONLY WHERE SHE WAS NOT SIGNED OUT WHILE IT WAS BEING KEPT (passkey/ops.ts `pk/keep-brought`). No unlock is behind that keep: it reads her epoch, keeps the key, and ASKS HER EPOCH AGAIN RIGHT AFTER ITS WRITE", () => {
     /** What a keep ends with where what is kept for its key changed while it was being kept (keystore.ts `KEPT_MEANWHILE`). */
     const KEPT_MEANWHILE = "What is kept for this key changed while the key was being kept, and nothing was written. Try again.";
+    /** The same state, where the key that was written is read to be there still; and where that could not be read. */
+    const KEPT_MEANWHILE_STILL = "What is kept for this key changed while the key was being kept, and the key could not be taken out of this browser again: it is still kept here. Try again.";
+    const KEPT_MEANWHILE_MAYBE = "What is kept for this key changed while the key was being kept, and it could not be read whether the key was taken out of this browser again: it may still be kept here. Try again.";
+    /** What a keep ends with where her epoch cannot be read; and the same two for that state. */
+    const NOT_KEPT = "This browser did not keep what the vault has to remember about alice, so the key was not kept here.";
+    const NOT_KEPT_STILL = "This browser did not keep what the vault has to remember about alice, and the key could not be taken out of this browser again: it is still kept here.";
+    const NOT_KEPT_MAYBE = "This browser did not keep what the vault has to remember about alice, and it could not be read whether the key was taken out of this browser again: it may still be kept here.";
+    /** What the store fails with where a test has it fail as the place is closed; and where the key's row is read after that. */
+    const STORE_FAILED = "the store failed";
+    const READ_FAILED = "the store failed again";
+    /** What is warned of where not all of the place could be closed: the account, the first failure, and no key. */
+    const WARNED = ["vault: alice was signed out while a key was being kept for it, and not all of it could be closed here:", new Error(STORE_FAILED)];
     const DIGEST = hexToBytes("11".repeat(32));
     /** A signing key as a person holds it in a key file: made up here. */
     const brought = (): PrivateKey => ({ curve: "k1", secret: randomBytes(32) });
@@ -599,37 +611,64 @@ describe("A KEY FILE'S KEY IS KEPT FOR ALICE ONLY WHERE SHE WAS NOT SIGNED OUT W
         expect(await frame.store.seesOwnPage()).toBe(true);
         return frame;
     };
+    /** `key` is brought in for `account` in `place` (`pk/keep-brought`), with nothing in its way: "kept" where the keep answered the name the key is kept under (which is not shown), else what it ended with. */
+    const keeps = (place: Place, key: PrivateKey, account = "alice") =>
+        ending(inPlace(place, () => place.ops.passkeyOp({ op: "pk/keep-brought", account, privateKey: exportedKeyPem(key.secret) }))).then((ended) =>
+            typeof (ended as { publicKey?: unknown } | undefined)?.publicKey === "string" ? "kept" : ended,
+        );
+
+    /** Where the store fails as a place is closed after a keep's write (`broughtWith`). */
+    interface Fails {
+        /** Where the key's record is to be taken out again (`STORE_FAILED`). */
+        removal?: true;
+        /** At another part of the close, where the vaults under her name are asked for (`STORE_FAILED`). A function: done there first, to its end. */
+        vaults?: true | (() => Promise<unknown>);
+        /** And where the key's row is read once more after one of those failed (`READ_FAILED`). */
+        read?: true;
+    }
 
     /**
      * `key` is brought in for alice in `place` (`pk/keep-brought`), NOTHING BEING KEPT UNDER THE KEY'S ID, and `between`
      * is done, to its end, BETWEEN THE KEEP'S READING OF HER EPOCH AND ITS WRITE: right before the keep's one step that
      * writes the key's row (store.ts `changeRecord`). How the keep ended; and the key's record as it lay in `place` once
      * it was written (seen where it is taken out again, or where it still lies at the end): the epoch it names alice at,
-     * and whether that stood by her epoch as it read then. `fails`: the store fails, with these words, where the record
-     * is to be taken out again.
+     * and whether that stood by her epoch as it read then. `fails`: where the store fails as the place is closed after
+     * the write.
      */
-    const broughtWith = async (place: Place, key: PrivateKey, between: () => Promise<unknown> | void, fails?: string) => {
+    const broughtWith = async (place: Place, key: PrivateKey, between: () => Promise<unknown> | void, fails: Fails = {}) => {
         at(place);
         // (She was in this browser before: she has an epoch.)
         const then = place.epoch.presentEpoch("alice");
         let landed = false;
+        let failed = false;
         let lay: { stamp: unknown; stood: boolean } | undefined;
         const look = (id: string) => {
             const row = place.rows.get(id) as { broughtFor?: { account: string; epoch?: number }[] } | undefined;
             const named = row?.broughtFor?.find((b) => b.account === "alice");
             if (named) lay = { stamp: named.epoch, stood: place.keystore.keptStands(named.epoch, place.epoch.epochs().alice) };
         };
+        const fail = (): never => {
+            failed = true;
+            throw new Error(STORE_FAILED);
+        };
         // (The key's row is read and written, and read and taken out again, by the same step of the store: the first
         // is the keep's write, and the next is where the key is taken out.)
         meanwhile = async (who, step, id) => {
-            if (who !== place || step !== "changeRecord" || !id.startsWith("key:")) return;
+            if (who !== place) return;
+            if (step === "vaultIdsOf" && landed && fails.vaults) {
+                if (typeof fails.vaults === "function") await fails.vaults();
+                fail();
+            }
+            if (!id.startsWith("key:")) return;
+            if (step === "getRecord" && failed && fails.read) throw new Error(READ_FAILED);
+            if (step !== "changeRecord") return;
             if (!landed) {
                 landed = true;
                 await between();
                 return;
             }
             look(id);
-            if (fails !== undefined) throw new Error(fails);
+            if (fails.removal) fail();
         };
         const ended = await ending(inPlace(place, () => place.ops.passkeyOp({ op: "pk/keep-brought", account: "alice", privateKey: exportedKeyPem(key.secret) })));
         meanwhile = undefined;
@@ -667,7 +706,6 @@ describe("A KEY FILE'S KEY IS KEPT FOR ALICE ONLY WHERE SHE WAS NOT SIGNED OUT W
     });
 
     it("HER EPOCH WAS READ BEFORE THE KEEP AND CANNOT BE READ RIGHT AFTER ITS WRITE (its cookie is gone): missing counts as behind, as it does for a kept key. NO RECORD IS UNDER THE KEY'S ID, the key store signs nothing with the key, and the keep fails with THE SENTENCE IT HAS WHERE HER EPOCH CANNOT BE READ AS IT BEGINS (asked here too, of a browser that keeps no cookie of the vault's): one sentence for that state", async () => {
-        const NOT_KEPT = "This browser did not keep what the vault has to remember about alice, so the key was not kept here.";
         const frame = await sharingFrame();
         const key = brought();
         const { landed, ended } = await broughtWith(frame, key, () => jar.remove(EPOCH));
@@ -685,13 +723,12 @@ describe("A KEY FILE'S KEY IS KEPT FOR ALICE ONLY WHERE SHE WAS NOT SIGNED OUT W
         expect({ landed, then, ended, keys: keysIn(own), signs: await signsWith(frame, key) }).toEqual({ landed: true, then: 5, ended: KEPT_MEANWHILE, keys: 0, signs: "no-key" });
     });
 
-    it("THE STORE FAILS WHERE THE KEY JUST WRITTEN IS TO BE TAKEN OUT AGAIN: the keep still ends with the same sentence, not with the store's words, and what is warned of names the account and no key; the record that still lies there names her at her epoch as it read before the keep, which her epoch has moved past (keystore.ts `keptStands`). ASKED TO SIGN WITH THAT KEY THEN (`ks/sign`): IN A FRAME WHOSE STORAGE IS KEPT APART the key store signs nothing, and the record is there no longer. IN A FRAME THAT SHARES THE VAULT'S OWN STORAGE IT SIGNS, and the record stays; the first page of the vault that starts takes the record away (keystore.ts `forgetStaleKeys`), and nothing is signed with the key after that", async () => {
+    it("THE STORE FAILS WHERE THE KEY JUST WRITTEN IS TO BE TAKEN OUT AGAIN: the keep ends with a sentence that begins as where she was signed out meanwhile and SAYS THAT THE KEY IS STILL KEPT HERE, not with the store's words and not with \"nothing was written\", and what is warned of names the account and no key; the record that still lies there names her at her epoch as it read before the keep, which her epoch has moved past (keystore.ts `keptStands`). ASKED TO SIGN WITH THAT KEY THEN (`ks/sign`): IN A FRAME WHOSE STORAGE IS KEPT APART the key store signs nothing, and the record is there no longer. IN A FRAME THAT SHARES THE VAULT'S OWN STORAGE IT SIGNS, and the record stays; the first page of the vault that starts takes the record away (keystore.ts `forgetStaleKeys`), and nothing is signed with the key after that", async () => {
         const warned = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-        const WARNED = ["vault: alice was signed out while a key was being kept for it, and not all of it could be closed here:", new Error("the store failed")];
         const said: unknown[] = [];
         {
             const key = brought();
-            const { landed, ended, then, lay } = await broughtWith(signIn, key, () => signOut(elsewhere), "the store failed");
+            const { landed, ended, then, lay } = await broughtWith(signIn, key, () => signOut(elsewhere), { removal: true });
             const lies = { landed, ended, keys: keysIn(signIn), then, lay, epochNow: jar.value(EPOCH) };
             said.push({ where: "a frame kept apart", ...lies, signs: await signsWith(signIn, key), keysThen: keysIn(signIn) });
         }
@@ -699,7 +736,7 @@ describe("A KEY FILE'S KEY IS KEPT FOR ALICE ONLY WHERE SHE WAS NOT SIGNED OUT W
             fresh();
             const frame = await sharingFrame();
             const key = brought();
-            const { landed, ended, then, lay } = await broughtWith(frame, key, () => signOut(elsewhere), "the store failed");
+            const { landed, ended, then, lay } = await broughtWith(frame, key, () => signOut(elsewhere), { removal: true });
             const lies = { landed, ended, keys: keysIn(own), then, lay, epochNow: jar.value(EPOCH) };
             const signs = await signsWith(frame, key);
             const keysThen = keysIn(own);
@@ -708,9 +745,79 @@ describe("A KEY FILE'S KEY IS KEPT FOR ALICE ONLY WHERE SHE WAS NOT SIGNED OUT W
             said.push({ where: "the vault's own storage", ...lies, signs, keysThen, gone, signsAfter: await signsWith(frame, key), keysAfter: keysIn(own) });
         }
         expect(said).toEqual([
-            { where: "a frame kept apart", landed: true, ended: KEPT_MEANWHILE, keys: 1, then: 1, lay: { stamp: 1, stood: false }, epochNow: "2", signs: "no-key", keysThen: 0 },
-            { where: "the vault's own storage", landed: true, ended: KEPT_MEANWHILE, keys: 1, then: 1, lay: { stamp: 1, stood: false }, epochNow: "2", signs: true, keysThen: 1, gone: ["alice"], signsAfter: "no-key", keysAfter: 0 },
+            { where: "a frame kept apart", landed: true, ended: KEPT_MEANWHILE_STILL, keys: 1, then: 1, lay: { stamp: 1, stood: false }, epochNow: "2", signs: "no-key", keysThen: 0 },
+            { where: "the vault's own storage", landed: true, ended: KEPT_MEANWHILE_STILL, keys: 1, then: 1, lay: { stamp: 1, stood: false }, epochNow: "2", signs: true, keysThen: 1, gone: ["alice"], signsAfter: "no-key", keysAfter: 0 },
         ]);
         expect(warned.mock.calls).toEqual([WARNED, WARNED]);
+    });
+
+    it('WHAT THE KEEP SAYS OF THE KEY IS WHAT THE STORE ANSWERED ONCE THE PLACE WAS CLOSED, in each of its two states (she was signed out meanwhile; her epoch cannot be read any more). THE KEY\'S REMOVAL FAILED, AND ITS RECORD IS READ TO BE THERE: "it is still kept here". THAT READ FAILED TOO: "it may still be kept here", and the read\'s failure is in no sentence. ANOTHER PART OF THE CLOSE FAILED AND THE KEY\'S RECORD IS GONE: the words the keep has where all of it was closed. THE SAME WHERE THE RECORD UNDER THE KEY\'S ID IS ANOTHER ACCOUNT\'S BY THEN (the same key was kept for bob while the place was being closed): it is not hers, and the keep says of her key what it says of one that was taken out', async () => {
+        const warned = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+        /**
+         * In a frame of its own, kept apart, in a browser nobody used before: how the keep ended, and how many keys the
+         * frame keeps then. `forBob`: the same key is kept for bob in that frame, to its end, right before the store
+         * fails at the other part of the close; `bobs` is then how that keep ended (no key's name is shown).
+         */
+        const tried = async (between: () => Promise<unknown> | void, fails: Fails, forBob = false) => {
+            fresh();
+            const frame = await open("frame");
+            const key = brought();
+            let bobs: unknown;
+            const keepForBob = async () => {
+                bobs = await keeps(frame, key, "bob");
+            };
+            const { landed, ended } = await broughtWith(frame, key, between, forBob ? { vaults: keepForBob } : fails);
+            return { landed, ended, keys: keysIn(frame), ...(forBob ? { bobs } : {}) };
+        };
+        const said: Record<string, unknown> = {};
+        for (const [state, between] of [
+            ["signed out meanwhile", () => signOut(elsewhere)],
+            ["her epoch cannot be read", () => jar.remove(EPOCH)],
+        ] as const) {
+            said[state] = {
+                removal: await tried(between, { removal: true }),
+                removalAndTheRead: await tried(between, { removal: true, read: true }),
+                anotherPart: await tried(between, { vaults: true }),
+                anotherPartAndTheKeyIsBobs: await tried(between, {}, true),
+            };
+        }
+        expect(said).toEqual({
+            "signed out meanwhile": {
+                removal: { landed: true, ended: KEPT_MEANWHILE_STILL, keys: 1 },
+                removalAndTheRead: { landed: true, ended: KEPT_MEANWHILE_MAYBE, keys: 1 },
+                anotherPart: { landed: true, ended: KEPT_MEANWHILE, keys: 0 },
+                anotherPartAndTheKeyIsBobs: { landed: true, ended: KEPT_MEANWHILE, keys: 1, bobs: "kept" },
+            },
+            "her epoch cannot be read": {
+                removal: { landed: true, ended: NOT_KEPT_STILL, keys: 1 },
+                removalAndTheRead: { landed: true, ended: NOT_KEPT_MAYBE, keys: 1 },
+                anotherPart: { landed: true, ended: NOT_KEPT, keys: 0 },
+                anotherPartAndTheKeyIsBobs: { landed: true, ended: NOT_KEPT, keys: 1, bobs: "kept" },
+            },
+        });
+        expect(warned.mock.calls).toEqual(Array(8).fill(WARNED));
+    });
+
+    it('"Try again." WHERE SHE WAS SIGNED OUT MEANWHILE AND THE KEY WAS NOT TAKEN OUT: THE SAME KEY FILE BROUGHT IN AGAIN IS KEPT. The record that lay there named her at her epoch as it read before the first keep, which did not stand; the record under the key\'s id then NAMES HER ONCE, AT HER EPOCH AS IT READS NOW, and the key store signs with the key. After the keep that said the key is still kept here, and after the one that could not read whether it is; in a frame whose storage is kept apart, and in a frame that shares the vault\'s own storage', async () => {
+        vi.spyOn(console, "warn").mockImplementation(() => undefined);
+        const said: unknown[] = [];
+        for (const shared of [false, true]) {
+            for (const fails of [{ removal: true }, { removal: true, read: true }] as const) {
+                fresh();
+                const frame = shared ? await sharingFrame() : await open("frame");
+                const key = brought();
+                const { ended, lay } = await broughtWith(frame, key, () => signOut(elsewhere), fails);
+                const again = await keeps(frame, key);
+                const names = [...frame.rows].filter(([id]) => id.startsWith("key:")).map(([, row]) => (row as { broughtFor?: unknown }).broughtFor);
+                said.push({ shared, ended, lay, epochNow: jar.value(EPOCH), again, names, signs: await signsWith(frame, key) });
+            }
+        }
+        const NAMED_ONCE_NOW = { lay: { stamp: 1, stood: false }, epochNow: "2", again: "kept", names: [[{ account: "alice", epoch: 2 }]], signs: true };
+        expect(said).toEqual([
+            { shared: false, ended: KEPT_MEANWHILE_STILL, ...NAMED_ONCE_NOW },
+            { shared: false, ended: KEPT_MEANWHILE_MAYBE, ...NAMED_ONCE_NOW },
+            { shared: true, ended: KEPT_MEANWHILE_STILL, ...NAMED_ONCE_NOW },
+            { shared: true, ended: KEPT_MEANWHILE_MAYBE, ...NAMED_ONCE_NOW },
+        ]);
     });
 });
