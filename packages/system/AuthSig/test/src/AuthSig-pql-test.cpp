@@ -1238,8 +1238,8 @@ TEST_CASE("auth-sig answers key as its PEM text at /graphql and as its bytes at 
 // and nothing of the shared table.
 //
 // The shared table has twins that write a key the same way: in Rust
-// `psibase::schema_handlers()`, in JavaScript the browser host's table and
-// the Config page's. An id is put into all of them together or into none.
+// `psibase::schema_handlers()`, in JavaScript the browser host's table. An
+// id is put into all of them together or into none.
 // Fails when a handler for `SubjectPublicKeyInfo` is put into the shared
 // table alone (to give `/graphql` its PEM there, or for any other reason):
 // the key then comes out of it as PEM text and the id is found in it.

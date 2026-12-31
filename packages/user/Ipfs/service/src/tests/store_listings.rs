@@ -62,10 +62,9 @@ fn cards(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
 /// app with a site in Files.
 /// `verify-384`: the P-384 key type, listed by a package of its own beside
 /// its verify service's (VerifyP384Listing; gofractally/psibase#2554).
-const PRODUCTION: [(&str, &str); 7] = [
+const PRODUCTION: [(&str, &str); 6] = [
     ("appstore", "App Store"),
     ("auth-multi", "Shared accounts"),
-    ("config", "Config"),
     ("ipfs", "Files"),
     ("tokens", "Wallet"),
     ("verify-384", "P-384 keys"),

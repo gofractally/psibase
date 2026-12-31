@@ -1513,7 +1513,7 @@ export const partOne = async (options = {}) => {
             const card = document.querySelector('[data-testid="boot-installed"]').closest('[class*="rounded"]') ?? document.body;
             return { open: details?.open, namesShown: !!names && (names.checkVisibility ? names.checkVisibility() : details?.open === true), names: text("boot-installed-names"), held: text("boot-held"), take: text("producer-take"), later: text("boot-later"), next: document.querySelectorAll('[data-testid="boot-next"], [data-testid="boot-go-signup"]').length, buttons: [...document.querySelectorAll('[data-testid="boot-take-producer"] button, [data-testid="boot-later"]')].map((b) => b.textContent.trim()), homeLinks: [...card.querySelectorAll("a")].filter((a) => a.textContent.trim() === "Home").length, dashboards: [...card.querySelectorAll("button")].filter((b) => b.textContent.trim() === "Admin Dashboard").length };
         });
-        const names = end.names.replace(/\. More apps can be installed in Home, under Config\.$/, "").split(", ");
+        const names = end.names.replace(/\. More packages are installed with psibase install\.$/, "").split(", ");
         same(told, `${names.length} packages installed. None failed, none skipped.`, "the boot's end, its one line");
         expect(names.length > 20 && ["Accounts", "Tokens", "Packages"].every((name) => names.includes(name)), `the names behind Details: ${end.names.slice(0, 300)}`);
         same([end.open, end.namesShown], [false, false], "Details: open, and its names drawn, before anybody pressed it");
@@ -1632,11 +1632,11 @@ export const partOne = async (options = {}) => {
         // The accounts of this set's packages that carry a listing and have a site in Files. (Not `profiles`:
         // its pages are kept in `sites`, and the store lists only an app with a site in Files.)
         // (`auth-multi`: MultiAuth lists itself as "Shared accounts". `verify-384`: its listing is a package of its own.)
-        // (The two sets list the same seven: what the Development set has more, AuthAny, Merkle and Relay, carries no listing.)
+        // (The two sets list the same six: what the Development set has more, AuthAny, Merkle and Relay, carries no listing.)
         // (An app kept in a repository of its own is in neither set, and so in neither list here.)
         // (STORE_WITHOUT=<accounts>: a chain made on purpose with a package of before, which did not list itself.)
         const WITHOUT = (process.env.STORE_WITHOUT ?? "").split(",").filter(Boolean);
-        const carried = ["appstore", "auth-multi", "config", "ipfs", "tokens", "verify-384", "vserver"].filter((account) => !WITHOUT.includes(account)).sort();
+        const carried = ["appstore", "auth-multi", "ipfs", "tokens", "verify-384", "vserver"].filter((account) => !WITHOUT.includes(account)).sort();
         const listed = async () => {
             const reply = await ask(`appstore.${host}`, "/graphql", { method: "POST", headers: { "Content-Type": "application/graphql", Accept: "application/json" }, body: "query { apps(first: 48) { edges { node { account name } } } }" });
             expect(reply.status === 200, `the store's own host answered a visitor ${reply.status}: ${reply.text.slice(0, 200)}`);
@@ -1661,9 +1661,9 @@ export const partOne = async (options = {}) => {
         expect(file, `this step needs the dock's list of names, the tree's rust/psibase_client_plugin/apps.txt: it is neither beside this walk as apps.txt (${path.join(here, "apps.txt")}; a walk that is run from a copy has it copied beside it) nor at its place in the walk's tree`);
         const dock = new Map(fs.readFileSync(file, "utf8").split("\n").filter((line) => line.trim() && !line.startsWith("#")).map((line) => line.split("|").map((part) => part.trim())).map(([account, name]) => [account, name]));
         const named = apps.filter((app) => dock.has(app.account));
-        // (Shared accounts, Config and the P-384 key type are not in the dock's list either: each is called what its own
-        // listing says. The dock's list names `tokens`, `ipfs` and `vserver` of the seven.)
-        same(apps.filter((app) => !dock.has(app.account)).map((app) => app.account).sort(), ["appstore", "auth-multi", "config", "verify-384"].filter((account) => !WITHOUT.includes(account)), "the listed apps the dock's list does not name");
+        // (Shared accounts and the P-384 key type are not in the dock's list either: each is called what its own
+        // listing says. The dock's list names `tokens`, `ipfs` and `vserver` of the six.)
+        same(apps.filter((app) => !dock.has(app.account)).map((app) => app.account).sort(), ["appstore", "auth-multi", "verify-384"].filter((account) => !WITHOUT.includes(account)), "the listed apps the dock's list does not name");
         same(Object.fromEntries(named.map((app) => [app.account, app.name])), Object.fromEntries(named.map((app) => [app.account, dock.get(app.account)])), "the names the store lists the apps under, against the dock's");
         for (const app of apps) expect(app.name.trim() !== "", `${app.account} is listed with no name`);
         console.log(`     listed: ${apps.map((app) => `${app.account} "${app.name}"`).join(", ")}`);

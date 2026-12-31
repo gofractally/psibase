@@ -1357,7 +1357,7 @@ Held by `ui/src/address-loads.test.ts`: each address the dock writes, for
 places with and without an ending, against the worker's own rule and
 against the node's as `ui/src/test/node-site.ts` mirrors it. On a node:
 `ui/e2e/address-reload.mjs` (reload, a new tab, Back and Forward, a place
-with no ending, a missing file, another single-page site).
+with no ending, a missing file).
 
 Not answered alike, as before: a place no site can have as a path (with
 the app's name more than 16 names, a name of over 255 bytes, an encoded

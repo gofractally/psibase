@@ -77,8 +77,7 @@ packages/user/Teams/
 # a folder that is not there breaks nothing, and the check is left as it is.
 #~ tools/check-no-home-paths.py packages/user/Chat/
 # Walks against a running chain that open these apps stay as they are; each runs where the
-# app is installed from its own repository: packages/user/Home/ui/e2e/peer.mjs (Chat),
-# packages/user/Config/ui/e2e/install-package.mjs (its PRESENT_APPS setting).
+# app is installed from its own repository: packages/user/Home/ui/e2e/peer.mjs (Chat).
 
 ## own repository: the demonstration auth service
 # UnionVote: an auth service whose members vote by weight, with its plugin, client plugin,
@@ -90,8 +89,7 @@ packages/user/UnionVote/
 # Walks against a running chain that open the app stay as they are; each runs where the
 # app is installed from its own repository: packages/user/Home/ui/e2e/roles.mjs,
 # tools/landing/roles-demo-walk.mjs (tools/landing/roles-demo-setup.sh leaves the union
-# out where the service is not installed), packages/user/Config/ui/e2e/install-package.mjs
-# (its INSTALL_APPS setting).
+# out where the service is not installed).
 
 ## own repository: the web terminal
 # Cli: the terminal in a page, served at cli.<network>: its page, and the module that runs
@@ -152,3 +150,11 @@ packages/user/Mining/
 rust/psibase_mining_proxy/
 packages/user/PowerPlay/
 packages/user/Subgroups/
+
+## retired: the network settings app
+# Config: the page for the people who run a network (branding, packages, pending
+# proposals, the billing set-up, freezing accounts, the snapshot interval) and its plugin
+# (config:plugin). What a network decides is proposed and approved in the Producers app;
+# billing and branding are a network's own to set; packages are installed with
+# `psibase install`.
+packages/user/Config/
