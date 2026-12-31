@@ -542,9 +542,11 @@ type Sub = {
     answered: number | undefined;
     head: boolean;
     told: number;
-    /** When its query was answered (the host's clock): each answer's, so the last one's where the node answered it again. */
-    at?: number;
-    /** When its query was FIRST answered (the host's clock): what says whether it was answered after a failure (`endsRecord`). */
+    /**
+     * When its query was FIRST answered (the host's clock), and the one time kept of its answers: from it is counted
+     * how long it was kept (`keptLong`), and it says whether it was answered after a failure (`endsRecord`). An
+     * answer the node gives it again moves nothing.
+     */
     first?: number;
     /** What its plugin asked for, as the plugin made the request (`sameAs`): how the same query asked again is known. */
     request: string;
@@ -555,7 +557,7 @@ type Sub = {
     waiting?: number;
 };
 
-/** A subscription that lasted this long after its answer was of use to its plugin (`letGo`). */
+/** A subscription that lasted this long after its first answer was of use to its plugin (`keptLong`, `letGo`). */
 export const KEPT_MS = 1000;
 /**
  * HOW MANY subscriptions in a row an app's plugin may let go of as soon as each was answered, each for another query,
@@ -577,19 +579,24 @@ export const sameAs = (request: { content_type: string; body: string }): string 
  * after its own ("What is shown is not being kept current: ...").
  */
 export const HELD_REASON = "updates are on hold until your next action here";
-/** Whether a subscription was answered and has been kept since for `KEPT_MS`. */
-export const keptLong = (sub: { head: boolean; at?: number }, now: number): boolean => !sub.head && sub.at !== undefined && now - sub.at >= KEPT_MS;
+/**
+ * Whether a subscription was answered and has been kept for `KEPT_MS` SINCE ITS FIRST ANSWER. THE ONE MEASURE OF
+ * "KEPT": of one that is let go of (`letGo`: it is no short-lived one) and of one that may end a record
+ * (`endsRecord`). An answer the node gives it again starts no new count: one that stood long, was answered again a
+ * moment ago and is let go of now was kept.
+ */
+export const keptLong = (sub: { head: boolean; first?: number }, now: number): boolean => !sub.head && sub.first !== undefined && now - sub.first >= KEPT_MS;
 /**
  * WHETHER `sub` SAYS THAT AN APP'S RECORD OF SUBSCRIPTIONS THAT CAME TO NOTHING IS OVER (`failedSubs`: its count and
  * its row, together). ONLY ONE THAT WAS ANSWERED AFTER WHAT THE RECORD IS OF SAYS SO: its FIRST answer came later
- * than `since` (the record's `at`: STRICTLY later, on the host's clock), and it has been kept for `KEPT_MS` since
- * that answer. One that stood before says nothing of what came to nothing after it: not by standing on, not by an
+ * than `since` (the record's `at`: STRICTLY later, on the host's clock), and it has been kept since that answer
+ * (`keptLong`). One that stood before says nothing of what came to nothing after it: not by standing on, not by an
  * update, and not by an answer the node gives it again. (Were any kept subscription of the app's to end the record,
  * one that stood before would end it at the next head: the wait would be no least time, the count would never grow,
  * and a plugin that pauses and subscribes anew would not be held.)
  */
 export const endsRecord = (sub: { head: boolean; first?: number }, since: number, now: number): boolean =>
-    !sub.head && sub.first !== undefined && sub.first > since && now - sub.first >= KEPT_MS;
+    sub.first !== undefined && sub.first > since && keptLong(sub, now);
 
 /**
  * Whether a subscriber is sent an update of `block` that carries `events`
@@ -3211,10 +3218,9 @@ export class ClientHost {
                     this.saw(block);
                     // An answer used for the app's pages: they do not read below it (floor.ts, 3).
                     this.raise(this.pagesFor(sub.app, 0), block);
-                    // (That it was answered does not yet say it was of use to the plugin: `letGo`.)
-                    sub.at = this.deps.now();
-                    // (The node may answer one again: when it was answered FIRST is kept beside that, `endsRecord`.)
-                    sub.first ??= sub.at;
+                    // (That it was answered does not yet say it was of use to the plugin: `letGo`. WHEN IT WAS ANSWERED
+                    // FIRST is what is kept: the node may answer one again, and nothing is counted from that.)
+                    sub.first ??= this.deps.now();
                     // An answer says its block and not when that was: the time is known only if it is the head's block.
                     this.next(number, sub, block, block === this.head ? this.headTime : null, answer, []);
                 },
@@ -3274,9 +3280,10 @@ export class ClientHost {
      * a refusal, until a moment after the wait. (While a failure that holds every query of the app's still waits for
      * its moment, this one changes nothing of that.)
      *
-     * ONE THAT WAS KEPT (`KEPT_MS`) IS NOT COUNTED, and it is THE END OF THE ROW AND OF THE COUNT ONLY WHERE IT WAS
-     * ANSWERED AFTER WHAT THEY ARE OF and no call of the app's is held (`recordEnds`, which the head asks of every
-     * subscription too). One that was kept and does not end them (it stood before, or a call is held) CHANGES NOTHING.
+     * ONE THAT WAS KEPT IS NOT COUNTED (`keptLong`: `KEPT_MS` since its FIRST answer, however lately the node answered
+     * it again), and it is THE END OF THE ROW AND OF THE COUNT ONLY WHERE IT WAS ANSWERED AFTER WHAT THEY ARE OF and
+     * no call of the app's is held (`recordEnds`, which the head asks of every subscription too). One that was kept
+     * and does not end them (it stood before, or a call is held) CHANGES NOTHING.
      *
      * THE WAIT (`retryAfter`) GROWS WITH WHAT WAS HELD AND CAME TO NOTHING AGAIN: the first of a row counts, and so
      * does a query let go of that was let go of before in this row (the loop: 2 s, 4 s, ... as ever), and one after
@@ -3284,7 +3291,7 @@ export class ClientHost {
      * the same query asked again waits 2 s whatever was replaced meanwhile, and so does the first hold at the bound.
      */
     private letGo(sub: Sub) {
-        if (sub.head || sub.at === undefined) return;
+        if (sub.head || sub.first === undefined) return;
         if (this.recordEnds(sub) || keptLong(sub, this.deps.now())) return;
         const before = this.failedSubs.get(sub.app);
         const short = (before?.short ?? 0) + 1;

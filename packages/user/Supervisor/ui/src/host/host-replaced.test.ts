@@ -555,6 +555,33 @@ describe("what ends an app's record of subscriptions that came to nothing", () =
         expect(record(h, at)).toEqual({ count: 1, short: 0, at: 0, passed: false });
     });
 
+    // "KEPT" IS ONE MEASURE, FROM A SUBSCRIPTION'S FIRST ANSWER (host.ts `keptLong`): where it may end a record, and
+    // where it is let go of. An answer the node gives it again starts no new count.
+    it("ONE THAT STOOD LONG, WAS ANSWERED AGAIN BY THE NODE A MOMENT AGO AND IS LET GO OF NOW WAS KEPT: it is no short-lived one, and the record is as it was", async () => {
+        const h = made({ compiler: true });
+        const { list, at } = await stoodAndFailed(h, false);
+        await h.pass(500);
+        h.answers(1, 11, "the list, again");
+        await h.pass(1);
+        h.dropped(list);
+        expect(record(h, at)).toEqual({ count: 1, short: 0, at: 0, passed: false });
+    });
+
+    it("THE SAME WHERE THERE IS NO RECORD: none is made of it, and the same query asked again is asked of the node at once", async () => {
+        const h = made();
+        await h.page();
+        const list = h.call("subscribe", LIST);
+        await h.up();
+        h.answers(1, 10, "the list");
+        await h.pass(KEPT_MS + 500);
+        h.answers(1, 11, "the list, again");
+        await h.pass(1);
+        h.dropped(list);
+        h.call("subscribe", LIST);
+        await turns();
+        expect([record(h, 0), held(h), h.asked()]).toEqual(["none", [], [1, 2]]);
+    });
+
     it("ONE ANSWERED WHEN THE HOST'S CLOCK SAYS THE VERY TIME THE OTHER CAME TO NOTHING is not answered after it: kept for the kept time, a head ends nothing", async () => {
         const h = made({ compiler: true });
         await h.page();
