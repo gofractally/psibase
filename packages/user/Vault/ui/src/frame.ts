@@ -13,6 +13,9 @@
 // - The exception is what Supervisor's sign-in page asks about a passkey:
 //   a passkey can only be used from a page, so those requests are answered
 //   here (passkey/ops.ts).
+// - And the dock's sign-out as an account where the worker failed: the
+//   page then takes away what is kept here for the account itself, by the
+//   same script (`signedOutHere`). It opens no record to do so.
 
 /** Supervisor's origin: this page's host with its first label replaced. */
 const supervisor = `${location.protocol}//supervisor.${location.host.slice(location.host.indexOf(".") + 1)}`;
@@ -68,6 +71,9 @@ core.postMessage({ place: here(), epochs: epochs() });
  * nothing then says which requests the worker still answers. So EACH REQUEST IT HOLDS IS ANSWERED `failed` AT THAT
  * MOMENT, and each that comes after is answered so at once and is not handed to it: none is left for Supervisor to
  * wait out. What the worker says after that is for a request that has its answer, and is not passed on.
+ *
+ * ONE REQUEST THAT COMES AFTER IS NOT ANSWERED AT ONCE: the dock's sign-out as an account, which this page then does
+ * itself and answers in the same words once it has (the listener below).
  */
 const held = new Set<string>();
 let workerFailed = false;
@@ -154,9 +160,28 @@ window.addEventListener("message", (event: MessageEvent) => {
     // THE PERSON SIGNED OUT OF THE DOCK as an account (keystore.ts `ks/left` with `account`; the check above held it
     // to the app at the top): every copy of that account's keys kept anywhere in this browser stops standing
     // (enter/epoch.ts), before the worker is told, so that what it drops here is judged by the new number too.
-    if (leftDockAs(message.request)) raiseEpoch(String(message.request.account));
-    // (A worker that failed is handed nothing more: see `held`. The epoch above is raised all the same.)
-    if (workerFailed) return failed(message.id, WORKER_FAILED);
+    const signedOut = leftDockAs(message.request) ? String(message.request.account) : undefined;
+    if (signedOut !== undefined) raiseEpoch(signedOut);
+    if (workerFailed) {
+        // (A worker that failed is handed nothing more: see `held`. The epoch above is raised all the same.)
+        const answered = () => failed(message.id, WORKER_FAILED);
+        if (signedOut === undefined) return answered();
+        // AND WHAT THE WORKER TAKES AWAY FOR THAT SIGN-OUT, THIS PAGE TAKES AWAY ITSELF: the account's signing key kept
+        // here and its grants, and its vault here is locked (keystore.ts `signedOutHere`, the one place either
+        // sign-out does it). By the passkey operations' script, as the sign-in page's sign-out runs the same in a page
+        // (`pk/forget-account`): this script holds none of it. Nothing else takes them away before a page of the
+        // vault next starts (`forgetStaleKeys`).
+        //
+        // THE ANSWER IS THE ONE EVERY REQUEST HAS WITH THE WORKER FAILED, in the same words, whatever became of the
+        // taking away: the rest of what the worker does for `ks/left` is not done (the app's grants that carry the
+        // vault secret, whoever's: enter/kept.ts `dropSecretGrants`), and Supervisor goes on as where the vault did
+        // not say. IT IS POSTED ONCE THE TAKING AWAY HAS ENDED, also where it failed or the script did not load:
+        // Supervisor goes on with its sign-out at the answer, and that may be what takes this page away.
+        void passkeyOps()
+            .then((ops) => ops.signedOutHere(signedOut))
+            .then(answered, answered);
+        return;
+    }
     held.add(message.id);
     core.postMessage({
         id: message.id,
