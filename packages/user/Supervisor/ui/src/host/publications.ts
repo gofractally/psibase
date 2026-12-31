@@ -517,6 +517,11 @@ export class Publications<Page = unknown> {
             // (A network with no key directory: nothing is read, no vault is asked, nothing is added.)
             if (this.noDirectory) return NOTHING;
             const kind = this.pending.get(app);
+            // (THE ONE TRANSACTION AFTER A CHAIN'S REFUSAL IS THIS ONE, whether or not its marks can be read: asked
+            // before any is read, so that a transaction given nothing for an unread mark uses the skip up too, and
+            // the row is carried again by the one after. Asked of all three, so that one transaction is the one
+            // that follows for each.)
+            const [accountSkipped, appSkipped, rootsSkipped] = [this.skipped(accountFailedKey(app)), this.skipped(markKey(app)), this.skipped(rootsFailedKey(app))];
             // (One of them that cannot be read: `MarkUnread`, caught below.)
             const [accountKnown, accountFailed, appMark, rootsKnown, rootsFailed] = await Promise.all([
                 this.mark(ACCOUNT_MARK),
@@ -529,10 +534,8 @@ export class Publications<Page = unknown> {
             // any mark but `failed`; at `failed` and at none it stays queued, and `wantKey` below decides as for any.)
             if (this.unmet.delete(app) && appMark !== undefined && appMark.what !== "failed") this.pending.delete(app);
             // (Not for a row that rides another transaction of this moment; not on the one transaction after a
-            // chain's refusal of one that carried it; not for the account's row where THIS app's transactions were
-            // refused twice running with it, within the day.)
-            // (Asked of both, so that one transaction is the one that follows for both.)
-            const [accountSkipped, appSkipped, rootsSkipped] = [this.skipped(accountFailedKey(app)), this.skipped(markKey(app)), this.skipped(rootsFailedKey(app))];
+            // chain's refusal of one that carried it (`skipped`, asked above); not for the account's row where THIS
+            // app's transactions were refused twice running with it, within the day.)
             // THE OLDER ROOTS: wanted while this device does not know them published (`same`), or another passkey's
             // (`other`), or refused twice running with this app's transactions; and while the vault has not said
             // that it makes none.

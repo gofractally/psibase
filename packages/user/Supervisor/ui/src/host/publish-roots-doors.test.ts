@@ -494,6 +494,22 @@ describe("the device's marks of published keys (`hold`, `release`, `held`, `othe
         expect([await h.added("shop"), reads, h.waited, h.unadded]).toEqual([[], 2, [], [unreadLine(WORDS)]]);
     });
 
+    it("THE ONE TRANSACTION AFTER A CHAIN'S REFUSAL GOES WITHOUT THE ROW ALSO WHERE ITS MARKS CANNOT BE READ: that one is the transaction that follows, and the row is carried again by the one after it", async () => {
+        const d = device();
+        const store = d.store("alice");
+        let unread = false;
+        const h = hostOver({ get: (...read) => (unread ? Promise.reject(new Error("the tables of this test could not be read")) : store.get(...read)), apply: (...write) => store.apply(...write) });
+        // The app's row is queued and rides, and THE CHAIN REFUSES THAT TRANSACTION.
+        const queued = await h.publications.asked("shop", KEY_PLAIN);
+        const carried = await h.publications.suffix("shop", 1, true);
+        await h.publications.failed(carried, "chain: the transaction was refused");
+        // The transaction that follows: no mark can be read, and it is given nothing. THE ONE AFTER: read, and the row rides.
+        unread = true;
+        const follows = await h.added("shop");
+        unread = false;
+        expect([queued, carried.actions.map((action) => action.method), follows, await h.added("shop")]).toEqual([PENDING, [PUBLISH_APP_KEY_METHOD], [], [PUBLISH_APP_KEY_METHOD]]);
+    });
+
     it("a list is ONE PAGE over the keys of apps' marks: no other row of the table is read for it, and of more marks than a page has, the most a page has and one row more; A NAMED APP'S MARK IS READ BY ITS KEY, one row, past the page as inside it", async () => {
         const d = device();
         // Apps' marks, every second one a removal and the others a key of another passkey; and beside them the
