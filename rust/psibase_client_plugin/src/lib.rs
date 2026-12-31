@@ -185,6 +185,14 @@ pub mod kind {
     /// be opened here.
     pub const OTHER_PASSKEY: &str = "other-passkey";
 
+    /// A command was ended because the live updates it waited for are on
+    /// hold: a subscription of its own came to nothing, and a host asks
+    /// for it again at the person's next act, not on a schedule. A host
+    /// says it to whoever ran the command; no plugin answers with it.
+    /// Whether a transaction the command sent was applied is said beside
+    /// it, not by this kind.
+    pub const NOT_LIVE: &str = "not-live";
+
     pub const ALL: &[&str] = &[
         DECLINED,
         CHAIN,
@@ -204,6 +212,7 @@ pub mod kind {
         VAULT_LOCKED,
         VAULT_APART,
         OTHER_PASSKEY,
+        NOT_LIVE,
     ];
 }
 
