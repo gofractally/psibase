@@ -256,7 +256,18 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   sent: " only where that value holds nothing applied and no outcome that is not known;
   and no send writes a block down, as one that comes to its end writes none (it arrived;
   or nobody is signed in on the other network, psicl said so before it asked, and the
-  link is printed: 0). A command that ends at the hold does not wait for its request's time,
+  link is printed: 0). THE HOLD'S WORDS say that a new run asks again, and a new run of a
+  send is a second transfer (a view's carry began no run): so they are NOT IN THE LINE
+  where the send itself ended at the hold with a transaction applied or an outcome that
+  is not known ("No answer came on this network, so the send was not finished from here:
+  `psicl bridge` shows under Sent what was sent.", and the run says the unknown outcome
+  as after any other failure: 3, or 4 where none is applied), nor where a call the
+  delivery makes ended there (before its own: "No answer came on this network, so it
+  waits on …." of the network it leaves from, "No answer came on …, so it waits there."
+  of the other; its own: as said above). They are shown with `--details`, and go to the
+  developer's log where a view asked. A send that ended at the hold WITH NOTHING SENT
+  says them whole after "Nothing was sent: " (1).
+  A command that ends at the hold does not wait for its request's time,
   and nothing is scheduled. ITS REQUEST IS WITHDRAWN BEFORE IT ENDS THERE, as a view's that
   the view lets go of: the broker keeps nothing of it, what still comes for it is dropped,
   and the plugin that served it is told that nobody waits for it (`cancel`), in the same

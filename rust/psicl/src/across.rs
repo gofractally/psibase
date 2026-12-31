@@ -443,6 +443,59 @@ fn refused_there(known: &Known, network: &str, link: &str, refusal: String) -> F
     waits(text, network, link, vec![refusal])
 }
 
+/// A CALL THE DELIVERY MAKES BEFORE ITS OWN ([`refused_before`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Before {
+    /// `meet`, asked of the network it was sent from: where the other
+    /// network is found from there.
+    Meet,
+    /// `follows`, asked of the network it is for: how far that network has
+    /// followed the one it was sent from.
+    Follows,
+    /// `export`, asked of the network it was sent from: what shows that it
+    /// was sent.
+    Export,
+}
+
+/// What is said where a call of the delivery's ON THE NETWORK IT WAS SENT
+/// FROM ended with no answer ([`refused_before`]). `{network}`: the address
+/// of the network it is for.
+const NO_ANSWER_HERE: &str = "No answer came on this network, so it waits on {network}.";
+
+/// A CALL THE DELIVERY MAKES BEFORE ITS OWN WAS REFUSED (`call`), in the
+/// words `refusal`: what is said of it. The delivery's own call was not
+/// made: the transfer waits on `network`, and arrives by the link
+/// ([`waits`]).
+///   - THE CALL ENDED AT THE HOLD (a refusal of the kind `not-live`): no
+///     answer came on the network that was asked ([`NO_ANSWER_HERE`];
+///     [`NO_ANSWER_THERE`]). THE HOLD'S WORDS ARE NOT IN THE LINE: they
+///     speak of a command and of a run, and say that a new run asks again.
+///     Inside a send a new run is a second transfer, and a view began no
+///     run. They are for `--details`, and for the developer's log where a
+///     view asked.
+///   - It was refused otherwise: what could not be done, and the refusal's
+///     reason ([`words`]).
+fn refused_before(call: Before, network: &str, link: &str, refusal: String) -> Finished {
+    let at_the_hold = is_kind(&refusal, psibase_client_plugin::kind::NOT_LIVE);
+    let text = match (call, at_the_hold) {
+        (Before::Meet | Before::Export, true) => NO_ANSWER_HERE.replace("{network}", network),
+        (Before::Follows, true) => NO_ANSWER_THERE.replace("{network}", network),
+        (Before::Meet, false) => format!(
+            "{network} could not be found from here: {}",
+            words(&refusal)
+        ),
+        (Before::Follows, false) => format!(
+            "{network} cannot hear from this network: {}",
+            words(&refusal)
+        ),
+        (Before::Export, false) => format!(
+            "This network could not show that it was sent: {}",
+            words(&refusal)
+        ),
+    };
+    waits(text, network, link, vec![refusal])
+}
+
 /// Nobody is signed in on `network` in this home: said plainly, nothing tried there.
 pub fn not_signed_in(home: &Home, network: &str, link: &str) -> Finished {
     let mut finished = waits(
@@ -486,17 +539,7 @@ pub async fn finish(
     };
     let seen = match here.call("meet", json!({ "network": network })).await {
         Ok(seen) => seen,
-        Err(refusal) => {
-            return waits(
-                format!(
-                    "{network} could not be found from here: {}",
-                    words(&refusal)
-                ),
-                network,
-                &link,
-                vec![refusal],
-            )
-        }
+        Err(refusal) => return refused_before(Before::Meet, network, &link, refusal),
     };
     let from = &here.place.address;
     let yes = SentTo::of(&setup.home);
@@ -552,17 +595,7 @@ pub async fn finish(
     };
     let changes = match there.call("follows", json!({ "from_chain": this })).await {
         Ok(changes) => changes,
-        Err(refusal) => {
-            return waits(
-                format!(
-                    "{network} cannot hear from this network: {}",
-                    words(&refusal)
-                ),
-                network,
-                &link,
-                vec![refusal],
-            )
-        }
+        Err(refusal) => return refused_before(Before::Follows, network, &link, refusal),
     };
     let started = std::time::Instant::now();
     let proof = loop {
@@ -594,17 +627,7 @@ pub async fn finish(
                 }
                 tokio::time::sleep(Duration::from_secs(2)).await;
             }
-            Err(refusal) => {
-                return waits(
-                    format!(
-                        "This network could not show that it was sent: {}",
-                        words(&refusal)
-                    ),
-                    network,
-                    &link,
-                    vec![refusal],
-                )
-            }
+            Err(refusal) => return refused_before(Before::Export, network, &link, refusal),
         }
     };
     let received = there
@@ -769,17 +792,33 @@ pub fn failed_end(known: &Known) -> FailedEnd {
 }
 
 /// THE SEND ITSELF WAS REFUSED (the bridge's `send_to`): what `psicl send`
-/// fails with. ITS WORDS are the refusal's as a person reads them
-/// ([`words`]), after "Nothing was sent: " ONLY WHERE THAT IS SO
-/// ([`failed_end`]). A refusal of that call can come after its
-/// transaction was pushed: no word came of what became of it; it was
-/// applied and what the plugin did next failed; the command ended at the
-/// hold after it.
+/// fails with. ITS WORDS, by what is known when the refusal comes
+/// ([`failed_end`]):
+///   - NOTHING WAS SENT: "Nothing was sent: ", and the refusal's words as a
+///     person reads them ([`words`]). The hold's words too, whole: a new
+///     run is what a person does then.
+///   - OTHERWISE (a refusal of that call can come after its transaction
+///     was pushed: no word came of what became of it; it was applied and
+///     what the plugin did next failed; the command ended at the hold
+///     after it): the refusal's words alone. BUT NOT THE HOLD'S WORDS (a
+///     refusal of the kind `not-live`): they say that a new run asks
+///     again, and a new run of a send is a second transfer. In their place:
+///     that no answer came, and where what was sent is shown
+///     ([`NOT_FINISHED_FROM_HERE`]). The hold's words are for `--details`,
+///     and what is known of the transactions is said by the run's own
+///     lines.
 #[derive(Debug)]
 pub struct Refused {
     nothing_was_sent: bool,
     refusal: String,
 }
+
+/// What a send says that ENDED AT THE HOLD WITH A TRANSACTION APPLIED OR
+/// ONE WHOSE OUTCOME IS NOT KNOWN ([`Refused`]). `{bridge}`: the app that
+/// carries it ([`BRIDGE`]). (No number and no link: the call that would
+/// have given them had no answer. And "what was sent" does not rest on
+/// which transaction it was.)
+const NOT_FINISHED_FROM_HERE: &str = "No answer came on this network, so the send was not finished from here: `psicl {bridge}` shows under Sent what was sent.";
 
 impl Refused {
     /// `known`: what is known when the refusal comes. `refusal`: as the
@@ -792,19 +831,19 @@ impl Refused {
     }
 
     /// Whether it is THE END AT THE HOLD (a refusal of the kind
-    /// `not-live`): its words then say themselves what is known of the
-    /// transactions.
-    pub fn at_the_hold(&self) -> bool {
+    /// `not-live`).
+    fn at_the_hold(&self) -> bool {
         is_kind(&self.refusal, psibase_client_plugin::kind::NOT_LIVE)
     }
 }
 
 impl std::fmt::Display for Refused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if self.nothing_was_sent {
-            write!(f, "Nothing was sent: ")?;
+        match (self.nothing_was_sent, self.at_the_hold()) {
+            (true, _) => write!(f, "Nothing was sent: {}", words(&self.refusal)),
+            (false, true) => write!(f, "{}", NOT_FINISHED_FROM_HERE.replace("{bridge}", BRIDGE)),
+            (false, false) => write!(f, "{}", words(&self.refusal)),
         }
-        write!(f, "{}", words(&self.refusal))
     }
 }
 
@@ -1690,6 +1729,67 @@ mod tests {
         };
         for told_it_waits in [false, true] {
             assert!(arrived.ends_the_send(told_it_waits), "{told_it_waits}");
+        }
+    }
+
+    #[test]
+    fn a_call_on_the_network_sent_from_that_ended_at_the_hold_says_that_no_answer_came_on_it() {
+        // `meet` and `export`: the hold's words alone, and with what they say of a transaction.
+        for call in [Before::Meet, Before::Export] {
+            for said in ["", " The transaction this command sent was applied."] {
+                let refusal = format!("{AT_THE_HOLD_THERE}{said}");
+                assert_eq!(
+                    refused_before(call, THERE, ITS_LINK, refusal.clone()),
+                    waits_there(
+                        "No answer came on this network, so it waits on closed.localhost:8843.",
+                        &refusal
+                    ),
+                    "{call:?} {said:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_call_on_the_network_it_is_for_that_ended_at_the_hold_says_that_no_answer_came_there() {
+        // `follows`: the first call that is made there.
+        assert_eq!(
+            refused_before(
+                Before::Follows,
+                THERE,
+                ITS_LINK,
+                AT_THE_HOLD_THERE.to_string()
+            ),
+            waits_there(
+                "No answer came on closed.localhost:8843, so it waits there.",
+                AT_THE_HOLD_THERE
+            )
+        );
+    }
+
+    #[test]
+    fn a_call_before_the_delivery_that_was_refused_otherwise_says_what_could_not_be_done_and_why() {
+        let refusal = "chain: no such network is listed";
+        let said = [
+            (
+                Before::Meet,
+                "closed.localhost:8843 could not be found from here: no such network is listed",
+            ),
+            (
+                Before::Follows,
+                "closed.localhost:8843 cannot hear from this network: no such network is listed",
+            ),
+            (
+                Before::Export,
+                "This network could not show that it was sent: no such network is listed",
+            ),
+        ];
+        for (call, text) in said {
+            assert_eq!(
+                refused_before(call, THERE, ITS_LINK, refusal.to_string()),
+                waits_there(text, refusal),
+                "{call:?}"
+            );
         }
     }
 }

@@ -744,30 +744,24 @@ fn command_ended<T>(
 ///     command's status of that same value ([`across::failed_end`]),
 ///     WHETHER IT FAILED IN WORDS OF ITS OWN (`Err`: [`Failed`], with the
 ///     status) OR SAID WHY AS IT WENT (`Ok`: the status), as one does
-///     that said "Sent" and was not delivered on the other network.
+///     that said "Sent" and was not delivered on the other network. AN
+///     UNKNOWN OUTCOME IS SAID BY THE RUN AFTER AN END AT THE HOLD TOO: a
+///     refusal of the send itself has none of the hold's words in it
+///     where something was sent ([`across::Refused`]).
 ///
 /// No block is written down for the command after this one: a send that
 /// comes to its end writes none.
 fn send_ended(ended: across::Ended) -> (Vec<String>, Result<i32>) {
     let across::Ended { came, known } = ended;
-    let how = match &came {
-        Ok(true) => return (Vec::new(), Ok(0)),
-        Err(why) if refused_at_the_hold(why) => Run::AtTheHold,
-        Ok(false) | Err(_) => Run::Failed,
-    };
+    if matches!(came, Ok(true)) {
+        return (Vec::new(), Ok(0));
+    }
     let status = across::failed_end(&known).status;
     let came = match came {
         Ok(_) => Ok(status),
         Err(why) => Err(anyhow::Error::new(Failed { status, why })),
     };
-    (said_of_the_sent(&known, how), came)
-}
-
-/// Whether a send's failure is the end at the hold: the refusal of the
-/// send itself, of the kind `not-live` ([`across::Refused`]).
-fn refused_at_the_hold(why: &anyhow::Error) -> bool {
-    why.downcast_ref::<across::Refused>()
-        .is_some_and(across::Refused::at_the_hold)
+    (said_of_the_sent(&known, Run::Failed), came)
 }
 
 /// HOW A COMMAND'S RUN ENDED, for what the run says of the transactions
@@ -2271,30 +2265,94 @@ mod tests {
         );
     }
 
-    /// ENDED AT THE HOLD AFTER ITS TRANSACTION WAS APPLIED: the hold's own
-    /// words, which say that it was applied, and no "Nothing was sent";
+    /// What a send says that ended at the hold after something was sent.
+    const NOT_FINISHED: &str = "No answer came on this network, so the send was not finished from here: `psicl bridge` shows under Sent what was sent.";
+
+    /// What the hold's words say after [`AT_THE_BRIDGES_HOLD`] where one
+    /// the command sent was applied, and where an outcome is not known.
+    const WAS_APPLIED: &str = " The transaction this command sent was applied.";
+    const IS_NOT_KNOWN: &str = " The outcome of a transaction sent while this command ran is not known: look before sending it again.";
+
+    /// ENDED AT THE HOLD AFTER ITS TRANSACTION WAS APPLIED: that no answer
+    /// came and where what was sent is shown, IN PLACE OF THE HOLD'S WORDS
+    /// (they say that a new run asks again), and no "Nothing was sent";
     /// the run's line names the block; the status of an applied one.
-    /// THE FAULTS: as of the one above.
+    /// THE FAULTS: the hold's words are said; the lead-in is said whatever
+    /// is known; the plain status; the run's lines are left out.
     #[test]
-    fn a_send_ended_at_the_hold_after_its_transaction_was_applied_says_so_and_ends_3() {
+    fn a_send_ended_at_the_hold_after_its_transaction_was_applied_says_where_it_is_shown_and_ends_3(
+    ) {
         let applied = applied_in_61(0);
-        let hold = format!("{AT_THE_BRIDGES_HOLD} The transaction this command sent was applied.");
+        let hold = format!("not-live: {AT_THE_BRIDGES_HOLD}{WAS_APPLIED}");
         assert_eq!(
-            a_send_ends(&applied, refused(&applied, &format!("not-live: {hold}"))),
-            (hold, vec![applied_line(61)], 3)
+            a_send_ends(&applied, refused(&applied, &hold)),
+            (NOT_FINISHED.to_string(), vec![applied_line(61)], 3)
         );
     }
 
-    /// AND WHERE THE HOLD'S WORDS SAID THAT AN OUTCOME IS NOT KNOWN, the
-    /// run's lines do not say it again.
-    /// THE FAULT: the end at the hold is not known for one.
+    /// AND WHERE THE OUTCOME OF ANOTHER IS NOT KNOWN, the run's lines say
+    /// so, once: the hold's words, which said it, are not in the failure.
+    /// THE FAULTS: the hold's words are said; the run's line of an unknown
+    /// outcome is left out after an end at the hold.
     #[test]
-    fn a_send_ended_at_the_hold_does_not_say_an_unknown_outcome_a_second_time() {
+    fn a_send_ended_at_the_hold_with_one_applied_and_an_unknown_outcome_says_each_once() {
         let known = applied_in_61(1);
-        let hold = format!("{AT_THE_BRIDGES_HOLD} The transaction this command sent was applied. The outcome of a transaction sent while this command ran is not known: look before sending it again.");
+        let hold = format!("not-live: {AT_THE_BRIDGES_HOLD}{WAS_APPLIED}{IS_NOT_KNOWN}");
         assert_eq!(
-            a_send_ends(&known, refused(&known, &format!("not-live: {hold}"))),
-            (hold, vec![applied_line(61)], 3)
+            a_send_ends(&known, refused(&known, &hold)),
+            (
+                NOT_FINISHED.to_string(),
+                vec![
+                    applied_line(61),
+                    driver::A_RUNS_OUTCOME_NOT_KNOWN.to_string()
+                ],
+                3
+            )
+        );
+    }
+
+    /// ENDED AT THE HOLD WITH AN OUTCOME THAT IS NOT KNOWN AND NONE
+    /// APPLIED: the run's line that the outcome is not known, the same
+    /// sentence in place of the hold's words, and the status of an unknown
+    /// outcome.
+    /// THE FAULTS: the hold's words are said; the run's line is left out
+    /// after an end at the hold; the lead-in is said whatever is known.
+    #[test]
+    fn a_send_ended_at_the_hold_with_an_unknown_outcome_alone_says_it_once_and_ends_4() {
+        let pushed = driver::Known {
+            applied: Vec::new(),
+            not_known: 1,
+            sent: 1,
+        };
+        let hold = format!("not-live: {AT_THE_BRIDGES_HOLD}{IS_NOT_KNOWN}");
+        assert_eq!(
+            a_send_ends(&pushed, refused(&pushed, &hold)),
+            (
+                NOT_FINISHED.to_string(),
+                vec![driver::A_RUNS_OUTCOME_NOT_KNOWN.to_string()],
+                4
+            )
+        );
+    }
+
+    /// ENDED AT THE HOLD WITH NOTHING SENT: the hold's words WHOLE, after
+    /// "Nothing was sent: " (a new run is what a person does then), no
+    /// line of a transaction, the plain status.
+    /// THE FAULT: the sentence of a send that was not finished is said
+    /// where nothing was sent.
+    #[test]
+    fn a_send_ended_at_the_hold_with_nothing_sent_says_the_holds_words_whole_and_ends_1() {
+        let nothing = driver::Known::default();
+        assert_eq!(
+            a_send_ends(
+                &nothing,
+                refused(&nothing, &format!("not-live: {AT_THE_BRIDGES_HOLD}"))
+            ),
+            (
+                format!("Nothing was sent: {AT_THE_BRIDGES_HOLD}"),
+                Vec::new(),
+                1
+            )
         );
     }
 

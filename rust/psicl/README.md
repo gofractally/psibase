@@ -638,9 +638,18 @@ that was sent there while it ran is known to be applied and none has an
 outcome that is not known (where that call ended at the hold: "No answer
 came on …, so it waits there."). Where one was applied there, or the
 outcome of one is not known, the line says that it is not known whether
-the transfer was received there. Each of these ends `3`. A refusal of
-the send itself is said after "Nothing was sent: "
-only where the status is `1`, and in its own words alone otherwise. A
+the transfer was received there. Each of these ends `3`. Where a call
+the delivery makes before that one ended at the hold, the line says that
+no answer came ("No answer came on this network, so it waits on …." of
+the network the send leaves from; "No answer came on …, so it waits
+there." of the other) and none of the hold's words: `--details` shows
+them. A refusal of the send itself is said after "Nothing was sent: "
+only where the status is `1`, and in its own words alone otherwise. Where
+that refusal is the end at the hold and the status is `3` or `4`, the
+hold's words are not said (`--details` shows them): the send says "No
+answer came on this network, so the send was not finished from here:
+`psicl bridge` shows under Sent what was sent.", and its run says an
+unknown outcome as after any other failure. A
 send that comes to its end (it arrived; or nobody is signed in on the
 other network, psicl said so before it asked, and the link is printed)
 ends `0` and says none of those lines, and no send writes a block down
