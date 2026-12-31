@@ -215,7 +215,8 @@ account's token. The holder is told in one of three ways, with the same word, `i
   - the token is given up (`POST /logout`, from anywhere): every socket held to it is closed
     then, whether it is subscribed to anything or not;
   - the account's number moves (its keys are replaced, it is paused or frozen, its auth
-    service is set): a socket that is subscribed to something and was bound under the number
+    service is set, the code it runs is changed): a socket that is subscribed to something
+    and was bound under the number
     as it was before is closed when the block that moves the number becomes the head. Of that
     block it is sent nothing more from the transaction that moves the number on, whatever it
     says meanwhile; what the block's earlier transactions said went out as they were applied.

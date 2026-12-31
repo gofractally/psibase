@@ -139,7 +139,7 @@
   "service": "setcode",
   "what": "the emit site (C++): to everybody",
   "path": "packages/system/SetCode/src/SetCode.cpp",
-  "line": 149,
+  "line": 157,
   "symbol": "void codeChanged(const CodeRow& row)"
  },
  {
@@ -153,14 +153,14 @@
   "service": "setcode",
   "what": "the same emit site in the Rust implementation",
   "path": "packages/system/SetCode/service-rs/src/lib.rs",
-  "line": 488,
+  "line": 496,
   "symbol": "fn code_changed(row: &CodeRow)"
  },
  {
   "service": "setcode",
   "what": "the event's record in the Rust implementation",
   "path": "packages/system/SetCode/service-rs/src/lib.rs",
-  "line": 148,
+  "line": 151,
   "symbol": "pub struct CodeChanged {"
  },
  {
@@ -247,7 +247,7 @@
   "service": "accounts",
   "what": "the emit site (C++): the one UI event of the service leaves here, to the account alone and never to everybody; it is called by each write that moves the account's `authSequence`",
   "path": "packages/system/Accounts/src/Accounts.cpp",
-  "line": 217,
+  "line": 224,
   "symbol": "void authSeqMoved(AccountNumber account)",
   "before": 2,
   "calls": "\\bauthSeqMoved\\("
@@ -264,7 +264,7 @@
   "service": "accounts",
   "what": "the same emit site in the Rust implementation",
   "path": "packages/system/Accounts/service-rs/src/lib.rs",
-  "line": 435,
+  "line": 453,
   "symbol": "fn auth_seq_moved(account: AccountNumber)",
   "before": 2,
   "calls": "\\bauth_seq_moved\\("
@@ -273,7 +273,7 @@
   "service": "accounts",
   "what": "the event's declaration and its bit in the Rust implementation",
   "path": "packages/system/Accounts/service-rs/src/lib.rs",
-  "line": 66,
+  "line": 67,
   "symbol": "pub enum AccountsUi {"
  }
 ]

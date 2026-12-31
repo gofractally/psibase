@@ -13,7 +13,14 @@
 //   `setSubName` and `getSub`, the index of labels (table 4), a
 //   sub-account's `fullName` as its own label and 0 at first (this form
 //   writes the primary's name there, `fullName` below), and no
-//   sub-account without its primary's row, at `newAccount` and at `init`.
+//   sub-account without its primary's row, at `newAccount` and at `init`;
+// - the checked addition to `authSequence` (gofractally/psibase#3612): the
+//   Rust form refuses a move of a number that is at its end (`auth
+//   sequence exhausted`), where `++` here wraps it to 0;
+// - the action `codeChanged(account)`, by which `setcode` says that the
+//   code an account runs changed: the account's `authSequence` moves by
+//   one and bit 1 of `state` (the sub-account acts as its primary) is
+//   cleared, as `setAuthServ` clears it; an account with no row is left.
 #include <services/system/Accounts.hpp>
 #include <services/system/AccountIndex.hpp>
 

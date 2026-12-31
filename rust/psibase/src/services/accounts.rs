@@ -20,8 +20,9 @@ pub struct Account {
     /// none. A sub-account's row does not hold its primary's name: that
     /// is in the primary's row.
     pub fullName: u128,
-    /// Bit 0 ([`HELD`]): the account is held by administration. The
-    /// other bits are reserved and 0.
+    /// Bit 0 ([`HELD`]): the account is held by administration. Bit 1
+    /// ([`ACTS_AS_PRIMARY`]): the sub-account acts as its primary
+    /// account. The other bits are reserved and 0.
     pub state: u8,
 }
 
@@ -33,6 +34,15 @@ pub struct Account {
 /// `authSequence` and the rows other services keep for it are as they
 /// were.
 pub const HELD: u8 = 1;
+
+/// The bit of [`Account::state`] that says a sub-account acts as its
+/// primary account. No action of the service sets it yet. What is kept of
+/// it already: a hold and its release leave it as it is, as naming the
+/// sub-account, `signOut` and `incAuthSeq` do; a new auth service
+/// (`setAuthServ`) and a change of the account's own code (`codeChanged`)
+/// clear it, in the write that moves `authSequence`, so that whoever set
+/// it has to set it again for what the account then is.
+pub const ACTS_AS_PRIMARY: u8 = 2;
 
 impl Account {
     /// What `fullName` holds, as text: a primary account's registered
@@ -190,6 +200,11 @@ mod service {
         unimplemented!()
     }
 
+    /// Moves `name`'s `authSequence` by one where the sender is the
+    /// account's auth service; any other sender, or no such account, and
+    /// nothing is done. Aborts (`auth sequence exhausted`) where the
+    /// number is at its end: it is never wrapped, here or at any other
+    /// move of it.
     #[action]
     fn incAuthSeq(name: AccountNumber) {
         unimplemented!()
@@ -295,6 +310,23 @@ mod service {
     /// row, or another label).
     #[action]
     fn getSub(parent: AccountNumber, label: String) -> Option<AccountNumber> {
+        unimplemented!()
+    }
+
+    /// `setcode` says that the code `account` runs changed: other code,
+    /// its first, or none any more. The account's `authSequence` moves by
+    /// one, as at every change of who the account is, and its
+    /// `ACTS_AS_PRIMARY` bit is cleared; the account is told (the UI
+    /// event of every move of the number). Only that account's row is
+    /// written: no account that names it as its auth service is
+    /// touched. An account that has no row (a service of a chain's
+    /// first block, before `init`) has no number to move, and nothing is
+    /// done.
+    ///
+    /// Aborts: `only setcode may report code changes`; `auth sequence
+    /// exhausted`.
+    #[action]
+    fn codeChanged(account: AccountNumber) {
         unimplemented!()
     }
 

@@ -1,6 +1,7 @@
 //! The `accounts` service: the accounts of the chain, their auth services,
-//! their transaction sequences, who decides for each, and the names a
-//! primary account gives its sub-accounts. The C++ form is
+//! their transaction sequences, who decides for each, the names a primary
+//! account gives its sub-accounts, and the number that ends what was
+//! signed for an account before (`authSequence`). The C++ form is
 //! `../../src/Accounts.cpp`; what it lacks of this one is listed at its top
 //! (`TODO(cpp-catch-up)`).
 
@@ -83,7 +84,7 @@ pub mod ui {
 )]
 pub mod service {
     use crate::tables::*;
-    use psibase::services::accounts::{NewAccountMode, HELD};
+    use psibase::services::accounts::{NewAccountMode, ACTS_AS_PRIMARY, HELD};
     use psibase::services::transact::auth_interface::AuthWrapper;
     use psibase::services::transact::ServiceMethod;
     use psibase::*;
@@ -91,6 +92,9 @@ pub mod service {
     const MIN_ALLOWED_ACCOUNT_LENGTH: usize = 8;
     const AUTH_DELEGATE: AccountNumber = account!("auth-delg");
     const TRANSACT: AccountNumber = account!("transact");
+    const SETCODE: AccountNumber = account!("setcode");
+    const ONLY_SETCODE: &str = "only setcode may report code changes";
+    const SEQ_EXHAUSTED: &str = "auth sequence exhausted";
     const NOT_AN_AUTH_SERVICE: &str = "accounts cannot be an account's auth service";
     // A sub-account and its label (`setSubName`, `getSub`)
     const EXPECTED_SUB: &str = "expected subaccount";
@@ -425,9 +429,23 @@ pub mod service {
         AuthWrapper::call_to(auth_service).canAuthUserSys(name);
 
         account.authService = auth_service;
-        account.authSequence += 1;
+        advance_auth_seq(&mut account);
+        // (whoever let the account act as its primary did so for the auth
+        // service it had: the bit goes with it, in the same write)
+        account.state &= !ACTS_AS_PRIMARY;
         account_table.put(&account).unwrap();
         auth_seq_moved(name);
+    }
+
+    // THE ONE ADDITION TO `authSequence`: by one, and checked. A number
+    // at its end is not wrapped to 0, which would make every statement
+    // ever signed for the account's first numbers good again: the action
+    // is refused, and with it the whole change it was part of.
+    fn advance_auth_seq(row: &mut Account) {
+        let Some(next) = row.authSequence.checked_add(1) else {
+            abort_message(SEQ_EXHAUSTED)
+        };
+        row.authSequence = next;
     }
 
     /// Says that the account's `authSequence` moved: at every write that
@@ -488,7 +506,7 @@ pub mod service {
         let account_table = AccountTable::read_write();
         if let Some(mut row) = account_table.get_index_pk().get(&name) {
             if row.authService == get_sender() {
-                row.authSequence += 1;
+                advance_auth_seq(&mut row);
                 account_table.put(&row).unwrap();
                 auth_seq_moved(name);
             }
@@ -506,7 +524,7 @@ pub mod service {
         let Some(mut row) = account_table.get_index_pk().get(&name) else {
             does_not_exist(name)
         };
-        row.authSequence += 1;
+        advance_auth_seq(&mut row);
         account_table.put(&row).unwrap();
         auth_seq_moved(name);
     }
@@ -660,6 +678,31 @@ pub mod service {
             Some(row) if row.fullName == packed => Some(child),
             _ => abort_message(BAD_LABEL_INDEX),
         }
+    }
+
+    // THE CODE AN ACCOUNT RUNS CHANGED, says `setcode`, which alone
+    // changes it: at each change of an account's code row to other code,
+    // to its first code or to none, and at no write that leaves the row as
+    // it was. The account is another program than the one statements were
+    // signed for, so its number moves, by one, and it is told. The bit
+    // that lets a sub-account act as its primary was given to the program
+    // it was: it is cleared in the same write. Only this account's row:
+    // an account that names this one as its auth service keeps its number.
+    //
+    // An account with no row has no number: the services of a chain's
+    // first block get their code, and code again, before `init` gives
+    // them rows. Nothing is done for one.
+    #[action]
+    fn codeChanged(account: AccountNumber) {
+        check(get_sender() == SETCODE, ONLY_SETCODE);
+        let rows = AccountTable::read_write();
+        let Some(mut row) = rows.get_index_pk().get(&account) else {
+            return;
+        };
+        advance_auth_seq(&mut row);
+        row.state &= !ACTS_AS_PRIMARY;
+        rows.put(&row).unwrap();
+        auth_seq_moved(account);
     }
 
     #[event(history)]

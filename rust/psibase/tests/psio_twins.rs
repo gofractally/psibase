@@ -1242,10 +1242,11 @@ fn rust_callers_pack_what_cpp_packs() {
 
 #[test]
 // Waits for the C++ declaration of setcode to have authEntry and setEntry
-// (gofractally/psibase#3374) and holdCode and releaseCode (gofractally/psibase#3275).
+// (gofractally/psibase#3374), holdCode and releaseCode (gofractally/psibase#3275)
+// and setCodeByHash (gofractally/psibase#3612).
 // Remove this mark when the test passes: a pass is red.
 #[should_panic(
-    expected = r#"setcode: functions (only in Rust: ["authEntry", "holdCode", "releaseCode", "setEntry"]; only in C++: [])"#
+    expected = r#"setcode: functions (only in Rust: ["authEntry", "holdCode", "releaseCode", "setCodeByHash", "setEntry"]; only in C++: [])"#
 )]
 fn rust_and_cpp_declare_the_same_services() {
     use psibase::services::{auth_delegate, setcode};
@@ -1323,18 +1324,20 @@ fn view_names<W: psibase::ToServiceSchema>() -> std::collections::BTreeMap<Strin
 /// reason; anything else fails.
 #[test]
 // Waits for the C++ declaration of accounts to have decider and the five
-// actions of the auth interface, and getSub and setSubName
+// actions of the auth interface, and codeChanged, getSub and setSubName
 // (gofractally/psibase#3612) (the Rust service has them first: the
 // TODO(cpp-catch-up) block at the top of Accounts.cpp), for the C++
 // declaration of setcode to have authEntry and setEntry
-// (gofractally/psibase#3374) and holdCode and releaseCode (gofractally/psibase#3275),
+// (gofractally/psibase#3374), holdCode and releaseCode
+// (gofractally/psibase#3275) and setCodeByHash (gofractally/psibase#3612),
 // and for the C++ declaration of producers to have nameRelease, propose,
 // setCard, takeKey, vote and withdraw (gofractally/psibase#2484: the Rust
 // service has them first).
 // Remove this mark when the test passes: a pass is red.
-#[should_panic(expected = "differences: 18\n\
+#[should_panic(expected = "differences: 20\n\
     accounts::canAuthUserSys: in the view, not in C++\n\
     accounts::checkAuthSys: in the view, not in C++\n\
+    accounts::codeChanged: in the view, not in C++\n\
     accounts::decider: in the view, not in C++\n\
     accounts::getDlgsSys: in the view, not in C++\n\
     accounts::getSub: in the view, not in C++\n\
@@ -1350,6 +1353,7 @@ fn view_names<W: psibase::ToServiceSchema>() -> std::collections::BTreeMap<Strin
     setcode::authEntry: in the view, not in C++\n\
     setcode::holdCode: in the view, not in C++\n\
     setcode::releaseCode: in the view, not in C++\n\
+    setcode::setCodeByHash: in the view, not in C++\n\
     setcode::setEntry: in the view, not in C++")]
 fn rust_views_name_parameters_as_the_implementation_does() {
     use psibase::services::*;

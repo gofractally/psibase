@@ -137,7 +137,9 @@ psibase_service_form(Accounts DEFAULT rust CRATE accounts-service PACKAGE Accoun
             "account for auth-none where the Rust form sets a bit of the row of the account,"
             "and it has no action setSubName or getSub and writes the name of the primary"
             "into the row of a sub-account, where the Rust form keeps the own name of the"
-            "sub-account")
+            "sub-account, and it has no action codeChanged, by which the Rust form of SetCode"
+            "tells it of every change of the code of an account, and it adds to authSequence"
+            "without a check where the Rust form refuses to wrap the number")
 
 psibase_service_form(AuthAny DEFAULT cpp CRATE auth-any-service PACKAGE AuthAny)
 
@@ -166,7 +168,9 @@ psibase_service_form(Producers DEFAULT rust CRATE producers-service PACKAGE Prod
                   "events, which the package carries")
 
 psibase_service_form(SetCode DEFAULT rust CRATE setcode-service PACKAGE SetCode
-    REFUSED "the C++ form has no action holdCode, releaseCode, setEntry or authEntry")
+    REFUSED "the C++ form has no action holdCode, releaseCode, setEntry, authEntry or"
+            "setCodeByHash, and it does not tell the accounts service of a change of the"
+            "code of an account (codeChanged), which moves the authSequence of the account")
 
 psibase_service_form(Transact DEFAULT rust CRATE transact-service PACKAGE TransactService
     REFUSED "the C++ form asks the auth service of a sender where the Rust form asks the"
