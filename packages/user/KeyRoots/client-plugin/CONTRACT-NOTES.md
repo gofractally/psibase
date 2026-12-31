@@ -43,9 +43,10 @@ IN `key_of`, `review_key` AND `key_reply` WHO MAY ASK IS SAID BEFORE
 WHETHER SOMEBODY IS SIGNED IN. With nobody signed in, a plugin that names
 another app than its own is refused in the words it is refused with when
 somebody is (`key_reply`'s are "an app hands over what came in its own
-messages: the app is the one whose plugin calls"); one that names its own
-app fails as `not-signed-in`, before the account's text is read to its
-number.
+messages: the app is the one whose plugin calls"), AND SO IS ONE THAT
+HANDS OVER A TEXT THAT IS NO APP'S NAME: it is not told that the text is
+no name. One that names its own app fails as `not-signed-in`, before the
+account's text is read to its number.
 
 THE ACCOUNT'S OWN KEY is one row for every app (`AccountKeyByNumber`): an app
 asking about its own app is answered `changed` where that key changed, and
@@ -173,7 +174,11 @@ and the person is asked nothing about it. That is all of the following:
   the answer is the first-contact child; the app is under its bound of
   what one app makes the device remember; and the vault makes an ask, for
   the published key the plugin read (the host reads the key for itself).
-  Where one of these does not hold, the answer has no ask. (The
+  Where one of these does not hold THE FIRST TIME (the device holds no
+  ask it made for the account in the app yet), the answer has no ask. An
+  ask that was made is kept: while the account's published key is the one
+  it was made for, an answer that has an ask has that one, the vault is
+  not asked again, and the app's count does not matter to it. (The
   directory's own view, which asks about any app, is given no ask.)
 - THE COUNTS of what each app made the device remember: an app that was
   said to be full is no longer said so.
