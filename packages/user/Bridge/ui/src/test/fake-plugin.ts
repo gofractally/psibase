@@ -97,15 +97,18 @@ const connection = <T>(rows: T[]): Connection<T> => ({
  * and reads nothing in it.)
  *
  * `emptyAt`: the places at which an answer comes with NO ROW and says
- * more follow, once: the chain looked at tokens with nothing and stopped
- * there. Its cursor (`C7x`) goes on from the same place.
+ * more follow, once for each time the place is named: the chain looked at
+ * tokens with nothing and stopped there. Its cursor (`C7x`, then `C7xx`)
+ * goes on from the same place.
  */
 const pageOf = <T>(rows: T[], page: Page | undefined, emptyAt: number[] = []): Connection<T> => {
     const size = Math.min(Math.max(page?.first ?? 100, 1), 100);
     const after = page?.after ?? "";
     const from = after ? parseInt(after.slice(1), 10) + 1 : 0;
-    if (emptyAt.includes(from) && !after.endsWith("x")) {
-        return { edges: [], pageInfo: { hasNextPage: true, endCursor: `C${from - 1}x` }, block: 0 };
+    // (How many answers with no row this place has given: an `x` for each.)
+    const given = after.length - after.replace(/x+$/, "").length;
+    if (emptyAt.filter((place) => place === from).length > given) {
+        return { edges: [], pageInfo: { hasNextPage: true, endCursor: `C${from - 1}${"x".repeat(given + 1)}` }, block: 0 };
     }
     const edges = rows.slice(from, from + size).map((node, i) => ({ node, cursor: `C${from + i}` }));
     return {

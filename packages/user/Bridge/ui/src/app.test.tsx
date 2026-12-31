@@ -326,6 +326,43 @@ describe("the page", () => {
         expect(one("more-deposits-none")).toBeNull();
     });
 
+    it("where the first part of a list has no row and more may follow, says so above the button, and after a press that brought none says to press again", async () => {
+        const plugin = full();
+        // Twice the chain looks at tokens with nothing and stops, before it comes to the one row of each list:
+        // two answers with no row that say more follow.
+        plugin.deposits = deposits(1);
+        plugin.emptyAt.deposits = [0, 0];
+        plugin.emptyAt.wrapped = [0, 0];
+        await show(plugin);
+        // Read: no row, and the button does not stand alone. Not "Nothing.": more may follow.
+        expect(all("deposit")).toHaveLength(0);
+        expect(words(one("more-deposits-none", section("received")))).toBe("None among the tokens looked at so far. More follow: press Show more.");
+        expect(words(one("more-deposits"))).toBe("Show more");
+        expect(words(section("received"))).not.toContain("Nothing.");
+        expect(askedAfter(plugin, "deposits")).toEqual([]);
+        // A press that again brought none: the sentence says to press again.
+        await press(one("more-deposits"));
+        expect(askedAfter(plugin, "deposits")).toEqual(["C-1x"]);
+        expect(all("deposit")).toHaveLength(0);
+        expect(words(one("more-deposits-none", section("received")))).toBe("None among the tokens looked at so far. More follow: press Show more again.");
+        // The next press brings the row; the list has ended, and nothing more is said.
+        await press(one("more-deposits"));
+        expect(askedAfter(plugin, "deposits")).toEqual(["C-1x", "C-1xx"]);
+        expect(all("deposit")).toHaveLength(1);
+        expect(one("more-deposits")).toBeNull();
+        expect(one("more-deposits-none")).toBeNull();
+        // The tokens of other networks the same: not "None: no token…" while more may follow.
+        expect(all("wrapped-row")).toHaveLength(0);
+        expect(words(one("more-wrapped-none", section("wrapped")))).toBe("None among the tokens looked at so far. More follow: press Show more.");
+        expect(words(section("wrapped"))).not.toContain("None: no token");
+        await press(one("more-wrapped"));
+        expect(words(one("more-wrapped-none", section("wrapped")))).toBe("None among the tokens looked at so far. More follow: press Show more again.");
+        await press(one("more-wrapped"));
+        expect(askedAfter(plugin, "holdings")).toEqual(["C-1x", "C-1xx"]);
+        expect(all("wrapped-row")).toHaveLength(1);
+        expect(one("more-wrapped")).toBeNull();
+    });
+
     it("signed out, shows what anybody may see and says to sign in", async () => {
         const plugin = full("");
         await show(plugin);

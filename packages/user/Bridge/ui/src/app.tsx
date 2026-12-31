@@ -58,6 +58,7 @@ import {
     SHOW_MORE,
     LOADING_MORE,
     NONE_SO_FAR,
+    NONE_SO_FAR_FIRST,
     couldNotLoadMore,
     SIGN_IN,
     TRYING_AGAIN,
@@ -207,27 +208,33 @@ const Quiet = ({ children }: { children: ReactNode }) => <p className="text-mute
  * until it is pressed. While the call runs the button says so and cannot
  * be pressed. A press that failed says why beside the button (not in the
  * page's line of failure), until a press goes well. A press that brought
- * no row, where more may follow, says so under the list.
+ * no row, where more may follow, says so under the list. `empty`: no row
+ * of the list is shown; the button does not stand alone then: a sentence
+ * above it says that none came so far and that more follow (and, after a
+ * press that again brought none, to press again).
  */
-const ShowMore = ({ id, pressed, onMore }: { id: string; pressed: Pressed; onMore: () => void }) => (
-    <div className="space-y-2">
-        {pressed.none && (
-            <p className="text-muted-foreground text-sm" data-testid={`more-${id}-none`}>
-                {NONE_SO_FAR}
-            </p>
-        )}
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <Button type="button" size="sm" variant="outline" disabled={pressed.loading} data-testid={`more-${id}`} onClick={onMore}>
-                {pressed.loading ? LOADING_MORE : SHOW_MORE}
-            </Button>
-            {pressed.failed !== null && (
-                <p role="alert" className="text-destructive text-sm [overflow-wrap:anywhere]" data-testid={`more-${id}-failed`}>
-                    {couldNotLoadMore(pressed.failed)}
+const ShowMore = ({ id, empty, pressed, onMore }: { id: string; empty: boolean; pressed: Pressed; onMore: () => void }) => {
+    const none = pressed.none ? NONE_SO_FAR : empty ? NONE_SO_FAR_FIRST : null;
+    return (
+        <div className="space-y-2">
+            {none !== null && (
+                <p className="text-muted-foreground text-sm" data-testid={`more-${id}-none`}>
+                    {none}
                 </p>
             )}
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <Button type="button" size="sm" variant="outline" disabled={pressed.loading} data-testid={`more-${id}`} onClick={onMore}>
+                    {pressed.loading ? LOADING_MORE : SHOW_MORE}
+                </Button>
+                {pressed.failed !== null && (
+                    <p role="alert" className="text-destructive text-sm [overflow-wrap:anywhere]" data-testid={`more-${id}-failed`}>
+                        {couldNotLoadMore(pressed.failed)}
+                    </p>
+                )}
+            </div>
         </div>
-    </div>
-);
+    );
+};
 
 /** A row: what it is on the left, its buttons on the right; on a narrow screen the buttons go below. */
 const Row = ({ testid, data, children, buttons }: { testid: string; data?: Record<string, string>; children: ReactNode; buttons?: ReactNode }) => (
@@ -1083,7 +1090,7 @@ export const App = ({
                 {user && (
                     <Section id="received" title={TITLES.received}>
                         {deposits.length === 0 ? (
-                            // (No row yet and more to ask for: the button below says so, not "Nothing.")
+                            // (No row yet and more to ask for: the sentence above the button below says so, not "Nothing.")
                             !bridge.moreDeposits && <Quiet>{bridge.loaded ? "Nothing." : "…"}</Quiet>
                         ) : (
                             <ul className="space-y-3">
@@ -1105,7 +1112,7 @@ export const App = ({
                                 })}
                             </ul>
                         )}
-                        {bridge.moreDeposits && <ShowMore id="deposits" pressed={bridge.pressed.deposits} onMore={() => void bridge.showMore("deposits")} />}
+                        {bridge.moreDeposits && <ShowMore id="deposits" empty={deposits.length === 0} pressed={bridge.pressed.deposits} onMore={() => void bridge.showMore("deposits")} />}
                         <Note said={said.received} decide={decide} />
                     </Section>
                 )}
@@ -1357,7 +1364,8 @@ export const App = ({
                 {/* Everywhere: the tokens of other chains here, and what is locked here. */}
                 <Section id="wrapped" title={TITLES.wrapped}>
                     {holdings.wrapped.length === 0 ? (
-                        <Quiet>{bridge.loaded ? NO_WRAPPED : "…"}</Quiet>
+                        // (As with what arrived: no row yet and more to ask for is said above the button below.)
+                        !bridge.moreWrapped && <Quiet>{bridge.loaded ? NO_WRAPPED : "…"}</Quiet>
                     ) : (
                         <ul className="space-y-3">
                             {holdings.wrapped.map((wrapped) => (
@@ -1399,7 +1407,7 @@ export const App = ({
                             ))}
                         </ul>
                     )}
-                    {bridge.moreWrapped && <ShowMore id="wrapped" pressed={bridge.pressed.wrapped} onMore={() => void bridge.showMore("wrapped")} />}
+                    {bridge.moreWrapped && <ShowMore id="wrapped" empty={holdings.wrapped.length === 0} pressed={bridge.pressed.wrapped} onMore={() => void bridge.showMore("wrapped")} />}
                 </Section>
 
                 <Section id="locked" title={TITLES.locked}>
