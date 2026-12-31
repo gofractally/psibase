@@ -1200,38 +1200,53 @@ fn hashed_account_row_and_index() {
     register_and_check_name(&mut Chain::new("accounts"));
 }
 
-/// Run the C++ services on the Rust node with Rust action and row codecs.
-///
-/// TODO(cpp-catch-up): the C++ form of accounts writes the primary's name
-/// into a sub-account's row. This test holds the row to the rule of the
-/// Rust form (`register_and_check_name`: a sub-account's `fullName` is its
-/// own label, 0 at first), so it fails at that line until that form
-/// follows (gofractally/psibase#3612). RAccounts reads the name in the
-/// primary's row, and so answers the same over the rows of either form.
-#[test]
-#[ignore = "set PSIBASE_ACCOUNT_WASM to the CMake directory with Db, Accounts and RAccounts WASM"]
-fn a_hash_is_not_a_registration_and_a_child_inherits_the_spelling() {
-    let dir = std::path::PathBuf::from(std::env::var_os("PSIBASE_ACCOUNT_WASM").unwrap());
-    let wasm = |name: &str| std::fs::read(dir.join(format!("{name}.wasm"))).unwrap();
-    let mut chain = Chain::with_services(
-        "accounts",
-        wat::parse_str(TRANSACT_WAT).unwrap(),
-        false,
-        vec![
-            ("db", CodeRow::IS_PRIVILEGED, wasm("Db")),
-            ("accounts", 0, wasm("Accounts")),
-            ("accounts+1", 0, wasm("RAccounts")),
-        ],
-        |_| {},
-    );
-    let (name, id, child) = register_and_check_name(&mut chain);
+/// What the accounts query service (`accounts+1`) answers to this query:
+/// the member `data` of its answer, which has no errors
+fn accounts_query(chain: &mut Chain, text: &str) -> serde_json::Value {
+    let request = psibase::HttpRequest {
+        host: "accounts.test".into(),
+        method: "POST".into(),
+        target: "/graphql".into(),
+        contentType: "application/graphql".into(),
+        headers: vec![],
+        body: text.as_bytes().to_vec(),
+    };
+    let bytes = chain
+        .act(
+            DbMode::rpc(),
+            Action {
+                sender: account("http-server"),
+                service: account("accounts+1"),
+                method: MethodNumber::from("serveSys"),
+                rawData: psio::to_pssz(&(request,)),
+            },
+        )
+        .unwrap();
+    let reply = psio::from_pssz::<Option<psibase::HttpReply>>(&bytes)
+        .unwrap()
+        .unwrap();
+    let response: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
+    assert_eq!(reply.status, 200, "{response}");
+    assert!(response.get("errors").is_none(), "{response}");
+    response["data"].clone()
+}
+
+/// THE BODY OF THE TWO TESTS BELOW, on a chain whose `accounts+1` is the
+/// query service written in C++ (RAccounts): a long name, which is
+/// hashed, and its sub-account 255 are registered and held row by row
+/// (`register_and_check_name`), and the query service then answers for
+/// both by the name of the number: asked by number, by name, among other
+/// names, as a held account, and page by page of the names of a prefix.
+/// Returns the long name and its sub-account's.
+fn the_query_service_answers_by_name(chain: &mut Chain) -> (&'static str, String) {
+    let (name, id, child) = register_and_check_name(chain);
     // The spelling index must go from a hashed primary and its child
     // to a numerically smaller ID. Neither neighboring prefix belongs.
     let later = "abcdezzz";
     assert!(name < later && id > account(later));
     for other in ["abcddzzz", later, "abcdface"] {
         new_account(
-            &mut chain,
+            chain,
             "alice",
             other,
             "auth-any",
@@ -1240,40 +1255,13 @@ fn a_hash_is_not_a_registration_and_a_child_inherits_the_spelling() {
         .unwrap();
     }
     acc(
-        &mut chain,
+        chain,
         "accounts",
         "freeze",
         psio::to_pssz(&(vec![account(&child)], None::<String>)),
     )
     .unwrap();
-    let mut query = |text: &str| {
-        let request = psibase::HttpRequest {
-            host: "accounts.test".into(),
-            method: "POST".into(),
-            target: "/graphql".into(),
-            contentType: "application/graphql".into(),
-            headers: vec![],
-            body: text.as_bytes().to_vec(),
-        };
-        let bytes = chain
-            .act(
-                DbMode::rpc(),
-                Action {
-                    sender: account("http-server"),
-                    service: account("accounts+1"),
-                    method: MethodNumber::from("serveSys"),
-                    rawData: psio::to_pssz(&(request,)),
-                },
-            )
-            .unwrap();
-        let reply = psio::from_pssz::<Option<psibase::HttpReply>>(&bytes)
-            .unwrap()
-            .unwrap();
-        let response: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
-        assert_eq!(reply.status, 200, "{response}");
-        assert!(response.get("errors").is_none(), "{response}");
-        response["data"].clone()
-    };
+    let mut query = |text: &str| accounts_query(chain, text);
     let result = query(&format!(
         r#"{{accountNames(accountNames:["{id}","{id}+255","nobody"])
         getAccount(accountName:"{name}"){{accountNum authService}}}}"#
@@ -1326,6 +1314,129 @@ fn a_hash_is_not_a_registration_and_a_child_inherits_the_spelling() {
         later
     );
     assert_eq!(third["accountsByPre"]["pageInfo"]["hasNextPage"], false);
+    (name, child)
+}
+
+/// The modules a build of the C++ services left in the folder
+/// `PSIBASE_ACCOUNT_WASM` names (the main build folder), by their names
+fn built_cpp_module(name: &str) -> Vec<u8> {
+    let dir = std::path::PathBuf::from(std::env::var_os("PSIBASE_ACCOUNT_WASM").unwrap());
+    std::fs::read(dir.join(format!("{name}.wasm"))).unwrap()
+}
+
+/// Run the C++ services on the Rust node with Rust action and row codecs:
+/// the C++ form of accounts, with the query service.
+///
+/// TODO(cpp-catch-up): the C++ form of accounts writes the primary's name
+/// into a sub-account's row. This test holds the row to the rule of the
+/// Rust form (`register_and_check_name`: a sub-account's `fullName` is its
+/// own label, 0 at first), so it fails at that line, before the query
+/// service is asked anything, until that form follows
+/// (gofractally/psibase#3612). The query service over the rows of the
+/// Rust form is the test after this one.
+#[test]
+#[ignore = "set PSIBASE_ACCOUNT_WASM to the CMake directory with Db, Accounts and RAccounts WASM"]
+fn a_hash_is_not_a_registration_and_a_child_inherits_the_spelling() {
+    let mut chain = Chain::with_services(
+        "accounts",
+        wat::parse_str(TRANSACT_WAT).unwrap(),
+        false,
+        vec![
+            ("db", CodeRow::IS_PRIVILEGED, built_cpp_module("Db")),
+            ("accounts", 0, built_cpp_module("Accounts")),
+            ("accounts+1", 0, built_cpp_module("RAccounts")),
+        ],
+        |_| {},
+    );
+    the_query_service_answers_by_name(&mut chain);
+}
+
+/// THE PAIR EVERY BUILD PACKS: the Rust form of accounts (the stored
+/// module) and the query service written in C++, which has no Rust form
+/// and reads the rows the Rust form writes. The body above, and then:
+///
+/// THE TEXT BEFORE `+N` IS THE NAME IN THE PRIMARY'S ROW, WHATEVER THE
+/// SUB-ACCOUNT IS NAMED. The long name's sub-account 255 is named after
+/// another account, which has a sub-account 255 of its own: each of the
+/// two is still answered, and found, by its own primary's name and its
+/// number, and neither by the other's.
+///
+/// Fails on a query service that takes the text from the sub-account's
+/// own row: that row holds the label (nothing at first), so the
+/// sub-account was written `+255`, and once named as the sub-account 255
+/// of the account it is named after.
+#[test]
+#[ignore = "set PSIBASE_ACCOUNT_WASM to the CMake directory with Db and RAccounts WASM"]
+fn the_cpp_query_service_names_a_sub_account_by_its_primarys_row() {
+    let mut chain = Chain::with_services(
+        "accounts-query",
+        wat::parse_str(TRANSACT_WAT).unwrap(),
+        false,
+        vec![
+            ("db", CodeRow::IS_PRIVILEGED, built_cpp_module("Db")),
+            ("accounts+1", 0, built_cpp_module("RAccounts")),
+        ],
+        |_| {},
+    );
+    let (name, child) = the_query_service_answers_by_name(&mut chain);
+    // (an account the body made, and its sub-account of the same number)
+    let other = "abcdezzz";
+    let others = format!("{other}+255");
+    new_account(
+        &mut chain,
+        other,
+        &others,
+        "auth-any",
+        NewAccountMode::RequireNew,
+    )
+    .unwrap();
+    assert_eq!(
+        set_sub_name(&mut chain, account(name), account(&child), other),
+        Ok(Vec::new())
+    );
+    assert_eq!(
+        get_sub(&mut chain, account(name), other),
+        Ok(Some(account(&child)))
+    );
+    let (id, other_id) = (account(&child), account(&others));
+    let named = accounts_query(
+        &mut chain,
+        &format!(r#"{{accountNames(accountNames:["{id}","{other_id}"])}}"#),
+    );
+    assert_eq!(named["accountNames"], serde_json::json!([child, others]));
+    for (asked, auth) in [(&child, "auth-any"), (&others, "auth-any")] {
+        let found = accounts_query(
+            &mut chain,
+            &format!(r#"{{getAccount(accountName:"{asked}"){{accountNum authService}}}}"#),
+        );
+        assert_eq!(
+            found["getAccount"],
+            serde_json::json!({"accountNum":asked, "authService":auth}),
+            "{asked}"
+        );
+    }
+    // The held sub-account is listed by that name still
+    let frozen = accounts_query(
+        &mut chain,
+        r#"{frozenAccounts(first:1){edges{node{account}}}}"#,
+    );
+    assert_eq!(
+        frozen["frozenAccounts"]["edges"][0]["node"]["account"],
+        child
+    );
+    // ... and the names of the prefix are the same four, in their order:
+    // the label is no name of the index
+    let page = accounts_query(
+        &mut chain,
+        r#"{accountsByPre(prefix:"abcde",first:10){edges{node{accountNum}}}}"#,
+    );
+    let listed: Vec<&str> = page["accountsByPre"]["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|edge| edge["node"]["accountNum"].as_str().unwrap())
+        .collect();
+    assert_eq!(listed, [name, child.as_str(), other, others.as_str()]);
 }
 
 #[test]
@@ -2646,8 +2757,12 @@ fn trx(chain: &mut Chain, actions: Vec<Action>) -> Result<Vec<Vec<u8>>, String> 
 /// neither.
 ///
 /// The four cases of the action that lets a sub-account act as its primary
-/// (`setActAs`) are in the file and are not run: the service does not have
-/// the action. They are exactly the cases the file marks as waiting.
+/// (`setActAs`) are in the file and wait: the service does not have the
+/// action. They are exactly the cases the file marks as waiting, and each
+/// is held to that: the action is sent, by the sender the file names for
+/// it, and the answer is the refusal a service gives for an action it does
+/// not have. So the day the service has the action this test fails until
+/// the file's mark is gone and the cases are run as the others are.
 #[test]
 fn an_accounts_auth_sequence_moves_as_the_vectors_say() {
     let file = sub_account_vectors();
@@ -2700,11 +2815,6 @@ fn an_accounts_auth_sequence_moves_as_the_vectors_say() {
     for case in cases {
         let id = text(case, "case");
         let step = text(case, "move");
-        if let Some(action) = case.get("waits") {
-            assert_eq!(action, "setActAs", "{id}");
-            waiting.push(id);
-            continue;
-        }
         let before = (number(&case["authSequence"]), byte(&case["state"]));
 
         let mut chain = entries_chain(&format!("move-{id}"), Vec::new());
@@ -2758,6 +2868,35 @@ fn an_accounts_auth_sequence_moves_as_the_vectors_say() {
             )
         };
         let had = code_and_counts(&chain);
+
+        // A case that waits for an action the service does not have: the
+        // action is refused as any action the service does not have is
+        // (before its arguments are read: what is sent with it here is
+        // not what the action will take), and nothing changed.
+        if let Some(action) = case.get("waits") {
+            assert_eq!(action, "setActAs", "{id}");
+            assert!(matches!(step.as_str(), "actAsPrimary" | "actAsItself"));
+            let answer = acc(
+                &mut chain,
+                "alice",
+                "setActAs",
+                psio::to_pssz(&(subject, step == "actAsPrimary")),
+            );
+            assert_eq!(
+                answer,
+                Err("unknown service action: setactas".to_string()),
+                "{id}: the service has the action the case waits for: \
+                 take the mark out of the vector file's maker and run the case"
+            );
+            assert_eq!(auth_seq_moved(&chain), [], "{id}");
+            assert!(
+                psio::to_pssz(&account_row(&mut chain, subject).unwrap()) == psio::to_pssz(&row),
+                "{id}: an action the service does not have changed the row"
+            );
+            assert!(code_and_counts(&chain) == had, "{id}");
+            waiting.push(id);
+            continue;
+        }
 
         let answer = match step.as_str() {
             "firstCode" => sc_as(&mut chain, subject, "setCode", set(subject, size1, &one)),
@@ -4587,6 +4726,109 @@ fn the_node_stores_no_verify_code_under_version_2() {
             && stored(&chain, &h1, 1),
     );
     assert!(differing.is_empty(), "{differing:?}");
+}
+
+/// `setCodeByHash` on an account flagged for verify mode is a change of a
+/// verify service of the chain, as `setCode` on it is: the verify sequence
+/// goes up by one, and while a change of consensus is pending the call is
+/// refused and changes nothing. (The first code of a flagged account begins
+/// such a change: the account is a verify service from then on.) Once the
+/// change has ended the account takes other code by its hash, and the
+/// sequence goes up again. An account without the flag moves no sequence.
+#[test]
+fn code_taken_by_its_hash_by_a_verify_service_moves_the_verify_sequence() {
+    const PENDING: &str = "Cannot update verify services while a consensus update is pending";
+    let mut chain = Chain::new("setcode-by-hash-verify");
+    let nothing: Result<Vec<u8>, String> = Ok(Vec::new());
+    assert_eq!(sc(&mut chain, "alice", "init", Vec::new()), nothing);
+    let (module_one, module_two) = (module(1), module(2));
+    let (size1, size2) = (module_one.len() as u32, module_two.len() as u32);
+    let one = psibase::compress_code(&module_one);
+    let two = psibase::compress_code(&module_two);
+    let (h1, h2) = (psibase::sha256(&one), psibase::sha256(&two));
+    let set = |service: &str, size: u32, code: &[u8]| {
+        psio::to_pssz(&(account(service), 0u8, 1u8, size, code.to_vec()))
+    };
+    let sequence = |chain: &mut Chain| -> u64 {
+        psio::from_pssz(&sc(chain, "alice", "verifySeq", Vec::new()).unwrap()).unwrap()
+    };
+    let row_of = |chain: &Chain, name: &str| {
+        code_of(chain, name).map(|row| (row.flags, row.codeHash, row.vmVersion))
+    };
+    let take = |chain: &mut Chain, who: &str, hash: psibase::Checksum256| {
+        chain.act(
+            DbMode::transaction(),
+            by_hash(account(who), account(who), hash, 0, 1),
+        )
+    };
+    let alice = |hash: psibase::Checksum256| Some((CodeRow::IS_VERIFY, hash, 1));
+
+    // Both codes are stored: erin and carolina run them, without the flag
+    assert_eq!(
+        sc(&mut chain, "erin", "setCode", set("erin", size1, &one)),
+        nothing
+    );
+    assert_eq!(
+        sc(
+            &mut chain,
+            "carolina",
+            "setCode",
+            set("carolina", size2, &two)
+        ),
+        nothing
+    );
+    assert_eq!(sequence(&mut chain), 0);
+    // An account without the flag takes code by its hash: no sequence moves
+    assert_eq!(take(&mut chain, "bob", h1), nothing);
+    assert_eq!(row_of(&chain, "bob"), Some((0, h1, 1)));
+    assert_eq!(sequence(&mut chain), 0);
+
+    // alice is flagged for verify mode and has no code: no verify service
+    // yet, and no change of consensus
+    assert_eq!(
+        sc(
+            &mut chain,
+            "setcode",
+            "setFlags",
+            psio::to_pssz(&(account("alice"), CodeRow::IS_VERIFY))
+        ),
+        nothing
+    );
+    assert_eq!(sequence(&mut chain), 1);
+    assert!(status(&chain).consensus.next.is_none());
+
+    // Its first code, by the hash: the sequence goes up by one, and the
+    // chain has a verify service more, which is a change of consensus
+    assert_eq!(take(&mut chain, "alice", h1), nothing);
+    assert_eq!(row_of(&chain, "alice"), alice(h1));
+    assert_eq!(sequence(&mut chain), 2);
+    let pending_since = status(&chain).consensus.next.unwrap().blockNum;
+
+    // While that change is pending the account takes no other code by its
+    // hash, and nothing changed: its row, the sequence, the holders
+    let held = (refs(&chain, &h1), refs(&chain, &h2));
+    assert_eq!(held, (Some(3), Some(1)));
+    refused_by("setcode", take(&mut chain, "alice", h2), PENDING);
+    assert_eq!(row_of(&chain, "alice"), alice(h1));
+    assert_eq!(sequence(&mut chain), 2);
+    assert_eq!((refs(&chain, &h1), refs(&chain, &h2)), held);
+    // (the code it runs already is no change, pending or not)
+    assert_eq!(take(&mut chain, "alice", h1), nothing);
+    assert_eq!(sequence(&mut chain), 2);
+
+    // The change ends: a block whose header says the block of the change
+    // is final, and the block after it takes the change up
+    let bc = chain.block_final(pending_since);
+    chain.finish(bc);
+    let bc = chain.block();
+    chain.finish(bc);
+    assert!(status(&chain).consensus.next.is_none());
+
+    // ... and the account takes the other code: the sequence goes up again
+    assert_eq!(take(&mut chain, "alice", h2), nothing);
+    assert_eq!(row_of(&chain, "alice"), alice(h2));
+    assert_eq!(sequence(&mut chain), 3);
+    assert_eq!((refs(&chain, &h1), refs(&chain, &h2)), (Some(2), Some(2)));
 }
 
 // ---------------------------------------------------------------------
