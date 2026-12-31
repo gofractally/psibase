@@ -340,6 +340,41 @@ pub mod service {
     // action that is sent, or, for a login, about no action at all: that
     // is not a pattern.)
     //
+    // THE RECORD ANOTHER AUTH SERVICE WILL GO BY NEEDS THE OWNER KEY
+    // (gofractally/psibase#3661). THE RULE: an action by which an auth
+    // service takes or replaces, on the sender's word alone, the record
+    // it will go by for an account that is not under it, is a control
+    // action in every other auth service's list. An action that asks a
+    // key of the record already in wait is not. On this list by it:
+    // `auth-multi`'s `setRecord` and `setDefiner` (the members, or who
+    // answers them), `auth-dyn`'s `set_mgmt` (the manager) and, from
+    // before, `auth-delg`'s `setOwner` (the owner). Sent with the active
+    // key, each would write who has the account from the moment it is
+    // moved there by a `setAuthServ` that does not write that record in
+    // the same transaction. NOT ON IT: `auth-any`'s `setHost`. The rule is
+    // about a record that decides, in a block, whom the account answers
+    // to, and `auth-any`'s bytes decide nothing there.
+    //
+    // (The rule's second sentence is why another auth service's list has
+    // `setKeys` of this service and not the seven other actions that
+    // change the sender's own record here: each of those asks an owner
+    // key of the record in wait. And a record in wait has a second maker:
+    // the one an account left at a service when it went to another. A
+    // move back puts it in force again with nothing more asked at that
+    // service; the move is `setAuthServ`, which is on this list.)
+    //
+    // THE LIST GOES BY SERVICE AND METHOD, and does not read whose record
+    // an action writes. So an account under this service that is the
+    // definer or the manager of ANOTHER account needs its owner key to
+    // send `setDefiner` or `set_mgmt` for it: handing on who decides for
+    // another account is the owner key's for a definer or a manager too.
+    // (`setRecord` is taken from the account itself alone.)
+    //
+    // THE LIST BINDS WHO MANAGES AN ACCOUNT: its keys, and a sub-account
+    // that acts as it. An owner's entry that asks no auth service
+    // (`transact::asOwner`, which this tree does not have yet) is not
+    // bound by it.
+    //
     // THE LIST IS READ BY THE TESTS, between the two lines that mark it:
     // an arm a service, and the names of its actions in quotes. A name
     // that is added here needs its case there.
@@ -378,6 +413,15 @@ pub mod service {
         // one owns, it is put to this account.
         if action.service == account!("auth-delg") {
             return any || action.method == method("setOwner");
+        }
+        if action.service == account!("auth-multi") {
+            return any
+                || ["setRecord", "setDefiner"]
+                    .iter()
+                    .any(|name| action.method == method(name));
+        }
+        if action.service == account!("auth-dyn") {
+            return any || action.method == method("set_mgmt");
         }
         // control list: end
         false

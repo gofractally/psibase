@@ -146,6 +146,13 @@ namespace SystemService
             // one owns, it is put to this account.
             if (action.service == AccountNumber{"auth-delg"})
                return any || action.method == MethodNumber{"setOwner"};
+            // TODO(cpp-catch-up): the Rust form has three names more here
+            // (gofractally/psibase#3661): `auth-multi`'s `setRecord` and
+            // `setDefiner` and `auth-dyn`'s `set_mgmt`. An action by which
+            // an auth service takes or replaces, on the sender's word
+            // alone, the record it will go by for an account that is not
+            // under it, is a control action in every other auth service's
+            // list. Only the owner key sends them there.
             return false;
          }
 

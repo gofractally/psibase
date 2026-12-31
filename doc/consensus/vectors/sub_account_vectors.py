@@ -660,6 +660,43 @@ BY_AUTH_SERVICE = [
     ("Q24", U_SIG, "auth-sig", "requestDelays", NOT_ENOUGH,
      "How long a pause and a freeze window last is changed by the owner key alone."
      + BY_BOTH + "this action requires the owner key)."),
+    # THE RECORD ANOTHER AUTH SERVICE WILL GO BY (gofractally/psibase#3661). An action by
+    # which an auth service takes or replaces, on the sender's word alone, the record it will
+    # go by for an account that is not under it, is a control action in the list of every
+    # other auth service that keeps one. Sent as the primary by its sub-account, each is
+    # refused by the question. Every such name of the two lists has its case here. The twin
+    # of Q18 first
+    ("Q25", U_MULTI, "auth-sig", "setKeys", NOT_ENOUGH,
+     "The twin of Q18 for a primary that is a shared account. setKeys takes its sender's "
+     "word and asks for no key, and this primary is not under auth-sig: the action would "
+     "write the keys the account has from the moment it takes auth-sig. auth-multi keeps "
+     "it for the approvals of a change of control." + BY_THIS_ALONE),
+    ("Q26", U_SIG, "auth-multi", "setRecord", NOT_ENOUGH,
+     "setRecord writes the members auth-multi keeps for an account that is under another "
+     "auth service: the ones it has from the moment it takes auth-multi. auth-multi asks "
+     "for its control rule only where the record is in force, so for this primary it would "
+     "take its sender's word. auth-sig keeps the action for the owner key." + BY_THIS_ALONE),
+    ("Q27", U_SIG, "auth-multi", "setDefiner", NOT_ENOUGH,
+     "setDefiner names who answers the members of the account, for a record that is there; "
+     "where that record is not in force auth-multi takes its sender's word for it. auth-sig "
+     "keeps the action for the owner key. Refused by this question, which comes first; this "
+     "primary has no record at auth-multi, so the action would refuse too when it ran "
+     "(account has no record in auth-multi)."),
+    ("Q28", U_SIG, "auth-dyn", "set_mgmt", NOT_ENOUGH,
+     "set_mgmt names the manager auth-dyn keeps for an account: the first by the account's "
+     "own word, every later one by the manager alone, so whoever writes first holds it. "
+     "auth-sig keeps the action for the owner key. Nothing else would refuse it, for a "
+     "manager that says it has a policy for the account."),
+    ("Q29", U_MULTI, "auth-dyn", "set_mgmt", NOT_ENOUGH,
+     "The same for a primary that is a shared account: auth-multi keeps the action for the "
+     "approvals of a change of control."),
+    ("Q30", U_SIG, "auth-delg", "setOwner", NOT_ENOUGH,
+     "setOwner names the owner auth-delg keeps for an account, on its sender's word. "
+     "auth-sig keeps the action for the owner key. (Q07 puts the same question to auth-sig "
+     "about an account that is owned already.)" + BY_THIS_ALONE),
+    ("Q31", U_MULTI, "auth-delg", "setOwner", NOT_ENOUGH,
+     "The same for a primary that is a shared account: auth-multi keeps the action for the "
+     "approvals of a change of control." + BY_THIS_ALONE),
 ]
 
 
@@ -687,6 +724,88 @@ WHO_SETS = [
     ("K03", U_SIG, BY_STAGED, STAYS_STAGED),
     ("K04", U_MULTI, BY_SEND, NOT_AUTHORIZED),
     ("K05", U_MULTI, BY_CONTROL, TAKEN),
+]
+
+# WHO WRITES THE RECORD ANOTHER AUTH SERVICE WILL GO BY (gofractally/psibase#3661). An auth
+# service keeps a record for an account that is not under it: the keys auth-sig will go by,
+# the members auth-multi will go by, the manager auth-dyn will go by, the owner auth-delg
+# will go by. THE RULE: an action by which an auth service takes or replaces, on the
+# sender's word alone, the record it will go by for an account that is not under it, is a
+# control action in every other auth service's list. An action that asks a key of the record
+# already in wait is not. So the account's ordinary word (the active key under auth-sig, the
+# approvals of a send of a shared account, a sub-account let act as either) does not write
+# who has the account from the moment it is moved there by a setAuthServ that does not
+# write the record in the same transaction. STATED, as the answers above are: each list is
+# that service's own, written in that service and in no other place. (A list goes by service
+# and action and does not read whose record an action writes: who is another account's
+# definer or manager needs its own control for setDefiner or set_mgmt too.) The names each
+# service keeps for control that are actions of ANOTHER auth service:
+KEPT_FOR_CONTROL = {
+    U_SIG: [("auth-multi", "setRecord"), ("auth-multi", "setDefiner"),
+            ("auth-dyn", "set_mgmt"), ("auth-delg", "setOwner")],
+    U_MULTI: [("auth-sig", "setKeys"), ("auth-dyn", "set_mgmt"), ("auth-delg", "setOwner")],
+}
+# How an account's ordinary word is sent under each, and how its control
+ORDINARY = {U_SIG: BY_ACTIVE, U_MULTI: BY_SEND}
+BY_ITS_CONTROL = {U_SIG: BY_OWNER, U_MULTI: BY_CONTROL}
+# (case, the auth service the account is under, the service and the action, how it is sent)
+IN_WAIT = [
+    # The twin of Q18 by the keys: setKeys as a shared account
+    ("G01", U_MULTI, "auth-sig", "setKeys", BY_SEND),
+    ("G02", U_MULTI, "auth-sig", "setKeys", BY_CONTROL),
+    # The mirror: the members, and who answers them, of an account under auth-sig
+    ("G03", U_SIG, "auth-multi", "setRecord", BY_ACTIVE),
+    ("G04", U_SIG, "auth-multi", "setRecord", BY_OWNER),
+    ("G05", U_SIG, "auth-multi", "setDefiner", BY_ACTIVE),
+    ("G06", U_SIG, "auth-multi", "setDefiner", BY_OWNER),
+    # The first manager, under each
+    ("G07", U_SIG, "auth-dyn", "set_mgmt", BY_ACTIVE),
+    ("G08", U_SIG, "auth-dyn", "set_mgmt", BY_OWNER),
+    ("G09", U_MULTI, "auth-dyn", "set_mgmt", BY_SEND),
+    ("G10", U_MULTI, "auth-dyn", "set_mgmt", BY_CONTROL),
+    # The owner, which both lists had before the rule was said
+    ("G11", U_SIG, "auth-delg", "setOwner", BY_ACTIVE),
+    ("G12", U_SIG, "auth-delg", "setOwner", BY_OWNER),
+    ("G13", U_MULTI, "auth-delg", "setOwner", BY_SEND),
+    ("G14", U_MULTI, "auth-delg", "setOwner", BY_CONTROL),
+]
+
+
+def in_wait(under, to, action, by):
+    """What an action of another auth service comes to, sent by an account under `under`
+    in the way `by`: ("refused", words) or ("taken",)."""
+    assert by in (ORDINARY[under], BY_ITS_CONTROL[under])
+    if by == ORDINARY[under] and (to, action) in KEPT_FOR_CONTROL[under]:
+        return ("refused", NOT_AUTHORIZED)
+    return ("taken",)
+
+
+# WHY SEVEN ACTIONS OF AUTH-SIG ARE ON NO OTHER SERVICE'S LIST: the rule's second sentence.
+# Besides setKeys, seven actions of auth-sig change the sender's own record, and none of
+# them asks that the sender is under auth-sig: an account that is under another auth service
+# changes the record that waits for it there. But each asks an owner key of THAT RECORD
+# among the claims of its transaction (the owner key; pause, freeze and proposeRecovery a
+# replaced owner key too). So the account's ordinary word under its present auth service
+# does not send them, whatever that service's list says, and auth-sig refuses in its own
+# words. With setKeys kept for control a record in wait is made by the account's control,
+# and from then on its own owner key guards it: with a claim of that key beside the
+# approvals of a send, the same action is past that check. STATED: the words are auth-sig's
+# own.
+NEEDS_THE_OWNER_KEY = "this action requires the owner key"
+NEEDS_AN_OWNER_KEY = "this action requires an owner key"
+NOT_FROZEN = "account is not frozen"
+# (case, the action, what auth-sig refuses it with where no claim is of the record's owner
+# key, what it comes to where one is)
+OWN_RECORD_IN_WAIT = [
+    ("J01", "setActive", NEEDS_THE_OWNER_KEY, TAKEN),
+    ("J02", "requestOwnerChange", NEEDS_THE_OWNER_KEY, TAKEN),
+    ("J03", "requestPartnerChange", NEEDS_THE_OWNER_KEY, TAKEN),
+    ("J04", "requestDelays", NEEDS_THE_OWNER_KEY, TAKEN),
+    ("J05", "pause", NEEDS_THE_OWNER_KEY, TAKEN),
+    ("J06", "freeze", NEEDS_AN_OWNER_KEY, TAKEN),
+    # (recovery is proposed for a record that is frozen, and this one is not: the key is
+    # counted first, and with it the action refuses for the state)
+    ("J07", "proposeRecovery", NEEDS_AN_OWNER_KEY, NOT_FROZEN),
 ]
 
 
@@ -1176,7 +1295,39 @@ NOTE = [
     "the action is auth-delg's actAs for that account, of one action of another service. "
     "The actions of auth-sig among the cases (Q03, Q04, Q18 to Q24) are every action of its "
     "own that auth-sig keeps for the owner key, eight names; one of them, setKeys, is sent "
-    "for a primary under auth-delg too (Q18), where the action itself would refuse nothing.",
+    "for a primary under auth-delg too (Q18), where the action itself would refuse nothing. "
+    "Q25 to Q31 are the actions by which ANOTHER auth service takes the record it will go by "
+    "for the account (auth-sig's setKeys, auth-multi's setRecord and setDefiner, auth-dyn's "
+    "set_mgmt, auth-delg's setOwner), each for a primary under an auth service that keeps a "
+    "list of control actions: every such name of the two lists (`keptForControl`) has its "
+    "case.",
+    "A case of `inWaitBy` is one action by which an auth service takes the record it will go "
+    "by for an account that is not under it, sent in a transaction by the account `sender`, "
+    "which is under the auth service `under`, on a chain of its own that runs the auth "
+    "services of the tree. `to` and `action` are the service and the action, and `by` is how "
+    "the transaction is signed, as in `setActAsBy`: under auth-sig the account has an owner "
+    "key and another key as its active key; under auth-multi it has two keys as its members, "
+    "and needs one of them for a send and both for a change of control. The action is "
+    "`taken` (1: it is run, and the service named has the record), or `refused` with these "
+    "words, and nothing is written. `keptForControl` lists, for each of the two auth "
+    "services, the actions of another auth service that it keeps for its account's control: "
+    "every one is the action of two cases here, sent by the account's ordinary word, which "
+    "is refused, and by its control, which is taken. In each case an action that changes "
+    "nothing of who controls the account, sent the same way, is taken first. (An account "
+    "that is under the service whose action it is does not come here: that service's own "
+    "rule for its own actions is in `byAuthService` and `setActAsBy`.)",
+    "A case of `ownRecordInWait` is one of the seven actions of auth-sig, besides setKeys, "
+    "that change the sender's own record there. None of them asks that the sender is under "
+    "auth-sig, and each asks an owner key of the record among the claims of its transaction. "
+    "The account `sender` is under auth-multi as in `inWaitBy` and has a record in wait at "
+    "auth-sig, whose owner key and active key are one key that is no member's. The action is "
+    "sent with as many member keys as a send needs and no claim of that key: it is `refused` "
+    "by auth-sig itself (`refusedBy`) with these words, and the record is as it was. So no "
+    "other auth service's list has these seven: a record in wait is guarded by its own owner "
+    "key. `withItsOwnerKey` is what the same action comes to where the transaction carries a "
+    "claim of that key too: `taken` (1: the record is another), or, for proposeRecovery, "
+    "`refused` by auth-sig with the words it has for a record that is not frozen, which come "
+    "after the key is counted.",
     "A case of `setActAsBy` is one setActAs(`child`, true, ..) for a sub-account whose own "
     "auth service takes it (a stand-in of the test, as in `byAuthService`), sent by its "
     "primary account `sender`, which is under the auth service `under`, on a chain of its own "
@@ -1360,13 +1511,49 @@ def file_bytes():
         else:
             case["refused"] = answer.replace("<sender>", SETTER)
         setters.append(case)
+    waits = []
+    for name, under, to, action, by in IN_WAIT:
+        assert under in KEPT_FOR_CONTROL and to != under.split(",")[0]
+        case = {"case": name, "sender": SETTER, "under": under, "to": to, "action": action,
+                "by": by}
+        answer = in_wait(under, to, action, by)
+        if answer[0] == "refused":
+            case["refused"] = answer[1].replace("<sender>", SETTER)
+        else:
+            case["taken"] = 1
+        waits.append(case)
+    # Every name that is kept is sent both ways, and the sub-account's case is there
+    for under, kept in KEPT_FOR_CONTROL.items():
+        for to, action in kept:
+            assert {case["by"] for case in waits
+                    if (case["under"], case["to"], case["action"]) == (under, to, action)} \
+                == {ORDINARY[under], BY_ITS_CONTROL[under]}
+            assert any((case["under"], case["to"], case.get("action")) == (under, to, action)
+                       and case["ownWord"] == NOT_ENOUGH for case in by_service)
+    own_in_wait = []
+    for name, action, words, with_its_key in OWN_RECORD_IN_WAIT:
+        case = {"case": name, "sender": SETTER, "under": U_MULTI, "to": "auth-sig",
+                "action": action, "by": BY_SEND, "refused": words, "refusedBy": "auth-sig"}
+        case["withItsOwnerKey"] = ({"taken": 1} if with_its_key == TAKEN
+                                   else {"refused": with_its_key, "refusedBy": "auth-sig"})
+        own_in_wait.append(case)
+    # These seven and setKeys are every action of its own that auth-sig keeps for the owner
+    # key (the eight names of `byAuthService`): a ninth name there is said here to be of
+    # the one kind or of the other
+    assert {case["action"] for case in own_in_wait} | {"setKeys"} \
+        == {case["action"] for case in by_service
+            if (case["under"], case["to"]) == (U_SIG, "auth-sig")}
+    assert not any((to, action) in KEPT_FOR_CONTROL[U_MULTI]
+                   for to, action in (("auth-sig", case["action"]) for case in own_in_wait))
     assert len({case["case"] for case in sends} | {case["case"] for case in moves}
                | {case["case"] for case in cases} | {case["case"] for case in acts}
                | {case["case"] for case in by_service}
                | {case["case"] for case in families}
-               | {case["case"] for case in setters}) \
+               | {case["case"] for case in setters}
+               | {case["case"] for case in waits}
+               | {case["case"] for case in own_in_wait}) \
         == len(sends) + len(moves) + len(cases) + len(acts) + len(by_service) \
-        + len(families) + len(setters)
+        + len(families) + len(setters) + len(waits) + len(own_in_wait)
     members = [
         ("definition", DEFINITION),
         ("note", NOTE),
@@ -1396,6 +1583,11 @@ def file_bytes():
         ("under", UNDER),
         ("byAuthService", by_service),
         ("setActAsBy", setters),
+        ("keptForControl", [{"under": under, "to": to, "action": action}
+                            for under, kept in KEPT_FOR_CONTROL.items()
+                            for to, action in kept]),
+        ("inWaitBy", waits),
+        ("ownRecordInWait", own_in_wait),
     ]
     lines = ["{"]
     for at, (name, value) in enumerate(members):

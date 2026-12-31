@@ -334,18 +334,67 @@ pub fn is_control(service: AccountNumber, method: MethodNumber) -> bool {
 /// that can match a control action is one (gofractally/psibase#2666).
 /// (`checkAuthSys` is asked about an action that is sent, or, for a login,
 /// about no action at all: that is not a pattern.)
+///
+/// THE RECORD ANOTHER AUTH SERVICE WILL GO BY IS KEPT FOR CONTROL
+/// (gofractally/psibase#3661). THE RULE: an action by which an auth
+/// service takes or replaces, on the sender's word alone, the record it
+/// will go by for an account that is not under it, is a control action in
+/// every other auth service's list. An action that asks a key of the
+/// record already in wait is not. On this list by it: `auth-sig`'s
+/// `setKeys` (the keys), `auth-dyn`'s `set_mgmt` (the manager) and, from
+/// before, `auth-delg`'s `setOwner` (the owner). With the approvals of a
+/// send alone, each would write who has the account from the moment it is
+/// moved there by a `setAuthServ` that does not write that record in the
+/// same transaction.
+///
+/// NOT ON IT, by the rule's second sentence: the seven other actions of
+/// `auth-sig` that change the sender's own record (`setActive`,
+/// `requestOwnerChange`, `requestPartnerChange`, `requestDelays`, `pause`,
+/// `freeze`, `proposeRecovery`). None of them asks that the account is
+/// under `auth-sig`, and each asks an owner key of the record in wait
+/// among the claims of its transaction. With `setKeys` kept for control, a
+/// record in wait is made by the account's control, and from then on its
+/// own owner key guards it. NOT ON IT either: `auth-any`'s `setHost`. The
+/// rule is about a record that decides, in a block, whom the account
+/// answers to, and `auth-any`'s bytes decide nothing there.
+///
+/// (A record in wait has a second maker: the one an account left at a
+/// service when it went to another. A move back puts it in force again
+/// with nothing more asked at that service; the move is `setAuthServ`,
+/// which is on this list.)
+///
+/// THE LIST GOES BY SERVICE AND METHOD, and does not read whose record an
+/// action writes. So a shared account that is the manager of ANOTHER
+/// account needs the approvals of a change of control to send `set_mgmt`
+/// for it, as one that is another account's definer needs them for
+/// `setDefiner`: handing on who decides for another account is an act of
+/// control for a definer or a manager too.
+///
+/// THE LIST BINDS WHO MANAGES AN ACCOUNT: its approvals, and a sub-account
+/// that acts as it. An owner's entry that asks no auth service
+/// (`transact::asOwner`, which this tree does not have yet) is not bound
+/// by it.
+///
+/// THE LIST IS READ BY THE TESTS, and by the test that holds the page's
+/// copy to it (`../plugin/tests/control_list.rs`), between the two lines
+/// that mark it: a clause a service, and the names of its actions in
+/// quotes. A name that is added here needs its case there.
 pub fn is_control_pattern(service: AccountNumber, method: MethodNumber) -> bool {
-    use psibase::services::{accounts, transact};
+    use psibase::services::{accounts, auth_dyn, auth_sig, transact};
     if service.value == 0 {
         return true;
     }
     let is = |name: &str| method.value == 0 || method == MethodNumber::from(name);
+    // control list: begin
     (service == SERVICE && (is("setRecord") || is("setDefiner") || is("inviteMembers")))
         || (service == accounts::SERVICE && (is("setAuthServ") || is("setActAs")))
         || (service == transact::SERVICE && is("runAs"))
         // (Who owns an account under auth-delg: sent as an account this
         // one owns, it is put to this account.)
         || (service == psibase::services::auth_delegate::SERVICE && is("setOwner"))
+        || (service == auth_sig::SERVICE && is("setKeys"))
+        || (service == auth_dyn::SERVICE && is("set_mgmt"))
+    // control list: end
 }
 
 pub use roles::RoleInfo;
