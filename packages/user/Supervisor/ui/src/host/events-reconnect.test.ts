@@ -905,7 +905,8 @@ describe("a subscription whose sending throws", () => {
 
 // WHERE THE SUBSCRIPTIONS ARE ENDED TOGETHER (events.ts `endAll`, and each place that calls it), WHAT WHOEVER IS TOLD
 // OF ONE THROWS SKIPS NOTHING: the others are told, the socket does what it does after the ending, and the first
-// throw comes up after that.
+// throw comes up after that. (Where a step of what the socket does after the ending throws itself, that throw comes
+// up in the first one's place and the rest of those steps is not done: no case here has such a step throw.)
 describe("whoever is told that a subscription ended throws", () => {
     const TRAP = "the plugin's module trapped";
     const DROPPED = "lost: the connection dropped (1006 )";

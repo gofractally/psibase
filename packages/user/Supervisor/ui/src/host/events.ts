@@ -467,7 +467,9 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
     // that was only listed, while nothing was open or a probe held it back, ends here `unsent`.
     // EVERY ONE IS TOLD, WHATEVER THE TELLING OF ANOTHER THROWS (whoever is told carries out its plugin's turn, which
     // can throw): the first throw is kept, and comes up once all were told. WHOEVER CALLS THIS DOES WHAT FOLLOWS THE
-    // ENDING IN A `finally`: it is done whatever comes up here, and the throw comes up after it.
+    // ENDING IN A `finally`: it is done whatever comes up here, and the throw comes up after it. A STEP OF WHAT
+    // FOLLOWS THAT THROWS ITSELF (the state's telling, the holder's answer, the making of the next connection) is not
+    // carried past: its throw comes up in the kept one's place, and the rest of what follows is not done.
     const endAll = (reason: string) => {
         const ending = [...wanted];
         wanted.clear();

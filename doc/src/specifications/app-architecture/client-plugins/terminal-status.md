@@ -151,12 +151,14 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   notice that the chain switched forks where that comes on a connection that holds the
   queries back (the bare connection the socket makes to a node that said it has no
   place; no connection and no attempt ends there). The count does not go below nought.
-  The node was asked nothing for it. So a node that cannot be reached holds nobody,
-  however long it stays so (the socket makes its next attempt after a pause of at most
-  10 s, and a plugin may subscribe again at each one that fails); connections that
-  open, are sent the query and are lost count, and reach the figure. Nothing is taken
-  off at a replacement or a let-go, sent or not, nor for one that was sent on any
-  connection.
+  The node was asked nothing for it. So a node that cannot be reached holds no plugin
+  that subscribes again once at each attempt that fails, however long it stays so (the
+  socket makes its next attempt after a pause of at most 10 s). One is taken off at
+  such an end, the one found unsent there: a plugin that hands on more than one at each
+  failed attempt, each in the place of the one before, keeps one in its count for each
+  replacement, and comes to the figure. Connections that open, are sent the query and
+  are lost count, and reach the figure. Nothing is taken off at a replacement or a
+  let-go, sent or not, nor for one that was sent on any connection.
   One that is held counts nothing, and a subscription to the head counts nothing. With
   this count of handings at 256 (`MOST_UNATTENDED`; the figure is written once, in
   `rust/psicl/tests/data/hold-figures.json`, for every host that keeps such a count: the
