@@ -551,8 +551,15 @@ crate::interface! {
         fn show(stored: Vec<Stored>);
         /// See [`shown`]. A host without it answers "no such method".
         fn shown() -> Stored;
-        /// A row of one of the calling module's persistent tables. THE
-        /// NAME AND THE KEY HAVE NO TYPE THAT BOUNDS THEM (each is an
+        /// A row of one of the calling module's persistent tables.
+        ///
+        /// OF ALL THREE TABLE CALLS: the packed arguments are at most
+        /// [`crate::page::MAX_TABLE_CALL`] bytes, and a host holds a
+        /// call to that by the length of the body that came, BEFORE it
+        /// unpacks any of it ([`crate::page::table_call_too_long`]). No
+        /// type and no store can do that for it.
+        ///
+        /// THE NAME AND THE KEY HAVE NO TYPE THAT BOUNDS THEM (each is an
         /// argument by itself). A host that answers from
         /// [`crate::store::Store`] is held by it: `Store::get` refuses a
         /// longer name or key. A host that keeps its rows otherwise MUST
@@ -573,11 +580,14 @@ crate::interface! {
         /// Writes of the calling module's persistent tables, applied
         /// together or not at all: at most [`crate::page::MAX_WRITES`]
         /// of them, each with a name, a key and values within their
-        /// mosts. The key and the values are held on [`Write`]; THE
-        /// COUNT AND THE NAMES HAVE NO TYPE THAT BOUNDS THEM. A host on
+        /// mosts, and all of them packing to at most
+        /// [`crate::page::MAX_TABLE_CALL`] bytes. The key and the values
+        /// are held on [`Write`]; THE COUNT, THE NAMES AND THE WHOLE
+        /// HAVE NO TYPE THAT BOUNDS THEM. A host on
         /// [`crate::store::Store`] is held by `Store::apply`; any other
         /// MUST CALL [`crate::store::writes_out_of_bounds`] and refuse
-        /// in its words. Use [`crate::Table`] or [`crate::Batch`].
+        /// in its words; and EVERY host looks at the body's length first
+        /// (see `table_get`). Use [`crate::Table`] or [`crate::Batch`].
         fn table_apply(writes: Vec<Write>) -> bool;
         // ---- the user's own files (see [`pick_files`]); a host without
         // them answers "no such method" ----

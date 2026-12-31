@@ -6,8 +6,8 @@
 //! persistent ones in one of these that it loads from and saves to a file.
 
 use crate::page::{
-    key_out_of_bounds, name_out_of_bounds, value_out_of_bounds, window, ScanConnection, ScanEdge,
-    ScanPage, ScanPageInfo, MAX_WRITES,
+    key_out_of_bounds, name_out_of_bounds, table_call_too_long, value_out_of_bounds, window,
+    ScanConnection, ScanEdge, ScanPage, ScanPageInfo, MAX_WRITES,
 };
 use crate::{Error, Result};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
@@ -48,23 +48,48 @@ impl Write {
     }
 }
 
+/// The length of the body of `table_apply` for this group, as it packs:
+/// psio counts it, nothing is packed.
+fn apply_body_len(writes: &[Write]) -> usize {
+    psio::pssz::PsszPack::<psio::Pssz>::pssz_size(&(writes,))
+}
+
 /// Why one group of writes (the argument of `table_apply`) is out of
 /// bounds, in fixed words; `None`: within them. At most
-/// [`MAX_WRITES`] writes, and every one of them within its own bounds
-/// ([`Write::out_of_bounds`]). THE ONE STATEMENT OF THE RULE: [`Store::apply`]
+/// [`MAX_WRITES`] writes; every one of them within its own bounds
+/// ([`Write::out_of_bounds`]); and the group, as the call's arguments
+/// pack, at most [`crate::page::MAX_TABLE_CALL`] bytes
+/// ([`table_call_too_long`]). THE ONE STATEMENT OF THE RULE: [`Store::apply`]
 /// holds a group to it before anything is written, [`crate::Table`] holds
 /// a group for a persistent table to it before anything is sent, and a
 /// host that keeps its rows otherwise calls it.
+///
+/// (A host holds the call's most FIRST, by the length that came and
+/// before it unpacks: [`table_call_too_long`]. Here the group is already
+/// in hand.)
 pub fn writes_out_of_bounds(writes: &[Write]) -> Option<&'static str> {
     if writes.len() > MAX_WRITES {
         // The words say MAX_WRITES's figure a second time: a test holds
         // the two together (`a_group_is_at_most_1024_writes`).
         return Some("one group of table writes holds at most 1024 writes");
     }
-    writes.iter().find_map(Write::out_of_bounds)
+    if let Some(words) = writes.iter().find_map(Write::out_of_bounds) {
+        return Some(words);
+    }
+    // A body is longer than the bytes in it. Looking at their sum first
+    // (which saturates) keeps the exact count below a sum of at most
+    // 32 MiB and the places of at most 1024 writes: it cannot wrap on any
+    // target.
+    let bytes = writes.iter().fold(0usize, |sum, write| {
+        sum.saturating_add(write.table.len())
+            .saturating_add(write.key.len())
+            .saturating_add(write.value.as_ref().map_or(0, Vec::len))
+            .saturating_add(write.expect.as_ref().map_or(0, Vec::len))
+    });
+    table_call_too_long(bytes).or_else(|| table_call_too_long(apply_body_len(writes)))
 }
 
-/// THE STORE HOLDS THE FOUR MOSTS OF A TABLE CALL ITSELF ([`crate::page`]):
+/// THE STORE HOLDS THE MOSTS OF A TABLE CALL ITSELF ([`crate::page`]):
 /// a table's name and a key in a read of one row, the name and the two
 /// bounds in a page, and a whole group of writes
 /// ([`writes_out_of_bounds`]). What is over one is REFUSED in that rule's
@@ -128,17 +153,19 @@ impl Store {
 
     /// Applies all of `writes`, or none: `false` if a checked row is not as
     /// expected. A group out of its bounds ([`writes_out_of_bounds`]: too
-    /// many writes, or ANY write with a name, a key or a value over its
-    /// most) is refused whole, before a condition is looked at and before
-    /// anything is written.
+    /// many writes, ANY write with a name, a key or a value over its
+    /// most, or a group that packs to more than one call's most) is
+    /// refused whole, before a condition is looked at and before anything
+    /// is written.
     pub fn apply(&mut self, writes: &[Write]) -> Result<bool> {
         held(writes_out_of_bounds(writes))?;
         self.write(writes)
     }
 
     /// A group for a TRANSIENT table: the module's own memory, which no
-    /// `table_apply` carries, so the group is not counted. Every write is
-    /// held to its own bounds, as in [`Self::apply`].
+    /// `table_apply` carries, so the group is not counted and is not held
+    /// to a call's most. Every write is held to its own bounds, as in
+    /// [`Self::apply`].
     pub(crate) fn apply_uncounted(&mut self, writes: &[Write]) -> Result<bool> {
         for write in writes {
             held(write.out_of_bounds())?;

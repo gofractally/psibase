@@ -10,17 +10,27 @@ use std::ops::Bound;
 pub const MAX_PAGE: u32 = 100;
 
 // ---------------------------------------------------------------------
-// THE FOUR MOSTS OF A MODULE'S TABLE CALLS. Nothing a module hands a host
-// is without a bound; a table call hands over a table's name, a key, a
-// row's value and (in a group) a number of writes, and each has its most
-// here, with the function that says in fixed words when it is passed:
+// EVERY MOST OF A MODULE'S TABLE CALLS, IN ONE LIST. Nothing a module
+// hands a host is without a bound, and nothing a host hands back. Each
+// most is a constant here, with the function that says in fixed words
+// when it is passed:
 //
-//   MAX_TABLE_NAME  64 bytes     name_out_of_bounds
-//   MAX_KEY         1024 bytes   key_out_of_bounds
-//   MAX_VALUE       8 MiB        value_out_of_bounds
-//   MAX_WRITES      1024 writes  crate::store::writes_out_of_bounds, which
-//                                holds a whole group: its count, and each
-//                                write's name, key, value and expected value
+//   a table's NAME        64 bytes          MAX_TABLE_NAME
+//                                           name_out_of_bounds
+//   a KEY                 1024 bytes        MAX_KEY
+//                                           key_out_of_bounds
+//   a ROW's value         8,388,608 bytes   MAX_VALUE
+//                                           value_out_of_bounds
+//   the WRITES of one     1024 writes       MAX_WRITES
+//   `table_apply`                           crate::store::writes_out_of_bounds,
+//                                           which holds a whole group: its
+//                                           count, each write's name, key,
+//                                           value and expected value, and
+//                                           what the group packs to
+//   one CALL's packed     33,554,432 bytes  MAX_TABLE_CALL
+//   arguments                               table_call_too_long, on a length
+//
+// (The rows of one page are at most MAX_PAGE, 100, whatever is asked.)
 //
 // WHO HOLDS THEM. `crate::Table` before anything is sent, and
 // `crate::store::Store` before anything is read or written, so a host
@@ -28,8 +38,13 @@ pub const MAX_PAGE: u32 = 100;
 // refuses unasked. A host that keeps its rows otherwise calls the
 // functions, and refuses in their words. The name, the key and the value
 // are of a table of EITHER kind (a table that changes kind takes the same
-// rows). The count is of one `table_apply`, the host call: a group for a
-// transient table never leaves the module's own memory and is not counted.
+// rows). The count and the call's most are of one `table_apply`, the host
+// call: a group for a transient table never leaves the module's own
+// memory and is held to neither.
+//
+// WHAT ONLY A HOST CAN HOLD: the call's most BEFORE the arguments are
+// unpacked. This crate does not see a body arrive at a host; the host
+// calls `table_call_too_long` on the length that came, first.
 
 /// The most bytes of a table's NAME.
 pub const MAX_TABLE_NAME: usize = 64;
@@ -66,6 +81,36 @@ pub fn value_out_of_bounds(value: &[u8]) -> Option<&'static str> {
 /// No type carries it (the list is the call's argument by itself):
 /// [`crate::store::writes_out_of_bounds`] is the rule, over a whole group.
 pub const MAX_WRITES: usize = 1024;
+
+/// The most bytes the packed ARGUMENTS of one table call are
+/// (`table_get`, `table_scan`, `table_apply`): the body of the call as it
+/// crosses to the host. 32 MiB.
+///
+/// A MOST OF THE WHOLE, because the members' own mosts do not bound it: a
+/// group may be [`MAX_WRITES`] writes of [`MAX_VALUE`] each, gigabytes
+/// with every write within its bounds. (A get and a scan cannot pass it
+/// while their members are within theirs; a group of writes can.)
+///
+/// WHO HOLDS IT. A HOST, on the length of the body that came, BEFORE it
+/// unpacks or copies any of it: [`table_call_too_long`]. Only the host
+/// can do that: this crate does not see a body arrive. What the crate
+/// holds by itself is a GROUP as it would pack
+/// ([`crate::store::writes_out_of_bounds`] counts it; nothing is packed
+/// for the count): [`crate::Table`] before anything is sent, and
+/// [`crate::store::Store::apply`] before anything is written, which is
+/// after its host unpacked the group.
+pub const MAX_TABLE_CALL: usize = 32 << 20;
+
+/// Why a table call whose arguments are `packed` bytes is too long, in
+/// fixed words; `None`: it is within [`MAX_TABLE_CALL`]. For a host, on
+/// the length of the body that came, BEFORE it unpacks any of it; a group
+/// it has unpacked, or one a module is about to send, is held by
+/// [`crate::store::writes_out_of_bounds`], which says the same words.
+pub fn table_call_too_long(packed: usize) -> Option<&'static str> {
+    // The words say MAX_TABLE_CALL's figure a second time: a test holds
+    // the two together (`one_table_call_is_at_most_32_mebibytes_packed`).
+    (packed > MAX_TABLE_CALL).then_some("the packed arguments of one table call are at most 32 MiB")
+}
 
 /// The most bytes of a table row's KEY, in a table of either kind. A key
 /// is what a row is found by and what a page is asked from.

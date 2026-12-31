@@ -61,11 +61,12 @@ fn unpack<R: Row>(bytes: &[u8]) -> Result<R> {
 }
 
 /// A rule's words as the failure they are; `None`: within the rule. THE
-/// FOUR MOSTS OF A TABLE CALL ([`crate::page`]) are held here BEFORE
-/// anything is packed or sent: a get, a put, an erase, a group and a scan
-/// each pass what they hold through its rule, and fail in the rule's
-/// words. The name, the key and the value hold for a table of either
-/// kind; the count of a group holds where the group goes to the host.
+/// MOSTS OF A TABLE CALL ([`crate::page`]) are held here BEFORE anything
+/// is packed or sent: a get, a put, an erase, a group and a scan each
+/// pass what they hold through its rule, and fail in the rule's words.
+/// The name, the key and the value hold for a table of either kind; the
+/// count of a group, and what the group packs to, hold where the group
+/// goes to the host.
 fn held(words: Option<&'static str>) -> Result<()> {
     words.map_or(Ok(()), |words| Err(Error::new(words)))
 }
@@ -75,12 +76,13 @@ fn held(words: Option<&'static str>) -> Result<()> {
 async fn apply(persistent: bool, writes: Vec<Write>, counts: bool) -> Result<bool> {
     let any = !writes.is_empty();
     let applied = if persistent {
-        // The whole group, or none: before the host is asked anything.
+        // The whole group, or none: before the host is asked anything,
+        // and before anything is packed (its length is counted).
         held(writes_out_of_bounds(&writes))?;
         host::proxy().table_apply(writes).await?
     } else {
         // (The store holds every write to its bounds; a group that stays
-        // in the module's own memory is not counted.)
+        // in the module's own memory is not counted, and is no call.)
         TRANSIENT.with(|s| s.borrow_mut().apply_uncounted(&writes))?
     };
     if applied && any && counts {
@@ -222,9 +224,10 @@ impl<R: Row> Table<R> {
 
 /// Writes applied together: all, or (if a condition fails) none. A batch is
 /// of transient tables or of persistent ones, not of both: the two are kept
-/// in different places. A batch of persistent tables is one `table_apply`
-/// and holds at most [`crate::page::MAX_WRITES`] writes: a longer one
-/// fails whole at [`Batch::commit`], before the host is asked anything.
+/// in different places. A batch of persistent tables is one `table_apply`:
+/// it holds at most [`crate::page::MAX_WRITES`] writes and packs to at
+/// most [`crate::page::MAX_TABLE_CALL`] bytes, and one over either fails
+/// whole at [`Batch::commit`], before the host is asked anything.
 #[derive(Default)]
 pub struct Batch {
     /// How many of the writes are a change of state (not bookkeeping).
