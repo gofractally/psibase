@@ -10,8 +10,10 @@
 #include <services/system/AccountIndex.hpp>
 #include <services/system/HttpServer.hpp>
 
+#include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 using namespace psibase;
 
@@ -37,16 +39,31 @@ namespace SystemService
 
    namespace
    {
+      // NO ANSWER OF THIS SERVICE ENDS FOR A ROW THAT IS NOT THERE. Two
+      // rows a name is made from can be missing, and one such row would
+      // otherwise end every list and page it is in, for whoever asks:
+      //
+      // - the row of a sub-account's PRIMARY. The accounts service makes
+      //   no sub-account without it and takes no row away, so no row it
+      //   writes now is such a one; a row written before that rule can be;
+      // - the row of an account's AUTH SERVICE, where its number is made
+      //   from a hash. The accounts service asks for that row before it
+      //   takes an auth service; a row written before it asked can name
+      //   one that has none.
+      //
+      // Where a name cannot be made, an account asked for BY NAME or by
+      // number is not found (`lookup`, `accountNames`), and a list that
+      // holds the row answers the number written out, which is no name
+      // and reads as none (`#...`, and `+N` after it for a sub-account).
+
       // The row of an account's primary account, which holds the name the
       // account's number is written with: the row itself for a primary
-      // account. No sub-account is made without it.
-      Account primaryOf(const AccountTable& rows, const Account& row)
+      // account. None where a sub-account's primary has no row.
+      std::optional<Account> primaryOf(const AccountTable& rows, const Account& row)
       {
          if (!row.accountNum.subaccount())
             return row;
-         auto primary = rows.get(row.accountNum.base());
-         check(primary.has_value(), "missing account");
-         return std::move(*primary);
+         return rows.get(row.accountNum.base());
       }
 
       // THE TEXT AN ACCOUNT IS ANSWERED AS, and asked for by: the name its
@@ -54,24 +71,28 @@ namespace SystemService
       // numberedName), so `<primary>+N` for a sub-account, with a label or
       // without. A sub-account's label is no member of an answer here, and
       // nothing here is asked by one: `accounts.getSub` finds a
-      // sub-account by its label.
+      // sub-account by its label. Where the primary has no row: the
+      // number written out.
       std::string nameOf(const AccountTable& rows, const Account& row)
       {
-         return numberedName(row, primaryOf(rows, row));
+         auto primary = primaryOf(rows, row);
+         return primary ? numberedName(row, *primary) : row.accountNum.str();
       }
 
+      // The name of an account that a row names (its auth service). Where
+      // that account has no row: the number written out.
       std::string spelling(const AccountTable& rows, AccountNumber id)
       {
          if (!id.isHashed())
             return id.str();
          auto row = rows.get(id);
-         check(row.has_value(), "missing account");
-         return nameOf(rows, *row);
+         return row ? nameOf(rows, *row) : id.str();
       }
 
-      AccountView present(const AccountTable& rows, const Account& row, const Account& primary)
+      // A row as it is answered, under `name`
+      AccountView present(const AccountTable& rows, const Account& row, std::string name)
       {
-         return {numberedName(row, primary), spelling(rows, row.authService), row.authSequence,
+         return {std::move(name), spelling(rows, row.authService), row.authSequence,
                  row.txSequence};
       }
 
@@ -153,11 +174,15 @@ namespace SystemService
          // The row the number of `input` names is the account asked for
          // where its name is `input` as it is written: a sub-account is
          // found by `<primary>+N`, with its primary's name as it was
-         // registered.
+         // registered. A sub-account whose primary has no row has no
+         // name, and is not found.
          auto primary = primaryOf(rows, *row);
-         if (!input.starts_with('#') && numberedName(*row, primary) != input)
+         if (!primary)
             return std::nullopt;
-         return present(rows, *row, primary);
+         auto name = numberedName(*row, *primary);
+         if (!input.starts_with('#') && name != input)
+            return std::nullopt;
+         return present(rows, *row, std::move(name));
       }
 
       psio::graphql::key_bounds accountPrefixBounds(std::string_view prefix)
@@ -178,7 +203,10 @@ namespace SystemService
       // fetch precisely the rows needed for the requested page. A key
       // holds a primary account's name, and the number of a sub-account
       // after it: the name is held to the PRIMARY's row, for a
-      // sub-account too, whose own row holds no such name.
+      // sub-account too, whose own row holds no such name. (A key with
+      // no row, or with another name than the primary's row holds, is an
+      // index that is not this table's: the page ends. A sub-account
+      // whose primary has no row is answered as its number written out.)
       struct NameIndex : IndexView<Account, AccountNumber>
       {
          AccountTable rows;
@@ -188,10 +216,11 @@ namespace SystemService
             auto [base, sub] = AccountIndex::decode(key(it));
             auto account = rows.get(AccountNumber{AccountNumber{base}, sub});
             check(account.has_value(), "invalid account name index");
-            auto primary = sub ? rows.get(account->accountNum.base()) : account;
-            check(primary && primary->fullName == packAccountName(base),
-                  "invalid account name index");
-            return present(rows, *account, *primary);
+            auto primary = primaryOf(rows, *account);
+            if (!primary)
+               return present(rows, *account, account->accountNum.str());
+            check(primary->fullName == packAccountName(base), "invalid account name index");
+            return present(rows, *account, numberedName(*account, *primary));
          }
       };
    }
@@ -221,8 +250,12 @@ namespace SystemService
          result.reserve(accountNames.size());
          for (auto id : accountNames)
          {
-            auto row = rows.get(id);
-            result.push_back(row ? std::optional{nameOf(rows, *row)} : std::nullopt);
+            // (none for an account that has no row, and for a
+            // sub-account whose primary has none: it has no name)
+            auto row     = rows.get(id);
+            auto primary = row ? primaryOf(rows, *row) : std::nullopt;
+            result.push_back(primary ? std::optional{numberedName(*row, *primary)}
+                                     : std::nullopt);
          }
          return result;
       }

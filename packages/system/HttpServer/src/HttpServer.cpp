@@ -48,13 +48,22 @@ namespace SystemService
       // name of a number made from a hash is asked of accounts
       // (services/system/Accounts.hpp, numberedName): `<primary>+N` for a
       // sub-account, with the primary's name as it was registered.
+      //
+      // ONE ACCOUNT HAS A ROW AND NO NAME: a sub-account of a long name
+      // whose primary has no row. The accounts service makes none and
+      // takes no row away, so it is a row of before that rule. A request
+      // of such an account's session is answered all the same: it is told
+      // its number written out (`#...+N`), which is no name and no
+      // host's label. An account that has no row at all is refused as
+      // before.
       std::string registeredName(AccountNumber id)
       {
          if (!id.isHashed())
             return id.str();
-         auto name = numberedName(id);
-         check(name.has_value(), "unknown account");
-         return std::move(*name);
+         if (auto name = numberedName(id))
+            return std::move(*name);
+         check(to<Accounts>().exists(id), "unknown account");
+         return id.str();
       }
 
       // Whether `label`, a host's, is the name of the account `id`. A

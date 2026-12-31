@@ -22,11 +22,21 @@
 //
 // The chain is the default one: it runs the build of accounts that is
 // packed, which writes such rows. Each case names what it fails for.
+//
+// TWO ROWS A NAME IS MADE FROM CAN BE MISSING: the row of a sub-account's
+// primary, and the row of an account's auth service. The accounts service
+// writes neither state now (no sub-account without its primary's row, no
+// auth service without a row, and it takes no row away), so the cases of
+// them put the rows into the database as a test may, without the service.
+// No answer ends for such a row.
 #include <catch2/catch_all.hpp>
 #include <psibase/DefaultTestChain.hpp>
+#include <psibase/Table.hpp>
 #include <psibase/fileUtil.hpp>
+#include <psibase/testerApi.hpp>
 #include <psio/json.hpp>
 #include <psio/json_value.hpp>
+#include <services/system/AccountIndex.hpp>
 #include <services/system/Accounts.hpp>
 #include <services/system/AuthAny.hpp>
 #include <services/system/AuthNone.hpp>
@@ -39,6 +49,8 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 using namespace SystemService;
@@ -181,6 +193,64 @@ namespace
    const char* const longName  = "qsubbbbbbbbbbbbbbbbbbbbb";
    // Another account, after which sub-accounts of the two are named
    const char* const otherName = "qsubd";
+   // Names nobody registers: of a primary account that has no row, short
+   // and long, and of an account that has no row and no sub-account
+   const char* const lostName     = "qsubx";
+   const char* const lostLongName = "qsubyyyyyyyyyyyyyyyyyyyy";
+   const char* const nobodysName  = "qsubzzzzzzzzzzzzzzzzzzzz";
+
+   // The key of an account's row in the database of accounts (table 1,
+   // by the account's number)
+   std::vector<char> rowKey(AccountNumber account)
+   {
+      auto key = psibase::tablePrefix(Accounts::service, 1);
+      key.push_back(0);
+      psio::to_key(std::tuple{account}, key);
+      return key;
+   }
+
+   // ... and the key of a name in the index of names (AccountIndex.hpp):
+   // a primary's name, and the number of a sub-account after it
+   std::vector<char> nameKey(std::string_view name, std::uint8_t sub)
+   {
+      auto key = psibase::tablePrefix(Accounts::service, AccountIndex::table);
+      key.push_back(0);
+      auto rest = AccountIndex::key(name, sub);
+      key.insert(key.end(), rest.begin(), rest.end());
+      return key;
+   }
+
+   // An account's row as it lies in the database, read without the service
+   Account storedRow(DefaultTestChain& t, AccountNumber account)
+   {
+      auto bytes = t.kvGetRaw(DbId::service, rowKey(account));
+      INFO("the row of " << account.str());
+      REQUIRE(bytes.has_value());
+      return psio::from_pssz<Account>(*bytes);
+   }
+
+   // A row written without the service. (The tester takes such a write
+   // between two blocks; `tester::raw::commitState` makes it the chain's.)
+   void putRow(DefaultTestChain& t, const Account& row)
+   {
+      t.kvPutRaw(DbId::service, rowKey(row.accountNum), psio::to_pssz(row));
+   }
+
+   // A sub-account whose primary has no row: its own row, under auth-any
+   // and with this `state`, and its key in the index of names
+   AccountNumber putOrphan(DefaultTestChain& t,
+                           std::string_view  primaryName,
+                           std::uint8_t      number,
+                           std::uint8_t      state)
+   {
+      const AccountNumber account{AccountNumber{primaryName}, number};
+      putRow(t, Account{.accountNum   = account,
+                        .authService  = AuthAny::service,
+                        .authSequence = 0,
+                        .state        = state});
+      t.kvPutRaw(DbId::service, nameKey(primaryName, number), std::span<const char>{});
+      return account;
+   }
 }  // namespace
 
 // THE RULE, HELD TO THE CASES THE RUST WRAPPER IS HELD TO
@@ -530,4 +600,160 @@ TEST_CASE("http-server: a signed-in sub-account of a long name is told the name 
    // A primary account is told its registered name
    CHECK(whoami(hashed) == told(longer));
    CHECK(whoami(direct) == told(name));
+}
+
+// NO ANSWER OF THE QUERY ENDS FOR A ROW THAT IS NOT THERE (RAccounts.cpp,
+// the note above `primaryOf`). The rows of this case are put without the
+// service, which writes none of them now:
+//
+// - `qsuba` has an auth service whose number is made from a hash and has
+//   no row, and `qsubd` one that is a sub-account whose primary has no row;
+// - `qsubx+2` and the sub-account 3 of a long name have a row, held, and a
+//   key in the index of names, and their primaries have no row.
+//
+// An account is answered with its auth service as the number written out
+// where that service has no name. A sub-account whose primary has no row
+// has no name: it is found by no text and named by no list of names, and a
+// page or list that holds its row answers its number written out.
+//
+// Fails where one such row ends an answer (`missing account`, `invalid
+// account name index`: the request is then not answered, for whoever asks
+// for a list or a page the row is in), and where such a sub-account is
+// answered under a name.
+TEST_CASE("accounts: the query answers where a row that a name is made from is missing")
+{
+   DefaultTestChain t;
+   const auto       direct = t.addAccount(shortName);
+   const auto       other  = t.addAccount(otherName);
+   const std::string name{shortName};
+   const std::string others{otherName};
+   const std::string lost{lostName};
+   const std::string lostLong{lostLongName};
+   const AccountNumber nobody{nobodysName};
+   REQUIRE(nobody.isHashed());
+
+   // The tester refuses a write to the chain's state while a block is
+   // being built. (The two rows that are changed are read first.)
+   t.finishBlock();
+   auto directRow = storedRow(t, direct);
+   auto otherRow  = storedRow(t, other);
+   const auto orphan    = putOrphan(t, lost, 2, Account::held);
+   const auto farOrphan = putOrphan(t, lostLong, 3, Account::held);
+   REQUIRE(!orphan.isHashed());
+   REQUIRE(farOrphan.isHashed());
+   directRow.authService = nobody;
+   putRow(t, directRow);
+   otherRow.authService = farOrphan;
+   putRow(t, otherRow);
+   tester::raw::commitState(t.nativeHandle());
+   // The rows are the chain's now, and the two primaries have none
+   REQUIRE(storedRow(t, orphan).state == Account::held);
+   REQUIRE(storedRow(t, farOrphan).state == Account::held);
+   REQUIRE(storedRow(t, direct).authService == nobody);
+   REQUIRE(storedRow(t, other).authService == farOrphan);
+   REQUIRE(!t.kvGetRaw(DbId::service, rowKey(orphan.base())).has_value());
+   REQUIRE(!t.kvGetRaw(DbId::service, rowKey(farOrphan.base())).has_value());
+   REQUIRE(!t.kvGetRaw(DbId::service, rowKey(nobody)).has_value());
+   // A number that is no hash is written out as the name it encodes; one
+   // that is a hash as no name
+   CHECK(orphan.str() == lost + "+2");
+   CHECK(farOrphan.str().starts_with("#"));
+   CHECK(nobody.str().starts_with("#"));
+
+   // The account asked for as `<accountNum> <authService>`; `null`: none
+   auto one = [&](const std::string& asked)
+   {
+      auto answer = ask(t, "query { getAccount(accountName: " + quoted(asked) +
+                               ") { accountNum authService } }");
+      return membersOf(at(answer, {"data", "getAccount"}), {"accountNum", "authService"});
+   };
+   auto found = [](const std::string& account, const std::string& authService)
+   { return account + " " + authService; };
+
+   // An auth service that has no row, and one whose primary has none
+   CHECK(one(name) == found(name, nobody.str()));
+   CHECK(one(others) == found(others, farOrphan.str()));
+   // A sub-account whose primary has no row: found by no text
+   CHECK(one(lost + "+2") == "null");
+   CHECK(one(lostLong + "+3") == "null");
+   CHECK(one(farOrphan.str()) == "null");
+
+   {
+      auto answer = ask(t, "query { getAccounts(accountNames: [" + quoted(name) + ", " +
+                               quoted(lost + "+2") + ", " + quoted(others) + ", " +
+                               quoted(lostLong + "+3") + "]) { accountNum authService } }");
+      auto list   = at(answer, {"data", "getAccounts"}).as_array();
+      REQUIRE(list != nullptr);
+      std::vector<std::string> listed;
+      for (const auto& row : *list)
+         listed.push_back(membersOf(row, {"accountNum", "authService"}));
+      CHECK(listed == std::vector<std::string>{found(name, nobody.str()), "null",
+                                               found(others, farOrphan.str()), "null"});
+   }
+   CHECK(answered(t, "accountNames",
+                  "query { accountNames(accountNames: [" + quoted(name) + ", " +
+                      quoted(lost + "+2") + ", " + quoted(lostLong + "+3") + ", " +
+                      quoted(others) + "]) }") ==
+         "[" + quoted(name) + ",null,null," + quoted(others) + "]");
+
+   // The page of names holds the four rows, the two sub-accounts as their
+   // numbers written out
+   {
+      auto answer = ask(t, "query { accountsByPre(prefix: \"qsub\", first: 10) { edges { node { "
+                           "accountNum authService } } pageInfo { hasNextPage } } }");
+      auto edges  = at(answer, {"data", "accountsByPre", "edges"}).as_array();
+      REQUIRE(edges != nullptr);
+      std::set<std::string> listed;
+      for (const auto& edge : *edges)
+         listed.insert(membersOf(at(edge, {"node"}), {"accountNum", "authService"}));
+      CHECK(edges->size() == 4);
+      CHECK(listed == std::set<std::string>{found(name, nobody.str()),
+                                            found(others, farOrphan.str()),
+                                            found(orphan.str(), "auth-any"),
+                                            found(farOrphan.str(), "auth-any")});
+      CHECK(psio::to_ijson(at(answer, {"data", "accountsByPre", "pageInfo", "hasNextPage"})) ==
+            "false");
+   }
+
+   // ... and so does the list of the accounts that are held
+   {
+      auto answer = ask(t, "query { frozenAccounts(first: 10) { edges { node { account "
+                           "authService } } } }");
+      auto edges  = at(answer, {"data", "frozenAccounts", "edges"}).as_array();
+      REQUIRE(edges != nullptr);
+      std::set<std::string> listed;
+      for (const auto& edge : *edges)
+         listed.insert(membersOf(at(edge, {"node"}), {"account", "authService"}));
+      CHECK(edges->size() == 2);
+      CHECK(listed == std::set<std::string>{found(orphan.str(), "auth-any"),
+                                            found(farOrphan.str(), "auth-any")});
+   }
+}
+
+// WHO A SESSION IS, WHERE THE ACCOUNT HAS A ROW AND NO NAME (HttpServer.cpp,
+// registeredName): a sub-account of a long name whose primary has no row.
+// The accounts service makes no such row now; the case puts it. The session
+// is told its number written out, which is no name.
+//
+// Fails where the request of such a session is not answered (`unknown
+// account`: every request the session makes then ends so, since the same
+// function writes the header that tells a route whose session a host has),
+// and where it is told another text than its number.
+TEST_CASE("http-server: a signed-in sub-account whose primary has no row is told its number")
+{
+   DefaultTestChain t;
+   t.finishBlock();
+   // (not held: the row of an account that signs in and asks)
+   const auto farOrphan = putOrphan(t, lostLongName, 3, 0);
+   tester::raw::commitState(t.nativeHandle());
+   REQUIRE(farOrphan.isHashed());
+   REQUIRE(storedRow(t, farOrphan).authService == AuthAny::service);
+   REQUIRE(!t.kvGetRaw(DbId::service, rowKey(farOrphan.base())).has_value());
+
+   const std::string token = t.login(farOrphan, Accounts::service);
+   auto              reply = t.get(Accounts::service, "/common/whoami", token);
+   std::string       body{reply.body.begin(), reply.body.end()};
+   INFO(farOrphan.str() << ": " << static_cast<int>(reply.status) << " " << body);
+   REQUIRE(reply.status == HttpStatus::ok);
+   CHECK(body == "{\"account\":" + quoted(farOrphan.str()) + "}");
 }
