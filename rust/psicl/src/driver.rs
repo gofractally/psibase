@@ -1144,7 +1144,8 @@ const HELD_REASON: &str = "updates are on hold: act here after a short wait";
 /// WHAT A COMMAND IS TOLD that ends because a subscription is held and
 /// nothing is on its way that could bring its answer
 /// ([`Driver::not_live`]): the app is not live, why, and that the next
-/// command asks again. `{apps}`: the apps whose subscriptions are held.
+/// command asks again. `{apps}`: the apps whose held subscriptions are
+/// that command's own.
 const NOT_LIVE: &str = "not live: updates of {apps} are on hold since a subscription came to nothing, and this command has no answer. The next command asks again, not sooner than the wait.";
 
 /// And after it, where a transaction that command sent was answered as
@@ -1156,6 +1157,8 @@ struct Waits {
     /// Its request: the root of every call that is made for it
     /// ([`HostCall::root`]).
     root: u64,
+    /// The app it was sent to: the one whose plugin was asked.
+    app: String,
     /// The calls that sent a transaction for it.
     sent: Vec<u64>,
     /// One of those was answered as applied.
@@ -5277,16 +5280,27 @@ impl Driver {
     /// (`crate::reflect`): its request is `root`, and its answer is not
     /// there. WHETHER IT ENDS HERE, and in what words.
     ///
-    /// IT ENDS where a subscription is held whose plugin still waits for
-    /// it (of ANY app: in such a run no app has a view whose bar says "not
-    /// live"), AND NOTHING IS OWED: no call to the host is open that
-    /// somebody other than a plugin's own clock owes an answer to
-    /// ([`Driver::owed`]), and no request waits in the broker for a plugin
-    /// or for a person's decision. Then nothing that is on its way brings
-    /// the command its answer: only a later moment passes the held on, and
-    /// the next command is that moment. So it does not wait for its
-    /// request's time: it is told at once that the app is not live, and
-    /// why ([`NOT_LIVE`]).
+    /// IT ENDS where a subscription is held THAT IS THE COMMAND'S OWN and
+    /// whose plugin still waits for it, AND NOTHING IS OWED: no call to
+    /// the host is open that somebody other than a plugin's own clock owes
+    /// an answer to ([`Driver::owed`]), and no request waits in the broker
+    /// for a plugin or for a person's decision. Then nothing that is on
+    /// its way brings the command its answer: only a later moment passes
+    /// the held on, and the next command is that moment. So it does not
+    /// wait for its request's time: it is told at once that the app is
+    /// not live, and why ([`NOT_LIVE`]).
+    ///
+    /// ITS OWN is a held subscription
+    ///   - that was made for the command's request: the call's root is
+    ///     that request ([`HostCall::root`]), whichever app's plugin made
+    ///     it; or
+    ///   - of the app the command was sent to, made for that request or
+    ///     of the plugin's own accord: the command's answer may wait for
+    ///     it either way.
+    /// ANOTHER APP'S HELD SUBSCRIPTION THAT WAS NOT MADE FOR THIS REQUEST
+    /// NEITHER ENDS THE COMMAND NOR IS NAMED IN ITS WORDS: the command
+    /// asked nothing of that app, and waits as it does where nothing is
+    /// held.
     ///
     /// WHILE SOMETHING IS OWED THE COMMAND WAITS, as before: a transaction
     /// that was pushed is never cut off, nor a read, a question, or a
@@ -5299,9 +5313,13 @@ impl Driver {
     ///
     /// NO CLOCK: the look is at what the driver and the broker hold.
     pub fn not_live(&mut self, root: u64) -> Option<String> {
+        // (The app the command was sent to.)
+        let command = self.command.as_ref().filter(|command| command.root == root);
+        let sent_to = command.map(|command| &command.app);
         let mut apps: Vec<&str> = Vec::new();
         for (id, (call, _)) in &self.held {
-            if self.broker.is_open(*id) && !apps.contains(&call.app.as_str()) {
+            let its_own = call.root == root || Some(&call.app) == sent_to;
+            if its_own && self.broker.is_open(*id) && !apps.contains(&call.app.as_str()) {
                 apps.push(&call.app);
             }
         }
@@ -5325,13 +5343,14 @@ impl Driver {
         Some(words)
     }
 
-    /// A COMMAND OF THIS RUN STANDS IN FOR A VIEW AND HAS ASKED ITS PLUGIN,
-    /// as the request `root` (what `Broker::request_as` gave): it waits
-    /// from now. (Whatever was kept for a command before it is gone: that
-    /// one's call ended, or was let go of.)
-    pub fn command_begins(&mut self, root: u64) {
+    /// A COMMAND OF THIS RUN STANDS IN FOR A VIEW AND HAS ASKED THE PLUGIN
+    /// OF `app`, as the request `root` (what `Broker::request_as` gave):
+    /// it waits from now. (Whatever was kept for a command before it is
+    /// gone: that one's call ended, or was let go of.)
+    pub fn command_begins(&mut self, root: u64, app: &str) {
         self.command = Some(Waits {
             root,
+            app: app.to_string(),
             sent: Vec::new(),
             applied: false,
         });

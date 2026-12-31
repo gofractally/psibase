@@ -204,10 +204,15 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   service that stands only where it was never sent: the request for its door failed.
   A COMMAND IN A VIEW'S PLACE (`psicl <app> <command>`, `psicl call`, a line of `psicl
   session`: `reflect::Plugin::call`) has no bar to say "not live" on. Where it waits for
-  its plugin, a subscription of any app's is held whose plugin still waits for it, and
+  its plugin, a subscription THAT IS ITS OWN is held whose plugin still waits for it, and
   NOTHING IS ON ITS WAY (`Driver::not_live`), it ends at once as failed, in fixed words:
   which apps' updates are on hold, that the command has no answer, and that the next
-  command asks again, not sooner than the wait. Where a transaction that command sent was
+  command asks again, not sooner than the wait. ITS OWN is a held subscription that was
+  made for the command's request (that request is at the root of its call, whichever app's
+  plugin made it), and one of the app the command was sent to (made for that request or of
+  the plugin's own accord). Another app's held subscription that was not made for the
+  command's request neither ends the command nor is named in its words: the command waits
+  as it does where nothing is held. Where a transaction that command sent was
   answered as applied, one more sentence says so. It does not wait for its request's time,
   and nothing is scheduled. ITS REQUEST IS WITHDRAWN BEFORE IT ENDS THERE, as a view's that
   the view lets go of: the broker keeps nothing of it, what still comes for it is dropped,
