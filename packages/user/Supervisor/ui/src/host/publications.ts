@@ -41,10 +41,12 @@
 // THE PERSON'S REMOVE HOLDS (`removed`, written by the dock's door when their press removed an app's row:
 // ./publish-roots.ts): the app's `app_publish` is answered `removed`, nothing is queued and nothing rides, FOR AS
 // LONG AS THE MARK IS THERE. It does not lapse; only the person's own press in their account's panel ("Publish
-// again") takes it away. THE STORE'S STEP TO VERSION 2 EMPTIES THE STORE (./storage-keys.ts `upgradeHostTables`), SO
-// A HOLD MADE BEFORE THAT STEP IS GONE WITH IT: the app can publish its row again from this device, and the person
-// presses Remove again to hold it. It is THIS DEVICE'S: another device of the account that never saw the removal
-// can publish the row again (a stated limit).
+// again") takes it away, and NO MARK THIS HOST WRITES IS WRITTEN OVER IT (`write`). THE STORE'S STEP TO VERSION 2
+// EMPTIES THE STORE (./storage-keys.ts `upgradeHostTables`), SO A HOLD MADE BEFORE THAT STEP IS GONE WITH IT: the
+// app can publish its row again from this device, and the person presses Remove again to hold it. It is THIS
+// DEVICE'S: another device of the account that never saw the removal can publish the row again (a stated limit).
+// A ROW THAT A TRANSACTION WAS GIVEN BEFORE THE MARK WAS WRITTEN STILL RIDES: `suffix` reads the app's mark at its
+// start, and where the directory then has no row for the app it writes no mark and so looks at none again.
 //
 // AN OLDER DIRECTORY (one without the create-only actions) does not answer `keysOf` either: they are one package.
 // The read fails, nothing is added, and it is not read again for a while. There is no other behaviour for it.
@@ -70,6 +72,11 @@ export type PublishKind = typeof KEY_PLAIN | typeof KEY_EXTENDED;
 export const MAX_ACTIONS = 64;
 /** How long what this device learnt is believed before the chain is read again. */
 export const MARK_FOR_MS = 24 * 60 * 60 * 1000;
+/**
+ * How often a mark's write is tried where the record was, by the time of the write, another than the one looked at
+ * (`write`): each try looks again. (The dock's door is the one other writer of these records, a press at a time.)
+ */
+const WRITE_TRIES = 3;
 /** How long the directory is left alone after it could not be read (an older service, a node that did not answer). */
 export const UNREAD_FOR_MS = 60 * 1000;
 /**
@@ -250,7 +257,7 @@ export type Suffix = { actions: Action[]; /** The account's older key roots ride
 const NOTHING: Suffix = { actions: [], account: false, carrier: "" };
 /**
  * A READ OF ONE OF THE DEVICE'S MARKS FAILED: the store's failure, with the store's words as its message. Made where
- * a mark is read (`markAt`) and nowhere else, so that whoever catches a failure can tell this one from any other,
+ * a mark is read (`kept`) and nowhere else, so that whoever catches a failure can tell this one from any other,
  * wherever in a call it came.
  */
 class MarkUnread extends Error {}
@@ -315,39 +322,73 @@ export class Publications<Page = unknown> {
     private mark(app: string): Promise<Mark | undefined> {
         return this.markAt(markKey(app));
     }
-    private setMark(app: string, mark: Mark | undefined): Promise<void> {
-        return this.setMarkAt(markKey(app), mark);
-    }
     /**
      * REJECTS WHERE THE READ FAILS (the store did not answer the read), in the store's words: A MARK WHOSE READ
      * FAILED IS NOT "NO MARK" (the row may be one the person removed). So `asked` fails as its call's failure,
      * keeping the wish (a wish queued before stays as it was; with none queued, this one is kept for the next read
      * of the app's mark: `unmet`), and `suffix` adds nothing and says nothing, whichever of its reads of a mark it
-     * was. THE FAILURE IS KNOWN AS A MARK'S READ (`MarkUnread`): every read of a mark for a publication is made here.
+     * was. THE FAILURE IS KNOWN AS A MARK'S READ (`MarkUnread`): every read of a mark for a publication is `kept`'s.
      * THAT IS SAID OF A READ THAT FAILS, AND OF NO OTHER MARK THAT COULD NOT BE MADE OUT: a record that the store
      * answered and that does not decode IS no mark (`readMark`, which says what follows).
      */
     private async markAt(key: Uint8Array): Promise<Mark | undefined> {
-        let kept: Uint8Array | null;
+        return markOf(await this.kept(key), this.deps.now());
+    }
+    /** The record kept under `key` as the store has it (null: none). Rejects as `markAt` says: this is the read it makes. */
+    private async kept(key: Uint8Array): Promise<Uint8Array | null> {
         try {
-            kept = await this.deps.tables.get(HOST_OWN_APP, MARKS_TABLE, key);
+            return await this.deps.tables.get(HOST_OWN_APP, MARKS_TABLE, key);
         } catch (e) {
             throw new MarkUnread(String((e as Error)?.message ?? e));
         }
-        return markOf(kept, this.deps.now());
     }
-    private async setMarkAt(key: Uint8Array, mark: Mark | undefined): Promise<void> {
-        try {
-            await this.deps.tables.apply(HOST_OWN_APP, [{ table: MARKS_TABLE, key, value: mark ? markBytes(mark) : null, check: false, expect: null }]);
-        } catch {
-            // (Not kept: the next transaction reads the row again.)
+    /**
+     * EVERY MARK THIS HOST WRITES IS WRITTEN HERE, AND NONE IS WRITTEN OVER THE PERSON'S REMOVAL (the record the
+     * dock's door writes, ./publish-roots-doors.ts `hold`; only that door's `release` takes it away).
+     * THE LOOK AND THE WRITE ARE ONE TRANSACTION OF THE STORE: the write carries, as its condition, the record that
+     * was looked at and was no removal (`check`, `expect`), and the store writes only where the record is still that
+     * one, byte for byte (./tables.ts `apply`). Where another record is there by then, nothing was written and the
+     * look is made again, `WRITE_TRIES` times at most.
+     * `looked`: the record as the caller has just read it (one read then serves both); not given: it is read here.
+     * ANSWERS `removed` where the record is a removal (nothing is written, and the caller answers as at a removal);
+     * `written`; or `unkept` (the store failed the write, or the record was another at every try: nothing is
+     * written, and the next transaction reads the row again).
+     * REJECTS as `markAt` does where a look of its own fails.
+     */
+    private async write(key: Uint8Array, mark: Mark, looked?: Uint8Array | null): Promise<"written" | "removed" | "unkept"> {
+        let record = looked === undefined ? await this.kept(key) : looked;
+        for (let tries = WRITE_TRIES; ; record = await this.kept(key)) {
+            if (isRemovedMark(record)) return "removed";
+            try {
+                if (await this.deps.tables.apply(HOST_OWN_APP, [{ table: MARKS_TABLE, key, value: markBytes(mark), check: true, expect: record }])) return "written";
+            } catch {
+                // (Not kept: the next transaction reads the row again.)
+                return "unkept";
+            }
+            if (--tries === 0) return "unkept";
         }
     }
 
-    /** The row holds this vault's key: marked, and said once (when this device learns it). */
-    private async same(app: string, kind: number, at: number): Promise<void> {
-        if ((await this.mark(app))?.what !== "same") this.deps.log?.(`publication: key-roots holds this device's key for ${app || "the account"}`);
-        await this.setMark(app, { what: "same", kind, at });
+    /**
+     * The row holds this vault's key: marked, and said once (when this device learns it). `removed`: the record is
+     * the person's removal, and nothing is written or said.
+     */
+    private async same(app: string, kind: number, at: number): Promise<"written" | "removed" | "unkept"> {
+        const record = await this.kept(markKey(app));
+        const how = await this.write(markKey(app), { what: "same", kind, at }, record);
+        if (how !== "removed" && markOf(record, this.deps.now())?.what !== "same") this.deps.log?.(`publication: key-roots holds this device's key for ${app || "the account"}`);
+        return how;
+    }
+    /**
+     * The row holds a key this vault does not make: marked, and told once (`known`: the mark is there and lasts, so
+     * nothing is written and nothing told again). `removed`: as for `same`.
+     */
+    private async another(app: string, at: number): Promise<"known" | "written" | "removed" | "unkept"> {
+        const record = await this.kept(markKey(app));
+        if (markOf(record, this.deps.now())?.what === "other") return "known";
+        const how = await this.write(markKey(app), { what: "other", at }, record);
+        if (how !== "removed") this.deps.other?.(app);
+        return how;
     }
 
     private async rows(app: string, atLeast?: number): Promise<RowsRead | undefined> {
@@ -382,10 +423,10 @@ export class Publications<Page = unknown> {
         const at = this.deps.now();
         if (heldIs(row.enc, mine.enc) && heldIs(row.sig, mine.sig)) {
             this.deps.log?.("publication: key-roots holds this device's older key roots for the account");
-            await this.setMarkAt(ROOTS_MARK_KEY, { what: "same", kind: 0, at });
+            await this.write(ROOTS_MARK_KEY, { what: "same", kind: 0, at });
         } else {
             this.deps.log?.("publication: key-roots holds older key roots this device's passkey does not make: nothing is added over them");
-            await this.setMarkAt(ROOTS_MARK_KEY, { what: "other", at });
+            await this.write(ROOTS_MARK_KEY, { what: "other", at });
         }
         return false;
     }
@@ -408,33 +449,30 @@ export class Publications<Page = unknown> {
     /**
      * What the rows are to this vault, written to the device's marks: the account's row, and (where `kind` says the
      * app asked for one) the app's. Answers what is still to be published. A row with another key is told once.
+     * `removed`: THE APP'S RECORD IS THE PERSON'S REMOVAL where its mark was to be written (the dock's door wrote it
+     * after this call read the app's mark as none). Nothing is written for the app and its queue is left as it is:
+     * the caller answers as it does where it reads the removal itself.
      */
-    private async settle(app: string, kind: PublishKind | undefined, rows: RowsRead, own: OwnKeys): Promise<{ account: boolean; key: "absent" | "same" | "other-kind" | "other" | "unasked" }> {
+    private async settle(app: string, kind: PublishKind | undefined, rows: RowsRead, own: OwnKeys): Promise<{ account: boolean; key: "absent" | "same" | "other-kind" | "other" | "unasked" | "removed" }> {
         const at = this.deps.now();
         let account = false;
         if (rows.firstContact === "") account = own.firstContact !== undefined;
         else if (heldIs(rows.firstContact, own.firstContact)) await this.same(ACCOUNT_MARK, 0, at);
-        else if ((await this.mark(ACCOUNT_MARK))?.what !== "other") {
-            await this.setMark(ACCOUNT_MARK, { what: "other", at });
-            this.deps.other?.("");
-        }
+        else await this.another(ACCOUNT_MARK, at);
         if (kind === undefined) return { account, key: "unasked" };
         if (rows.key === "") return { account, key: "absent" };
         const [mine, theOther] = kind === KEY_PLAIN ? [own.plain, own.extended] : [own.extended, own.plain];
         if (rows.kind === kind && heldIs(rows.key, mine)) {
-            await this.same(app, kind, at);
+            if ((await this.same(app, kind, at)) === "removed") return { account, key: "removed" };
             this.pending.delete(app);
             return { account, key: "same" };
         }
         if (rows.kind !== kind && (rows.kind === KEY_PLAIN || rows.kind === KEY_EXTENDED) && heldIs(rows.key, theOther)) {
-            await this.same(app, rows.kind, at);
+            if ((await this.same(app, rows.kind, at)) === "removed") return { account, key: "removed" };
             this.pending.delete(app);
             return { account, key: "other-kind" };
         }
-        if ((await this.mark(app))?.what !== "other") {
-            await this.setMark(app, { what: "other", at });
-            this.deps.other?.(app);
-        }
+        if ((await this.another(app, at)) === "removed") return { account, key: "removed" };
         this.pending.delete(app);
         return { account, key: "other" };
     }
@@ -521,6 +559,9 @@ export class Publications<Page = unknown> {
         // The directory could not be read: queued, and read again when the transaction comes.
         if (!rows) return this.pending.set(app, kind), PENDING;
         const { key } = await this.settle(app, kind, rows, own);
+        // THE PERSON REMOVED IT WHILE THIS CALL WAS ASKING THE VAULT AND THE DIRECTORY: answered as where the removal
+        // is read at the start, above.
+        if (key === "removed") return this.pending.delete(app), REMOVED;
         if (key === "same") return PUBLISHED;
         if (key === "other-kind") return OTHER_KIND;
         if (key === "other") return OTHER_PASSKEY;
@@ -614,6 +655,10 @@ export class Publications<Page = unknown> {
             const account = found.account && !accountMark;
             if (account) actions.push({ service: KEY_ROOTS_NUMBER, method: PUBLISH_ACCOUNT_METHOD, data: packPublishAccount(own.firstContact!) });
             const mine = kind === KEY_PLAIN ? own.plain : own.extended;
+            // (Only where the directory has no row for the app. WHERE THE PERSON REMOVED THE APP'S KEY SINCE THIS CALL
+            // READ ITS MARK, and the directory still held the row (`removed`): no row of the app's is added, as where
+            // the removal is read at the start, and the queued wish stays as a wish queued before a removal does.
+            // Where the directory has no row by then, no mark is written and none is looked at: the row is added.)
             const key = found.key === "absent" && mine !== undefined;
             if (key) actions.push({ service: KEY_ROOTS_NUMBER, method: PUBLISH_APP_KEY_METHOD, data: packPublishAppKey(accountNumber(app)!, kind!, mine!) });
             // What does not fit is left for the next transaction: the app's row first (it is what the app asked for),
@@ -688,7 +733,8 @@ export class Publications<Page = unknown> {
             const before = this.refused.get(key);
             if (before === undefined) return void this.refused.set(key, { skip: true });
             this.refused.delete(key);
-            await this.setMarkAt(key, { what: "failed", at });
+            // (Not over the person's removal, as every mark: `write`. A look that fails there writes nothing.)
+            await this.write(key, { what: "failed", at }).catch(() => undefined);
         };
         if (added.roots) await again(rootsFailedKey(added.carrier), "", ROOTS_MARK_KEY);
         if (added.account) await again(accountFailedKey(added.carrier), ACCOUNT_MARK);
