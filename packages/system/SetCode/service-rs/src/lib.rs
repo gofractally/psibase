@@ -563,8 +563,13 @@ pub mod service {
     // that has none. It is told last, after the row and the code itself
     // are written and the proof is emitted: the change may be of the code
     // of `accounts`, which this call then runs. A failure there fails the
-    // change whole. A chain that has no `accounts` (no code under that
-    // account) has nobody to tell.
+    // change whole. So does a change of code made WHILE AN ACTION OF
+    // `accounts` RUNS (one that `accounts` calls out for, as it asks an
+    // auth service, and that has an account's code set): `accounts` is not
+    // entered a second time while it runs (`Cannot reenter service`), and
+    // the call here is such an entry. Nothing of the change stays. A chain
+    // that has no `accounts` (no code under that account) has nobody to
+    // tell.
     fn tell_accounts(native: &KvHandle, service: AccountNumber) {
         if code_row(native, ACCOUNTS).is_some_and(|code| code.codeHash != NO_CODE) {
             psibase::services::accounts::Wrapper::call().codeChanged(service);
