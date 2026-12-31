@@ -96,7 +96,20 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   host's clock) and kept for a second since that answer, and only while no subscription
   call of the app's is held. The browser host looks at each head (at each one that is
   still followed when its turn comes), when such a one is let go of, and when one ends at
-  the socket (the app's newer subscription took its place, or the socket ended it). One
+  the socket (the app's newer subscription took its place, or the socket ended it). It
+  does NOT look where it ends a subscription for a reason of its own, of which there are
+  four, also not where that one was answered after the row and kept: the row and the count
+  are not ended there. Two of the four are counted on top of them, each as one more that
+  came to nothing, after which every next one of the app's is held: the node refuses one
+  (also one it had answered before), and the account names of an answer cannot be loaded.
+  Two count nothing and leave the row and the count as they were: an answer that the
+  query the host compiled cannot read, and the drop of every subscription at once where
+  what the host held of the chain is no longer true (the node's chain is another, or a
+  read is answered from far below the block the pages were shown). After these two,
+  whatever the row and the count held before is still held, also what the plugin
+  subscribes to again where it is among that; where they held nothing (a moment had
+  passed it on already, or there was no row and no count) it is asked of the node at
+  once. After all four the person's next moment after the wait passes on what is held. One
   that stood before says nothing of what came to nothing after it, neither by an update
   nor by an answer the node gives it again. So the wait is a least time, the count grows
   where the next one comes to nothing too, and a plugin that pauses and subscribes anew is

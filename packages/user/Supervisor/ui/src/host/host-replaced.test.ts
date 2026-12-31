@@ -57,14 +57,28 @@ const APP = "market";
 const OTHER = "tokens";
 /** A query text that cannot be made ready, where the host has a compiler (`made({ compiler: true })`). */
 const UNREADY = "{ unready }";
+/**
+ * A query text THE COMPILER MAKES A QUERY OF ITS OWN OF, where the host has one, and whose answers the compiler READS
+ * BACK for the plugin (pql.ts `Compiled`). Of the answer `OTHER_FIELDS` it says that it cannot read it (the service has
+ * other field definitions than the query was compiled for); the account names of the answer `NO_NAMES` cannot be
+ * loaded, which it says a turn later. Any other answer is read as it is.
+ */
+const READ_BACK = "{ markets makers }";
+const OTHER_FIELDS = "other fields";
+const NO_NAMES = "no names";
+const readBack = (reply: Uint8Array) => {
+    const answer = new TextDecoder().decode(reply);
+    if (answer === OTHER_FIELDS) return undefined;
+    return answer === NO_NAMES ? Promise.reject(new Error("the directory did not answer")) : reply;
+};
 
 /**
  * A host of alice with a clock and timers the test moves, an event socket that keeps what it is sent and says what
  * the test gives it, and pages that keep what they are sent. THE PLUGIN IS PLAYED: a test makes its host calls
  * (`call`, `dropped`), says what it does when a call of its is answered (`plugin.heard`), and has it answer a page's
  * live query (`shows`), which is how a plugin shows a page what it was told. `compiler`: the host has a compiler of
- * queries, which makes nothing of a text (it goes to the node as it is) and fails `UNREADY`; `compiled`: the texts
- * it was given. `head`: the node tells of a head. `clock`: the host's clock. `ticking`: from now the clock moves on
+ * queries, which makes nothing of a text (it goes to the node as it is), fails `UNREADY`, and makes a query of its
+ * own of `READ_BACK`, whose answers it reads back; `compiled`: the texts it was given. `head`: the node tells of a head. `clock`: the host's clock. `ticking`: from now the clock moves on
  * by so many ms AT EVERY READING the host makes of it (0, as it starts: it stands until the test moves it).
  * `readings`: how often the host has read the clock so far.
  */
@@ -97,7 +111,7 @@ const made = ({ compiler = false } = {}) => {
                       compile: async (_app: string, query: string) => {
                           compiled.push(query);
                           if (query === UNREADY) throw new Error("refused: the query could not be made ready");
-                          return undefined;
+                          return query === READ_BACK ? { body: new TextEncoder().encode(query), read: readBack } : undefined;
                       },
                       forget: () => undefined,
                       resetNames: () => undefined,
@@ -932,6 +946,84 @@ describe("what ends an app's record of subscriptions that came to nothing", () =
             { count: 1, short: 0, at: 1001, passed: false },
         ]);
     });
+
+    // THE HOST'S OWN ENDS THAT ASK NOTHING (host.ts: the node's refusal and an answer the compiled query cannot read,
+    // where the socket's answer is taken; the account names that could not be loaded, `next`; the drop of every
+    // subscription with the floors, `dropFloors`). Each ends a subscription that is followed WITHOUT ASKING IT WHETHER
+    // ITS APP'S RECORD IS OVER: also one that was answered after the record and kept, by which a head, a let-go or an
+    // end at the socket would have ended the record. TWO OF THEM COUNT: one more that came to nothing, the record
+    // made anew at that moment with its count one more. TWO COUNT NOTHING: the record stands as it was. EITHER WAY
+    // the record is there and has not been passed on, so what the plugin subscribes to again is held; and the
+    // person's next moment after the record's wait passes it on (2 s from a record of count 1, 4 s from one of
+    // count 2): nothing is left held that no moment lifts.
+    //
+    // THE ROAD: the plugin's query (`READ_BACK`; subscription 1) is sent and not answered yet; another cannot be made
+    // ready (THE RECORD, count 1, which holds every next one; the plugin does not ask that one again, so no call is
+    // held); 1 ms later the node answers the first, which stands for the kept time. Then the end comes. `wait`: from
+    // the end until the record's wait is over.
+    it.each([
+        [
+            "THE NODE REFUSES IT (403): one more that came to nothing, the record made anew with the count 2",
+            (h: Made) => h.said({ type: "result", sub: 1, block: 11, status: 403, body: new TextEncoder().encode("permission denied") }),
+            "refused: the node refused the query (403): permission denied",
+            { count: 2, short: 0, at: 1001, passed: false },
+            4000,
+        ],
+        [
+            "THE ACCOUNT NAMES OF A LATER ANSWER CANNOT BE LOADED: one more that came to nothing, the record made anew with the count 2",
+            (h: Made) => h.answers(1, 11, NO_NAMES),
+            "refused: the account names for this subscription could not be loaded",
+            { count: 2, short: 0, at: 1001, passed: false },
+            4000,
+        ],
+        [
+            "A LATER ANSWER THE COMPILED QUERY CANNOT READ: nothing is counted, the record stands as it was",
+            (h: Made) => h.answers(1, 11, OTHER_FIELDS),
+            "refused: the service has other field definitions than the query was compiled for: subscribe again",
+            { count: 1, short: 0, at: 0, passed: false },
+            999,
+        ],
+        [
+            "THE NODE'S CHAIN IS ANOTHER, and every subscription is dropped with the floors: nothing is counted, the record stands as it was",
+            (h: Made) => h.host.chainIs("beef"),
+            "reset: the node's chain is beef, not the one this page was following",
+            { count: 1, short: 0, at: 0, passed: false },
+            999,
+        ],
+    ] as const)(
+        "AN END OF THE HOST'S OWN ASKS NOTHING OF THE RECORD, also where it ends one that was answered after the record and kept. %s. The call is failed in the host's words; the same query asked again is held, neither made ready nor asked of the node; a moment 1 ms before the record's wait is over passes nothing on, and one at its end does",
+        async (_end, ends, words, after, wait) => {
+            const h = made({ compiler: true });
+            const view = await h.page();
+            const first = h.call("subscribe", ask(READ_BACK));
+            await h.up();
+            h.call("subscribe", ask(UNREADY));
+            await turns();
+            const at = h.clock();
+            await h.pass(1);
+            h.answers(1, 10, "the list");
+            await h.pass(KEPT_MS);
+            ends(h);
+            await turns();
+            const ended = [record(h, at), answersOf(h, first)];
+            const again = h.call("subscribe", ask(READ_BACK));
+            await turns();
+            const asksAgain = [held(h), h.compiled.length, h.asked()];
+            await h.pass(wait - 1);
+            h.host.pageFront(view.channel);
+            await turns();
+            const inside = [held(h), h.compiled.length, h.asked()];
+            await h.pass(1);
+            h.host.pageFront(view.channel);
+            await turns();
+            expect([ended, asksAgain, inside, [held(h), h.compiled.length, h.asked()]]).toEqual([
+                [after, ["the list", words]],
+                [[again], 2, [1]],
+                [[again], 2, [1]],
+                [[], 3, [1, 3]],
+            ]);
+        },
+    );
 
     // A LET-GO IS JUDGED BY ONE READING OF THE CLOCK (host.ts `letGo`): whether the one let go of ends the record,
     // whether it was kept, and when the record is made. Read once for each, the kept time could be over between two
