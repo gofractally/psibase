@@ -1290,7 +1290,8 @@ impl Driver {
     /// - not made: each plugin is told that the network no longer takes
     ///   the sign-in. The next refused read tries again. Where this
     ///   driver's event socket waited for it, and somebody is signed in,
-    ///   it is counted for the socket
+    ///   it is counted for the socket, ONCE FOR THE SIGN-IN however many
+    ///   subscriptions waited for it
     ///   ([`Driver::stopped_for_the_socket`]): a subscription begins no
     ///   further sign-in for it until a moment of the person's after the
     ///   wait.
@@ -1322,12 +1323,16 @@ impl Driver {
                     "{}: the sign-in the network no longer takes was not renewed: {why}",
                     self.user
                 ));
+                // ONE SIGN-IN THAT COULD NOT BE MADE IS COUNTED ONCE for the
+                // socket, however many subscriptions waited for it: each
+                // one that wanted the socket while it was made waits here.
+                // (Not a guest's connection: no key signs for a guest's
+                // token, and its road is as it was.)
+                let for_the_socket = waiting.iter().any(|(_, sent)| matches!(sent, Sent::Hello));
+                if for_the_socket && !self.user.is_empty() {
+                    self.sub_failed(super::THE_SOCKETS_SIGN_IN);
+                }
                 for (_, sent) in waiting {
-                    // (Not a guest's connection: no key signs for a
-                    // guest's token, and its road is as it was.)
-                    if matches!(sent, Sent::Hello) && !self.user.is_empty() {
-                        self.sub_failed(super::THE_SOCKETS_SIGN_IN);
-                    }
                     self.tell_not_taken(sent);
                 }
             }
@@ -6843,6 +6848,96 @@ mod tests {
                 named(&[OLD, "alices-renewed-1"])
             )
         );
+    }
+
+    /// As [`a_session_before_its_socket`], her key open, AT A NODE THAT
+    /// LISTENS ON A UNIX SOCKET in the test's home and binds no port
+    /// ([`such_a_node`]). The home is a short folder of the test's own (a
+    /// socket's path has a small bound), removed with it.
+    async fn a_session_at_a_socket_before_its_socket(
+        name: &str,
+        sign_in: SignIn,
+        takes: &Takes,
+    ) -> (Driver, Fake, OwnHome, Played, Sockets) {
+        let dir = format!("/tmp/psicl-ns-{}-{name}", std::process::id());
+        let dir = std::path::PathBuf::from(dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        let (mut driver, plugin, home) = a_driver_at(dir, false, "alice", "shop");
+        alice_can_sign(&mut driver, &home);
+        let record = the_users_record(&driver);
+        let socket = home.0.join("node");
+        let (mut node, mut played) =
+            such_a_node(Some(socket.as_path()), record, sign_in, takes.clone()).await;
+        node.token = driver.node.token.clone();
+        node.token.set(Some(OLD.to_string()));
+        driver.node = node;
+        the_home_says(&home, OLD, 4);
+        driver.note_session();
+        let sockets = the_sockets_are_played(&mut played, takes);
+        (driver, plugin, home, played, sockets)
+    }
+
+    /// THE DRIVER RUNS UNTIL `things` THINGS OF ITS OWN WAIT FOR A
+    /// SIGN-IN'S ANSWER: how many do then.
+    async fn wait_for_the_sign_in(driver: &mut Driver, things: usize) -> usize {
+        let end = Instant::now() + Duration::from_secs(60);
+        while driver.renewal.waiting.len() < things && Instant::now() < end {
+            driver.step(Duration::from_millis(50)).await;
+        }
+        driver.renewal.waiting.len()
+    }
+
+    /// ONE SIGN-IN THAT COULD NOT BE MADE IS COUNTED ONCE FOR THE SOCKET,
+    /// HOWEVER MANY SUBSCRIPTIONS WAITED FOR IT. The connection is closed
+    /// 4401, and the sign-in made for it is with the node, unanswered.
+    /// Meanwhile shop's plugin follows the chain's head and bank's plugin
+    /// subscribes: each wants the socket, waits for that same sign-in, and
+    /// begins no other. Then the node answers it with a failure of its
+    /// own. Shop's subscription and bank's are told that the network no
+    /// longer takes the sign-in, the record holds ONE, and THE WAIT IS THE
+    /// FIRST ONE: a moment two seconds on, and the next subscription to
+    /// the head begins the second sign-in. The node got one connection.
+    /// THE FAULT: the one sign-in counted for each subscription that
+    /// waited for it, so that the wait after it is a later, longer one.
+    #[tokio::test]
+    async fn a_sign_in_that_could_not_be_made_is_counted_once_however_many_subscriptions_waited() {
+        let takes = Takes::of(&[]);
+        let (mut driver, plugin, _home, mut played, node) =
+            a_session_at_a_socket_before_its_socket("counted-once", SignIn::Held, &takes).await;
+        subscribes(&mut driver, &plugin, "shop", 1);
+        let first = the_read_held_back(&mut driver, &mut played).await;
+        // Two more want the socket while that sign-in is made.
+        follows_the_head(&mut driver, &plugin, "shop", 2);
+        let bank = banks_plugin(&mut driver);
+        subscribes(&mut driver, &bank, "bank", 1);
+        let waiting = (wait_for_the_sign_in(&mut driver, 3).await, begun(&driver));
+        the_sign_in_fails(&mut driver, first).await;
+        let shops = told(&mut driver, &plugin, 1, 1, &played, &node, (1, 0)).await;
+        let banks = told(&mut driver, &bank, 1, 1, &played, &node, (1, 0)).await;
+        let counted = held_back(&driver, crate::driver::THE_SOCKETS_SIGN_IN);
+        // After the first wait: the second.
+        let second = a_moment_then_the_head(&mut driver, &plugin, 2000, 3);
+        // (The node holds that one too: it is answered, so that nothing
+        // of the test's is left waiting at its end.)
+        if second == 2 {
+            let last = the_read_held_back(&mut driver, &mut played).await;
+            the_sign_in_fails(&mut driver, last).await;
+        }
+        let ended = vec![Err(NOT_TAKEN.to_string())];
+        assert_eq!(
+            (waiting, shops, banks, counted, second, hellos(&node)),
+            ((3, 1), ended.clone(), ended, Some(1), 2, named(&[OLD]))
+        );
+    }
+
+    /// THE NAME THE SOCKET'S RECORD IS KEPT UNDER IS ONE NO APP CAN HAVE
+    /// (`psibase_broker::valid_app`): an app's own record is kept under
+    /// the app's name. THE FAULT: a name an app can have.
+    #[test]
+    fn the_sockets_record_is_kept_under_a_name_no_app_can_have() {
+        assert!(!psibase_broker::valid_app(
+            crate::driver::THE_SOCKETS_SIGN_IN
+        ));
     }
 
     /// THE MOMENT THAT ENDS THE STOP IS THE ONE THAT PASSES ON. The
