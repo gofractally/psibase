@@ -16,11 +16,12 @@
 
 use pcp::envelope::{Envelope, ERROR, HOST, OK};
 use pcp::page::{
-    cursor_of, key_out_of_bounds, ScanConnection, ScanEdge, ScanPage, ScanPageInfo, MAX_KEY,
-    MAX_PAGE,
+    cursor_of, key_out_of_bounds, name_out_of_bounds, value_out_of_bounds, ScanConnection,
+    ScanEdge, ScanPage, ScanPageInfo, MAX_KEY, MAX_PAGE, MAX_TABLE_NAME, MAX_VALUE, MAX_WRITES,
 };
 use pcp::rt::testing as host;
-use pcp::store::{Store, Write};
+use pcp::store::{writes_out_of_bounds, Store, Write};
+use pcp::table::Row;
 use pcp::{host as broker, interface, table, Batch, Connection, Page, Result, Table};
 use psibase_client_plugin as pcp;
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
@@ -61,6 +62,56 @@ pub struct Held {
 }
 table!(Held, transient, String, |row| row.name.clone());
 
+/// A row of a table whose NAME is one byte over the most a name may be,
+/// kept by the host; the same in the module's own memory; and a table
+/// whose name is exactly the most.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct OverNamed {
+    pub id: u32,
+}
+table!(OverNamed as "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn", persistent, u32, |row| row.id);
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct OverHeld {
+    pub id: u32,
+}
+table!(OverHeld as "hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh", transient, u32, |row| row.id);
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct MostNamed {
+    pub id: u32,
+}
+table!(MostNamed as "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm", persistent, u32, |row| row.id);
+
+/// A row as long as its `data` makes it, kept by the host; and the same
+/// in the module's own memory.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Big {
+    pub id: u32,
+    pub data: Vec<u8>,
+}
+table!(Big, persistent, u32, |row| row.id);
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct BigHeld {
+    pub id: u32,
+    pub data: Vec<u8>,
+}
+table!(BigHeld, transient, u32, |row| row.id);
+
+/// A row of a table in the module's own memory, to write many of.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Many {
+    pub id: u32,
+}
+table!(Many, transient, u32, |row| row.id);
+
+/// Which call of a table `over_named` and `over_held` make.
+const GET: u8 = 0;
+const PUT: u8 = 1;
+const ERASE: u8 = 2;
+const SCAN: u8 = 3;
+
 interface! {
     pub trait Api = "test" {
         fn kept(page: Page) -> Connection<Kept>;
@@ -74,6 +125,26 @@ interface! {
         fn hold(name: String) -> u32;
         fn held_by_keys(page: ScanPage) -> ScanConnection;
         fn held_after(name: String) -> ScanConnection;
+        fn over_named(call: u8) -> bool;
+        fn over_held(call: u8) -> bool;
+        fn most_named() -> bool;
+        fn keep_big(data: u32);
+        fn hold_big(data: u32) -> u32;
+        fn expect_big(data: u32) -> bool;
+        fn keep_many(count: u32) -> bool;
+        fn hold_many(count: u32) -> u32;
+    }
+}
+
+/// One of the four calls of a table, on a row of id 1: `true` when the
+/// table took it.
+async fn call_of<R: Row<Key = u32>>(call: u8, row: R) -> Result<bool> {
+    let table = Table::<R>::new();
+    match call {
+        GET => table.get(&1).await.map(|_| true),
+        PUT => table.put(&row).await.map(|()| true),
+        ERASE => table.erase(&1).await.map(|()| true),
+        _ => table.scan(ScanPage::first(1)).await.map(|_| true),
     }
 }
 
@@ -132,6 +203,53 @@ impl ApiHandler for Plugin {
             ..ScanPage::first(1)
         };
         Table::<Held>::new().scan(page).await
+    }
+    async fn over_named(&self, call: u8) -> Result<bool> {
+        call_of(call, OverNamed { id: 1 }).await
+    }
+    async fn over_held(&self, call: u8) -> Result<bool> {
+        call_of(call, OverHeld { id: 1 }).await
+    }
+    async fn most_named(&self) -> Result<bool> {
+        call_of(GET, MostNamed { id: 1 }).await
+    }
+    // The rows are made HERE, as long as asked: a row is its `data` and
+    // the 12 bytes that every row of this shape has around it.
+    async fn keep_big(&self, data: u32) -> Result<()> {
+        let data = vec![0x5a; data as usize];
+        Table::<Big>::new().put(&Big { id: 1, data }).await
+    }
+    async fn hold_big(&self, data: u32) -> Result<u32> {
+        let table = Table::<BigHeld>::new();
+        let data = vec![0x5a; data as usize];
+        let put = table.put(&BigHeld { id: 1, data }).await;
+        put.map(|()| table.len() as u32)
+    }
+    async fn expect_big(&self, data: u32) -> Result<bool> {
+        let expected = Big {
+            id: 1,
+            data: vec![0x5a; data as usize],
+        };
+        let row = Big {
+            id: 1,
+            data: vec![1],
+        };
+        Table::<Big>::new().put_if(&row, Some(&expected)).await
+    }
+    async fn keep_many(&self, count: u32) -> Result<bool> {
+        let mut batch = Batch::new();
+        for id in 0..count {
+            batch = batch.put(&Kept { id, count: 1 });
+        }
+        batch.commit().await
+    }
+    async fn hold_many(&self, count: u32) -> Result<u32> {
+        let mut batch = Batch::new();
+        for id in 0..count {
+            batch = batch.put(&Many { id });
+        }
+        let applied = batch.commit().await;
+        applied.map(|_| Table::<Many>::new().len() as u32)
     }
 }
 
@@ -1164,6 +1282,303 @@ fn a_longer_key_fails_before_anything_is_sent() {
     assert!(said.ends_with("pssz: BoundedList overflow"), "{said}");
 }
 
+const NAME_TOO_LONG: &str = "a table's name is at most 64 bytes";
+const VALUE_TOO_LONG: &str = "a table row's value is at most 8 MiB";
+const TOO_MANY_WRITES: &str = "one group of table writes holds at most 1024 writes";
+
+/// A write of one small row under `key` in the table `table`.
+fn write_in(table: &str, key: Vec<u8>) -> Write {
+    Write {
+        table: table.to_string(),
+        key,
+        value: Some(vec![1]),
+        check: false,
+        expect: None,
+    }
+}
+
+/// The one message a call left is the plugin's question to the host, by
+/// this method: so the library sent it.
+fn asked_the_host(sent: Envelope, method: &str) -> Envelope {
+    assert_eq!(
+        (sent.to.as_str(), sent.method.as_str()),
+        (HOST, method),
+        "{sent:?}"
+    );
+    sent
+}
+
+/// THE FAULT THIS CATCHES: a table's name of any length handed to a host
+/// (a get, a scan or a write names its table, and no type holds a name),
+/// or looked up or written by a store.
+#[test]
+fn a_tables_name_is_at_most_64_bytes() {
+    let (most, over) = ("m".repeat(MAX_TABLE_NAME), "n".repeat(MAX_TABLE_NAME + 1));
+    assert_eq!(name_out_of_bounds(""), None);
+    assert_eq!(name_out_of_bounds(&most), None);
+    let said = name_out_of_bounds(&over).expect("one byte too many");
+    assert_eq!(said, NAME_TOO_LONG);
+    // The words say the constant's figure.
+    assert!(said.contains(&format!("at most {MAX_TABLE_NAME} bytes")));
+    // The tables of this file that the calls below go to.
+    assert_eq!(<MostNamed as Row>::NAME, most);
+    assert_eq!(<OverNamed as Row>::NAME, over);
+    assert_eq!(<OverHeld as Row>::NAME.len(), MAX_TABLE_NAME + 1);
+
+    // A STORE: a row is written, read and paged under a name of the most
+    // bytes, and none of the three is done under one byte more.
+    let mut store = Store::default();
+    assert!(store.apply(&[write_in(&most, vec![1])]).unwrap());
+    assert_eq!(store.get(&most, &[1]).unwrap(), Some(vec![1]));
+    assert_eq!(
+        store.scan(&most, &ScanPage::first(1)).unwrap().edges.len(),
+        1
+    );
+    let before = store.clone();
+    let said = store.get(&over, &[1]).expect_err("a get");
+    assert_eq!(said.to_string(), NAME_TOO_LONG);
+    let said = store.scan(&over, &ScanPage::first(1)).expect_err("a scan");
+    assert_eq!(said.to_string(), NAME_TOO_LONG);
+    let group = [write_in(&most, vec![2]), write_in(&over, vec![1])];
+    assert_eq!(writes_out_of_bounds(&group), Some(NAME_TOO_LONG));
+    let said = store.apply(&group).expect_err("a group of writes");
+    assert_eq!(said.to_string(), NAME_TOO_LONG);
+    assert_eq!(store, before, "nothing of the group was written");
+
+    // A TABLE: under the most bytes the host is asked, by that name.
+    start();
+    let no_arguments = psio::to_pssz(&api::args::most_named {});
+    let asked = asked_the_host(ask(1, "most_named", no_arguments), "table_get");
+    let args: broker::api::args::table_get = psio::from_pssz(&asked.body).unwrap();
+    assert_eq!(args.table, most);
+    // One byte more: the one message is the refusal to the caller, for
+    // each call of a table, kept by the host or in the module's memory.
+    start();
+    let mut number = 10;
+    for method in ["over_named", "over_held"] {
+        for call in [GET, PUT, ERASE, SCAN] {
+            number += 1;
+            let said = refused(ask(number, method, psio::to_pssz(&(call,))));
+            assert_eq!(said, NAME_TOO_LONG, "{method} {call}");
+        }
+    }
+}
+
+/// THE FAULT THIS CATCHES: a write's members in another order, or a bound
+/// on its members that made its places narrower than 4 bytes: a host and
+/// a module built apart would read each other's writes wrongly. (The
+/// table's name has no bound on the type, so the places stay 4 wide
+/// whatever the key's and the values' bounds are.)
+#[test]
+fn a_write_packs_as_these_bytes() {
+    let put = Write {
+        table: "Kept".to_string(),
+        key: key(7),
+        value: Some(vec![1, 2]),
+        check: true,
+        expect: None,
+    };
+    assert_eq!(hex(&psio::to_pssz(&put)), hex(&bytes(WRITE_PUT)));
+    assert_eq!(psio::from_pssz::<Write>(&bytes(WRITE_PUT)).unwrap(), put);
+    let put_if = Write {
+        expect: Some(vec![9]),
+        ..put.clone()
+    };
+    assert_eq!(hex(&psio::to_pssz(&put_if)), hex(&bytes(WRITE_PUT_IF)));
+    assert_eq!(
+        psio::from_pssz::<Write>(&bytes(WRITE_PUT_IF)).unwrap(),
+        put_if
+    );
+    // An erasure that expects nothing ends with its `check`: the value is
+    // there as "none", the expected value is left out.
+    let erase = Write {
+        value: None,
+        check: false,
+        ..put.clone()
+    };
+    assert_eq!(hex(&psio::to_pssz(&erase)), hex(&bytes(WRITE_ERASE)));
+    assert_eq!(
+        psio::from_pssz::<Write>(&bytes(WRITE_ERASE)).unwrap(),
+        erase
+    );
+    // The body of `table_apply` is the list of them, each whole.
+    let body = psio::to_pssz(&broker::api::args::table_apply {
+        writes: vec![put, put_if],
+    });
+    assert!(body.ends_with(&[bytes(WRITE_PUT), bytes(WRITE_PUT_IF)].concat()));
+}
+
+/// 13 bytes of fixed part: where the name, the key and the value begin,
+/// and `check`. Then the name, the key, and the value behind the byte that
+/// says it is there. (`expect` is none and last: left out.)
+const WRITE_PUT: &str = "0d000000 0d000000 11000000 15000000 01 4b657074 00000007 01 0102";
+/// 17 bytes of fixed part: the same, and where the expected value begins.
+const WRITE_PUT_IF: &str =
+    "11000000 11000000 15000000 19000000 01 1c000000 4b657074 00000007 01 0102 01 09";
+/// The value is none: the byte that says so, and nothing after it.
+const WRITE_ERASE: &str = "0d000000 0d000000 11000000 15000000 00 4b657074 00000007 00";
+
+/// THE FAULT THIS CATCHES: a row of any length handed to a host in a
+/// write (as the row, or as the row a conditional write expects), or
+/// written by a store; or the bound put at another figure on the type
+/// than the constant.
+#[test]
+fn a_rows_value_is_at_most_eight_mebibytes() {
+    assert_eq!(MAX_VALUE, 8 << 20);
+    assert_eq!(
+        MAX_VALUE,
+        pcp::live::MAX_ITEM_BYTES,
+        "the crate's one 8 MiB"
+    );
+    let (most, over) = (vec![0x5au8; MAX_VALUE], vec![0x5au8; MAX_VALUE + 1]);
+    assert_eq!(value_out_of_bounds(&[]), None);
+    assert_eq!(value_out_of_bounds(&most), None);
+    let said = value_out_of_bounds(&over).expect("one byte too many");
+    assert_eq!(said, VALUE_TOO_LONG);
+    // The words say the constant's figure, in mebibytes.
+    assert!(said.contains(&format!("at most {} MiB", MAX_VALUE >> 20)));
+
+    // ON THE TYPE: a write with a value, or an expected value, of the
+    // most bytes is read back; one byte more is packed by the plain write,
+    // refused by the reader and refused by the write that looks.
+    let valued = |value: &[u8]| Write {
+        value: Some(value.to_vec()),
+        ..write_in("t", vec![1])
+    };
+    let expecting = |expect: &[u8]| Write {
+        check: true,
+        expect: Some(expect.to_vec()),
+        ..write_in("t", vec![1])
+    };
+    for (what, within, beyond) in [
+        ("a value", valued(&most), valued(&over)),
+        ("an expected value", expecting(&most), expecting(&over)),
+    ] {
+        assert_eq!(within.out_of_bounds(), None, "{what}");
+        let packed = psio::try_to_pssz(&within).expect(what);
+        assert!(
+            psio::from_pssz::<Write>(&packed).unwrap() == within,
+            "{what}"
+        );
+        assert_eq!(beyond.out_of_bounds(), Some(VALUE_TOO_LONG), "{what}");
+        let why = psio::from_pssz::<Write>(&psio::to_pssz(&beyond))
+            .expect_err(what)
+            .to_string();
+        assert_eq!(why, "pssz: BoundedList overflow", "{what}");
+        assert!(psio::try_to_pssz(&beyond).is_err(), "{what}");
+    }
+
+    // A STORE writes a row of the most bytes, and refuses a group with a
+    // longer row or a longer expected row in it, whole.
+    let mut store = Store::default();
+    assert!(store.apply(&[valued(&most)]).unwrap());
+    assert_eq!(
+        store.get("t", &[1]).unwrap().map(|row| row.len()),
+        Some(MAX_VALUE)
+    );
+    for beyond in [valued(&over), expecting(&over)] {
+        let group = [write_in("t", vec![2]), beyond];
+        let said = store.apply(&group).expect_err("a row too long");
+        assert_eq!(said.to_string(), VALUE_TOO_LONG);
+        assert_eq!(store.len("t"), 1, "nothing of the group was written");
+    }
+    drop((store, most, over));
+
+    // A TABLE: a row that packs to exactly the most bytes goes to the
+    // host; one byte more fails before anything is sent.
+    let around = psio::to_pssz(&Big::default()).len();
+    let data = |packed: usize| psio::to_pssz(&((packed - around) as u32,));
+    start();
+    let asked = asked_the_host(ask(1, "keep_big", data(MAX_VALUE)), "table_apply");
+    let args: broker::api::args::table_apply = psio::from_pssz(&asked.body).unwrap();
+    assert_eq!(args.writes[0].value.as_ref().map(Vec::len), Some(MAX_VALUE));
+    start();
+    let said = refused(ask(2, "keep_big", data(MAX_VALUE + 1)));
+    assert_eq!(said, VALUE_TOO_LONG);
+    // The row a conditional write expects is a row too.
+    let asked = asked_the_host(ask(3, "expect_big", data(MAX_VALUE)), "table_apply");
+    let args: broker::api::args::table_apply = psio::from_pssz(&asked.body).unwrap();
+    assert_eq!(
+        args.writes[0].expect.as_ref().map(Vec::len),
+        Some(MAX_VALUE)
+    );
+    start();
+    let said = refused(ask(4, "expect_big", data(MAX_VALUE + 1)));
+    assert_eq!(said, VALUE_TOO_LONG);
+    // A table in the module's own memory is held to the same rule: the
+    // longer row is refused and not kept, the row of the most bytes is.
+    let said = refused(ask(5, "hold_big", data(MAX_VALUE + 1)));
+    assert_eq!(said, VALUE_TOO_LONG);
+    host::request(__dispatcher, "test/view", 6, "hold_big", data(MAX_VALUE));
+    let sent = host::sent();
+    let reply = sent
+        .iter()
+        .find(|message| message.to == "test/view")
+        .expect("the answer to the put");
+    assert_eq!(reply.method, OK);
+    assert_eq!(psio::from_pssz::<u32>(&reply.body).unwrap(), 1);
+}
+
+/// THE FAULT THIS CATCHES: a group of any number of writes handed to a
+/// host in one `table_apply`, or applied by a store (what a host answers
+/// the call from). And the count taken for a rule of the module's own
+/// memory too: a plugin writes its whole picture of the chain to its
+/// transient tables in one group, which no host is handed.
+#[test]
+fn a_group_is_at_most_1024_writes() {
+    let group = |count: usize| -> Vec<Write> {
+        (0..count as u32).map(|id| write_in("t", key(id))).collect()
+    };
+    assert_eq!(writes_out_of_bounds(&[]), None);
+    assert_eq!(writes_out_of_bounds(&group(MAX_WRITES)), None);
+    let said = writes_out_of_bounds(&group(MAX_WRITES + 1)).expect("one too many");
+    assert_eq!(said, TOO_MANY_WRITES);
+    // The words say the constant's figure.
+    assert!(said.contains(&format!("at most {MAX_WRITES} writes")));
+
+    // A STORE applies a group of the most writes, and none of a group
+    // that is one longer.
+    let mut store = Store::default();
+    let said = store
+        .apply(&group(MAX_WRITES + 1))
+        .expect_err("one too many");
+    assert_eq!(said.to_string(), TOO_MANY_WRITES);
+    assert_eq!(store.len("t"), 0, "nothing of the group was written");
+    assert!(store.apply(&group(MAX_WRITES)).unwrap());
+    assert_eq!(store.len("t"), MAX_WRITES);
+
+    // A TABLE KEPT BY THE HOST: a batch of the most writes is one
+    // `table_apply`; one write more fails before anything is sent.
+    let count = |count: usize| psio::to_pssz(&(count as u32,));
+    start();
+    let asked = asked_the_host(ask(1, "keep_many", count(MAX_WRITES)), "table_apply");
+    let args: broker::api::args::table_apply = psio::from_pssz(&asked.body).unwrap();
+    assert_eq!(args.writes.len(), MAX_WRITES);
+    start();
+    let said = refused(ask(2, "keep_many", count(MAX_WRITES + 1)));
+    assert_eq!(said, TOO_MANY_WRITES);
+
+    // A TABLE IN THE MODULE'S OWN MEMORY IS NOT COUNTED: the same batch
+    // of one write more is applied, every row of it.
+    host::request(
+        __dispatcher,
+        "test/view",
+        3,
+        "hold_many",
+        count(MAX_WRITES + 1),
+    );
+    let sent = host::sent();
+    let reply = sent
+        .iter()
+        .find(|message| message.to == "test/view")
+        .expect("the answer to the batch");
+    assert_eq!(reply.method, OK);
+    assert_eq!(
+        psio::from_pssz::<u32>(&reply.body).unwrap() as usize,
+        MAX_WRITES + 1
+    );
+}
+
 // ---------------------------------------------------------------------
 // The file every side reads
 
@@ -1276,16 +1691,26 @@ fn connections() -> Vec<(&'static str, ScanConnection)> {
     ]
 }
 
-const ABOUT: &str = "The packed forms of a table read a page at a time by keys (psibase_client_plugin::page::ScanPage, ScanConnection; the host call table_scan). Every number is decimal digits in a string; every byte string is lower-case hex, and the empty string is the EMPTY byte string, which is a key like any other; null is none. bounds: the most bytes of a key (a bound of a scan, the key of a row, an end of a page, the key of a get or of a write) and the most rows of a page, whatever size is asked. pages: one ScanPage each (first, after, last, before; both bounds are left out of what is answered), as it packs alone (packed), and refused: null where a store answers it, else the fixed words it is refused in. A reader that unpacks by the types is refused a key that is too long before any words of this file: at the unpack. call: the whole body of table_scan for the table named, with the page named. connections: one ScanConnection each (the rows as bytes with their keys, whether rows lie after and before, the keys of the two ends, which are null where the page has no rows, and the block), as it packs (packed). WRITTEN BY rust/psibase_client_plugin/tests/table_scan.rs (UPDATE_VECTORS=1), which holds this file to its own cases; for the hosts' tests to read.";
+const ABOUT: &str = "The packed forms of a table read a page at a time by keys (psibase_client_plugin::page::ScanPage, ScanConnection; the host call table_scan). Every number is decimal digits in a string; every byte string is lower-case hex, and the empty string is the EMPTY byte string, which is a key like any other; null is none. bounds: the most bytes of a key (a bound of a scan, the key of a row, an end of a page, the key of a get or of a write), the most rows of a page, whatever size is asked, the most bytes of a table's name (in a get, a scan and each write), the most bytes of a row's value (in a write, and of the value a conditional write expects) and the most writes of one table_apply. refusals: the fixed words in which a host refuses a key, a table's name, a value or a group of writes that is over its most. pages: one ScanPage each (first, after, last, before; both bounds are left out of what is answered), as it packs alone (packed), and refused: null where a store answers it, else the fixed words it is refused in. A reader that unpacks by the types is refused a key that is too long before any words of this file: at the unpack. call: the whole body of table_scan for the table named, with the page named. connections: one ScanConnection each (the rows as bytes with their keys, whether rows lie after and before, the keys of the two ends, which are null where the page has no rows, and the block), as it packs (packed). WRITTEN BY rust/psibase_client_plugin/tests/table_scan.rs (UPDATE_VECTORS=1), which holds this file to its own cases; for the hosts' tests to read.";
 
 /// The whole file, as this crate's cases make it.
 fn file() -> String {
     let mut out = String::from("{\n");
     out += &format!(" \"about\": {},\n", quoted(ABOUT));
     out += &format!(
-        " \"bounds\": {{\"maxKey\": {}, \"maxPage\": {}}},\n",
+        " \"bounds\": {{\"maxKey\": {}, \"maxPage\": {}, \"maxTableName\": {}, \"maxValue\": {}, \"maxWrites\": {}}},\n",
         quoted(&MAX_KEY.to_string()),
-        quoted(&MAX_PAGE.to_string())
+        quoted(&MAX_PAGE.to_string()),
+        quoted(&MAX_TABLE_NAME.to_string()),
+        quoted(&MAX_VALUE.to_string()),
+        quoted(&MAX_WRITES.to_string())
+    );
+    out += &format!(
+        " \"refusals\": {{\"key\": {}, \"tableName\": {}, \"value\": {}, \"writes\": {}}},\n",
+        quoted(KEY_TOO_LONG),
+        quoted(NAME_TOO_LONG),
+        quoted(VALUE_TOO_LONG),
+        quoted(TOO_MANY_WRITES)
     );
     out += " \"pages\": [\n";
     let rows: Vec<String> = pages()

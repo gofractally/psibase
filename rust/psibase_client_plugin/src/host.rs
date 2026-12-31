@@ -552,12 +552,13 @@ crate::interface! {
         /// See [`shown`]. A host without it answers "no such method".
         fn shown() -> Stored;
         /// A row of one of the calling module's persistent tables. THE
-        /// KEY HAS NO TYPE THAT BOUNDS IT (it is an argument by itself).
-        /// A host that answers from [`crate::store::Store`] is held by
-        /// it: `Store::get` refuses a longer key. A host that keeps its
-        /// rows otherwise MUST CALL [`crate::page::key_out_of_bounds`]
-        /// on the key and refuse in its words. Use
-        /// [`crate::Table::get`], which does before it sends.
+        /// NAME AND THE KEY HAVE NO TYPE THAT BOUNDS THEM (each is an
+        /// argument by itself). A host that answers from
+        /// [`crate::store::Store`] is held by it: `Store::get` refuses a
+        /// longer name or key. A host that keeps its rows otherwise MUST
+        /// CALL [`crate::page::name_out_of_bounds`] and
+        /// [`crate::page::key_out_of_bounds`] and refuse in their words.
+        /// Use [`crate::Table::get`], which does before it sends.
         fn table_get(table: String, key: Vec<u8>) -> Option<Vec<u8>>;
         /// A page of one of the calling module's persistent tables, in
         /// key order: the rows after the key `after` or before the key
@@ -565,12 +566,18 @@ crate::interface! {
         /// KEYS ARE BYTES both ways: no cursor is text. (It replaced
         /// `table_range`, whose cursors were text: one way to read a
         /// table.) A key is at most [`crate::page::MAX_KEY`] bytes, held
-        /// on the types both ways. Use [`crate::Table::scan`], or
+        /// on the types both ways; the table's name is held as in
+        /// `table_get`. Use [`crate::Table::scan`], or
         /// [`crate::Table::range`] for text cursors.
         fn table_scan(table: String, page: ScanPage) -> ScanConnection;
         /// Writes of the calling module's persistent tables, applied
-        /// together or not at all. Each key is at most
-        /// [`crate::page::MAX_KEY`] bytes, held on [`Write`].
+        /// together or not at all: at most [`crate::page::MAX_WRITES`]
+        /// of them, each with a name, a key and values within their
+        /// mosts. The key and the values are held on [`Write`]; THE
+        /// COUNT AND THE NAMES HAVE NO TYPE THAT BOUNDS THEM. A host on
+        /// [`crate::store::Store`] is held by `Store::apply`; any other
+        /// MUST CALL [`crate::store::writes_out_of_bounds`] and refuse
+        /// in its words. Use [`crate::Table`] or [`crate::Batch`].
         fn table_apply(writes: Vec<Write>) -> bool;
         // ---- the user's own files (see [`pick_files`]); a host without
         // them answers "no such method" ----

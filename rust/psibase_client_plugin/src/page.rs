@@ -9,10 +9,66 @@ use std::ops::Bound;
 /// The most rows of one page, whatever is asked for.
 pub const MAX_PAGE: u32 = 100;
 
+// ---------------------------------------------------------------------
+// THE FOUR MOSTS OF A MODULE'S TABLE CALLS. Nothing a module hands a host
+// is without a bound; a table call hands over a table's name, a key, a
+// row's value and (in a group) a number of writes, and each has its most
+// here, with the function that says in fixed words when it is passed:
+//
+//   MAX_TABLE_NAME  64 bytes     name_out_of_bounds
+//   MAX_KEY         1024 bytes   key_out_of_bounds
+//   MAX_VALUE       8 MiB        value_out_of_bounds
+//   MAX_WRITES      1024 writes  crate::store::writes_out_of_bounds, which
+//                                holds a whole group: its count, and each
+//                                write's name, key, value and expected value
+//
+// WHO HOLDS THEM. `crate::Table` before anything is sent, and
+// `crate::store::Store` before anything is read or written, so a host
+// that answers `table_get`, `table_scan` and `table_apply` from a `Store`
+// refuses unasked. A host that keeps its rows otherwise calls the
+// functions, and refuses in their words. The name, the key and the value
+// are of a table of EITHER kind (a table that changes kind takes the same
+// rows). The count is of one `table_apply`, the host call: a group for a
+// transient table never leaves the module's own memory and is not counted.
+
+/// The most bytes of a table's NAME.
+pub const MAX_TABLE_NAME: usize = 64;
+
+/// Why a table's name is out of bounds, in fixed words; `None`: within
+/// it. No type carries a name's bound (it is an argument by itself in
+/// `table_get` and `table_scan`): this function is the rule.
+pub fn name_out_of_bounds(name: &str) -> Option<&'static str> {
+    // The words say MAX_TABLE_NAME's figure a second time: a test holds
+    // the two together (`a_tables_name_is_at_most_64_bytes`).
+    (name.len() > MAX_TABLE_NAME).then_some("a table's name is at most 64 bytes")
+}
+
+/// The most bytes of a table row's VALUE (the row as it packs), and of
+/// the value a conditional write expects: the crate's one 8 MiB, which is
+/// also the most a stream's item is ([`crate::live::MAX_ITEM_BYTES`]). It
+/// is that constant, named here beside the other three: not a second
+/// figure.
+///
+/// On [`crate::store::Write`] the two members carry
+/// `#[psio(max = 8388608)]` (the attribute takes a figure, not a name; a
+/// test holds it to this constant), so whoever unpacks a write is refused
+/// a longer value by psio.
+pub const MAX_VALUE: usize = crate::live::MAX_ITEM_BYTES;
+
+/// Why a row's value is out of bounds, in fixed words; `None`: within it.
+pub fn value_out_of_bounds(value: &[u8]) -> Option<&'static str> {
+    // The words say MAX_VALUE's figure a second time: a test holds the
+    // two together (`a_rows_value_is_at_most_eight_mebibytes`).
+    (value.len() > MAX_VALUE).then_some("a table row's value is at most 8 MiB")
+}
+
+/// The most writes of one `table_apply`: of one group handed to a host.
+/// No type carries it (the list is the call's argument by itself):
+/// [`crate::store::writes_out_of_bounds`] is the rule, over a whole group.
+pub const MAX_WRITES: usize = 1024;
+
 /// The most bytes of a table row's KEY, in a table of either kind. A key
-/// is what a row is found by and what a page is asked from, and nothing a
-/// module hands a host is without a bound: this is the key's. (A row's
-/// VALUE has no figure in this step.)
+/// is what a row is found by and what a page is asked from.
 ///
 /// WHERE IT IS HELD. On the types, wherever a key is a member: the two
 /// bounds of a [`ScanPage`], the key of a [`ScanEdge`], the two ends of a

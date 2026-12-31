@@ -5,7 +5,10 @@
 //! transient tables in one of these in linear memory, and a host keeps the
 //! persistent ones in one of these that it loads from and saves to a file.
 
-use crate::page::{key_out_of_bounds, window, ScanConnection, ScanEdge, ScanPage, ScanPageInfo};
+use crate::page::{
+    key_out_of_bounds, name_out_of_bounds, value_out_of_bounds, window, ScanConnection, ScanEdge,
+    ScanPage, ScanPageInfo, MAX_WRITES,
+};
 use crate::{Error, Result};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use std::collections::BTreeMap;
@@ -13,26 +16,62 @@ use std::collections::BTreeMap;
 /// One write of a group. `value: None` erases the row. With `check`, the
 /// group is applied only if the row is now exactly `expect` (`None`: absent).
 ///
-/// The key is at most [`crate::page::MAX_KEY`] bytes, held on the type: a
-/// host that unpacks a group is refused a longer one. (The record's bytes
-/// are as they were: `value` has no bound, so its places stay 4 wide.)
+/// The key is at most [`crate::page::MAX_KEY`] bytes, and the value and
+/// the expected value each at most [`crate::page::MAX_VALUE`], held on the
+/// type: a host that unpacks a group is refused a longer one. The table's
+/// name is at most [`crate::page::MAX_TABLE_NAME`] bytes, held by
+/// [`Write::out_of_bounds`] as it is in a get and in a scan, where the
+/// name is the call's argument by itself. (The record's bytes are as they
+/// were: the name has no bound on the type, and a value may be 8 MiB, so
+/// its places stay 4 wide.)
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Write {
     pub table: String,
     #[psio(max = 1024)]
     pub key: Vec<u8>,
+    #[psio(max = 8388608)]
     pub value: Option<Vec<u8>>,
     pub check: bool,
+    #[psio(max = 8388608)]
     pub expect: Option<Vec<u8>>,
 }
 
-/// THE STORE HOLDS A KEY'S BOUND ITSELF, in a read of one row, in a page
-/// and in a group of writes: a key over [`crate::page::MAX_KEY`] bytes is
-/// REFUSED in the rule's words ([`key_out_of_bounds`]), so a host that
-/// answers `table_get`, `table_scan` and `table_apply` from one of these
-/// refuses it without a check of its own to remember. A refusal is an
-/// `Err` and never "no row" or "the condition failed": a caller cannot
-/// take it for an answer.
+impl Write {
+    /// Why this write is out of bounds, in fixed words; `None`: within
+    /// them. Its table's name, its key, its value and the value it
+    /// expects, each by its own rule ([`crate::page`]).
+    pub fn out_of_bounds(&self) -> Option<&'static str> {
+        name_out_of_bounds(&self.table)
+            .or_else(|| key_out_of_bounds(&self.key))
+            .or_else(|| self.value.as_deref().and_then(value_out_of_bounds))
+            .or_else(|| self.expect.as_deref().and_then(value_out_of_bounds))
+    }
+}
+
+/// Why one group of writes (the argument of `table_apply`) is out of
+/// bounds, in fixed words; `None`: within them. At most
+/// [`MAX_WRITES`] writes, and every one of them within its own bounds
+/// ([`Write::out_of_bounds`]). THE ONE STATEMENT OF THE RULE: [`Store::apply`]
+/// holds a group to it before anything is written, [`crate::Table`] holds
+/// a group for a persistent table to it before anything is sent, and a
+/// host that keeps its rows otherwise calls it.
+pub fn writes_out_of_bounds(writes: &[Write]) -> Option<&'static str> {
+    if writes.len() > MAX_WRITES {
+        // The words say MAX_WRITES's figure a second time: a test holds
+        // the two together (`a_group_is_at_most_1024_writes`).
+        return Some("one group of table writes holds at most 1024 writes");
+    }
+    writes.iter().find_map(Write::out_of_bounds)
+}
+
+/// THE STORE HOLDS THE FOUR MOSTS OF A TABLE CALL ITSELF ([`crate::page`]):
+/// a table's name and a key in a read of one row, the name and the two
+/// bounds in a page, and a whole group of writes
+/// ([`writes_out_of_bounds`]). What is over one is REFUSED in that rule's
+/// words, so a host that answers `table_get`, `table_scan` and
+/// `table_apply` from one of these refuses without a check of its own to
+/// remember. A refusal is an `Err` and never "no row" or "the condition
+/// failed": a caller cannot take it for an answer.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack)]
 pub struct Store {
     pub tables: BTreeMap<String, BTreeMap<Vec<u8>, Vec<u8>>>,
@@ -44,9 +83,10 @@ fn held(words: Option<&'static str>) -> Result<()> {
 }
 
 impl Store {
-    /// The row under `key`; `None`: there is none. A key over its bound
-    /// is refused: it is not "no row".
+    /// The row under `key`; `None`: there is none. A name or a key over
+    /// its bound is refused: it is not "no row".
     pub fn get(&self, table: &str, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        held(name_out_of_bounds(table))?;
         held(key_out_of_bounds(key))?;
         Ok(self
             .tables
@@ -60,9 +100,11 @@ impl Store {
     /// transient table is read by: THE ONE WAY A TABLE'S PAGE IS READ. (A
     /// page by text cursors is this one, asked with the keys the texts
     /// stand for and handed on with [`ScanConnection::into_connection`].)
-    /// The two ends of a page with no rows are none.
+    /// The two ends of a page with no rows are none. A name or a bound
+    /// over its most is refused.
     pub fn scan(&self, table: &str, page: &ScanPage) -> Result<ScanConnection> {
         static EMPTY: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
+        held(name_out_of_bounds(table))?;
         let window = window(self.tables.get(table).unwrap_or(&EMPTY), page)?;
         let edges: Vec<_> = window
             .rows
@@ -85,13 +127,27 @@ impl Store {
     }
 
     /// Applies all of `writes`, or none: `false` if a checked row is not as
-    /// expected. A group with a key over its bound in ANY of its writes is
-    /// refused whole, before a condition is looked at and before anything
-    /// is written.
+    /// expected. A group out of its bounds ([`writes_out_of_bounds`]: too
+    /// many writes, or ANY write with a name, a key or a value over its
+    /// most) is refused whole, before a condition is looked at and before
+    /// anything is written.
     pub fn apply(&mut self, writes: &[Write]) -> Result<bool> {
+        held(writes_out_of_bounds(writes))?;
+        self.write(writes)
+    }
+
+    /// A group for a TRANSIENT table: the module's own memory, which no
+    /// `table_apply` carries, so the group is not counted. Every write is
+    /// held to its own bounds, as in [`Self::apply`].
+    pub(crate) fn apply_uncounted(&mut self, writes: &[Write]) -> Result<bool> {
         for write in writes {
-            held(key_out_of_bounds(&write.key))?;
+            held(write.out_of_bounds())?;
         }
+        self.write(writes)
+    }
+
+    /// The writes of a group that was looked at: all, or none.
+    fn write(&mut self, writes: &[Write]) -> Result<bool> {
         for write in writes {
             if write.check && self.get(&write.table, &write.key)? != write.expect {
                 return Ok(false);
