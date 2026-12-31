@@ -970,7 +970,7 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
             //   the write, or its cookie went and was written anew): the sentence a keep has where what is kept
             //   changed under it (keystore.ts `KEPT_MEANWHILE`).
             // WHERE THE KEY IS STILL KEPT HERE, OR THAT COULD NOT BE READ, neither sentence ends as above ("was not
-            // kept here", "nothing was written"): each begins as its state has it and goes on with what is so of
+            // kept here", "was not kept this time"): each begins as its state has it and goes on with what is so of
             // the key (`KEY_NOT_OUT`). Where the epoch reads, "Try again." ends it as it ends that state's other
             // sentence (`TRY_AGAIN`).
             const epochNow = epochs()[account];

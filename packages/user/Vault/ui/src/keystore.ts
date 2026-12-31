@@ -627,8 +627,14 @@ export const signAsAccount = async (account: string, digest: Uint8Array): Promis
 
 /** How the sentence of a keep begins where what is kept for its key changed while the key was being kept; what became of the key ends it. */
 export const KEPT_CHANGED = "What is kept for this key changed while the key was being kept";
-/** What a keep ends with where what is kept under the key's id was written or removed while the key was being sealed: these words may be shown. */
-export const KEPT_MEANWHILE = `${KEPT_CHANGED}, and nothing was written. Try again.`;
+/**
+ * What a keep ends with where its key was not kept by it, on each of its two roads. WHAT IS KEPT UNDER THE KEY'S ID
+ * WAS WRITTEN OR REMOVED WHILE THE KEY WAS BEING SEALED, and this keep wrote nothing (`keepSealed`). Or A KEY FILE'S
+ * KEY WAS WRITTEN AND TAKEN OUT AGAIN, its account's epoch being another number right after the write than it was
+ * before it (passkey/ops.ts `pk/keep-brought`). IT SPEAKS OF THIS KEEP ONLY ("this time"): not of whether anything was
+ * written, and not of a record another keep left under the same id. These words may be shown.
+ */
+export const KEPT_MEANWHILE = `${KEPT_CHANGED}, so the key was not kept this time. Try again.`;
 export class KeptMeanwhile extends Error {
     constructor() {
         super(KEPT_MEANWHILE);

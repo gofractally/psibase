@@ -580,7 +580,7 @@ describe("THE SIGN-IN PAGE'S SIGN-OUT IS UNDER WAY IN A FRAME THAT SHARES THE VA
 
 describe("A KEY FILE'S KEY IS KEPT FOR ALICE ONLY WHERE SHE WAS NOT SIGNED OUT WHILE IT WAS BEING KEPT (passkey/ops.ts `pk/keep-brought`). No unlock is behind that keep: it reads her epoch, keeps the key, and ASKS HER EPOCH AGAIN RIGHT AFTER ITS WRITE", () => {
     /** What a keep ends with where what is kept for its key changed while it was being kept (keystore.ts `KEPT_MEANWHILE`). */
-    const KEPT_MEANWHILE = "What is kept for this key changed while the key was being kept, and nothing was written. Try again.";
+    const KEPT_MEANWHILE = "What is kept for this key changed while the key was being kept, so the key was not kept this time. Try again.";
     /** The same state, where the key that was written is read to be there still; and where that could not be read. */
     const KEPT_MEANWHILE_STILL = "What is kept for this key changed while the key was being kept, and the key could not be taken out of this browser again: it is still kept here. Try again.";
     const KEPT_MEANWHILE_MAYBE = "What is kept for this key changed while the key was being kept, and it could not be read whether the key was taken out of this browser again: it may still be kept here. Try again.";
@@ -712,6 +712,12 @@ describe("A KEY FILE'S KEY IS KEPT FOR ALICE ONLY WHERE SHE WAS NOT SIGNED OUT W
         ]);
     });
 
+    it("THE KEY WAS WRITTEN AND TAKEN OUT AGAIN: she was signed out after the keep had read her epoch and before it wrote, and all of this place was closed. THE RECORD LAY UNDER THE KEY'S ID once the keep had written it, naming her at her epoch as it read before the keep, which her epoch had moved past, and is there no longer. The keep ends with the words THE KEY WAS NOT KEPT THIS TIME, which are so of that keep: the very sentence a keep has where it wrote nothing at all (what is kept under the key's id changed while the key was being sealed: kept-key-record.test.ts)", async () => {
+        const key = brought();
+        const { landed, ended, then, lay } = await broughtWith(signIn, key, () => signOut(elsewhere));
+        expect({ landed, then, lay, epochNow: jar.value(EPOCH), keys: keysIn(signIn), ended }).toEqual({ landed: true, then: 1, lay: { stamp: 1, stood: false }, epochNow: "2", keys: 0, ended: KEPT_MEANWHILE });
+    });
+
     it("HER EPOCH WAS READ BEFORE THE KEEP AND CANNOT BE READ RIGHT AFTER ITS WRITE (its cookie is gone): missing counts as behind, as it does for a kept key. NO RECORD IS UNDER THE KEY'S ID, the key store signs nothing with the key, and the keep fails with THE SENTENCE IT HAS WHERE HER EPOCH CANNOT BE READ AS IT BEGINS (asked here too, of a browser that keeps no cookie of the vault's): one sentence for that state", async () => {
         const frame = await sharingFrame();
         const key = brought();
@@ -730,7 +736,7 @@ describe("A KEY FILE'S KEY IS KEPT FOR ALICE ONLY WHERE SHE WAS NOT SIGNED OUT W
         expect({ landed, then, ended, keys: keysIn(own), signs: await signsWith(frame, key) }).toEqual({ landed: true, then: 5, ended: KEPT_MEANWHILE, keys: 0, signs: "no-key" });
     });
 
-    it("THE STORE FAILS WHERE THE KEY JUST WRITTEN IS TO BE TAKEN OUT AGAIN: the keep ends with a sentence that begins as where she was signed out meanwhile and SAYS THAT THE KEY IS STILL KEPT HERE, not with the store's words and not with \"nothing was written\", and what is warned of names the account and no key; the record that still lies there names her at her epoch as it read before the keep, which her epoch has moved past (keystore.ts `keptStands`). ASKED TO SIGN WITH THAT KEY THEN (`ks/sign`): IN A FRAME WHOSE STORAGE IS KEPT APART the key store signs nothing, and the record is there no longer. IN A FRAME THAT SHARES THE VAULT'S OWN STORAGE IT SIGNS, and the record stays; the first page of the vault that starts takes the record away (keystore.ts `forgetStaleKeys`), and nothing is signed with the key after that", async () => {
+    it("THE STORE FAILS WHERE THE KEY JUST WRITTEN IS TO BE TAKEN OUT AGAIN: the keep ends with a sentence that begins as where she was signed out meanwhile and SAYS THAT THE KEY IS STILL KEPT HERE, not with the store's words and not with \"the key was not kept this time\", and what is warned of names the account and no key; the record that still lies there names her at her epoch as it read before the keep, which her epoch has moved past (keystore.ts `keptStands`). ASKED TO SIGN WITH THAT KEY THEN (`ks/sign`): IN A FRAME WHOSE STORAGE IS KEPT APART the key store signs nothing, and the record is there no longer. IN A FRAME THAT SHARES THE VAULT'S OWN STORAGE IT SIGNS, and the record stays; the first page of the vault that starts takes the record away (keystore.ts `forgetStaleKeys`), and nothing is signed with the key after that", async () => {
         const warned = vi.spyOn(console, "warn").mockImplementation(() => undefined);
         const said: unknown[] = [];
         {
