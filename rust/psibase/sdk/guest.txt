@@ -1,0 +1,162 @@
+# The SDK: what a service or a plugin links, and what its tests link.
+#
+# A service links the part of this library that `--cfg psibase_sdk` leaves
+# in, with the crates named at the end. A test of a service runs it on a
+# chain inside the test's own wasm and links that part with the test chain:
+# `--cfg psibase_sdk --cfg psibase_sdk_tester`. This file is the statement
+# of both, one line a module, and tools/check-guest-sdk.py holds it to the
+# marks in src/lib.rs and src/services/mod.rs: a module that joins or
+# leaves without its line here fails the check, and so does a line with no
+# module.
+#
+# The first word says why the module is in:
+#
+#   sdk    on purpose: a call of the host, a type the host or the chain's
+#          records carry, or the interface of a service of the base chain.
+#   kept   could leave by the switch today, and stays for now because apps
+#          take it from here. It leaves when it has a home of its own.
+#   held   does not belong, and is in only because the files named after
+#          `<-` still name it. It leaves when those ties are cut.
+#   test   in the test part only (marked
+#          `#[cfg(any(not(psibase_sdk), psibase_sdk_tester))]`): the chain a
+#          test runs on and what that chain needs.
+#
+# A `less` line beside a module's own line names top-level items of the
+# module's file that are out of both parts: each is marked
+# `#[cfg(not(psibase_sdk))]` there, and nothing else in that file names a
+# switch.
+#
+# What is out of both (marked `#[cfg(not(psibase_sdk))]`): snapshot,
+# deployments, refusal, secret_text, wif; of the services nft, registry,
+# x_admin, x_keys; and the items of the `less` lines. cli, local_socket
+# and rpc were never in a wasm build.
+
+# --- the host, and what every service is built on
+sdk   native
+sdk   native_raw
+sdk   native_tables
+sdk   service
+sdk   service_entry
+sdk   table
+sdk   db
+sdk   to_key
+sdk   flags
+sdk   scan_result
+sdk   schema
+sdk   ui_events
+sdk   history_event
+sdk   index_event
+
+# --- types
+sdk   account_number
+sdk   method_number
+sdk   time
+sdk   block
+sdk   block_id
+sdk   transaction_tree
+sdk   merkle
+sdk   kv_merkle
+sdk   sha256
+sdk   crypto
+sdk   ip_text
+
+# --- keys, claims and who may act
+sdk   auth
+sdk   checkers
+sdk   claims
+sdk   verifier
+
+# --- a service that answers HTTP and queries; a plugin
+sdk   http
+sdk   graph_ql
+sdk   serve_http
+sdk   action_template
+sdk   web_services
+sdk   trust
+sdk   plugin_error
+
+# --- the file store's format (packages/user/Ipfs/core, taken by path)
+sdk   files_format
+
+# --- the services of the base chain
+sdk   services
+sdk   services::accounts
+sdk   services::auth_any
+sdk   services::auth_delegate
+sdk   services::auth_none
+sdk   services::auth_sig
+sdk   services::billing
+sdk   services::brotli_svc
+sdk   services::common_api
+sdk   services::cpu_limit
+sdk   services::credentials
+sdk   services::db
+sdk   services::dyn_ld
+sdk   services::events
+sdk   services::http_server
+sdk   services::ipfs
+sdk   services::merkle
+sdk   services::producers
+sdk   services::r_events
+sdk   services::r_ipfs
+sdk   services::setcode
+sdk   services::staged_tx
+sdk   services::token_types
+sdk   services::transact
+sdk   services::verify_bls
+sdk   services::verify_br1
+sdk   services::verify_k1
+sdk   services::verify_r1
+sdk   services::x_db
+
+# --- apps take these from here today
+kept  app_deploy
+kept  app_folder
+kept  app_profile
+kept  image_content_type
+kept  inclusion_proof
+kept  memo
+kept  services::appstore
+kept  services::auth_dyn
+kept  services::virtual_server
+
+# --- in by a tie that is still to be cut
+held  package                 <- schema.rs trace.rs depgraph.rs services/packages.rs
+held  depgraph                <- package.rs
+held  semver                  <- package.rs depgraph.rs
+held  site_files              <- package.rs
+held  actions                 <- package.rs
+held  trace                   <- package.rs
+held  package_handle          <- package.rs services/packages.rs services/token_types/content_id.rs
+held  services::tokens        <- schema.rs services/virtual_server.rs
+held  services::packages      <- package.rs
+held  services::sites         <- package.rs
+held  services::x_sites       <- package.rs
+
+# --- of Tokens only the value types are held: its actions are out
+less  services::tokens        label_of Service verify_schema issuer
+
+# --- the test part: the chain a test of a service runs on
+test  tester
+test  tester_raw
+test  boot
+test  transaction_builder
+test  block_store
+test  services::x_http
+test  services::x_packages
+
+# --- the crates of this tree a service links with the library, whole
+#     (every Cargo.toml and build.rs, and every file under a `src` folder)
+crate rust/psibase_service
+crate rust/psibase_macros
+crate rust/psibase_names
+crate rust/psibase_code
+crate rust/psibase_checker_list
+
+# --- named by the library, with no file of its own in the digest
+#     psio: the digest names the commit cmake/PsibaseDependencies.cmake
+#       gives external/psio
+#     psibase-rust-workspace-hack: build bookkeeping (cargo hakari); no code
+#       of its own, and what it asks of outside crates the lock file says
+outside psio
+outside psibase-rust-workspace-hack
