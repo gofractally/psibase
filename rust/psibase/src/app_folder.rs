@@ -450,6 +450,18 @@ fn write_members(
     out.push('}');
 }
 
+/// Mirror: `quoted` of rust/app-reader/src/manifest.rs, by which a build
+/// writes a text, and a member's name, in `psibase.json`
+/// (packages/user/Ipfs/APP.md, "`psibase.json`, byte for byte"). In a
+/// text a quote and a backslash have a backslash before them; a line
+/// break, a carriage return and a tab are `\n`, `\r` and `\t`; every
+/// other control character (U+0000 to U+001F, so U+0008 and U+000C too,
+/// and U+007F to U+009F), the separators U+2028 and U+2029, and a
+/// character that turns the reading order (U+061C, U+200E, U+200F,
+/// U+202A to U+202E, U+2066 to U+2069) are `\u` and four hex digits in
+/// lower case; every other character is written as it is, one beyond
+/// U+FFFF too. A stock JSON writer writes other bytes (`\b` and `\f`,
+/// and U+007F and up as they are), so a step is not measured by one.
 fn write_text(text: &str, out: &mut String) {
     out.push('"');
     for c in text.chars() {
@@ -459,11 +471,27 @@ fn write_text(text: &str, out: &mut String) {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if c.is_control() => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c if moves(c) => out.push_str(&format!("\\u{:04x}", c as u32)),
             c => out.push(c),
         }
     }
     out.push('"');
+}
+
+/// Mirror: `moves` of rust/app-reader/src/lib.rs: the characters that a
+/// build writes as their numbers.
+fn moves(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{061c}'
+                | '\u{200e}'
+                | '\u{200f}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2066}'..='\u{2069}'
+        )
 }
 
 impl AppManifest {
@@ -1155,6 +1183,16 @@ mod tests {
             refused(&with_steps(r##"{"service":"#ozfpdizuzqoya","method":"init"}"##)),
             "psibase.json: install: step 1 is sent to \"#ozfpdizuzqoya\", which is not an account name"
         );
+        // (no sub-account is written so: the reader of app.toml refuses a
+        // step to these as well, in words of its own)
+        for service in ["chat+", "chat+04"] {
+            assert_eq!(
+                refused(&with_steps(&format!(
+                    r#"{{"service":"{service}","method":"init"}}"#
+                ))),
+                format!("psibase.json: install: step 1 is sent to {service:?}, which is not an account name")
+            );
+        }
         // (the last is the `#` spelling of a method's number, which names
         // a method everywhere else)
         for method in ["", "bad name", "init()", "#kujdx34aymc3w"] {
@@ -1335,6 +1373,131 @@ mod tests {
                 too_long(built.len())
             );
         }
+    }
+
+    // Mirror: a file of the reader of app.toml, which the reader's own
+    // test holds it to writing, byte for byte
+    // (rust/app-reader/tests/install.rs,
+    // `a_step_at_the_most_is_written_as_the_file_beside_it`): one step of
+    // exactly MOST_STEP_BYTES bytes, its arguments MOST_NESTING deep by
+    // lists alone and by tables and lists in turn, its first text with
+    // one of each kind of character that a build writes in a way of its
+    // own. The test below holds parse to the same file, so the reader and
+    // parse cannot come to measure a step differently unseen. When it
+    // goes red, find which of the two changed its measure.
+    const AT_THE_MOST: &str = include_str!("../../app-reader/tests/step-at-the-most/psibase.json");
+
+    #[test]
+    fn the_readers_step_at_the_most_is_at_the_most_for_a_deploy() {
+        let manifest = AppManifest::parse(AT_THE_MOST).unwrap();
+        assert_eq!(manifest.install.len(), 1);
+
+        // Its bytes. What parse writes of the step, to count it, is what
+        // the reader wrote, from the opening brace to the closing one.
+        let step = AT_THE_MOST
+            .split_once("    \"install\": [\n        ")
+            .and_then(|(_, steps)| steps.strip_suffix("\n    ]\n}\n"))
+            .expect("the reader's file ends with its one step");
+        let built = step_as_built(&manifest.install[0]);
+        assert_eq!(built, step);
+        assert_eq!(built.len(), MOST_STEP_BYTES);
+        // One more byte is one too many.
+        let fill = "\"fill\": \"m";
+        assert_eq!(AT_THE_MOST.matches(fill).count(), 1);
+        let longer = AT_THE_MOST.replacen(fill, "\"fill\": \"mm", 1);
+        assert_eq!(longer.len(), AT_THE_MOST.len() + 1);
+        assert_eq!(
+            refused(&longer),
+            "psibase.json: install: step 1 comes to 4097 bytes as a build writes it, and a step is at most 4096"
+        );
+
+        // Its depth. The file is taken as it is, and with one more list
+        // inside either argument that goes deep it is refused: so each is
+        // MOST_NESTING deep as parse counts. (200 bytes are taken out of
+        // `fill` first, so that the step with one more list is not too
+        // long as well.)
+        let spare = format!("{fill}{}", "m".repeat(200));
+        assert_eq!(AT_THE_MOST.matches(&spare).count(), 1);
+        let shorter = AT_THE_MOST.replacen(&spare, fill, 1);
+        assert_eq!(shorter.len(), AT_THE_MOST.len() - 200);
+        AppManifest::parse(&shorter).unwrap();
+        for (innermost, argument) in [("\"x\"", "deep"), ("\"eight\"", "both")] {
+            assert_eq!(shorter.matches(innermost).count(), 1);
+            let deeper = shorter.replacen(innermost, &format!("[{innermost}]"), 1);
+            assert_eq!(deeper.len(), shorter.len() + 2);
+            assert_eq!(
+                refused(&deeper),
+                format!("psibase.json: install: step 1: arguments: {argument:?} holds lists and tables more than 8 deep")
+            );
+        }
+    }
+
+    #[test]
+    fn a_step_is_measured_with_each_character_as_a_build_writes_it() {
+        // What the reader's file (AT_THE_MOST) does not hold: such a
+        // character in a member's NAME; a line break and a carriage
+        // return; U+2029 and every character that turns the reading order
+        // but U+202E; and the three next to those (U+202F, U+2065,
+        // U+206A), which are written as they are.
+        let name = "k\u{200f}";
+        let text = "\u{61c}\u{200e}\u{200f}\u{2029}\u{202a}\u{202b}\u{202c}\u{202d}\u{202f}\u{2065}\u{2066}\u{2067}\u{2068}\u{2069}\u{206a}\n\r";
+        // The step as a build writes it, set down by hand in the layout of
+        // rust/app-reader/src/manifest.rs, a line of it to a line here.
+        let built = |fill: &str| {
+            format!(
+                concat!(
+                    "{{\n",
+                    "            \"service\": \"tokens\",\n",
+                    "            \"method\": \"init\",\n",
+                    "            \"arguments\": {{\n",
+                    "                \"k\\u200f\": \"\\u061c\\u200e\\u200f\\u2029\\u202a\\u202b\\u202c\\u202d\u{202f}\u{2065}\\u2066\\u2067\\u2068\\u2069\u{206a}\\n\\r\",\n",
+                    "                \"fill\": \"{fill}\"\n",
+                    "            }}\n",
+                    "        }}"
+                ),
+                fill = fill
+            )
+        };
+        // Its bytes beside the `m`s of `fill`, counted by hand:
+        //   `{` and the line's end                            1 + 1 =   2
+        //   12 spaces, `"service": "tokens",`, the end   12 + 20 + 1 =  33
+        //   12 spaces, `"method": "init",`, the end      12 + 17 + 1 =  30
+        //   12 spaces, `"arguments": {`, the end         12 + 14 + 1 =  27
+        //   16 spaces, the name, `: `, the text, `,`, the end
+        //                                 16 + 9 + 2 + 87 + 1 + 1 = 116
+        //     the name: 2 quotes, `k`, `\u200f`            2 + 1 + 6 =   9
+        //     the text: 2 quotes; 12 characters as their numbers, 6
+        //     bytes each; U+202F, U+2065 and U+206A as they are, 3 bytes
+        //     each; `\n` and `\r`, 2 bytes each       2 + 72 + 9 + 4 =  87
+        //   16 spaces, `"fill": ""`, the end             16 + 10 + 1 =  27
+        //   12 spaces, `}`, the end                       12 + 1 + 1 =  14
+        //   8 spaces, `}`                                      8 + 1 =   9
+        //                      2 + 33 + 30 + 27 + 116 + 27 + 14 + 9 = 258
+        const BESIDE_THE_FILL: usize = 258;
+        assert_eq!(built("").len(), BESIDE_THE_FILL);
+        let fits = "m".repeat(MOST_STEP_BYTES - BESIDE_THE_FILL);
+
+        // The file at hand has each of the characters as it is, as a
+        // stock JSON writer leaves it.
+        let at_hand = |fill: &str| {
+            with_steps(&format!(
+                r#"{{"service":"tokens","method":"init","arguments":{{"{name}":"{}","fill":"{fill}"}}}}"#,
+                text.replace('\n', "\\n").replace('\r', "\\r")
+            ))
+        };
+        let read = AppManifest::parse(&at_hand(&fits)).unwrap();
+        assert_eq!(read.install[0].arguments[name], text);
+        assert_eq!(step_as_built(&read.install[0]), built(&fits));
+        // What a build wrote is read back as the same step.
+        assert_eq!(
+            AppManifest::parse(&with_steps(&built(&fits))).unwrap(),
+            read
+        );
+        // One more byte is one too many, however the file spells the step.
+        let too_long = "psibase.json: install: step 1 comes to 4097 bytes as a build writes it, and a step is at most 4096";
+        let longer = format!("{fits}m");
+        assert_eq!(refused(&at_hand(&longer)), too_long);
+        assert_eq!(refused(&with_steps(&built(&longer))), too_long);
     }
 
     /// Lists and tables as deep as a step's arguments go, with an empty
