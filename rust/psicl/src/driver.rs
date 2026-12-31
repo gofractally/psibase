@@ -3865,8 +3865,11 @@ impl Driver {
             }
             // From the broker: a subscription its plugin let go of.
             psibase_broker::broker::CANCELLED => {
-                // (One that is HELD was not asked for, and now never is.)
-                self.held.remove(&id);
+                // (One that is HELD was not asked for, and now never is:
+                // what the renewal kept for it leaves with it.)
+                if self.held.remove(&id).is_some() {
+                    self.held_is_over(id);
+                }
                 let found = self
                     .subs
                     .iter()
@@ -4787,8 +4790,10 @@ impl Driver {
             let Some((call, door)) = self.held.remove(&id) else {
                 continue;
             };
-            // (Its asker may have ended meanwhile: nobody waits for it.)
+            // (Its asker may have ended meanwhile: nobody waits for it,
+            // and what the renewal kept for it leaves with it.)
             if !self.broker.is_open(id) {
+                self.held_is_over(id);
                 continue;
             }
             crate::dev_log(&format!("{app}: its held subscription is passed on"));

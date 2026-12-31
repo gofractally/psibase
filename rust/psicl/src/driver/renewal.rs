@@ -811,6 +811,15 @@ impl Driver {
         self.done(call.id, Err(why))
     }
 
+    /// A CALL THAT WAS HELD IS OVER WITHOUT BEING MADE: its plugin let go
+    /// of it, or its asker ended and a moment found it so
+    /// ([`Driver::pass_on`]). Nothing of it is with the node, so no answer
+    /// comes that would take what a send again kept for it ([`Again`]):
+    /// that leaves here, with the call.
+    pub(super) fn held_is_over(&mut self, call: u64) {
+        self.renewal.again.remove(&call);
+    }
+
     /// A PUSHED TRANSACTION HAS THE NODE'S ANSWER ([`Msg::Pushed`]).
     /// `carried`: the token the push went with.
     ///
@@ -9988,6 +9997,85 @@ mod tests {
                 1,
                 vec![asked(1, FIRST_GIVEN)]
             )
+        );
+    }
+
+    /// SHOP'S SUBSCRIPTION 1 IS HELD AFTER THE RENEWAL SENT IT AGAIN. Its
+    /// door is asked with the session's token, and the node holds the
+    /// answer back; a subscription of shop's comes to nothing; the node
+    /// refuses the door WITH ITS SIGN. The host signs in again and the
+    /// call is made again with the token given: it is held, and the
+    /// renewal keeps whose token it was sent again with ([`Again`]). The
+    /// driver runs until the call is held, OR UNTIL THE PLUGIN WAS TOLD
+    /// SOMETHING, OR THE NODE GOT MORE THAN one sign-in or one request for
+    /// a door: then it ends at once. How many calls are held then, and for
+    /// how many the renewal keeps something.
+    async fn held_after_it_was_sent_again(
+        driver: &mut Driver,
+        plugin: &Fake,
+        played: &mut Played,
+    ) -> (usize, usize) {
+        subscribes(driver, plugin, "shop", 1);
+        let door = the_read_held_back(driver, played).await;
+        driver.sub_failed("shop");
+        if let Some((door, _)) = door {
+            door.answered(says("401 Unauthorized", true, b"sign-in required"))
+                .await
+        }
+        let end = Instant::now() + Duration::from_secs(60);
+        while driver.held.is_empty()
+            && plugin.replies(1).is_empty()
+            && sign_ins(played) <= 1
+            && count(&played.lines, DOOR_LINE) <= 1
+            && Instant::now() < end
+        {
+            driver.step(Duration::from_millis(50)).await;
+        }
+        (driver.held.len(), driver.renewal.again.len())
+    }
+
+    /// WHAT THE RENEWAL KEPT FOR A HELD CALL LEAVES WITH THE CALL WHEN ITS
+    /// PLUGIN LETS GO OF IT. Shop's subscription is held after the renewal
+    /// sent it again ([`held_after_it_was_sent_again`]): one call is held,
+    /// and the renewal keeps something for one. The plugin lets go of the
+    /// subscription: nothing is held, and NOTHING IS KEPT for a call that
+    /// no answer will come for. THE FAULT: the held call dropped, and what
+    /// the renewal kept for it left behind.
+    #[tokio::test]
+    async fn what_the_renewal_kept_for_a_held_call_leaves_when_its_plugin_lets_go_of_it() {
+        let takes = Takes::of(&[OLD, GIVEN]);
+        takes.the_next_doors_go(&[Then::Held]);
+        let (mut driver, plugin, _home, mut played, _node) =
+            a_session_with_its_socket("kept-let-go", false, SignIn::Gives, &takes).await;
+        takes.now(&[GIVEN]);
+        let held = held_after_it_was_sent_again(&mut driver, &plugin, &mut played).await;
+        asks_host(&mut driver, &plugin, "shop", None, 0, CANCEL, &1u64);
+        assert_eq!(
+            (held, (driver.held.len(), driver.renewal.again.len())),
+            ((1, 1), (0, 0))
+        );
+    }
+
+    /// AND WHEN ITS ASKER ENDED. The same, and shop's plugin is started
+    /// again while the call is held: nobody waits for that call. A moment
+    /// of shop's after the wait finds it so: the call is not made, nothing
+    /// is held, and nothing is kept for it. THE FAULT: the call dropped at
+    /// that moment, and what the renewal kept for it left behind.
+    #[tokio::test]
+    async fn what_the_renewal_kept_for_a_held_call_leaves_when_its_asker_ended() {
+        let takes = Takes::of(&[OLD, GIVEN]);
+        takes.the_next_doors_go(&[Then::Held]);
+        let (mut driver, plugin, _home, mut played, _node) =
+            a_session_with_its_socket("kept-asker-ended", false, SignIn::Gives, &takes).await;
+        takes.now(&[GIVEN]);
+        let held = held_after_it_was_sent_again(&mut driver, &plugin, &mut played).await;
+        driver.broker.add_plugin("shop", Box::new(Fake::default()));
+        driver.settle();
+        driver.ahead_ms += 2000;
+        driver.moment("shop");
+        assert_eq!(
+            (held, (driver.held.len(), driver.renewal.again.len())),
+            ((1, 1), (0, 0))
         );
     }
 }
