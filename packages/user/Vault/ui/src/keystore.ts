@@ -37,6 +37,7 @@ import { isAppName, takeFor, takeOwnLogin } from "./transit";
 import { isAccountName } from "../../../../shared-ui/lib/account-form.ts";
 import { bytesToHex } from "@noble/hashes/utils";
 
+import { PsszError } from "../../../../../external/psio/js/src/pssz";
 import { fixedBytes, record, u8 } from "../../../../../external/psio/js/src/types";
 
 import { VaultError } from "./core";
@@ -125,24 +126,43 @@ const seal = async (key: CryptoKey, id: string, secret: PrivateKey): Promise<Pic
     }
 };
 
-/** The key a record holds. THROWS for a record that does not open: sealed under another key or another label, changed since, or holding anything but the record `seal` writes. It asks nothing of the store. */
-const unseal = async (key: CryptoKey, kept: Kept): Promise<PrivateKey> => {
-    const plain = new Uint8Array(
-        await crypto.subtle.decrypt(
-            { name: "AES-GCM", iv: kept.iv as BufferSource, additionalData: bound(kept.id) },
-            key,
-            kept.data as BufferSource,
-        ),
-    );
+/**
+ * The key a record holds, or what the record says of itself in a key's place. It asks nothing of the store.
+ *
+ * - `not-a-key`, in the two cases the record itself decides: THE BROWSER REFUSES TO OPEN IT (the `OperationError` of
+ *   `decrypt`: sealed under another key or another label, or changed since), or THE FORMAT'S READER REFUSES ITS PLAIN
+ *   DATA (a `PsszError` of the kind `bytes`: anything but the record `seal` writes).
+ * - `unknown-curve`: the record opens and reads, and names a curve this build does not know.
+ *
+ * WHATEVER ELSE IS THROWN, by the browser or by the reader, IS THE CALL'S OWN FAILURE: it is thrown on as it is.
+ */
+const unseal = async (key: CryptoKey, kept: Kept): Promise<PrivateKey | "not-a-key" | "unknown-curve"> => {
+    let plain: Uint8Array;
     try {
-        // (The secret that is read out is an array of its own, not a window onto `plain`: the wipe below leaves it whole.)
-        const { curve, secret } = KeptKey.decode(plain);
-        const named = curveNumbered(curve);
-        if (!named) {
-            secret.fill(0);
-            throw new Error("a kept key of a curve this vault does not know");
+        plain = new Uint8Array(
+            await crypto.subtle.decrypt(
+                { name: "AES-GCM", iv: kept.iv as BufferSource, additionalData: bound(kept.id) },
+                key,
+                kept.data as BufferSource,
+            ),
+        );
+    } catch (e) {
+        if ((e as { name?: unknown } | null)?.name === "OperationError") return "not-a-key";
+        throw e;
+    }
+    try {
+        let read: ReturnType<typeof KeptKey.decode>;
+        try {
+            // (The secret that is read out is an array of its own, not a window onto `plain`: the wipe below leaves it whole.)
+            read = KeptKey.decode(plain);
+        } catch (e) {
+            if (e instanceof PsszError && e.kind === "bytes") return "not-a-key";
+            throw e;
         }
-        return { curve: named, secret };
+        const named = curveNumbered(read.curve);
+        if (named) return { curve: named, secret: read.secret };
+        read.secret.fill(0);
+        return "unknown-curve";
     } finally {
         plain.fill(0);
     }
@@ -160,25 +180,24 @@ const originKey = async (): Promise<CryptoKey> => {
 };
 
 /**
- * A RECORD THAT DOES NOT OPEN IS NOT A KEY. THE ONE PLACE A KEPT RECORD IS OPENED: the key it holds (the caller wipes
- * it), or nothing where the record does not open (`unseal`). SUCH A RECORD IS REMOVED AT THAT MOMENT, and every
- * reader answers as it does where no key is kept: a record that can never be read would otherwise stand in the way
- * of every signature for its key, and what brings the key back is what brings back one that was never kept (the
- * account's passkey, the key file).
+ * THE ONE PLACE A KEPT RECORD IS OPENED: the key it holds (the caller wipes it), or nothing, and every reader then
+ * answers as it does where no key is kept. Nothing, in the two cases `unseal` names:
  *
- * ONLY WHAT THE RECORD ITSELF DECIDES COUNTS AS NOT OPENING. The origin's key is read from the store BEFORE the
- * opening, and the removal is the store's own: where the store fails, the failure is this call's, and nothing is
- * removed for it.
+ * - THE RECORD SAYS ITSELF THAT IT IS NO KEY (the browser refuses to open it, or the format's reader refuses its plain
+ *   data). IT IS REMOVED AT THAT MOMENT: a record that can never be read would otherwise stand in the way of every
+ *   signature for its key, and what brings the key back is what brings back one that was never kept (the account's
+ *   passkey, the key file).
+ * - THE RECORD OPENS AND READS, AND NAMES A CURVE THIS BUILD DOES NOT KNOW: IT STAYS IN THE STORE. A record that
+ *   another build of the vault wrote is not this build's to remove.
+ *
+ * WHATEVER ELSE IS THROWN IS THE CALL'S OWN FAILURE: it goes up as it is, and nothing is removed for it. So with the
+ * store: the origin's key is read from it before the opening, and the removal is the store's own.
  */
 const opened = async (kept: Kept): Promise<PrivateKey | undefined> => {
     const key = kept.key ?? (await originKey());
-    try {
-        return await unseal(key, kept);
-    } catch {
-        // (The opening is the browser's own cryptography and the format's reader over this one record and its key.)
-    }
-    await store.deleteRecord(kept.id);
-    return undefined;
+    const held = await unseal(key, kept);
+    if (held === "not-a-key") await store.deleteRecord(kept.id);
+    return typeof held === "string" ? undefined : held;
 };
 
 /** Whether `account`'s vault here was locked by its holder: there is one, and it is not unlocked. */
@@ -448,7 +467,7 @@ export const signingKeyForGrant = async (account: string, epochs: Epochs): Promi
         if (kept?.account !== account || kept.chain !== chain || !kept.key) continue;
         if (kept.epoch === undefined || !keptStands(kept.epoch, epochs[account])) return undefined;
         if (await lockedByHolder(account, chain)) return undefined;
-        // (A record that does not open is no key and is gone: `opened`.)
+        // (Nothing for a record that is no key, or of a curve this build does not know: `opened`.)
         const key = await opened(kept);
         if (key) return { key, keptAt: kept.epoch };
     }
@@ -478,7 +497,7 @@ export const signAsAccount = async (account: string, digest: Uint8Array): Promis
         const kept = await store.getRecord<Kept>(id);
         if (kept?.account !== account || kept.chain !== chain || !kept.key) continue;
         if (!kept.apart && (await lockedByHolder(account, chain))) return undefined;
-        // (A record that does not open is no key and is gone: `opened`.)
+        // (Nothing for a record that is no key, or of a curve this build does not know: `opened`.)
         const secret = await opened(kept);
         if (!secret) continue;
         try {
@@ -613,7 +632,8 @@ export const signWithKept = async (
             // (The record says which vault: nothing is asked of the network to sign.)
             if (kept?.account && kept.chain && !kept.apart && (await lockedByHolder(kept.account, kept.chain)))
                 throw new VaultError("locked", `${kept.account}'s vault is locked. Its passkey unlocks it.`, { account: kept.account });
-            // A RECORD THAT DOES NOT OPEN IS NO KEY AND IS GONE (`opened`): what follows is what follows where none is kept.
+            // A RECORD THAT IS NO KEY, OR OF A CURVE THIS BUILD DOES NOT KNOW, GIVES NOTHING (`opened`): what follows is
+            // what follows where none is kept.
             secret = kept && (await opened(kept));
             if (!secret && partition) {
                 // Under an app's pages, in a browser that keeps this
