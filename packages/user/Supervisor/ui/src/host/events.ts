@@ -467,9 +467,14 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
     // that was only listed, while nothing was open or a probe held it back, ends here `unsent`.
     // EVERY ONE IS TOLD, WHATEVER THE TELLING OF ANOTHER THROWS (whoever is told carries out its plugin's turn, which
     // can throw): the first throw is kept, and comes up once all were told. WHOEVER CALLS THIS DOES WHAT FOLLOWS THE
-    // ENDING IN A `finally`: it is done whatever comes up here, and the throw comes up after it. A STEP OF WHAT
-    // FOLLOWS THAT THROWS ITSELF (the state's telling, the holder's answer, the making of the next connection) is not
-    // carried past: its throw comes up in the kept one's place, and the rest of what follows is not done.
+    // ENDING IN A `finally`: it is done whatever comes up here, and the throw comes up after it. (The node's reset
+    // notice has nothing after the ending, and no `finally`.) THE STATE'S TELLING IS CARRIED PAST IN THE SAME WAY
+    // WHEREVER THE SOCKET DOES SOMETHING AFTER IT (a drop's retry, the next probe, the asking of the token's holder,
+    // the making of a connection, the telling of the listeners): whoever is told a state tells the pages, which can
+    // throw, and what comes after the telling stands in a `finally` of its own. Where an ending and a telling both
+    // throw, the later throw is the one that comes up. ANOTHER STEP OF WHAT FOLLOWS THAT THROWS ITSELF (the holder's
+    // answer, the making of the next connection) is not carried past: its throw comes up in the kept one's place,
+    // and the rest of what follows is not done.
     const endAll = (reason: string) => {
         const ending = [...wanted];
         wanted.clear();
@@ -525,8 +530,12 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
             try {
                 endAll(reason);
             } finally {
-                if (!told) on.state({ status: "not live", reason });
-                scheduleProbe();
+                try {
+                    if (!told) on.state({ status: "not live", reason });
+                } finally {
+                    // (Whatever the telling throws: with no probe scheduled, nothing asks this node by itself again.)
+                    scheduleProbe();
+                }
             }
             return;
         }
@@ -539,14 +548,18 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
             // (THE NEXT ATTEMPT AFTER A LOST CONNECTION IS SCHEDULED HERE AND NOWHERE ELSE: a subscribe only lists
             // then, and a moment asks only a node that said it has no place.)
             failures += 1;
-            on.state({ status: "stale", reason });
-            // (ONE RETRY AT A TIME: the one that is set makes the next attempt for this drop too.)
-            if (!retrying) {
-                retrying = true;
-                deps.setTimeout(() => {
-                    retrying = false;
-                    connect();
-                }, pause());
+            try {
+                on.state({ status: "stale", reason });
+            } finally {
+                // (Whatever the telling throws: with no retry set, nothing makes this connection again. ONE RETRY AT A
+                // TIME: the one that is set makes the next attempt for this drop too.)
+                if (!retrying) {
+                    retrying = true;
+                    deps.setTimeout(() => {
+                        retrying = false;
+                        connect();
+                    }, pause());
+                }
             }
         }
     };
@@ -569,18 +582,24 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
         try {
             endAll(SIGN_IN_REFUSED);
         } finally {
-            on.state({ status: "stale", reason: SIGN_IN_REFUSED });
-            // THE HOLDER IS TOLD, once for this close. (Noted first that the next connection is `reconnect`'s: the
-            // holder may know another token already, and say so from inside this call.)
-            tokenAwaited = true;
-            const asks = on.refused?.() === true;
-            // It has the token asked for: nothing is scheduled. (Or a connection was made, or the socket stopped,
-            // from inside that call: nothing is left to do either.) NOBODY ASKS FOR THE TOKEN NOW: the connection is
-            // made again after the pause of a drop.
-            if (!asks && tokenAwaited && !stopped) {
-                tokenAwaited = false;
-                failures += 1;
-                deps.setTimeout(connect, pause());
+            // (THE STATE FIRST, THEN THE HOLDER: the holder may make the next connection from inside its answer, and
+            // that one's "connecting" is the later word. The holder is asked whatever the telling throws: unasked,
+            // nothing notes that the next connection is `reconnect`'s, and a renewed sign-in connects nothing.)
+            try {
+                on.state({ status: "stale", reason: SIGN_IN_REFUSED });
+            } finally {
+                // THE HOLDER IS TOLD, once for this close. (Noted first that the next connection is `reconnect`'s:
+                // the holder may know another token already, and say so from inside this call.)
+                tokenAwaited = true;
+                const asks = on.refused?.() === true;
+                // It has the token asked for: nothing is scheduled. (Or a connection was made, or the socket
+                // stopped, from inside that call: nothing is left to do either.) NOBODY ASKS FOR THE TOKEN NOW: the
+                // connection is made again after the pause of a drop.
+                if (!asks && tokenAwaited && !stopped) {
+                    tokenAwaited = false;
+                    failures += 1;
+                    deps.setTimeout(connect, pause());
+                }
             }
         }
     };
@@ -654,30 +673,36 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
             return;
         }
         switch (message.type) {
-            case "subscribed":
+            case "subscribed": {
                 // THE NODE'S WORD THAT THIS SOCKET IS SUBSCRIBED: its answer to the listeners' filters (the block's
                 // among them), which are the first thing sent on every connection (`opened`). Only now is the state
                 // "live". A socket the node has no place for is told nothing of the kind: its queries are answered
                 // (`result`, below) and it is closed with 1013, so an answer says nothing of whether events will follow.
-                if (!live) {
+                const first = !live;
+                if (first) {
                     live = true;
                     failures = 0;
                     noPlace = undefined;
                     asked.clear();
                     // (A PROBE FOUND A PLACE: what is subscribed to is asked now, as at the opening of any other.)
                     if (probing) takeOver();
-                    on.state({ status: "live" });
                 }
-                // The FIRST of a connection answers its first request, which asked for the filters of the
-                // listeners there were then. (Every later change of what the socket receives is answered by one
-                // too: nothing is missed across those, and nothing is told.)
-                for (const each of [...listeners]) {
-                    if (!each.awaited) continue;
-                    each.awaited = false;
-                    each.hearing = true;
-                    each.listener.heard?.(message.block);
+                try {
+                    if (first) on.state({ status: "live" });
+                } finally {
+                    // The FIRST of a connection answers its first request, which asked for the filters of the
+                    // listeners there were then. (Every later change of what the socket receives is answered by one
+                    // too: nothing is missed across those, and nothing is told.) (Whatever the telling throws: a
+                    // listener that is told no block here counts as not heard on a connection that brings its events.)
+                    for (const each of [...listeners]) {
+                        if (!each.awaited) continue;
+                        each.awaited = false;
+                        each.hearing = true;
+                        each.listener.heard?.(message.block);
+                    }
                 }
                 return;
+            }
             case "result":
                 if (wanted.has(message.sub)) on.answer(message.sub, message.block, message.status, message.body);
                 return;
@@ -741,8 +766,17 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
         // (Nor where the node refused the page: the socket rests, whoever asks and whatever timer was set before.)
         if (stopped || rests) return;
         tokenAwaited = false;
-        // (An attempt at a node that said it has no place is no change of state: "not live" until it is subscribed or drops.)
-        if (!noPlace) on.state({ status: "connecting" });
+        try {
+            // (An attempt at a node that said it has no place is no change of state: "not live" until it is subscribed or drops.)
+            if (!noPlace) on.state({ status: "connecting" });
+        } finally {
+            // (Whatever the telling throws: whoever calls this has set nothing else that makes the connection.)
+            make(probe);
+        }
+    }
+
+    /** THE CONNECTION OF `connect` IS MADE: one taken from `prepare`, or a new one; where none can be made, that is a lost connection. */
+    function make(probe: boolean) {
         probing = probe;
         const ready = prepared;
         prepared = undefined;

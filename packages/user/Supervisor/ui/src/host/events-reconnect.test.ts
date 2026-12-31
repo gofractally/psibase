@@ -32,10 +32,11 @@ const setup = () => {
     /** Whether a connection can be made at all. */
     const network = { down: false };
     /**
-     * What whoever is told of an ended subscription does in the same turn; and what the holder answers where it is
-     * told that the node no longer takes the token (true: it has the token asked for again).
+     * What whoever is told of an ended subscription does in the same turn; what the holder answers where it is
+     * told that the node no longer takes the token (true: it has the token asked for again); and what whoever is
+     * told the socket's state does in the same turn.
      */
-    const then: { onEnded?: (sub: number) => void; onRefused?: () => boolean } = {};
+    const then: { onEnded?: (sub: number) => void; onRefused?: () => boolean; onState?: (state: SocketState) => void } = {};
     /** What the played bytes of a message stand for; bytes that stand for nothing are the node's word that the socket is subscribed. */
     const messages = new WeakMap<object, unknown>();
     const socket = createEventSocket(
@@ -65,7 +66,10 @@ const setup = () => {
             random: () => spread.value,
         },
         {
-            state: (s) => states.push(s),
+            state: (s) => {
+                states.push(s);
+                then.onState?.(s);
+            },
             head: () => undefined,
             answer: (sub, block) => void answers.push(`${sub} at ${block}`),
             events: () => undefined,
@@ -923,8 +927,10 @@ describe("a subscription whose sending throws", () => {
 
 // WHERE THE SUBSCRIPTIONS ARE ENDED TOGETHER (events.ts `endAll`, and each place that calls it), WHAT WHOEVER IS TOLD
 // OF ONE THROWS SKIPS NOTHING: the others are told, the socket does what it does after the ending, and the first
-// throw comes up after that. (Where a step of what the socket does after the ending throws itself, that throw comes
-// up in the first one's place and the rest of those steps is not done: no case here has such a step throw.)
+// throw comes up after that. (The state's telling, among what the socket does after the ending, is carried past in
+// the same way: the cases after these. Where another step of it throws itself, the holder's answer or the making of
+// the next connection, that throw comes up in the first one's place and the rest of those steps is not done: no case
+// here has such a step throw.)
 describe("whoever is told that a subscription ended throws", () => {
     const TRAP = "the plugin's module trapped";
     const DROPPED = "lost: the connection dropped (1006 )";
@@ -1011,5 +1017,94 @@ describe("whoever is told that a subscription ended throws", () => {
         };
         expect(() => s.say(s.made[0], { type: "reset", block: 5 })).toThrow("trap 1");
         expect(s.ended).toEqual([`1 ${RESET}`, `2 ${RESET}`, `3 ${RESET}`]);
+    });
+});
+
+// WHERE THE SOCKET TELLS ITS STATE AND DOES SOMETHING AFTER IT (events.ts: a drop's retry, the next probe, the asking
+// of the token's holder and the token's timer, the making of a connection, the telling of the host's own listeners),
+// WHAT WHOEVER IS TOLD THE STATE THROWS SKIPS NONE OF IT: it is done, and the throw comes up after.
+describe("whoever is told the socket's state throws", () => {
+    const TRAP = "a page's channel threw";
+
+    /** From here on, whoever is told that the state of `s` is `status` throws. */
+    const trap = (s: ReturnType<typeof setup>, status: SocketState["status"]) => {
+        s.then.onState = (state) => {
+            if (state.status === status) throw new Error(TRAP);
+        };
+    };
+    /** A subscription on a connection the node said is subscribed; from there on, whoever is told that the state is `status` throws. */
+    const told = (status: SocketState["status"]) => {
+        const s = setup();
+        s.socket.subscribe(1, "tokens", "{ q }");
+        s.live(s.made[0]);
+        trap(s, status);
+        return s;
+    };
+
+    it("at a lost connection: the retry is set all the same, with the pause after a first failure; the throw comes up", () => {
+        const s = told("stale");
+        expect(() => s.made[0].onclose!({ code: 1006 })).toThrow(TRAP);
+        expect(s.pauses()).toEqual([1000]);
+    });
+
+    it("at a lost connection, where whoever is told that the subscription ended throws too: the retry is set, and the throw that comes up is the later one, the state's", () => {
+        const s = told("stale");
+        s.then.onEnded = () => {
+            throw new Error("the plugin's module trapped");
+        };
+        expect(() => s.made[0].onclose!({ code: 1006 })).toThrow(TRAP);
+        expect(s.pauses()).toEqual([1000]);
+    });
+
+    it("at the node's close for having no place: the one probe is scheduled all the same; the throw comes up", () => {
+        const s = told("not live");
+        expect(() => s.made[0].onclose!(FULL)).toThrow(TRAP);
+        expect(s.pauses()).toEqual([PROBE]);
+    });
+
+    it("at the node's close for the token, where nobody has it asked for again: the holder is told ONCE all the same, and ONE timer is set; the throw comes up", () => {
+        const s = told("stale");
+        let asked = 0;
+        s.then.onRefused = () => {
+            asked += 1;
+            return false;
+        };
+        expect(() => s.made[0].onclose!({ code: CLOSE_TOKEN_ENDED })).toThrow(TRAP);
+        expect([asked, s.pauses()]).toEqual([1, [1000]]);
+    });
+
+    it("at the node's close for the token, where the holder renews the sign-in from inside its answer: the holder is asked all the same, AFTER the state was told (`stale` in the sign-in's words, then the `connecting` of the connection its answer makes), and no timer is set; the throw comes up", () => {
+        const s = told("stale");
+        s.then.onRefused = () => {
+            s.socket.reconnect("the sign-in was renewed");
+            return true;
+        };
+        expect(() => s.made[0].onclose!({ code: CLOSE_TOKEN_ENDED })).toThrow(TRAP);
+        expect([s.states.slice(-2), s.made.length, s.pauses()]).toEqual([[{ status: "stale", reason: SIGN_IN_REFUSED }, { status: "connecting" }], 2, []]);
+    });
+
+    it("at the attempt a drop's retry makes: the connection is made all the same; the throw comes up", () => {
+        const s = told("connecting");
+        s.made[0].onclose!({ code: 1006 });
+        expect(() => s.timers[0].run()).toThrow(TRAP);
+        expect(s.made.length).toBe(2);
+    });
+
+    it("at the attempt the token's timer makes, where nobody had the token asked for again: the connection is made all the same; the throw comes up", () => {
+        const s = told("connecting");
+        s.made[0].onclose!({ code: CLOSE_TOKEN_ENDED });
+        expect(() => s.timers[0].run()).toThrow(TRAP);
+        expect(s.made.length).toBe(2);
+    });
+
+    it("at the node's word that the connection is subscribed: the host's own listeners are told the block they are heard from all the same; the throw comes up", () => {
+        const s = setup();
+        const heard: (number | undefined)[] = [];
+        s.socket.register({ service: "files", bits: 1n, kinds: 1, event: () => undefined, heard: (block) => void heard.push(block) });
+        s.socket.start();
+        s.made[0].onopen!({});
+        trap(s, "live");
+        expect(() => s.say(s.made[0], { type: "subscribed", block: 7 })).toThrow(TRAP);
+        expect(heard).toEqual([7]);
     });
 });
