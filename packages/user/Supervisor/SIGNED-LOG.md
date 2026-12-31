@@ -213,6 +213,16 @@ that pushes and does not note fails that test.
 If the browser refuses the note (storage full or off), the push still goes. It is held in the
 page's memory and folded from there, so it is lost only if the page ends first.
 
+`noteSending` does one more thing, because it is the one place every push passes: in a frame
+that stands under Home it says to Home's page, at the top, that a transaction is handed to
+the network (`host/sent-word.ts`; what Home does with it: `DOCK-APPS.md`, section 15). The
+word holds its type, and `background: true` for a background send: nothing of the
+transaction, no app, no account. It is said once the bytes are known to be there and before
+the note is made, in a try of its own: a log that cannot be written does not keep the word
+back, and a word that cannot be posted stops neither the note nor the push. It is said for
+every `path`, the one action sent unsigned in a role (`pre-approved`) too: that goes out as
+the account acted as. A caller does nothing for it.
+
 ## For a page: reading
 
 ```ts

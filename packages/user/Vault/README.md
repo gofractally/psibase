@@ -265,8 +265,18 @@ openBytes`): `ks/seal { account, app, name, data }` gives the sealed bytes,
 `ks/open { account, app, name, sealed }` gives the bytes back. AES-256-GCM
 under the app's settings key (from P), with the network, the account, the
 app and the name as additional data: what was sealed for one app, account or
-name does not open for another, and what was changed does not open. At most
-256 KiB a call (settings, not files). Neither asks the person anything: a
+name does not open for another, and what was changed does not open. THE
+SEALED BYTES ARE ONE PACKED RECORD (`sealed-data.ts` `VaultEnvelope`, pssz: a
+version byte, 1; the nonce, 12 bytes; the ciphertext with its tag), the same
+bytes the terminal's vault writes (`rust/psibase_vault/src/sealing.rs`), so a
+block sealed by either opens in the other. There is one form and no reader
+of another. What is not that record (JSON text with the nonce and the
+ciphertext in hex, too) is refused as no sealed data. What is that record and
+does not open (it was sealed for another app, account or name, or it was
+changed) is refused in other words: not sealed for this app and account, or
+changed. At most 256 KiB a call (settings, not files); the name and the size
+are held to their rule before the app's key is made, so what is refused for
+either has no key made for it. Neither asks the person anything: a
 locked vault answers `locked`, and the caller goes on with its device copy
 and tries later (common-lib `settings.ts load`). The operation that returned
 the key to the host (`ks/settings-key`) is removed. WHO NAMES THE APP: only

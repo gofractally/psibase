@@ -19,8 +19,13 @@
 //!   settings key = K(P_S, 6, app u64le)           32 bytes, AES-256-GCM                     (derive.ts `settingsKey`)
 //!   run key      = K(P, 15, app u64le, module[32]) one module's records: `crate::sealed_run` (sealed/records.ts `sealedRunKey`)
 //!   bound data   = "psibase/vault/app-data/v1\n" || chain (64 hex) || ":" || account || "\n" || app || "\n" || name
-//!   sealed       = {"v":1,"alg":"A256GCM","nonce":"<24 hex>","data":"<hex of ciphertext || tag>"}      (pjson text)
+//!   sealed       = ONE PACKED RECORD, [`VaultEnvelope`] (pssz): version u8 = 1, nonce [12], ciphertext || tag
 //! ```
+//!
+//! THE SEALED FORM IS THAT RECORD AND NO OTHER (the browser's
+//! sealed-data.ts `VaultEnvelope`, the same members in the same order):
+//! the format library packs it and reads it on both sides, and no byte of
+//! it is placed by hand. What is not that record is refused whole.
 //!
 //! WHAT IT IS MADE FROM ([`VaultSecret`]): P, the vault secret from the
 //! passkey, which the sign-in through the browser hands a terminal's
@@ -32,13 +37,37 @@
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use hmac::{Hmac, Mac};
+use psio::pssz::{BoundedBytes, BoundedList};
 use psio::{PsszPack, PsszUnpack};
 use sha2::Sha256;
 
-/// The most that is sealed in one call: settings, not files (session.ts `MAX_SEAL`).
+/// The most that is sealed in one call: settings, not files (sealed-data.ts `MAX_SEAL`).
 pub const MAX_SEAL: usize = 256 * 1024;
-/// The most a sealed thing is: hex and the wrapping, a little over twice the bytes.
-pub const MAX_SEALED: usize = 2 * MAX_SEAL + 256;
+/// The one version of a sealed thing there is: AES-256-GCM, a nonce of
+/// 12 bytes, the tag of [`TAG`] bytes after the ciphertext.
+pub const VERSION: u8 = 1;
+/// The tag's size under version 1.
+pub const TAG: usize = 16;
+/// The most a sealed thing is: the largest [`VaultEnvelope`] (sealed-data.ts `MAX_SEALED`).
+pub const MAX_SEALED: usize = match psio::pssz::max_encoded_size::<VaultEnvelope>() {
+    Some(most) => most,
+    None => panic!("a sealed thing has a largest size"),
+};
+
+/// WHAT A SEALED THING IS: one packed record, the bytes the browser's
+/// vault writes (sealed-data.ts `VaultEnvelope`). What it is bound to (the
+/// network, the account, the app, the name) is not in it: [`DOMAIN`].
+#[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack)]
+pub struct VaultEnvelope {
+    /// [`VERSION`].
+    pub version: u8,
+    /// New for every sealing.
+    pub nonce: [u8; 12],
+    /// The ciphertext and its tag: at most [`MAX_SEAL`] + [`TAG`] bytes.
+    /// THE BOUND IS THE MEMBER'S TYPE, made of those two constants: the
+    /// format library holds a record to it as it writes and as it reads.
+    pub ciphertext: BoundedBytes<{ MAX_SEAL + TAG }>,
+}
 /// What begins the data a sealed thing is bound to.
 pub const DOMAIN: &str = "psibase/vault/app-data/v1";
 /// derive.ts `VAULT_SUITE`.
@@ -177,28 +206,8 @@ impl VaultSecret {
     }
 }
 
-/// The text a sealed thing is: pjson, written as the browser's vault
-/// writes it (`JSON.stringify` of these four members in this order).
-#[derive(serde::Serialize)]
-struct Sealed<'a> {
-    v: u8,
-    alg: &'a str,
-    nonce: String,
-    data: String,
-}
-
-const ALG: &str = "A256GCM";
-
 fn bound(chain: &[u8; 32], account: &str, app: &str, name: &str) -> Vec<u8> {
     format!("{DOMAIN}\n{}:{account}\n{app}\n{name}", crate::hex(chain)).into_bytes()
-}
-
-fn lower_hex(text: &str, pairs_at_least: usize) -> bool {
-    text.len() % 2 == 0
-        && text.len() >= 2 * pairs_at_least
-        && text
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// Whose data, checked: the account's name is the one these secrets are
@@ -238,7 +247,7 @@ pub fn seal(
         .try_into()
         .map_err(|_| bad("sealing takes 12 bytes of randomness"))?;
     let aad = bound(chain, account, &asked.app, &asked.name);
-    let data = secret
+    let ciphertext = secret
         .with_key(chain, held, app, |key| {
             Aes256Gcm::new(key.into()).encrypt(
                 Nonce::from_slice(&nonce),
@@ -249,13 +258,13 @@ pub fn seal(
             )
         })
         .map_err(|_| bad("it could not be sealed"))?;
-    serde_json::to_vec(&Sealed {
-        v: 1,
-        alg: ALG,
-        nonce: crate::hex(&nonce),
-        data: crate::hex(&data),
+    // (The checked write: a record its own reader would refuse is not answered.)
+    psio::try_to_pssz(&VaultEnvelope {
+        version: VERSION,
+        nonce,
+        ciphertext: BoundedList(ciphertext),
     })
-    .map_err(|e| bad(&e.to_string()))
+    .map_err(|_| bad("it could not be sealed"))
 }
 
 /// What [`seal`], or the browser's vault, sealed for `account` in
@@ -272,30 +281,22 @@ pub fn open(
     if asked.data.len() > MAX_SEALED {
         return Err(bad("more than is sealed at once"));
     }
+    // (In these words only: what the reader says of the bytes is not passed on.)
     let not_sealed = || bad("that is not sealed data of a vault's");
-    // (Read as the browser's vault reads it: the four members, whatever else is beside them.)
-    let file: serde_json::Value = serde_json::from_slice(&asked.data).map_err(|_| not_sealed())?;
-    let text = |member: &str| file.get(member).and_then(|value| value.as_str());
-    let (Some(nonce), Some(data)) = (text("nonce"), text("data")) else {
-        return Err(not_sealed());
-    };
-    if file.get("v").and_then(|v| v.as_f64()) != Some(1.0)
-        || text("alg") != Some(ALG)
-        || nonce.len() != 24
-        || !lower_hex(nonce, 12)
-        || !lower_hex(data, 1)
-    {
+    // (Read as the browser's vault reads it: the record and nothing beside it. A member more than its
+    // three is refused, not passed over.)
+    let sealed = psio::pssz::decode_strict::<psio::Pssz, VaultEnvelope>(&asked.data)
+        .map_err(|_| not_sealed())?;
+    if sealed.version != VERSION || sealed.ciphertext.len() < TAG {
         return Err(not_sealed());
     }
-    let nonce = crate::unhex(nonce).map_err(|_| not_sealed())?;
-    let data = crate::unhex(data).map_err(|_| not_sealed())?;
     let aad = bound(chain, account, &asked.app, &asked.name);
     secret
         .with_key(chain, held, app, |key| {
             Aes256Gcm::new(key.into()).decrypt(
-                Nonce::from_slice(&nonce),
+                Nonce::from_slice(&sealed.nonce),
                 Payload {
-                    msg: &data,
+                    msg: &sealed.ciphertext.0,
                     aad: &aad,
                 },
             )

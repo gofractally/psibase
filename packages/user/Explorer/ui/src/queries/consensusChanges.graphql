@@ -1,0 +1,3 @@
+query($before: Int, $maxBlocks: Int) {
+  consensusChanges(before: $before, maxBlocks: $maxBlocks) { changes { blockNum id time producer term commitNum kind previousTerm consensusState newConsensus { bft producers services { codeNum codeHash vmType vmVersion } wasmConfig { numExecutionMemories vmOptions { maxMutableGlobalBytes maxPages maxTableElements maxStackBytes } } } } scanned { first last hasOlder } }
+}

@@ -7,6 +7,14 @@
 //      HOSTS THEN HOLD A SESSION AS ONE is read from the browser's own cookies and written down: Home's, the
 //      wallet's and Profile's. Each is asked who it takes the browser for, and says ONE.
 //   3. ONE presses Home's "Sign out", in the account's menu. Home is nobody's, and the sign-in page asked nothing.
+//      WHAT IS IN TRANSIT AT THE VAULT'S HOST ENDS WITH IT (gofractally/psibase#3641; 3a and 3b, NOT RUN YET: written
+//      by reading). 3a, before the press: a note is left in transit at the vault's host, as the vault's frame in the
+//      sign-in page leaves one (which account was chosen for an app: no key), and the browser then holds the cookie
+//      of that slot. 3b, after it: the vault's host was asked to end its session; the cookie of the slot is gone
+//      long before its own two minutes are up, which only the node's answer to a request that carried it does (no
+//      script reads or writes that cookie), so the request left with the browser's cookies and was answered,
+//      whatever became of the frame that made it; and the slot gives nothing. OF A COOKIE OF A SLOT THE WALK READS
+//      THE NAME AND NEVER THE VALUE, there and in the request's own record.
 //   4. THE DECIDING STEP, for every host written down in 2, before any other page is opened:
 //        - the browser holds no session cookie for the host any more;
 //        - `GET /common/whoami` with the browser's cookies answers {"account":null};
@@ -269,6 +277,29 @@ context.on("response", async (response) => {
 });
 /** What has been asked and not answered for longer than `ms`: what a page that does not go on is waiting for. */
 const unanswered = (ms = 5000) => [...waiting.values()].filter((w) => Date.now() - w.since > ms).map((w) => `${Math.round((Date.now() - w.since) / 1000)} s: ${w.what}`);
+/** The cookies of the vault's host that hold what is in transit there, one for each slot. */
+const TRANSIT = "__Host-TRANSIT-";
+/** THE NAMES in a request's `Cookie` header. No value is kept: each is cut off as the header is read. */
+const cookieNames = (header) => (header ?? "").split(";").map((pair) => pair.split("=")[0].trim()).filter(Boolean);
+/**
+ * EACH REQUEST THAT ASKED THE VAULT'S HOST TO END ITS SESSION, as the browser's own record has it: the document that
+ * made it (`by`; null where the record names none), the names of the cookies it left with (`names`; null while, or
+ * where, the record gives no headers for it), and the status of its answer (`answered`; null while, or where, the
+ * record has none: the page that made the request may be gone by then). Neither of the last two is waited for here.
+ */
+const endsAsked = [];
+context.on("request", (r) => {
+    if (r.method() !== "POST" || r.url().split(/[?#]/)[0] !== `${origin("vault")}/common/end-session`) return;
+    const noted = { by: null, names: null, answered: null };
+    try {
+        noted.by = short(r.frame().url());
+    } catch {
+        // (No document is named for it.)
+    }
+    endsAsked.push(noted);
+    void r.allHeaders().then((headers) => void (noted.names = cookieNames(headers.cookie)), () => {});
+    void r.response().then((reply) => void (noted.answered = reply ? reply.status() : null), () => {});
+});
 let opened;
 const navs = [];
 const listen = (p) => {
@@ -412,6 +443,18 @@ const record = async () => {
         await tab.close().catch(() => {});
     }
 };
+/** Something asked of the vault's host as a script of its own asks: from a tab at an address of that host where it has no file. */
+const asVault = async (fn, arg) => {
+    const tab = await context.newPage();
+    try {
+        await tab.goto(`${origin("vault")}/assets/nothing-here`);
+        return await tab.evaluate(fn, arg);
+    } finally {
+        await tab.close().catch(() => {});
+    }
+};
+/** What is in transit at the vault's host, BY THE NAMES of the cookies of its slots: the walk reads no value of one. */
+const inTransit = async () => (await context.cookies(`${origin("vault")}/`)).map((cookie) => cookie.name).filter((name) => name.startsWith(TRANSIT));
 
 // ------------------------------------------------------------------ the sign-up, as a person takes it
 /** The vault's window, from the press that opens it to `done()`. */
@@ -631,6 +674,26 @@ if (REFUSE) {
     await finish();
 }
 
+// 3a AND 3b: WHAT IS IN TRANSIT AT THE VAULT'S HOST ENDS WITH THE SIGN-OUT (the header's point 3). The note is no key:
+// which account was chosen for an app, as the vault's frame in the sign-in page leaves it (Vault transit.ts, the slot
+// `chosen`). It is taken by the vault's own page that gives an app its keys and by nothing else (Vault
+// enter/chosen.ts), and no such page is opened between 3a and 3b. A SLOT'S COOKIE ENDS BY ITSELF two minutes after
+// it was left, so 3b holds only what it sees well inside that time. `noteLeft`: when the note was asked to be kept,
+// and where the browser's records stood then; null where 3a did not leave one.
+const NOTE = `${TRANSIT}chosen`;
+const NOTE_LASTS = 120000;
+let noteLeft = null;
+await step(`3a. before the sign-out a note is left in transit at the vault's host: the browser holds the cookie of its slot`, async () => {
+    const since = Date.now();
+    const note = Buffer.from(JSON.stringify({ v: 1, at: since, app: WALLET, account: ONE })).toString("base64url");
+    const kept = await asVault(async (value) => (await fetch("/common/transit/chosen", { method: "PUT", headers: { "Content-Type": "text/plain" }, body: value })).status, note);
+    check(kept === 204, `the vault's host did not keep the note: it answered ${kept}`);
+    const slots = await inTransit();
+    check(slots.includes(NOTE), `the vault's host kept the note, and the browser holds no cookie of its slot; of that host's slots it holds: ${slots.join(", ") || "none"}`);
+    noteLeft = { since, ends: endsAsked.length, navs: navs.length };
+    return `in transit: ${slots.join(", ")}`;
+}, { fatal: false });
+
 await step(`3. ${ONE} presses Home's "Sign out": Home is nobody's`, async () => {
     await press(page, "#me", "Home's bar, the account's menu");
     await pressMenuRow(page, '#panel-me.open [data-do="sign-out"] >> visible=true', "the account's menu");
@@ -648,8 +711,33 @@ await step(`3. ${ONE} presses Home's "Sign out": Home is nobody's`, async () => 
     return `Home: ${JSON.stringify(await homeState(page))}`;
 });
 
+// 3b. HELD: the vault's host was asked to end its session after the note was left; the cookie of the note's slot is
+// gone while the note's own time was far from up; and the slot gives nothing. TOLD, and not held: which document
+// asked, the status of each answer and the names of the slots' cookies each request left with, where the browser's
+// record has them (the frame that asked may be gone before its answer came, and not every browser's record names a
+// request's cookies); and the slots in transit afterwards (a page that starts after the sign-out may leave its own).
+await step(`3b. the vault's host was asked to end its session and the note in transit there is gone: the request left with the browser's cookies and was answered`, async () => {
+    check(noteLeft !== null, "no note was in transit before the sign-out (3a): nothing is held here");
+    const ends = () => endsAsked.slice(noteLeft.ends);
+    const slotsOf = (end) => (end.names ?? []).filter((name) => name.startsWith(TRANSIT));
+    const told = () =>
+        `asked ${ends().length} time(s)${ends().map((end) => `; by ${end.by ?? "a document the browser's record does not name"}, answered ${end.answered ?? "nothing the browser's record has"}, ${end.names === null ? "no headers in the browser's record" : `left with ${slotsOf(end).join(", ") || "no cookie of a slot the browser's record names"}`}`).join("")}; the window went ${navs.slice(noteLeft.navs).join(" > ") || "nowhere"}`;
+    let slots = await inTransit();
+    const gone = await until("the cookie of the note's slot gone", async () => !(slots = await inTransit()).includes(NOTE), 20000).catch(() => false);
+    const after = Date.now() - noteLeft.since;
+    // (The slot is asked whatever was seen, and only for the status of its answer: a note that was still there is
+    // taken by this, so none is left for the steps that follow.)
+    const left = await asVault(async () => (await fetch("/common/transit/chosen/take", { method: "POST" })).status);
+    check(gone, `the note is still in transit ${Math.round(after / 1000)} s after it was left (the browser holds: ${slots.join(", ")}; asked then, its slot answered ${left}); ${told()}`);
+    check(after < NOTE_LASTS - 30000, `the note's slot was looked at ${Math.round(after / 1000)} s after the note was left, and a slot's cookie ends by itself after ${NOTE_LASTS / 1000} s: that it is gone says nothing here; ${told()}`);
+    check(ends().length > 0, `the cookie of the note's slot is gone, and nothing asked the vault's host to end its session: ${told()}`);
+    check(left === 404, `the note's slot still gives something after the sign-out: the vault's host answered ${left}; ${told()}`);
+    return `gone ${Math.round(after / 1000)} s after the note was left; the note's slot answers ${left}; in transit now: ${slots.join(", ") || "nothing"}; ${told()}`;
+}, { fatal: false });
+
 // THE DECIDING STEP. Each line is one host and one thing held of it; all are said, and any one fails the walk.
-// (Nothing is opened meanwhile: a sign-in page, as it starts, ends what the sign-out left noted.)
+// (No page is opened meanwhile: a sign-in page, as it starts, ends what the sign-out left noted. 3b's tab is at an
+// address of the vault's host where it has no file, and shows no page.)
 for (const { app, token } of held) await ended("4", app, token);
 await step(`4. the sign-in pages' record says of no app that it is entered as ${ONE}, and lists ${ONE} as signed out`, async () => {
     const device = await record();

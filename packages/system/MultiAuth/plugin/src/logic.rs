@@ -413,7 +413,7 @@ pub fn invite_members_proposal(
 /// for a long name a number's text ("sendPreApproved"). They are the same method when the chain's number of
 /// both is the same, which is what is compared here. A name that is none of these is given back as it came.
 pub fn method_name(method: &str) -> String {
-    const KNOWN: [&str; 15] = [
+    const KNOWN: [&str; 16] = [
         "newAccount",
         "inviteMembers",
         "acceptInvite",
@@ -428,6 +428,7 @@ pub fn method_name(method: &str) -> String {
         "setDefiner",
         "refresh",
         "setAuthServ",
+        "claimOwner",
         "runAs",
     ];
     let number = MethodNumber::from(method);
@@ -449,7 +450,7 @@ pub fn is_control(actions: &[Act]) -> bool {
     // control list: begin
     const LIST: &[(&str, &[&str])] = &[
         ("auth-multi", &["setRecord", "setDefiner", "inviteMembers"]),
-        ("accounts", &["setAuthServ", "setActAs"]),
+        ("accounts", &["setAuthServ", "setActAs", "claimOwner"]),
         ("transact", &["runAs"]),
         ("auth-delg", &["setOwner"]),
         ("auth-sig", &["setKeys"]),

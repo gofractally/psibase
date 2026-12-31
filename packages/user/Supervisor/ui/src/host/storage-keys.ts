@@ -12,13 +12,27 @@
 //
 // WHAT IS KEPT (on the supervisor's origin):
 //   - `HOST_TABLES_DB` (IndexedDB): the client plugins' persistent tables.
-//     A row's key is [chain id, user, app, table, key]. They hold what a
+//     A row's key is [chain id, user, app, table, the key's bytes], and a
+//     row is its bytes. They hold what a
 //     plugin chose to keep on the device (which apps the user let read a
 //     profile, tokens the user watches, requests waiting for a decision,
 //     and the standing permissions the user gave: those are their plugin's
 //     rows and nothing else, the host keeps no record of one).
 //     No credential, no token and no key is in them: a plugin is never
 //     given one.
+//     THE HOST'S OWN MARKS OF PUBLISHED KEYS ARE KEPT THERE TOO, as the rows
+//     of table `published` (publications.ts) whose app part is
+//     `HOST_OWN_APP` (below): a name no account can have, so no app's
+//     table call names them. For an app, that its key was read as
+//     published, that another key is there, that an append failed, or that
+//     the person removed it. App names and times: no credential, no token,
+//     no key.
+//     THE DATABASE IS AT VERSION 2 (`HOST_TABLES_VERSION`). Version 1 kept
+//     keys and rows as hex text; nothing reads that form any more, and the
+//     step to version 2 (`upgradeHostTables`) empties the store. So with
+//     that step a device shows its plugins' tables empty once, and forgets
+//     its marks of published keys once: a person's removal of an app's key
+//     on that device is asked for again by pressing Remove.
 //   - `HOST_HABITS_DB` (IndexedDB): for [chain id, app], that the app's
 //     client plugin subscribed the last time it ran here (subscribed.ts):
 //     the host opens the event socket's connection ahead only then. A
@@ -61,6 +75,20 @@
 
 export const HOST_IDENTITY_KEY = "psibase.client-host.identity.v1";
 export const HOST_TABLES_DB = "psibase-client-plugin-tables";
+/** The version every opener of `HOST_TABLES_DB` asks for (tables.ts, and `removeRows` below). */
+export const HOST_TABLES_VERSION = 2;
+/** The one object store of `HOST_TABLES_DB`. */
+export const HOST_TABLES_ROWS = "rows";
+/**
+ * THE APP PART OF THE KEY OF EVERY ROW THE HOST KEEPS FOR ITSELF in `HOST_TABLES_DB` (its marks of published keys:
+ * publications.ts, publish-roots-doors.ts). IT IS NO ACCOUNT'S TEXT: not a name (no name has a parenthesis), not a
+ * numbered account (`name+n`) and not the text of a number (`#...`). A plugin's table call is filed under its app's
+ * name, and an app's name is an account's (a plugin of another name is never started), so the host's own rows are
+ * kept under a name no account can have, and no app's table call names them. Everything that keeps a row of the
+ * host's own in the table store reads this constant, and nothing writes its text a second time.
+ * (table-wire.test.ts holds it to "no account's text" with the reader of an account's text, not with a pattern.)
+ */
+export const HOST_OWN_APP = "(host)";
 export const HOST_HABITS_DB = "psibase-client-host-habits";
 export const HOST_HABITS_STORE = "subscribed";
 export const HOST_OUTSIDE_DB = "psibase-client-host-outside";
@@ -77,9 +105,22 @@ export const HOST_SIGNED_READERS = "readers";
 /** The start of the name of a transaction noted before its push and not yet a row: `<this><a random name>` (signed-log.ts). */
 export const HOST_SIGNED_PENDING_PREFIX = "psibase-client-host-signed-pending:";
 
-const ROWS = "rows";
+const ROWS = HOST_TABLES_ROWS;
 /** How long the removal of the database is waited for after its rows are gone. */
 const DELETE_WAIT_MS = 2000;
+
+/**
+ * WHAT EVERY OPENER OF `HOST_TABLES_DB` RUNS IN ITS `onupgradeneeded`, with the version the database had (`from`;
+ * 0: there was none). WHERE THE STORE LACKS it makes it: from nothing, and in a database of an older version that
+ * was made with no store (an open by the name alone, of a database that was not there, makes one). From version 1
+ * with its store it EMPTIES it, with one request and nothing else: that version's rows are hex text, which nothing
+ * reads any more (see WHAT IS KEPT above for what a device loses with them, once). It runs inside the open of a
+ * database every plugin's tables need, so it reads nothing and turns nothing.
+ */
+export const upgradeHostTables = (open: IDBOpenDBRequest, from: number) => {
+    if (!open.result.objectStoreNames.contains(ROWS)) open.result.createObjectStore(ROWS);
+    else if (from < 2) open.transaction!.objectStore(ROWS).clear();
+};
 
 // WHAT EACH REMOVER BELOW ANSWERS: `true`, WHAT IT REMOVES COULD NOT BE EMPTIED (said in the console as well, with
 // why); `false`, it is gone. None rejects, and each ends: what throws inside the browser's callback (a database of
@@ -93,9 +134,10 @@ const removeRows = (idb: IDBFactory) =>
             resolve(true);
         };
         try {
-            const open = idb.open(HOST_TABLES_DB, 1);
-            // Never made: there is nothing to remove, and it is made as the host makes it.
-            open.onupgradeneeded = () => open.result.createObjectStore(ROWS);
+            const open = idb.open(HOST_TABLES_DB, HOST_TABLES_VERSION);
+            // Never made: there is nothing to remove, and it is made as the host makes it. At an older version:
+            // it is brought to this one as the host brings it.
+            open.onupgradeneeded = (event) => upgradeHostTables(open, event.oldVersion);
             open.onerror = () => failed(open.error);
             open.onblocked = () => failed("blocked");
             open.onsuccess = () => {
@@ -104,7 +146,7 @@ const removeRows = (idb: IDBFactory) =>
                 db.onversionchange = () => db.close();
                 try {
                     const tx = db.transaction(ROWS, "readwrite");
-                    // (Every key: [chain id, user, app, table, key].)
+                    // (Every key: [chain id, user, app, table, the key's bytes].)
                     tx.objectStore(ROWS).clear();
                     tx.oncomplete = () => {
                         db.close();

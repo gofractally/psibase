@@ -100,10 +100,20 @@ export const K = (key: Uint8Array, what: string, scope: Scope, kind: number, ...
         ),
     );
 
+/**
+ * WHY `name` IS NO NAME OF A SUB-SEED MADE FROM V (`fixedSubSeed`, `erasableSubSeed`); nothing where it is one: 1 to
+ * `MAX_NAME` bytes. THE ONE RULE AND ITS ONE SENTENCE, for where a sub-seed is made (`named`) and for where a request
+ * that names one is read (answer.ts `refOf`).
+ */
+export const nameFault = (name: string): string | undefined => {
+    const length = utf8ToBytes(name).length;
+    return length === 0 || length > MAX_NAME ? `a sub-seed's name is 1 to ${MAX_NAME} bytes` : undefined;
+};
+
 const named = (name: string) => {
+    const fault = nameFault(name);
+    if (fault) throw new Error(fault);
     const bytes = utf8ToBytes(name);
-    if (bytes.length === 0 || bytes.length > MAX_NAME)
-        throw new Error(`a sub-seed's name is 1 to ${MAX_NAME} bytes`);
     return concatBytes(Uint8Array.of(bytes.length), bytes);
 };
 
@@ -146,14 +156,26 @@ export const settingsKey = (vs: Uint8Array, scope: Scope, service: string) =>
 
 // ---------------------------------------------------------------- suites
 
-export type Suite = "bip39-bip32-k1-v1" | "slip10-p256-v1";
+export const SUITES = ["bip39-bip32-k1-v1", "slip10-p256-v1"] as const;
+export type Suite = (typeof SUITES)[number];
+
+/** Why `suite` is neither of the two words; nothing where it is one. In the words a key's making has for it (core.ts). */
+export const suiteFault = (suite: unknown): string | undefined => ((SUITES as readonly unknown[]).includes(suite) ? undefined : `unsupported suite ${String(suite)}`);
+
+/**
+ * WHY `path` IS NO PATH; nothing where it is one: a list of at most `MAX_PATH` components, each a whole number from 0
+ * to 2^32 - 1. THE ONE RULE AND ITS SENTENCES, for where a key is derived (`checkPath`) and for where a request that
+ * names one is read (answer.ts `refOf`).
+ */
+export const pathFault = (path: unknown): string | undefined => {
+    if (!Array.isArray(path) || path.length > MAX_PATH) return `a path has at most ${MAX_PATH} components`;
+    for (const step of path) if (!Number.isInteger(step) || step < 0 || step > 0xffffffff) return "a path component is a 32-bit number";
+    return undefined;
+};
 
 const checkPath = (path: number[]) => {
-    if (!Array.isArray(path) || path.length > MAX_PATH)
-        throw new Error(`a path has at most ${MAX_PATH} components`);
-    for (const step of path)
-        if (!Number.isInteger(step) || step < 0 || step > 0xffffffff)
-            throw new Error("a path component is a 32-bit number");
+    const fault = pathFault(path);
+    if (fault) throw new Error(fault);
 };
 
 /** The 24 words a `bip39-bip32-k1-v1` sub-seed is. */

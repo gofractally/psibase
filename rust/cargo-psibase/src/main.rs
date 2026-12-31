@@ -606,16 +606,25 @@ fn read_built_tests(out_dir: &Path, package: &str) -> Result<BuiltTests, Error> 
     Ok(built)
 }
 
-/// One test module under psitest.
+/// One test module under psitest. The module keeps the code of the
+/// modules it boots and installs in a folder under `target_dir`, from one
+/// run to the next: it can neither make the folder nor reach one that is
+/// not named from the root.
 async fn run_test_module(
     args: &Args,
     opts: &TestCommand,
     module: &Path,
     index: &OsStr,
+    target_dir: &Path,
 ) -> Result<(), Error> {
     pretty_path("Running", module);
     let mut command = tokio::process::Command::new(&args.psitest);
     command.env("CARGO_PSIBASE_PACKAGE_PATH", index);
+    let code_store = target_dir.join("psibase-code-store");
+    match std::fs::create_dir_all(&code_store).and_then(|()| std::fs::canonicalize(&code_store)) {
+        Ok(folder) => command.env("CARGO_PSIBASE_CODE_STORE", folder),
+        Err(_) => command.env_remove("CARGO_PSIBASE_CODE_STORE"),
+    };
     command.arg(module);
     command.arg("--nocapture");
     if let Some(ref filter) = opts.test_filter {
@@ -651,7 +660,7 @@ async fn run_built_tests(
         for module in &package.tests {
             running
                 .push(async move {
-                    run_test_module(args, opts, module, package.index.as_os_str()).await
+                    run_test_module(args, opts, module, package.index.as_os_str(), target_dir).await
                 })
                 .await?
         }
@@ -2057,7 +2066,7 @@ async fn test(
                 if opts.no_run {
                     return Ok(());
                 }
-                run_test_module(args, opts, &p, &index_files[test.package_index]).await
+                run_test_module(args, opts, &p, &index_files[test.package_index], target_dir).await
             })
             .await?
     }

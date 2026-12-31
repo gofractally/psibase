@@ -53,6 +53,41 @@ export const take = async (slot: Slot): Promise<string | undefined> => {
     }
 };
 
+/**
+ * EVERYTHING THAT IS IN TRANSIT AT THIS HOST ENDS NOW, and not when each value's time is up (two minutes for a slot
+ * above; half an hour, ten, five and two minutes for the kinds below): the ONE request a sign-out makes for it. The
+ * node clears a host's transit values where that host's session is ended, and takes that request from the host's
+ * own origin. EVERY SLOT THE REQUEST CARRIES ENDS, of every app and every account: the node cannot tell whose a
+ * value is. What a round of another app's had waiting here, in another tab, ends with it. AND ONLY WHAT THE REQUEST
+ * CARRIES: a value the browser does not send with a request of the document that asks is not reached, and ends when
+ * its time is up. So do the slots of one request that CommonApi's sign-out does not take: how many of one request it
+ * takes is CommonApi's figure, written once, there.
+ *
+ * Asked by an account's sign-out of this browser on the sign-in page (passkey/ops.ts `pk/forget-account`) and by the
+ * dock's sign-out as an account, IN ONE PLACE: the frame's page asks as that request comes, before its worker is told
+ * of it, and the worker asks nothing (frame.ts). A signed sign-in that waits here for an app is a text the node takes
+ * by its signature and its time, and no epoch judges it (gofractally/psibase#3641).
+ *
+ * THE NODE ENDS A SLOT BY ITS NAME, AND THE BROWSER DOES SO WHEN IT HAS THE NODE'S ANSWER: the answer names each slot
+ * the request carried, and what is under that name then goes. So a value left under one of those names AFTER this
+ * request was made and before its answer came goes with the rest (the one-time key the dock's frame leaves anew as
+ * the dock's page starts again: `otk`, below). Whoever left it finds it gone and begins that step again. The dock's
+ * sign-out does not wait for the answer, and a document that leaves a value does not know of another document's open
+ * request.
+ *
+ * THE REQUEST IS MADE AS THIS IS CALLED, and the browser is asked to let it outlive the document that made it
+ * (`keepalive`): a caller that does not wait for the node's answer has asked all the same, and its frame may be
+ * taken away at once. IT FAILS NOTHING: where the node is not reached or refuses, this ends as where it answered,
+ * and what is in transit ends when its time is up. A browser that is off-line signs an account out too.
+ */
+export const endInTransit = async (): Promise<void> => {
+    try {
+        await fetch("/common/end-session", { method: "POST", credentials: "same-origin", cache: "no-store", keepalive: true });
+    } catch {
+        // (Not reached: said above.)
+    }
+};
+
 // ---------------------------------------------------------- one per app
 //
 // A sign-up or sign-in that goes by pages of other hosts, and may take many

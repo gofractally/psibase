@@ -55,9 +55,12 @@ build="$1"
 shift
 
 # Entries that refuse a temporary folder whose resolved path is longer than
-# SHORT_BYTES (tools/landing/psicl-drivers.sh: 50 bytes for
-# <folder>/psicl-drivers.XXXXXX, or its homes' sockets do not fit).
-SHORT_ENTRIES='psicl-drivers'
+# SHORT_BYTES. None today. The one there was, psicl-drivers
+# (tools/landing/psicl-drivers.sh: 50 bytes for
+# <folder>/psicl-drivers.XXXXXX, or its homes' sockets do not fit), is no
+# entry on this tree, which cannot build what that script needs; an entry
+# that returns is named here again.
+SHORT_ENTRIES=''
 SHORT_BYTES=29
 
 root="${PSIBASE_TEST_ROOT:-/tmp}"

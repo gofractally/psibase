@@ -32,7 +32,8 @@
 // on the device copy as if it were.
 //
 // THE DOCUMENT is pjson: `{ "v": 1, "at": <ms>, "values": { ... } }`, as UTF-8 text. What the vault makes of it is
-// the vault's (Vault `session.ts sealFor`: pjson too). Nothing here packs bytes by hand, and nothing here encrypts.
+// the vault's: one packed record (Vault `sealed-data.ts`; `session.ts sealBytes` and `openBytes`). Nothing here
+// packs bytes by hand, and nothing here encrypts.
 //
 // This file imports nothing.
 

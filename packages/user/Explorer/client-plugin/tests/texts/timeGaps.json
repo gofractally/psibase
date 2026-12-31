@@ -1,0 +1,1 @@
+{"data":{"timeGaps":{"gaps":[{"blockNum":16,"time":"1970-01-01T00:00:17Z","producer":"firstprod","previousTime":"1970-01-01T00:00:14Z","previousProducer":"firstprod","gapMs":3000,"missedBlocks":2}],"total":1,"usualIntervalMs":1000,"longestMs":3000,"scanned":{"first":12,"last":20,"hasOlder":true}}}}

@@ -259,6 +259,43 @@ fn a_variant_is_an_object_of_one_member() {
 }
 
 #[test]
+fn an_accounts_owner_and_a_call_frame() {
+    use psibase::services::accounts::{Owner, Ownership};
+    use psibase::services::transact::CallFrame;
+    // What `accounts::ownerOf` answers: of an account a key owns, and of
+    // one with no owner.
+    let owned = Ownership {
+        owner: Some(Owner::Key(psibase::Claim {
+            verifier: [0xab; 32],
+            rawData: vec![1, 2, 0xab],
+        })),
+        ownerSequence: 1,
+    };
+    let text = format!(
+        r#"{{"owner":{{"Key":{{"verifier":"{}","rawData":"0102AB"}}}},"ownerSequence":1}}"#,
+        "AB".repeat(32)
+    );
+    pinned(&owned, &text);
+    let nobody = Ownership {
+        owner: None,
+        ownerSequence: 0,
+    };
+    pinned(&nobody, r#"{"owner":null,"ownerSequence":0}"#);
+    assert!(reread::<Ownership>(
+        r#"{"owner":{"key":{"verifier":"","rawData":""}},"ownerSequence":1}"#
+    )
+    .starts_with("error: "));
+
+    // What `transact::callFrame` answers.
+    let owners = CallFrame {
+        top: false,
+        owner: Some(account("alice")),
+    };
+    pinned(&owners, r#"{"top":false,"owner":"alice"}"#);
+    pinned(&CallFrame::default(), r#"{"top":false,"owner":null}"#);
+}
+
+#[test]
 fn a_reflected_enum_is_its_cpp_name() {
     let names = [
         (DbId::Service, "service", 0u32),

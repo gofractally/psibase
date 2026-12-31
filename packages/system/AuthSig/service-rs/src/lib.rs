@@ -402,7 +402,7 @@ pub mod service {
         // (`setActAs`: who may act as the account is who controls it)
         if action.service == ACCOUNTS {
             return any
-                || ["setAuthServ", "setActAs"]
+                || ["setAuthServ", "setActAs", "claimOwner"]
                     .iter()
                     .any(|name| action.method == method(name));
         }

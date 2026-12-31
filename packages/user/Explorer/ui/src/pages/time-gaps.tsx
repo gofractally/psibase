@@ -4,9 +4,9 @@ import { Link } from "react-router-dom";
 
 import { formatClock, formatNumber, formatSeconds } from "@/lib/format";
 import { fetchTimeGaps } from "@/lib/queries";
-import { useChainStats } from "@/store/use-live-chain";
+import { useChainStats, useRereadWithChain } from "@/store/use-live-chain";
 
-import { AccountLink } from "@/components/account-link";
+import { AccountName } from "@/components/account-name";
 import { BlockActivityChart } from "@/components/charts/block-activity-chart";
 import { EmptyState } from "@/components/empty-state";
 import { PageHeader, Panel } from "@/components/page-header";
@@ -23,8 +23,8 @@ export const TimeGapsPage = () => {
     const found = useQuery({
         queryKey: ["blocks", "time-gaps", before ?? "latest"],
         queryFn: () => fetchTimeGaps(before),
-        refetchInterval: before === undefined ? 10_000 : false,
     });
+    useRereadWithChain(found.refetch, before === undefined);
     const data = found.data;
     const gaps = useMemo(() => {
         const list = [...(data?.gaps ?? [])];
@@ -154,10 +154,10 @@ export const TimeGapsPage = () => {
                                             {formatNumber(g.missedBlocks)}
                                         </td>
                                         <td className="px-3 py-1.5">
-                                            <AccountLink name={g.producer} />
+                                            <AccountName name={g.producer} />
                                         </td>
                                         <td className="px-3 py-1.5">
-                                            <AccountLink name={g.previousProducer} />
+                                            <AccountName name={g.previousProducer} />
                                         </td>
                                     </tr>
                                 ))}

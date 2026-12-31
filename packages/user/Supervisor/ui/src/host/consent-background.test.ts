@@ -22,7 +22,7 @@ const world = (options: { on?: string[] | "no reader"; entered?: Record<string, 
     const on = options.on ?? ["alice ex"];
     const stores: ConsentStores = {
         enteredAs: async (app) => (options.entered ? options.entered[app] : "alice"),
-        ownKeys: async () => ({ firstContact: "03".repeat(65), plain: "02".repeat(33), extended: "02".repeat(65) }),
+        ownKeys: async () => ({ firstContact: new Uint8Array(65).fill(3), plain: new Uint8Array(33).fill(2), extended: new Uint8Array(65).fill(2) }),
         ...(on === "no reader" ? {} : { background: async (user: string, app: string) => (asked.push(`${user} ${app}`), on.includes(`${user} ${app}`)) }),
     };
     return { stores, asked };

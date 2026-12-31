@@ -807,8 +807,12 @@ pub fn app_pub(label: &str) -> Call<Vec<u8>> {
 
 /// The most [`app_seal`] seals in one call: settings, not files.
 pub const MAX_SEAL: usize = 256 * 1024;
-/// The most a sealed thing is ([`app_open`]): hex in a small wrapping.
-pub const MAX_SEALED: usize = 2 * MAX_SEAL + 256;
+/// The most a sealed thing is ([`app_open`]): one packed record around
+/// the ciphertext, 37 bytes more than the most that is sealed (the
+/// record's version, its nonce of 12, the tag of 16 and the record's own
+/// framing). The vaults make the figure from the record itself and refuse
+/// one byte more; this is that figure, held to it by a test on each side.
+pub const MAX_SEALED: usize = MAX_SEAL + 37;
 
 /// Whether `name` is one data is sealed under: 1 to 64 bytes of
 /// `[a-z0-9][a-z0-9._-]*`.
@@ -2103,6 +2107,24 @@ mod action_tests {
             assert_eq!(Some(*number), AccountNumber::from_text(name), "{name}");
             assert_eq!(number.text(), name);
         }
+    }
+}
+
+#[cfg(test)]
+mod seal_bound_tests {
+    use super::*;
+
+    /// The most a sealed thing is, written out: the figure both vaults
+    /// make from the record itself (each holds 262,181 in a test of its
+    /// own). An opening of that many bytes is one the contract allows and
+    /// one byte more is not; a sealing ends at [`MAX_SEAL`].
+    #[test]
+    fn an_opening_ends_at_the_sealed_records_most() {
+        assert_eq!(MAX_SEALED, 262_181);
+        assert_eq!(seal_fault(true, "n", MAX_SEALED), None);
+        assert!(seal_fault(true, "n", MAX_SEALED + 1).is_some());
+        assert_eq!(seal_fault(false, "n", MAX_SEAL), None);
+        assert!(seal_fault(false, "n", MAX_SEAL + 1).is_some());
     }
 }
 

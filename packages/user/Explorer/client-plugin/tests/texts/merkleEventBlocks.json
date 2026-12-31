@@ -1,0 +1,1 @@
+{"data":{"merkleEventBlocks":{"blocks":[{"blockNum":11,"id":"0000000B270EDFFF5E3DB383AC1741E43582EDD76B702E6E8601DC411EEE9546","time":"1970-01-01T00:00:10Z","producer":"firstprod","eventMerkleRoot":"D1389AD9165A102D3428475395DFAFF5F55A5A001ED3F29FFE877844CEDB9755"}],"scanned":{"first":2,"last":12,"hasOlder":false}}}}

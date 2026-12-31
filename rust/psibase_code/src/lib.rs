@@ -143,7 +143,26 @@ pub fn inflated_size(code: &[u8], limit: u64) -> Result<u64, NotCode> {
 /// and another id. That is accepted. To compare deployed code with a
 /// build, inflate and compare the modules, never the ids.
 pub fn compress_code(module: &[u8]) -> Vec<u8> {
-    compress_code_at(module, 11)
+    compress_code_at(module, PUBLISHED_QUALITY)
+}
+
+const PUBLISHED_QUALITY: i32 = 11;
+
+/// In step with `Cargo.toml`, which fixes this version of the encoder (a
+/// test holds the two together).
+const ENCODER: &str = "brotli-7.0.0";
+
+/// What makes [`compress_code`]'s bytes of a module of `module_len` bytes,
+/// as a name: the encoder and its version, the quality, the window and
+/// this build's architecture. Bytes kept under this name are what
+/// [`compress_code`] gives in a build that gives the same name; under
+/// another name they can be other bytes.
+pub fn code_compressor(module_len: usize) -> String {
+    format!(
+        "{ENCODER}-q{PUBLISHED_QUALITY}-w{}-{}",
+        code_window_bits(module_len),
+        std::env::consts::ARCH
+    )
 }
 
 /// A module as code, made quickly (the encoder's quality 2, in the same
@@ -269,6 +288,29 @@ pub fn stored_module(code: &[u8], inflated_size: u32) -> Result<Vec<u8>, NotCode
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// (The fault: another version of the encoder, another quality or
+    /// another window under a name that says the old one.)
+    #[test]
+    fn the_compressor_is_named_by_what_makes_its_bytes() {
+        let version = ENCODER.strip_prefix("brotli-").unwrap();
+        let fixed = format!("brotli = \"={version}\"");
+        assert!(
+            include_str!("../Cargo.toml")
+                .lines()
+                .any(|line| line == fixed),
+            "Cargo.toml does not say `{fixed}`"
+        );
+        let arch = std::env::consts::ARCH;
+        assert_eq!(
+            code_compressor(65_520),
+            format!("brotli-7.0.0-q11-w16-{arch}")
+        );
+        assert_eq!(
+            code_compressor(65_521),
+            format!("brotli-7.0.0-q11-w18-{arch}")
+        );
+    }
 
     /// A module kept as it is comes back, whatever its length around the
     /// 64 KiB a meta-block holds; it is held to its own length and to no

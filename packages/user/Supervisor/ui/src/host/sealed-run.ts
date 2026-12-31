@@ -1,5 +1,6 @@
 import { appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
-import { type AppKeySaid, VAULT_APART, VAULT_LOCKED, hexOf } from "./app-keys";
+import { type AppKeySaid, VAULT_APART, VAULT_LOCKED, answeredBytes, sameBytes } from "./app-keys";
+import { bytesOfCall, hexOfBytes } from "./call-bytes";
 import { failure } from "./failure";
 
 /** As the runtime has them (rust/psibase_client_plugin/src/host.rs `sealed_run_fault`). */
@@ -11,13 +12,16 @@ export const MAX_SEALED_LIBRARIES = 4;
 
 const MODULE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const METHOD = /^[a-z][a-z0-9_]{0,63}$/;
-const HEX = /^(?:[0-9a-f]{2})*$/;
+/** A module's hash AS A NAME: the text a plugin's argument and a module's import name it by (64 of 0-9 and a-f). */
 const HASH = /^[0-9a-f]{64}$/;
 
 export const sealedModulePath = (module: string) => `/client/sealed/${module}.wasm`;
 
-export type SealedRunRequest = { op: "ks/sealed-run"; app: string; hash: string; module?: Uint8Array; libraries?: Uint8Array[]; method: string; records: string[]; args: string };
-export type SealedRunAsked = { module: string; method: string; records: string[]; args: string; shared?: { package: string; hash: string } };
+/** What the vault's frame is asked, as its message carries it: the module's hash (32), the records and the arguments are bytes. */
+export type SealedRunRequest = { op: "ks/sealed-run"; app: string; hash: Uint8Array; module?: Uint8Array; libraries?: Uint8Array[]; method: string; records: Uint8Array[]; args: Uint8Array };
+/** What a plugin's call asks: its records and arguments made bytes at once (./call-bytes.ts). */
+export type SealedRunAsked = { module: string; method: string; records: Uint8Array[]; args: Uint8Array; shared?: { package: string; hash: string } };
+/** What the plugin is answered: the result and the sealed records as hex, made where the call is answered. */
 export type SealedAnswer = { declined: number; result: string; sealed: string[] };
 type Door = (request: SealedRunRequest) => Promise<AppKeySaid>;
 
@@ -31,11 +35,11 @@ export const sealedRunAsked = (args: unknown, shared = false): SealedRunAsked | 
     if (typeof module !== "string" || !MODULE.test(module)) return "the module's name is 1 to 64 of a-z, 0-9, '.', '_' and '-', and starts with a letter or a digit";
     if (typeof method !== "string" || !METHOD.test(method)) return "a method is 1 to 64 of a-z, 0-9 and '_', and starts with a letter";
     if (!Array.isArray(records) || records.length > MAX_SEALED_RECORDS) return `at most ${MAX_SEALED_RECORDS} records at a time`;
-    const sealed = records.map(hexOf);
-    const beside = hexOf(given ?? "");
+    const sealed = records.map(bytesOfCall);
+    const beside = bytesOfCall(given ?? "");
     if (beside === undefined || sealed.some((record) => record === undefined)) return "the records and the arguments are bytes";
-    if (sealed.reduce((sum, record) => sum + record!.length / 2, beside.length / 2) > MAX_SEALED_INPUT) return `the records and the arguments are at most ${MAX_SEALED_INPUT} bytes together`;
-    return { module, method, records: sealed as string[], args: beside, ...(shared ? { shared: { package: from as string, hash: hash as string } } : {}) };
+    if (sealed.reduce((sum, record) => sum + record!.length, beside.length) > MAX_SEALED_INPUT) return `the records and the arguments are at most ${MAX_SEALED_INPUT} bytes together`;
+    return { module, method, records: sealed as Uint8Array[], args: beside, ...(shared ? { shared: { package: from as string, hash: hash as string } } : {}) };
 };
 
 type Library = { package: string; module: string; hash: string };
@@ -45,12 +49,12 @@ const libraryNeeded = (detail: Record<string, unknown> | undefined): Library | u
     return typeof from === "string" && appNamePattern.test(from) && typeof module === "string" && MODULE.test(module) && typeof hash === "string" && HASH.test(hash) ? { package: from, module, hash } : undefined;
 };
 
-const hexList = (value: unknown): value is string[] => Array.isArray(value) && value.every((item) => typeof item === "string" && HEX.test(item));
-
 export const sealedRunAnswer = (asked: SealedRunAsked, said: AppKeySaid): SealedAnswer => {
     if (said.ok) {
+        // (The vault's bytes, read by what they are; hex is made of them here, where the call is answered.)
         const { result, sealed } = (said.value ?? {}) as { result?: unknown; sealed?: unknown };
-        if (typeof result === "string" && HEX.test(result) && hexList(sealed)) return { declined: 0, result, sealed };
+        const [made, records] = [answeredBytes(result), Array.isArray(sealed) ? sealed.map((record) => answeredBytes(record)) : undefined];
+        if (made && records && records.every((record) => record !== undefined)) return { declined: 0, result: hexOfBytes(made), sealed: (records as Uint8Array[]).map(hexOfBytes) };
         throw new Error(failure("host", "the vault's answer was not understood"));
     }
     const about = typeof said.message === "string" ? said.message.slice(0, 200) : "";
@@ -88,9 +92,12 @@ export const sealedRunAnswer = (asked: SealedRunAsked, said: AppKeySaid): Sealed
     }
 };
 
-const hashOf = async (bytes: Uint8Array) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes as BufferSource)), (b) => b.toString(16).padStart(2, "0")).join("");
+/** The SHA-256 of a module's bytes: 32 bytes, as the vault's message carries it. */
+const hashOf = async (bytes: Uint8Array) => new Uint8Array(await crypto.subtle.digest("SHA-256", bytes as BufferSource));
+/** The 32 bytes a hash's name (`HASH`) stands for, read as a call's hex is (./call-bytes.ts). */
+const hashNamed = (name: string) => bytesOfCall(name)!;
 
-type Fetched = { hash: string; bytes: Uint8Array };
+type Fetched = { hash: Uint8Array; bytes: Uint8Array };
 
 /**
  * Safety: a plugin's sealed module is a file of the plugin's own app's site, by the broker's stamp for the app, or a
@@ -119,16 +126,21 @@ export class SealedModules {
         return loading;
     }
 
-    /** Safety: the file of `site` is answered only if its bytes have `hash`; one kept from before that is another build is fetched once more first. */
+    /**
+     * Safety: the file of `site` is answered only if its bytes have `hash`; one kept from before that is another
+     * build is fetched once more first. `hash`: the name (`HASH`); the bytes it stands for are compared with the
+     * hash of what was fetched.
+     */
     private async named(site: string, module: string, hash: string): Promise<Fetched> {
         const key = `${site}/${module}`;
         const kept = this.fetched.has(key);
+        const wanted = hashNamed(hash);
         let got = await this.of(site, module);
-        if (got.hash !== hash && kept) {
+        if (!sameBytes(got.hash, wanted) && kept) {
             this.fetched.delete(key);
             got = await this.of(site, module);
         }
-        if (got.hash !== hash) throw new Error(failure("host", `sealed_run: ${site}'s sealed module ${module} is not the build that is named: its site has ${got.hash}, and ${hash} is named`));
+        if (!sameBytes(got.hash, wanted)) throw new Error(failure("host", `sealed_run: ${site}'s sealed module ${module} is not the build that is named: its site has ${hexOfBytes(got.hash)}, and ${hash} is named`));
         return got;
     }
 
@@ -139,11 +151,13 @@ export class SealedModules {
     async run(app: string, asked: SealedRunAsked, door: Door): Promise<SealedAnswer> {
         const { hash, bytes } = asked.shared ? await this.named(asked.shared.package, asked.module, asked.shared.hash) : await this.of(app, asked.module);
         const request: SealedRunRequest = { op: "ks/sealed-run", app, hash, method: asked.method, records: asked.records, args: asked.args };
+        // (What was handed to the vault so far, each by its hash's NAME, as the vault names a library: the module's too.)
         const handed = new Set<string>();
+        const own = hexOfBytes(hash);
         let said = await door(request);
         while (!said.ok && said.code === "invalid-input") {
             const library = said.detail?.reason === "library-needed" ? libraryNeeded(said.detail) : undefined;
-            const lacked = said.detail?.reason === "module-needed" ? hash : library?.hash;
+            const lacked = said.detail?.reason === "module-needed" ? own : library?.hash;
             if (lacked === undefined || handed.has(lacked) || handed.size > MAX_SEALED_LIBRARIES) break;
             handed.add(lacked);
             said = await door(library ? { ...request, libraries: [(await this.named(library.package, library.module, library.hash)).bytes] } : { ...request, module: bytes });

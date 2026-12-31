@@ -98,6 +98,11 @@ pub struct Host {
     pub hold_subscriptions: bool,
     /// What the vault says the next answer opens as; None: it does not open.
     pub opens_as: Option<(u8, Vec<u8>)>,
+    /// THE REGISTRY, for `account_names`: a hashed account's number, and the name it is registered under. A
+    /// number that is not here is answered as a host answers one with no stored spelling: the text of the number.
+    pub registry: BTreeMap<u64, String>,
+    /// How often the plugin asked the host what accounts are called.
+    pub named: usize,
     asks: u64,
     replies: BTreeMap<u64, Envelope>,
     items: BTreeMap<u64, Vec<Live>>,
@@ -125,6 +130,8 @@ impl Host {
             subscriptions: Vec::new(),
             hold_subscriptions: false,
             opens_as: None,
+            registry: BTreeMap::new(),
+            named: 0,
             asks: 0,
             replies: BTreeMap::new(),
             items: BTreeMap::new(),
@@ -277,6 +284,21 @@ impl Host {
                     "sleep" => {
                         self.pauses += 1;
                         continue;
+                    }
+                    "account_names" => {
+                        let a: args::account_names = psio::from_pssz(&envelope.body).unwrap();
+                        self.named += 1;
+                        let names: Vec<String> = a
+                            .numbers
+                            .iter()
+                            .map(|value| {
+                                self.registry
+                                    .get(value)
+                                    .cloned()
+                                    .unwrap_or_else(|| AccountNumber::new(*value).to_string())
+                            })
+                            .collect();
+                        psio::to_pssz(&names)
                     }
                     "subscribe" => {
                         let a: args::subscribe = psio::from_pssz(&envelope.body).unwrap();

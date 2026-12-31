@@ -301,8 +301,15 @@ mod tests {
 
     const SITES: [&str; 3] = ["notes", "chat", "tools"];
 
+    /// The accounts whose key a stage's vault is handed: each is a file
+    /// `keys/<account>.key` in the stage's home.
+    const HELD: [&str; 2] = ["alice", "bob"];
+
     /// A home of a test's own, the sites of notes, chat and tools as
-    /// `--dev` directories in it, and a vault of the test's own.
+    /// `--dev` directories beside it, and a vault of the test's own. ALL
+    /// OF IT LIES IN ONE FOLDER OF THE STAGE'S MAKING: a folder that is
+    /// already there is refused in words and left as it is
+    /// (`vaultd::tests::made`), and the stage is not set in it.
     struct Stage {
         dir: PathBuf,
         apps: Apps,
@@ -312,10 +319,10 @@ mod tests {
 
     impl Stage {
         fn new(name: &str) -> Stage {
-            let dir =
-                std::env::temp_dir().join(format!("psicl-sealed-{}-{name}", std::process::id()));
-            let home = Home(dir.join("home"));
-            std::fs::create_dir_all(&home.0).unwrap();
+            let dir = crate::vaultd::tests::made(
+                std::env::temp_dir().join(format!("psicl-sealed-{}-{name}", std::process::id())),
+            );
+            let home = Home(crate::vaultd::tests::made(dir.join("home")));
             let dev = SITES
                 .into_iter()
                 .map(|site| {
@@ -390,12 +397,24 @@ mod tests {
     }
 
     impl Drop for Stage {
-        /// (The test's own files, each by its name, then the directories it made: nothing is removed by a tree.)
+        /// WHAT THE STAGE MADE, EACH BY ITS NAME, and then the folders it
+        /// made, innermost first: the modules it published, the key files
+        /// of the accounts its vault holds, the vault's lock. All of it
+        /// lies in the folder the stage made. Nothing is looked for and
+        /// nothing is removed by a tree: a folder that holds anything
+        /// else stays, with that in it.
         fn drop(&mut self) {
             for file in &self.published {
                 let _ = std::fs::remove_file(file);
             }
-            crate::vaultd::tests::tidy(&self.dir.join("home"));
+            let home = self.dir.join("home");
+            for account in HELD {
+                let _ = std::fs::remove_file(home.join(format!("keys/{account}.key")));
+            }
+            let _ = std::fs::remove_file(home.join("vault.lock"));
+            for made in ["keys", ""] {
+                let _ = std::fs::remove_dir(home.join(made));
+            }
             for site in SITES {
                 for made in ["client/sealed", "client", ""] {
                     let _ = std::fs::remove_dir(self.dir.join(site).join(made));
@@ -417,6 +436,87 @@ mod tests {
         Err(format!(
             "host: {by} for this app and account, or was changed"
         ))
+    }
+
+    /// A STAGE'S FOLDER THAT IS ALREADY THERE IS NOT OF THE STAGE'S MAKING:
+    /// it is refused in words that name it, and left with what is in it.
+    /// (The folder here is this test's own: made a line before, and
+    /// removed by this test, its one file by name.)
+    /// FAULT CAUGHT: a folder that is already there taken for the stage's
+    /// (the stage is then set in it, and what a stage removes when it ends
+    /// is removed there).
+    #[test]
+    fn a_stages_folder_that_is_already_there_is_refused_in_words_and_left_as_it_is() {
+        let dir = std::env::temp_dir().join(format!("psicl-sealed-{}-there", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("kept"), "as it is").unwrap();
+        let refused = std::panic::catch_unwind(|| drop(Stage::new("there")));
+        let said = refused
+            .err()
+            .and_then(|why| why.downcast_ref::<String>().cloned());
+        let left = std::fs::read_to_string(dir.join("kept")).ok();
+        let _ = std::fs::remove_file(dir.join("kept"));
+        let _ = std::fs::remove_dir(&dir);
+        assert_eq!(
+            (said, left.as_deref()),
+            (
+                Some(format!(
+                    "{} is already there: a folder this test did not make is not its home, and is left as it is",
+                    dir.display()
+                )),
+                Some("as it is")
+            )
+        );
+    }
+
+    /// WHAT A STAGE TAKES AWAY WHEN IT ENDS IS WHAT IT MADE, EACH BY ITS
+    /// NAME: the module it published, the key files of the accounts its
+    /// vault holds, the vault's lock, and its folders where they are
+    /// empty. A file it did not make stays, with the folders it lies in,
+    /// and nothing else does. (That file is this test's own: written into
+    /// the stage's home, and removed by this test, by name.)
+    /// FAULT CAUGHT: a home taken away by whatever is found in it.
+    #[test]
+    fn a_stage_that_ends_removes_what_it_made_by_name_and_nothing_else() {
+        let mut stage = Stage::new("ends").holds("alice", 0x2a).holds("bob", 0x2b);
+        let (amounts, _) = bytes_of(&marked(0));
+        stage.publish("notes", "amounts", &amounts);
+        let wrapped = stage.alice("notes", own("amounts", "wrap", &[], b"amount 250"));
+        let dir = stage.dir.clone();
+        std::fs::write(dir.join("home/kept"), "as it is").unwrap();
+        drop(stage);
+        let names = |at: &std::path::Path| -> Vec<String> {
+            let mut names: Vec<String> = std::fs::read_dir(at)
+                .map(|entries| {
+                    entries
+                        .flatten()
+                        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                        .collect()
+                })
+                .unwrap_or_default();
+            names.sort();
+            names
+        };
+        let left = (
+            names(&dir),
+            names(&dir.join("home")),
+            std::fs::read_to_string(dir.join("home/kept")).ok(),
+        );
+        let _ = std::fs::remove_file(dir.join("home/kept"));
+        for made in ["home", ""] {
+            let _ = std::fs::remove_dir(dir.join(made));
+        }
+        assert_eq!(
+            (wrapped.map(|answer| answer.sealed.len()), left),
+            (
+                Ok(1),
+                (
+                    vec!["home".to_string()],
+                    vec!["kept".to_string()],
+                    Some("as it is".to_string())
+                )
+            )
+        );
     }
 
     /// THE WHOLE ROAD OF A TERMINAL: the broker's stamp, the module's

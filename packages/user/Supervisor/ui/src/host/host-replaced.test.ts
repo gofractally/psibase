@@ -12,16 +12,25 @@
 // THE RULE: after one its plugin let go of as soon as it was answered, ONLY THE SAME QUERY asked again by that app is
 // held; a different query is passed on at once. AT THE EIGHTH SUCH IN A ROW the app's next subscriptions are held
 // whatever they ask (a plugin that changes its query in every turn does not ask the node in every turn). One that
-// was kept ends the row. One the node refused, and one whose query could not be made ready, hold the app's next
-// ones whatever they ask, as before. No timer asks for anything.
+// was answered after the row's last and kept ends the row, while no call of the app's is held (host.ts
+// `recordEnds`). One the node refused, and one whose query could not be made ready, hold the app's next ones
+// whatever they ask, as before. No timer asks for anything.
 import { describe, expect, it } from "vitest";
 
 import type { HostCall, Outcome } from "./broker";
+import { BLOCK_EVENT_BIT, KIND_UI, eventOf } from "./codec";
 import { type Channel, ClientHost, type HostDeps, KEPT_MS, type Payload, fromHex, toHex } from "./host";
+import * as psio from "../../../../../../external/psio/js/src/index";
 import { memorySubscribed } from "./subscribed";
 import { channelOf } from "../test/named";
 
 const turns = () => new Promise((r) => setTimeout(r, 5));
+
+/** The block's own event as the node packs it (psibase/UiEvent.hpp `UiEventBody`), of the service the test's host numbers 1. */
+const blockEventBody = (block: number) =>
+    psio.record("UiEventBody", { service: psio.u64, type: psio.u64, data: psio.field(psio.bytes, { max: 2048 }) }).encodeChecked({ service: 1n, type: (BigInt(KIND_UI) << 56n) | BLOCK_EVENT_BIT, data: new Uint8Array([0xb1, block]) }) as Uint8Array;
+/** The time of block 0 where a test tells the host of a head. */
+const HEAD_TIME = 1766102400;
 
 /** A smallest client plugin (wasm-module.test.ts): memory, alloc, deliver, schema, contract (it says 4), _initialize. */
 const smallest = (): Uint8Array => {
@@ -41,6 +50,8 @@ const smallest = (): Uint8Array => {
 
 type Reply = { id: number; method: string; value: unknown };
 const APP = "market";
+/** Another app, where a test has two: a call, a let-go, a page and a record are `APP`'s where it names no app. */
+const OTHER = "tokens";
 /** A query text that cannot be made ready, where the host has a compiler (`made({ compiler: true })`). */
 const UNREADY = "{ unready }";
 
@@ -49,14 +60,18 @@ const UNREADY = "{ unready }";
  * the test gives it, and pages that keep what they are sent. THE PLUGIN IS PLAYED: a test makes its host calls
  * (`call`, `dropped`), says what it does when a call of its is answered (`plugin.heard`), and has it answer a page's
  * live query (`shows`), which is how a plugin shows a page what it was told. `compiler`: the host has a compiler of
- * queries, which makes nothing of a text (it goes to the node as it is) and fails `UNREADY`.
+ * queries, which makes nothing of a text (it goes to the node as it is) and fails `UNREADY`; `compiled`: the texts
+ * it was given. `head`: the node tells of a head. `clock`: the host's clock. `ticking`: from now the clock moves on
+ * by so many ms AT EVERY READING the host makes of it (0, as it starts: it stands until the test moves it).
  */
 const made = ({ compiler = false } = {}) => {
     let now = 1_000_000;
+    let tick = 0;
     const timers: { at: number; run: () => void }[] = [];
     const messages = new WeakMap<ArrayBuffer, unknown>();
     const sockets: { onopen: ((e: unknown) => void) | null; onmessage: ((e: unknown) => void) | null; sent: any[] }[] = [];
     const replies: Reply[] = [];
+    const compiled: string[] = [];
     const plugin: { heard?: (reply: Reply) => void } = {};
     const host = new ClientHost({
         user: "alice",
@@ -75,6 +90,7 @@ const made = ({ compiler = false } = {}) => {
             ? {
                   pql: {
                       compile: async (_app: string, query: string) => {
+                          compiled.push(query);
                           if (query === UNREADY) throw new Error("refused: the query could not be made ready");
                           return undefined;
                       },
@@ -85,8 +101,17 @@ const made = ({ compiler = false } = {}) => {
               }
             : {}),
         socket: {
-            // A message is what the test hands over; what is sent is kept as it was given.
-            codec: { pack: (request: unknown) => request, unpack: (data: ArrayBuffer) => messages.get(data), blockEvent: () => undefined },
+            // A message is what the test hands over; what is sent is kept as it was given. (An event of the service
+            // numbered 1 with the block event's bit, whose data is [0xb1, n], stands for the block's own event of
+            // block n: `head`.)
+            codec: {
+                pack: (request: unknown) => request,
+                unpack: (data: ArrayBuffer) => messages.get(data),
+                blockEvent: (body: Uint8Array) => {
+                    const data = eventOf(body)?.data;
+                    return data && data[0] === 0xb1 ? { block: data[1], time: HEAD_TIME + data[1] } : undefined;
+                },
+            },
             accountNumber: () => 1n,
             connect: () => {
                 const socket = { binaryType: "", onopen: null, onmessage: null, onclose: null, onerror: null, sent: [] as any[], send: (data: unknown) => void socket.sent.push(data), close: () => undefined };
@@ -94,7 +119,11 @@ const made = ({ compiler = false } = {}) => {
                 return socket;
             },
         },
-        now: () => now,
+        now: () => {
+            const read = now;
+            now += tick;
+            return read;
+        },
         setTimeout: (run: () => void, ms: number) => timers.push({ at: now + ms, run }),
         clearTimeout: () => undefined,
         log: () => undefined,
@@ -126,15 +155,15 @@ const made = ({ compiler = false } = {}) => {
         plugin.heard?.(reply);
     };
     let last = 100;
-    /** The plugin makes a host call, OF ITS OWN ACCORD (no page's call is at its root: `root` 0). */
-    const call = (method: string, args: unknown) => {
+    /** The plugin of `app` makes a host call, OF ITS OWN ACCORD (no page's call is at its root: `root` 0). */
+    const call = (method: string, args: unknown, app = APP) => {
         const id = ++last;
-        inner.hostCall({ id, from: APP, app: APP, origin: APP, root: 0, notification: false, method, json: JSON.stringify(args) } as unknown as HostCall);
+        inner.hostCall({ id, from: app, app, origin: app, root: 0, notification: false, method, json: JSON.stringify(args) } as unknown as HostCall);
         return id;
     };
-    /** The plugin dropped the stream of call `id`, as the broker says it: a notification with the call's own id. */
-    const dropped = (id: number) =>
-        inner.hostCall({ id, from: APP, app: APP, origin: APP, root: 0, notification: true, method: "cancelled", json: '{"unreadable":"no method cancelled"}' } as unknown as HostCall);
+    /** The plugin of `app` dropped the stream of call `id`, as the broker says it: a notification with the call's own id. */
+    const dropped = (id: number, app = APP) =>
+        inner.hostCall({ id, from: app, app, origin: app, root: 0, notification: true, method: "cancelled", json: '{"unreadable":"no method cancelled"}' } as unknown as HostCall);
     /** The plugin answers the page's live query `request` (the broker's number of it) with `answer`, as of `block`. */
     const shows = (request: number, block: number, answer: Uint8Array) =>
         inner.process({ ...nothing, error: null, request: 0, outside: [{ to: `${APP}/view`, from: APP, inReplyTo: request, method: "next", json: "null", live: { block, pending: false, followed: true, answer } }] } as unknown as Outcome);
@@ -158,10 +187,12 @@ const made = ({ compiler = false } = {}) => {
     };
     /** The node answers subscription `sub` (status 200) with `text`, as of `block`. */
     const answers = (sub: number, block: number, text: string) => said({ type: "result", sub, block, status: 200, body: new TextEncoder().encode(text) });
-    /** A page of the app, attached, that keeps what it is sent. */
-    const page = async () => {
+    /** THE NODE TELLS OF A HEAD: the block's own event, which the socket's own listener hears and hands the host. */
+    const head = (block: number) => said({ type: "events", sub: 0, block, time: HEAD_TIME + block, bodies: [blockEventBody(block)] });
+    /** A page of `app`, attached, that keeps what it is sent. */
+    const page = async (app = APP) => {
         const got: Payload[] = [];
-        const channel: Channel = channelOf({ app: APP, page: true, send: (payload) => void got.push(payload) });
+        const channel: Channel = channelOf({ app, page: true, send: (payload) => void got.push(payload) });
         host.attach(channel);
         await turns();
         return { channel, got, lives: () => got.filter((p) => p.kind === "live") };
@@ -172,7 +203,7 @@ const made = ({ compiler = false } = {}) => {
         sockets[0].onopen!({});
         said({ type: "subscribed", block: 10 });
     };
-    return { host, call, dropped, shows, asked, stops, pass, said, answers, page, up, plugin, sockets, timers, replies, opened };
+    return { host, call, dropped, shows, asked, stops, pass, said, answers, head, clock: () => now, ticking: (ms: number) => void (tick = ms), compiled, page, up, plugin, sockets, timers, replies, opened };
 };
 type Made = ReturnType<typeof made>;
 
@@ -309,7 +340,7 @@ describe("a plugin lets go of a subscription as soon as it was answered", () => 
         expect(h.asked()).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
     });
 
-    it("one that was KEPT ends the row: after seven short-lived ones and one kept for a second, seven more short-lived ones are each asked for at once", async () => {
+    it("one that was answered after them and KEPT ends the row: after seven short-lived ones and one kept for a second, seven more short-lived ones are each asked for at once", async () => {
         const h = made();
         await h.page();
         const first = h.call("subscribe", ask("{ markets turn1 }"));
@@ -318,7 +349,9 @@ describe("a plugin lets go of a subscription as soon as it was answered", () => 
         h.dropped(first);
         for (let n = 2; n <= 7; ++n) expect(turn(h, n, n)).toBe(true);
         // The eighth is of use: the plugin keeps it for a second, and lets go of it then (its query changed).
+        // (ANSWERED AFTER the seventh was let go of, by the host's clock: only such a one ends the row, host.ts `endsRecord`.)
         const kept = h.call("subscribe", ask("{ markets kept }"));
+        await h.pass(1);
         h.answers(8, 10, "kept");
         await h.pass(KEPT_MS);
         h.dropped(kept);
@@ -354,5 +387,446 @@ describe("a subscription that came to nothing and that its plugin did not let go
         h.call("subscribe", WIDER);
         await turns();
         expect(h.asked()).toEqual([1]);
+    });
+});
+
+// WHAT ENDS AN APP'S RECORD OF SUBSCRIPTIONS THAT CAME TO NOTHING, its count and its row together (host.ts
+// `recordEnds`, `endsRecord`), looked at at every head, when a subscription is let go of, and when one ends at the
+// socket:
+//   - ONLY A SUBSCRIPTION OF THE APP'S THAT WAS ANSWERED AFTER IT, and kept for the kept time since that answer
+//     (`KEPT_MS`). Its FIRST answer, strictly later on the host's clock: an update of one that stood before, or an
+//     answer the node gives such a one again, is no such answer.
+//   - AND ONLY WHILE NO CALL OF THE APP'S IS HELD.
+// Were any kept subscription of the app's to end it, one that stood BEFORE what came to nothing would end it at the
+// next head: the wait would be no least time between two askings, the count would never grow, and a plugin that
+// pauses and subscribes anew would not be held.
+//
+// WHERE ONE STANDS WHILE ANOTHER OF ITS APP'S COMES TO NOTHING: the event socket follows ONE query of an app, and
+// one that is sent takes the place of the one before (events.ts `subscribe`). So the other is one that DOES NOT
+// REACH THE NODE: its query cannot be made ready (the host has a compiler here), or it is held.
+describe("what ends an app's record of subscriptions that came to nothing", () => {
+    const DAY = 24 * 60 * 60_000;
+    /**
+     * The record of `app` as the host holds it (host.ts `failedSubs`): its count, how many of its row were short-lived,
+     * when it was last made (ms after `since`), and whether a moment has passed its calls on. "none": there is none.
+     */
+    const record = (h: Made, since: number, app = APP) => {
+        const kept = (h.host as unknown as { failedSubs: Map<string, { count: number; at: number; passed?: true; short: number }> }).failedSubs.get(app);
+        return kept ? { count: kept.count, short: kept.short, at: kept.at - since, passed: kept.passed === true } : "none";
+    };
+    /** The calls that are held now (host.ts `held`), by their numbers. */
+    const held = (h: Made) => [...(h.host as unknown as { held: Map<number, unknown> }).held.keys()];
+    /**
+     * A page of the app is open, and its plugin follows the list (`list`: that call; subscription 1): answered, and
+     * it STANDS for more than the kept time. Then ANOTHER query of the app's COMES TO NOTHING: it cannot be made
+     * ready. `again`: the plugin asks that one again at once, as one that keeps its subscription up does (`next`:
+     * that call). `at`: the host's clock when it came to nothing.
+     */
+    const stoodAndFailed = async (h: Made, again = true) => {
+        const view = await h.page();
+        const list = h.call("subscribe", LIST);
+        await h.up();
+        h.answers(1, 10, "the list");
+        await h.pass(KEPT_MS + 500);
+        h.call("subscribe", ask(UNREADY));
+        await turns();
+        const next = again ? h.call("subscribe", ask(UNREADY)) : 0;
+        await turns();
+        return { view, list, next, at: h.clock() };
+    };
+
+    it("ONE STANDS, ANOTHER COMES TO NOTHING, AND A HEAD COMES: the record is still there and the call still held; a moment inside the wait passes nothing on; one after it does, and a head more ends nothing; it comes to nothing again: the count is 2, and the wait the doubled one", async () => {
+        const h = made({ compiler: true });
+        const { view, next, at } = await stoodAndFailed(h);
+        h.head(11);
+        const atTheHead = [record(h, at), held(h)];
+        await h.pass(1999);
+        h.host.pageFront(view.channel);
+        await turns();
+        const inside = [held(h), h.compiled.length];
+        await h.pass(1);
+        h.host.pageFront(view.channel);
+        // (Passed on, and its query not looked at yet: a head more, and the one that stood before still ends nothing.)
+        h.head(12);
+        await turns();
+        const after = [held(h), h.compiled.length, record(h, at)];
+        const fourth = h.call("subscribe", ask(UNREADY));
+        await h.pass(3999);
+        h.host.pageFront(view.channel);
+        await turns();
+        const insideDoubled = [held(h), h.compiled.length];
+        await h.pass(1);
+        h.host.pageFront(view.channel);
+        await turns();
+        expect({ atTheHead, inside, after, insideDoubled, afterDoubled: [held(h), h.compiled.length] }).toEqual({
+            atTheHead: [{ count: 1, short: 0, at: 0, passed: false }, [next]],
+            inside: [[next], 2],
+            after: [[], 3, { count: 2, short: 0, at: 2000, passed: false }],
+            insideDoubled: [[fourth], 3],
+            afterDoubled: [[], 4],
+        });
+    });
+
+    it("THE PLUGIN THAT PAUSES: one stands, another comes to nothing, and heads come; with no moment the plugin asks that one anew after a pause of its own, however long: HELD, and nothing is asked for it, of the node or of the compiler", async () => {
+        const h = made({ compiler: true });
+        const { at } = await stoodAndFailed(h, false);
+        h.head(11);
+        await h.pass(DAY);
+        h.head(12);
+        const anew = h.call("subscribe", ask(UNREADY));
+        await turns();
+        expect([held(h), h.compiled.length, h.asked(), h.replies.filter((r) => r.id === anew), record(h, at)]).toEqual([[anew], 2, [1], [], { count: 1, short: 0, at: 0, passed: false }]);
+    });
+
+    it.each([
+        { way: "a head comes", ends: (h: Made, _kept: number) => h.head(13) },
+        { way: "its plugin lets go of it", ends: (h: Made, kept: number) => h.dropped(kept) },
+    ])("WHAT DOES END IT: one of the app's that is answered AFTER it and kept for the kept time: when $way the record is gone, count and row. A head 1 ms sooner ends nothing", async ({ ends }) => {
+        const h = made();
+        const view = await h.page();
+        h.call("subscribe", WIDER);
+        await h.up();
+        h.said({ type: "result", sub: 1, block: 10, status: 403, body: new TextEncoder().encode("permission denied") });
+        const at = h.clock();
+        const next = h.call("subscribe", WIDER);
+        await h.pass(2000);
+        h.host.pageFront(view.channel);
+        h.answers(2, 11, "the list and my orders");
+        await h.pass(KEPT_MS - 1);
+        h.head(12);
+        const sooner = record(h, at);
+        await h.pass(1);
+        ends(h, next);
+        expect([sooner, record(h, at)]).toEqual([{ count: 1, short: 0, at: 0, passed: true }, "none"]);
+    });
+
+    it.each([
+        { way: "a moment after the wait passes that call on", wait: 999, frees: (h: Made, view: Channel, _call: number) => h.host.pageFront(view), passed: true },
+        { way: "its plugin lets go of that call", wait: 0, frees: (h: Made, _view: Channel, call: number) => h.dropped(call), passed: false },
+    ])("WHILE A CALL OF THE APP'S IS HELD THE RECORD STAYS, also where one was answered after it and kept: a head ends nothing. Once $way, that by itself ends nothing, and the next head ends the record", async ({ wait, frees, passed }) => {
+        const h = made({ compiler: true });
+        const view = await h.page();
+        // The list is answered and let go of at once: the same query asked again is held (the record: count 1, row 1).
+        const first = h.call("subscribe", LIST);
+        await h.up();
+        h.answers(1, 10, "the list");
+        h.dropped(first);
+        const at = h.clock();
+        const same = h.call("subscribe", LIST);
+        // ANOTHER query of the app's is asked for at once, answered 1 ms after the record was made, and kept.
+        await h.pass(1);
+        h.call("subscribe", WIDER);
+        await turns();
+        h.answers(3, 10, "the list and my orders");
+        await h.pass(KEPT_MS);
+        h.head(11);
+        const whileHeld = [record(h, at), held(h), h.asked()];
+        await h.pass(wait);
+        // (IN ONE TURN from here: a call that was passed on is not at the node until its query was looked at, which
+        // is a later turn; once it is sent it takes the other's place at the socket, and that one is over.)
+        frees(h, view.channel, same);
+        const freed = [record(h, at), held(h), h.asked()];
+        h.head(12);
+        expect([whileHeld, freed, record(h, at)]).toEqual([
+            [{ count: 1, short: 1, at: 0, passed: false }, [same], [1, 3]],
+            [{ count: 1, short: 1, at: 0, passed }, [], [1, 3]],
+            "none",
+        ]);
+        await turns();
+    });
+
+    it("ONE THAT WAS KEPT AND DOES NOT END THE RECORD CHANGES NOTHING WHEN IT IS LET GO OF: it stood before the other came to nothing. The record is as it was, no short-lived one is counted, and a different query asked next is still held", async () => {
+        const h = made({ compiler: true });
+        const { list, at } = await stoodAndFailed(h, false);
+        const before = record(h, at);
+        await h.pass(500);
+        h.dropped(list);
+        const other = h.call("subscribe", WIDER);
+        await turns();
+        expect([before, record(h, at), held(h), h.compiled.length, h.asked()]).toEqual([
+            { count: 1, short: 0, at: 0, passed: false },
+            { count: 1, short: 0, at: 0, passed: false },
+            [other],
+            2,
+            [1],
+        ]);
+    });
+
+    it("AN ANSWER THE NODE GIVES AGAIN to one that stood before is no answer after it: kept for the kept time since, a head ends nothing", async () => {
+        const h = made({ compiler: true });
+        const { at } = await stoodAndFailed(h, false);
+        await h.pass(1);
+        h.answers(1, 11, "the list, again");
+        await h.pass(KEPT_MS);
+        h.head(12);
+        expect(record(h, at)).toEqual({ count: 1, short: 0, at: 0, passed: false });
+    });
+
+    // "KEPT" IS ONE MEASURE, FROM A SUBSCRIPTION'S FIRST ANSWER (host.ts `keptLong`): where it may end a record, and
+    // where it is let go of. An answer the node gives it again starts no new count.
+    it("ONE THAT STOOD LONG, WAS ANSWERED AGAIN BY THE NODE A MOMENT AGO AND IS LET GO OF NOW WAS KEPT: it is no short-lived one, and the record is as it was", async () => {
+        const h = made({ compiler: true });
+        const { list, at } = await stoodAndFailed(h, false);
+        await h.pass(500);
+        h.answers(1, 11, "the list, again");
+        await h.pass(1);
+        h.dropped(list);
+        expect(record(h, at)).toEqual({ count: 1, short: 0, at: 0, passed: false });
+    });
+
+    it("THE SAME WHERE THERE IS NO RECORD: none is made of it, and the same query asked again is asked of the node at once", async () => {
+        const h = made();
+        await h.page();
+        const list = h.call("subscribe", LIST);
+        await h.up();
+        h.answers(1, 10, "the list");
+        await h.pass(KEPT_MS + 500);
+        h.answers(1, 11, "the list, again");
+        await h.pass(1);
+        h.dropped(list);
+        h.call("subscribe", LIST);
+        await turns();
+        expect([record(h, 0), held(h), h.asked()]).toEqual(["none", [], [1, 2]]);
+    });
+
+    it("ONE ANSWERED WHEN THE HOST'S CLOCK SAYS THE VERY TIME THE OTHER CAME TO NOTHING is not answered after it: kept for the kept time, a head ends nothing", async () => {
+        const h = made({ compiler: true });
+        await h.page();
+        h.call("subscribe", LIST);
+        await h.up();
+        h.call("subscribe", ask(UNREADY));
+        await turns();
+        const at = h.clock();
+        h.answers(1, 10, "the list");
+        await h.pass(KEPT_MS);
+        h.head(11);
+        expect(record(h, at)).toEqual({ count: 1, short: 0, at: 0, passed: false });
+    });
+
+    // TWO APPS (the socket follows one query of EACH: events.ts `subscribe`, by the service's name). The node
+    // refuses the app's subscription and its plugin asks again: its record, and a held call. ANOTHER APP's list is
+    // answered and let go of at once (a record of its own), and another query of that app's is answered 1 ms later
+    // and kept: what ends a record. It ends THAT app's, and nothing of this app's.
+    it.each([
+        { way: "a head comes", ends: (h: Made, _kept: number) => h.head(11) },
+        { way: "its plugin lets go of it", ends: (h: Made, kept: number) => h.dropped(kept, OTHER) },
+    ])("AN APP'S RECORD IS ITS OWN: another app's subscription, answered after both records and kept, ends that app's record when $way and leaves this app's as it was; and this app's held call, still held, keeps only this app's record", async ({ ends }) => {
+        const h = made();
+        await h.page();
+        await h.page(OTHER);
+        h.call("subscribe", WIDER);
+        await h.up();
+        h.said({ type: "result", sub: 1, block: 10, status: 403, body: new TextEncoder().encode("permission denied") });
+        const at = h.clock();
+        const next = h.call("subscribe", WIDER);
+        const first = h.call("subscribe", LIST, OTHER);
+        await turns();
+        h.answers(3, 10, "the list");
+        h.dropped(first, OTHER);
+        const before = [record(h, at), record(h, at, OTHER), held(h)];
+        await h.pass(1);
+        const kept = h.call("subscribe", WIDER, OTHER);
+        await turns();
+        h.answers(4, 10, "the list and my orders");
+        await h.pass(KEPT_MS);
+        ends(h, kept);
+        expect([before, [record(h, at), record(h, at, OTHER), held(h)]]).toEqual([
+            [{ count: 1, short: 0, at: 0, passed: false }, { count: 1, short: 1, at: 0, passed: false }, [next]],
+            [{ count: 1, short: 0, at: 0, passed: false }, "none", [next]],
+        ]);
+    });
+
+    // A HEAD TELLS THE SUBSCRIPTIONS ONE BY ONE, and a plugin that hears of it through one may let go of others
+    // in that very turn. One it let go of is no longer followed: the head asks nothing of it, and it ends nothing.
+    it("ONE ITS PLUGIN LET GO OF IN THE HEAD'S OWN TURN ENDS NOTHING AT THAT HEAD: the plugin follows the head too, and on hearing of it lets go of the one that was answered after the record and kept (a call is held: the record stays), and then of the held call. The record is still there after that head", async () => {
+        const h = made();
+        await h.page();
+        // The head is followed first, so a head tells it before the others.
+        const heads = h.call("subscribe", { request: { content_type: "application/x-psibase-head", body: "" } });
+        // The list is answered and let go of at once: the same query asked again is held (the record: count 1, row 1).
+        const first = h.call("subscribe", LIST);
+        await h.up();
+        h.answers(2, 10, "the list");
+        h.dropped(first);
+        const at = h.clock();
+        const same = h.call("subscribe", LIST);
+        // ANOTHER query is asked for at once, answered 1 ms after the record was made, and kept.
+        await h.pass(1);
+        const kept = h.call("subscribe", WIDER);
+        await turns();
+        h.answers(4, 10, "the list and my orders");
+        await h.pass(KEPT_MS);
+        h.plugin.heard = (reply) => {
+            if (reply.id !== heads || reply.method !== "next") return;
+            h.dropped(kept);
+            h.dropped(same);
+        };
+        h.head(11);
+        expect([record(h, at), held(h)]).toEqual([{ count: 1, short: 1, at: 0, passed: false }, []]);
+    });
+
+    // A SUBSCRIPTION THAT ENDS AT THE SOCKET (host.ts `ended`: the app's newer one took its place, the node no longer
+    // keeps the blocks since its answer, the connection is gone) IS ASKED WHAT ONE LET GO OF IS ASKED: one that was
+    // answered after the record and kept says the record is over when it stops being followed, whatever stopped it.
+    // No other does, and none is counted as short-lived for it. Each test says, beside the record, WHAT THE NODE WAS
+    // ASKED and WHAT THE PLUGIN'S CALLS WERE ANSWERED.
+    const THIRD = ask("{ markets mine: orders first: market }");
+    const REPLACED = "host: replaced by a newer subscription";
+    /** What the plugin's call `id` was answered so far: the text of each answer, and the words of a failure. */
+    const answersOf = (h: Made, id: number) =>
+        h.replies.filter((r) => r.id === id).map((r) => (r.method === "next" ? new TextDecoder().decode(fromHex((r.value as { answer: string }).answer)) : r.value));
+    /**
+     * The plugin follows the head (`heads`; subscription 1). Its list (2) is answered and let go of at once: THE
+     * RECORD, count 1 and a row of 1, made at `at`. `holds`: it asks the list again at once, which is held (`same`).
+     * 1 ms later it asks a WIDER query (`wider`; subscription `sub`), which is answered and stands for `stands` ms.
+     */
+    const rowThenWider = async (h: Made, stands: number, holds = false) => {
+        await h.page();
+        const heads = h.call("subscribe", { request: { content_type: "application/x-psibase-head", body: "" } });
+        const first = h.call("subscribe", LIST);
+        await h.up();
+        h.answers(2, 10, "the list");
+        h.dropped(first);
+        const at = h.clock();
+        const same = holds ? h.call("subscribe", LIST) : 0;
+        await h.pass(1);
+        const wider = h.call("subscribe", WIDER);
+        await turns();
+        const sub = h.asked().at(-1)!;
+        h.answers(sub, 10, "the list and my orders");
+        await h.pass(stands);
+        return { heads, at, same, wider, sub };
+    };
+
+    it.each([
+        {
+            way: "on hearing of a head, in that head's own turn",
+            replaces: (h: Made, heads: number) => {
+                h.plugin.heard = (reply) => {
+                    if (reply.id === heads && reply.method === "next") h.call("subscribe", THIRD);
+                };
+                h.head(11);
+            },
+        },
+        { way: "of its own accord, with no head", replaces: (h: Made, _heads: number) => void h.call("subscribe", THIRD) },
+    ])("ONE THAT WAS ANSWERED AFTER THE RECORD AND KEPT IS REPLACED: its plugin subscribes to a third query $way: the record is over, the replaced call is failed as replaced, and the row's query asked again is asked of the node at once", async ({ replaces }) => {
+        const h = made();
+        const { heads, at, wider } = await rowThenWider(h, KEPT_MS);
+        replaces(h, heads);
+        const over = record(h, at);
+        h.call("subscribe", LIST);
+        await turns();
+        expect([over, answersOf(h, wider), h.asked(), held(h)]).toEqual(["none", ["the list and my orders", REPLACED], [2, 3, 4, 5], []]);
+    });
+
+    it("ONE THAT IS REPLACED 1 ms BEFORE IT WAS KEPT FOR THE KEPT TIME ENDS NOTHING, and is not counted as short-lived: the record is as it was, and the row's query asked again is held, the node not asked", async () => {
+        const h = made();
+        const { at, wider } = await rowThenWider(h, KEPT_MS - 1);
+        h.call("subscribe", THIRD);
+        const again = h.call("subscribe", LIST);
+        await turns();
+        expect([record(h, at), answersOf(h, wider), h.asked(), held(h), answersOf(h, again)]).toEqual([
+            { count: 1, short: 1, at: 0, passed: false },
+            ["the list and my orders", REPLACED],
+            [2, 3, 4],
+            [again],
+            [],
+        ]);
+    });
+
+    it("ONE THAT WAS FIRST ANSWERED BEFORE THE RECORD ENDS NOTHING WHEN IT IS REPLACED, however long it was kept: a moment passes the app's held query on, which takes its place. The record is still there: the query that cannot be made ready comes to nothing a SECOND time, and a moment 2 s later is inside the doubled wait, its call unanswered", async () => {
+        const h = made({ compiler: true });
+        const { view, list, at } = await stoodAndFailed(h, false);
+        h.call("subscribe", WIDER);
+        await h.pass(2000);
+        h.host.pageFront(view.channel);
+        await turns();
+        const replaced = [record(h, at), answersOf(h, list), h.asked()];
+        h.call("subscribe", ask(UNREADY));
+        await turns();
+        const again = h.call("subscribe", ask(UNREADY));
+        await h.pass(2000);
+        h.host.pageFront(view.channel);
+        await turns();
+        expect([replaced, record(h, at), held(h), answersOf(h, again), h.compiled.length]).toEqual([
+            [{ count: 1, short: 0, at: 0, passed: true }, ["the list", REPLACED], [1, 3]],
+            { count: 2, short: 0, at: 2000, passed: false },
+            [again],
+            [],
+            4,
+        ]);
+    });
+
+    it("A KEPT ONE IS REPLACED WHILE A CALL OF THE APP'S IS HELD: it ends nothing. The record is as it was, the held call is still held and unanswered, and the row's query asked once more is held too, the node not asked", async () => {
+        const h = made();
+        const { at, same, wider } = await rowThenWider(h, KEPT_MS, true);
+        h.call("subscribe", THIRD);
+        const more = h.call("subscribe", LIST);
+        await turns();
+        expect([record(h, at), answersOf(h, wider), h.asked(), held(h), answersOf(h, same), answersOf(h, more)]).toEqual([
+            { count: 1, short: 1, at: 0, passed: false },
+            ["the list and my orders", REPLACED],
+            [2, 4, 5],
+            [same, more],
+            [],
+            [],
+        ]);
+    });
+
+    it("THE NODE NO LONGER KEEPS THE BLOCKS SINCE ITS ANSWER, another of the socket's ends: one that was answered after the record and kept ends the record then too, its call is failed in the socket's words, and the row's query asked again is asked of the node at once", async () => {
+        const h = made();
+        const { at, wider, sub } = await rowThenWider(h, KEPT_MS);
+        h.said({ type: "gap", sub });
+        const over = record(h, at);
+        h.call("subscribe", LIST);
+        await turns();
+        expect([over, answersOf(h, wider), h.asked(), held(h)]).toEqual(["none", ["the list and my orders", "reset: the node no longer keeps the blocks since the answer"], [2, 3, 4], []]);
+    });
+
+    // THE LIMIT OF THE RULE, ON ITS OWN ROAD. What ends a record is a FIRST ANSWER after it, whenever the
+    // subscription was asked for: so one that was SENT BEFORE another came to nothing and is answered after it ends
+    // the record once it was kept, and a plugin that asks the failed query again then is not held, with nobody there.
+    it("ONE SENT BEFORE ANOTHER CAME TO NOTHING, FIRST ANSWERED AFTER IT AND KEPT, ENDS THE RECORD at a head; told of that head, the plugin asks the failed query again: it is passed on with no person's moment, made ready again, and comes to nothing again in the compiler's words", async () => {
+        const h = made({ compiler: true });
+        await h.page();
+        // The list is sent, and not answered yet. ANOTHER query cannot be made ready: the record. The plugin does
+        // not ask that one again, so no call is held.
+        const list = h.call("subscribe", LIST);
+        await h.up();
+        h.call("subscribe", ask(UNREADY));
+        await turns();
+        const at = h.clock();
+        const sent = [h.asked(), record(h, at)];
+        // 1 ms later the node answers the list, and it stands for the kept time.
+        await h.pass(1);
+        h.answers(1, 10, "the list");
+        await h.pass(KEPT_MS);
+        let again = 0;
+        h.plugin.heard = (reply) => {
+            if (reply.id === list && reply.method === "next" && !again) again = h.call("subscribe", ask(UNREADY));
+        };
+        h.head(11);
+        await turns();
+        expect([sent, h.compiled, answersOf(h, again), held(h), record(h, at)]).toEqual([
+            [[1], { count: 1, short: 0, at: 0, passed: false }],
+            ["{ markets }", UNREADY, UNREADY],
+            ["refused: the query could not be made ready"],
+            [],
+            { count: 1, short: 0, at: 1001, passed: false },
+        ]);
+    });
+
+    // A LET-GO IS JUDGED BY ONE READING OF THE CLOCK (host.ts `letGo`): whether the one let go of ends the record,
+    // whether it was kept, and when the record is made. Read once for each, the kept time could be over between two
+    // readings: such a one was then kept, so not counted, and yet had not ended the record it was answered after.
+    it("ONE THAT WAS ANSWERED AFTER THE RECORD IS LET GO OF 1 ms BEFORE THE KEPT TIME, WHILE THE CLOCK MOVES ON BY 1 ms AT EVERY READING: by the one reading it was not kept. It is counted as short-lived, the record made at that reading, and its query asked again is held, the node not asked", async () => {
+        const h = made();
+        const { at, wider } = await rowThenWider(h, KEPT_MS - 1);
+        h.ticking(1);
+        h.dropped(wider);
+        h.ticking(0);
+        const again = h.call("subscribe", WIDER);
+        await turns();
+        expect([record(h, at), h.asked(), held(h), answersOf(h, again)]).toEqual([{ count: 1, short: 2, at: 1000, passed: false }, [2, 3], [again], []]);
     });
 });

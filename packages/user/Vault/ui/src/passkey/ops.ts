@@ -16,7 +16,7 @@
 // sealed to it (`pk/key-finish`), and dropped where nothing was
 // (`pk/key-drop`) or the account is signed out (`pk/forget-account`).
 import { accountNamePattern, appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
-import { NotAKey, dropBroughtKey, keepAccountKey, keepBroughtKey, keepsAccountKey, keptKeysThen, keptStands, signAsAccount, signedOutHere, signingKeyForGrant } from "../keystore";
+import { KEPT_CHANGED, KEY_REQUEST, KeptMeanwhile, NotAKey, dropBroughtKey, keepAccountKey, keepBroughtKey, keepsAccountKey, keptKeysThen, keptStands, signAsAccount, signedOutHere, signingKeyForGrant, stillKeptFor } from "../keystore";
 import { idOf, openWith } from "../session";
 import { noteEntered } from "../enter/again";
 import { noteChosen } from "../enter/chosen";
@@ -36,7 +36,7 @@ import {
 } from "../enter/transport";
 import { type ChainRecord, type Failed, readEnded } from "../cli-login/chain-record";
 import { type Begun, LockedMeanwhile, type TerminalRecord, type VaultRecord, deleteRecord, getRecord, holdsRestore, load, locksOf, putRecord, recall, seesOwnPage, terminalNoteId } from "../store";
-import { peekOtk, put as put_, take as take_ } from "../transit";
+import { endInTransit, peekOtk, put as put_, take as take_ } from "../transit";
 import { noteIntent } from "./intent";
 
 /** Leaves the passkey page its note; says `not-kept`, as the sign-in page reads it, where the note is not there afterwards. */
@@ -231,6 +231,48 @@ const givesUpSignedOut = async (account: string): Promise<never> => {
 };
 
 /**
+ * THE SAME FOR A KEEP THAT HAS NO UNLOCK BEHIND IT (`pk/keep-brought`, `keepCarriedKey`), where the account's epoch
+ * moved between the keep's look at it and its write: this place is left as that sign-out leaves a place it reaches
+ * (keystore.ts `signedOutHere`), each part tried whatever became of the others. A store that fails here does not put
+ * its own words in the keep's answer, and what is warned of names the account and no key.
+ *
+ * IT ANSWERS WHAT BECAME OF THE KEY'S RECORD (`KeyThen`), for the keep to say what is so:
+ * - `taken-out`: all of it was closed; or a part failed, and the record under the key's id, read after the close
+ *   ended (keystore.ts `stillKeptFor`), is there for the account no longer.
+ * - `still-kept`: a part failed, and that read finds the record there for the account.
+ * - `not-known`: a part failed, and that read failed too; or a part failed and no key was named (`publicId`: the
+ *   key that was brought in; a carried key's keep names none and tells nobody a sentence of the vault's).
+ *
+ * A KEY THAT COULD NOT BE TAKEN AWAY THEN STILL LIES HERE with the stamp it was written with (a brought key's: the
+ * epoch read before its keep; a carried key's: the epoch it was kept at in the vault's own storage). WHAT THE KEY
+ * STORE DOES WITH IT AT A REQUEST TO SIGN DEPENDS ON WHOSE STORAGE THIS IS (keystore.ts `ks/sign`, `signWithKept`):
+ * - IN A FRAME WHOSE STORAGE IS KEPT APART the key store is handed the accounts' epochs with the request and asks
+ *   the record's stamp of them: where the account's epoch was raised past the stamp or cannot be read, the record
+ *   is deleted and nothing is signed with it.
+ * - IN THE VAULT'S OWN STORAGE (a frame that shares it) no stamp is asked at a request to sign: THE RECORD SIGNS BY
+ *   ITS PUBLIC KEY UNTIL A PAGE OF THE VAULT STARTS, which takes away each record whose stamp no longer stands
+ *   (keystore.ts `forgetStaleKeys`). An account's own key signs nothing there meanwhile where a vault of the account
+ *   lies beside it and is locked; that lock is tried here whatever became of the key (`signedOutHere`).
+ */
+const closedAsSignedOut = async (account: string, publicId?: string): Promise<KeyThen> => {
+    const closed = await signedOutHere(account).then(
+        () => true,
+        (e: unknown) => {
+            console.warn(`vault: ${account} was signed out while a key was being kept for it, and not all of it could be closed here:`, e);
+            return false;
+        },
+    );
+    if (closed) return "taken-out";
+    if (publicId === undefined) return "not-known";
+    return stillKeptFor(account, publicId).then(
+        (still) => (still ? "still-kept" : "taken-out"),
+        () => "not-known",
+    );
+};
+/** What became of a key's record where its keep was closed as a sign-out closes a place (`closedAsSignedOut`). */
+type KeyThen = "taken-out" | "still-kept" | "not-known";
+
+/**
  * THE EPOCH AN UNLOCK STAMPS WHAT IT LEAVES HERE WITH: the account's signing key it keeps (`keepActiveKey`) and the
  * opening of the account's vault (`openVaultWith`; gofractally/psibase#3475). ONE RULE FOR BOTH, and both are judged by
  * the one question (keystore.ts `keptStands`).
@@ -265,6 +307,25 @@ const stampOf = (account: string, begun: UnlockBegun): number | undefined => {
 const notKept = (account: string, then: string) => `This browser did not keep what the vault has to remember about ${account}${then}`;
 /** The same, for what was therefore not left here: `what` names it and what did not happen to it. */
 const notKeptSo = (account: string, what: "the key was not kept" | "the vault was not opened") => notKept(account, `, so ${what} here.`);
+
+/**
+ * HOW THE SENTENCE OF A KEY FILE'S KEEP ENDS WHERE THE KEY WAS WRITTEN AND IS NOT KNOWN TO BE TAKEN OUT AGAIN
+ * (`closedAsSignedOut` answered `still-kept` or `not-known`). The sentence begins as the keep's state has it and says
+ * of the key what the store answered. IT NAMES NO WAY TO TAKE THE KEY OUT: which page's start takes such a record away
+ * depends on whose storage this is and on the account's epoch then (`closedAsSignedOut`), and no one of them holds
+ * wherever this is said.
+ */
+const KEY_NOT_OUT = {
+    "still-kept": ", and the key could not be taken out of this browser again: it is still kept here.",
+    "not-known": ", and it could not be read whether the key was taken out of this browser again: it may still be kept here.",
+} as const;
+/**
+ * WHAT FOLLOWS IT WHERE THE ACCOUNT'S EPOCH READS, as it ends the sentence that state has where the key was taken out
+ * (keystore.ts `KEPT_MEANWHILE`): the same key file brought in again is kept, its record naming the account once, at
+ * the epoch as it reads then (keystore.ts `keepBroughtKey`), whatever stamp lay there. NOT WHERE THE EPOCH CANNOT BE
+ * READ: a keep that begins there ends at its first look.
+ */
+const TRY_AGAIN = " Try again.";
 
 /** The account's vault record as it is where an unlock of it begins, and what that unlock holds itself to. */
 const begins = async (account: string): Promise<{ record: VaultRecord | undefined; begun: UnlockBegun }> => {
@@ -634,9 +695,11 @@ export const adopt = async (kept: Unlocked, account: string, ownerSeq: bigint, a
  */
 const FOUND_BY_SIGN_IN = true;
 
-/** The one request a frame keeps for an account's signing key to be carried to it (`pk/key-begin`). */
-const KEY_REQUEST = "signer-key";
-/** How long such a request is answered: as long as the sign-in page keeps its own record of the visit it was made for. */
+/**
+ * How long the one request a frame keeps for an account's signing key to be carried to it is answered (`pk/key-begin`;
+ * its id is the key store's to name too, ../keystore.ts `KEY_REQUEST`: a sign-out of this place takes the record
+ * out): as long as the sign-in page keeps its own record of the visit it was made for.
+ */
 const KEY_REQUEST_MS = 10 * 60 * 1000;
 type KeyRequest = { id: string; account: string; privateKey: CryptoKey; publicHalf: Uint8Array; nonce: Uint8Array; at: number };
 
@@ -689,7 +752,11 @@ export const sealKeyForSignIn = async (request: Request, account: string): Promi
  *
  * WHERE ITS EPOCH COMES FROM: no unlock is behind this keep. The stamp is the epoch the key was KEPT at in the
  * vault's own storage, which the vault's own page sealed in with it (`sealKeyForSignIn`), and it is kept here only
- * while that still stands by the account's epoch as it reads now (`keptStands`, below).
+ * while that still stands by the account's epoch as it reads now (`keptStands`, below). ASKED BEFORE THE KEY IS KEPT
+ * AND AGAIN RIGHT AFTER THE WRITE, as an unlock's keep asks (`keepActiveKey`): nothing is atomic across a cookie and a
+ * database, and the ask after the write is what closes the moment between the ask before it and the write. Where the
+ * stamp no longer stands then, the key just written is taken away again (`closedAsSignedOut`, which says what becomes
+ * of one that could not be) and the answer is that it was not kept.
  *
  * NOT KEPT, and the passkey is the way as before: no request of this frame's waits, or it was made for another
  * account, or too long ago; the node has no one-time key for it; `sealed` is not what was sealed to it for this
@@ -716,6 +783,10 @@ const keepCarriedKey = async (account: string, sealed: unknown): Promise<boolean
         if (carried.account !== account || !carried.chainId.every((b, i) => b === chain[i])) return false;
         if (!keptStands(carried.epoch, epochs()[account])) return false;
         await keepAccountKey(account, { curve: carried.curve, secret }, carried.epoch);
+        if (!keptStands(carried.epoch, epochs()[account])) {
+            await closedAsSignedOut(account);
+            return false;
+        }
         return true;
     } catch (e) {
         console.warn("The account's signing key was not kept:", e instanceof Error ? e.message : "it could not be read");
@@ -829,22 +900,18 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
             // ended already.
             const failures: unknown[] = [];
             const tried = (step: () => Promise<unknown>) => step().catch((e: unknown) => void failures.push(e));
-            // (The account's signing key and its grants kept here go, and its vault here is locked: keystore.ts.)
+            // (The account's signing key and its grants kept here go, its vault here is locked, AND THE REQUEST THIS
+            // FRAME KEEPS WAITING FOR THE ACCOUNT'S SIGNING KEY TO BE CARRIED TO IT (`pk/key-begin`) IS DROPPED, the
+            // last of them: keystore.ts `signedOutHere`, the one place an account is signed out of a place.)
             await tried(() => signedOutHere(account));
-            // And the request this frame keeps waiting for the account's signing key to be carried to it
-            // (`pk/key-begin`): a vault's page that was opened with it before the sign-out may still be showing
-            // its question, and nothing it seals after this is opened here.
-            await tried(async () => {
-                if ((await getRecord<KeyRequest>(KEY_REQUEST))?.account === account) await deleteRecord(KEY_REQUEST);
-            });
             // (The raise, made first above: where the browser did not keep it, that is said here.)
             if (!raised) failures.push(new Error(notKept(account, ": copies of its keys under other pages still stand.")));
-            // And whatever is in transit for this host (transit.ts) goes
-            // now, not when its two minutes are up: the node clears a
-            // host's transit values where that host's session is ended.
+            // And whatever is in transit for this host goes now, not when each value's time is up (two minutes; five,
+            // ten or thirty for the kinds kept one per app): the node clears a host's transit values where that
+            // host's session is ended (../transit.ts `endInTransit`, the one request the dock's sign-out makes too).
             // (A node that cannot be reached fails nothing here, as before: an account is signed out of a browser
-            // that is off-line too, and what is in transit ends when its two minutes are up.)
-            await fetch("/common/end-session", { method: "POST", credentials: "same-origin", cache: "no-store" }).catch(() => undefined);
+            // that is off-line too, and what is in transit then ends when its time is up.)
+            await endInTransit();
             if (failures.length) throw failures[0];
             return {};
         }
@@ -868,12 +935,37 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
             // NO FAILURE'S WORDS HOLD ANY OF THE KEY: whatever is wrong with what was handed in (not text, no armor,
             // not base64, not a private key of a curve the vault signs with), ONE sentence says it. What the readers
             // of the key said of it is dropped where they are called (keystore.ts `NotAKey`).
+            let publicKey: string;
             try {
-                return { publicKey: await keepBroughtKey(account, privateKey, epoch) };
+                publicKey = await keepBroughtKey(account, privateKey, epoch);
             } catch (e) {
                 if (e instanceof NotAKey) throw new PasskeyError("invalid-input", "That is not a private key the vault can keep.");
                 throw e;
             }
+            // THE ACCOUNT'S EPOCH IS ASKED AGAIN RIGHT AFTER THE WRITE, as an unlock's keep asks (`keepActiveKey`):
+            // nothing is atomic across a cookie and a database, and the key was stamped with the epoch read above.
+            // NO LONGER THAT ONE (`!==`: whether it is the epoch that was read, not whether a stamp stands, which is
+            // `keptStands`' question): the key just written is taken away again, this place being left as a sign-out
+            // leaves a place it reaches (`closedAsSignedOut`, which answers what became of the key's record and says
+            // what becomes of a key that could not be taken away), and the keep fails. ONE STATE HAS ONE SENTENCE
+            // WHERE THE KEY WAS TAKEN OUT:
+            // - THE EPOCH CANNOT BE READ ANY MORE (its cookie is gone: missing counts as behind): the sentence this
+            //   keep has where the epoch cannot be read as it begins, above.
+            // - IT READS, AND IS ANOTHER NUMBER (the account was signed out of this browser between that reading and
+            //   the write, or its cookie went and was written anew): the sentence a keep has where what is kept
+            //   changed under it (keystore.ts `KEPT_MEANWHILE`).
+            // WHERE THE KEY IS STILL KEPT HERE, OR THAT COULD NOT BE READ, neither sentence ends as above ("was not
+            // kept here", "nothing was written"): each begins as its state has it and goes on with what is so of
+            // the key (`KEY_NOT_OUT`). Where the epoch reads, "Try again." ends it as it ends that state's other
+            // sentence (`TRY_AGAIN`).
+            const epochNow = epochs()[account];
+            if (epochNow !== epoch) {
+                const then = await closedAsSignedOut(account, publicKey);
+                if (epochNow === undefined) throw new Error(then === "taken-out" ? notKeptSo(account, "the key was not kept") : notKept(account, KEY_NOT_OUT[then]));
+                if (then === "taken-out") throw new KeptMeanwhile();
+                throw new Error(KEPT_CHANGED + KEY_NOT_OUT[then] + TRY_AGAIN);
+            }
+            return { publicKey };
         }
         case "pk/drop-brought": {
             const { account, publicKey } = request;

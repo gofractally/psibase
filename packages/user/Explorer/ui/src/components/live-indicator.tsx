@@ -1,6 +1,7 @@
 import { Link } from "react-router-dom";
 
 import { formatNumber } from "@/lib/format";
+import { LIVE_STATUS } from "@/lib/live-status";
 import { useHead, useLiveStatus } from "@/store/use-live-chain";
 
 import { cn } from "@shared/lib/utils";
@@ -10,39 +11,9 @@ import {
     TooltipTrigger,
 } from "@shared/shadcn/ui/tooltip";
 
-const STATUS: Record<
-    string,
-    { label: string; color: string; ring: string; pulse: boolean }
-> = {
-    connecting: {
-        label: "Connecting",
-        color: "bg-amber-400",
-        ring: "bg-amber-400/40",
-        pulse: true,
-    },
-    live: {
-        label: "Live",
-        color: "bg-emerald-500",
-        ring: "bg-emerald-500/40",
-        pulse: true,
-    },
-    stalled: {
-        label: "No new blocks",
-        color: "bg-amber-500",
-        ring: "bg-amber-500/40",
-        pulse: false,
-    },
-    error: {
-        label: "Disconnected",
-        color: "bg-rose-500",
-        ring: "bg-rose-500/40",
-        pulse: false,
-    },
-};
-
 export const StatusDot = ({ className }: { className?: string }) => {
     const status = useLiveStatus();
-    const s = STATUS[status];
+    const s = LIVE_STATUS[status];
     return (
         <span className={cn("relative inline-flex size-2.5", className)}>
             {s.pulse && (
@@ -66,7 +37,7 @@ export const StatusDot = ({ className }: { className?: string }) => {
 export const LiveIndicator = ({ className }: { className?: string }) => {
     const status = useLiveStatus();
     const head = useHead();
-    const s = STATUS[status];
+    const s = LIVE_STATUS[status];
     return (
         <Tooltip>
             <TooltipTrigger asChild>

@@ -1,0 +1,3 @@
+query {
+  recent { read failure blocks { id blockNum previous time producer term commitNum eventMerkleRoot size headerSize } forks { blockNum seenAt abandoned { id producer time } adopted { id producer time } } }
+}

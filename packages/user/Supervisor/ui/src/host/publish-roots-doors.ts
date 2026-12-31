@@ -4,14 +4,57 @@ import { siblingUrl } from "@psibase/common-lib/rpc";
 import { fetchHead } from "@psibase/common-lib/tapos";
 
 import { AUTH_SERVICE, RECORD_PATH, RECORD_TYPE, type RecordKey, recordOf, recordRequest } from "../auth-record";
+import { answeredBytes, sameBytes } from "./app-keys";
+import { bytesOfCall } from "./call-bytes";
 import { failure } from "./failure";
 import { GRAPHQL, createPql } from "./pql";
 import { ACCOUNT_MARK, MARKS_TABLE, ROOTS_MARK_KEY, appOfMarkKey, isOtherMark, isRemovedMark, markKey, removedMark, rootsQuery, rootsRowOf } from "./publications";
 import { noteResponse, noteSending } from "./signed-log";
-import { indexedDbBackend } from "./tables";
+import { HOST_OWN_APP } from "./storage-keys";
+import { MAX_PAGE, indexedDbBackend } from "./tables";
 import { KEY_ROOTS, NO_DIRECTORY, type KeyRow, type RootsDoors } from "./publish-roots";
 
 const text = new TextEncoder();
+/**
+ * THE HOST'S OWN TABLE OF MARKS for an account on a chain (./publications.ts `MARKS_TABLE`). Its rows are kept under
+ * `HOST_OWN_APP` (./storage-keys.ts), a name no account can have, so no app's table call names them.
+ * ONE BACKEND AN ACCOUNT AND CHAIN, for as long as this frame lives: one connection to the database, opened at the
+ * first call and again after it was closed (./tables.ts). Not one a call, and not one a request of the dock's.
+ */
+const backends = new Map<string, ReturnType<typeof indexedDbBackend>>();
+const marksOf = (chain: string, account: string) => {
+    const name = `${chain}:${account}`;
+    let backend = backends.get(name);
+    if (!backend) backends.set(name, (backend = indexedDbBackend(chain, account)));
+    return backend(HOST_OWN_APP, MARKS_TABLE);
+};
+/**
+ * THE KEYS OF APPS' MARKS LIE STRICTLY BETWEEN THESE TWO: the key of the account's own mark (an app's key is that
+ * one with the app's name after it), and the same bytes with the last one a step higher. The other keys of the table
+ * (the older roots', the refusals') lie outside.
+ */
+const APPS_AFTER = markKey(ACCOUNT_MARK);
+const APPS_BEFORE = APPS_AFTER.map((byte, at) => (at === APPS_AFTER.length - 1 ? byte + 1 : byte));
+/**
+ * THE MARKS OF APPS, FOR THE TWO LISTS (`held`, `others`): ONE PAGE of the table over the keys of apps' marks, in the
+ * order of the keys. THE MOST IS THE STORE'S OWN MOST OF A PAGE (./tables.ts `MAX_PAGE`).
+ * WHAT ONE READ TOUCHES, whatever else the table and the store hold: at most `MAX_PAGE` + 1 rows (the page, and the
+ * one row after it that says there are more), and the table's first key (the page's own look at what precedes it).
+ * MARKS PAST THE MOST (a device that holds marks for more apps than that): they are not in the lists. WHAT IS ABSENT
+ * FOR SUCH AN APP, AND STAYS SO: the dock's panel does not show its row as holding another key, lists no row for it
+ * once it is removed (so the panel itself offers no press that lifts its hold), and the dock's notice at its start
+ * does not count it.
+ * WHAT IS NOT LEFT TO THE LISTS: AN APP THAT IS NAMED IS READ BY ITS OWN KEY (`markFor` below: one row). So a Remove,
+ * and the press that lifts a hold, do for such an app what they do for any other. And EACH MARK STILL HOLDS:
+ * ./publications.ts reads an app's mark by its own key too, never from a list.
+ */
+const appMarks = async (chain: string, account: string) =>
+    (await marksOf(chain, account).range!({ first: MAX_PAGE, after: APPS_AFTER, last: null, before: APPS_BEFORE })).edges;
+/** Whether the key the chain holds (its hex, of either case, made bytes here) is `own`, the vault's bytes. */
+const sameAsChain = (own: Uint8Array, chain: string): boolean => {
+    const held = bytesOfCall(chain);
+    return held !== undefined && sameBytes(own, held);
+};
 
 export const rootsDoors = (chain: string, token: () => Promise<string | undefined>, vault: RootsDoors["vault"], sign: RootsDoors["sign"]): RootsDoors => {
     const who = async (): Promise<Record<string, string>> => {
@@ -83,14 +126,19 @@ export const rootsDoors = (chain: string, token: () => Promise<string | undefine
             const reply = (await res.json().catch(() => undefined)) as { level?: string; outcome?: string; error?: string | null } | undefined;
             if (!res.ok || reply?.outcome !== "ok" || (reply.level !== "block" && reply.level !== "final")) throw new Error(failure("chain", String(reply?.error ?? `the node answered ${res.status}`).slice(0, 300)));
         },
-        // (The host's own table for the user and network, where it keeps the mark: ./publications.ts.)
-        hold: (account, app) => indexedDbBackend(chain, account)(KEY_ROOTS, MARKS_TABLE).put([[markKey(app), removedMark(Date.now())]]),
-        release: (account, app) => indexedDbBackend(chain, account)(KEY_ROOTS, MARKS_TABLE).put([[markKey(app), null]]),
+        // (The host's own table for the user and network, where it keeps the mark: `marksOf` above, ./publications.ts.)
+        hold: (account, app) => marksOf(chain, account).put([[markKey(app), removedMark(Date.now())]]),
+        release: (account, app) => marksOf(chain, account).put([[markKey(app), null]]),
         held: async (account) =>
-            (await indexedDbBackend(chain, account)(KEY_ROOTS, MARKS_TABLE).rows())
-                .filter(([, mark]) => isRemovedMark(mark))
-                .map(([key]) => appOfMarkKey(key))
+            (await appMarks(chain, account))
+                .filter(({ node }) => isRemovedMark(node))
+                .map(({ cursor }) => appOfMarkKey(cursor))
                 .filter((app): app is string => app !== undefined),
+        // (ONE ROW, by the app's own key: the store's point read. Not the page of the lists.)
+        markFor: async (account, app) => {
+            const kept = await marksOf(chain, account).get(markKey(app));
+            return isRemovedMark(kept) ? "removed" : isOtherMark(kept) ? "other" : undefined;
+        },
         accountRow: async (account) => {
             const answer = await pql.post(KEY_ROOTS, GRAPHQL, text.encode(`query { account(account: ${JSON.stringify(account)}) { account state } }`), false);
             const entry = (JSON.parse(new TextDecoder().decode(answer.body)) as { data?: { account?: { account?: unknown; state?: unknown } } }).data?.account;
@@ -99,36 +147,42 @@ export const rootsDoors = (chain: string, token: () => Promise<string | undefine
         },
         mine: async (account, app) => {
             const said = async (query: string) => (JSON.parse(new TextDecoder().decode((await pql.post(KEY_ROOTS, GRAPHQL, text.encode(query), false)).body)) as { data?: Record<string, unknown> }).data;
+            // (The vault's key as it answered it, bytes of any size: what is compared is the bytes.)
             const own = async (request: Parameters<RootsDoors["vault"]>[0], member: string) => {
                 const answer = await vault(request);
-                const key = answer.ok ? (answer.value as Record<string, unknown> | undefined)?.[member] : undefined;
-                return typeof key === "string" ? key.toLowerCase() : undefined;
+                return answer.ok ? answeredBytes((answer.value as Record<string, unknown> | undefined)?.[member]) : undefined;
             };
             if (app === ACCOUNT_MARK) {
                 const row = (await said(`query { account(account: ${JSON.stringify(account)}) { account state firstContact } }`))?.account as { account?: unknown; state?: unknown; firstContact?: unknown } | undefined;
                 if (row?.account !== account || row.state !== "first-contact" || typeof row.firstContact !== "string") return undefined;
                 const key = await own({ op: "ks/account-keys", account }, "firstContact");
-                return key === undefined ? undefined : key === row.firstContact.toLowerCase();
+                return key === undefined ? undefined : sameAsChain(key, row.firstContact);
             }
             const rows = (await said("query { myAppKeys { app kind key } }"))?.myAppKeys;
             const row = Array.isArray(rows) ? (rows as { app?: unknown; kind?: unknown; key?: unknown }[]).find((r) => r?.app === app) : undefined;
             if (!row || typeof row.key !== "string" || (row.kind !== 1 && row.kind !== 2)) return undefined;
             const key = await own({ op: row.kind === 1 ? "ks/app-pub" : "ks/app-xpub", account, app, label: "enc" }, "key");
-            return key === undefined ? undefined : key === row.key.toLowerCase();
+            return key === undefined ? undefined : sameAsChain(key, row.key);
         },
-        others: async (account) =>
-            (await indexedDbBackend(chain, account)(KEY_ROOTS, MARKS_TABLE).rows())
-                .filter(([, mark]) => isOtherMark(mark))
-                .map(([key]) => (key === markKey(ACCOUNT_MARK) ? ACCOUNT_MARK : appOfMarkKey(key)))
-                .filter((app): app is string => app !== undefined),
-        rootsMarked: async (account) => (await indexedDbBackend(chain, account)(KEY_ROOTS, MARKS_TABLE).rows()).some(([key, mark]) => key === ROOTS_MARK_KEY && isOtherMark(mark)),
+        others: async (account) => {
+            // (The account's own mark by its key, beside the page of apps' marks: asked in one turn, so the store
+            // answers both from one read-only transaction, ./tables.ts. One row more than `appMarks` says.)
+            const [own, apps] = await Promise.all([marksOf(chain, account).get(markKey(ACCOUNT_MARK)), appMarks(chain, account)]);
+            const marked = apps
+                .filter(({ node }) => isOtherMark(node))
+                .map(({ cursor }) => appOfMarkKey(cursor))
+                .filter((app): app is string => app !== undefined);
+            return isOtherMark(own) ? [ACCOUNT_MARK, ...marked] : marked;
+        },
+        rootsMarked: async (account) => isOtherMark(await marksOf(chain, account).get(ROOTS_MARK_KEY)),
         rootsMine: async (account) => {
             const row = rootsRowOf(new TextDecoder().decode((await pql.post(KEY_ROOTS, GRAPHQL, text.encode(rootsQuery(account)), false)).body), account);
             if (!row) return undefined;
             const answer = await vault({ op: "ks/roots", account });
             const own = answer.ok ? (answer.value as { enc?: unknown; sig?: unknown } | undefined) : undefined;
-            if (typeof own?.enc !== "string" || typeof own.sig !== "string") return undefined;
-            return own.enc.toLowerCase() === row.enc && own.sig.toLowerCase() === row.sig;
+            const [enc, sig] = [answeredBytes(own?.enc), answeredBytes(own?.sig)];
+            if (!enc || !sig) return undefined;
+            return sameAsChain(enc, row.enc) && sameAsChain(sig, row.sig);
         },
         now: () => Date.now(),
     };

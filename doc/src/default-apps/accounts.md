@@ -10,7 +10,40 @@ Every chain has an account named `guest` that nobody can authorize. It exists so
 
 `guest` is an ordinary account: it is in the account table like any other, and no service, and nothing in the node, looks at the name. What makes it nobody's account is its auth service alone, `auth-none`, which refuses every authorization. It has no keys, so there is no key that somebody could turn out to hold, and nothing to recover.
 
-So a transaction from `guest` is refused for lack of authorization, whatever it is signed with. That includes `accounts::setAuthServ`: the account cannot be moved to another auth service, because moving it would have to be authorized by the account. As a recipient it is like any other account: what is sent to it is held by an account that nobody controls. A token credit, for example, stays a pending credit that the sender can still take back, because the account can never accept it.
+So a transaction from `guest` is refused for lack of authorization, whatever it is signed with. That includes `accounts::setAuthServ`: the account cannot be moved to another auth service, because moving it would have to be authorized by the account. It includes `accounts::claimOwner` as well: `guest` has no [owner](#an-accounts-owner) and can take none, so nothing is done as it through an owner's entry either. As a recipient it is like any other account: what is sent to it is held by an account that nobody controls. A token credit, for example, stays a pending credit that the sender can still take back, because the account can never accept it.
+
+## An account's owner
+
+An account has an auth service, which decides day by day whether an action is sent as the account: with the account's key, with the approvals of its members, or however that service decides. An account may also have an OWNER, which this service keeps. The owner is a key. It is not asked day by day. It can act as the account without the account's auth service being asked, and so it can replace an auth service that refuses, or whose keys are lost.
+
+The Rust build of this service has it. The C++ build does not yet (`doc/consensus/cpp-follows.md`).
+
+**What is kept.** For an account that has an owner: the owner and a count, `ownerSequence`. The owner is a key as a transaction's claim carries it: the hash of the code that checks keys of its type, all 32 bytes, and the bytes of the key. `ownerSequence` is 1 with the account's first owner and one more at every change of owner. An account that never had an owner has no owner and the count 0. `accounts::ownerOf(account)` answers both, to anybody.
+
+**How an account gets an owner.**
+
+| Action | Who sends it | What it does |
+| --- | --- | --- |
+| `newOwned(name, authService, mode, owner)` | whoever may send `newAccount` for that name | makes the account, as `newAccount` does, with `owner` as its owner |
+| `claimOwner(owner)` | the account, under its auth service, as a change of who controls it | an account with no owner takes `owner`, at once |
+
+In both, the transaction must carry the claim of the owner's key and so be signed with it: a key becomes an owner only in a transaction it signs. `newOwned` leaves an account that exists as it is, its owner too; with `matchExisting` it is refused unless the account's owner is this key. `claimOwner` is refused for an account that has an owner.
+
+**Taking an owner is a change of who controls the account.** The owner's key replaces the account's auth service, so whoever may send `claimOwner` as the account may take the whole account. An auth service that asks more for `accounts::setAuthServ` than for an ordinary action therefore asks the same for `accounts::claimOwner`: `auth-sig` asks the account's owner key (its active key is refused), and `auth-multi` asks the approvals of its control rule. A consent that can match `claimOwner` (the allowed actions of `transact::runAs`) is a consent to a change of control for both. This service does not know another service's tiers: an auth service that has tiers names `claimOwner` wherever it names `setAuthServ`.
+
+**The code an owner's key is checked by.** The 32 bytes of the owner's claim must be the hash of the code that a verifier allowed for the key's type holds when the owner is set. Any other hash is refused: a claim on a transaction may name any stored code, and a key kept under code that is no checker would be an owner anybody signs as. This service holds that code from then on (`setcode::holdCode`). It stays stored when the verifier's account is given other code, and the owner goes on signing with a claim of the hash kept with its key. The service is one holder of a code however many owners are under it, and gives no hold back: none of its actions changes or removes an owner.
+
+**A sub-account takes no owner.** `claimOwner` sent as a sub-account is refused, whoever is behind the send: the sub-account under its own auth service, or its base account through `transact::runAs`. `newOwned` for a sub-account's name is refused too (`<account> is a sub-account: it takes no owner; its parent's owner acts through the parent`). So a sub-account has no owner's entry: `asOwner` sent as it is refused as for any account with no owner. Its base account runs actions as it through `transact::runAs` as it did, and the owner of the base account acts for it through the base account: `asOwner(transact::runAs(..))`.
+
+Neither action moves the account's `authSequence`: who signs in as the account day by day is as it was. A change of auth service by the owner, `asOwner(accounts::setAuthServ(..))`, moves it, because `setAuthServ` moves it whoever sends it.
+
+**How the owner acts.** Through `transact::asOwner(action)`, an action of the account whose `action` is sent as the same account. `transact` does not ask the account's auth service about it. It asks this service (`ownerAuth`), which refuses unless the account has an owner and the transaction carries the owner's claim, the same 32 bytes and the same key. It is refused wherever a service calls it: it is only an action of a transaction itself. The owner of an account replaces its auth service with `asOwner(accounts::setAuthServ(..))`; that leaves the owner as it is. Where the account runs code, the owner replaces or removes that code in the same transaction, `asOwner(setcode::setCode(..))`: code an account runs acts as the account with no auth service asked, so code that was given to the account under the old auth service can set the auth service again. The owner also writes the record of the auth service it moves the account to, in the same transaction and before the move: a record the account left there, or one written there while others controlled the account, is in force again otherwise. For `auth-sig` that is `asOwner(auth-sig::setKeys(..))`, which replaces the record kept there, keys and recovery partner, and erases its recovery requests. `setKeys` refuses an account that is under `auth-sig` now, so the owner of an account that never left it sends three actions in one transaction, each through `asOwner`: `accounts::setAuthServ("auth-any")`, `auth-sig::setKeys(..)`, `accounts::setAuthServ("auth-sig")`.
+
+A service learns from `transact::callFrame` whether the action running in it is the action of an owner's entry, and for which account.
+
+**While an account is held** (`freeze`) nothing is done as it, through the owner's entry either, and it takes no owner: `claimOwner` is refused whoever calls, the account's own code too. Who its owner is can still be read.
+
+**What is told.** Each change of an account's owner is stored as the history event `ownerChanged(account, ownerSequence, owner, cause)` and sent to the account's own connections as the UI event `OwnerChanged`, with the same members. `cause` is 0 where the account was made with the owner and 1 where it took the owner.
 
 ### How it is created
 

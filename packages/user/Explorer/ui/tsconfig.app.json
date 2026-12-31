@@ -2,7 +2,19 @@
     "extends": "../../../tsconfig.app.json",
     "compilerOptions": {
         "tsBuildInfoFile": ".tmp/tsconfig.app.tsbuildinfo",
-        "baseUrl": "./"
+        "baseUrl": "./",
+        "paths": {
+            "@generated/*": ["./generated/*"],
+            // (A `paths` here takes the place of the shared one: its lines are said again.)
+            "@/*": ["./src/*"],
+            "@shared/*": ["../../../shared-ui/*"],
+            "@psibase/common-lib": [
+                "../../../user/CommonApi/common/packages/common-lib/src"
+            ],
+            "@psibase/common-lib/*": [
+                "../../../user/CommonApi/common/packages/common-lib/src/*"
+            ]
+        }
     },
-    "include": ["src"]
+    "include": ["src", "generated"]
 }

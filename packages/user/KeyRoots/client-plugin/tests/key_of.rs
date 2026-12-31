@@ -5,9 +5,18 @@
 
 use key_roots_client_api::{
     adopted, adopted_app, decide, decide_app, fingerprint, first_contact_key, key_kind, key_state,
-    keys, AccountRead, KeyOf, NoKeys, Remembered, RememberedApp,
+    keys, AccountRead, KeyOf, Named, NoKeys, Remembered, RememberedApp, NO_APP,
 };
 use key_roots_client_plugin::{account_query, changed_question, is_own_view, read_account};
+
+/// An account as a call names it: the text, read to its number once.
+fn who(text: &str) -> Named<'_> {
+    Named::account(text).unwrap()
+}
+/// An app as a call names it.
+fn app(name: &str) -> Named<'_> {
+    Named::app(name).unwrap()
+}
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -60,7 +69,13 @@ fn the_key_is_the_child_the_vault_opens_for_every_vector() {
                 said["public"].as_str().unwrap()
             );
             // The answer for a device that remembers nothing: that key, and the row to remember.
-            let (answer, remember) = decide(account, name, &row(&first, 41), None).unwrap();
+            let (answer, remember) = decide(
+                who(account),
+                Named::app(name).unwrap(),
+                &row(&first, 41),
+                None,
+            )
+            .unwrap();
             assert_eq!(
                 (answer.state, hex(&answer.key), answer.block),
                 (
@@ -70,10 +85,11 @@ fn the_key_is_the_child_the_vault_opens_for_every_vector() {
                 )
             );
             assert_eq!(answer.first_contact, first);
+            // (The row is kept by the account's NUMBER.)
             assert_eq!(
                 remember,
                 Some(Remembered {
-                    account: account.into(),
+                    account: who(account).number,
                     first_contact: first.clone(),
                     block: 41
                 })
@@ -97,14 +113,26 @@ fn the_key_is_the_child_the_vault_opens_for_every_vector() {
 #[test]
 fn the_same_published_key_again_is_used_and_keeps_the_block_it_was_first_read_at() {
     let (alice, first) = published(0);
-    let (_, remember) = decide(&alice, "chat", &row(&first, 41), None).unwrap();
-    let (answer, again) = decide(&alice, "chat", &row(&first, 977), remember.as_ref()).unwrap();
+    let (_, remember) = decide(who(&alice), app("chat"), &row(&first, 41), None).unwrap();
+    let (answer, again) = decide(
+        who(&alice),
+        app("chat"),
+        &row(&first, 977),
+        remember.as_ref(),
+    )
+    .unwrap();
     assert_eq!(
         (answer.state, answer.block, again),
         (key_state::KEY, 41, None)
     );
     // Another app of the same account: its own child, under the same remembered row.
-    let (other, none) = decide(&alice, "notes-x", &row(&first, 978), remember.as_ref()).unwrap();
+    let (other, none) = decide(
+        who(&alice),
+        app("notes-x"),
+        &row(&first, 978),
+        remember.as_ref(),
+    )
+    .unwrap();
     assert_eq!((other.state, other.block, none), (key_state::KEY, 41, None));
     assert_ne!(other.key, answer.key);
 }
@@ -114,11 +142,12 @@ fn a_changed_key_is_answered_with_no_key_and_is_not_remembered() {
     let (alice, first) = published(0);
     let (_, another) = published(1);
     let held = Remembered {
-        account: alice.clone(),
+        account: who(&alice).number,
         first_contact: first.clone(),
         block: 41,
     };
-    let (answer, remember) = decide(&alice, "chat", &row(&another, 500), Some(&held)).unwrap();
+    let (answer, remember) =
+        decide(who(&alice), app("chat"), &row(&another, 500), Some(&held)).unwrap();
     assert_eq!(
         answer,
         KeyOf {
@@ -142,23 +171,24 @@ fn a_changed_key_is_answered_with_no_key_and_is_not_remembered() {
         Err(NoKeys::NoRoots)
     );
     assert_eq!(
-        decide(&alice, "chat", &row(&another, 501), Some(&held))
+        decide(who(&alice), app("chat"), &row(&another, 501), Some(&held))
             .unwrap()
             .0
             .state,
         key_state::CHANGED
     );
     // The person chose the new key: it is the one remembered, and it is used.
-    let chosen = adopted(&alice, &row(&another, 502)).unwrap();
+    let chosen = adopted(who(&alice).number, &row(&another, 502)).unwrap();
     assert_eq!(
         chosen,
         Remembered {
-            account: alice.clone(),
+            account: who(&alice).number,
             first_contact: another.clone(),
             block: 502
         }
     );
-    let (answer, remember) = decide(&alice, "chat", &row(&another, 503), Some(&chosen)).unwrap();
+    let (answer, remember) =
+        decide(who(&alice), app("chat"), &row(&another, 503), Some(&chosen)).unwrap();
     assert_eq!(
         (answer.state, answer.block, remember),
         (key_state::KEY, 502, None)
@@ -166,7 +196,7 @@ fn a_changed_key_is_answered_with_no_key_and_is_not_remembered() {
     assert_eq!(answer.key, first_contact_key(&another, "chat").unwrap());
     // And the old key coming back is a change like any other.
     assert_eq!(
-        decide(&alice, "chat", &row(&first, 504), Some(&chosen))
+        decide(who(&alice), app("chat"), &row(&first, 504), Some(&chosen))
             .unwrap()
             .0
             .state,
@@ -179,7 +209,7 @@ fn an_account_with_no_published_key_has_no_key_and_what_is_remembered_stays() {
     let (alice, first) = published(0);
     let (_, another) = published(1);
     let held = Remembered {
-        account: alice.clone(),
+        account: who(&alice).number,
         first_contact: first.clone(),
         block: 41,
     };
@@ -190,7 +220,7 @@ fn an_account_with_no_published_key_has_no_key_and_what_is_remembered_stays() {
             ..AccountRead::default()
         };
         for remembered in [None, Some(&held)] {
-            let (answer, remember) = decide(&alice, "chat", &gone, remembered).unwrap();
+            let (answer, remember) = decide(who(&alice), app("chat"), &gone, remembered).unwrap();
             assert_eq!(
                 answer,
                 KeyOf {
@@ -208,7 +238,7 @@ fn an_account_with_no_published_key_has_no_key_and_what_is_remembered_stays() {
     }
     // The row removed and published again with another key: compared with the one before it.
     assert_eq!(
-        decide(&alice, "chat", &row(&another, 70), Some(&held))
+        decide(who(&alice), app("chat"), &row(&another, 70), Some(&held))
             .unwrap()
             .0
             .state,
@@ -220,7 +250,10 @@ fn an_account_with_no_published_key_has_no_key_and_what_is_remembered_stays() {
         ..row(&first, 1)
     };
     assert_eq!(
-        decide(&alice, "chat", &dressed, None).unwrap().0.key,
+        decide(who(&alice), app("chat"), &dressed, None)
+            .unwrap()
+            .0
+            .key,
         Vec::<u8>::new()
     );
 }
@@ -229,14 +262,14 @@ fn an_account_with_no_published_key_has_no_key_and_what_is_remembered_stays() {
 fn a_row_that_is_not_a_key_is_an_error_and_never_a_key() {
     let (alice, first) = published(0);
     let held = Remembered {
-        account: alice.clone(),
+        account: who(&alice).number,
         first_contact: first.clone(),
         block: 41,
     };
     assert_eq!(
         decide(
-            &alice,
-            "chat",
+            who(&alice),
+            app("chat"),
             &AccountRead {
                 suite: 1,
                 ..row(&first, 1)
@@ -247,8 +280,8 @@ fn a_row_that_is_not_a_key_is_an_error_and_never_a_key() {
     );
     assert_eq!(
         decide(
-            &alice,
-            "chat",
+            who(&alice),
+            app("chat"),
             &AccountRead {
                 state: 9,
                 ..row(&first, 1)
@@ -261,22 +294,24 @@ fn a_row_that_is_not_a_key_is_an_error_and_never_a_key() {
     off_curve[0] = 5;
     for remembered in [None, Some(&held)] {
         assert_eq!(
-            decide(&alice, "chat", &row(&off_curve, 1), remembered),
+            decide(who(&alice), app("chat"), &row(&off_curve, 1), remembered),
             Err(NoKeys::BadRoots)
         );
         assert_eq!(
-            decide(&alice, "chat", &row(&first[..64], 1), remembered),
+            decide(who(&alice), app("chat"), &row(&first[..64], 1), remembered),
             Err(NoKeys::BadRoots)
         );
     }
+    // (What is not an app's name is no app where a call names it, and no key is made for it.)
+    assert_eq!(Named::app("Not A Name"), None);
     assert_eq!(
-        decide(&alice, "Not A Name", &row(&first, 1), None),
+        first_contact_key(&first, "Not A Name"),
         Err(NoKeys::Invalid)
     );
-    assert_eq!(adopted(&alice, &row(&off_curve, 1)), None);
+    assert_eq!(adopted(who(&alice).number, &row(&off_curve, 1)), None);
     assert_eq!(
         adopted(
-            &alice,
+            who(&alice).number,
             &AccountRead {
                 state: key_state::NO_KEYS,
                 ..AccountRead::default()
@@ -284,6 +319,14 @@ fn a_row_that_is_not_a_key_is_an_error_and_never_a_key() {
         ),
         None
     );
+}
+
+#[test]
+fn the_number_that_says_no_app_is_no_accounts_and_no_apps() {
+    // WHAT STANDS IN AN APP'S PLACE FOR THE ACCOUNT'S OWN KEY MUST BE NO APP: the text of that number is no
+    // account's text and no app's name, so no call can name it, and no row of an app is kept under it.
+    let text = NO_APP.text();
+    assert_eq!((Named::account(&text), Named::app(&text)), (None, None));
 }
 
 /// (kind, key) of the app's row as the vectors' first case has it for `chat`: the plain key, the extended one.
@@ -318,11 +361,13 @@ fn the_apps_published_row_comes_before_the_child_and_seals_as_the_vault_opens() 
         key: key.to_vec(),
         ..row(&first, block)
     };
-    let base = |read: &AccountRead| decide(&alice, "chat", read, None).unwrap().0;
+    let base = |read: &AccountRead| decide(who(&alice), app("chat"), read, None).unwrap().0;
+    // (The numbers a remembered row of the app is kept by.)
+    let (account, chat) = (who(&alice).number, app("chat").number);
 
     // A PLAIN row: its key, said as plain, remembered with its block; and the bytes are the vault's.
     let read = with(key_kind::PLAIN, &plain, 30);
-    let (answer, remember) = decide_app(base(&read), &read, None).unwrap();
+    let (answer, remember) = decide_app(account, chat, base(&read), &read, None).unwrap();
     assert_eq!(
         (answer.state, answer.kind, &answer.key, answer.block),
         (key_state::KEY, key_kind::PLAIN, &plain, 30)
@@ -331,8 +376,8 @@ fn the_apps_published_row_comes_before_the_child_and_seals_as_the_vault_opens() 
     assert_eq!(
         remember,
         Some(RememberedApp {
-            account: alice.clone(),
-            app: "chat".into(),
+            account,
+            app: chat,
             kind: 1,
             key: plain.clone(),
             block: 30
@@ -351,7 +396,7 @@ fn the_apps_published_row_comes_before_the_child_and_seals_as_the_vault_opens() 
 
     // AN EXTENDED row: boxes go to its children, never to itself.
     let read = with(key_kind::EXTENDED, &extended, 31);
-    let (answer, _) = decide_app(base(&read), &read, None).unwrap();
+    let (answer, _) = decide_app(account, chat, base(&read), &read, None).unwrap();
     assert_eq!(
         (answer.state, answer.kind, &answer.key),
         (key_state::KEY, key_kind::EXTENDED, &extended)
@@ -382,7 +427,7 @@ fn the_apps_published_row_comes_before_the_child_and_seals_as_the_vault_opens() 
 
     // NO ROW: the child, and nothing of a row is remembered.
     let read = row(&first, 32);
-    let (answer, remember) = decide_app(base(&read), &read, None).unwrap();
+    let (answer, remember) = decide_app(account, chat, base(&read), &read, None).unwrap();
     assert_eq!(
         (answer.kind, answer.key.clone(), remember),
         (
@@ -402,24 +447,25 @@ fn an_apps_row_that_changes_is_answered_with_no_key_and_a_removed_one_falls_back
         key: key.to_vec(),
         ..row(&first, block)
     };
-    let base = |read: &AccountRead| decide(&alice, "chat", read, None).unwrap().0;
+    let base = |read: &AccountRead| decide(who(&alice), app("chat"), read, None).unwrap().0;
+    let (account, chat) = (who(&alice).number, app("chat").number);
     let held = RememberedApp {
-        account: alice.clone(),
-        app: "chat".into(),
+        account,
+        app: chat,
         kind: 1,
         key: plain.clone(),
         block: 30,
     };
     // The same row again: used, with the block it was first read at; nothing written.
     let read = with(1, &plain, 90);
-    let (answer, remember) = decide_app(base(&read), &read, Some(&held)).unwrap();
+    let (answer, remember) = decide_app(account, chat, base(&read), &read, Some(&held)).unwrap();
     assert_eq!(
         (answer.state, answer.block, remember),
         (key_state::KEY, 30, None)
     );
     // ANOTHER KEY (here: another kind's): no key, the old one said, nothing remembered; nothing seals.
     let read = with(2, &extended, 91);
-    let (answer, remember) = decide_app(base(&read), &read, Some(&held)).unwrap();
+    let (answer, remember) = decide_app(account, chat, base(&read), &read, Some(&held)).unwrap();
     assert_eq!(
         (
             answer.state,
@@ -437,9 +483,9 @@ fn an_apps_row_that_changes_is_answered_with_no_key_and_a_removed_one_falls_back
                 .is_err()
     );
     // The person chose it: remembered, and used.
-    let chosen = adopted_app(&alice, "chat", &read).unwrap();
+    let chosen = adopted_app(account, chat, &read).unwrap();
     assert_eq!(
-        decide_app(base(&read), &read, Some(&chosen))
+        decide_app(account, chat, base(&read), &read, Some(&chosen))
             .unwrap()
             .0
             .state,
@@ -447,37 +493,37 @@ fn an_apps_row_that_changes_is_answered_with_no_key_and_a_removed_one_falls_back
     );
     // REMOVED: the child; what is remembered stays, so the same row again is the same and another is a change.
     let gone = row(&first, 92);
-    let (answer, remember) = decide_app(base(&gone), &gone, Some(&held)).unwrap();
+    let (answer, remember) = decide_app(account, chat, base(&gone), &gone, Some(&held)).unwrap();
     assert_eq!(
         (answer.state, answer.kind, remember),
         (key_state::KEY, key_kind::FIRST_CONTACT, None)
     );
     // A row that is not a key of its kind is an error, never a key; and the account's own states come first.
     assert_eq!(
-        decide_app(base(&gone), &with(1, &extended, 1), None),
+        decide_app(account, chat, base(&gone), &with(1, &extended, 1), None),
         Err(NoKeys::BadRoots)
     );
     assert_eq!(
-        decide_app(base(&gone), &with(2, &plain, 1), None),
+        decide_app(account, chat, base(&gone), &with(2, &plain, 1), None),
         Err(NoKeys::BadRoots)
     );
     assert_eq!(
-        decide_app(base(&gone), &with(3, &plain, 1), None),
+        decide_app(account, chat, base(&gone), &with(3, &plain, 1), None),
         Err(NoKeys::BadRoots)
     );
-    assert_eq!(adopted_app(&alice, "chat", &with(1, &extended, 1)), None);
+    assert_eq!(adopted_app(account, chat, &with(1, &extended, 1)), None);
     let (_, another) = published(1);
     let account_held = Remembered {
-        account: alice.clone(),
+        account,
         first_contact: another,
         block: 1,
     };
     let read = with(1, &plain, 93);
-    let changed = decide(&alice, "chat", &read, Some(&account_held))
+    let changed = decide(who(&alice), app("chat"), &read, Some(&account_held))
         .unwrap()
         .0;
     assert_eq!(
-        decide_app(changed.clone(), &read, None).unwrap(),
+        decide_app(account, chat, changed.clone(), &read, None).unwrap(),
         (changed, None)
     );
 }
@@ -487,7 +533,17 @@ fn the_directorys_answer_is_read_exactly() {
     let (_, plain, extended) = chat_rows();
     let (alice, first) = published(0);
     assert_eq!(account_query("alice", "chat").unwrap(), "query { keysOf(accounts: [\"alice\"], app: \"chat\") { account state kind key firstContact } }");
-    assert!(account_query("al\"ice", "chat").is_err() && account_query("alice", "Ch at").is_err());
+    // (A text that is no name is refused where it would meet the query's text, in the words a call's edge has for
+    // the same text: an account's, an app's.)
+    let refused =
+        |account: &str, app: &str| account_query(account, app).unwrap_err().text().to_string();
+    assert_eq!(
+        (refused("al\"ice", "chat"), refused("alice", "Ch at")),
+        (
+            format!("{:?} is not an account name", "al\"ice"),
+            format!("{:?} is not an app's name", "Ch at")
+        )
+    );
     let answer = |state: &str, kind: u32, key: &str, first: &str| {
         format!(
             r#"{{"data":{{"keysOf":[{{"account":"{alice}","state":"{state}","kind":{kind},"key":"{key}","firstContact":"{first}"}}]}}}}"#
@@ -607,7 +663,7 @@ fn an_app_makes_the_device_remember_only_so_many_keys() {
     // to be remembered (a key the device has), it does not.
     use key_roots_client_api::capped;
     let (alice, first) = published(0);
-    let (answer, remember) = decide(&alice, "chat", &row(&first, 7), None).unwrap();
+    let (answer, remember) = decide(who(&alice), app("chat"), &row(&first, 7), None).unwrap();
     assert!(remember.is_some() && answer.state == key_state::KEY && !answer.unremembered);
     let full = capped(answer.clone(), MAX_REMEMBERED_BY_APP, 1);
     assert!(full.unremembered);
@@ -621,7 +677,7 @@ fn an_app_makes_the_device_remember_only_so_many_keys() {
     assert!(!capped(answer.clone(), MAX_REMEMBERED_BY_APP - 1, 1).unremembered);
     assert!(capped(answer.clone(), MAX_REMEMBERED_BY_APP - 1, 2).unremembered);
     let held = remember.unwrap();
-    let (again, nothing) = decide(&alice, "chat", &row(&first, 9), Some(&held)).unwrap();
+    let (again, nothing) = decide(who(&alice), app("chat"), &row(&first, 9), Some(&held)).unwrap();
     assert!(nothing.is_none() && !capped(again, MAX_REMEMBERED_BY_APP, 0).unremembered);
     // The app an ask is counted against: the plugin's own name, and a view's app.
     assert_eq!(asking_app("chat"), "chat");

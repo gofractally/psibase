@@ -628,7 +628,7 @@ mod refused_descriptions {
     fn a_table_that_is_not_known() {
         assert_eq!(
             refused("unknown-table", "account = \"x\"\n[service]\n[sevice]\n", &[CRATE]),
-            "app.toml line 3: `sevice` is not something an app.toml says. What it can say: account, name, [service], [query], [index.N], [validate], [nodelocal], [plugin], [cli], [pages], [module.NAME], [lib.NAME], [dependencies]"
+            "app.toml line 3: `sevice` is not something an app.toml says. What it can say: account, name, [service], [query], [index.N], [validate], [nodelocal], [plugin], [cli], [pages], [module.NAME], [lib.NAME], [dependencies], [[install]]"
         );
     }
 

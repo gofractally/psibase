@@ -544,6 +544,18 @@ describe("what the frame does not keep (`pk/key-finish` answers that it kept not
         expect(kept(unread.frame)).toEqual([]);
     });
 
+    it("THE ACCOUNT WAS SIGNED OUT BETWEEN THE FRAME'S LOOK AT ITS EPOCH AND ITS WRITE OF THE KEY (told to a frame of the vault's under another site's page, as the key's row is about to be read for the write): THE EPOCH IS ASKED AGAIN RIGHT AFTER THE WRITE, the key just written is taken away again, and the frame answers that it kept nothing", async () => {
+        const { frame, sealed } = await sealedFor("alice");
+        const elsewhere = await open(false);
+        let landed = 0;
+        frame.reads = (id) => {
+            if (id.startsWith("key:") && landed++ === 0) elsewhere.epoch.raiseEpoch("alice");
+        };
+        const said = await finish(frame, "alice", sealed);
+        frame.reads = undefined;
+        expect({ landed: landed > 0, epochNow: jar.value("__Host-VE-alice"), said, kept: kept(frame) }).toEqual({ landed: true, epochNow: "2", said: false, kept: [] });
+    });
+
     it("ONCE: the same sealed text a second time, and a second key sealed to the request that was answered", async () => {
         const { own, frame, request, sealed } = await sealedFor("alice");
         expect(await finish(frame, "alice", sealed)).toBe(true);

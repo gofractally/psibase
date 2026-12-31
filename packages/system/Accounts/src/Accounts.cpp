@@ -46,7 +46,16 @@
 //   `codeChanged`), the Rust form clears bit 1 of every sub-account of
 //   that primary that has it, in the same action, and moves each such
 //   sub-account's number by one, telling it (`end_acting_as`: one pass
-//   over the rows of the primary's sub-accounts, 255 at most).
+//   over the rows of the primary's sub-accounts, 255 at most);
+// - an account's owner: table 2 (`OwnerTable`: account, `ownerSequence`,
+//   the owner, which is a key as a claim; the number the FrozenTable has
+//   here, which goes with the hold above), the actions `newOwned`,
+//   `claimOwner`, `ownerOf` and `ownerAuth`, the history event
+//   `ownerChanged` and the UI event `OwnerChanged` (bit 4). An owner's
+//   key must name the code a verifier allowed for its type holds when the
+//   owner is set, and the service holds that code (`SetCode::holdCode`);
+//   `claimOwner` is refused while the sender is held. A sub-account
+//   takes no owner, by either action.
 #include <services/system/Accounts.hpp>
 #include <services/system/AccountIndex.hpp>
 

@@ -967,7 +967,7 @@ ExternalProject_Add(VerifyP384Signer
 # Each app's `/client/client-plugin.wasm`: built for wasm32-wasip1 (the `psibase`
 # crate needs it) and put where the app's package takes its site's files
 # from, `<App>/client-plugin/dist/client/client-plugin.wasm`.
-set(CLIENT_PLUGIN_APPS Tokens:tokens Nft:nft Sites:sites Profiles:profiles Ipfs:ipfs AppStore:appstore Relay:relay Bridge:bridge Home:home Hosts:hosts KeyRoots:key-roots ../system/Accounts:accounts ../system/Producers:producers)
+set(CLIENT_PLUGIN_APPS Tokens:tokens Nft:nft Sites:sites Profiles:profiles Ipfs:ipfs AppStore:appstore Relay:relay Bridge:bridge Home:home Hosts:hosts KeyRoots:key-roots Explorer:explorer ../system/Accounts:accounts ../system/Producers:producers)
 set(CLIENT_PLUGIN_BUILD cargo build -r --target wasm32-wasip1 --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET})
 set(CLIENT_PLUGIN_COPIES "")
 set(CLIENT_PLUGIN_FILES "")
@@ -1054,7 +1054,6 @@ add_rs_component_workspace(packages/:Plugins
     kvtests
     setcode
     clientdata
-    explorer
     packages
     permissions
     sites
@@ -2265,11 +2264,19 @@ psibase_package(
         # The site is kept in Files (the folder `site` of the account's files; packages/user/Ipfs/SITES.md),
         # which the service serves itself (single-page: `_spa`, what `sites.enablespa` was).
         SITE GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Explorer/ui/dist/* /
-        SITE ${Plugins_OUTPUT_FILE_explorer} /plugin.wasm
+        SITE ${ClientPlugin_FILE_explorer} /client/client-plugin.wasm
         SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Explorer/site-settings/_spa /_spa
-    DEPENDS ${Explorer_js_DEP}
-    DEPENDS ${Plugins_DEP}
+    DEPENDS ${Explorer_js_DEP} ClientPlugins
     DEPENDS wasm
+    # THE LIST HEAD HAD, not the four packages Explorer needs since its page moved onto its
+    # client plugin (Accounts Host HttpServer Ipfs). Tests that boot with Explorer have
+    # VirtualServer through this list and lean on it (gofractally/psibase#3646). Shown for
+    # two: the C++ tester's default chain (t-psibase-tests and t-Transact-test came up with
+    # no billing in force; that list names VirtualServer itself now) and
+    # rust/node/psinode/live/delta_join_live.py (its first wait ends at its limit). The
+    # other boot lists that name Explorer are counted in
+    # tools/basesdk/ties-to-billing-and-wallet.txt and not yet run with the four. The list
+    # is cut when each of them names what it needs.
     PACKAGE_DEPENDS "Accounts(^${PSIBASE_VERSION}.0)" "AuthDelegate(^${PSIBASE_VERSION}.0)" "AuthDyn(^${PSIBASE_VERSION}.0)" "AuthSig(^${PSIBASE_VERSION}.0)" "Branding(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Packages(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Producers(^${PSIBASE_VERSION}.0)" "Registry(^${PSIBASE_VERSION}.0)" "SetCode(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Tokens(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "VirtualServer(^${PSIBASE_VERSION}.0)"
 )
 

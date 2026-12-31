@@ -28,6 +28,11 @@
 // does not let a sub-account do this as the primary`); and after both
 // questions it refuses where the row of either account is other than it
 // was. This form runs every action as the account that sent it.
+// It lacks the owner's entry too: the action `asOwner`, for which the
+// check of an action's sender asks `accounts::ownerAuth` with the
+// transaction's claims and no auth service, and the action `callFrame`
+// with what it answers from (set around each action of a transaction,
+// set by `asOwner` around its action, cleared by `runAs` around its own).
 #include <algorithm>
 #include <optional>
 #include <psibase/UiEvent.hpp>
