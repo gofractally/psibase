@@ -404,6 +404,43 @@ pub fn key_of(cursor: &str) -> Result<Vec<u8>> {
         .ok_or_else(|| Error::new("not a cursor"))
 }
 
+/// A page of a map ordered by key bytes, by TEXT cursors: what a plugin
+/// hands its own caller of a list it holds in memory that is no table (the
+/// wallet's plugin pages a token's accounts so). The cursor of a row is
+/// the hex of its key, so a cursor stays good while rows come and go
+/// around it.
+///
+/// THE SAME READ AS A TABLE'S PAGE, not another: the page's cursors become
+/// keys ([`key_of`]: strict, and the empty text is no cursor), the one
+/// windowing selects the rows, and each key is made its text again. So
+/// text cannot name a row under the empty key here either, and a bound
+/// over a key's length is refused as a table's is.
+pub fn page_of<V, T>(
+    map: &BTreeMap<Vec<u8>, V>,
+    page: &Page,
+    mut node: impl FnMut(&[u8], &V) -> T,
+) -> Result<Connection<T>> {
+    let window = window(map, &ScanPage::try_from(page)?)?;
+    let edges: Vec<_> = window
+        .rows
+        .into_iter()
+        .map(|(k, v)| Edge {
+            node: node(k, v),
+            cursor: cursor_of(k),
+        })
+        .collect();
+    Ok(Connection {
+        page_info: PageInfo {
+            has_next_page: window.has_next_page,
+            has_previous_page: window.has_previous_page,
+            start_cursor: edges.first().map(|e| e.cursor.clone()).unwrap_or_default(),
+            end_cursor: edges.last().map(|e| e.cursor.clone()).unwrap_or_default(),
+        },
+        edges,
+        block: 0,
+    })
+}
+
 /// The rows of a map that a scan selects, and whether rows lie beyond them.
 ///
 /// `after` at or above `before` selects nothing AND SAYS NOTHING LIES ON
@@ -534,6 +571,44 @@ mod tests {
         );
         // Text that is no cursor never becomes a scan.
         assert!(ScanPage::try_from(&Page::after(1, "zz")).is_err());
+    }
+
+    /// THE FAULT THIS CATCHES: a map paged by text through another
+    /// windowing than a table's (a bound taken as inclusive, the empty
+    /// text taken for a cursor), or with cursors that are not the keys.
+    #[test]
+    fn a_maps_page_by_text_is_the_scans_rows_with_each_key_as_its_hex() {
+        let m = map(5);
+        let cursors = |c: &Connection<u8>| -> Vec<String> {
+            c.edges.iter().map(|e| e.cursor.clone()).collect()
+        };
+        let a = page_of(&m, &Page::first(2), |_, v| *v).unwrap();
+        assert_eq!(a.nodes().copied().collect::<Vec<_>>(), [0, 1]);
+        assert_eq!(cursors(&a), ["00", "01"]);
+        assert_eq!(
+            (
+                a.page_info.start_cursor.as_str(),
+                a.page_info.end_cursor.as_str()
+            ),
+            ("00", "01")
+        );
+        assert!(a.page_info.has_next_page && !a.page_info.has_previous_page);
+        // After a row's cursor: that row is left out.
+        let b = page_of(&m, &Page::after(2, &a.page_info.end_cursor), |_, v| *v).unwrap();
+        assert_eq!(b.nodes().copied().collect::<Vec<_>>(), [2, 3]);
+        assert!(b.page_info.has_next_page && b.page_info.has_previous_page);
+        let back = page_of(&m, &Page::before(10, "03"), |k, _| k.to_vec()).unwrap();
+        assert_eq!(back.nodes().cloned().collect::<Vec<_>>(), [[0], [1], [2]]);
+        // A page of no rows has the empty text for its ends, and the
+        // empty text is NOT a cursor to page on from.
+        let none = page_of(&m, &Page::after(2, "04"), |_, v| *v).unwrap();
+        assert!(none.edges.is_empty());
+        assert_eq!(none.page_info.end_cursor, "");
+        for text in ["", "zz", "0A", "0"] {
+            let refused = page_of(&m, &Page::after(2, text), |_, v| *v).expect_err(text);
+            assert_eq!(refused.to_string(), "not a cursor", "{text:?}");
+        }
+        assert!(page_of(&m, &Page::default(), |_, v| *v).is_err());
     }
 
     #[test]
