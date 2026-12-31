@@ -74,8 +74,15 @@ impl Who {
     }
 }
 
+/// The two refusals of a text, each written here and nowhere else: at the
+/// call's edge ([`account_at`], [`app_at`]) and where a name is written
+/// into a query's text ([`account_query`]) the words are the same words.
 fn not_an_account(text: &str) -> Error {
     Error::new(format!("{text:?} is not an account name"))
+}
+
+fn not_an_app(name: &str) -> Error {
+    Error::new(format!("{name:?} is not an app's name"))
 }
 
 /// THE CALL'S EDGE FOR AN ACCOUNT: the one place a text of it is read to
@@ -86,7 +93,7 @@ fn account_at(text: &str) -> Result<Named<'_>> {
 
 /// The same for an app, which a call names by its NAME and no other text.
 fn app_at(name: &str) -> Result<Named<'_>> {
-    Named::app(name).ok_or_else(|| Error::new(format!("{name:?} is not an app's name")))
+    Named::app(name).ok_or_else(|| not_an_app(name))
 }
 
 fn signed_in() -> Result<()> {
@@ -179,9 +186,20 @@ async fn asked_names(
 }
 
 /// The account a call named ([`account_at`]), with its NAME: the text
-/// itself where that is a name (see [`who_is`] for why nobody is asked
-/// about it); FOR THE TEXT OF A HASHED NUMBER what the host says the
-/// account is called ([`asked_names`]).
+/// itself where that is a name; FOR THE TEXT OF A HASHED NUMBER what the
+/// host says the account is called ([`asked_names`]).
+///
+/// A NAME that is handed over is taken as the account's name and the host
+/// is not asked about it, because the directory's service refuses a hashed
+/// name that is not the registered spelling in the very call that answers
+/// about it, and that refusal is the one guard against a second spelling
+/// of a hashed number: asked here as well, the rule would stand in two
+/// places.
+///
+/// THIS IS THE ONE STEP OF A CALL'S EDGE THAT MAY ASK THE HOST. So it comes
+/// LAST there, after every text the call was handed was read to its number
+/// ([`account_at`], [`app_at`]): a call that is refused for one of its
+/// texts has asked nobody anything.
 async fn named(account: Named<'_>) -> Result<Who> {
     if account.is_name() {
         return Ok(Who {
@@ -198,18 +216,6 @@ async fn named(account: Named<'_>) -> Result<Who> {
         number: account.number,
         name,
     })
-}
-
-/// THE ACCOUNT `text` IS OF: read to its number here, once
-/// ([`account_at`]), and named ([`named`]).
-///
-/// A NAME it is handed is taken as the account's name and the host is not
-/// asked about it, because the directory's service refuses a hashed name
-/// that is not the registered spelling in the very call that answers about
-/// it, and that refusal is the one guard against a second spelling of a
-/// hashed number: asked here as well, the rule would stand in two places.
-async fn who_is(text: &str) -> Result<Who> {
-    named(account_at(text)?).await
 }
 
 /// The query for these names. A name is checked to be one before it is
@@ -313,13 +319,15 @@ pub fn read_answer(accounts: &[String], answer: &str) -> Result<Vec<Entry>> {
 }
 
 /// The query for an account's published keys as `app` reads them. The
-/// names are checked to be names before they are written into the text.
+/// names are checked to be names before they are written into the text:
+/// this is where a text meets the query's text, so the check is made here
+/// whatever was checked before, and refused in the edge's own words.
 pub fn account_query(account: &str, app: &str) -> Result<String> {
     if api::number_of(account).is_none() {
-        return Err(Error::new(format!("{account:?} is not an account name")));
+        return Err(not_an_account(account));
     }
     if api::number_of(app).is_none() {
-        return Err(Error::new(format!("{app:?} is not an app's name")));
+        return Err(not_an_app(app));
     }
     Ok(format!("query {{ keysOf(accounts: [\"{account}\"], app: \"{app}\") {{ account state kind key firstContact }} }}"))
 }
@@ -1028,12 +1036,14 @@ impl KeyRoots {
 impl ApiHandler for KeyRoots {
     async fn key_of(&self, account: String, app: String) -> Result<KeyOf> {
         asked_about(&app)?;
+        // SOMEBODY IS SIGNED IN: asked here, before a text is read and before the host is asked for a name.
+        signed_in()?;
         // THE CALL'S EDGE: the account, whichever of its texts the app's plugin handed over, and the app, are read
         // to their numbers here, once. Everything below is by the two numbers; no text of either is read again.
-        // (A `#` text and nobody signed in: `who_is` answers that before the host is asked for the name.)
-        let who = who_is(&account).await?;
-        signed_in()?;
-        let app = app_at(&app)?;
+        // BOTH TEXTS ARE READ BEFORE ANYBODY IS ASKED ANYTHING: a call refused for either has not had the host
+        // asked what the account is called. THEN THE NAME (`named`), which for the text of a number the host says.
+        let (at, app) = (account_at(&account)?, app_at(&app)?);
+        let who = named(at).await?;
         let read = account_now(&who, app.text).await?;
         let (accounts, apps) = (Table::<Remembered>::new(), Table::<RememberedApp>::new());
         let key = (who.number, app.number);
@@ -1210,10 +1220,10 @@ impl ApiHandler for KeyRoots {
 
     async fn review_key(&self, account: String, app: String) -> Result<bool> {
         asked_about(&app)?;
-        // (The call's edge, as in `key_of`.)
-        let who = who_is(&account).await?;
+        // (Sign-in, then the call's edge, in the order of `key_of`: both texts before the name.)
         signed_in()?;
-        let app = app_at(&app)?;
+        let (at, app) = (account_at(&account)?, app_at(&app)?);
+        let who = named(at).await?;
         let read = account_now(&who, app.text).await?;
         picture::looked(&(who.number, NO_APP), &read);
         picture::looked(&(who.number, app.number), &read);
@@ -1370,7 +1380,7 @@ impl ApiHandler for KeyRoots {
                 edge.push(account_at(account)?);
             }
             // ONE CALL OF THE HOST for the names of all that were handed over as the text of a number, never one
-            // for each. (A name is taken as it is: see `who_is`.)
+            // for each. (A name is taken as it is: see `named`.)
             let said = asked_names(
                 edge.iter()
                     .filter(|account| !account.is_name())
