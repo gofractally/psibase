@@ -828,6 +828,39 @@ OWN_RECORD_IN_WAIT = [
     ("J07", "proposeRecovery", NEEDS_AN_OWNER_KEY, NOT_FROZEN),
 ]
 
+# A LIST GOES BY SERVICE AND ACTION: IT READS NEITHER WHOSE RECORD AN ACTION WRITES NOR AS
+# WHOM THE ACTION IS SENT. An auth service answers by its list wherever it is asked about
+# its account, and it is asked about actions that are sent as ANOTHER account on four roads:
+# (a) a shared account's own transaction is signed with its members' keys, and auth-multi
+#     puts the shared account's action to the auth service of each member that is an
+#     account, one key at a time: a member under auth-sig counts only by its owner key for
+#     an action of auth-sig's list. The shared account's own setRecord and setDefiner are on
+#     that list by the rule above; its inviteMembers is not, and still takes the member's
+#     active key;
+# (b) a member so asked that is itself a shared account answers by its own list: with the
+#     number of a change of control, which one key never meets where it is two or more;
+# (c) an account under auth-delg is its owner's: what is sent as the owned account is put
+#     to the owner's auth service;
+# (d) what is sent as an account under the producers service is put to each producer's auth
+#     service.
+# And an account sends such an action as itself for ANOTHER account's record: set_mgmt as an
+# account's manager (auth-dyn), setDefiner as its definer (auth-multi). On every one of
+# these the names of a list are kept for control as on the account's own road, by the same
+# answer (`in_wait`, which reads the auth service of the account that is ASKED, the service
+# and the action, and nothing else). Taken as built: the older names of the lists
+# (setAuthServ) already went so. STATED, as the lists are. Two of the roads have a case, each
+# with an account under auth-sig that has an owner key and another key as its active key:
+A_MEMBER = ("a shared account whose one member is the account, in a transaction of its own "
+            "signed with the member's key")
+AN_OWNED = ("an account under auth-delg whose owner is the account, in a transaction of its "
+            "own signed with the owner's key")
+# (case, the road, the account the action is sent as, the account whose record the action
+# writes, the service and the action)
+FOR_ANOTHER = [
+    ("Y01", A_MEMBER, "team", "team", "auth-multi", "setRecord"),
+    ("Y02", AN_OWNED, "ownedone", "ownedone", "auth-dyn", "set_mgmt"),
+]
+
 
 # ---------------------------------------------------------------------------------------------
 # The cases
@@ -1348,6 +1381,25 @@ NOTE = [
     "claim of that key too: `taken` (1: the record is another), or, for proposeRecovery, "
     "`refused` by auth-sig with the words it has for a record that is not frozen, which come "
     "after the key is counted.",
+    "A case of `forAnotherAccount` is one action that auth-sig keeps for the owner key "
+    "(`keptForControl`), put to auth-sig about the account `asked` where that account does "
+    "not send it for its own record. `asked` is under auth-sig with an owner key and another "
+    "key as its active key, as in `inWaitBy`. `sender` is the account the action is sent as, "
+    "`writes` the account whose record the action writes, and `road` how they stand to "
+    "`asked`: `sender` is a shared account (auth-multi) whose one member is `asked`, with one "
+    "approval for a send and for a change of control, and auth-multi puts the shared "
+    "account's own action to the member's auth service with the key that signed; or `sender` "
+    "is under auth-delg and `asked` is its owner, and auth-delg puts what is sent as the "
+    "owned account to the owner's auth service. "
+    "The transaction is signed as `by` says, with `asked`'s active key: the action is "
+    "`refused` with these words, which are transact's for the account it is sent as, and "
+    "nothing is written. `withTheOwnerKey` is what the same action comes to signed with "
+    "`asked`'s owner key: `taken` (1: it is run, and the service named has the record). An "
+    "action that changes nothing of who controls an account, sent as `sender` and signed "
+    "with the active key, is taken first. A list goes by service and action: it reads "
+    "neither whose record an action writes nor as whom the action is sent. No case: a member "
+    "that is itself a shared account, a producer, and a definer or a manager that sends for "
+    "another account.",
     "A case of `setActAsBy` is one setActAs(`child`, true, ..) for a sub-account whose own "
     "auth service takes it (a stand-in of the test, as in `byAuthService`), sent by its "
     "primary account `sender`, which is under the auth service `under`, on a chain of its own "
@@ -1593,6 +1645,21 @@ def file_bytes():
             if (case["under"], case["to"]) == (U_SIG, "auth-sig")}
     assert not any((to, action) in KEPT_FOR_CONTROL[U_MULTI]
                    for to, action in (("auth-sig", case["action"]) for case in own_in_wait))
+    for_another = []
+    for name, road, sender, writes, to, action in FOR_ANOTHER:
+        # The account that is asked is under auth-sig, and the answer is that of its list:
+        # whoever the action is sent as, and whosever record it writes
+        assert (to, action) in KEPT_FOR_CONTROL[U_SIG]
+        assert sender != SETTER and writes == sender
+        case = {"case": name, "asked": SETTER, "under": U_SIG, "road": road, "sender": sender,
+                "writes": writes, "to": to, "action": action, "by": BY_ACTIVE}
+        answer = in_wait(U_SIG, to, action, BY_ACTIVE)
+        assert answer[0] == "refused"
+        case["refused"] = answer[1].replace("<sender>", sender)
+        assert in_wait(U_SIG, to, action, BY_OWNER) == ("taken",)
+        case["withTheOwnerKey"] = {"taken": 1}
+        for_another.append(case)
+    assert {case["road"] for case in for_another} == {A_MEMBER, AN_OWNED}
     assert len({case["case"] for case in sends} | {case["case"] for case in moves}
                | {case["case"] for case in cases} | {case["case"] for case in acts}
                | {case["case"] for case in by_service}
@@ -1600,9 +1667,11 @@ def file_bytes():
                | {case["case"] for case in setters}
                | {case["case"] for case in by_owner}
                | {case["case"] for case in waits}
-               | {case["case"] for case in own_in_wait}) \
+               | {case["case"] for case in own_in_wait}
+               | {case["case"] for case in for_another}) \
         == len(sends) + len(moves) + len(cases) + len(acts) + len(by_service) \
-        + len(families) + len(setters) + len(by_owner) + len(waits) + len(own_in_wait)
+        + len(families) + len(setters) + len(by_owner) + len(waits) + len(own_in_wait) \
+        + len(for_another)
     members = [
         ("definition", DEFINITION),
         ("note", NOTE),
@@ -1638,6 +1707,7 @@ def file_bytes():
                             for to, action in kept]),
         ("inWaitBy", waits),
         ("ownRecordInWait", own_in_wait),
+        ("forAnotherAccount", for_another),
     ]
     lines = ["{"]
     for at, (name, value) in enumerate(members):

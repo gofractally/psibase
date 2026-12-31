@@ -7860,6 +7860,243 @@ fn an_account_changes_its_record_in_wait_at_auth_sig_only_with_that_records_owne
     assert_eq!((refused, then_taken, then_refused), (7, 6, 1));
 }
 
+/// EVERY CASE OF THE VECTOR FILE'S `forAnotherAccount`
+/// (doc/consensus/vectors/sub-accounts.json), on the stored modules of
+/// `auth-sig`, `auth-multi`, `auth-dyn`, `auth-delg`, `accounts` and
+/// `transact`: A LIST OF CONTROL ACTIONS READS NEITHER WHOSE RECORD AN
+/// ACTION WRITES NOR AS WHOM IT IS SENT (gofractally/psibase#3661).
+///
+/// An auth service answers by its list wherever it is asked about its
+/// account, and it is asked about more than what that account sends for
+/// itself. A case is one action that `auth-sig` keeps for the owner key,
+/// put to `auth-sig` about the account `asked` on one such road. `asked`
+/// is under `auth-sig` with an owner key and another key as its active
+/// key. `sender` is the account the action is sent as, and `writes` the
+/// account whose record it writes:
+///
+/// - A MEMBER (Y01): `sender` is a shared account whose one member is
+///   `asked`, one approval for a send and for a change of control. Its
+///   own transaction is signed with the member's key, and `auth-multi`
+///   puts the shared account's action to the member's auth service. The
+///   action is the shared account's own `setRecord`.
+/// - AN OWNER (Y02): `sender` is under `auth-delg` and `asked` owns it:
+///   `auth-delg` puts what is sent as the owned account to the owner's
+///   auth service. The action names the owned account's first manager at
+///   `auth-dyn`.
+///
+/// AN ACTION THAT CHANGES NOTHING OF WHO CONTROLS AN ACCOUNT IS SENT THE
+/// SAME WAY FIRST, signed with the active key (`accounts::signOut` as
+/// `sender`): taken. THEN THE ACTION OF THE CASE, SIGNED WITH THE ACTIVE
+/// KEY: refused in `transact`'s words for `sender`, and the service named
+/// has what it had. THEN THE SAME, SIGNED WITH THE OWNER KEY: taken, and
+/// the service named has the record of the action. Each action is on
+/// `auth-sig`'s list as the test reads it from the source
+/// ([`kept_for_control_in_the_sources`]). Every case that is not as the
+/// file says is named, not the first alone.
+///
+/// No case here: a member that is itself a shared account, a producer,
+/// and a definer or a manager that sends for another account.
+#[test]
+fn a_control_list_is_kept_where_its_account_acts_for_another_account() {
+    let file = sub_account_vectors();
+    let text = |case: &serde_json::Value, member: &str| case[member].as_str().unwrap().to_string();
+    let cases = file["forAnotherAccount"].as_array().unwrap();
+    assert_eq!(
+        cases
+            .iter()
+            .map(|case| text(case, "case"))
+            .collect::<Vec<_>>(),
+        ["Y01", "Y02"],
+        "the cases this test is known to run"
+    );
+    let kept = kept_for_control_in_the_sources();
+    let k1 = genesis_hash(VERIFY_K1_WASM);
+    const MANAGER: &str = "yea";
+    const A_MEMBER: &str = "a shared account whose one member is the account, in a transaction \
+                            of its own signed with the member's key";
+    const AN_OWNED: &str = "an account under auth-delg whose owner is the account, in a \
+                            transaction of its own signed with the owner's key";
+    let (mut refused, mut taken) = (0, 0);
+    let mut wrong: Vec<String> = Vec::new();
+
+    for case in cases {
+        let id = text(case, "case");
+        let (asked, name, writes) = (
+            text(case, "asked"),
+            text(case, "sender"),
+            text(case, "writes"),
+        );
+        let (to, method, road) = (text(case, "to"), text(case, "action"), text(case, "road"));
+        assert_eq!(
+            (text(case, "under").as_str(), text(case, "by").as_str()),
+            ("auth-sig", "the active key signs"),
+            "{id}"
+        );
+        assert!(
+            kept.contains(&("auth-sig".to_string(), to.clone(), method.clone())),
+            "{id}: {to}::{method} is on auth-sig's list"
+        );
+        // (the two keys of the account that is asked, the key a shared
+        // account starts with, and a key the action names)
+        let (owner, active, first, other) = (k1_key(91), k1_key(92), k1_key(93), k1_key(94));
+        let (mut chain, mut now) = multi_chain(
+            &format!("for-another-{id}"),
+            vec![
+                (MANAGER, 0, policy("checkAuthSys", 1, None)),
+                ("auth-dyn", 0, AUTH_DYN_WASM.to_vec()),
+                ("events", 0, answers(None)),
+            ],
+        );
+        let mut nonce = 0u32;
+
+        // The account that is asked: under `auth-sig`, an owner key and
+        // another key as its active key
+        let made = by_itself(
+            &mut chain,
+            &mut now,
+            action(
+                "accounts",
+                "auth-sig",
+                "newAccount",
+                psio::to_pssz(&(
+                    account(&asked),
+                    owner.spec(),
+                    active.spec(),
+                    None::<AccountNumber>,
+                )),
+            ),
+        );
+        assert_eq!(made.map(|_| ()), Ok(()), "{id}");
+
+        // The road: the account the action is sent as, the action, and
+        // what the service named keeps once it is taken
+        let manager_then = account(MANAGER).value.to_le_bytes().to_vec();
+        let (data, then): (Vec<u8>, Vec<u8>) = match road.as_str() {
+            A_MEMBER => {
+                assert_eq!(
+                    (to.as_str(), method.as_str(), &writes),
+                    ("auth-multi", "setRecord", &name),
+                    "{id}"
+                );
+                multi_team(
+                    &mut chain,
+                    &mut now,
+                    &name,
+                    &[key_member(k1, &first.spki)],
+                    1,
+                );
+                let members = members_become(
+                    &mut chain,
+                    &mut now,
+                    &mut nonce,
+                    &name,
+                    &first,
+                    &[asked.as_str()],
+                    1,
+                );
+                // (the member stays, and a key joins it)
+                let with_a_key = [members, vec![key_member(k1, &other.spki)]].concat();
+                (
+                    set_record(&name, &with_a_key, 1).rawData.to_vec(),
+                    psio::to_pssz(&(with_a_key, 1u8, 1u8, None::<AccountNumber>)),
+                )
+            }
+            AN_OWNED => {
+                assert_eq!(
+                    (to.as_str(), method.as_str(), &writes),
+                    ("auth-dyn", "set_mgmt", &name),
+                    "{id}"
+                );
+                owned_account(&mut chain, &mut now, &name, &asked);
+                (
+                    psio::to_pssz(&(account(&name), account(MANAGER))),
+                    manager_then,
+                )
+            }
+            other => panic!("{id}: a road this test does not know: {other}"),
+        };
+        let who = account(&name);
+
+        // What the service named keeps for the account the action writes
+        let kept_there = |chain: &Chain| -> Option<Vec<u8>> {
+            match to.as_str() {
+                "auth-multi" => multi_record(chain, &writes).map(|record| {
+                    psio::to_pssz(&(
+                        record.members,
+                        record.needed,
+                        record.control,
+                        record.definer,
+                    ))
+                }),
+                "auth-dyn" => {
+                    dyn_manager(chain, &writes).map(|manager| manager.value.to_le_bytes().to_vec())
+                }
+                other => panic!("{id}: a service this test does not know: {other}"),
+            }
+        };
+        let had = kept_there(&chain);
+        assert_ne!(had.as_ref(), Some(&then), "{id}");
+
+        // An action that changes nothing of who controls an account, sent
+        // as the same account and signed with the active key: taken, and
+        // run
+        let row = |chain: &Chain| {
+            let row = stored_account_row(chain, who).unwrap();
+            (row.authService, row.authSequence, row.state)
+        };
+        let (auth, number, state) = row(&chain);
+        // (no arguments: the packed empty list)
+        let ordinary = action(&name, "accounts", "signOut", psio::to_pssz(&()));
+        let (proofs, answer) =
+            run_naming(&mut chain, &mut now, &mut nonce, k1, ordinary, &[&active]);
+        assert_eq!(proofs, Ok(()), "{id}");
+        assert!(answer.is_ok(), "{id}: an ordinary action: {answer:?}");
+        let stands = (auth, number + 1, state);
+        assert_eq!(row(&chain), stands, "{id}: an ordinary action was run");
+        assert_eq!(kept_there(&chain), had, "{id}");
+
+        // The action of the case
+        let sent = || Action {
+            sender: who,
+            service: account(&to),
+            method: MethodNumber::from(method.as_str()),
+            rawData: data.clone().into(),
+        };
+        // ... signed with the active key of the account that is asked
+        let (proofs, answer) = run_naming(&mut chain, &mut now, &mut nonce, k1, sent(), &[&active]);
+        assert_eq!(proofs, Ok(()), "{id}");
+        let words = text(case, "refused").replace(
+            "<action>",
+            &format!("{to}::{}", MethodNumber::from(method.as_str())),
+        );
+        let has = kept_there(&chain);
+        refused += 1;
+        if answer != Err(words) || has != had || row(&chain) != stands {
+            wrong.push(format!(
+                "{id} ({to}::{method} sent as {name}, the active key of {asked}): {answer:?}; \
+                 {to} has what it had: {}; the sender's row: {:?}",
+                has == had,
+                row(&chain)
+            ));
+        }
+        // ... and signed with its owner key
+        let (proofs, answer) = run_naming(&mut chain, &mut now, &mut nonce, k1, sent(), &[&owner]);
+        assert_eq!(proofs, Ok(()), "{id}");
+        assert_eq!(case["withTheOwnerKey"]["taken"], 1, "{id}");
+        let has = kept_there(&chain);
+        taken += 1;
+        if answer != Ok(Vec::new()) || has.as_ref() != Some(&then) {
+            wrong.push(format!(
+                "{id} ({to}::{method} sent as {name}, the owner key of {asked}): {answer:?}; \
+                 {to} has the record of the action: {}",
+                has.as_ref() == Some(&then)
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "not as the file says: {wrong:#?}");
+    assert_eq!((refused, taken), (2, 2));
+}
+
 // ---------------------------------------------------------------------
 // setcode
 

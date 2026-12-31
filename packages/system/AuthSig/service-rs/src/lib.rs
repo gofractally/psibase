@@ -370,6 +370,23 @@ pub mod service {
     // another account is the owner key's for a definer or a manager too.
     // (`setRecord` is taken from the account itself alone.)
     //
+    // NOR DOES IT READ AS WHOM AN ACTION IS SENT: it is this service's
+    // answer wherever it is asked about its account, and on four roads
+    // that is about an action sent as ANOTHER account: (a) a shared
+    // account's own transaction, signed with its members' keys, is put by
+    // `auth-multi` to the auth service of each member that is an account,
+    // one key at a time; (b) a member so asked may itself be a shared
+    // account; (c) what an account under `auth-delg` sends is put to its
+    // owner's auth service; (d) what is sent as an account under the
+    // producers service is put to each producer's auth service. On (a),
+    // (c) and (d) the member, the owner or the producer that is under
+    // this service counts by its owner key alone for an action of this
+    // list, as it always did for `setAuthServ`: on (a), for the shared
+    // account's `setRecord` and `setDefiner` and for `auth-dyn`'s
+    // `set_mgmt`, while `inviteMembers`, which is not on this list, still
+    // takes its active key. (On (b) the member answers by `auth-multi`'s
+    // list.)
+    //
     // THE LIST BINDS WHO MANAGES AN ACCOUNT: its keys, and a sub-account
     // that acts as it. IT DOES NOT BIND THE ACCOUNT'S OWNER: the key the
     // accounts service keeps for an account that has one

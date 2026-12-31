@@ -372,6 +372,23 @@ pub fn is_control(service: AccountNumber, method: MethodNumber) -> bool {
 /// `setDefiner`: handing on who decides for another account is an act of
 /// control for a definer or a manager too.
 ///
+/// NOR DOES IT READ AS WHOM AN ACTION IS SENT: it is this service's answer
+/// wherever it is asked about its account, and on four roads that is about
+/// an action sent as ANOTHER account: (a) a shared account's own
+/// transaction, signed with its members' keys, is put to the auth service
+/// of each member that is an account, one key at a time (`claims_meet`);
+/// (b) a member so asked may itself be a shared account; (c) what an
+/// account under `auth-delg` sends is put to its owner's auth service;
+/// (d) what is sent as an account under the producers service is put to
+/// each producer's auth service. On (b), (c) and (d) the member, the owner
+/// or the producer that is a shared account is asked its `control` number
+/// for an action of this list, as it always was for `setAuthServ`; and on
+/// (b), where one key is one approver, a member with `control` 2 or more
+/// is not met by a key for `auth-sig`'s `setKeys` or `auth-dyn`'s
+/// `set_mgmt`. (On (a) a member under `auth-sig` answers by that service's
+/// list: by its owner key alone for this service's `setRecord` and
+/// `setDefiner`, and by its active key too for `inviteMembers`.)
+///
 /// THE LIST BINDS WHO MANAGES AN ACCOUNT: its approvals, and a sub-account
 /// that acts as it. IT DOES NOT BIND THE ACCOUNT'S OWNER: the key the
 /// accounts service keeps for an account that has one
