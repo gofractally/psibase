@@ -1325,7 +1325,7 @@ fn view_names<W: psibase::ToServiceSchema>() -> std::collections::BTreeMap<Strin
 #[test]
 // Waits for the C++ declaration of accounts to have decider, the five
 // actions of the auth interface, the four of an account's owner, and
-// codeChanged, getSub and setSubName (gofractally/psibase#3612), and
+// codeChanged, getSub, setActAs and setSubName (gofractally/psibase#3612), and
 // for the C++ declaration of transact to have asOwner and callFrame (the
 // Rust services have them first: the TODO(cpp-catch-up) blocks at the top
 // of Accounts.cpp and Transact.cpp), for the C++
@@ -1336,7 +1336,7 @@ fn view_names<W: psibase::ToServiceSchema>() -> std::collections::BTreeMap<Strin
 // setCard, takeKey, vote and withdraw (gofractally/psibase#2484: the Rust
 // service has them first).
 // Remove this mark when the test passes: a pass is red.
-#[should_panic(expected = "differences: 26\n\
+#[should_panic(expected = "differences: 27\n\
     accounts::canAuthUserSys: in the view, not in C++\n\
     accounts::checkAuthSys: in the view, not in C++\n\
     accounts::claimOwner: in the view, not in C++\n\
@@ -1349,6 +1349,7 @@ fn view_names<W: psibase::ToServiceSchema>() -> std::collections::BTreeMap<Strin
     accounts::newOwned: in the view, not in C++\n\
     accounts::ownerAuth: in the view, not in C++\n\
     accounts::ownerOf: in the view, not in C++\n\
+    accounts::setActAs: in the view, not in C++\n\
     accounts::setSubName: in the view, not in C++\n\
     producers::nameRelease: in the view, not in C++\n\
     producers::propose: in the view, not in C++\n\
