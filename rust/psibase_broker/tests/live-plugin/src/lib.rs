@@ -40,6 +40,25 @@ fn handed(applied: &host::Applied, place: usize) -> String {
     }
 }
 
+/// Hands the host `size` bytes of zero by the import `send`, which copies
+/// what it takes before it returns.
+#[cfg(target_arch = "wasm32")]
+fn send_raw(size: u32) -> Result<u32> {
+    #[link(wasm_import_module = "psi")]
+    extern "C" {
+        fn send(ptr: *const u8, len: usize);
+    }
+    let bytes = vec![0u8; size as usize];
+    unsafe { send(bytes.as_ptr(), bytes.len()) };
+    Ok(size)
+}
+
+/// Where the board is no wasm module it has no such import.
+#[cfg(not(target_arch = "wasm32"))]
+fn send_raw(_size: u32) -> Result<u32> {
+    Err(pcp::Error::new("only a wasm module has the import `send`"))
+}
+
 fn sealed_said(said: host::SealedAnswer) -> Vec<String> {
     [
         format!("declined {}", said.declined),
@@ -88,6 +107,12 @@ interface! {
         /// refuses such a key before it sends), and says the words it is
         /// answered: the refusal's, or `answered`.
         fn table_refused() -> String;
+        // ---- what a module hands its host by the import `send` ----
+        /// Hands the host `size` bytes that are no envelope by the import
+        /// `send` itself (the library sends only envelopes it packed), and
+        /// says how many. A host's `send` takes or refuses them by their
+        /// length alone; the broker drops what is no envelope.
+        fn send_raw(size: u32) -> u32;
         // ---- sending in the background, as a plugin does it
         // (packages/user/Supervisor/BACKGROUND-SEND.md) ----
         /// Whether the host says the person's switch is on (`host::background`).
@@ -353,6 +378,9 @@ impl ApiHandler for Board {
                 Err(refused) => refused.message().to_string(),
             },
         )
+    }
+    async fn send_raw(&self, size: u32) -> Result<u32> {
+        send_raw(size)
     }
     async fn may(&self) -> Result<bool> {
         host::background().await

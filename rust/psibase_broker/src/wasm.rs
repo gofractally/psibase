@@ -16,7 +16,9 @@
 //!   memory
 //!   alloc(len) -> ptr                  where the host writes what it passes in
 //!   sent(ptr, len)                     during `deliver` only: one packed envelope the module sent
-//!                                      (ptr from `alloc(len)`, len; this module keeps it)
+//!                                      (ptr from `alloc(len)`, len; this module keeps it). One over
+//!                                      an envelope's most (`send_bounds`) is freed, and the
+//!                                      delivery fails
 //!   start(user, chain)                 (each a ptr, len of text) once, first
 //!   add_plugin(app, member, schema, now) -> out     the app's client plugin was instantiated as
 //!                                      `member`; `schema` is what its `schema` export gave.
@@ -188,6 +190,7 @@
 use crate::broker::{not_a_result, Broker, HostCall, ModuleIo, Outside, SUBMIT, SUBMIT_BY_APPLIED};
 use crate::live::{LiveCalls, LiveOut};
 use crate::reflect::{quoted, Reflect};
+use crate::send_bounds;
 use crate::table_wire::{self, Answer};
 use psibase_client_plugin::envelope::{view_address, Envelope, ERROR, NEXT, OK};
 use psibase_client_plugin::host;
@@ -207,6 +210,9 @@ thread_local! {
     /// What the host said each module declared (`member_contract`).
     static CONTRACTS: RefCell<HashMap<u32, u32>> = RefCell::new(HashMap::new());
     static SENT: RefCell<Vec<Vec<u8>>> = RefCell::new(Vec::new());
+    /// Why an envelope the host handed over in this delivery was not kept
+    /// (`sent`): the first one's words.
+    static NOT_KEPT: RefCell<Option<String>> = RefCell::new(None);
     static STATE: RefCell<Option<State>> = RefCell::new(None);
     static OUT: RefCell<Vec<u8>> = RefCell::new(Vec::new());
     /// The bytes of the live answers of the outcome given last (`LiveItemOut`),
@@ -221,8 +227,14 @@ impl ModuleIo for Member {
     fn deliver(&mut self, envelope: &Envelope) -> anyhow::Result<Vec<Envelope>> {
         let packed = psio::to_pssz(envelope);
         SENT.with(|s| s.borrow_mut().clear());
+        NOT_KEPT.with(|why| why.borrow_mut().take());
         let trapped = unsafe { deliver(self.0, packed.as_ptr(), packed.len()) };
         let sent = SENT.with(|s| std::mem::take(&mut *s.borrow_mut()));
+        // An envelope over its most fails the delivery, as a trap does: the
+        // broker ends the instance, and its log says which most.
+        if let Some(why) = NOT_KEPT.with(|why| why.borrow_mut().take()) {
+            anyhow::bail!("{why}");
+        }
         if trapped != 0 {
             anyhow::bail!("the module trapped");
         }
@@ -611,9 +623,20 @@ pub extern "C" fn alloc(len: usize) -> *mut u8 {
 /// During the import `deliver`: one envelope the module sent. `ptr` is from
 /// `alloc(len)` and is this module's from here on: every row a plugin
 /// writes comes this way, and what is copied here and left is never freed.
+///
+/// AN ENVELOPE'S MOST IS ASKED HERE ONCE MORE (`send_bounds`; the host's
+/// own `send` asks it before it copies). One over it is not kept: its
+/// buffer is freed here, and the delivery it came in fails
+/// (`Member::deliver`).
 #[no_mangle]
 pub unsafe extern "C" fn sent(ptr: *mut u8, len: usize) {
-    SENT.with(|s| s.borrow_mut().push(taken(ptr, len)));
+    let envelope = taken(ptr, len);
+    match send_bounds::refusal(len, 0) {
+        Some(why) => NOT_KEPT.with(|kept| {
+            kept.borrow_mut().get_or_insert(why);
+        }),
+        None => SENT.with(|s| s.borrow_mut().push(envelope)),
+    }
 }
 
 #[no_mangle]
