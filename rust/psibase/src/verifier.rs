@@ -522,23 +522,23 @@ pub fn compressed_key(spki: &[u8]) -> Vec<u8> {
 /// its instance (1 for each of the four). None of the four calls other
 /// code.
 pub const VERIFY_K1_RUN: Run = Run {
-    counted: 13_221_945,
+    counted: 13_222_016,
     called: 0,
     pages: 1,
 };
 pub const VERIFY_R1_RUN: Run = Run {
-    counted: 27_741_324,
+    counted: 27_741_395,
     called: 0,
     pages: 1,
 };
 /// (`verifySys`, one key)
 pub const VERIFY_BLS_RUN: Run = Run {
-    counted: 866_957_006,
+    counted: 866_957_013,
     called: 0,
     pages: 1,
 };
 pub const VERIFY_384_RUN: Run = Run {
-    counted: 127_950_060,
+    counted: 127_950_131,
     called: 0,
     pages: 1,
 };
@@ -555,7 +555,7 @@ const fn drawn_under_the_default_pair(run: Run) -> u64 {
 /// UNDER THE DEFAULT PAIR: what its costliest run is charged there, the
 /// figure its need is made from ([`need_by_the_rule`]). The Rust node's
 /// test `what_the_stored_checkers_use` holds each to its measurement, to
-/// the unit. They are 13,471,945; 27,991,324; 867,207,006; 128,200,060:
+/// the unit. They are 13,472,016; 27,991,395; 867,207,013; 128,200,131:
 /// each count with its call, and 250,000 for the one page of the
 /// instance.
 pub const VERIFY_K1_MEASURED: u64 = drawn_under_the_default_pair(VERIFY_K1_RUN);
@@ -1347,10 +1347,10 @@ mod tests {
             pages,
         };
         let four = [
-            (VERIFY_K1, run(13_221_945, 1), parts(17_750_000, 1)),
-            (VERIFY_R1, run(27_741_324, 1), parts(36_250_000, 1)),
-            (VERIFY_BLS, run(866_957_006, 1), parts(1_127_250_000, 1)),
-            (VERIFY_384, run(127_950_060, 1), parts(166_750_000, 1)),
+            (VERIFY_K1, run(13_222_016, 1), parts(17_750_000, 1)),
+            (VERIFY_R1, run(27_741_395, 1), parts(36_250_000, 1)),
+            (VERIFY_BLS, run(866_957_013, 1), parts(1_127_250_000, 1)),
+            (VERIFY_384, run(127_950_131, 1), parts(166_750_000, 1)),
         ];
         assert_eq!(
             [VERIFY_K1_RUN, VERIFY_R1_RUN, VERIFY_BLS_RUN, VERIFY_384_RUN],
@@ -1576,7 +1576,7 @@ mod tests {
             spki(KeyType::Secp256k1, &[2; 33]),
             VERIFY_K1,
             Run {
-                counted: 13_221_945,
+                counted: 13_222_016,
                 called: 0,
                 pages: 1,
             },
@@ -1585,7 +1585,7 @@ mod tests {
             spki(KeyType::Secp256r1, &[2; 33]),
             VERIFY_R1,
             Run {
-                counted: 27_741_324,
+                counted: 27_741_395,
                 called: 0,
                 pages: 1,
             },
@@ -1594,7 +1594,7 @@ mod tests {
             spki(KeyType::Secp384r1, &[2; 49]),
             VERIFY_384,
             Run {
-                counted: 127_950_060,
+                counted: 127_950_131,
                 called: 0,
                 pages: 1,
             },
@@ -1617,17 +1617,17 @@ mod tests {
         for ((key, verifier, run), first, more) in [
             (
                 &k1,
-                19_115_342,
+                19_112_008,
                 [19_128_450, 19_138_280, 32_000_000, 400_000_000],
             ),
             (
                 &r1,
-                35_036_470,
+                35_036_413,
                 [35_062_686, 35_072_516, 64_000_000, 400_000_000],
             ),
             (
                 &p384,
-                156_208_362,
+                156_208_305,
                 [156_313_226, 156_323_056, 200_000_000, 400_000_000],
             ),
         ] {
@@ -1976,10 +1976,10 @@ mod tests {
         for (verifier, measured, need) in [
             // (the count with its call, and the one page each checker's
             // instance holds, at the default setup: 250,000)
-            (VERIFY_K1, 13_221_945 + 250_000, 18_000_000),
-            (VERIFY_R1, 27_741_324 + 250_000, 36_500_000),
-            (VERIFY_BLS, 866_957_006 + 250_000, 1_127_500_000),
-            (VERIFY_384, 127_950_060 + 250_000, 167_000_000),
+            (VERIFY_K1, 13_222_016 + 250_000, 18_000_000),
+            (VERIFY_R1, 27_741_395 + 250_000, 36_500_000),
+            (VERIFY_BLS, 866_957_013 + 250_000, 1_127_500_000),
+            (VERIFY_384, 127_950_131 + 250_000, 167_000_000),
         ] {
             assert_eq!(check_measured(verifier), Ok(measured), "{verifier}");
             assert_eq!(need_by_the_rule(measured), need, "{verifier}");
