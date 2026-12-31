@@ -8,8 +8,6 @@
 
 #![cfg_attr(not(target_family = "wasm"), allow(unused_imports, dead_code))]
 
-#[cfg(target_family = "wasm")]
-use crate::code_store::CodeStore;
 use crate::{
     self as psibase, account, actions::login_action, create_boot_transactions, fetch_packages,
     services, status_key, tester_raw, AccountNumber, Action, ActionFormatter, BlockTime, Caller,
@@ -25,8 +23,8 @@ use crate::{MicroSeconds, PackageList};
 /// Where this test run keeps the code of modules between runs: the folder
 /// `cargo psibase test` names. No other program is handed one.
 #[cfg(target_family = "wasm")]
-fn code_store() -> Option<CodeStore> {
-    std::env::var_os("CARGO_PSIBASE_CODE_STORE").map(|folder| CodeStore::new(folder.into()))
+fn code_store() -> Option<PathBuf> {
+    std::env::var_os("CARGO_PSIBASE_CODE_STORE").map(PathBuf::from)
 }
 
 /// The last result of the tester's own module (`tester_raw`), which keeps
@@ -283,9 +281,9 @@ impl Chain {
     pub fn boot_with<R: PackageRegistry>(&self, reg: &R, services: &[String]) -> Result<(), Error> {
         let essential = EssentialServices::with_key(&None);
         let mut services = block_on(reg.resolve(services, false, &essential))?;
-        if let Some(store) = code_store() {
+        if let Some(folder) = code_store() {
             for package in &mut services {
-                package.keep_code_in(store.clone());
+                package.keep_code_in(&folder);
             }
         }
 
@@ -1214,8 +1212,8 @@ impl Chain {
         for op in packages {
             match op {
                 PackageOpFull::Install(mut package) => {
-                    if let Some(store) = &store {
-                        package.keep_code_in(store.clone());
+                    if let Some(folder) = &store {
+                        package.keep_code_in(folder);
                     }
                     let mut builder = TransactionBuilder::new(TARGET_SIZE, |actions| Ok(actions));
                     builder.set_label(format!(

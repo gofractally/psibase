@@ -2396,7 +2396,7 @@ mod tests {
             let mut packages = [package_of_services("Core", &services)];
             packages[0].compress_with(counted_published);
             if let Some(folder) = store {
-                packages[0].keep_code_in(crate::code_store::CodeStore::new(folder.to_path_buf()));
+                packages[0].keep_code_in(folder);
             }
             let (first, groups) = create_boot_transactions(
                 &None,

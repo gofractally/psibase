@@ -1,6 +1,5 @@
 #![cfg_attr(target_family = "wasm", allow(dead_code))]
 
-use crate::code_store::CodeStore;
 use crate::services::{
     brotli_svc::brotli_impl, dyn_ld, http_server, ipfs, packages, producers, setcode, sites,
     transact, x_sites,
@@ -29,6 +28,9 @@ use std::io::{BufReader, Read, Seek};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use zip::ZipArchive;
+
+mod code_store;
+use code_store::CodeStore;
 
 #[cfg(not(target_family = "wasm"))]
 use crate::services::{x_admin, x_http, x_packages};
@@ -445,10 +447,10 @@ pub struct PackagedService<R: Read + Seek> {
 /// it a second time for the same module, and two accounts that are given
 /// the same module pay it once. The copies are kept by the package's
 /// object and go with it, and nothing is shared between packages. A
-/// package that was handed a store
-/// ([`PackagedService::keep_code_in`]) takes a module's code from it and
-/// leaves there what it makes; no other package keeps anything between
-/// runs or writes anywhere.
+/// package that was handed a folder
+/// ([`PackagedService::keep_code_in`]) takes a module's code from a store
+/// there ([`CodeStore`]) and leaves there what it makes; no other package
+/// keeps anything between runs or writes anywhere.
 struct CodeOfModules {
     /// What makes code of a module: [`crate::compress_code`]. (A field, so
     /// that a test can count the calls.)
@@ -701,12 +703,12 @@ fn read<T: Read>(reader: &mut T) -> Result<Vec<u8>, anyhow::Error> {
 }
 
 impl<R: Read + Seek> PackagedService<R> {
-    /// This package takes its modules' code from `store` and leaves there
-    /// what it makes. Only a test's chain hands one over.
+    /// This package takes its modules' code from the store in `folder` and
+    /// leaves there what it makes. Only a test's chain names one.
     #[cfg(any(target_family = "wasm", test))]
-    pub(crate) fn keep_code_in(&mut self, store: CodeStore) {
+    pub(crate) fn keep_code_in(&mut self, folder: &Path) {
         assert!(self.code.made.is_empty(), "code was made already");
-        self.code.store = Some(store);
+        self.code.store = Some(CodeStore::new(folder.to_path_buf()));
     }
 
     /// For a test: `compress` makes this package's code in place of

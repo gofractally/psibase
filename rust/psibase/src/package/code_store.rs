@@ -10,20 +10,19 @@ use std::path::PathBuf;
 /// cut under another program that reads it. A file is written under its
 /// own name and none is renamed or removed, which is all that a test
 /// module's runner lets it do.
-#[derive(Clone)]
-pub(crate) struct CodeStore {
+pub(super) struct CodeStore {
     folder: PathBuf,
 }
 
 impl CodeStore {
     #[cfg(any(target_family = "wasm", test))]
-    pub(crate) fn new(folder: PathBuf) -> Self {
+    pub(super) fn new(folder: PathBuf) -> Self {
         Self { folder }
     }
 
     /// The code of `module`, whose SHA-256 is `hash`: the kept file's, or
     /// made by `compress` and kept.
-    pub(crate) fn code_of(
+    pub(super) fn code_of(
         &self,
         module: &[u8],
         hash: &[u8; 32],
