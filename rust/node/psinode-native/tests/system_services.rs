@@ -7142,6 +7142,205 @@ fn who_lets_a_sub_account_act_as_an_account_is_who_controls_the_account() {
     assert_eq!((taken, refused, left_staged), (2, 2, 1));
 }
 
+/// EVERY CASE OF THE VECTOR FILE'S `setActAsByOwner`
+/// (doc/consensus/vectors/sub-accounts.json), on the stored modules of
+/// `accounts`, `transact` and `auth-sig`: THE OWNER'S ENTRY IS NO WAY ROUND
+/// WHAT AN ACTION ASKS BY ITSELF.
+///
+/// An account may have an owner, a key the accounts service keeps for it,
+/// and `transact::asOwner` runs an action as the account on that key's
+/// word: `transact` asks `accounts::ownerAuth` and no auth service. So the
+/// entry stands in the place of the auth service's word for the
+/// transaction's action. The action it runs is the account's own all the
+/// same: `accounts::setActAs` through the entry of a primary account asks
+/// the sub-account's auth service whether it takes it (`canActAsSys`), as
+/// it does for the primary's own send, and without its yes the owner
+/// gives the bit no more than the primary's own keys do.
+///
+/// A case is one `setActAs` for the sub-account `principal+2`, on a chain
+/// of its own. The primary is under `auth-sig` with one key of its own,
+/// and takes another key as its owner (`claimOwner`, signed by both). The
+/// sub-account's auth service is a stand-in that does with `canActAsSys`
+/// what the case says, or `auth-any`, which has no such action.
+///
+/// FIRST THE ACTION IS SENT AS IT IS, signed by the owner's key alone:
+/// `auth-sig` is asked, does not know that key, and it is refused in
+/// `transact`'s words. THEN THROUGH THE ENTRY, signed the same way:
+/// `accounts` is asked for the owner (`ownerAuth`, by `transact`), no
+/// action of `auth-sig` is called, the action is run as the primary, and
+/// the sub-account's auth service is asked once, by `accounts`. Taken: the
+/// bit is set, with the sub-account's number. Refused or failed: both rows
+/// are what they were. Every case that is not as the file says is named,
+/// not the first alone.
+#[test]
+fn the_owners_entry_is_no_way_round_what_set_act_as_asks() {
+    let file = sub_account_vectors();
+    let text = |case: &serde_json::Value, member: &str| case[member].as_str().unwrap().to_string();
+    let cases = file["setActAsByOwner"].as_array().unwrap();
+    assert_eq!(
+        cases
+            .iter()
+            .map(|case| text(case, "case"))
+            .collect::<Vec<_>>(),
+        ["O01", "O02", "O03"],
+        "the cases this test is known to run"
+    );
+    assert_eq!(
+        file["texts"]["notSupported"],
+        "parent authority unsupported"
+    );
+    let k1 = genesis_hash(VERIFY_K1_WASM);
+    let sets = MethodNumber::from("setActAs");
+    let asks = MethodNumber::from("canActAsSys");
+    let (mut taken, mut refused, mut failed) = (0, 0, 0);
+    let mut wrong: Vec<String> = Vec::new();
+
+    for case in cases {
+        let id = text(case, "case");
+        let (name, under, by) = (text(case, "sender"), text(case, "under"), text(case, "by"));
+        let sub = account(&text(case, "child"));
+        let primary = account(&name);
+        assert!(sub.is_subaccount() && sub.base() == primary, "{id}");
+        assert_eq!(under, "auth-sig", "{id}");
+        assert!(by.contains("through the owner's entry"), "{id}: {by}");
+        let (its_own, owner) = (k1_key(63), k1_key(64));
+        // The sub-account's auth service, and the words the action fails
+        // with where the call of that service fails
+        let (auth, code, fails_with) = match text(case, "authService").as_str() {
+            "answers true" => ("policy", Some(policy("canActAsSys", 1, None)), None),
+            "answers false" => ("policy", Some(policy("canActAsSys", 0, None)), None),
+            "has no such action" => (
+                "auth-any",
+                None,
+                Some("unknown service action: canactassys"),
+            ),
+            other => panic!("{id}: an auth service this test does not know: {other}"),
+        };
+        let mut more = vec![("events", 0, answers(None))];
+        if let Some(code) = code {
+            more.push(("policy", 0, code));
+        }
+        let (mut chain, mut now) = multi_chain(&format!("set-act-as-by-owner-{id}"), more);
+        let mut nonce = 0u32;
+        sig_account(&mut chain, &mut now, &name, &its_own.spki);
+        let made = action(
+            &name,
+            "accounts",
+            "newAccount",
+            psio::to_pssz(&(sub, account(auth), NewAccountMode::RequireNew)),
+        );
+        assert_eq!(
+            by_itself(&mut chain, &mut now, made),
+            Ok(psio::to_pssz(&true)),
+            "{id}"
+        );
+
+        // The primary takes its owner: its own key signs, and the key
+        // that is to be the owner
+        let claim = Claim {
+            verifier: k1,
+            rawData: owner.spki.clone().into(),
+        };
+        let takes = action(
+            &name,
+            "accounts",
+            "claimOwner",
+            psio::to_pssz(&(claim.clone(),)),
+        );
+        assert_eq!(
+            run_naming(
+                &mut chain,
+                &mut now,
+                &mut nonce,
+                k1,
+                takes,
+                &[&its_own, &owner]
+            ),
+            (Ok(()), Ok(Vec::new())),
+            "{id}"
+        );
+        let rows = |chain: &Chain| {
+            let row = stored_account_row(chain, sub).unwrap();
+            (
+                (row.authService, row.authSequence, row.state),
+                stored_account_row(chain, primary).unwrap().authSequence,
+            )
+        };
+        let before = rows(&chain);
+        let ((_, first, state), _) = before;
+        assert_eq!(state, 0, "{id}");
+        let lets = action(
+            &name,
+            "accounts",
+            "setActAs",
+            psio::to_pssz(&(sub, true, account(auth), first)),
+        );
+
+        // Sent as it is, the owner's key alone: the primary's auth
+        // service is asked, and refuses
+        let (proofs, answer) = run_naming(
+            &mut chain,
+            &mut now,
+            &mut nonce,
+            k1,
+            lets.clone(),
+            &[&owner],
+        );
+        assert_eq!(proofs, Ok(()), "{id}");
+        assert_eq!(
+            answer,
+            Err(format!(
+                "Authorization for {name} -> accounts::{sets} failed"
+            )),
+            "{id}"
+        );
+        assert_eq!(rows(&chain), before, "{id}");
+
+        // Through the owner's entry, the owner's key alone
+        let entry = action(&name, "transact", "asOwner", psio::to_pssz(&(lets,)));
+        let (proofs, answers, _, trace) =
+            run_all_traced(&mut chain, &mut now, &mut nonce, k1, vec![entry], &[&owner]);
+        assert_eq!(proofs, Ok(()), "{id}");
+        let after = rows(&chain);
+        // Who was asked: `accounts` for the owner, by `transact`; no
+        // action of the primary's auth service; and the sub-account's
+        // auth service once, by `accounts`
+        let asked_owner = callers_of(&trace, "accounts")
+            .iter()
+            .filter(|(_, method)| *method == MethodNumber::from("ownerAuth"))
+            .map(|(by, _)| *by)
+            .collect::<Vec<_>>();
+        let asked_sub = callers_of(&trace, auth)
+            .into_iter()
+            .filter(|(_, method)| *method == asks)
+            .collect::<Vec<_>>();
+        let asked_as_meant = asked_owner == [account("transact")]
+            && callers_of(&trace, "auth-sig").is_empty()
+            && asked_sub == [(account("accounts"), asks)];
+        let as_said = if let Some(words) = case.get("refused") {
+            refused += 1;
+            answers == Err(words.as_str().unwrap().to_string()) && after == before
+        } else if case.get("fails").is_some() {
+            assert_eq!(case["fails"], 1, "{id}");
+            failed += 1;
+            answers == Err(fails_with.unwrap().to_string()) && after == before
+        } else {
+            assert_eq!(case["taken"], 1, "{id}");
+            taken += 1;
+            answers.is_ok() && after == ((account(auth), first + 1, 2), before.1)
+        };
+        if !as_said || !asked_as_meant {
+            wrong.push(format!(
+                "{id}: {answers:?}, {after:?}; asked for the owner by {asked_owner:?}, \
+                 auth-sig called {:?}, the sub-account's auth service asked by {asked_sub:?}",
+                callers_of(&trace, "auth-sig")
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "not as the file says: {wrong:#?}");
+    assert_eq!((taken, refused, failed), (1, 1, 1));
+}
+
 /// EVERY CASE OF THE VECTOR FILE'S `inWaitBy`
 /// (doc/consensus/vectors/sub-accounts.json), on the stored modules of
 /// `auth-sig`, `auth-multi`, `auth-dyn`, `auth-delg`, `accounts` and

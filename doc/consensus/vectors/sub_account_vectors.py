@@ -726,6 +726,26 @@ WHO_SETS = [
     ("K05", U_MULTI, BY_CONTROL, TAKEN),
 ]
 
+# THE OWNER'S ENTRY IS NO WAY ROUND WHAT THE ACTION ASKS BY ITSELF. An account may have an
+# owner: a key the accounts service keeps for it. The owner's entry (transact.asOwner) runs
+# an action as the account on that key's word. For it transact asks the accounts service
+# whether the transaction carries the owner's claim (ownerAuth) and asks NO auth service, so
+# no list of control actions binds it: the key of K02 is not needed, and the account's auth
+# service is not asked at all. THE ENTRY STANDS IN THE PLACE OF THE AUTH SERVICE'S WORD FOR
+# THE TRANSACTION'S ACTION, and of nothing else: the action it runs is the account's own and
+# asks what it asks whoever sent it. So setActAs sent through the entry of a primary account
+# is that primary's setActAs (`set_act_as`, with the primary as its sender), and the
+# sub-account's auth service is asked whether it takes it, as ever: without its yes the
+# owner gives the bit no more than the primary's own keys do.
+BY_OWNERS_ENTRY = ("the key the accounts service keeps as the account's owner signs, alone, "
+                   "and the action is sent through the owner's entry (transact's asOwner)")
+# (case, what the sub-account's auth service does with canActAsSys)
+OWNER_SETS = [
+    ("O01", TAKES),
+    ("O02", TAKES_NOT),
+    ("O03", NO_SUCH_ACTION),
+]
+
 # WHO WRITES THE RECORD ANOTHER AUTH SERVICE WILL GO BY (gofractally/psibase#3661). An auth
 # service keeps a record for an account that is not under it: the keys auth-sig will go by,
 # the members auth-multi will go by, the manager auth-dyn will go by, the owner auth-delg
@@ -1343,6 +1363,19 @@ NOTE = [
     "leaves the proposal and both rows as they were. In each case an action that changes "
     "nothing of who controls the account, sent the same way, is taken (and, where it is "
     "staged, run).",
+    "A case of `setActAsByOwner` is one setActAs(`child`, true, ..) for a sub-account whose "
+    "own auth service does with canActAsSys what `authService` says (as in `actsAs`), sent "
+    "THROUGH THE OWNER'S ENTRY of its primary account `sender`: the action of the "
+    "transaction is transact's asOwner of it, sent by the primary, and the transaction "
+    "carries the claim of one key and no other, the key the accounts service keeps as the "
+    "primary's owner (the primary took it by claimOwner, signed by its own key and that "
+    "one). The primary is under auth-sig, as in K01 and K02, with one key of its own, which "
+    "does not sign. The same setActAs sent as an action of the transaction, signed the same "
+    "way, is refused first, in transact's words: auth-sig does not know the owner's key. "
+    "Through the entry no auth service is asked about the primary; the sub-account's auth "
+    "service is asked once, by the accounts service, and the action is `taken` (1: the bit "
+    "is set, with the sub-account's number), `refused` with these words, or `fails` (1) in "
+    "the call of that auth service; refused or failed, nothing is changed.",
     "A case of `links` is one sub-account from its making on: after each step, `child` is "
     "the sub-account's `authSequence` and `service` that of the service it names as its auth "
     "service, in decimal. A step is a move of `account`, as in `moveSteps`; \"newAccount\" is "
@@ -1511,6 +1544,21 @@ def file_bytes():
         else:
             case["refused"] = answer.replace("<sender>", SETTER)
         setters.append(case)
+    by_owner = []
+    for name, policy in OWNER_SETS:
+        case = {"case": name, "sender": SETTER, "child": SETTER + "+2", "under": U_SIG,
+                "by": BY_OWNERS_ENTRY, "authService": policy}
+        # The primary's own setActAs, for a sub-account whose row has no bit and a number
+        # that is not at its end, of a primary that is not held
+        answer = set_act_as(BY_PRIMARY, A_SUB, True, THE_ROWS, 1, 0, 0, policy)
+        if answer[0] == "refused":
+            case["refused"] = answer[1]
+        elif answer[0] == "fails":
+            case["fails"] = 1
+        else:
+            assert answer == ("moved", 2, ACTS_AS_PRIMARY, 1)
+            case["taken"] = 1
+        by_owner.append(case)
     waits = []
     for name, under, to, action, by in IN_WAIT:
         assert under in KEPT_FOR_CONTROL and to != under.split(",")[0]
@@ -1550,10 +1598,11 @@ def file_bytes():
                | {case["case"] for case in by_service}
                | {case["case"] for case in families}
                | {case["case"] for case in setters}
+               | {case["case"] for case in by_owner}
                | {case["case"] for case in waits}
                | {case["case"] for case in own_in_wait}) \
         == len(sends) + len(moves) + len(cases) + len(acts) + len(by_service) \
-        + len(families) + len(setters) + len(waits) + len(own_in_wait)
+        + len(families) + len(setters) + len(by_owner) + len(waits) + len(own_in_wait)
     members = [
         ("definition", DEFINITION),
         ("note", NOTE),
@@ -1583,6 +1632,7 @@ def file_bytes():
         ("under", UNDER),
         ("byAuthService", by_service),
         ("setActAsBy", setters),
+        ("setActAsByOwner", by_owner),
         ("keptForControl", [{"under": under, "to": to, "action": action}
                             for under, kept in KEPT_FOR_CONTROL.items()
                             for to, action in kept]),
