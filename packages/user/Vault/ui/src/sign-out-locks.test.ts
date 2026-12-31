@@ -642,6 +642,26 @@ describe("THE DOCK'S SIGN-OUT AS AN ACCOUNT IS ONE ROAD (keystore.ts `leftDockHe
         failing = [];
         return { ended, ...holds(frame), waits: rows(frame).has(WAITING) };
     };
+    /** Where the store fails as Dave's grant is taken out: of the three that carry a vault secret below, the second. */
+    const DAVES_GRANT = { op: "delete", id: `grant:${bytesToHex(CHAIN)}:dave` } as const;
+    /** The dock's Log out that names nobody, told to the frame's worker (`ks/left` with no account): it signs no account out, and the account's key stays. */
+    const dockLogOut = (told: Place) => host(told, { op: "ks/left", app: DOCK_APP });
+    /**
+     * SUCH A FRAME IN STORAGE OF ITS OWN, WHICH KEEPS THE DOCK'S GRANTS OF FOUR OTHER ACCOUNTS: Bob's, Dave's and
+     * Erin's, which each carry a vault secret, and Carol's, which carries none; and the account's signing key. `out`
+     * is told to it WHILE THE STORE FAILS at `where`. What it ended with, and what the storage holds after it.
+     */
+    const leftDockOfThree = async (out: (told: Place) => Promise<unknown>, where: readonly Failing[]) => {
+        const frame = await open("frame");
+        await signIn(frame, PASSKEY);
+        for (const account of ["bob", "dave", "erin"]) await dockGrant(frame, account, true);
+        await dockGrant(frame, "carol", false);
+        expect(holds(frame), "before it").toEqual({ keys: 1, grants: ["bob", "carol", "dave", "erin"] });
+        failing = [...where];
+        const ended = await out(frame).catch((e: unknown) => (e instanceof Error ? e.message : String(e)));
+        failing = [];
+        return { ended, ...holds(frame) };
+    };
 
     for (const [road, out, said] of DOCK_ROADS) {
         it(`IN STORAGE KEPT APART, on ${road}: the key is gone, the account's own grant is gone, AND SO IS ANOTHER ACCOUNT'S GRANT THAT CARRIES A VAULT SECRET, which is the one grant counted; a grant that carries none stays`, async () => {
@@ -670,6 +690,23 @@ describe("THE DOCK'S SIGN-OUT AS AN ACCOUNT IS ONE ROAD (keystore.ts `leftDockHe
 
         it(`THE STORE FAILS WHERE THE REQUEST THAT WAITS FOR THE ACCOUNT'S KEY IS TAKEN OUT, on ${road}: the account's key and another account's grant that carries a vault secret are gone all the same, and the sign-out fails with that failure`, async () => {
             expect(await leftDockWhileWaiting(out, ACCOUNT, [REQUEST])).toEqual({ ended: storeFailed(REQUEST), keys: 0, grants: [], waits: true });
+        });
+    }
+
+    // EACH GRANT THAT CARRIES A VAULT SECRET IS TRIED WHATEVER BECAME OF THE OTHERS (enter/kept.ts `dropSecretGrants`),
+    // for each of the three that have them go: the sign-out's two roads, and the dock's Log out that names nobody, which
+    // signs no account out (`keys`: how many signing keys the storage holds after it).
+    for (const [road, out, keys] of [
+        [`the dock's sign-out, ${DOCK_ROADS[0][0]}`, DOCK_ROADS[0][1], 0],
+        [`the dock's sign-out, ${DOCK_ROADS[1][0]}`, DOCK_ROADS[1][1], 0],
+        ["the dock's Log out that names nobody (`ks/left` with no account)", dockLogOut, 1],
+    ] as const) {
+        it(`IN STORAGE KEPT APART, THE DOCK'S GRANTS OF THREE ACCOUNTS CARRY A VAULT SECRET AND THE STORE FAILS AT THE SECOND, on ${road}: the first and the third are gone all the same, the second and a grant that carries none stay, and it fails with the store's failure`, async () => {
+            expect(await leftDockOfThree(out, [DAVES_GRANT])).toEqual({ ended: storeFailed(DAVES_GRANT), keys, grants: ["carol", "dave"] });
+        });
+
+        it(`AND THE STORE FAILS AT THE FIRST AND AT THE SECOND, on ${road}: the third is gone all the same, and it fails with the failure that came first`, async () => {
+            expect(await leftDockOfThree(out, [BOBS_GRANT, DAVES_GRANT])).toEqual({ ended: storeFailed(BOBS_GRANT), keys, grants: ["bob", "carol", "dave"] });
         });
     }
 });

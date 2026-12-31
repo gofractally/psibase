@@ -129,14 +129,21 @@ export const dropFallenApart = async (epochs: Epochs): Promise<void> => {
  * every grant kept here for `app` THAT CARRIES THE VAULT SECRET is deleted, whoever's it is. (A grant without it
  * stays, as it did: it signs as the account in that app and nothing more, and going back to the account fetches
  * nothing. statement.ts.) Returns how many went.
+ *
+ * EACH SUCH GRANT IS TRIED WHATEVER BECAME OF THE OTHERS: one that the store fails to delete stays, the rest go, and
+ * this fails with the first failure once all were tried.
  */
 export const dropSecretGrants = async (app: string): Promise<number> => {
+    const failures: unknown[] = [];
     let dropped = 0;
     for (const each of await all()) {
         if (each.app !== app || each.until === undefined) continue;
-        await store.deleteRecord(each.id);
-        ++dropped;
+        await store.deleteRecord(each.id).then(
+            () => void ++dropped,
+            (e: unknown) => void failures.push(e),
+        );
     }
+    if (failures.length) throw failures[0];
     return dropped;
 };
 

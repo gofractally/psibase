@@ -390,9 +390,9 @@ export const signedOutHere = async (account: string): Promise<void> => {
  * the frame's worker (`ks/left` for the dock, with the account), and the frame's page itself where its worker failed
  * (frame.ts). The account is signed out of this place (`signedOutHere`); AND THE DOCK'S GRANTS KEPT HERE THAT CARRY A
  * VAULT SECRET GO, WHOEVER'S (enter/kept.ts `dropSecretGrants`: records of the same kind as the account's own grant,
- * deleted unopened). NOT WHERE THIS IS THE VAULT'S OWN STORAGE, which keeps no grant: no grant is looked at there for
- * what it carries. The account's own first: Supervisor goes on with its sign-out at the answer, and that may take
- * the page away before both are done.
+ * deleted unopened, each whatever became of the others). NOT WHERE THIS IS THE VAULT'S OWN STORAGE, which keeps no
+ * grant: no grant is looked at there for what it carries. The account's own first: Supervisor goes on with its
+ * sign-out at the answer, and that may take the page away before both are done.
  *
  * EACH IS TRIED WHATEVER BECAME OF THE OTHER, and it fails with the first failure once both were tried. Else it
  * answers HOW MANY GRANTS WENT FOR THE VAULT SECRET THEY CARRY: the account's own grant went with its sign-out,
