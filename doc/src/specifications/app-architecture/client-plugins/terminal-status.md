@@ -91,14 +91,20 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   plugin which changes its query in every turn does not ask the node in every turn, the
   eighth short-lived one in a row (`SHORT_ROW`) holds the app's next ones whatever they
   ask. WHAT ENDS the row, and with it the count of those that came to nothing (the two end
-  together): only a subscription of the app's that was ANSWERED AFTER the last of them (its
-  first answer, strictly later by the host's clock) and kept for a second since that
-  answer, and only while no subscription call of the app's is held. The browser host looks
-  at each head, and when such a one is let go of. One that stood before says nothing of
-  what came to nothing after it, neither by an update nor by an answer the node gives it
-  again: so the wait is a least time, the count grows where the next one comes to nothing
-  too, and a plugin that pauses and subscribes anew is held. One that was kept and does not
-  end them changes nothing when it is let go of: it is not counted as short-lived either.
+  together): the end of the plugin's instance, and otherwise only a subscription of the
+  app's that was ANSWERED AFTER the last of them (its first answer, strictly later by the
+  host's clock) and kept for a second since that answer, and only while no subscription
+  call of the app's is held. The browser host looks at each head, and when such a one is
+  let go of. One that stood before says nothing of what came to nothing after it, neither
+  by an update nor by an answer the node gives it again. So the wait is a least time, the
+  count grows where the next one comes to nothing too, and a plugin that pauses and
+  subscribes anew is held: UNLESS a subscription of its own was answered after them and
+  kept in between. That one ended the row and the count, and the plugin's next one is
+  asked for at once: so a query that keeps coming to nothing beside others that are
+  answered and kept is tried at most once in a kept time (a second), without a person's
+  moment. One that was kept (a second since its first answer, however lately the node
+  answered it again) and does not end them changes nothing when it is let go of: it is not
+  counted as short-lived either.
   A replacement by a query not yet let go
   of in the row does not lengthen the wait: the same query asked again, and the first hold
   at the bound, wait 2 s. WHILE one is held the browser host SAYS SO, for the plugin is told
