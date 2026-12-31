@@ -1227,8 +1227,8 @@ pub const A_RUNS_OUTCOME_NOT_KNOWN: &str = "the outcome of a transaction sent wh
 pub const A_RUNS_OUTCOMES_NOT_KNOWN: &str = "the outcomes of {many} transactions sent while this command ran are not known: look before sending them again";
 
 /// HOW A FAILED RUN OF A COMMAND ENDS (`psicl call`, `psicl <app>
-/// <command>`): this process's exit status, by what is known of the
-/// transactions that were sent while the command ran
+/// <command>`, `psicl send`): this process's exit status, by what is
+/// known of the transactions that were sent while the command ran
 /// ([`Known::failed_status`]). EACH FIGURE IS WRITTEN HERE AND NOWHERE
 /// ELSE. (A command that is answered ends 0, whatever was sent.)
 pub mod status {
@@ -1237,7 +1237,9 @@ pub mod status {
     /// Also every failure that is not a command's.
     pub const FAILED: i32 = 1;
     /// Failed, and a transaction that was sent while the command ran WAS
-    /// APPLIED: its block is said and written down as after a success.
+    /// APPLIED: its block is said and written down as after a success
+    /// (`psicl send` says it and writes none down: a send that comes to
+    /// its end writes none).
     pub const APPLIED: i32 = 3;
     /// Failed, and THE OUTCOME of a transaction that was sent while the
     /// command ran IS NOT KNOWN; none is known to be applied.

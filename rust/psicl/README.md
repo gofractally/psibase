@@ -625,6 +625,17 @@ transactions sent while that call ran, beside `error`:
 `"transaction":"unknown-outcome"` where none is known to be applied and
 the outcome of one is not known. An `ok` line says neither.
 
+`psicl send` ends by this rule too, by the transactions that were sent
+while it ran on the network it leaves from. A send that fails ends `1`,
+`3` or `4` and its run says the same lines. That is so whether it fails
+in words of its own or after "Sent …", where the transfer was not
+delivered on the other network although an account is signed in there,
+or its number could not be read: that one ends `3`, since the send was
+applied. A refusal of the send itself is said after "Nothing was sent: "
+only where the status is `1`, and in its own words alone otherwise. A
+send that comes to its end ends `0` and says none of those lines, and no
+send writes a block down for the next command.
+
 ## JSON (`call`, `session`, `describe --typescript`)
 
 psio's interoperable form: bytes are one string of hex digits, a 64-bit

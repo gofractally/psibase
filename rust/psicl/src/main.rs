@@ -733,6 +733,43 @@ fn command_ended<T>(
     })
 }
 
+/// A `psicl send`'S RUN IS OVER, and what it came to is `ended`. IT ENDS
+/// BY A COMMAND'S RULE ([`command_ended`]), of the transactions that were
+/// sent while it ran on the network it leaves from
+/// ([`across::Ended::known`]). What its run says of them on the error
+/// stream, a line each, and how the process ends:
+///   - it came to its end: status 0, and none of those lines;
+///   - IT DID NOT: what a failed command's run says of them
+///     ([`said_of_the_sent`]: that function, those lines), and a failed
+///     command's status of that same value ([`across::failed_end`]),
+///     WHETHER IT FAILED IN WORDS OF ITS OWN (`Err`: [`Failed`], with the
+///     status) OR SAID WHY AS IT WENT (`Ok`: the status), as one does
+///     that said "Sent" and was not delivered on the other network.
+///
+/// No block is written down for the command after this one: a send that
+/// comes to its end writes none.
+fn send_ended(ended: across::Ended) -> (Vec<String>, Result<i32>) {
+    let across::Ended { came, known } = ended;
+    let how = match &came {
+        Ok(true) => return (Vec::new(), Ok(0)),
+        Err(why) if refused_at_the_hold(why) => Run::AtTheHold,
+        Ok(false) | Err(_) => Run::Failed,
+    };
+    let status = across::failed_end(&known).status;
+    let came = match came {
+        Ok(_) => Ok(status),
+        Err(why) => Err(anyhow::Error::new(Failed { status, why })),
+    };
+    (said_of_the_sent(&known, how), came)
+}
+
+/// Whether a send's failure is the end at the hold: the refusal of the
+/// send itself, of the kind `not-live` ([`across::Refused`]).
+fn refused_at_the_hold(why: &anyhow::Error) -> bool {
+    why.downcast_ref::<across::Refused>()
+        .is_some_and(across::Refused::at_the_hold)
+}
+
 /// HOW A COMMAND'S RUN ENDED, for what the run says of the transactions
 /// that were sent while it ran ([`said_of_the_sent`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -936,7 +973,7 @@ async fn run(cli: Cli) -> Result<()> {
                 local: cli.node.local,
                 own: None,
             };
-            if !across::send(
+            let ended = across::send(
                 &setup,
                 across::SendArgs {
                     amount,
@@ -948,11 +985,17 @@ async fn run(cli: Cli) -> Result<()> {
                     details,
                 },
             )
-            .await?
-            {
-                std::process::exit(driver::status::FAILED);
+            .await;
+            let (said, came) = send_ended(ended);
+            for line in said {
+                eprintln!("psicl: {line}");
             }
-            Ok(())
+            // (One that said why as it went has no more words: the
+            // process ends in its status here.)
+            match came? {
+                0 => Ok(()),
+                status => std::process::exit(status),
+            }
         }
         Command::Login {
             account,
@@ -2136,6 +2179,158 @@ mod tests {
                 lines(&[of_three, shops_line, banks_line, two_not_known]),
                 Vec::new()
             )
+        );
+    }
+
+    /// HOW A SEND ENDS, as `main` ends it: the words it fails with (none
+    /// where it said why as it went, or came to its end), what its run
+    /// says on the error stream, and the status of the process.
+    fn a_send_ends(known: &driver::Known, came: Result<bool>) -> (String, Vec<String>, i32) {
+        let ended = across::Ended {
+            came,
+            known: known.clone(),
+        };
+        match send_ended(ended) {
+            (said, Ok(status)) => (String::new(), said, status),
+            (said, Err(error)) => (format!("{error:#}"), said, status_of(&error)),
+        }
+    }
+
+    /// The send itself refused, as `across::send` fails with it.
+    fn refused(known: &driver::Known, refusal: &str) -> Result<bool> {
+        Err(anyhow::Error::new(across::Refused::of(known, refusal)))
+    }
+
+    /// What is known where the send's one transaction was applied, and
+    /// besides it how many outcomes are not known.
+    fn applied_in_61(not_known: usize) -> driver::Known {
+        driver::Known {
+            applied: vec![(61, driver::Whose::TheCommands)],
+            not_known,
+            sent: 1,
+        }
+    }
+
+    /// What the end at the hold says to a run of one command that the
+    /// bridge's plugin was asked by, before what is known of the
+    /// transactions.
+    const AT_THE_BRIDGES_HOLD: &str = "updates of bridge are on hold since a subscription came to nothing, and this command has no answer. This run does not ask again; a new run asks again at once.";
+
+    /// `psicl send` ENDS BY A COMMAND'S RULE. THE SEND ITSELF IS REFUSED
+    /// AND NONE OF ITS TRANSACTIONS IS APPLIED OR OF AN OUTCOME THAT IS
+    /// NOT KNOWN: the refusal's words after "Nothing was sent: ", no line
+    /// of a transaction, the plain status. So where nothing was pushed,
+    /// and so where one was pushed and the network refused it: that one is
+    /// known not to be applied.
+    /// THE FAULTS: the lead-in is never said; it is said by whether one
+    /// was pushed; the refusal is said with its kind.
+    #[test]
+    fn a_send_refused_with_nothing_applied_says_that_nothing_was_sent_and_ends_1() {
+        let nothing = driver::Known::default();
+        let refused_by_the_network = driver::Known {
+            sent: 1,
+            ..driver::Known::default()
+        };
+        let said = "Nothing was sent: alice has 2 psi, not 10".to_string();
+        let refusal = "chain: alice has 2 psi, not 10";
+        assert_eq!(
+            (
+                a_send_ends(&nothing, refused(&nothing, refusal)),
+                a_send_ends(
+                    &refused_by_the_network,
+                    refused(&refused_by_the_network, refusal)
+                )
+            ),
+            ((said.clone(), Vec::new(), 1), (said, Vec::new(), 1))
+        );
+    }
+
+    /// REFUSED AFTER ITS TRANSACTION WAS PUSHED, AND NO WORD CAME OF WHAT
+    /// BECAME OF IT: the refusal's words alone (that nothing was sent is
+    /// not known), the run's line that the outcome is not known, and the
+    /// status of an unknown outcome.
+    /// THE FAULTS: the lead-in is said whatever is known; the plain
+    /// status; the run's lines are left out.
+    #[test]
+    fn a_send_refused_with_an_outcome_that_is_not_known_does_not_say_that_nothing_was_sent() {
+        let pushed = driver::Known {
+            applied: Vec::new(),
+            not_known: 1,
+            sent: 1,
+        };
+        assert_eq!(
+            a_send_ends(
+                &pushed,
+                refused(&pushed, "unknown-outcome: the connection ended")
+            ),
+            (
+                "the connection ended".to_string(),
+                vec![driver::A_RUNS_OUTCOME_NOT_KNOWN.to_string()],
+                4
+            )
+        );
+    }
+
+    /// ENDED AT THE HOLD AFTER ITS TRANSACTION WAS APPLIED: the hold's own
+    /// words, which say that it was applied, and no "Nothing was sent";
+    /// the run's line names the block; the status of an applied one.
+    /// THE FAULTS: as of the one above.
+    #[test]
+    fn a_send_ended_at_the_hold_after_its_transaction_was_applied_says_so_and_ends_3() {
+        let applied = applied_in_61(0);
+        let hold = format!("{AT_THE_BRIDGES_HOLD} The transaction this command sent was applied.");
+        assert_eq!(
+            a_send_ends(&applied, refused(&applied, &format!("not-live: {hold}"))),
+            (hold, vec![applied_line(61)], 3)
+        );
+    }
+
+    /// AND WHERE THE HOLD'S WORDS SAID THAT AN OUTCOME IS NOT KNOWN, the
+    /// run's lines do not say it again.
+    /// THE FAULT: the end at the hold is not known for one.
+    #[test]
+    fn a_send_ended_at_the_hold_does_not_say_an_unknown_outcome_a_second_time() {
+        let known = applied_in_61(1);
+        let hold = format!("{AT_THE_BRIDGES_HOLD} The transaction this command sent was applied. The outcome of a transaction sent while this command ran is not known: look before sending it again.");
+        assert_eq!(
+            a_send_ends(&known, refused(&known, &format!("not-live: {hold}"))),
+            (hold, vec![applied_line(61)], 3)
+        );
+    }
+
+    /// "SENT" WAS SAID AND IT WAS NOT DELIVERED on the other network: it
+    /// said why as it went, the run's line names the block the send is
+    /// in, and the status is an applied one's.
+    /// THE FAULTS: the plain status; the run's lines are left out; one
+    /// that said why as it went ends as one that came to its end.
+    #[test]
+    fn a_send_that_was_sent_and_not_delivered_ends_3_and_its_block_is_said() {
+        assert_eq!(
+            a_send_ends(&applied_in_61(0), Ok(false)),
+            (String::new(), vec![applied_line(61)], 3)
+        );
+    }
+
+    /// A NO with nothing sent (to "Send?", or to the wallet's question): no
+    /// line, and the plain status, as before.
+    /// THE FAULT: one that said why as it went ends as one that came to
+    /// its end.
+    #[test]
+    fn a_send_the_person_said_no_to_ends_1_and_its_run_says_no_line() {
+        assert_eq!(
+            a_send_ends(&driver::Known::default(), Ok(false)),
+            (String::new(), Vec::new(), 1)
+        );
+    }
+
+    /// IT CAME TO ITS END: status 0 and none of the lines, whatever was
+    /// sent.
+    /// THE FAULT: one that came to its end is ended as one that did not.
+    #[test]
+    fn a_send_that_came_to_its_end_ends_0_and_its_run_says_none_of_the_lines() {
+        assert_eq!(
+            a_send_ends(&applied_in_61(0), Ok(true)),
+            (String::new(), Vec::new(), 0)
         );
     }
 

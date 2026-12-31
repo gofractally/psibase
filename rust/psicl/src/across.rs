@@ -33,7 +33,7 @@
 
 use crate::apps::{Apps, NodeArgs};
 use crate::config::{Home, Session};
-use crate::driver::{Driver, Unattended};
+use crate::driver::{Driver, Known, Unattended};
 use crate::networks::{self, Place, SentTo};
 use crate::reflect;
 use anyhow::{anyhow, bail, Result};
@@ -636,10 +636,102 @@ fn ask(question: &str, yes: bool) -> bool {
     read && matches!(line.trim(), "y" | "Y" | "yes")
 }
 
+/// HOW A `psicl send` ENDED ([`send`]).
+pub struct Ended {
+    /// `Ok(true)`: it arrived, or it waits there for a reason that was
+    /// said plainly beforehand (nobody signed in there). `Ok(false)`: it
+    /// did not come to that, and why was said as it went. `Err`: it
+    /// failed, in these words.
+    pub came: Result<bool>,
+    /// WHAT IS KNOWN OF THE TRANSACTIONS THAT WERE SENT WHILE IT RAN, on
+    /// the network it leaves from: the record of the driver the send was
+    /// made with ([`Driver::known`]). Nothing, where it ended before a
+    /// driver was there.
+    pub known: Known,
+}
+
+/// HOW A `psicl send` THAT FAILED ENDS ([`failed_end`]).
+pub struct FailedEnd {
+    /// "Nothing was sent" is so: no transaction that was sent while the
+    /// send ran is known to be applied, and none has an outcome that is
+    /// not known.
+    pub nothing_was_sent: bool,
+    /// The exit status of its run ([`crate::driver::status`]).
+    pub status: i32,
+}
+
+/// HOW A `psicl send` THAT FAILED ENDS, by what is known of the
+/// transactions that were sent while it ran (`known`): THE ONE PLACE THAT
+/// SAYS SO, for the words of a refusal of the send ([`Refused`]) and for
+/// the process (`main.rs`). The status is a failed command's
+/// ([`Known::failed_status`]), and "Nothing was sent" is so exactly where
+/// that status is the plain one: the two are of one value.
+pub fn failed_end(known: &Known) -> FailedEnd {
+    let status = known.failed_status();
+    FailedEnd {
+        nothing_was_sent: status == crate::driver::status::FAILED,
+        status,
+    }
+}
+
+/// THE SEND ITSELF WAS REFUSED (the bridge's `send_to`): what `psicl send`
+/// fails with. ITS WORDS are the refusal's as a person reads them
+/// ([`words`]), after "Nothing was sent: " ONLY WHERE THAT IS SO
+/// ([`failed_end`]). A refusal of that call can come after its
+/// transaction was pushed: no word came of what became of it; it was
+/// applied and what the plugin did next failed; the command ended at the
+/// hold after it.
+#[derive(Debug)]
+pub struct Refused {
+    nothing_was_sent: bool,
+    refusal: String,
+}
+
+impl Refused {
+    /// `known`: what is known when the refusal comes. `refusal`: as the
+    /// plugin's call gave it, its kind in front.
+    pub fn of(known: &Known, refusal: &str) -> Refused {
+        Refused {
+            nothing_was_sent: failed_end(known).nothing_was_sent,
+            refusal: refusal.to_string(),
+        }
+    }
+
+    /// Whether it is THE END AT THE HOLD (a refusal of the kind
+    /// `not-live`): its words then say themselves what is known of the
+    /// transactions.
+    pub fn at_the_hold(&self) -> bool {
+        is_kind(&self.refusal, psibase_client_plugin::kind::NOT_LIVE)
+    }
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.nothing_was_sent {
+            write!(f, "Nothing was sent: ")?;
+        }
+        write!(f, "{}", words(&self.refusal))
+    }
+}
+
+impl std::error::Error for Refused {}
+
 /// `psicl send`: sends on the source network, then finishes on the other.
-/// `Ok(true)`: it arrived, or it waits there for a reason that was said
-/// plainly beforehand (nobody signed in there).
-pub async fn send(setup: &Setup, args: SendArgs) -> Result<bool> {
+/// What it came to, and with it what is known of the transactions that
+/// were sent while it ran: ON EVERY END, since the driver the send is made
+/// with is kept here and read when the send is over.
+pub async fn send(setup: &Setup, args: SendArgs) -> Ended {
+    let mut here = None;
+    let came = sending(setup, args, &mut here).await;
+    let known = here.map_or_else(Known::default, |side: Side| side.driver.known());
+    Ended { came, known }
+}
+
+/// A send, with the side it leaves from kept in `leaves_from` from the
+/// moment it is opened. (Where the session beside the home's own is
+/// opened anew, the side before it is let go: only `meet` was called
+/// under it.)
+async fn sending(setup: &Setup, args: SendArgs, leaves_from: &mut Option<Side>) -> Result<bool> {
     let (name, network) = receiver(&args.to)?;
     let from = source(
         &networks::signed_in(&setup.home),
@@ -653,7 +745,7 @@ pub async fn send(setup: &Setup, args: SendArgs) -> Result<bool> {
         bail!("{name}@{network} is on the network you send from: that is an ordinary transfer, and your wallet makes it. Open it with `psicl {WALLET}`.");
     }
     println!("{}", from_to_line(&from, &name, &network, &amount, &token));
-    let mut here = Side::open_saying(setup, &from, true, args.details).await?;
+    let here = leaves_from.insert(Side::open_saying(setup, &from, true, args.details).await?);
     // The person typed this network's address to psicl itself: asking it
     // which network it is needs no second question.
     let asks = format!("{RELAY}.{network}");
@@ -708,7 +800,7 @@ pub async fn send(setup: &Setup, args: SendArgs) -> Result<bool> {
     }
     if !from.home {
         // (A session beside the home's own: its token is renewed, and the plugins there start with it.)
-        here = Side::open_saying(setup, &renewed(setup, &from).await, true, args.details).await?;
+        *here = Side::open_saying(setup, &renewed(setup, &from).await, true, args.details).await?;
     }
     let to = format!("{name}@{network}");
     let request = json!({ "token": token, "amount": amount, "to": to, "days": args.days.unwrap_or(7), "from": { "trustee": "", "kind": 0, "tag": 0 } });
@@ -751,11 +843,15 @@ pub async fn send(setup: &Setup, args: SendArgs) -> Result<bool> {
                     )
                 })?;
             }
+            // Any other refusal of the send. THIS CALL IS THE ONE THAT
+            // PUSHES A TRANSACTION, so what is known now says whether
+            // nothing was sent ([`Refused`]).
             Err(refusal) => {
                 if args.details {
                     eprintln!("details: {refusal}");
                 }
-                bail!("Nothing was sent: {}", words(&refusal));
+                let known = here.driver.known();
+                return Err(anyhow::Error::new(Refused::of(&known, &refusal)));
             }
         }
     }
@@ -783,7 +879,7 @@ pub async fn send(setup: &Setup, args: SendArgs) -> Result<bool> {
     let home = setup.home.clone();
     let finished = finish(
         setup,
-        &mut here,
+        here,
         &network,
         seq,
         &body,
