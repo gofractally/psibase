@@ -3606,6 +3606,116 @@ fn accounts_is_told_of_changed_code_by_setcode_alone() {
     assert_eq!(number(&chain, alice), Some(4));
 }
 
+/// A service that, whatever action it is called with, has `setcode` run
+/// `setCode` with the arguments `args`, sent as itself, and answers
+/// nothing. Where that call fails it aborts with the words that came back.
+fn has_setcode_set_code(name: &str, args: &[u8]) -> Vec<u8> {
+    let data: String = args.iter().map(|byte| format!("\\{byte:02x}")).collect();
+    wat::parse_str(format!(
+        r#"(module
+  (import "env" "abortMessage" (func $abort (param i32 i32)))
+  (import "env" "call"
+    (func $call (param i64 i64 i64 i32 i32 i64 i32 i32) (result i64)))
+  (memory (export "memory") 2)
+  (data (i32.const 4096) "{data}")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called")
+    (param $sender i64) (param $service i64) (param $method i64)
+    (param $args i32) (param $size i32)
+    (local $answer i64)
+    (local.set $answer
+      (call $call (i64.const {me}) (i64.const {setcode}) (i64.const {set_code})
+        (i32.const 4096) (i32.const {size}) (i64.const 0)
+        (i32.const 65536) (i32.const 32768)))
+    (if (i64.lt_s (local.get $answer) (i64.const 0))
+      (then
+        (call $abort (i32.const 65536)
+          (i32.wrap_i64 (i64.sub (i64.const -1) (local.get $answer))))))))"#,
+        me = account(name).value as i64,
+        setcode = account("setcode").value as i64,
+        set_code = MethodNumber::from("setCode").value as i64,
+        size = args.len(),
+    ))
+    .unwrap()
+}
+
+/// A CHANGE OF CODE MADE WHILE AN ACTION OF `accounts` RUNS FAILS WHOLE.
+/// `setcode` tells `accounts` of every change of the code an account runs
+/// (`codeChanged`), and `accounts` is not entered a second time while one
+/// of its actions runs: so where `accounts` calls out (it asks a new auth
+/// service whether it takes the account) and what it called has an
+/// account's code set, the telling is refused, and with it the change of
+/// code and the action of `accounts` that led to it.
+///
+/// `carol` runs a service that has `setcode` give it other code whenever
+/// it is called. `alice` names it as her auth service: `accounts` asks it,
+/// it has its code changed, and the whole is refused with the words of the
+/// guard; `carol` runs what it ran, no number moved and nobody was told.
+/// The same service called while no action of `accounts` runs has its code
+/// changed, and its number moves: the refusal is of the entry, and not of
+/// what the service does.
+#[test]
+fn a_change_of_code_while_accounts_runs_fails_whole() {
+    let mut chain = entries_chain("accounts-reentry", Vec::new());
+    let nothing: Result<Vec<u8>, String> = Ok(Vec::new());
+    let (alice, carol) = (account("alice"), account("carol"));
+    let other = module(2);
+    let two = psibase::compress_code(&other);
+    let set =
+        |size: usize, code: &[u8]| psio::to_pssz(&(carol, 0u8, 0u8, size as u32, code.to_vec()));
+    let asks = has_setcode_set_code("carol", &set(other.len(), &two));
+    let first = psibase::compress_code(&asks);
+    let (h1, h2) = (psibase::sha256(&first), psibase::sha256(&two));
+    assert_eq!(sc(&mut chain, "alice", "init", Vec::new()), nothing);
+    assert_eq!(
+        sc_as(&mut chain, carol, "setCode", set(asks.len(), &first)),
+        nothing
+    );
+    assert_eq!(code_tuple(&chain, carol), Some((h1, 0, 1, 0)));
+    let rows = |chain: &mut Chain| {
+        (
+            psio::to_pssz(&account_row(chain, alice).unwrap()),
+            psio::to_pssz(&account_row(chain, carol).unwrap()),
+        )
+    };
+    let had = rows(&mut chain);
+    assert_eq!(account_row(&mut chain, carol).unwrap().authSequence, 1);
+
+    // WHILE AN ACTION OF `accounts` RUNS: refused whole
+    refused_by(
+        "accounts",
+        acc_as(&mut chain, alice, "setAuthServ", psio::to_pssz(&(carol,))),
+        "Cannot reenter service",
+    );
+    assert_eq!(auth_seq_moved(&chain), []);
+    assert_eq!(code_changes(&chain), []);
+    assert_eq!(code_tuple(&chain, carol), Some((h1, 0, 1, 0)));
+    assert_eq!((refs(&chain, &h1), refs(&chain, &h2)), (Some(1), None));
+    assert!(rows(&mut chain) == had, "a refused action changed a row");
+
+    // WHILE NONE RUNS: the same service, called by anybody, has its code
+    // changed, and its number moves
+    let called = chain.act(
+        DbMode::transaction(),
+        Action {
+            sender: alice,
+            service: carol,
+            method: MethodNumber::from("canAuthUserSys"),
+            rawData: psio::to_pssz(&(alice,)).into(),
+        },
+    );
+    assert_eq!(called, nothing);
+    assert_eq!(auth_seq_moved(&chain), [carol]);
+    assert_eq!(code_changes(&chain), [(carol, h2, 0, 1)]);
+    assert_eq!(code_tuple(&chain, carol), Some((h2, 0, 1, 0)));
+    assert_eq!((refs(&chain, &h1), refs(&chain, &h2)), (None, Some(1)));
+    assert_eq!(account_row(&mut chain, carol).unwrap().authSequence, 2);
+    assert!(
+        psio::to_pssz(&account_row(&mut chain, alice).unwrap()) == had.0,
+        "the account that named no auth service was changed"
+    );
+}
+
 #[test]
 fn the_small_services_answer() {
     let mut chain = Chain::new("small-services");
