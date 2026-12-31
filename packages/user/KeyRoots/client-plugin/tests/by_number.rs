@@ -1186,24 +1186,27 @@ fn nobody_signed_in_is_said_before_a_text_of_the_call_is_read_to_its_number_at_t
 }
 
 #[test]
-fn a_plugin_that_names_another_app_is_told_who_may_ask_with_nobody_signed_in_too() {
+fn a_plugin_that_does_not_name_its_own_app_is_told_who_may_ask_with_nobody_signed_in_too() {
     let mut host = Host::start_as("");
-    // AN APP'S PLUGIN THAT NAMES ANOTHER APP, with nobody signed in, in the two calls that answer an app about its
-    // own app.
-    let named = ("bob".to_string(), "chat".to_string());
-    let said = [
-        host.call::<_, KeyOf>(APP, "key_of", named.clone())
-            .map(|_| ()),
-        host.call::<_, bool>(APP, "review_key", named).map(|_| ()),
-    ];
+    // AN APP'S PLUGIN THAT NAMES ANOTHER APP, AND ONE THAT HANDS OVER A TEXT THAT IS NO APP'S NAME, with nobody
+    // signed in, in the two calls that answer an app about its own app.
+    let said = ["chat", "Not A Name"].map(|app| {
+        let named = ("bob".to_string(), app.to_string());
+        [
+            host.call::<_, KeyOf>(APP, "key_of", named.clone())
+                .map(|_| ()),
+            host.call::<_, bool>(APP, "review_key", named).map(|_| ()),
+        ]
+    });
     // EACH IS TOLD THAT THE APP MUST BE ITS OWN, in the words it is told with somebody signed in, and not that
-    // nobody is signed in: who may ask is said first.
+    // nobody is signed in: who may ask is said first. THE TEXT THAT IS NO NAME IS TOLD THE SAME, and not that it is
+    // no app's name: who may ask is said before a text is read at the call's edge.
     assert_eq!(
         said,
-        [(); 2].map(|_| Err(
+        [(); 2].map(|_| [(); 2].map(|_| Err(
             "an app's plugin is answered for its own app: the app is the one whose plugin calls"
                 .to_string()
-        ))
+        )))
     );
 }
 
@@ -1212,14 +1215,17 @@ fn key_reply_says_who_may_ask_before_it_says_that_nobody_is_signed_in() {
     let mut host = Host::start_as("");
     // (Neither an ask nor an answer is handed over.)
     let none = None::<Vec<u8>>;
-    // AN APP'S PLUGIN THAT NAMES ANOTHER APP, with nobody signed in.
-    let handed = (
-        "bob".to_string(),
-        "chat".to_string(),
-        none.clone(),
-        none.clone(),
-    );
-    let another: Result<Option<Vec<u8>>, String> = host.call(APP, "key_reply", handed);
+    // AN APP'S PLUGIN THAT NAMES ANOTHER APP, and one that hands over a text that is no app's name, with nobody
+    // signed in.
+    let others = ["chat", "Not A Name"].map(|app| {
+        let handed = (
+            "bob".to_string(),
+            app.to_string(),
+            none.clone(),
+            none.clone(),
+        );
+        host.call::<_, Option<Vec<u8>>>(APP, "key_reply", handed)
+    });
     // AND NAMING ITS OWN APP, with a text in the account's place that is no account's (with somebody signed in the
     // call is refused for the text).
     let handed = (
@@ -1229,15 +1235,15 @@ fn key_reply_says_who_may_ask_before_it_says_that_nobody_is_signed_in() {
         none,
     );
     let own: Result<Option<Vec<u8>>, String> = host.call(APP, "key_reply", handed);
-    // THE FIRST IS TOLD THAT THE APP MUST BE ITS OWN, in the words it is told with somebody signed in: who may ask
-    // is said first. THE SECOND IS TOLD THAT NOBODY IS SIGNED IN, and nothing of the text: that is said before
-    // the account's text is read.
+    // THE FIRST TWO ARE TOLD THAT THE APP MUST BE ITS OWN, in the words they are told with somebody signed in: who
+    // may ask is said first, and a text that is no app's name is told the same. THE LAST IS TOLD THAT NOBODY IS
+    // SIGNED IN, and nothing of the text: that is said before the account's text is read.
     assert_eq!(
-        (another, own.map_err(|words| words.starts_with("not-signed-in"))),
         (
-            Err("an app hands over what came in its own messages: the app is the one whose plugin calls".to_string()),
-            Err(true)
-        )
+            others,
+            own.map_err(|words| words.starts_with("not-signed-in"))
+        ),
+        ([(); 2].map(|_| Err(NOT_ITS_OWN.to_string())), Err(true))
     );
 }
 
