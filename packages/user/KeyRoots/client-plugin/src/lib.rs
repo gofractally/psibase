@@ -1189,8 +1189,12 @@ impl ApiHandler for KeyRoots {
         answer: Option<Vec<u8>>,
     ) -> Result<Option<Vec<u8>>> {
         // WHO MAY ASK, FIRST, as in `key_of` and `review_key`: a plugin that names another app than its own is told
-        // so whether or not somebody is signed in.
-        let Some(app) = Named::app(&app).filter(|app| api::asking_app(&host::sender()) == app.text)
+        // so whether or not somebody is signed in. THE DIRECTORY'S OWN VIEW IS NO APP'S PLUGIN, whatever app it
+        // names: its address reads as the app `key-roots`, so it is told apart by who sent the request, as `key_of`
+        // tells it, and is refused in the same words.
+        let sender = host::sender();
+        let Some(app) = Named::app(&app)
+            .filter(|app| !is_own_view(&sender) && api::asking_app(&sender) == app.text)
         else {
             return Err(Error::new("an app hands over what came in its own messages: the app is the one whose plugin calls"));
         };

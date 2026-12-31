@@ -19,8 +19,9 @@
 //! vault's calls, and how many numbers each `account_names` asked about.
 
 use key_roots_client_api::{
-    account_text, changed, fingerprint, first_contact_key, key_kind, key_state, state, Changed,
-    ChangedKeys, ChangedSeen, Entry, KeyOf, Remembered, MAX_REMEMBERED_BY_APP, NO_APP, SERVICE,
+    account_text, changed, fingerprint, first_contact_key, key_kind, key_state, state, AskMade,
+    Changed, ChangedKeys, ChangedSeen, Entry, KeyOf, Remembered, MAX_REMEMBERED_BY_APP, NO_APP,
+    SERVICE,
 };
 use key_roots_client_plugin::__dispatcher as plugin;
 use psibase::AccountNumber;
@@ -97,6 +98,10 @@ enum Names {
 
 /// The words of the refusal of a list of names that is not one name for each number asked.
 const ANOTHER_LENGTH: &str = "the host answered another number of account names than were asked";
+
+/// The words `key_reply` refuses a caller in that does not hand over for its own app.
+const NOT_ITS_OWN: &str =
+    "an app hands over what came in its own messages: the app is the one whose plugin calls";
 
 struct Host {
     store: Store,
@@ -1887,6 +1892,72 @@ fn the_directorys_own_view_is_given_no_ask_about_its_own_app_either() {
             None,
             0,
             &before
+        )
+    );
+}
+
+#[test]
+fn key_reply_refuses_the_directorys_own_view_about_its_own_app_too() {
+    let first = published(0);
+    let mut host = Host::start();
+    host.account("bob", &first);
+    // THIS DEVICE USES BOB'S KEY (the panel asked about him in an app), AND IT HOLDS AN ASK MADE FOR HIM IN THE APP
+    // `key-roots` (put there by hand: no request of the view makes one). The vault would open an answer to it.
+    let _: KeyOf = host
+        .call(PANEL, "key_of", ("bob".to_string(), APP.to_string()))
+        .unwrap();
+    let made = vec![7u8; 49];
+    host.store.apply(&[kept(&AskMade {
+        account: AccountNumber::from_exact("bob").unwrap(),
+        app: AccountNumber::from_exact(SERVICE).unwrap(),
+        first_contact: first.clone(),
+        ask: made.clone(),
+    })]);
+    host.opens_as = Some((key_kind::PLAIN, plain(&first, "one")));
+    let before = host.store.clone();
+    // THE VIEW NAMES THE APP `key-roots`, which is what its own address reads as: once with an ask handed over,
+    // once with an answer that names the ask this device holds.
+    let (theirs, answer) = (Some(vec![3u8; 49]), Some(answer_to(&made, 1)));
+    let handed = [(theirs, None), (None, answer)];
+    let said = handed.map(|(ask, answer)| {
+        host.call::<_, Option<Vec<u8>>>(
+            PANEL,
+            "key_reply",
+            ("bob".to_string(), SERVICE.to_string(), ask, answer),
+        )
+    });
+    // REFUSED BOTH TIMES, in the words of any caller that does not hand over for its own app: the view is no app's
+    // plugin, whatever app it names. THE VAULT WAS CALLED FOR NEITHER (not to answer the ask, not to open the
+    // answer), AND THE DEVICE HOLDS WHAT IT HELD.
+    assert_eq!(
+        (said, host.answered.len(), host.opened.len(), &host.store),
+        ([(); 2].map(|_| Err(NOT_ITS_OWN.to_string())), 0, 0, &before)
+    );
+}
+
+#[test]
+fn an_apps_own_view_hands_over_in_key_reply_as_its_plugin_does() {
+    let mut host = Host::start();
+    host.account("bob", &published(0));
+    // THE VIEW OF THE APP hands over an ask that came in a message from bob, naming its own app.
+    let theirs = vec![3u8; 49];
+    let said: Result<Option<Vec<u8>>, String> = host.call(
+        "notes/view",
+        "key_reply",
+        (
+            "bob".to_string(),
+            APP.to_string(),
+            Some(theirs.clone()),
+            None::<Vec<u8>>,
+        ),
+    );
+    // THE VAULT'S ANSWER TO IT, to put in the message being sent: a view of an app is the app, as its plugin is.
+    // (This host's vault answers every ask with these bytes.)
+    assert_eq!(
+        (said, &host.answered),
+        (
+            Ok(Some(vec![5u8; 66])),
+            &vec![("bob".to_string(), APP.to_string(), theirs)]
         )
     );
 }

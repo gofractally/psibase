@@ -33,6 +33,12 @@ answer) is told to no other app's plugin, no other app's plugin makes the
 device remember anything there, and no plugin has the person asked about a
 key in another app's name.
 
+`key_reply(account, app, ask, answer)` is for the app itself and nobody
+else: THE DIRECTORY'S OWN VIEW IS REFUSED THERE WHATEVER APP IT NAMES,
+`key-roots` among them (the app its own address reads as), in the words
+any caller is refused in that does not hand over for its own app, and no
+vault is asked anything for it.
+
 IN `key_of`, `review_key` AND `key_reply` WHO MAY ASK IS SAID BEFORE
 WHETHER SOMEBODY IS SIGNED IN. With nobody signed in, a plugin that names
 another app than its own is refused in the words it is refused with when
