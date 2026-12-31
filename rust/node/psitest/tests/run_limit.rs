@@ -73,7 +73,7 @@ fn genesis() -> SignedTransaction {
     signed(Transaction {
         tapos: Default::default(),
         actions: vec![Action {
-            rawData: psio::to_pssz(&data).into(),
+            rawData: psio::to_pssz(&data),
             ..Default::default()
         }],
         claims: Vec::new(),

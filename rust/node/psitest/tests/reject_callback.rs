@@ -142,7 +142,7 @@ fn genesis(stored: &[u8]) -> SignedTransaction {
         Transaction {
             tapos: Default::default(),
             actions: vec![Action {
-                rawData: psio::to_pssz(&data).into(),
+                rawData: psio::to_pssz(&data),
                 ..Default::default()
             }],
             claims: Vec::new(),
@@ -185,7 +185,7 @@ fn reject_row() -> NotifyRow {
             sender: AccountNumber::default(),
             service: account(TOLD),
             method: MethodNumber::from(TOLD_BY),
-            rawData: Vec::<u8>::new().into(),
+            rawData: Vec::<u8>::new(),
         }],
     }
 }
