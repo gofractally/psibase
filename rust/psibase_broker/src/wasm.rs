@@ -147,9 +147,11 @@
 //! says where ONE PACKED RECORD is in this module's memory, valid until the
 //! next call (table_wire.rs says whose form each is): a key, a row and a
 //! cursor are BYTES in it, and none is hex text. `packed` is null where the
-//! call cannot be handed on (a `table_range` whose bytes are no page, or
-//! whose cursor is not one an answer handed out): the host refuses it. Its
-//! answer comes back by `table_reply`, packed, and by no other way.
+//! call cannot be handed on (a `table_range` whose cursor is not one an
+//! answer handed out): the host refuses it. Its answer comes back by
+//! `table_reply`, packed, and by no other way. (A table call that is over
+//! a most, or whose bytes are not the call's record, is no host call at
+//! all: the broker refuses it before, table_bounds.rs.)
 //!
 //! A TRANSACTION IS HANDED OUT PACKED, AND AS NOTHING ELSE. For the host
 //! call `submit`, `json` is the empty text and `packed` says where ONE

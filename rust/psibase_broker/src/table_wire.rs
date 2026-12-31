@@ -5,17 +5,18 @@
 //! host that is Rust reads the plugin's own records.)
 //!
 //! WHO DECLARES WHAT CROSSES. A `table_get` and a `table_apply` are handed
-//! on as the plugin packed them, untouched and unread: their form is the
-//! plugin library's (`host::api::args`, `store::Write`), and so is the form
-//! of their answers (`Option<Vec<u8>>`, `bool`). A `table_range` is the one
-//! call this module reads. A plugin holds a cursor as TEXT (the page
-//! protocol's: opaque, what an earlier answer handed out), and a host's
-//! store holds a key as BYTES. So the page a host is handed ([`Range`],
-//! [`Page`]) and the page it answers ([`Rows`]) have each cursor as the
-//! key's bytes, and the text is made and read here, at the plugin's edge,
-//! by the plugin library's own two functions (`page::key_of`,
-//! `page::cursor_of`). A cursor of no text is no cursor, as the library's
-//! own store reads it (`page::page_of`).
+//! on as the plugin packed them, untouched: their form is the plugin
+//! library's (`host::api::args`, `store::Write`), and so is the form of
+//! their answers (`Option<Vec<u8>>`, `bool`). (Every table call is read
+//! once before it comes here, and held to its mosts: `table_bounds`.) A
+//! `table_range` is the one call this module reads. A plugin holds a
+//! cursor as TEXT (the page protocol's: opaque, what an earlier answer
+//! handed out), and a host's store holds a key as BYTES. So the page a
+//! host is handed ([`Range`], [`Page`]) and the page it answers ([`Rows`])
+//! have each cursor as the key's bytes, and the text is made and read
+//! here, at the plugin's edge, by the plugin library's own two functions
+//! (`page::key_of`, `page::cursor_of`). A cursor of no text is no cursor,
+//! as the library's own store reads it (`page::page_of`).
 //!
 //! The host's reader and writer of these forms is held to them by bytes:
 //! `tests/data/packed-tables.json`, which this module's test writes from

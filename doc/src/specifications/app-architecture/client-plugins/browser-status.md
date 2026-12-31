@@ -167,19 +167,31 @@ A `table_get` and a `table_apply` are handed on as the plugin packed them. A plu
 cursor as text, so the broker turns the cursors of a `table_range` into their keys' bytes
 for the host, and the cursors of the answered page back into text
 (`rust/psibase_broker/src/table_wire.rs`). A cursor of no text is no cursor, and for the host
-a cursor of no bytes is none. A call the host cannot read is refused before the store is
-called, with `<method>: unreadable arguments`: bytes that are not the call's record, and a
-`table_range` whose cursor is not one an answer handed out, for which the broker hands the
-host no record. The records are declared in Rust, and
+a cursor of no bytes is none. A `table_range` whose cursor is not one an answer handed out
+is handed to the host with no record, and the host refuses it before the store is called,
+with `table_range: unreadable arguments`, as it does a record it cannot read. The records
+are declared in Rust, and
 `rust/psibase_broker/tests/data/packed-tables.json` holds both sides to the same bytes: the
 broker's test writes it and `host/table-wire.test.ts` reads it. The terminal's host reads
 the plugin's own records and its tables are the plugin library's store
 (`rust/psicl/src/driver.rs`).
 
-A stated limit follows from those two rules. Through a plugin's call, the cursor of the row
-at the key of no bytes is the empty text, which is no cursor: a page that ends at that row
-cannot be paged past, because a page asked after its cursor begins at the table's first row
-again. The store itself pages past that row.
+A stated limit follows from two of these rules: the key of no bytes is a key, and a cursor
+of no text is no cursor. Through a plugin's call, the cursor of the row at the key of no
+bytes is the empty text, which is no cursor: a page that ends at that row cannot be paged
+past, because a page asked after its cursor begins at the table's first row again. The
+store itself pages past that row.
+
+Before any host is handed a table call, the broker reads it once and holds it to four mosts
+(`rust/psibase_broker/src/table_bounds.rs`): a table's name is at most 64 bytes, a key at
+most 1024 bytes, a row at most 8,388,608 bytes (the value a write puts, and the value it
+expects), and at most 1024 writes are applied together. A call over one of them is refused
+whole to the plugin, in words that name the most and its figure
+(`host: table_apply: a row is at most 8388608 bytes`), and no host is handed it; so is a call
+whose bytes are not the call's record as the plugin library packs it
+(`host: <method>: unreadable arguments`). The terminal's host is behind the same broker, so
+both hosts refuse the same call with the same words. The mosts bound one call: nothing
+bounds what one app has kept altogether.
 
 The database is at version 2. Version 1 kept keys and rows as hex text. A database of
 version 1 is emptied when it is first opened, and is at version 2 after. A tab that still

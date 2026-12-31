@@ -13,6 +13,8 @@
 //!   interface, as `supervisor.wasm`, for a host that is not Rust.
 //! - `table_wire` (with `wasm`, and under test): a plugin's table calls and
 //!   their answers as that host is handed them and hands them back, packed.
+//! - `table_bounds`: the mosts a plugin's table call is held to by
+//!   [`broker`], and so on every host, before any host is handed it.
 //!
 //! `psicl` links this natively. A browser's supervisor instantiates the
 //! wasm build: the same policy code on every host.
@@ -20,6 +22,7 @@
 pub mod broker;
 pub mod live;
 pub mod reflect;
+mod table_bounds;
 #[cfg(any(target_arch = "wasm32", test))]
 mod table_wire;
 
