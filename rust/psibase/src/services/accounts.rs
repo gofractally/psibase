@@ -419,6 +419,14 @@ mod service {
     /// other code, `signOut`) clears it for every sub-account of the
     /// primary, and the primary sets it again if it wants.
     ///
+    /// AFTER A CHANGE OF THE OWNER KEY THAT CAME INTO FORCE BY TIME
+    /// (`auth-sig`), SEND `auth-sig`'s `refresh` FOR THE PRIMARY FIRST:
+    /// such a change is in force before it is written, and the first
+    /// action of `auth-sig` that loads the account's record after it
+    /// (one of the account's own, or anybody's `refresh`) writes it and
+    /// moves the primary's number, once, which ends every bit, one the
+    /// new owner key gave in between too.
+    ///
     /// WHAT THE PRIMARY GIVES BY IT. A SUB-ACCOUNT YOU LET ACT AS YOU
     /// CAN DO EVERYTHING YOUR ACTIVE KEY CAN: take that as the bound.
     /// Whoever decides for the sub-account (its auth service, and so its
@@ -433,12 +441,42 @@ mod service {
     ///   CODE: every action to a privileged service is refused. Nor
     ///   does it give the primary another auth service or let another
     ///   sub-account act as it, and it leaves no acceptance of a staged
-    ///   transaction as the primary;
+    ///   transaction as the primary (`staged-tx` would take its word as
+    ///   the primary's acceptance and run, as the primary, each staged
+    ///   action the primary's auth service lets the primary's own word
+    ///   do, `setcode`'s among them);
     /// - only what the primary's own auth service says the primary's own
     ///   word is enough for, with no key shown (`isAuthSys`): not what
     ///   that service keeps for an owner key or a control rule, and
     ///   nothing at all for a primary under a service that never says
     ///   so.
+    ///
+    /// THE FIRST RULE SHUTS THE SUB-ACCOUNT OUT FOR ITSELF TOO. Every
+    /// action its transaction sends is put to it, so while it has the
+    /// bit it sends no action to a service that holds the privilege,
+    /// not one that would be for itself alone. On a chain that bills
+    /// through `virtual-server`, which holds it, the sub-account cannot
+    /// reserve disk for itself (`buy_disk`) nor have its fuel taken into
+    /// its credit ahead of the work (`refresh_res`), and it goes on
+    /// paying for the transactions it sends. Fuel is bought for it as
+    /// for any account, by anybody's `tokens` transfer into its fuel
+    /// escrow; disk is reserved for it by its primary, which has
+    /// `transact` run `buy_disk` as the sub-account (`runAs`), or by
+    /// itself once the bit is taken back.
+    ///
+    /// THE SECOND RULE CAN LEAVE IT ABLE TO DO NOTHING. A primary whose
+    /// auth service has no `isAuthSys`, or answers it no for everything
+    /// (`auth-none`), leaves a sub-account that has the bit unable to
+    /// send any action in a transaction of its own, as the primary or
+    /// as itself, until the bit is taken back.
+    ///
+    /// THE PRIMARY'S QUESTION CARRIES NO GATEWAY BIT. The sub-account's
+    /// own auth service is asked as for any transaction, with the bit
+    /// that is set where a node's gateway asks; the primary's is asked
+    /// `isAuthSys`, which has no such bit. So an auth service that
+    /// keeps its account from a node's door (`auth-any`, for an account
+    /// with host data) does not keep a sub-account from acting as that
+    /// account by a transaction pushed at the same door.
     ///
     /// Within that it is the primary in every other service (its tokens,
     /// and whatever else an app keeps for it), AND IN OTHER ACCOUNTS'

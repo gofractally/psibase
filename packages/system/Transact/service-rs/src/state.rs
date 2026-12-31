@@ -1008,8 +1008,11 @@ fn same_authority(before: &Option<accounts::Account>, after: &Option<accounts::A
 ///    PRIMARY NEVER REACHES A SERVICE THAT CAN ITSELF ACT AS ANOTHER
 ///    ACCOUNT, NOR THE ACCOUNTS SERVICE. Such a service would do as the
 ///    primary what is refused here: `staged-tx` takes its sender's word
-///    as the primary's acceptance and then runs any action as the
-///    primary, `setcode` gives the primary code that runs as it. So a
+///    as the primary's acceptance and then runs, as the primary, each
+///    staged action the primary's auth service lets the primary's own
+///    word do (the question of 4, asked by `staged-tx` about the staged
+///    action; `setcode::setCode` is among what `auth-sig` lets it do),
+///    `setcode` gives the primary code that runs as it. So a
 ///    sub-account acting as its primary can never give the primary
 ///    code: every action to a privileged service is refused. This rule
 ///    is what keeps it from that, and it rests on no auth service's
@@ -1031,13 +1034,16 @@ fn same_authority(before: &Option<accounts::Account>, after: &Option<accounts::A
 ///    everything while the account is paused or frozen; `auth-delg` asks
 ///    who decides for the owner; `auth-none` says no to everything. No
 ///    list of such actions is kept here. (What the question alone stops:
-///    `auth-delg`'s `setOwner`, which takes its sender's word; every
+///    `auth-delg`'s `setOwner`, which takes its sender's word;
+///    `auth-sig`'s `setKeys` for a primary that is not under `auth-sig`
+///    and whose auth service asks `auth-sig` (an owned account whose
+///    owner is under it), which takes its sender's word too; every
 ///    action of a primary under `auth-delg` whose owner is paused or
 ///    frozen; and every action of a primary under `auth-none`. A pause
 ///    or a freeze of the primary itself moves its number, and `accounts`
 ///    then takes the bit from its sub-accounts: the question stands
-///    behind that. The control actions of `auth-sig` and of `auth-multi`
-///    are refused
+///    behind that. The other control actions of `auth-sig` and those of
+///    `auth-multi` are refused
 ///    by those services too, when they run: each looks for its sender's
 ///    keys among the claims of the transaction, and a sub-account's
 ///    transaction has none of the primary's.);

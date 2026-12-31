@@ -365,9 +365,10 @@ def set_act_as(sender, child, enabled, named, auth_sequence, state, primary_stat
 #     itself act as another account: one whose code holds the privilege, the flag of its code
 #     row by which the node lets a service call another as any sender (`PRIVILEGED`: the ones
 #     the cases name). An action sent by a sub-account as its primary never reaches such a
-#     service: it would do as the primary what is refused here (`staged-tx` runs any action
-#     as an account that accepted it, and takes its sender's word for that; `setcode` gives
-#     an account code that runs as it). The rule is said by what a service can do and by no
+#     service: it would do as the primary what is refused here (`staged-tx` runs, as an
+#     account that accepted it, each staged action that account's auth service lets its own
+#     word do, and takes its sender's word for the acceptance; `setcode` gives an account
+#     code that runs as it). The rule is said by what a service can do and by no
 #     list of names. Nobody is asked about these;
 #  3. who decides for the sub-account says yes, asked about the sub-account;
 #  4. who decides for the PRIMARY says that the primary's own word is enough for the action
