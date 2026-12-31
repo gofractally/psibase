@@ -299,6 +299,41 @@ describe("the account's own published keys, for the dock's panel (`key-rows`)", 
         ]);
     });
 
+    it("THE PRESS ON A REMOVED APP ('Publish again') WHOSE MARK CANNOT BE READ FAILS IN THE STORE'S WORDS: the hold is not lifted and nothing is sent; read again, the same press lifts it", async () => {
+        const h = made({ rows: ROWS });
+        // The person removed the app's key and it is held: no row of it on the chain, and the mark on this device.
+        await keyRowsAsked("bob", "chat", true, h.doors);
+        const WORDS = "the tables of this test could not be read";
+        const { markFor } = h.doors;
+        let unread = true;
+        h.doors.markFor = (...named) => (unread ? Promise.reject(new Error(WORDS)) : markFor(...named));
+        const lifted = () => h.asked.filter((a) => a.startsWith("release"));
+        const failed = [await keyRowsAsked("bob", "chat", true, h.doors).then(() => "answered", (e: Error) => e.message), lifted(), h.pushed.length, [...h.held]];
+        unread = false;
+        const read = [await keyRowsAsked("bob", "chat", true, h.doors), lifted(), h.pushed.length, [...h.held]];
+        // (The one transaction sent is the Remove's, before the hold.)
+        expect([failed, read]).toEqual([
+            [WORDS, [], 1, ["chat"]],
+            [[{ app: "notes-x", kind: 1 }], ["release bob chat"], 1, []],
+        ]);
+    });
+
+    it("THE PRESS ON THE ACCOUNT'S OWN ROW WHILE THE LIST OF MARKS CANNOT BE READ removes nothing, sends nothing and does not fail, and the account's own row is not among the rows answered; read again, the row is listed and its Remove is sent", async () => {
+        const h = made({ rows: ROWS, accountRow: true, others: [""] });
+        // The door that lists the marks fails (a store that cannot be read just now), then does not.
+        const { others } = h.doors;
+        let unread = true;
+        h.doors.others = (...whose) => (unread ? Promise.reject(new Error("the tables of this test could not be read")) : others(...whose));
+        const done = () => h.asked.filter((a) => a.startsWith("mine") || a.startsWith("sign") || a.startsWith("release")).map((a) => a.split(" ")[0]);
+        const pressed = [await keyRowsAsked("bob", "", true, h.doors).then((rows) => rows, (e: Error) => e.message), done(), h.pushed.length, h.hasAccountRow(), [...h.others]];
+        unread = false;
+        const read = [await keyRowsAsked("bob", undefined, false, h.doors), await keyRowsAsked("bob", "", true, h.doors), done(), h.pushed.length, h.hasAccountRow(), [...h.others]];
+        expect([pressed, read]).toEqual([
+            [ROWS, [], 0, true, [""]],
+            [[{ app: "", kind: 3, other: true }, ...ROWS], ROWS, ["mine", "sign", "release"], 1, false, []],
+        ]);
+    });
+
     it("THE ACCOUNT'S OLDER KEY ROOTS OF ANOTHER PASSKEY are listed (no app's name, kind 4), and only where the host marked them AND the chain and the vault say so now; a press on that row sends nothing", async () => {
         const ROOTS = { app: "", kind: 4, other: true };
         const wrong = made({ rows: ROWS, rootsMarked: true, rootsMine: false });
