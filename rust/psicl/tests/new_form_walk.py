@@ -175,7 +175,7 @@ LOG = os.environ.get('PSICL_WALK_LOG')
 # Where an account stands with the network's token, as the tokens service says: no row until it accepts it.
 BALANCE = 'query { address(tokenId: 1, trustee: "%s", beneficiary: "%s", kind: 0, tag: "0") { amount } }'
 # What an account's auth-sig record holds beside its owner key and beside its active key: `checker`, the 32 bytes each is
-# stored with (the hash of the code that checks its signatures; in a text answer a list of 32 numbers). The walk asks in
+# stored with (the hash of the code that checks its signatures; in a text answer its 64 hex digits). The walk asks in
 # text: it has no compiler for the prepared question psicl posts to /pql. psicl's own asking is what steps 1 to 5 run.
 RECORD = 'query { account(name: "%s") { owner { checker } active { checker } } }'
 # psicl's line in its own log for every claim it makes for a key (rust/psicl/src/checker.rs, `TakenFrom`): whose claim,
@@ -361,7 +361,7 @@ class Walk:
         None where the answer is no record with them."""
         try:
             record = json.loads(answer.split(' ', 1)[1])['data']['account']
-            return [bytes(record[place]['checker']).hex() for place in ('owner', 'active')]
+            return [bytes.fromhex(record[place]['checker']).hex() for place in ('owner', 'active')]
         except (IndexError, KeyError, TypeError, ValueError):
             return None
 
