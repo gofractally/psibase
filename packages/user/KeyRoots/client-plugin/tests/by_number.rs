@@ -842,6 +842,33 @@ fn a_text_that_is_no_accounts_or_no_apps_is_refused_at_the_edge_of_every_call_an
 }
 
 #[test]
+fn a_call_refused_for_the_apps_text_has_not_asked_the_host_what_the_account_is_called() {
+    let mut host = Host::start();
+    // A hashed account that is registered: asked, the host would say its name.
+    host.account(NAME, &published(0));
+    let no_app = "Not A Name";
+    // THE PANEL names the account by the text of its number and the app by a text that is no app's name: in the
+    // two calls it shares with an app's plugin, and in its own press.
+    let named = (NUMBER.to_string(), no_app.to_string());
+    let said = [
+        host.call::<_, KeyOf>(PANEL, "key_of", named.clone())
+            .map(|_| ()),
+        host.call::<_, bool>(PANEL, "review_key", named).map(|_| ()),
+        host.press("adopt_key", NUMBER, no_app, "0000 0000 0000 0000")
+            .map(|_| ()),
+    ];
+    // EACH IS REFUSED FOR THE APP'S TEXT, AND THE HOST WAS ASKED FOR NO NAME: a call reads both texts before it
+    // asks anybody.
+    assert_eq!(
+        (said, host.named),
+        (
+            [(); 3].map(|_| Err(format!("{no_app:?} is not an app's name"))),
+            0
+        )
+    );
+}
+
+#[test]
 fn an_answer_kept_under_one_text_is_found_and_dismissed_under_the_other() {
     let first = published(0);
     let (one_key, two_key) = (plain(&first, "one"), plain(&first, "two"));

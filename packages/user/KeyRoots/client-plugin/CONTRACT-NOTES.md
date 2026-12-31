@@ -57,6 +57,8 @@ text, and a numbered account (`name+3`). An APP is named by its name alone,
 and a text that is no app's name is refused by every call that takes an
 app: for the directory's own view with "... is not an app's name"; for an
 app's plugin already by the rule that the app is its own ("Who may ask").
+A call reads every text it was handed before it asks anybody: one that is
+refused for a text has not had the host asked what an account is called.
 The empty text in the app's place is the account's own key, in `adopt_key`
 and `dismiss_key` alone (the second answers false for it: a key the chain
 holds cannot be dismissed).
