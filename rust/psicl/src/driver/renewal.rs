@@ -10350,6 +10350,72 @@ mod tests {
         assert_eq!(came, (true, Some(Err(told_not_live("shop"))), 1));
     }
 
+    /// SHOP'S PLUGIN, PLAYED, FOR A TRANSACTION THAT IS ANOTHER REQUEST'S.
+    /// It is asked twice (the probe's `other`) and answers neither. The
+    /// first request it keeps open and does nothing for. Asked the second
+    /// time it sends a transaction of one action of its own WHILE IT
+    /// SERVES THE FIRST, and subscribes. When the transaction's answer
+    /// comes it says nothing more: it waits for its subscription.
+    fn a_shop_that_pays_for_an_earlier_request() -> impl psibase_broker::ModuleIo + 'static {
+        use crate::driver::tests::{a_subscription_to, to_the_host, Acting};
+        let mut earlier: Option<u64> = None;
+        Acting::of(
+            move |instance, heard| match (heard.in_reply_to, heard.method.as_str()) {
+                (None, "other") if earlier.is_none() => {
+                    earlier = Some(heard.request);
+                    Vec::new()
+                }
+                (None, "other") => {
+                    let pays = psio::to_pssz(&(pay(),));
+                    vec![
+                        to_the_host(instance, earlier, 61, "submit", pays),
+                        a_subscription_to(instance, 62, "{ orders }"),
+                    ]
+                }
+                _ => Vec::new(),
+            },
+        )
+    }
+
+    /// ... AND ONLY OF A TRANSACTION THAT COMMAND SENT. One of shop's
+    /// subscriptions came to nothing a moment ago, and a request that is
+    /// not the command's is open at shop's plugin, asked as shop's view
+    /// would. The command asks the plugin, which sends a transaction FOR
+    /// THAT OTHER REQUEST and subscribes: the subscription is held. The
+    /// push is at the node, so the command waits; the node says that it
+    /// was applied, and nothing is on its way any more. The command ends
+    /// in the fixed words WITHOUT the sentence: the transaction that was
+    /// applied is not one it sent. Pushed once. THE FAULT: every
+    /// transaction sent while a command waits kept as that command's.
+    #[tokio::test]
+    async fn a_command_is_not_told_that_another_requests_transaction_was_applied() {
+        let takes = Takes::of(&[GIVEN]);
+        takes.the_next_pushes_go(&[Push::Held]);
+        let (mut driver, _plugin, _home, mut played) =
+            a_session_at_its_node("m-another-requests", false, SignIn::Gives, &takes, true).await;
+        // (As in [`a_command_that_pays_at_the_hold`].)
+        driver.stand_in("shop");
+        driver.broker.set_fuel_app("");
+        driver.told_of = 70;
+        driver.sub_failed("shop");
+        let shop = a_shop_that_pays_for_an_earlier_request();
+        driver.broker.add_plugin("shop", Box::new(shop));
+        driver.settle();
+        // The other request: no command of this run waits for it.
+        let from = psibase_client_plugin::envelope::view_address("shop");
+        driver
+            .broker
+            .request_as(&from, "shop", "other", psio::to_pssz(&(7u32,)));
+        driver.settle();
+        let says = Some(a_pushs_answer(Push::Applied));
+        let (waited, ended) =
+            a_command_across_a_held_request(&mut driver, &mut played, "shop", says).await;
+        assert_eq!(
+            (waited, ended, pushes(&played.lines)),
+            (true, Some(Err(told_not_live("shop"))), 1)
+        );
+    }
+
     /// A SUBSCRIPTION THAT WAITS FOR A SIGN-IN THAT IS BEING MADE IS WAITED
     /// FOR, AND NO LONGER WHEN THAT SIGN-IN HAS ENDED WITH NO TOKEN. With
     /// the key locked the node closed the event socket's connection for
