@@ -64,6 +64,9 @@ log = "0.4"
 # openat, readlinkat and the open flags of the mounts (src/mount.rs).
 # Already in the lock file (psizam).
 libc = "0.2"
+# The operating system's random bytes for the host function `getRandom`.
+# Already in the lock file (psinode-vault).
+rand_core = { version = "0.6", features = ["getrandom"] }
 
 # SHA-256 with the processor's SHA instructions on arm64. psibase::sha256 and
 # every other user of sha2 0.10 in a node build (psizam, the prover, k256 and
