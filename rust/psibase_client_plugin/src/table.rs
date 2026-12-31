@@ -144,6 +144,12 @@ impl<R: Row> Table<R> {
     /// bound over its most fails before anything is sent, and an answer of
     /// more rows than were asked for is refused: a host does not decide
     /// how much a module holds.
+    ///
+    /// FEWER ROWS THAN WERE ASKED FOR IS NOT THE END OF THE TABLE: a page
+    /// ends early where its rows together would pass
+    /// [`crate::page::MAX_PAGE_BYTES`]. Whether rows lie beyond a page is
+    /// what its `has_next_page` and `has_previous_page` say; nothing else
+    /// about it does.
     async fn scan_rows(&self, page: ScanPage) -> Result<ScanConnection> {
         let (size, _) = page.size()?;
         held(name_out_of_bounds(R::NAME))?;

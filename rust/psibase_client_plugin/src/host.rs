@@ -574,8 +574,14 @@ crate::interface! {
         /// `table_range`, whose cursors were text: one way to read a
         /// table.) A key is at most [`crate::page::MAX_KEY`] bytes, held
         /// on the types both ways; the table's name is held as in
-        /// `table_get`. Use [`crate::Table::scan`], or
-        /// [`crate::Table::range`] for text cursors.
+        /// `table_get`. THE ROWS OF ONE ANSWER are at most
+        /// [`crate::page::MAX_PAGE`] (held on the type) and at most
+        /// [`crate::page::MAX_PAGE_BYTES`] together: a host ENDS THE
+        /// PAGE before the row that would pass that, hands at least one
+        /// row where there is one, and says that rows lie beyond
+        /// ([`crate::store::Store::scan`] does). Use
+        /// [`crate::Table::scan`], or [`crate::Table::range`] for text
+        /// cursors.
         fn table_scan(table: String, page: ScanPage) -> ScanConnection;
         /// Writes of the calling module's persistent tables, applied
         /// together or not at all: at most [`crate::page::MAX_WRITES`]

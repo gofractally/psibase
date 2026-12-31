@@ -29,8 +29,13 @@ pub const MAX_PAGE: u32 = 100;
 //                                           what the group packs to
 //   one CALL's packed     33,554,432 bytes  MAX_TABLE_CALL
 //   arguments                               table_call_too_long, on a length
+//   the rows of one PAGE  33,554,432 bytes  MAX_PAGE_BYTES
+//   (their values,                          no words: a page is not refused
+//   together)                               for it, it ENDS before the row
+//                                           that would pass it
+//                                           (crate::store::Store::scan)
 //
-// (The rows of one page are at most MAX_PAGE, 100, whatever is asked.)
+// (And the rows of one page are at most MAX_PAGE, 100, whatever is asked.)
 //
 // WHO HOLDS THEM. `crate::Table` before anything is sent, and
 // `crate::store::Store` before anything is read or written, so a host
@@ -100,6 +105,23 @@ pub const MAX_WRITES: usize = 1024;
 /// [`crate::store::Store::apply`] before anything is written, which is
 /// after its host unpacked the group.
 pub const MAX_TABLE_CALL: usize = 32 << 20;
+
+/// The most bytes the rows of ONE PAGE are, their values together (the
+/// keys are not counted): what a host hands back for one `table_scan`.
+/// 32 MiB. Without it a page within every other most is 100 rows of
+/// 8 MiB.
+///
+/// A PAGE IS NOT REFUSED FOR IT: IT ENDS EARLY. [`crate::store::Store::scan`]
+/// ends the page before the row that would pass the most, hands at least
+/// one row where the scan selects one (a row is at most [`MAX_VALUE`], so
+/// one row is always within it; a store that came to hold a longer row
+/// still hands it out, alone), and says truly that rows lie beyond: a next
+/// page going forward, a previous one going backward, with the two ends of
+/// what it handed. SO A PAGE OF FEWER ROWS THAN WERE ASKED FOR IS NOT THE
+/// END OF THE LIST: whether more rows lie beyond is what `has_next_page`
+/// and `has_previous_page` say, and nothing else. A host that keeps its
+/// rows otherwise ends its pages by the same rule.
+pub const MAX_PAGE_BYTES: usize = 32 << 20;
 
 /// Why a table call whose arguments are `packed` bytes is too long, in
 /// fixed words; `None`: it is within [`MAX_TABLE_CALL`]. For a host, on

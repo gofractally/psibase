@@ -18,8 +18,8 @@
 use pcp::envelope::{Envelope, ERROR, HOST, OK};
 use pcp::page::{
     cursor_of, key_out_of_bounds, name_out_of_bounds, table_call_too_long, value_out_of_bounds,
-    ScanConnection, ScanEdge, ScanPage, ScanPageInfo, MAX_KEY, MAX_PAGE, MAX_TABLE_CALL,
-    MAX_TABLE_NAME, MAX_VALUE, MAX_WRITES,
+    ScanConnection, ScanEdge, ScanPage, ScanPageInfo, MAX_KEY, MAX_PAGE, MAX_PAGE_BYTES,
+    MAX_TABLE_CALL, MAX_TABLE_NAME, MAX_VALUE, MAX_WRITES,
 };
 use pcp::rt::testing as host;
 use pcp::store::{writes_out_of_bounds, Store, Write};
@@ -1770,6 +1770,174 @@ fn one_table_call_is_at_most_32_mebibytes_packed() {
     assert_eq!(psio::from_pssz::<u32>(&reply.body).unwrap(), 5);
 }
 
+/// THE FAULT THIS CATCHES: a page of 100 rows of 8 MiB each handed back
+/// whole, every row within its own most; a page that ends early and does
+/// not say that rows lie beyond it, or says it of the wrong side; a page
+/// that comes back EMPTY because its first row alone is over the most (a
+/// reader would stand still); going backward, the rows cut from the wrong
+/// end.
+///
+/// The rule is run here with rows of 3 bytes and small mosts
+/// (`Store::scan_within`); the constant's own figure is run once, with
+/// rows of megabytes, by the cases of the file (the test of the vectors).
+#[test]
+fn a_page_ends_before_the_row_that_would_pass_its_most_and_says_rows_lie_beyond() {
+    assert_eq!(MAX_PAGE_BYTES, 32 << 20);
+    assert_eq!(MAX_PAGE_BYTES, 33_554_432);
+
+    // Four rows of 3 bytes each, under the keys a, b, c and d.
+    let mut store = Store::default();
+    let rows: Vec<Write> = [b"a", b"b", b"c", b"d"]
+        .iter()
+        .map(|key| Write {
+            value: Some(vec![7; 3]),
+            ..write_in("t", key.to_vec())
+        })
+        .collect();
+    assert!(store.apply(&rows).unwrap());
+    // A page read with a most: the keys of its rows run together, whether
+    // rows lie after it, whether rows lie before it. Its two ends are
+    // always those of the rows it holds.
+    let read = |store: &Store, page: &ScanPage, most: usize| {
+        let got = store.scan_within("t", page, most).unwrap();
+        let keys = keys(&got);
+        assert_eq!(got.page_info.start_cursor, keys.first().cloned());
+        assert_eq!(got.page_info.end_cursor, keys.last().cloned());
+        let info = &got.page_info;
+        (
+            String::from_utf8(keys.concat()).unwrap(),
+            info.has_next_page,
+            info.has_previous_page,
+        )
+    };
+    let said = |keys: &str, next: bool, previous: bool| (keys.to_string(), next, previous);
+    let after = |key: &[u8]| ScanPage {
+        after: Some(key.to_vec()),
+        ..ScanPage::first(10)
+    };
+    let before = |key: &[u8]| ScanPage {
+        before: Some(key.to_vec()),
+        ..ScanPage::last(10)
+    };
+    let (first, last) = (ScanPage::first(10), ScanPage::last(10));
+
+    // FORWARD. Two rows are 6 bytes: within a most of 6, and the third
+    // would pass it. The page ends there and says rows lie after it; the
+    // page asked from its end has the rest.
+    assert_eq!(read(&store, &first, 6), said("ab", true, false));
+    assert_eq!(read(&store, &after(b"b"), 6), said("cd", false, true));
+    // One byte less: the second row would pass it.
+    assert_eq!(read(&store, &first, 5), said("a", true, false));
+    // Exactly all four, and one byte less than all four.
+    assert_eq!(read(&store, &first, 12), said("abcd", false, false));
+    assert_eq!(read(&store, &first, 11), said("abc", true, false));
+    // BACKWARD: the rows are kept from the END of the list, and what the
+    // page says is that rows lie BEFORE it.
+    assert_eq!(read(&store, &last, 6), said("cd", false, true));
+    assert_eq!(read(&store, &before(b"c"), 6), said("ab", true, false));
+    assert_eq!(read(&store, &last, 5), said("d", false, true));
+    assert_eq!(read(&store, &last, 11), said("bcd", false, true));
+    // Between two bounds: rows lie on both sides, one side by the bound
+    // and the other by the most.
+    let between = |page: ScanPage| ScanPage {
+        after: Some(b"a".to_vec()),
+        before: Some(b"d".to_vec()),
+        ..page
+    };
+    assert_eq!(
+        read(&store, &between(first.clone()), 3),
+        said("b", true, true)
+    );
+    assert_eq!(
+        read(&store, &between(last.clone()), 3),
+        said("c", true, true)
+    );
+    // The size asked for still ends a page, as it did.
+    assert_eq!(
+        read(&store, &ScanPage::first(1), 100),
+        said("a", true, false)
+    );
+
+    // AT LEAST ONE ROW, whatever the most: a most of nothing hands the
+    // rows out one at a time, each once, in both directions.
+    let mut seen = String::new();
+    let mut page = first.clone();
+    loop {
+        let (keys, next, _) = read(&store, &page, 0);
+        assert_eq!(keys.len(), 1, "one row a page");
+        seen += &keys;
+        if !next {
+            break;
+        }
+        page = after(keys.as_bytes());
+    }
+    assert_eq!(seen, "abcd");
+    let mut seen = String::new();
+    let mut page = last.clone();
+    loop {
+        let (keys, _, previous) = read(&store, &page, 0);
+        assert_eq!(keys.len(), 1, "one row a page");
+        seen += &keys;
+        if !previous {
+            break;
+        }
+        page = before(keys.as_bytes());
+    }
+    assert_eq!(seen, "dcba");
+    // A row that is alone over the most is handed out, alone.
+    let long = Write {
+        value: Some(vec![7; 10]),
+        ..write_in("t", b"e".to_vec())
+    };
+    assert!(store.apply(&[long]).unwrap());
+    assert_eq!(read(&store, &after(b"d"), 4), said("e", false, true));
+    assert_eq!(read(&store, &last, 4), said("e", false, true));
+
+    // The public scan is the one of the constant, and no figure given is
+    // more than the constant.
+    for page in [&first, &last] {
+        let whole = store.scan("t", page).unwrap();
+        assert_eq!(whole.edges.len(), 5);
+        assert_eq!(store.scan_within("t", page, MAX_PAGE_BYTES).unwrap(), whole);
+        assert_eq!(store.scan_within("t", page, usize::MAX).unwrap(), whole);
+    }
+
+    // A MODULE TAKES A PAGE THAT ENDED EARLY AS IT IS: fewer rows than it
+    // asked for, with the word that more lie beyond, go on to its caller,
+    // by keys and by text.
+    let mut kept = Store::default();
+    let rows: Vec<Write> = (1..=3u32)
+        .map(|id| Write {
+            value: Some(psio::to_pssz(&Kept { id, count: 1 })),
+            ..write_in("Kept", key(id))
+        })
+        .collect();
+    assert!(kept.apply(&rows).unwrap());
+    let row_bytes = psio::to_pssz(&Kept::default()).len();
+    let short = kept
+        .scan_within("Kept", &ScanPage::first(3), 2 * row_bytes)
+        .unwrap();
+    assert_eq!(short.edges.len(), 2);
+    assert!(short.page_info.has_next_page);
+    start();
+    let asked = ask(1, "kept_by_keys", psio::to_pssz(&(ScanPage::first(3),)));
+    host::reply(__dispatcher, asked.request, OK, psio::to_pssz(&short));
+    let answer = one(host::sent());
+    assert_eq!(answer.method, OK);
+    assert_eq!(
+        psio::from_pssz::<ScanConnection>(&answer.body).unwrap(),
+        short
+    );
+    let asked = ask(2, "kept", psio::to_pssz(&(Page::first(3),)));
+    host::reply(__dispatcher, asked.request, OK, psio::to_pssz(&short));
+    let answer = one(host::sent());
+    assert_eq!(answer.method, OK);
+    let by_text: Connection<Kept> = psio::from_pssz(&answer.body).unwrap();
+    assert_eq!(by_text.edges.len(), 2);
+    assert!(by_text.page_info.has_next_page);
+    assert_eq!(by_text.page_info.end_cursor, cursor_of(&key(2)));
+}
+
 // ---------------------------------------------------------------------
 // The file every side reads
 
@@ -1882,20 +2050,81 @@ fn connections() -> Vec<(&'static str, ScanConnection)> {
     ]
 }
 
-const ABOUT: &str = "The packed forms of a table read a page at a time by keys (psibase_client_plugin::page::ScanPage, ScanConnection; the host call table_scan). Every number is decimal digits in a string; every byte string is lower-case hex, and the empty string is the EMPTY byte string, which is a key like any other; null is none. bounds: the most bytes of a key (a bound of a scan, the key of a row, an end of a page, the key of a get or of a write), the most rows of a page, whatever size is asked, the most bytes of a table's name (in a get, a scan and each write), the most bytes of a row's value (in a write, and of the value a conditional write expects), the most writes of one table_apply, and the most bytes the packed arguments of one table call are (maxCall: of table_get, table_scan and table_apply alike; a host holds a call to it by the length of the body that came, before it unpacks any of it). refusals: the fixed words in which a host refuses a key, a table's name, a value, a group of writes or a call that is over its most. pages: one ScanPage each (first, after, last, before; both bounds are left out of what is answered), as it packs alone (packed), and refused: null where a store answers it, else the fixed words it is refused in. A reader that unpacks by the types is refused a key that is too long before any words of this file: at the unpack. call: the whole body of table_scan for the table named, with the page named. connections: one ScanConnection each (the rows as bytes with their keys, whether rows lie after and before, the keys of the two ends, which are null where the page has no rows, and the block), as it packs (packed). WRITTEN BY rust/psibase_client_plugin/tests/table_scan.rs (UPDATE_VECTORS=1), which holds this file to its own cases; for the hosts' tests to read.";
+/// The table the file's cut pages are read from: each row's key, and the
+/// LENGTH of its value in bytes. Six rows, a byte over a page's most
+/// together: three of a row's most bytes, one a byte short of it, and two
+/// of one byte.
+fn cut_rows() -> Vec<(Vec<u8>, usize)> {
+    vec![
+        (vec![0], MAX_VALUE),
+        (vec![1], MAX_VALUE),
+        (vec![2], MAX_VALUE),
+        (vec![3], MAX_VALUE - 1),
+        (vec![4], 1),
+        (vec![5], 1),
+    ]
+}
+
+/// The pages of that table the file holds: the scan, the keys of the rows
+/// it is answered with (the first and the last of them), whether rows lie
+/// after, whether rows lie before.
+fn cut_pages() -> Vec<(&'static str, ScanPage, (u8, u8), bool, bool)> {
+    vec![
+        // The first five rows are exactly the most; the sixth would pass it.
+        (
+            "forward-ends-before-the-row-that-would-pass-the-most",
+            ScanPage::first(100),
+            (0, 4),
+            true,
+            false,
+        ),
+        // The last five rows are a byte short of the most; the first
+        // would pass it.
+        (
+            "backward-ends-before-the-row-that-would-pass-the-most",
+            ScanPage::last(100),
+            (1, 5),
+            false,
+            true,
+        ),
+        (
+            "forward-on-from-the-end-of-the-page-that-ended-early",
+            ScanPage {
+                after: Some(vec![4]),
+                ..ScanPage::first(100)
+            },
+            (5, 5),
+            false,
+            true,
+        ),
+        (
+            "backward-on-from-the-start-of-the-page-that-ended-early",
+            ScanPage {
+                before: Some(vec![1]),
+                ..ScanPage::last(100)
+            },
+            (0, 0),
+            true,
+            false,
+        ),
+    ]
+}
+
+const ABOUT: &str = "The packed forms of a table read a page at a time by keys (psibase_client_plugin::page::ScanPage, ScanConnection; the host call table_scan). Every number is decimal digits in a string; every byte string is lower-case hex, and the empty string is the EMPTY byte string, which is a key like any other; null is none. bounds: the most bytes of a key (a bound of a scan, the key of a row, an end of a page, the key of a get or of a write), the most rows of a page, whatever size is asked, the most bytes of a table's name (in a get, a scan and each write), the most bytes of a row's value (in a write, and of the value a conditional write expects), the most writes of one table_apply, and the most bytes the packed arguments of one table call are (maxCall: of table_get, table_scan and table_apply alike; a host holds a call to it by the length of the body that came, before it unpacks any of it), and the most bytes the rows of one page are, their values together (maxPageBytes: a page is not refused for it, it ENDS before the row that would pass it, holds at least one row where the scan selects one, and says that rows lie beyond). refusals: the fixed words in which a host refuses a key, a table's name, a value, a group of writes or a call that is over its most. pages: one ScanPage each (first, after, last, before; both bounds are left out of what is answered), as it packs alone (packed), and refused: null where a store answers it, else the fixed words it is refused in. A reader that unpacks by the types is refused a key that is too long before any words of this file: at the unpack. call: the whole body of table_scan for the table named, with the page named. connections: one ScanConnection each (the rows as bytes with their keys, whether rows lie after and before, the keys of the two ends, which are null where the page has no rows, and the block), as it packs (packed). cutPages: a table given by rows, each a key and the LENGTH of its value in bytes (any bytes of that length), and pages of it that maxPageBytes ends early or that page on from one that ended early: handed is the keys of the rows the page holds, in order, with whether rows lie after and before and the keys of its two ends. A page of fewer rows than were asked for is not the end of the table: hasNextPage and hasPreviousPage say that, and nothing else does. WRITTEN BY rust/psibase_client_plugin/tests/table_scan.rs (UPDATE_VECTORS=1), which holds this file to its own cases; for the hosts' tests to read.";
 
 /// The whole file, as this crate's cases make it.
 fn file() -> String {
     let mut out = String::from("{\n");
     out += &format!(" \"about\": {},\n", quoted(ABOUT));
     out += &format!(
-        " \"bounds\": {{\"maxKey\": {}, \"maxPage\": {}, \"maxTableName\": {}, \"maxValue\": {}, \"maxWrites\": {}, \"maxCall\": {}}},\n",
+        " \"bounds\": {{\"maxKey\": {}, \"maxPage\": {}, \"maxTableName\": {}, \"maxValue\": {}, \"maxWrites\": {}, \"maxCall\": {}, \"maxPageBytes\": {}}},\n",
         quoted(&MAX_KEY.to_string()),
         quoted(&MAX_PAGE.to_string()),
         quoted(&MAX_TABLE_NAME.to_string()),
         quoted(&MAX_VALUE.to_string()),
         quoted(&MAX_WRITES.to_string()),
-        quoted(&MAX_TABLE_CALL.to_string())
+        quoted(&MAX_TABLE_CALL.to_string()),
+        quoted(&MAX_PAGE_BYTES.to_string())
     );
     out += &format!(
         " \"refusals\": {{\"key\": {}, \"tableName\": {}, \"value\": {}, \"writes\": {}, \"call\": {}}},\n",
@@ -1962,7 +2191,42 @@ fn file() -> String {
         })
         .collect();
     out += &rows.join(",\n");
-    out += "\n ]\n}\n";
+    out += "\n ],\n";
+    let rows: Vec<String> = cut_rows()
+        .iter()
+        .map(|(key, length)| {
+            format!(
+                "{{\"key\": {}, \"length\": {}}}",
+                quoted(&hex(key)),
+                quoted(&length.to_string())
+            )
+        })
+        .collect();
+    out += &format!(
+        " \"cutPages\": {{\"rows\": [{}], \"pages\": [\n",
+        rows.join(", ")
+    );
+    let rows: Vec<String> = cut_pages()
+        .iter()
+        .map(|(name, page, (start, end), next, previous)| {
+            let handed: Vec<String> = (*start..=*end).map(|key| quoted(&hex(&[key]))).collect();
+            format!(
+                "  {{\"name\": {}, \"first\": {}, \"after\": {}, \"last\": {}, \"before\": {}, \"handed\": [{}], \"hasNextPage\": {}, \"hasPreviousPage\": {}, \"startCursor\": {}, \"endCursor\": {}}}",
+                quoted(name),
+                number_or_null(page.first),
+                bytes_or_null(&page.after),
+                number_or_null(page.last),
+                bytes_or_null(&page.before),
+                handed.join(", "),
+                next,
+                previous,
+                quoted(&hex(&[*start])),
+                quoted(&hex(&[*end]))
+            )
+        })
+        .collect();
+    out += &rows.join(",\n");
+    out += "\n ]}\n}\n";
     out
 }
 
@@ -2017,6 +2281,40 @@ fn the_scan_vectors_every_side_reads_are_these_bytes() {
         };
         assert_eq!(hex(&packed), hex(&bytes(written_out)), "{name}");
     }
+
+    // THE PAGES THE MOST CUTS, run with the constant's own figure: a
+    // table of the file's six rows (megabytes: written in two groups,
+    // each within one call's most), and each page of it answered with the
+    // rows, the flags and the ends the file says.
+    let rows: Vec<Write> = cut_rows()
+        .into_iter()
+        .map(|(key, length)| Write {
+            value: Some(vec![0x5a; length]),
+            ..write_in("t", key)
+        })
+        .collect();
+    let together: usize = cut_rows().iter().map(|(_, length)| length).sum();
+    assert_eq!(together, MAX_PAGE_BYTES + 1, "a byte over one page's most");
+    let mut large = Store::default();
+    assert!(large.apply(&rows[..3]).unwrap());
+    assert!(large.apply(&rows[3..]).unwrap());
+    drop(rows);
+    for (name, page, (start, end), next, previous) in cut_pages() {
+        let got = large.scan("t", &page).expect(name);
+        let handed: Vec<Vec<u8>> = (start..=end).map(|key| vec![key]).collect();
+        assert_eq!(keys(&got), handed, "{name}");
+        let info = &got.page_info;
+        assert_eq!(
+            (info.has_next_page, info.has_previous_page),
+            (next, previous),
+            "{name}"
+        );
+        assert_eq!(info.start_cursor, Some(vec![start]), "{name}");
+        assert_eq!(info.end_cursor, Some(vec![end]), "{name}");
+        let bytes: usize = got.edges.iter().map(|edge| edge.node.len()).sum();
+        assert!(bytes <= MAX_PAGE_BYTES, "{name}: {bytes}");
+    }
+    drop(large);
 
     let now = file();
     assert!(now.contains(&format!("\"body\": \"{}\"", hex(&bytes(TABLE_SCAN_ARGS)))));

@@ -7,7 +7,7 @@
 
 use crate::page::{
     key_out_of_bounds, name_out_of_bounds, table_call_too_long, value_out_of_bounds, window,
-    ScanConnection, ScanEdge, ScanPage, ScanPageInfo, MAX_WRITES,
+    ScanConnection, ScanEdge, ScanPage, ScanPageInfo, MAX_PAGE_BYTES, MAX_WRITES,
 };
 use crate::{Error, Result};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
@@ -127,22 +127,74 @@ impl Store {
     /// stand for and handed on with [`ScanConnection::into_connection`].)
     /// The two ends of a page with no rows are none. A name or a bound
     /// over its most is refused.
+    ///
+    /// THE ROWS OF ONE PAGE ARE AT MOST [`MAX_PAGE_BYTES`] TOGETHER: the
+    /// page ends before the row that would pass it, so it may hold FEWER
+    /// ROWS THAN WERE ASKED FOR while more lie beyond; it then says so (a
+    /// next page going forward, a previous one going backward), and its
+    /// two ends are those of the rows it holds. See [`Self::scan_within`].
     pub fn scan(&self, table: &str, page: &ScanPage) -> Result<ScanConnection> {
+        self.scan_within(table, page, MAX_PAGE_BYTES)
+    }
+
+    /// [`Self::scan`] with the most bytes of a page's rows given: for a
+    /// host that hands out less at a time than [`MAX_PAGE_BYTES`], and for
+    /// a test of the rule with rows of a few bytes. NEVER MORE than the
+    /// constant: a larger figure is taken as the constant.
+    ///
+    /// The rows are taken from the end the scan reads from (the first
+    /// rows going forward, the last going backward) for as long as their
+    /// values together are within the most. THE FIRST OF THEM IS ALWAYS
+    /// TAKEN, whatever its length: a page that selects a row never comes
+    /// back empty, or a reader would stand still. Where the page ends
+    /// early, rows lie beyond it on the side it was read towards, and the
+    /// page says so.
+    pub fn scan_within(
+        &self,
+        table: &str,
+        page: &ScanPage,
+        most_bytes: usize,
+    ) -> Result<ScanConnection> {
         static EMPTY: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
         held(name_out_of_bounds(table))?;
+        let most = most_bytes.min(MAX_PAGE_BYTES);
         let window = window(self.tables.get(table).unwrap_or(&EMPTY), page)?;
-        let edges: Vec<_> = window
-            .rows
-            .into_iter()
+        let (_, forward) = page.size()?;
+        let within = |lengths: &mut dyn Iterator<Item = usize>| {
+            let (mut bytes, mut rows) = (0usize, 0usize);
+            for length in lengths {
+                bytes = bytes.saturating_add(length);
+                if rows > 0 && bytes > most {
+                    break;
+                }
+                rows += 1;
+            }
+            rows
+        };
+        let mut lengths = window.rows.iter().map(|(_, value)| value.len());
+        let taken = if forward {
+            within(&mut lengths)
+        } else {
+            within(&mut lengths.rev())
+        };
+        let selected = window.rows.len();
+        let cut = taken < selected;
+        let rows = if forward {
+            &window.rows[..taken]
+        } else {
+            &window.rows[selected - taken..]
+        };
+        let edges: Vec<_> = rows
+            .iter()
             .map(|(k, v)| ScanEdge {
-                node: v.clone(),
-                cursor: k.clone(),
+                node: (*v).clone(),
+                cursor: (*k).clone(),
             })
             .collect();
         Ok(ScanConnection {
             page_info: ScanPageInfo {
-                has_next_page: window.has_next_page,
-                has_previous_page: window.has_previous_page,
+                has_next_page: window.has_next_page || (forward && cut),
+                has_previous_page: window.has_previous_page || (!forward && cut),
                 start_cursor: edges.first().map(|e| e.cursor.clone()),
                 end_cursor: edges.last().map(|e| e.cursor.clone()),
             },
