@@ -505,7 +505,8 @@ fn shown(words: &str) -> String {
 /// ANOTHER PROCESS'S TEXT OF MORE THAN ONE LINE, AS psicl PRINTS IT: by
 /// [`shown`]'s rule, with the end of a line (`\n`) kept as it is. A
 /// public key is such text (PEM), and psicl prints the one a vault
-/// process answers ([`VaultClient::public_text`]).
+/// process gives only where this rule changes nothing in it
+/// ([`PublicText::printed`]).
 fn shown_in_lines(text: &str) -> String {
     shown_keeping(text, |c| c == '\n')
 }
@@ -542,8 +543,9 @@ impl Answer {
     /// nothing else is printed, and nothing is used: [`taken`]. A stop
     /// looks at no number: a plain answer of any number is its end,
     /// [`told_to_stop`]. Of an answer psicl uses, the `names`, and of the
-    /// `text` a public key and the name of a file put aside, are kept so
-    /// where the client hands them on; a key that is given out is not:
+    /// `text` the name of a file put aside, are kept so where the client
+    /// hands them on. A public key is printed as it came or not at all:
+    /// [`PublicText`]. A key that is given out is handed on as it came:
     /// [`VaultClient::export`].)
     fn off_the_socket(frame: &[u8]) -> std::result::Result<Answer, String> {
         let answer = psio::from_pssz::<Answer>(frame).map_err(|error| error.to_string())?;
@@ -2025,6 +2027,83 @@ impl std::fmt::Display for NoAsideName {
 
 impl std::error::Error for NoAsideName {}
 
+/// How a vault process came to give a public key, as the failure of
+/// [`PublicText::printed`] says it.
+enum Gave {
+    /// It was asked for the public key of a key.
+    Asked,
+    /// It answered that the key is made.
+    Made,
+    /// It answered that the key is taken in.
+    TakenIn,
+}
+
+/// A PUBLIC KEY AS A VAULT PROCESS GAVE IT (PEM). It is another process's
+/// text, and three commands print it (`psicl key generate`, `import` and
+/// `public`). THE TEXT HAS ONE WAY OUT OF THIS TYPE,
+/// [`PublicText::printed`], which gives it only where psicl prints such
+/// text as it came: there is no public member, and nothing writes it. So
+/// whoever prints it has asked that, and whoever only asks whether a key
+/// is there (a sign-in; a change of passphrase) never has the text.
+pub struct PublicText {
+    text: String,
+    /// The key it was given for, as this psicl named it to the process.
+    key: String,
+    gave: Gave,
+}
+
+impl PublicText {
+    fn of(answer: Answer, key: &str, gave: Gave) -> PublicText {
+        PublicText {
+            text: answer.text,
+            key: key.to_string(),
+            gave,
+        }
+    }
+
+    /// THE TEXT, WHERE psicl PRINTS IT AS IT CAME: where the rule for
+    /// another process's text of more than one line ([`shown_in_lines`])
+    /// changes nothing in it. A public key that the rule changes is no
+    /// longer that key, so NOTHING OF IT IS PRINTED, and the failure says
+    /// which of the two the rule does to it: it cuts it, or it makes a
+    /// character of it a blank (the cut, where both hold). The public key
+    /// a vault process of psicl's gives is PEM with a line feed at each
+    /// line's end: the rule changes nothing in it.
+    pub fn printed(&self) -> Result<&str> {
+        if shown_in_lines(&self.text) == self.text {
+            return Ok(&self.text);
+        }
+        let gave = match self.gave {
+            Gave::Asked => format!("gave, for the public key of the key `{}`, text", self.key),
+            Gave::Made => format!(
+                "answered that the key `{}` is made, and gave for its public key text",
+                self.key
+            ),
+            Gave::TakenIn => format!(
+                "answered that the key `{}` is taken in, and gave for its public key text",
+                self.key
+            ),
+        };
+        let why = if self.text.chars().count() > MOST_SHOWN {
+            format!("of more than {MOST_SHOWN} characters")
+        } else {
+            "with a character that psicl does not print (a control character other than a line feed, a separator of lines or of paragraphs, or a character that turns the direction of text)".to_string()
+        };
+        bail!("the vault process {gave} {why}: psicl prints nothing of it")
+    }
+}
+
+/// THE TEXT AS A `&str`, IN A TEST BUILD ONLY. The unit tests of another
+/// file read the text of a public key as a `&str`; the psicl a person
+/// runs is built without this.
+#[cfg(test)]
+impl std::ops::Deref for PublicText {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.text
+    }
+}
+
 /// The channel to the vault process. Every call is one request and its
 /// answer; nothing of a key but its public half and signatures comes back
 /// (and, to `export`, the key the user asked to take out).
@@ -2181,29 +2260,23 @@ impl VaultClient {
         let answer = self.ask(Self::named("names", ""))?;
         Ok(answer.names.iter().map(|name| shown(name)).collect())
     }
-    /// A PUBLIC KEY AS A VAULT PROCESS ANSWERED IT (PEM). It is another
-    /// process's text, and psicl prints it (`psicl key generate`, `import`
-    /// and `public`): it is handed on as psicl prints such text
-    /// ([`shown_in_lines`]).
-    fn public_text(answer: Answer) -> String {
-        shown_in_lines(&answer.text)
-    }
-    /// Makes a key. Its public key (PEM).
-    pub fn generate(&self, name: &str, passphrase: &str) -> Result<String> {
+    /// Makes a key. Its public key (PEM), as the process gave it.
+    pub fn generate(&self, name: &str, passphrase: &str) -> Result<PublicText> {
         self.ask(Ask {
             passphrase: passphrase.to_string(),
             ..Self::named("generate", name)
         })
-        .map(Self::public_text)
+        .map(|answer| PublicText::of(answer, name, Gave::Made))
     }
-    /// Takes in a key (the text of a PEM key file). Its public key.
-    pub fn import(&self, name: &str, key: &str, passphrase: &str) -> Result<String> {
+    /// Takes in a key (the text of a PEM key file). Its public key, as the
+    /// process gave it.
+    pub fn import(&self, name: &str, key: &str, passphrase: &str) -> Result<PublicText> {
         self.ask(Ask {
             passphrase: passphrase.to_string(),
             text: key.to_string(),
             ..Self::named("import", name)
         })
-        .map(Self::public_text)
+        .map(|answer| PublicText::of(answer, name, Gave::TakenIn))
     }
     /// Gives a key out: as the text that was taken in (`form` empty), or
     /// as `pem` or `wif`. `password`: the VAULT's, asked of the person for
@@ -2411,9 +2484,10 @@ impl VaultClient {
         })?;
         psio::from_pssz(&answer.bytes).map_err(|e| anyhow!("the vault's answer: {e}"))
     }
-    /// A key's public key (PEM).
-    pub fn public_key(&self, name: &str) -> Result<String> {
-        self.ask(Self::named("public", name)).map(Self::public_text)
+    /// A key's public key (PEM), as the process gave it.
+    pub fn public_key(&self, name: &str) -> Result<PublicText> {
+        self.ask(Self::named("public", name))
+            .map(|answer| PublicText::of(answer, name, Gave::Asked))
     }
     /// Makes a key usable for signing for as long as the vault process lives.
     pub fn unlock(&self, name: &str, passphrase: &str) -> Result<()> {
@@ -5579,26 +5653,6 @@ pub(crate) mod tests {
     fn answers(tag: &str, answer: super::Answer) -> Played {
         Played::answering(tag, vec![answer])
     }
-    /// Text of more than one line as no vault process of psicl's writes
-    /// it (a line, then what [`unfit_to_print`] begins with, a thousand
-    /// `x`, and a last line), and WHAT psicl PRINTS OF IT: the ends of
-    /// its lines as they are, a blank where each of the three other
-    /// control characters was, and a thousand characters: the first five
-    /// hundred, `…`, and the last 499, which end with the last line.
-    fn unfit_in_lines() -> (String, String) {
-        (
-            format!(
-                "a line\n\u{1b}[2J\u{9b}no\r\n{}\nTHE END\n",
-                "x".repeat(1000)
-            ),
-            format!(
-                "a line\n [2J no \n{}…{}\nTHE END\n",
-                "x".repeat(484),
-                "x".repeat(490)
-            ),
-        )
-    }
-
     /// THE NAMES OF THE KEYS ARE ANOTHER PROCESS'S WORDS TOO, and psicl
     /// prints them (`psicl key list`; the list of the sign-in screen):
     /// each is handed on as psicl prints such words.
@@ -5619,66 +5673,142 @@ pub(crate) mod tests {
         );
     }
 
-    /// A PUBLIC KEY IS ANOTHER PROCESS'S TEXT, and psicl prints it. Here:
-    /// the one `psicl key generate` prints. Its lines are kept, and it is
-    /// bounded and has no other control character.
-    /// FAULT CAUGHT: the text handed on as it came.
+    /// A PUBLIC KEY IS GIVEN TO PRINT AS IT CAME, OR NOT AT ALL. A played
+    /// process gives a text on each of the three roads a public key
+    /// comes by (asked for; of a key that is made; of one that is taken
+    /// in). FOUR TEXTS ON EACH: two lines of a thousand characters, given
+    /// as they came; a character more; a carriage return in a short one;
+    /// and one that is too long and holds an escape. Of the last three
+    /// the failure is psicl's own sentence for that road, whole, with
+    /// nothing of the text in it: the length's for the second and the
+    /// fourth, the character's for the third. FOUR MORE where a key is
+    /// asked for, each the character's: a separator of lines, one of
+    /// paragraphs, a character that turns the direction of text, and a
+    /// thousand characters of which the last is a control character.
+    /// (The figures are written out here: a thousand is the most.)
+    /// FAULTS CAUGHT: the text given whatever it is; the text kept as
+    /// the rule changes it; a line feed among what psicl does not print;
+    /// the character said where both hold; a road said in another road's
+    /// words; text of exactly the most said to be too long.
     #[test]
-    fn the_public_key_of_a_key_that_was_made_is_handed_on_as_psicl_prints_it() {
-        let (written, printed) = unfit_in_lines();
-        let played = answers(
-            "generate",
-            super::Answer {
-                text: written,
-                ..super::Answer::default()
-            },
-        );
-        assert_eq!(
-            super::VaultClient::new(&played.0)
-                .generate("alice", "a passphrase")
-                .unwrap(),
-            printed
-        );
+    fn a_public_key_is_given_to_print_as_it_came_or_not_at_all() {
+        type Road = fn(&super::VaultClient) -> anyhow::Result<super::PublicText>;
+        let roads: [(&str, Road, &str, &str); 3] = [
+            (
+                "asked",
+                |vault: &super::VaultClient| vault.public_key("alice"),
+                "the vault process gave, for the public key of the key `alice`, text of more than 1000 characters: psicl prints nothing of it",
+                "the vault process gave, for the public key of the key `alice`, text with a character that psicl does not print (a control character other than a line feed, a separator of lines or of paragraphs, or a character that turns the direction of text): psicl prints nothing of it",
+            ),
+            (
+                "made",
+                |vault: &super::VaultClient| vault.generate("alice", "a passphrase"),
+                "the vault process answered that the key `alice` is made, and gave for its public key text of more than 1000 characters: psicl prints nothing of it",
+                "the vault process answered that the key `alice` is made, and gave for its public key text with a character that psicl does not print (a control character other than a line feed, a separator of lines or of paragraphs, or a character that turns the direction of text): psicl prints nothing of it",
+            ),
+            (
+                "in",
+                |vault: &super::VaultClient| vault.import("alice", "a key's text", "a passphrase"),
+                "the vault process answered that the key `alice` is taken in, and gave for its public key text of more than 1000 characters: psicl prints nothing of it",
+                "the vault process answered that the key `alice` is taken in, and gave for its public key text with a character that psicl does not print (a control character other than a line feed, a separator of lines or of paragraphs, or a character that turns the direction of text): psicl prints nothing of it",
+            ),
+        ];
+        let whole = format!("a line\n{}\n", "k".repeat(992));
+        let long = format!("a line\n{}\n", "k".repeat(993));
+        let both = format!("\u{1b}{}", "k".repeat(1000));
+        let the_last_unfit = format!("{}\u{9b}", "k".repeat(999));
+        let (mut said, mut held) = (Vec::new(), Vec::new());
+        for (road, ask, too_long, a_character) in roads {
+            let mut texts = vec![
+                (whole.as_str(), Ok(whole.clone())),
+                (long.as_str(), Err(too_long.to_string())),
+                ("a line\r\n", Err(a_character.to_string())),
+                (both.as_str(), Err(too_long.to_string())),
+            ];
+            if road == "asked" {
+                texts.extend([
+                    ("a\u{2028}z", Err(a_character.to_string())),
+                    ("a\u{2029}z", Err(a_character.to_string())),
+                    ("a\u{202e}z", Err(a_character.to_string())),
+                    (the_last_unfit.as_str(), Err(a_character.to_string())),
+                ]);
+            }
+            for (at, (text, printed)) in texts.into_iter().enumerate() {
+                let played = answers(
+                    &format!("pub-{road}-{at}"),
+                    super::Answer {
+                        text: text.to_string(),
+                        ..super::Answer::default()
+                    },
+                );
+                said.push(
+                    ask(&super::VaultClient::new(&played.0))
+                        .and_then(|public| public.printed().map(str::to_string))
+                        .map_err(|error| format!("{error:#}")),
+                );
+                held.push(printed);
+            }
+        }
+        assert_eq!(said, held);
     }
 
-    /// And the one `psicl key import` prints.
-    /// FAULT CAUGHT: the ends of its lines made blanks, as in words of one
-    /// line (a public key is then no PEM text).
+    /// THE PUBLIC KEY A VAULT OF psicl's GIVES IS GIVEN TO PRINT. The
+    /// vault's own code (no played process) makes a key, and its public
+    /// key, as given with the new key and as asked for after, is PEM
+    /// text, a line feed at its first line's end, and is given to print
+    /// as the vault gave it.
+    /// FAULT CAUGHT: a line feed among what psicl does not print.
     #[test]
-    fn the_public_key_of_a_key_that_was_taken_in_is_handed_on_as_psicl_prints_it() {
-        let (written, printed) = unfit_in_lines();
-        let played = answers(
-            "import",
-            super::Answer {
-                text: written,
-                ..super::Answer::default()
-            },
-        );
-        assert_eq!(
-            super::VaultClient::new(&played.0)
-                .import("alice", "a key's text", "a passphrase")
-                .unwrap(),
-            printed
-        );
+    fn the_public_key_a_vault_of_psicls_gives_is_given_to_print() {
+        /// The test's home, removed file by file whatever the test did.
+        struct Away(std::path::PathBuf);
+        impl Drop for Away {
+            fn drop(&mut self) {
+                for file in ["keys/alice.key", "vault.lock"] {
+                    let _ = std::fs::remove_file(self.0.join(file));
+                }
+                for folder in [self.0.join("keys"), self.0.clone()] {
+                    let _ = std::fs::remove_dir(folder);
+                }
+            }
+        }
+        let away = Away(made(std::path::PathBuf::from(format!(
+            "/tmp/psicl-vv-pem-{}",
+            std::process::id()
+        ))));
+        let vault = super::VaultClient::of_a_test(&crate::config::Home(away.0.clone()));
+        let with_the_key = vault.generate("alice", "a passphrase").unwrap();
+        let asked_for = vault.public_key("alice").unwrap();
+        let as_given = |public: &super::PublicText| {
+            public.printed().is_ok_and(|text| {
+                text.starts_with("-----BEGIN PUBLIC KEY-----\n") && *text == **public
+            })
+        };
+        assert_eq!([as_given(&with_the_key), as_given(&asked_for)], [true; 2]);
     }
 
-    /// And the one `psicl key public` prints.
-    /// FAULT CAUGHT: the text handed on as it came.
+    /// A KEY THAT IS GIVEN OUT IS HANDED ON AS THE PROCESS GAVE IT
+    /// (`psicl key export`): nothing in it is made a blank and nothing is
+    /// cut, since what would come of that is no longer the key. A played
+    /// process gives, for the key, text with control characters in it and
+    /// of more characters than psicl prints of another process's words.
+    /// FAULT CAUGHT: the key's text put through the rule for text that
+    /// psicl prints.
     #[test]
-    fn the_public_key_that_was_asked_for_is_handed_on_as_psicl_prints_it() {
-        let (written, printed) = unfit_in_lines();
+    fn a_key_that_is_given_out_is_handed_on_as_the_process_gave_it() {
+        let (written, _) = unfit_to_print();
         let played = answers(
-            "public",
+            "export",
             super::Answer {
-                text: written,
+                text: written.clone(),
                 ..super::Answer::default()
             },
         );
         assert_eq!(
             super::VaultClient::new(&played.0)
-                .public_key("alice")
+                .export("alice", "a passphrase", "", "the vault's password")
                 .unwrap(),
-            printed
+            written
         );
     }
 

@@ -720,12 +720,9 @@ async fn run(cli: Cli) -> Result<()> {
             unlock_vault_here(&vault)?;
             match command {
                 KeyCommand::Generate { name } => {
-                    println!(
-                        "{}",
-                        vault
-                            .generate(&name, &passphrase("A passphrase for the new key: ")?)?
-                            .trim_end()
-                    );
+                    let public =
+                        vault.generate(&name, &passphrase("A passphrase for the new key: ")?)?;
+                    println!("{}", public.printed()?.trim_end());
                 }
                 KeyCommand::Import { file, name } => {
                     let text = std::fs::read_to_string(&file)
@@ -743,6 +740,8 @@ async fn run(cli: Cli) -> Result<()> {
                         &text,
                         &passphrase("A passphrase to keep the key under: ")?,
                     )?;
+                    // (Whether its text is printed is asked BEFORE the line that announces it.)
+                    let public = public.printed()?;
                     eprintln!("the key `{name}` is in the vault; its public key:");
                     println!("{}", public.trim_end());
                 }
@@ -798,7 +797,9 @@ async fn run(cli: Cli) -> Result<()> {
                     }
                     eprintln!("the key `{name}` is under your passphrase now: psicl keeps none for it, and asks for yours when the key is locked");
                 }
-                KeyCommand::Public { name } => println!("{}", vault.public_key(&name)?.trim_end()),
+                KeyCommand::Public { name } => {
+                    println!("{}", vault.public_key(&name)?.printed()?.trim_end())
+                }
                 KeyCommand::List => {
                     for name in vault.names()? {
                         println!("{name}");
