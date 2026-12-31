@@ -82,7 +82,7 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   that host (its plugin runs because another app's plugin addressed it): a moment of any
   page there is taken for it. WHICH of the app's next subscriptions the browser host holds:
   after one the node refused, one whose query could not be made ready, and a guest's, every
-  one, whatever it asks. After one its plugin let go of within a second of its answer, only
+  one, whatever it asks. After one its plugin let go of within a second of its FIRST answer, only
   THE SAME QUERY asked again (the request as the plugin made it, content type and body,
   compared exactly): that answer was of no use to the plugin, and the same question would
   get the same. A DIFFERENT query is passed on at once and is no failure: a plugin that
