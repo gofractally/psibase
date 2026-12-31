@@ -71,6 +71,8 @@ struct Host {
     anybody: Option<Vec<u8>>,
     /// What the HOST reads as an account's published key where that is another than the plugin is told.
     host_reads: BTreeMap<String, Vec<u8>>,
+    /// THE VAULT REFUSES TO MAKE AN ASK (it is locked; it was asked too often): `key_ask` fails.
+    refuses_asks: bool,
     /// The vault's messages, as the host would send them.
     asks: Vec<(String, String)>,
     answered: Vec<(String, String, Vec<u8>)>,
@@ -95,6 +97,7 @@ impl Host {
             says: 0,
             anybody: None,
             host_reads: BTreeMap::new(),
+            refuses_asks: false,
             asks: Vec::new(),
             answered: Vec::new(),
             opened: Vec::new(),
@@ -197,6 +200,10 @@ impl Host {
                     "key_ask" => {
                         let a: args::key_ask = psio::from_pssz(&envelope.body).unwrap();
                         self.asks.push((a.to.clone(), a.app.clone()));
+                        if self.refuses_asks {
+                            refuse("host: key_ask: the vault makes no ask now");
+                            continue;
+                        }
                         let Some(first_contact) = self
                             .host_reads
                             .get(&a.to)
@@ -552,6 +559,40 @@ fn no_ask_where_the_host_read_another_published_key_than_the_plugin_did() {
     host.host_reads.clear();
     assert!(host.key_of(APP, "bob", APP).ask.is_some());
     assert_eq!((host.asks.len(), host.store.len("AskByNumber")), (2, 1));
+}
+
+#[test]
+fn no_ask_where_the_vault_refuses_to_make_one_and_nothing_is_kept_for_it() {
+    let mut host = Host::start();
+    let first = published(0);
+    host.chain.insert("bob".into(), first.clone());
+    // THIS DEVICE USES BOB'S KEY ALREADY: the panel asked about him in the app (that is counted under the
+    // directory, and the view is given no ask).
+    host.key_of(PANEL, "bob", APP);
+    let before = host.store.clone();
+    // THE VAULT REFUSES TO MAKE AN ASK, and the app's own plugin asks what to seal to for bob.
+    host.refuses_asks = true;
+    let said = host.key_of(APP, "bob", APP);
+    // THE FIRST-CONTACT CHILD, AND NO ASK. The vault WAS asked, once. AND THE DEVICE HOLDS WHAT IT HELD: no ask was
+    // written, and nothing is counted for the app.
+    assert_eq!(
+        (
+            said.state,
+            said.kind,
+            said.key,
+            said.ask,
+            &host.asks,
+            &host.store
+        ),
+        (
+            key_state::KEY,
+            key_kind::FIRST_CONTACT,
+            plain(&first, APP),
+            None,
+            &vec![("bob".to_string(), APP.to_string())],
+            &before
+        )
+    );
 }
 
 #[test]
