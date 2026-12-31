@@ -1094,7 +1094,7 @@ fn same_authority(before: &Option<accounts::Account>, after: &Option<accounts::A
 ///    `auth-multi` for a primary under it), by the service when it runs
 ///    them: each looks for its sender's keys among the claims of the
 ///    transaction, and a sub-account's transaction has none of the
-///    primary's;
+///    primary's unless a key of the primary signs it too;
 /// 5. BOTH rows, the sub-account's and the primary's, are what they were
 ///    before the first question, read again after BOTH questions: a
 ///    service that changes an account while it is asked has decided

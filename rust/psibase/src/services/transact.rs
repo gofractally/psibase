@@ -122,9 +122,10 @@ pub struct CallFrame {
 ///    back, is a no. (A service that itself looks for its sender's keys
 ///    among the claims of the transaction, as `auth-sig` and `auth-multi`
 ///    do where an account changes a record that is in force for it,
-///    refuses such a call in any case: the claims are those of the
-///    sub-account's transaction. An action that takes its sender's word
-///    has this question alone between it and the sub-account:
+///    refuses such a call without the question too: the claims are those
+///    of the sub-account's transaction, which has a key of the primary
+///    only where one signs it as well. An action that takes its sender's
+///    word has this question alone between it and the sub-account:
 ///    `auth-delg`'s `setOwner`; `auth-sig`'s `setKeys`, and
 ///    `auth-multi`'s `setRecord` and `setDefiner`, for an account that
 ///    is not under that service; `setDefiner` as an account's definer
