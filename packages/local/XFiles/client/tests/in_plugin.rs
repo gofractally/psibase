@@ -392,13 +392,29 @@ impl World {
                         ));
                         psio::to_pssz(&self.answer)
                     }
+                    // A refusal of the store (a name, a key, a row or a group
+                    // over its most) is the call's error, in the store's words.
                     (HOST, "table_get") => {
                         let a: args::table_get = psio::from_pssz(&envelope.body).unwrap();
-                        psio::to_pssz(&self.tables.get(&a.table, &a.key))
+                        match self.tables.get(&a.table, &a.key) {
+                            Ok(row) => psio::to_pssz(&row),
+                            Err(refusal) => {
+                                let why = psio::to_pssz(&refusal.to_string());
+                                broker::reply(plugin, envelope.request, ERROR, why);
+                                continue;
+                            }
+                        }
                     }
                     (HOST, "table_apply") => {
                         let a: args::table_apply = psio::from_pssz(&envelope.body).unwrap();
-                        psio::to_pssz(&self.tables.apply(&a.writes))
+                        match self.tables.apply(&a.writes) {
+                            Ok(applied) => psio::to_pssz(&applied),
+                            Err(refusal) => {
+                                let why = psio::to_pssz(&refusal.to_string());
+                                broker::reply(plugin, envelope.request, ERROR, why);
+                                continue;
+                            }
+                        }
                     }
                     (HOST, "subscribe") => continue,
                     (to, method) => panic!("the plugin asked {to} for {method}"),

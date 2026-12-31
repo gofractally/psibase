@@ -706,76 +706,89 @@ fn serve(request: u64) -> Envelope {
             if envelope.in_reply_to.is_some() || envelope.request == 0 {
                 continue;
             }
-            let body =
-                match (envelope.to.as_str(), envelope.method.as_str()) {
-                    ("hosts", "host") => psio::to_pssz(&Some(Row {
-                        account: env("LIVE_HOST"),
-                        domains: vec![env("LIVE_DOMAIN")],
-                        key: wire::from_hex(&env("LIVE_HOST_KEY").to_lowercase()).unwrap(),
-                        ..Row::default()
-                    })),
-                    ("key-roots", "roots_of") => psio::to_pssz(&vec![Entry {
-                        account: account.clone(),
-                        state: roots_state::ROOTS,
-                        version: 1,
-                        suite: keys::SUITE,
-                        enc_root: enc.public().unwrap().encode().to_vec(),
-                        sig_root: sig.public().unwrap().encode().to_vec(),
-                    }]),
-                    (HOST, "app_sign") => {
-                        let a: args::app_sign = psio::from_pssz(&envelope.body).unwrap();
-                        let secret = keys::app_private(&sig, app_number).unwrap();
-                        COUNT.with(|c| c.borrow_mut().2 += a.items.len() as u32);
-                        psio::to_pssz(
-                            &a.items
-                                .iter()
-                                .map(|item| {
-                                    keys::sign_for(
-                                        &secret,
-                                        &scope,
-                                        &item.context,
-                                        item.digest.as_slice().try_into().unwrap(),
-                                    )
-                                    .unwrap()
-                                    .to_vec()
-                                })
-                                .collect::<Vec<Vec<u8>>>(),
-                        )
+            let body = match (envelope.to.as_str(), envelope.method.as_str()) {
+                ("hosts", "host") => psio::to_pssz(&Some(Row {
+                    account: env("LIVE_HOST"),
+                    domains: vec![env("LIVE_DOMAIN")],
+                    key: wire::from_hex(&env("LIVE_HOST_KEY").to_lowercase()).unwrap(),
+                    ..Row::default()
+                })),
+                ("key-roots", "roots_of") => psio::to_pssz(&vec![Entry {
+                    account: account.clone(),
+                    state: roots_state::ROOTS,
+                    version: 1,
+                    suite: keys::SUITE,
+                    enc_root: enc.public().unwrap().encode().to_vec(),
+                    sig_root: sig.public().unwrap().encode().to_vec(),
+                }]),
+                (HOST, "app_sign") => {
+                    let a: args::app_sign = psio::from_pssz(&envelope.body).unwrap();
+                    let secret = keys::app_private(&sig, app_number).unwrap();
+                    COUNT.with(|c| c.borrow_mut().2 += a.items.len() as u32);
+                    psio::to_pssz(
+                        &a.items
+                            .iter()
+                            .map(|item| {
+                                keys::sign_for(
+                                    &secret,
+                                    &scope,
+                                    &item.context,
+                                    item.digest.as_slice().try_into().unwrap(),
+                                )
+                                .unwrap()
+                                .to_vec()
+                            })
+                            .collect::<Vec<Vec<u8>>>(),
+                    )
+                }
+                (HOST, "app_decap") => {
+                    let a: args::app_decap = psio::from_pssz(&envelope.body).unwrap();
+                    let secret = keys::app_private(&enc, app_number).unwrap();
+                    psio::to_pssz(
+                        &a.items
+                            .iter()
+                            .map(|item| {
+                                keys::decapsulate(
+                                    &secret,
+                                    &scope,
+                                    &item.context,
+                                    item.eph.as_slice().try_into().unwrap(),
+                                )
+                                .unwrap()
+                                .to_vec()
+                            })
+                            .collect::<Vec<Vec<u8>>>(),
+                    )
+                }
+                // A refusal of the store (a name, a key, a row or a group
+                // over its most) is the call's error, in the store's words.
+                (HOST, "table_get") => {
+                    let a: args::table_get = psio::from_pssz(&envelope.body).unwrap();
+                    let device = DEVICE.with(|d| *d.borrow());
+                    match TABLES.with(|t| t.borrow()[device].get(&a.table, &a.key)) {
+                        Ok(row) => psio::to_pssz(&row),
+                        Err(refusal) => {
+                            let why = psio::to_pssz(&refusal.to_string());
+                            broker::reply(plugin, envelope.request, ERROR, why);
+                            continue;
+                        }
                     }
-                    (HOST, "app_decap") => {
-                        let a: args::app_decap = psio::from_pssz(&envelope.body).unwrap();
-                        let secret = keys::app_private(&enc, app_number).unwrap();
-                        psio::to_pssz(
-                            &a.items
-                                .iter()
-                                .map(|item| {
-                                    keys::decapsulate(
-                                        &secret,
-                                        &scope,
-                                        &item.context,
-                                        item.eph.as_slice().try_into().unwrap(),
-                                    )
-                                    .unwrap()
-                                    .to_vec()
-                                })
-                                .collect::<Vec<Vec<u8>>>(),
-                        )
+                }
+                (HOST, "table_apply") => {
+                    let a: args::table_apply = psio::from_pssz(&envelope.body).unwrap();
+                    let device = DEVICE.with(|d| *d.borrow());
+                    match TABLES.with(|t| t.borrow_mut()[device].apply(&a.writes)) {
+                        Ok(applied) => psio::to_pssz(&applied),
+                        Err(refusal) => {
+                            let why = psio::to_pssz(&refusal.to_string());
+                            broker::reply(plugin, envelope.request, ERROR, why);
+                            continue;
+                        }
                     }
-                    (HOST, "table_get") => {
-                        let a: args::table_get = psio::from_pssz(&envelope.body).unwrap();
-                        psio::to_pssz(&TABLES.with(|t| {
-                            t.borrow()[DEVICE.with(|d| *d.borrow())].get(&a.table, &a.key)
-                        }))
-                    }
-                    (HOST, "table_apply") => {
-                        let a: args::table_apply = psio::from_pssz(&envelope.body).unwrap();
-                        psio::to_pssz(&TABLES.with(|t| {
-                            t.borrow_mut()[DEVICE.with(|d| *d.borrow())].apply(&a.writes)
-                        }))
-                    }
-                    (HOST, "subscribe") => continue,
-                    (to, method) => panic!("the plugin asked {to} for {method}"),
-                };
+                }
+                (HOST, "subscribe") => continue,
+                (to, method) => panic!("the plugin asked {to} for {method}"),
+            };
             broker::reply(plugin, envelope.request, OK, body);
         }
     }
