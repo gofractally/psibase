@@ -80,7 +80,7 @@ export const outcomeWords = (outcome: number): string => {
         case OUTCOME.VOID:
             return "no longer possible";
         default:
-            return `ended (${outcome})`;
+            return "ended";
     }
 };
 
@@ -93,15 +93,22 @@ export const LIMITS: LimitWords[] = [
     { name: "events", kind: KIND.MAX_UI_EVENTS, member: "events", setting: "maxUiEvents", label: "Most live-update events in one block", says: count, unit: "", tip: "Events are how open pages hear of a change without asking again." },
 ];
 
+type Failure = { code?: string; message?: unknown };
+
+// Mirrors `failure` of rust/psibase_client_plugin/src/lib.rs: a failure that has a kind travels as `kind: text`.
+const KIND_FIRST = /^[a-z]+(?:-[a-z]+)*: /;
+
 export const why = (error: unknown): string => {
-    const text = error instanceof Error ? error.message : typeof error === "object" && error && "message" in error ? String((error as { message: unknown }).message) : String(error ?? "");
-    return (text || "that did not work").replace(/[.\s]+$/, "");
+    const code = (error as Failure | null)?.code;
+    if (code === "no-method" || code === "bad-arguments") return "this page and the app do not fit together; load the page again";
+    const text = error instanceof Error ? error.message : typeof error === "object" && error && "message" in error ? String((error as Failure).message) : String(error ?? "");
+    return (text.replace(KIND_FIRST, "") || "that did not work").replace(/[.\s]+$/, "");
 };
 
-// Safety: after a host timeout or an ended session it is unknown whether the send was done.
+// Safety: after a timeout (the host's code, or the plugin library's own "timed out"), an ended session or a plugin that stopped, it is unknown whether the send was done.
 export const nothingChanged = (error: unknown): boolean => {
-    const code = (error as { source?: string; code?: string } | null)?.source === "host" ? (error as { code?: string }).code : undefined;
-    return code !== "timeout" && code !== "session-ended";
+    const { code, message } = (error ?? {}) as Failure;
+    return code !== "timeout" && code !== "session-ended" && code !== "unavailable" && message !== "timed out";
 };
 
-export const refusalWords = (reason: string): string => reason.replace(/^not authorized:\s*/i, "");
+export const refusalWords = (reason: string): string => reason.replace(KIND_FIRST, "").replace(/^not authorized:\s*/i, "");

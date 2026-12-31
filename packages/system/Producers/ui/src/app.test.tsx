@@ -75,6 +75,10 @@ const elsewhere = async (change: () => void) => {
     await act(async () => change());
     await settle();
 };
+const textsOf = (node: Node): string[] => (node.nodeType === 3 ? [node.textContent ?? ""] : Array.from(node.childNodes).flatMap((child) => textsOf(child)));
+const reads = () =>
+    [...textsOf(document.body), ...Array.from(document.querySelectorAll("[title], [aria-label], [placeholder]"), (el) => ["title", "aria-label", "placeholder"].map((name) => el.getAttribute(name) ?? "").join("\n"))].join("\n");
+const CODE_WORD = /\b[a-z]+_[a-z_]+\b|\b[a-z]+[A-Z][A-Za-z]*\b|\b[A-Z]+_[A-Z_]+\b|\bkind [0-9]/;
 const doneSays = () => ({ ok: find("view-done")?.dataset.ok, title: said("title"), lines: all("done-line").map(words), state: said("decision-state"), next: said("done-next") });
 
 const VECTOR = idOf(0x00, 0x44, 0x32, 0x14, 0xc7, 0x42, 0x54, 0xbf);
@@ -246,6 +250,23 @@ describe("an open decision the signed-in producer has voted on", () => {
         expect(mains()).toEqual(["count-again"]);
         await press(find("count-again"));
         expect(bob.calls).toEqual([{ method: "vote", args: { id: 12, vote: VOTE.YES } }]);
+    });
+});
+
+describe("a change of a kind the page has no words for", () => {
+    it("is said so, with no number for its kind, open and closed", async () => {
+        const plugin = four("alice");
+        const decision = plugin.proposes(77, {}, "bob");
+        await show(plugin, `/decision/${decision.id}`);
+        expect(said("title")).toBe("A change this page has no words for");
+        expect(reads()).not.toContain("77");
+        await elsewhere(() => {
+            plugin.ends(decision.id, 9);
+            plugin.tell();
+        });
+        expect(said("title")).toBe("A change this page has no words for");
+        expect(said("closed")).toContain("This decision is closed: ended, with 1 yes and 0 no");
+        expect(reads()).not.toContain("77");
     });
 });
 
@@ -473,7 +494,7 @@ const ADDRESSES = [
 const ROLES = ["alice", "bob", "erin", "zoe", ""];
 
 describe("every address, for a producer, an account that offers a node, a visitor and nobody", () => {
-    type Seen = { who: string; at: string; view: string | undefined; mains: number; calls: number; text: string; buttons: string[]; keys: string[]; asked: string[]; reading: boolean };
+    type Seen = { who: string; at: string; view: string | undefined; mains: number; calls: number; text: string; reads: string; buttons: string[]; keys: string[]; asked: string[]; reading: boolean };
     const seen: Seen[] = [];
     const where = (one: Seen) => `${one.who || "nobody"} ${one.at}`;
 
@@ -490,6 +511,7 @@ describe("every address, for a producer, an account that offers a node, a visito
                     mains: mains().length,
                     calls: plugin.calls.length,
                     text: document.body.textContent ?? "",
+                    reads: reads(),
                     buttons: buttons(),
                     keys: all("key").map(words),
                     asked: plugin.opened.map((query) => query.name),
@@ -517,6 +539,15 @@ describe("every address, for a producer, an account that offers a node, a visito
         expect(seen.filter((one) => /[0-9a-fA-F]{16,}/.test(one.text)).map(where)).toEqual([]);
         expect(seen.flatMap((one) => one.keys.filter((key) => key !== "no key" && !SIGNS.test(key)).map((key) => `${where(one)}: ${key}`))).toEqual([]);
         expect(seen.some((one) => one.keys.length > 0)).toBe(true);
+    });
+
+    it("says nothing by a method's name, a kind's number or another word of the code", () => {
+        expect(seen.flatMap((one) => (CODE_WORD.exec(one.reads) ?? []).map((word) => `${where(one)}: ${word}`))).toEqual([]);
+        expect(CODE_WORD.test("propose_account")).toBe(true);
+        expect(CODE_WORD.test("setAuthServ")).toBe(true);
+        expect(CODE_WORD.test("MAX_UI_EVENTS")).toBe(true);
+        expect(CODE_WORD.test("a change of kind 10")).toBe(true);
+        expect(seen.every((one) => one.reads.length > 0)).toBe(true);
     });
 
     it("selects the view by the address", () => {
@@ -697,6 +728,32 @@ describe("a send that fails", () => {
         await show(plugin, "/decision/12");
         await press(find("vote-yes"));
         expect(doneSays().lines).toEqual(["No answer came: the plugin did not answer in time.", "Whether it was done is not known. Look before you send it again."]);
+    });
+
+    it("is said in the service's sentence, without the word that names the kind of failure", async () => {
+        const plugin = four("alice");
+        plugin.fails = { source: "plugin", message: "chain: this decision is closed" };
+        await show(plugin, "/decision/12");
+        await press(find("vote-yes"));
+        expect(doneSays().lines).toEqual(["It was refused: this decision is closed.", "Nothing was changed."]);
+    });
+
+    it("is not said to have changed nothing when the plugin says that what became of it is unknown", async () => {
+        const plugin = four("alice");
+        plugin.fails = { source: "plugin", code: "timeout", message: "unknown-outcome: the page that was signing this closed" };
+        await show(plugin, "/decision/12");
+        await press(find("vote-yes"));
+        expect(doneSays().lines).toEqual(["No answer came: the page that was signing this closed.", "Whether it was done is not known. Look before you send it again."]);
+    });
+
+    it("never names the method that was called, whatever the host says of it", async () => {
+        const plugin = four("alice");
+        plugin.fails = { source: "host", code: "no-method", message: "no such method: propose_account" };
+        await show(plugin, "/propose/freeze/mallory");
+        await press(find("propose-this"));
+        expect(plugin.calls).toHaveLength(1);
+        expect(doneSays().lines).toEqual(["It was refused: this page and the app do not fit together; load the page again.", "Nothing was changed."]);
+        expect(CODE_WORD.exec(reads())).toBeNull();
     });
 
     it("leaves the service to say whether an account the address names can be admitted", async () => {

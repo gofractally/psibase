@@ -344,7 +344,7 @@ export const ChangeWords = ({ kind, change, releases }: { kind: number; change: 
                 </>
             );
         default:
-            return <>A change of a kind this page has no words for (kind {kind})</>;
+            return <>A change this page has no words for</>;
     }
 };
 

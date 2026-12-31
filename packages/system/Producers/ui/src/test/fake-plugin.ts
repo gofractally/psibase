@@ -81,6 +81,7 @@ export class FakePlugin implements ProducersPlugin {
     failing: Partial<Record<QueryName, string>> = {};
     refuses?: string;
     lost?: "timeout" | "session-ended";
+    fails?: { source: "plugin" | "host"; code?: string; message: string };
     private stateHandlers: ((state: ClientPluginState) => void)[] = [];
     private sessionHandlers: ((state: ClientPluginState) => void)[] = [];
 
@@ -225,6 +226,7 @@ export class FakePlugin implements ProducersPlugin {
     async call<K extends keyof Methods>(method: K, args: Methods[K]["args"]): Promise<Methods[K]["result"]> {
         this.calls.push({ method, args: args as Record<string, unknown> });
         if (this.lost) throw Object.assign(new Error(this.lost === "timeout" ? "the plugin did not answer in time" : "the session ended"), { name: "ClientPluginError", source: "host", code: this.lost });
+        if (this.fails) throw Object.assign(new Error(this.fails.message), { name: "ClientPluginError", source: this.fails.source, code: this.fails.code });
         if (this.refuses) throw Object.assign(new Error(this.refuses), { name: "ClientPluginError", source: "plugin" });
         const done = <T>(result: T) => {
             this.tell();

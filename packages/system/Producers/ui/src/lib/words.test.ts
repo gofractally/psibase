@@ -81,22 +81,42 @@ describe("a size and a version", () => {
 });
 
 describe("how a decision ended and why a send failed", () => {
-    it("has a word for each outcome and says an unknown one as it is", () => {
+    it("has a word for each outcome, and no number for one it does not know", () => {
         expect([OUTCOME.APPLIED, OUTCOME.REFUSED, OUTCOME.EXPIRED, OUTCOME.WITHDRAWN, OUTCOME.VOID].map(outcomeWords)).toEqual(["made", "refused", "ran out of time", "taken back", "no longer possible"]);
-        expect(outcomeWords(9)).toBe("ended (9)");
+        expect(outcomeWords(9)).toBe("ended");
     });
 
-    it("knows nothing was changed after a refusal, and does not know after a timeout or an ended session", () => {
+    it("knows nothing was changed after a refusal", () => {
         expect(nothingChanged(Object.assign(new Error("no"), { source: "plugin" }))).toBe(true);
+        expect(nothingChanged(Object.assign(new Error("chain: no"), { source: "plugin" }))).toBe(true);
         expect(nothingChanged(Object.assign(new Error("no"), { source: "host", code: "refused" }))).toBe(true);
+        expect(nothingChanged(undefined)).toBe(true);
+    });
+
+    it("does not know what was changed after a timeout, an ended session or a plugin that stopped, whoever says so", () => {
         expect(nothingChanged(Object.assign(new Error("late"), { source: "host", code: "timeout" }))).toBe(false);
+        expect(nothingChanged(Object.assign(new Error("unknown-outcome: the page that was signing this closed"), { source: "plugin", code: "timeout" }))).toBe(false);
+        expect(nothingChanged(Object.assign(new Error("timed out"), { source: "plugin" }))).toBe(false);
         expect(nothingChanged(Object.assign(new Error("gone"), { source: "host", code: "session-ended" }))).toBe(false);
+        expect(nothingChanged(Object.assign(new Error("it stopped"), { source: "host", code: "unavailable" }))).toBe(false);
     });
 
     it("says a failure as a sentence without its full stop, and a refused read without its first words", () => {
         expect(why(new Error("the release is no longer named."))).toBe("the release is no longer named");
         expect(why(undefined)).toBe("that did not work");
         expect(refusalWords("not authorized: for the producers")).toBe("for the producers");
+    });
+
+    it("says a failure without the word that names its kind, and keeps a sentence's own colon", () => {
+        expect(why(Object.assign(new Error("chain: bob is not a producer"), { source: "plugin" }))).toBe("bob is not a producer");
+        expect(why(Object.assign(new Error("not-signed-in: sign in first"), { source: "plugin" }))).toBe("sign in first");
+        expect(why(new Error("this is not the text a node gives for a key: it names an account, a key and a proof"))).toBe("this is not the text a node gives for a key: it names an account, a key and a proof");
+        expect(refusalWords("lost: the connection to the node was lost")).toBe("the connection to the node was lost");
+    });
+
+    it("never says what the host says of a method or its arguments", () => {
+        expect(why(Object.assign(new Error("no such method: propose_account"), { source: "host", code: "no-method" }))).toBe("this page and the app do not fit together; load the page again");
+        expect(why(Object.assign(new Error("propose_number: `kind` is not a number"), { source: "host", code: "bad-arguments" }))).toBe("this page and the app do not fit together; load the page again");
     });
 
     it("tells the same bytes from other bytes", () => {
