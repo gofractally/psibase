@@ -4528,6 +4528,18 @@ fn the_node_stores_no_verify_code_under_version_2() {
             && row_of(&chain, "erin") == Some((4, h2, 2)),
     );
 
+    // 4b. code that is stored under version 2 (erin's), taken by its hash
+    // by the flagged account (`setCodeByHash`): one more writer of an
+    // account's code row, and the row is the node's to refuse here too
+    let taken = chain.act(
+        DbMode::transaction(),
+        by_hash(account("alice"), account("alice"), h2, 0, 2),
+    );
+    hold(
+        &format!("code of version 2 taken by its hash: {taken:?}"),
+        taken == refused && row_of(&chain, "alice") == unset,
+    );
+
     // 5. the same where no code is given, which is how an account's code
     // is taken away: a flagged account keeps its row, and the row names
     // the version the request resolves to. With no version named that is
