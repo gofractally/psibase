@@ -184,8 +184,13 @@ and the person is asked nothing about it. That is all of the following:
   ask it made for the account in the app yet), the answer has no ask. An
   ask that was made is kept: while the account's published key is the one
   it was made for, an answer that has an ask has that one, the vault is
-  not asked again, and the app's count does not matter to it. (The
-  directory's own view, which asks about any app, is given no ask.)
+  not asked again, and the app's count does not matter to it. ONCE THE
+  ACCOUNT'S PUBLISHED KEY IS ANOTHER and the answer is the first-contact
+  child again (the person adopted the new key), an ask is made anew as
+  the first was, BUT FOR THE BOUND: the app's count does not matter to
+  it and does not go up, and the new ask is kept in the earlier one's
+  place. (The directory's own view, which asks about any app, is given
+  no ask.)
 - THE COUNTS of what each app made the device remember: an app that was
   said to be full is no longer said so.
 
