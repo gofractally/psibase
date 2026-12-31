@@ -253,7 +253,12 @@ impl Module {
 }
 
 /// What psicl says of a vault module that is not its own: both numbers,
-/// and what to do.
+/// and what to do. "Is not run" in these words: nothing is asked of it,
+/// its `alloc` and `call` are not run. WHAT DOES RUN OF A MODULE BEFORE IT
+/// IS REFUSED ([`Wasm::of`]): its start function, if it has one, as it is
+/// instantiated, and `form`, by which it says its number. A module has no
+/// import (one that has is refused before it is instantiated), so that
+/// code can only compute.
 fn other_module(path: &std::path::Path, said: Option<u32>) -> String {
     let said = said.map_or("none".to_string(), |form| form.to_string());
     format!(
@@ -365,11 +370,13 @@ fn unanswered(error: std::io::Error) -> anyhow::Error {
     }
 }
 
-/// What psicl says of a vault process of another version.
+/// What psicl says of a vault process of another version. The request is
+/// with that process by the time its number is read (`ask`), and the words
+/// say so: what was asked may be done there, though its answer is not used.
 fn other_version(theirs: Option<u32>) -> String {
     let theirs = theirs.map_or("an older one".to_string(), |version| version.to_string());
     format!(
-        "the vault process that runs is of another version of psicl (it speaks {theirs}, this psicl {VERSION}): end it with `psicl vault stop` and do this again. The keys' files stay; the key roots it held come again with the next sign-in through the browser"
+        "the vault process that runs is of another version of psicl (it speaks {theirs}, this psicl {VERSION}), and that process had the request and may have done it: end it with `psicl vault stop` and do this again. The keys' files stay; the key roots it held come again with the next sign-in through the browser"
     )
 }
 
@@ -1664,12 +1671,24 @@ impl VaultClient {
             }
         }
         // WHY, where it is the module: the process says it to nobody (nothing of a terminal is its output), so
-        // the module is looked at here as the process looks at it, and what refuses it is said. Nothing is
-        // asked of a module loaded for this.
+        // the module is looked at here as the process looks at it, and what refuses it is said. WHAT RUNS OF
+        // THE MODULE IN THIS LOOK is what runs of it in the process before it is refused (`Wasm::of`): its
+        // start function, if it has one, and `form`. A module has no import, so that code can only compute.
+        // Its `alloc` and `call` are not run: nothing is asked of a module loaded for this.
         if let Err(why) = Wasm::load() {
             bail!("the vault process did not start: {why:#}");
         }
-        bail!("the vault process did not start (is vault.wasm beside psicl? see PSICL_VAULT_WASM)")
+        // THE MODULE IS RIGHT, AND THE LOOK TOOK ITS TIME: a process that is slow to load the same module may
+        // have opened its socket meanwhile. So the socket is tried ONCE more: one connect, nothing waited for.
+        if let Ok(stream) = UnixStream::connect(&path) {
+            return Ok(stream);
+        }
+        // What is known where nothing answers still, and no more: the module was read just now and is this
+        // psicl's, so nothing is asked about it.
+        bail!(
+            "the vault process did not start: vault.wasm was found and is this psicl's, and nothing answers at {}",
+            path.display()
+        )
     }
 
     /// One request to the vault process and its answer, as the process gave it.
@@ -3762,8 +3781,10 @@ pub(crate) mod tests {
     /// THE VAULT'S MODULE AS THE BUILD MAKES IT IS THIS psicl's, AND IS RUN: its export `form` answers
     /// `psibase_vault::FORM`, the one constant the module and psicl are both built with, and it is loaded.
     /// (What comes of a module that says another number, or none, is shown on the program itself:
-    /// `tests/vault_module.rs`.) Run where `PSICL_VAULT_WASM` names the module; without it the test says so
-    /// and shows nothing.
+    /// `tests/vault_module.rs`.) WHERE `PSICL_VAULT_WASM` IS NOT SET THIS TEST DOES NOT RUN: it says so and
+    /// shows nothing, as its two neighbours do. The build's test entry for the terminal sets it (ctest
+    /// `rs-test-terminal`, rust/CMakeLists.txt: the module the build's `rust` step made), so there this test
+    /// also turns red on a module the build left stale, where that module is not of this psicl's number.
     /// FAULT CAUGHT (planted, seen to fail here, then removed): the module's export answering another number
     /// than the constant.
     #[test]
@@ -4497,8 +4518,8 @@ pub(crate) mod tests {
     /// EACH REQUEST REACHES THE PLAYED PROCESS ALL THE SAME, the refused ones too (the list this test ends
     /// with): a request is written before the answer that carries the number is read.
     /// FAULTS CAUGHT: the answer of another version's process used (status, export, anything); the refusal
-    /// not saying what to do; `stop` refused to it too (it could then only be killed); this version's own
-    /// process refused.
+    /// not saying what to do; the refusal not saying that the process had the request and may have done it;
+    /// `stop` refused to it too (it could then only be killed); this version's own process refused.
     #[test]
     fn psicl_refuses_in_words_a_vault_process_of_another_version_and_can_still_stop_it() {
         use psio::{PsszPack, PsszUnpack};
@@ -4511,11 +4532,20 @@ pub(crate) mod tests {
             names: Vec<String>,
             flag: bool,
         }
+        /// The test's home, taken away when the test ends, whatever the test did.
+        struct Away(crate::config::Home);
+        impl Drop for Away {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(super::socket_path(&self.0));
+                let _ = std::fs::remove_dir(&self.0 .0);
+            }
+        }
         // (A short path: a socket's name is at most about a hundred bytes.)
         let dir = std::path::PathBuf::from(format!("/tmp/psicl-vv-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let home = crate::config::Home(dir.clone());
-        let listener = std::os::unix::net::UnixListener::bind(super::socket_path(&home)).unwrap();
+        let away = Away(crate::config::Home(dir));
+        let home = &away.0;
+        let listener = std::os::unix::net::UnixListener::bind(super::socket_path(home)).unwrap();
         let played = std::thread::spawn(move || {
             let mut asked = Vec::new();
             // Three of before's, one of a later version's, then two of this version's.
@@ -4545,7 +4575,7 @@ pub(crate) mod tests {
             }
             asked
         });
-        let vault = super::VaultClient::new(&home);
+        let vault = super::VaultClient::new(home);
         for refused in [
             vault.status().map(|_| ()),
             vault.export("alice", "x", "", "y").map(|_| ()),
@@ -4554,6 +4584,7 @@ pub(crate) mod tests {
             assert!(
                 said.contains("another version of psicl")
                     && said.contains("it speaks an older one")
+                    && said.contains("that process had the request and may have done it")
                     && said.contains("psicl vault stop"),
                 "{said}"
             );
@@ -4569,8 +4600,6 @@ pub(crate) mod tests {
             played.join().unwrap(),
             ["status", "export", "stop", "status", "status", "export"]
         );
-        let _ = std::fs::remove_file(super::socket_path(&home));
-        let _ = std::fs::remove_dir(&dir);
     }
 
     /// A home of a test's own with a vault process PLAYED on its socket:
