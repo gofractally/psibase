@@ -382,7 +382,7 @@ describe("THE PERSON SIGNED OUT OF THE DOCK as an account (`ks/left` for the doc
         });
     });
 
-    it("THE NODE IS ASKED FOR NOTHING ELSE: the dock's Log out that is refused for the app it names, another app's Log out that names an account, the dock's that names nobody, the dock's in another service's name than `host`, and another request each leave it unasked", async () => {
+    it("THE NODE IS ASKED FOR NOTHING ELSE: the dock's Log out that is refused for the app it names, another app's Log out that names an account, the dock's that names nobody, the dock's in another service's name than `host`, another request, and the dock's Log out as an account from another origin, from a window that is not the one directly above, and with an account that is no account's name each leave it unasked", async () => {
         /** How many requests the node had been asked in all, once each of these was handed in. */
         const after: Record<string, number> = {};
         await load({ top: false, ancestors: [SUPERVISOR, NOTES] });
@@ -397,7 +397,22 @@ describe("THE PERSON SIGNED OUT OF THE DOCK as an account (`ks/left` for the doc
         after.inAnotherServicesName = nodeAsked.length;
         hand("5", "host", { op: "ks/held", app: "home", account: "bob" });
         after.anotherRequest = nodeAsked.length;
-        expect(after).toEqual({ refusedForItsApp: 0, anotherApps: 0, namesNobody: 0, inAnotherServicesName: 0, anotherRequest: 0 });
+        hand("6", "host", { op: "ks/left", app: "home", account: "bob" }, { origin: NOTES });
+        after.fromAnotherOrigin = nodeAsked.length;
+        hand("7", "host", { op: "ks/left", app: "home", account: "bob" }, { source: {} });
+        after.fromAWindowNotDirectlyAbove = nodeAsked.length;
+        hand("8", "host", { op: "ks/left", app: "home", account: "Not An Account" });
+        after.asNoAccountsName = nodeAsked.length;
+        expect(after).toEqual({
+            refusedForItsApp: 0,
+            anotherApps: 0,
+            namesNobody: 0,
+            inAnotherServicesName: 0,
+            anotherRequest: 0,
+            fromAnotherOrigin: 0,
+            fromAWindowNotDirectlyAbove: 0,
+            asNoAccountsName: 0,
+        });
     });
 });
 
