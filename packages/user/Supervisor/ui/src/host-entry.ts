@@ -94,10 +94,12 @@ const seal = async (op: "ks/seal" | "ks/open", account: string, app: string, nam
 /**
  * The vault's frame beside this one uses `account`'s key in an app for that app's plugin (host/app-keys.ts decided
  * the app; the account is this frame's user). Asked as Supervisor's own `host`; it asks the person nothing. A
- * plugin's protocol has bytes as hex and a child's number in decimal: turned by the door (./vault-door.ts), as the
- * answer is.
+ * request for an app's own sub-seed keys (`ks/own`, host/vault-keys.ts) holds its bytes as bytes and is handed to
+ * the vault's frame as it is, and so is its answer. The others are written with bytes as hex and a child's number
+ * in decimal: turned by the door (./vault-door.ts), as the answer is.
  */
 const appKeys = async (account: string, request: import("./host/app-keys").AppKeyRequest) => {
+    if (request.op === "ks/own") return (await import("./vault-client")).vaultRequest("host", "host", { ...request, account });
     const { hostAsksInText } = await import("./vault-door");
     return hostAsksInText({ ...request, account });
 };

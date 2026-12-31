@@ -26,9 +26,9 @@ const opens = (request: AppKeyRequest): AppKeySaid => {
             case "status":
                 return { ok: true, value: { state: "unlocked", ...person } };
             case "extended-public":
-                return { ok: true, value: { key: "0488b21e" + "55".repeat(74) } };
+                return { ok: true, value: { key: new Uint8Array(78).fill(0x55) } };
             case "sign":
-                return { ok: true, value: { signatures: inner.items.map(() => "cd".repeat(64)) } };
+                return { ok: true, value: { signatures: inner.items.map(() => new Uint8Array(64).fill(0xcd)) } };
             case "list-imported":
                 return { ok: true, value: { names: ["imported/1"] } };
             default:

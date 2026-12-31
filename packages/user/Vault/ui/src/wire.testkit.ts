@@ -13,7 +13,7 @@
 // A TEXT THE DOOR REFUSES IS NOT SENT (keystore-wire.ts `toWire` throws): the test gets the door's refusal with its
 // code, as the door's caller does, and the vault is never asked. What a test means THE VAULT to refuse (text where
 // bytes belong, bytes of another size) it hands to the vault itself, not through this.
-import { KS_FIELDS, fromWire, toWire, typedArrayKind } from "./keystore-wire";
+import { fromWire, rowOf, toWire, typedArrayKind } from "./keystore-wire";
 
 type Ask = (request: Record<string, unknown>) => Promise<unknown>;
 
@@ -33,8 +33,8 @@ export const overWire =
     async (request: Record<string, unknown>): Promise<T> => {
         const said = await ask(toWire(request));
         const op = String(request.op);
-        const text = fromWire(op, said);
-        const named = (KS_FIELDS as Record<string, { answer?: Record<string, unknown> }>)[op]?.answer ?? {};
+        const text = fromWire(request, said);
+        const named = rowOf(request)?.answer ?? {};
         if (typeof said === "object" && said !== null)
             for (const name of Object.keys(named))
                 if ((said as Record<string, unknown>)[name] !== undefined && (text as Record<string, unknown>)[name] === undefined) throw new Error(`${op}: the answer's \`${name}\` did not come as bytes of its size`);

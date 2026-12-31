@@ -851,7 +851,7 @@ const strictly = <T>(read: () => T): T => {
  * refused in words and never converted (no hex is read at this door); so is an ArrayBuffer, and whatever else is no
  * Uint8Array.
  */
-const bytesOf = (field: BytesField, value: unknown): Uint8Array => strictly(() => bytesAs(field, value));
+export const bytesOf = (field: BytesField, value: unknown): Uint8Array => strictly(() => bytesAs(field, value));
 const contextOf = (field: BytesField, value: unknown): Uint8Array => {
     const context = bytesOf(field, value);
     if (context.length > MAX_CONTEXT) throw new VaultError("invalid-input", `a context is at most ${MAX_CONTEXT} bytes`);

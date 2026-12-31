@@ -123,7 +123,7 @@ describe("ASKED WITH BYTES, the key store answers the bytes of the record", () =
 });
 
 describe("THE ROAD OF A DOOR THAT HAS ANOTHER PROTOCOL'S TEXT (`toWire`, the vault, `fromWire`): the record's own text, member for member", () => {
-    const road = async (request: Record<string, unknown>) => fromWire(String(request.op), await ask(toWire(request)));
+    const road = async (request: Record<string, unknown>) => fromWire(request, await ask(toWire(request)));
 
     it("each recorded request, written as the text it was, is answered the text that was recorded", async () => {
         for (const curve of ["k1", "r1"] as const) {

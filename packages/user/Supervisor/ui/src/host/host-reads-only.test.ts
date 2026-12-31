@@ -63,8 +63,8 @@ const vault = (request: AppKeyRequest): AppKeySaid => {
     if (request.op === "ks/own") {
         const inner = request.request;
         if (inner.op === "status") return { ok: true, value: { state: "unlocked" } };
-        if (inner.op === "extended-public") return { ok: true, value: { key: "0488b21e" + "55".repeat(74) } };
-        if (inner.op === "sign") return { ok: true, value: { signatures: inner.items.map(() => "cd".repeat(64)) } };
+        if (inner.op === "extended-public") return { ok: true, value: { key: new Uint8Array(78).fill(0x55) } };
+        if (inner.op === "sign") return { ok: true, value: { signatures: inner.items.map(() => new Uint8Array(64).fill(0xcd)) } };
         if (inner.op === "list-imported") return { ok: true, value: { names: ["imported/1"] } };
         return { ok: true, value: { ticket: "t1" } };
     }

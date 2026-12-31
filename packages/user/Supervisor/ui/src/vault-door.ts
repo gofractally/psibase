@@ -30,7 +30,7 @@ export const askInText = async (send: (message: Record<string, unknown>) => Prom
         return { ok: false, code: e.code, message: e.message };
     }
     const answer = await send(message);
-    return answer.ok ? { ...answer, value: fromWire(request.op, answer.value) } : answer;
+    return answer.ok ? { ...answer, value: fromWire(request, answer.value) } : answer;
 };
 
 /** The same, asked of the vault's frame as Supervisor's own `host`. */

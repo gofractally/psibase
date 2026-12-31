@@ -117,6 +117,8 @@ const ACCOUNT_PATH = [(H | 84) >>> 0, (H | 1) >>> 0, H >>> 0];
 const ref = (path: number[]) => ({ seed: "bitcoin", suite: "bip39-bip32-k1-v1", path });
 const CHILD = ref([...ACCOUNT_PATH, 0, 5]);
 const DIGEST = "11".repeat(32);
+/** The same digest as a wallet's request carries it: bytes. */
+const DIGEST_BYTES = new Uint8Array(32).fill(0x11);
 
 /** One request, as Supervisor passes it on, and what it is answered where the name has no vault here. */
 interface Leaf {
@@ -145,7 +147,7 @@ const LEAVES: Leaf[] = [
     asApp({ op: "status" }, NO_STATE),
     asApp({ op: "public-key", key: CHILD }, LOCKED),
     asApp({ op: "extended-public", key: ref(ACCOUNT_PATH) }, LOCKED),
-    asApp({ op: "sign", items: [{ kind: "ecdsa", key: CHILD, digest: DIGEST }] }, LOCKED),
+    asApp({ op: "sign", items: [{ kind: "ecdsa", key: CHILD, digest: DIGEST_BYTES }] }, LOCKED),
     asApp({ op: "derive-secret", seed: "bitcoin", label: "x", length: 32 }, LOCKED),
     asApp({ op: "list-imported" }, LOCKED),
     asApp({ op: "list-erasable" }, LOCKED),
@@ -155,7 +157,7 @@ const LEAVES: Leaf[] = [
     asApp({ op: "destroy-ticket", seed: `${ERASABLE}one` }, NO_VAULT_YET),
     forPlugin({ op: "status" }, NO_STATE),
     forPlugin({ op: "extended-public", key: ref(ACCOUNT_PATH) }, LOCKED),
-    forPlugin({ op: "sign", items: [{ kind: "ecdsa", key: CHILD, digest: DIGEST }] }, LOCKED),
+    forPlugin({ op: "sign", items: [{ kind: "ecdsa", key: CHILD, digest: DIGEST_BYTES }] }, LOCKED),
     forPlugin({ op: "list-imported" }, LOCKED),
     forPlugin({ op: "export-ticket", seed: "bitcoin" }, NO_VAULT_YET),
     forPlugin({ op: "import-ticket", seed: `${IMPORTED}one` }, NO_VAULT_YET),
@@ -208,7 +210,7 @@ const served = async () => {
     return {
         state: ((await ending(app({ op: "status" }))) as { answered?: { state: string } }).answered?.state,
         publicKey: await answered(app({ op: "public-key", key: CHILD })),
-        sign: await answered(app({ op: "sign", items: [{ kind: "ecdsa", key: CHILD, digest: DIGEST }] })),
+        sign: await answered(app({ op: "sign", items: [{ kind: "ecdsa", key: CHILD, digest: DIGEST_BYTES }] })),
         createErasable: await answered(app({ op: "create-erasable", seed: `${ERASABLE}one` })),
         listErasable: ((await ending(app({ op: "list-erasable" }))) as { answered?: { names: string[] } }).answered?.names,
         exportTicket: await answered(app({ op: "export-ticket", seed: "bitcoin" })),
