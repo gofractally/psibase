@@ -2381,7 +2381,7 @@ async fn local_app_folder(
 }
 
 async fn files_deploy(args: &FilesArgs) -> Result<(), anyhow::Error> {
-    use psibase::app_folder::{code_account, CodeState, APP_MANIFEST};
+    use psibase::app_folder::{code_account, CodeState};
     let mut client = build_client(&args.node_args).await?;
     let api = &args.node_args.api;
     let app_name = args.sender;
@@ -2488,11 +2488,8 @@ async fn files_deploy(args: &FilesArgs) -> Result<(), anyhow::Error> {
     }
     println!("  at     {}", app_address(api, app_name));
     println!("         (a node that asks who is asking answers 401 to a fetch with no session: open it in a browser and sign in)");
-    if !manifest.dependencies.is_empty() {
-        println!(
-            "  note   {} dependencies are listed in {APP_MANIFEST}; nothing checks them yet",
-            manifest.dependencies.len()
-        );
+    if let Some(note) = manifest.dependencies_note() {
+        println!("  note   {note}");
     }
     if let Some(note) = manifest.install_note() {
         println!("  note   {note}");
