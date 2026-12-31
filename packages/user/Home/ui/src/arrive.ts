@@ -475,6 +475,40 @@ export const unpublishedWords = (why: string): { said: string; hint: string; ok:
 };
 
 /**
+ * WHAT THE PERSON IS TOLD UNDER A PUBLISHED KEY THAT THE PASSKEY ON THIS DEVICE DID NOT MAKE (Settings, "Published
+ * keys"): what it means here, what the press does, what it costs, and what it does to their other devices.
+ * `otherAccountKeyWords`: the account's own key; `otherAppKeyWords`: an app's (`app`: its account).
+ * WHAT FOLLOWS THE REMOVE IS SAID AS WHAT MAY HAPPEN: the press only removes. This device's key is published where
+ * its row is added to a transaction the person makes later, and it is not added to every one (the Supervisor's
+ * host/publications.ts says to which).
+ */
+export const otherAccountKeyWords = (): string =>
+    "The key published for your account was not made by the passkey on this device, so what people seal to you with it cannot be opened here. It may come from another passkey of yours. Press to remove it (one transaction of your account's): this device's key may then be published with something you do on this network. Once it is, devices that use the other passkey are the ones that cannot open what is new.";
+export const otherAppKeyWords = (app: string): string =>
+    `The key published for you in ${app} was not made by the passkey on this device, so what people seal to you in ${app} cannot be opened here. It may come from another passkey of yours. Press to remove it (one transaction of your account's): ${app} may then publish this device's key with something you do there. Once it has, devices that use the other passkey are the ones that cannot open what is new.`;
+
+/**
+ * WHAT THE PERSON IS TOLD UNDER AN APP'S KEY THEY REMOVED, WHICH IS HELD ("Removed — Publish again"; `app`: its
+ * account). The press lifts the hold on this device and sends nothing. The key comes back only where the app then
+ * publishes it with a transaction the person makes there: said as what may happen.
+ */
+export const removedKeyWords = (app: string): string =>
+    `You removed your key in ${app}, and ${app} is not let publish it again from this device. Press to allow it: nothing is sent now, and ${app} may then publish the key again with something you do there. (Another device of yours may still publish it.)`;
+
+/**
+ * THE DOCK'S WAIT FOR THE ANSWER TO A PRESS ON A PUBLISHED KEY ENDED WITH NONE (carry.ts `KeyRowsUnanswered`): what
+ * the person is told, whole, with no "Not removed" before it. `again`: the press was "Publish again".
+ * WHAT THE PRESS DID IS NOT KNOWN THEN, AND IT MAY STILL BE DONE: the supervisor's frame goes on with it, and an
+ * answer that comes after the wait is not shown. No time is named: none is known. THE LIST IS READ AGAIN WHERE
+ * SETTINGS IS PUT UP, so the person is sent out of it and in again; a page loaded again ends the frame in the middle
+ * of what it does, and is not what is said.
+ */
+export const unansweredWords = (again: boolean): string =>
+    again
+        ? "No answer came in time, so it is not known whether publishing was allowed again: that may still happen. Leave Settings and open it again to see how the key is listed now."
+        : "No answer came in time, so it is not known whether the key was removed: the removal may still happen. Leave Settings and open it again to see how it is listed now.";
+
+/**
  * The dock's line over the store's page. `name`: the listing's name ("": not known); `asker`: the app whose page
  * asked, by its account and its listing's name. Every word is set as text.
  *

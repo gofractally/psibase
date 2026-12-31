@@ -844,6 +844,34 @@ describe("the account's keys were not published with what the person did: what t
     });
 });
 
+describe("the dock's sentences under a published key, and for a press on one that got no answer", () => {
+    it("ANOTHER PASSKEY'S KEY FOR THE ACCOUNT: what it means here, the press and its cost; what follows the Remove is said as what may happen", async () => {
+        const { otherAccountKeyWords } = await import("./arrive");
+        expect(otherAccountKeyWords()).toBe(
+            "The key published for your account was not made by the passkey on this device, so what people seal to you with it cannot be opened here. It may come from another passkey of yours. Press to remove it (one transaction of your account's): this device's key may then be published with something you do on this network. Once it is, devices that use the other passkey are the ones that cannot open what is new.",
+        );
+    });
+    it("ANOTHER PASSKEY'S KEY IN AN APP: the same by the app's account, and the app may then publish this device's key", async () => {
+        const { otherAppKeyWords } = await import("./arrive");
+        expect(otherAppKeyWords("chat")).toBe(
+            "The key published for you in chat was not made by the passkey on this device, so what people seal to you in chat cannot be opened here. It may come from another passkey of yours. Press to remove it (one transaction of your account's): chat may then publish this device's key with something you do there. Once it has, devices that use the other passkey are the ones that cannot open what is new.",
+        );
+    });
+    it("A KEY THE PERSON REMOVED, HELD: the press allows the app to publish again, nothing is sent, and the key coming back is said as what may happen", async () => {
+        const { removedKeyWords } = await import("./arrive");
+        expect(removedKeyWords("notes")).toBe(
+            "You removed your key in notes, and notes is not let publish it again from this device. Press to allow it: nothing is sent now, and notes may then publish the key again with something you do there. (Another device of yours may still publish it.)",
+        );
+    });
+    it.each([
+        ["Remove", false, "No answer came in time, so it is not known whether the key was removed: the removal may still happen. Leave Settings and open it again to see how it is listed now."],
+        ['"Publish again"', true, "No answer came in time, so it is not known whether publishing was allowed again: that may still happen. Leave Settings and open it again to see how the key is listed now."],
+    ])("THE WAIT FOR THE ANSWER TO A PRESS ENDED WITH NONE (%s): not known whether it was done, it may still be, and where the person sees which", async (_press, again, said) => {
+        const { unansweredWords } = await import("./arrive");
+        expect(unansweredWords(again)).toBe(said);
+    });
+});
+
 describe("the dock's line and press for an address it frames nothing for (strayWords), by what the address names", () => {
     it("A PAGE of an account that is not an app: the person is told where the link they were sent leads, and one press opens it", async () => {
         const { strayWords } = await import("./arrive");

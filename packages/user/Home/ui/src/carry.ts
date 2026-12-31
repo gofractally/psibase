@@ -294,7 +294,8 @@ export interface Carrier {
      * own channel. Without `remove`: the rows (one read; nothing is sent). `remove` with `press` true: THE PERSON
      * PRESSED "Remove" on that app's row in the dock's panel; the supervisor's frame removes it (one transaction of
      * the account's) and answers the rows as they are then. The caller says `true` only for a press the browser says
-     * the person made. No page's request for this is carried (`CARRIED`). Rejects where it could not be read or done.
+     * the person made. No page's request for this is carried (`CARRIED`). Rejects where it could not be read or done,
+     * and with `KeyRowsUnanswered` where the wait ended with no answer: whether it was done is not known then.
      */
     /** `marked`: the dock's look at its start, answered only from a mark the supervisor's frame keeps (no rows, and nothing asked of the node, where there is none). */
     keyRows(as: string, remove: string | undefined, press: boolean, marked?: boolean): Promise<KeyRow[]>;
@@ -448,6 +449,16 @@ const keyRowsOf = (rows: unknown): KeyRow[] | undefined =>
 
 /** How long the dock waits for a removal the person pressed: the vault's frame, the chain's row, a transaction and its block. */
 export const ROOTS_WAIT_MS = 60_000;
+/**
+ * THE DOCK'S WAIT FOR THE FRAME'S ANSWER ABOUT THE PUBLISHED KEYS ENDED WITH NONE (`keyRows`): a failure of a kind of
+ * its own, so that the panel tells it from a failure the frame answered, whatever that one's words are. After a press
+ * it says only that no answer came: the frame may still do what was pressed.
+ */
+export class KeyRowsUnanswered extends Error {
+    constructor() {
+        super("no answer");
+    }
+}
 
 /** How long the dock waits for an answer to a question of its own. */
 export const ASK_WAIT_MS = 20_000;
@@ -876,7 +887,7 @@ export const carrier = (deps: {
                 const timer = setTimeout(
                     () => {
                         rowing.delete(id);
-                        reject(new Error("no answer"));
+                        reject(new KeyRowsUnanswered());
                     },
                     removing ? ROOTS_WAIT_MS : ASK_WAIT_MS,
                 );

@@ -51,13 +51,13 @@ import { askUntilAnswered, unreachedWords, nextWait } from "./reach";
 // (What the dock keeps on this device is filed by network: its two stores, and where this load's chain id comes from.)
 import { askNode, chainAsker, startGate } from "./by-network";
 import { kept } from "./kept";
-import { type AskedFrom, type Carried, accountControl, knownWho, welcomeShown, askedFrom, askedOnce, sharedAsking, stillWhereAsked, helloTo, askingWords, atListing, blockWords, carriedAdd, carriedPress, carriedWords, unpublishedWords, holdsPresses, keptPlace, mayFrame, isNetworksOwn, networksOwnKnown, asksStandingFirst, unframedGets, mayGoOn, mutedRemove, mutedWords, namedApp, mayBeAccount, strayKindOf, type StrayKind, outsideWords, refusedWords, visitorWords, sendingWords, visitorRound, forgetSent, signInAsksTab, pageAsksSignIn, pageAskGets, waitsForList, STORE_ASKS, strayWords } from "./arrive";
+import { type AskedFrom, type Carried, accountControl, knownWho, welcomeShown, askedFrom, askedOnce, sharedAsking, stillWhereAsked, helloTo, askingWords, atListing, blockWords, carriedAdd, carriedPress, carriedWords, unpublishedWords, otherAccountKeyWords, otherAppKeyWords, removedKeyWords, unansweredWords, holdsPresses, keptPlace, mayFrame, isNetworksOwn, networksOwnKnown, asksStandingFirst, unframedGets, mayGoOn, mutedRemove, mutedWords, namedApp, mayBeAccount, strayKindOf, type StrayKind, outsideWords, refusedWords, visitorWords, sendingWords, visitorRound, forgetSent, signInAsksTab, pageAsksSignIn, pageAskGets, waitsForList, STORE_ASKS, strayWords } from "./arrive";
 import { askWaits } from "./ask-waits";
 import { type Goes, type Known, blockAsker, carrying as carryingFor, whatGoes } from "./what-goes";
 import { type Entered, type Relay, proposedWords,  roleWordFor, sendHold, roleLeftWords, confirmDown, saysUnread, cantConfirmWords, readThrough, askTillAnswered, oneAnswer, rolesAsked, rolesDrawn, ROLES_AGAIN, ROLE_KEY, stackOnStart, stackFor, notEnteredWords, type RoleNote, roleNoteOf, roleNoteAfter, sendAfterConfirm, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, roleRowLabel, rowsListed, MORE_WORDS, enteredFrom, mustApprove, approvalOf, keysAfterApproval, relayAnswerAsked, type ApprovalSheet } from "./roles-core";
 import { type Action, type Role, type Standing, connectRoles, connectRolesSend, makeAccountWays, makeWaysAsker, menuOffers, roles, tellRole } from "./roles-hooks";
 import { accountWayRows } from "./account-ways";
-import { ACCOUNT_ROW, KIND_ROOTS, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
+import { ACCOUNT_ROW, KIND_ROOTS, KeyRowsUnanswered, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
 import { PROFILE_APP, dockMayAsk, mayAskApps, throughHome } from "./asks";
 // (What the dock shows of another app's state, and what it does there: asked of the one hooks module, whichever the build has.)
 import { hooks } from "#hooks";
@@ -2332,7 +2332,7 @@ const accountSettingsPath = (account: string) => `/${account}/profile`;
  * account in that app. An app's key is published with something the person does in the app; HERE THE PERSON SEES
  * THEM AND CAN REMOVE ONE, by a press of their own and nothing else (one transaction of the account's). `rows`:
  * as the supervisor's frame said when the panel was opened (undefined: not said, or no directory). `rowBusy`: the
- * app whose row is being removed; `rowSaid`: why a removal did not happen.
+ * app whose row is being removed; `rowSaid`: why a press did not do what it says, or that no answer came to it.
  */
 let rows: KeyRow[] | undefined;
 /** How long after the account is known the dock looks for a key that is not this device's. */
@@ -2403,7 +2403,8 @@ const removeKeyRow = (app: string, pressed: boolean) => {
             },
             (e: unknown) => {
                 if (who !== as) return;
-                rowSaid = `${again ? "Not changed" : "Not removed"}: ${e instanceof Error ? e.message : String(e)}`.slice(0, 200);
+                // (THE WAIT'S END IS NO "Not removed": what the press did is not known then, and its sentence says so whole.)
+                rowSaid = (e instanceof KeyRowsUnanswered ? unansweredWords(again) : `${again ? "Not changed" : "Not removed"}: ${e instanceof Error ? e.message : String(e)}`).slice(0, 200);
             },
         )
         .finally(() => {
@@ -2416,12 +2417,10 @@ const removeKeyRow = (app: string, pressed: boolean) => {
 };
 /**
  * WHAT THE PERSON IS TOLD OF A ROW THAT HOLDS ANOTHER PASSKEY'S KEY (`app` "": the account's own row), in the dock's
- * own words: what it means here, what the press does, what it costs, and what it does to their other devices.
+ * own words (arrive.ts has them): what it means here, what the press does, what it costs, and what it does to their
+ * other devices.
  */
-const otherSentence = (app: string): string =>
-    app === ACCOUNT_ROW
-        ? "The key published for your account was not made by the passkey on this device, so what people seal to you with it cannot be opened here. It may come from another passkey of yours. Press to remove it (one transaction of your account's): this device's key is then published with the next thing you do on this network. Devices that use the other passkey will then be the ones that cannot open what is new."
-        : `The key published for you in ${app} was not made by the passkey on this device, so what people seal to you in ${app} cannot be opened here. It may come from another passkey of yours. Press to remove it (one transaction of your account's): ${app} then publishes this device's key with the next thing you do there. Devices that use the other passkey will then be the ones that cannot open what is new.`;
+const otherSentence = (app: string): string => (app === ACCOUNT_ROW ? otherAccountKeyWords() : otherAppKeyWords(app));
 /** What the person is told of THE ACCOUNT'S OLDER KEY ROOTS where another passkey's are published: what it means here, and that nothing here changes it. */
 const OTHER_ROOTS =
     "The key roots published for your account were not made by the passkey on this device. They are what the network checks this account's signatures for stored files against, so what this device signs for them may be refused. They may come from another passkey of yours. Nothing was changed, and this device cannot replace them.";
@@ -2553,7 +2552,7 @@ const keyRowsList = (): Node[] => {
                   ? el(
                         "button",
                         { class: "item", type: "button", "data-key-row": row.app, "data-remove-key": row.app, "data-key-state": "removed" },
-                        el("div", {}, `${row.app}: Removed — Publish again`, el("small", {}, `You removed your key in ${row.app}, and ${row.app} is not let publish it again from this device. Press to allow it: the key then goes with the next thing you do in ${row.app}, and nothing is sent now. (Another device of yours may still publish it.)`)),
+                        el("div", {}, `${row.app}: Removed — Publish again`, el("small", {}, removedKeyWords(row.app))),
                     )
                   : el(
                       "button",
