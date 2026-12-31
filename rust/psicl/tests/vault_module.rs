@@ -342,13 +342,9 @@ fn a_module_that_says_this_psicls_number_is_run_and_the_process_gives_that_numbe
     let mut frame = vec![0u8; u32::from_le_bytes(length) as usize];
     stream.read_exact(&mut frame).unwrap();
     let answer: Answer = psio::from_pssz(&frame).unwrap();
-    assert_eq!(
-        (answer.error.as_deref(), answer.version),
-        (
-            Some("the vault process answers psicl only"),
-            Some(psibase_vault::FORM)
-        )
-    );
+    // (The NUMBER alone is held here. What that answer says in words is held where the refusal itself is
+    // shown: tests/vault_peer.rs.)
+    assert_eq!(answer.version, Some(psibase_vault::FORM));
 }
 
 /// A module that says `said` (in words: `says`) is refused as it is loaded.
