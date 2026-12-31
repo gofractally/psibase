@@ -25,6 +25,7 @@ import {
     whyNotSigned,
 } from "./consent";
 import { type PackedClaim, accountNumber, claimsOf, packSignedTransaction, packTransaction, signedOf } from "./transaction";
+import { byNumber, named } from "../test/named";
 import { accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import * as psio from "../../../../../../external/psio/js/src/index";
 import { hashText } from "../stored-checker";
@@ -90,7 +91,7 @@ const stores = (
           }),
 });
 const claims = (change: Partial<Claims> = {}): Claims => ({ user: "alice", page: "bridge", opener: "bridge", under: undefined, confirm: false, ...change });
-const packed = (actions: Act[]) => packTransaction(actions.map((a) => ({ sender: "alice", ...a })));
+const packed = (actions: Act[]) => packTransaction(named(actions.map((a) => ({ sender: "alice", ...a }))));
 const check = async (actions: Act[], change: Partial<Claims> = {}, s: ConsentStores = stores()) => {
     const result = await checkHostTransaction(packed(actions), claims(change), s);
     return result.ok ? result.checked : result.why;
@@ -304,7 +305,7 @@ describe("EVIDENCE: carried by the app's own transaction, with verify services t
         expect(await why([act("bridge"), act("tokens")], { evidence: [piece()] })).toMatch(/an action of another service is not signed for a page of bridge/);
     });
     it("`checkSubmit` hands the broker's evidence to the check", async () => {
-        const request = { actions: [act("bridge")], confirm: false, under: undefined, opener: "bridge" };
+        const request = { actions: [act("bridge")].map(byNumber), confirm: false, under: undefined, opener: "bridge" };
         expect((await checkSubmit({ ...request, evidence: [piece()] }, "bridge", "alice", stores())).evidence).toHaveLength(1);
         await expect(checkSubmit({ ...request, evidence: [piece("tokens")] }, "bridge", "alice", stores())).rejects.toThrow(/tokens is not a verify service of bridge's/);
     });
@@ -425,7 +426,7 @@ describe("what leaves is what was checked: the claims and the proofs too (`whyNo
     /** The evidence as it leaves: each claim with the hash of the code its account holds, as the check read it. */
     const asClaims = (list: Evidence[]): PackedClaim[] => list.map((e) => ({ verifier: codeOf(e.verifyService), data: e.claim }));
     const signed = (list: Act[], claimList: PackedClaim[], proofs: Uint8Array[]) =>
-        packSignedTransaction(packTransaction(list.map((a) => ({ sender: "alice", ...a })), tapos, claimList), proofs);
+        packSignedTransaction(packTransaction(named(list.map((a) => ({ sender: "alice", ...a }))), tapos, claimList), proofs);
     const checkedWith = async (list: Evidence[]) => (await check(actions, { evidence: list })) as Checked;
 
     it("the claims and proofs of a signed transaction are read back as packed", () => {
@@ -545,7 +546,7 @@ describe("what leaves is what was checked: the claims and the proofs too (`whyNo
     });
     it("NOT the one: SUBJECTIVE DATA beside the checked transaction and proofs, though everything else is the checked one", async () => {
         const checked = await checkedWith(evidence);
-        const transaction = packTransaction(actions.map((a) => ({ sender: "alice", ...a })), tapos, [KEY, ...asClaims(evidence)]);
+        const transaction = packTransaction(named(actions.map((a) => ({ sender: "alice", ...a }))), tapos, [KEY, ...asClaims(evidence)]);
         const proofs = [SIGNATURE, evidence[0].proof, evidence[1].proof];
         expect(sameSigned(packSignedTransaction(transaction, proofs), checked, MADE)).toBe(true);
         const Written = psio.record("SignedTransaction", { transaction: psio.bytes, proofs: psio.list(psio.bytes), subjectiveData: psio.optional(psio.list(psio.bytes)) });
@@ -1119,7 +1120,7 @@ describe("the host's list of an app's verify services (verifiers.ts; one rule wi
         const PROOF = Uint8Array.of(9, 9, 9);
         /** The check, for `user` at `page`'s own page, of one action of `page` with these pieces, against the lists `verifiers` answers. */
         const checkedAs = async (user: string, page: string, evidence: Evidence[], verifiers: NonNullable<ConsentStores["verifiers"]>, codeHash: (account: string) => Uint8Array = codeOf) => {
-            const result = await checkHostTransaction(packTransaction([{ sender: user, ...act(page, "relay") }]), claims({ user, page, opener: page, evidence }), {
+            const result = await checkHostTransaction(packTransaction(named([{ sender: user, ...act(page, "relay") }])), claims({ user, page, opener: page, evidence }), {
                 ...stores("none", [], undefined, codeHash),
                 enteredAs: async () => user,
                 verifiers,

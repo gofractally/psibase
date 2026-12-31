@@ -14,6 +14,7 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { accountName, accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
+import { writtenWith } from "../test/named";
 import type { AppKeyRequest, AppKeySaid } from "./app-keys";
 import { memoryBackground } from "./background-store";
 import type { HostCall } from "./broker";
@@ -641,8 +642,12 @@ describe.skipIf(!built)("what a plugin's own actions answered, through the real 
             const reply = await until(() => got.find((p): p is Extract<Payload, { kind: "reply" }> => p.kind === "reply" && p.id === id));
             return reply.ok ? (JSON.parse(reply.json) as unknown) : reply;
         };
-        /** Each transaction that was handed on to be signed: its actions in order (the board's with their one byte). */
-        const pushed = () => submitted.map((request) => request.actions.map((a) => (a.service === "board" ? `board.${a.method} ${[...a.data]}` : `${a.service}.${a.method}`)));
+        /**
+         * Each transaction that was handed on to be signed: its actions in order (the board's with their one byte).
+         * An action is its two numbers there; each is read here by its numbers (../test/named.ts `writtenWith`).
+         */
+        const text = writtenWith("publishAccount");
+        const pushed = () => submitted.map((request) => request.actions.map((a) => (accountName(a.service) === "board" ? `${text(a)} ${[...a.data]}` : text(a))));
         return { host, owns, pushed, answered };
     };
 

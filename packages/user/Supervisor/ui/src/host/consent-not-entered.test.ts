@@ -13,10 +13,11 @@ import { describe, expect, it } from "vitest";
 import { type Claims, type ConsentStores, checkHostTransaction, checkSubmit } from "./consent";
 import { notEnteredOf } from "./failure";
 import { packTransaction } from "./transaction";
+import { byNumber, named } from "../test/named";
 
 type Act = { service: string; method: string; data: Uint8Array };
 const act = (service: string, method = "act"): Act => ({ service, method, data: Uint8Array.of(1, 2, 3) });
-const packed = (actions: Act[]) => packTransaction(actions.map((a) => ({ sender: "alice", ...a })));
+const packed = (actions: Act[]) => packTransaction(named(actions.map((a) => ({ sender: "alice", ...a }))));
 const claims = (change: Partial<Claims> = {}): Claims => ({ user: "alice", page: "shop", opener: "shop", under: undefined, confirm: false, ...change });
 /**
  * The key store of a browser: `entered[app]` is who `app` is entered as (none: nobody). A LIST is what the key store
@@ -112,7 +113,7 @@ describe("NO OTHER ANSWER OF THE CHECK carries the field", () => {
 });
 
 describe("`checkSubmit` THROWS THE REFUSAL WITH THE FIELD ON IT AS A MARK", () => {
-    const request = (actions: Act[], more: object = {}) => ({ actions, confirm: false, under: undefined, opener: "shop", ...more });
+    const request = (actions: Act[], more: object = {}) => ({ actions: actions.map(byNumber), confirm: false, under: undefined, opener: "shop", ...more });
     const thrown = (work: Promise<unknown>) =>
         work.then(
             () => {

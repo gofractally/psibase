@@ -7,22 +7,27 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { HostCall } from "./broker";
 import { type Channel, ClientHost, type HostDeps } from "./host";
+import { byNumber } from "../test/named";
 
 // (The check of the bytes is consent.ts's own and has its own tests: here it lets the transaction through.)
 vi.mock("./consent", async (original) => ({ ...(await original<typeof import("./consent")>()), checkSubmit: async () => undefined }));
 
 const turns = () => new Promise((r) => setTimeout(r, 5));
-const KEY_ACTION = { service: "key-roots", method: "publishAccount", data: [1, 2, 3] };
+/** The publication's action and the plugin's own, as the host holds an action: the service and the method by number. */
+const KEY_ACTION = byNumber({ service: "key-roots", method: "publishAccount", data: Uint8Array.of(1, 2, 3) });
+const OWN_ACTION = byNumber({ service: "shop", method: "act", data: Uint8Array.of(0) });
+/** Which action it is: its two numbers. */
+const which = (a: { service: bigint; method: bigint }) => ({ service: a.service, method: a.method });
 
 /** A host for alice, its plugins told `told` (undefined: the person), with one key publication due. */
 const made = (told: string | undefined) => {
-    const sent: { service: string; method: string }[][] = [];
+    const sent: { service: bigint; method: bigint }[][] = [];
     const due = { waiting: true, applied: 0 };
     const host = new ClientHost({
         user: "alice",
         ...(told ? { told } : {}),
         chain: "c0ffee",
-        submit: async (request: { actions: { service: string; method: string }[] }) => (sent.push(request.actions.map((a) => ({ service: a.service, method: a.method }))), { ok: true }),
+        submit: async (request: { actions: { service: bigint; method: bigint }[] }) => (sent.push(request.actions.map(which)), { ok: true }),
         now: () => 0,
         setTimeout: () => undefined,
         clearTimeout: () => undefined,
@@ -67,7 +72,7 @@ describe("a transaction sent while the plugins are told a role, and the person's
     it("as the person: the keys ride the transaction, and are published when it applied", async () => {
         const h = made(undefined);
         await h.submit();
-        expect(h.sent).toEqual([[{ service: "shop", method: "act" }, { service: "key-roots", method: "publishAccount" }]]);
+        expect(h.sent).toEqual([[which(OWN_ACTION), which(KEY_ACTION)]]);
         expect(h.due).toEqual({ waiting: false, applied: 1 });
     });
 
@@ -75,7 +80,7 @@ describe("a transaction sent while the plugins are told a role, and the person's
         const h = made("larimerllc");
         await h.submit();
         // (The fault: the person's key actions added to what is wrapped and sent AS THE ROLE, and then marked published.)
-        expect(h.sent).toEqual([[{ service: "shop", method: "act" }]]);
+        expect(h.sent).toEqual([[which(OWN_ACTION)]]);
         expect(h.due).toEqual({ waiting: true, applied: 0 });
     });
 });

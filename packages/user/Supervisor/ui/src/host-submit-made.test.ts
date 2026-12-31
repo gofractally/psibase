@@ -21,6 +21,7 @@ import { keptSequence } from "./host/sequence-kept";
 import { accountNumber, actionsOf, claimsOf, methodNumber, packSignedTransaction, packTransaction, signedOf, taposOf } from "./host/transaction";
 import { hashText } from "./stored-checker";
 import { makerBuilt, realMaker } from "./test/maker-wasm";
+import { byNumber, named } from "./test/named";
 
 vi.mock("./plugin/plugin-loader", () => ({
     PluginLoader: class {
@@ -80,8 +81,9 @@ const APPLIED = { level: "block", outcome: "ok", id: TRX, block: { number: 61, i
 
 type Named = { service: string; method: string; data: Uint8Array };
 const action = (service: string, method = "transfer"): Named => ({ service, method, data: new Uint8Array([1, 2, 3]) });
+/** The transaction as the host is handed it: each action written by name here, and by its two numbers there. */
 const tx = (actions: Named[], words: { confirm?: boolean; evidence?: Evidence[] } = {}) => ({
-    actions,
+    actions: actions.map(byNumber),
     confirm: words.confirm ?? false,
     under: undefined,
     opener: "tokens",
@@ -95,7 +97,7 @@ const tx = (actions: Named[], words: { confirm?: boolean; evidence?: Evidence[] 
  */
 const expected = (user: string, actions: Named[], sequence: number, claims: { verifier: Uint8Array; data: Uint8Array }[]) =>
     packTransaction(
-        actions.map((a) => ({ sender: user, ...a })),
+        named(actions.map((a) => ({ sender: user, ...a }))),
         {
             expiration: BigInt(sequence),
             flags: transactionBytes.SEQUENCED_FLAG,
@@ -272,7 +274,7 @@ describe.skipIf(!makerBuilt)("Supervisor.hostSubmit: the host makes the transact
                 (real, ...args) => {
                     const one = real.toSign(...args);
                     const packed = packTransaction(
-                        [{ sender: "alice", ...action("tokens") }],
+                        named([{ sender: "alice", ...action("tokens") }]),
                         { expiration: BigInt(HEAD_SECONDS), flags: transactionBytes.SEQUENCED_FLAG, refBlockIndex: THE_HEAD.refBlockIndex, claimBudget: 0 },
                         [OWN_CLAIM],
                     );
@@ -373,7 +375,7 @@ describe.skipIf(!makerBuilt)("Supervisor.hostSubmit: the host makes the transact
     it("AN ACCOUNT THAT SIGNS ANOTHER WAY is not made a transaction by the host: the legacy `transact` plugin is asked, as before, and the maker is not loaded", async () => {
         const { supervisor, state, transact } = supervisorOf("alice", { is: "other", service: "auth-delg" });
         await failure(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")])));
-        expect(transact()).toEqual(["start-tx", "add-action-to-transaction", "finish-tx"]);
+        expect(transact()).toEqual(["start-tx", "add-action", "finish-tx"]);
         expect([state.makers, vault.request.mock.calls.length]).toEqual([0, 0]);
     });
 

@@ -506,8 +506,8 @@ export class Supervisor implements AppInterface {
 
     /** The answers of calls this frame made for itself and waits for (`ownCall`). */
     private ownResults = new Map<string, any>();
-    /** What `rolesSend` is adding to the transaction of the call that is running. */
-    private rolesSending: { service: string; method: string; data: Uint8Array }[] | undefined;
+    /** What `rolesSend` is adding to the transaction of the call that is running: each action by its numbers. */
+    private rolesSending: { service: bigint; method: bigint; data: Uint8Array }[] | undefined;
     /**
      * THE CALL THAT RUNS IS ONE OF THIS FRAME'S OWN THAT ONLY ASKS A PLUGIN SOMETHING (`ownCall` with nothing to send:
      * the `wrap`, `render`, `working-on` and `level` of the roles hook, and the read of an account's auth service).
@@ -562,7 +562,7 @@ export class Supervisor implements AppInterface {
      */
     tokenPassedOver?: (authorization: string) => void;
 
-    private async ownCall(callerOrigin: string, args: QualifiedFunctionCallArgs, sending?: { service: string; method: string; data: Uint8Array }[], told?: string, atLeast?: number): Promise<any> {
+    private async ownCall(callerOrigin: string, args: QualifiedFunctionCallArgs, sending?: { service: bigint; method: bigint; data: Uint8Array }[], told?: string, atLeast?: number): Promise<any> {
         const id = `${OWN_CALL}${window.crypto.randomUUID()}`;
         let unanswered = false;
         const run = async () => {
@@ -595,17 +595,19 @@ export class Supervisor implements AppInterface {
         return result;
     }
 
-    private rolesAdd(actions: { service: string; method: string; data: Uint8Array }[]): undefined {
-        assertTruthy(this.context, "Uninitialized call context");
-        for (const action of actions) {
-            // (The service of an action the transact plugin is given is its caller's: the host's own stack says it.)
-            this.context.stack.push(action.service, "roles");
-            try {
-                this.call(getCallArgs("transact", "plugin", "api", "add-action-to-transaction", [action.method, action.data]));
-            } finally {
-                this.context.stack.pop();
-            }
-        }
+    /**
+     * ONE ACTION INTO THE OPEN TRANSACTION, BY ITS TWO NUMBERS: the transaction plugin's entry for the supervisor alone
+     * (`supervisor` / `add-action`: the service's number, the method's number, the packed arguments). No name is
+     * handed over and no service is pushed on the stack for it: the caller that entry asks for is the supervisor
+     * itself (`supervisorCall`), and the plugin turns nothing. The two places that add what this host holds come
+     * here: a client plugin's checked transaction (`hostSubmit`) and what the bottom of an unwind signs (`rolesAdd`).
+     */
+    private addAction(action: { service: bigint; method: bigint; data: Uint8Array }): void {
+        this.supervisorCall(getCallArgs("transact", "plugin", "supervisor", "add-action", [action.service, action.method, action.data]));
+    }
+
+    private rolesAdd(actions: { service: bigint; method: bigint; data: Uint8Array }[]): undefined {
+        for (const action of actions) this.addAction(action);
         return undefined;
     }
 
@@ -727,11 +729,11 @@ export class Supervisor implements AppInterface {
         if (serviceFromOrigin(callerOrigin) !== DOCK_APP) throw new Error("roles: only the dock unwinds a send");
         const no = whyNotSent(person, await this.rolesAuthService(callerOrigin, account), actions);
         if (no) throw new Error(`roles: ${no}`);
-        await this.ownCall(
-            callerOrigin,
-            getCallArgs("transact", "plugin", "api", "add-action-to-transaction", []),
-            actions.map((a) => ({ service: a.service, method: a.method, data: fromHex(a.data) })),
-        );
+        // (THE WIRE'S NAMES BECOME NUMBERS HERE, once: what is added to the transaction is the numbers. host/roles-handed.ts)
+        const { sendOfWire } = await import("./host/roles-handed");
+        const sent = sendOfWire(actions.map((a) => ({ service: a.service, method: a.method, data: fromHex(a.data) })));
+        if ("no" in sent) throw new Error(`roles: ${sent.no}`);
+        await this.ownCall(callerOrigin, getCallArgs("transact", "plugin", "supervisor", "add-action", []), sent);
     }
 
     getServiceStack(): string[] {
@@ -1945,9 +1947,9 @@ export class Supervisor implements AppInterface {
     // host adds a suffix only after this browser's vault said the keys (host/publications.ts), so that is a vault
     // that was locked or lost in the moment between.
     private async ownKeysOfSubmit(app: string, user: string, transaction: HostTransaction): Promise<OwnKeys | undefined> {
-        // (Found by the check's own walk, `publicationSuffix`: the two never read a suffix differently.)
-        const { publicationSuffixOf } = await import("./host/consent");
-        if (publicationSuffixOf(transaction.actions, app) === 0) return undefined;
+        // (Found by the check's own walk, `publicationSuffix`, of the same numbers: the two never read a suffix differently.)
+        const { publicationSuffix } = await import("./host/consent");
+        if (publicationSuffix(transaction.actions, app) === 0) return undefined;
         const [{ ownKeysOf }, { vaultRequest }] = await Promise.all([import("./host/app-keys"), import("./vault-client")]);
         return ownKeysOf((request) => vaultRequest("host", "host", { ...request, account: user }), app);
     }
@@ -1958,8 +1960,10 @@ export class Supervisor implements AppInterface {
     // key and is asked through the frame of it this page already has
     // (vault-client.ts). Each action is added as its own service's (the
     // broker of client plugins has already established that the plugin of
-    // that service asked for it): `transact` reads the service from the call
-    // stack, so the service is pushed as the caller for that one call.
+    // that service asked for it), BY ITS TWO NUMBERS: the service's and the
+    // method's, as the transaction holds them and the check read them, by
+    // `transact`'s entry for the supervisor alone (`addAction`). No name is
+    // handed to `transact`, and no service is pushed on the call stack.
     //
     // WHAT IS CHECKED HERE, whatever the caller did: the page's app is read
     // from the calling window's origin (never from a message; where the
@@ -2151,19 +2155,8 @@ export class Supervisor implements AppInterface {
                             let finished = false;
                             let asking = false;
                             try {
-                                for (const action of actions) {
-                                    this.context.stack.push(action.service, "client-plugin");
-                                    try {
-                                        this.call(
-                                            getCallArgs("transact", "plugin", "api", "add-action-to-transaction", [
-                                                action.method,
-                                                action.data,
-                                            ]),
-                                        );
-                                    } finally {
-                                        this.context.stack.pop();
-                                    }
-                                }
+                                // (Each by its two numbers, as it was checked: `addAction`. No name is handed to the plugin.)
+                                for (const action of actions) this.addAction(action);
                                 // The CHECKED evidence, piece by piece in its order, under the page's app's name: the
                                 // legacy plugin puts each claim after the key's own and each proof after the signature
                                 // (`add-evidence`). What leaves is compared with the same list (`whyNotSigned`).
@@ -2504,7 +2497,7 @@ export class Supervisor implements AppInterface {
 
                             // Make a *synchronous* call into the plugin. It can be fully synchronous since everything was
                             //   preloaded.
-                            // (A SEND AT THE BOTTOM OF AN UNWIND, `rolesSend`: the actions are added, each as its own service's.)
+                            // (A SEND AT THE BOTTOM OF AN UNWIND, `rolesSend`: the actions are added, each by its two numbers: `addAction`.)
                             if (this.roleCapture) this.roleCapture.actions = [];
                             const result = this.rolesSending ? this.rolesAdd(this.rolesSending) : this.call(args);
                             if (this.roleCapture) this.roleCapture.result = result;

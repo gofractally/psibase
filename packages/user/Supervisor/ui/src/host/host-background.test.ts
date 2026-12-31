@@ -12,6 +12,8 @@ import { REASON_MAX, TIMER_MAX_MS, WORDS_MAX, notInBackground } from "./backgrou
 import { type BackgroundStore, memoryBackground } from "./background-store";
 import type { HostCall, Outcome } from "./broker";
 import { type Channel, ClientHost, type HostDeps, type Payload, type SubmitRequest, type Submitted, pageThatAsked } from "./host";
+import { accountNumber, methodNumber } from "./transaction";
+import { spelt } from "../test/named";
 
 const CHAIN = "c0ffee";
 /** The host's clock at the start (ms). */
@@ -135,6 +137,28 @@ const ready = async (on: boolean | "never asked" = true, options: Parameters<typ
     return { ...h, p };
 };
 
+describe("AN ACTION'S NAMES ARE NUMBERED WHERE THE HOST READS THEM, once (host.ts `submit`; ./transaction.ts `numbered`)", () => {
+    const send = (service: string, method: string) => ({ actions: [{ service, method, data: "010203" }], evidence: null, evidence_by: null });
+    // THE FAULT: a name is kept and handed on (and something later compares text); or it is numbered another way than the tree's codec numbers it.
+    it("what is handed on to be signed holds each action by its two numbers: the service's, and the method's whatever capitals it was written with", async () => {
+        const h = await ready();
+        expect((await h.answerTo(h.callIn(h.p.channel, 8, "submit", send("ex", "setPrice")))).method).toBe("ok");
+        expect(h.submitted.map((s) => s.actions.map((a) => [a.service, a.method, [...a.data]]))).toEqual([[[accountNumber("ex"), methodNumber("setprice"), [1, 2, 3]]]]);
+    });
+    // THE FAULT: a name the codec numbers nothing by is numbered as something (0, a hash) and handed on; or it is refused in another place's words.
+    it("a name that is no account's, or no method's, is refused here in the host's words and nothing is handed on: for a page's send, and for one no page asked for (said as every refusal of such a one is)", async () => {
+        const h = await ready();
+        /** What the call was answered, and how many transactions were handed on by then. */
+        const answered = async (id: number) => [await h.answerTo(id), h.submitted.length];
+        // THE FAULT: the service's name is numbered as something, or the refusal is in other words.
+        expect(await answered(h.callIn(h.p.channel, 8, "submit", send("Not An App", "cancel")))).toEqual([{ method: "error", value: "host: the transaction cannot be packed: not an account: Not An App" }, 0]);
+        // THE FAULT: a text that is no method's name is numbered as something.
+        expect(await answered(h.callIn(h.p.channel, 9, "submit", send("ex", "no way")))).toEqual([{ method: "error", value: "host: the transaction cannot be packed: Invalid method name" }, 0]);
+        // THE FAULT: the refusal of a send no page asked for is said as a page's is, and a plugin cannot tell which it was.
+        expect(await answered(h.call("submit", send("Not An App", "cancel"), UNDER))).toEqual([no("the transaction cannot be packed: not an account: Not An App"), 0]);
+    });
+});
+
 describe("A TRANSACTION NO PAGE ASKED FOR: sent in the background only by the rule", () => {
     it("is signed when all holds: the switch is on for this account, a page of the app is open, the app's own plugin sent it with words, every action is the app's own", async () => {
         const h = await ready();
@@ -146,7 +170,8 @@ describe("A TRANSACTION NO PAGE ASKED FOR: sent in the background only by the ru
         expect(sent.channel).toBe(h.p.channel);
         expect(sent.background).toEqual({ words: WORDS });
         expect({ app: sent.app, origin: sent.origin, under: sent.under, confirm: sent.confirm }).toEqual({ app: "ex", origin: "ex", under: "ex", confirm: false });
-        expect(sent.actions.map((a) => [a.service, a.method, [...a.data]])).toEqual([["ex", "cancel", [1, 2, 3]], ["ex", "cancel", [1, 2, 3]]]);
+        // (Each action is its two numbers by now: read here by what they spell.)
+        expect(sent.actions.map((a) => [spelt(a).service, spelt(a).method, [...a.data]])).toEqual([["ex", "cancel", [1, 2, 3]], ["ex", "cancel", [1, 2, 3]]]);
     });
 
     it("says first what was always said of it, then which condition failed", () => {

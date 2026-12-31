@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { type Channel, type ClientHost, type Payload, type SubmitRequest, type Submitted, pageThatAsked, validApp } from "./host";
 import { type FromHost, type Port, type ToHost, remoteHost, serveHost } from "./remote";
+import { byNumber } from "../test/named";
 
 /** Two ends that deliver to each other in order, a turn later (as ports do). */
 const pair = () => {
@@ -55,7 +56,7 @@ const hello = (user: string, lock: string, chain = "c", token = "t"): Extract<To
 });
 /** A transaction for the page the host knows as `channel`. */
 const request = (channel: Channel): SubmitRequest => ({
-    actions: [{ service: channel.app, method: "m", data: new Uint8Array([1]) }],
+    actions: [byNumber({ service: channel.app, method: "m", data: new Uint8Array([1]) })],
     confirm: false,
     app: channel.app,
     origin: channel.app,

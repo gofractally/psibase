@@ -30,7 +30,7 @@ import { failure } from "./failure";
 import type { AppKeySaid } from "./app-keys";
 import { DOCK_APP } from "./origin";
 import { storedChecker } from "../stored-checker";
-import { accountNumber, packSignedTransaction, packTransaction } from "./transaction";
+import { accountNumber, numbered, packSignedTransaction, packTransaction, sentBy } from "./transaction";
 import * as psio from "../../../../../../external/psio/js/src/index";
 
 /** The service that holds the roots. */
@@ -154,7 +154,8 @@ const sendAlone = async (account: string, method: string, data: Uint8Array, door
     const claimBudget = signatureBudget(head.claimGasLimit, head.claimGasSetup, 1);
     if (claimBudget === null) throw new Error(failure("host", `${limitDoesNotCover(1)}: nothing was signed`));
     const transaction = packTransaction(
-        [{ sender: account, service: KEY_ROOTS, method, data }],
+        // (The three names this file holds itself, numbered once, here: ./transaction.ts `numbered`, `sentBy`.)
+        sentBy(account, [numbered({ service: KEY_ROOTS, method, data })]),
         { expiration: head.headTime + BigInt(HASH_SIGN_AHEAD_SECONDS), flags: 0, refBlockIndex: head.refBlockIndex, claimBudget },
         [{ verifier: checker, data: fromHex(key.der) }],
     );

@@ -7,11 +7,12 @@ import { describe, expect, it } from "vitest";
 import { WORDS_MAX } from "./background";
 import { type Claims, type ConsentStores, type Evidence, checkHostTransaction, checkSubmit } from "./consent";
 import { KEY_PLAIN, accountNumber, actionsOf, packPublishAppKey, packTransaction } from "./transaction";
+import { byNumber, named } from "../test/named";
 
 const n = (name: string) => accountNumber(name)!;
 type Act = { service: string; method: string; data: Uint8Array };
 const act = (service: string, method = "act", data: Uint8Array = Uint8Array.of(1, 2, 3)): Act => ({ service, method, data });
-const packed = (actions: Act[], user = "alice") => packTransaction(actions.map((a) => ({ sender: user, ...a })));
+const packed = (actions: Act[], user = "alice") => packTransaction(named(actions.map((a) => ({ sender: user, ...a }))));
 
 const WORDS = "cancel order 7 at its time";
 /** Who has the switch on, as `<user> <app>`. The default: alice, for ex. */
@@ -127,7 +128,7 @@ describe("BACKGROUND: the app's own transaction, with no page behind it, for an 
 });
 
 describe("the mark as each place that hands a transaction on carries it (`checkSubmit`)", () => {
-    const tx = { actions: cancel, confirm: false, under: "ex", opener: "ex" };
+    const tx = { actions: cancel.map(byNumber), confirm: false, under: "ex", opener: "ex" };
     it("with the mark: BACKGROUND; without it the same transaction is refused as before", async () => {
         const { stores } = world();
         expect((await checkSubmit({ ...tx, background: { words: WORDS } }, "ex", "alice", stores, "home")).branch).toBe("background");

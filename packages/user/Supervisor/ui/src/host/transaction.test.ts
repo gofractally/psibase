@@ -11,7 +11,7 @@ import { describe, expect, it } from "vitest";
 import { fromHex, toHex } from "./host";
 import fixture from "./transaction.fixture.json";
 import * as psio from "../../../../../../external/psio/js/src/index";
-import { accountNumber, actionsOf, claimsOf, madeOf, methodNumber, packSignedTransaction, packToSign, packTransaction, pushedOf, signedOf, transactionOfSigned } from "./transaction";
+import { accountNumber, actionsOf, claimsOf, madeOf, methodNumber, numbered, packSignedTransaction, packToSign, packTransaction, pushedOf, sentBy, signedOf, transactionOfSigned } from "./transaction";
 
 /** A transaction of the vector file, and the same in a signed transaction with one proof. */
 const ONE_PROOF = (
@@ -30,12 +30,48 @@ describe("a packed transaction", () => {
     });
     it("preserves tagged account and method IDs together in a packed signed transaction", () => {
         const action = { sender: "abcdefghijklmnopqrstuvwx", service: "tokens", method: "x".repeat(256), data: Uint8Array.of(7) };
-        const packed = packTransaction([action]);
+        const packed = packTransaction(sentBy(action.sender, [numbered(action)]));
         const signed = packSignedTransaction(packed, [Uint8Array.of(0xcc, 0xdd)]);
         const [read] = actionsOf(transactionOfSigned(signed));
         expect(read.sender).toBe(0xec95e34669983b00n);
         expect(read.method).toBe(0x826c8b9bc5af4750n);
         expect(packTransaction([read])).toEqual(packed);
+    });
+    // THE FAULT: a name is numbered another way than the chain's codec numbers it (a capital kept; a number of this host's own).
+    it("`numbered`, the one place that numbers an action's names: its two numbers by that codec, the method's whatever capitals it is written with, and its arguments as they are", () => {
+        const data = Uint8Array.of(7, 8);
+        expect(numbered({ service: "tokens", method: "setTokenConf", data })).toEqual({ service: accountNumber("tokens"), method: methodNumber("settokenconf"), data });
+    });
+    // THE FAULT: a text that is no name is numbered as something (0; a hash of the text; a sub-account) and goes on to be packed.
+    it("`numbered` refuses in words a service that is no account's literal name (a capital; a numbered sub-account; the `#` text of a number; none), and a method that is no name, or none", () => {
+        /** What numbering this action is refused with; "numbered": it was not refused. */
+        const refused = (service: string, method: string) => {
+            try {
+                return numbered({ service, method, data: new Uint8Array(0) }) && "numbered";
+            } catch (e) {
+                return (e as Error).message;
+            }
+        };
+        expect([refused("Tokens", "credit"), refused("tokens+255", "credit"), refused("#aaaaaaaaaaaaa", "credit"), refused("", "credit"), refused("tokens", "no way"), refused("tokens", "")]).toEqual([
+            "not an account: Tokens",
+            "not an account: tokens+255",
+            "not an account: #aaaaaaaaaaaaa",
+            "not an account: ",
+            "Invalid method name",
+            "Missing action method",
+        ]);
+    });
+    // THE FAULT: an action is given another sender than the one signer; or a signer that is no account goes on as 0.
+    it("`sentBy` gives every action the signer's one number, and refuses in words a signer that is no account", () => {
+        const actions = [numbered({ service: "tokens", method: "credit", data: Uint8Array.of(1) }), numbered({ service: "symbol", method: "buy", data: Uint8Array.of(2) })];
+        const refused = (() => {
+            try {
+                return sentBy("Not An Account", actions) && "sent";
+            } catch (e) {
+                return (e as Error).message;
+            }
+        })();
+        expect([sentBy("alice", actions), refused]).toEqual([actions.map((a) => ({ sender: accountNumber("alice"), ...a })), "not an account: Not An Account"]);
     });
     it("is refused when the bytes are not one: cut short past its last member, or a signed transaction", () => {
         const tx = fromHex(TX);

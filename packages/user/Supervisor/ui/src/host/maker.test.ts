@@ -36,7 +36,7 @@ describe.skipIf(!makerBuilt)("transaction-maker.wasm, through its loader", () =>
         for (const some of [[], claims.slice(0, 1), claims]) {
             const made = maker.toSign(PACKED_HEAD, actions, some, null);
             const packed = packTransaction(
-                named,
+                actions,
                 {
                     expiration: HEAD.headTime + BigInt(transactionBytes.HASH_SIGN_AHEAD_SECONDS),
                     flags: 0,
@@ -56,7 +56,7 @@ describe.skipIf(!makerBuilt)("transaction-maker.wasm, through its loader", () =>
         for (let n = 0; n < 3; ++n) {
             const tapos = sequencedTapos(HEAD, "alice", 1, memory);
             const made = maker.toSign(PACKED_HEAD, actions, claims.slice(0, 1), { kept });
-            const packed = packTransaction(named, { expiration: BigInt(tapos.sequence), flags: tapos.flags, refBlockIndex: tapos.refBlockIndex, claimBudget: tapos.claimBudget }, claims.slice(0, 1));
+            const packed = packTransaction(actions, { expiration: BigInt(tapos.sequence), flags: tapos.flags, refBlockIndex: tapos.refBlockIndex, claimBudget: tapos.claimBudget }, claims.slice(0, 1));
             expect(made).toEqual({ packed, id: sha256(packed), signedHash: signs(packed), sequence: Number(HEAD.headTime) + n });
             kept = made.sequence;
         }

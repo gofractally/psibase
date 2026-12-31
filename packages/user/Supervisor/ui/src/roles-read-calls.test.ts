@@ -18,6 +18,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { accountName, accountNumber } from "../../../../shared-ui/lib/account-codec.ts";
 import { ROLES_HOOK } from "./plugin/roles-host";
+import { spelt } from "./test/named";
 
 vi.mock("./plugin/plugin-loader", () => ({
     PluginLoader: class {
@@ -76,6 +77,8 @@ type Added = { sender: string; service: string; method: string };
 type Tries = "nothing" | "adds" | "pushes" | "others";
 /** The transaction plugin's functions that change what is sent, or send, besides `add-action-to-transaction` (packages/system/Transact/plugin/transact/wit/world.wit). */
 const WRITES: [string, string, unknown[]][] = [
+    // (The entry that is the supervisor's alone, called by a plugin: the action by its two numbers.)
+    ["supervisor", "add-action", [accountNumber("shop"), 1n, new Uint8Array([1])]],
     ["api", "add-signature", [{ checker: new Uint8Array(32).fill(0xc7), rawData: new Uint8Array([1]) }]],
     ["api", "add-evidence", [{ checker: new Uint8Array(32).fill(0xc7), rawData: new Uint8Array([1]) }, new Uint8Array([2])]],
     ["api", "set-propose-latch", ["team"]],
@@ -163,9 +166,15 @@ const made = (person: string, tries: Tries) => {
             return null;
         }),
         // (As the real one: the action is the CALLER's service's, the sender who is signed in; nobody is checked.)
+        // (And its entry for the supervisor alone, `supervisor.add-action`: the service and the method BY NUMBER, kept
+        // here by what the two numbers spell.)
         plugin("transact", "plugin", (intf, method, params) => {
             reached.push(`${intf}.${method}`);
             if (method === "add-action-to-transaction") open.push({ sender: person, service: callerNow() ?? "", method: params[0] as string });
+            if (intf === "supervisor" && method === "add-action") {
+                if (callerNow() !== "supervisor") throw new Error("add-action is the supervisor's alone");
+                open.push({ sender: person, ...spelt({ service: params[0] as bigint, method: params[1] as bigint }) });
+            }
             return method === "get-query-token" ? "a-token" : method === "graphql" ? "{}" : null;
         }),
         plugin(
@@ -297,7 +306,19 @@ describe("a call of the frame's own that only asks a plugin (the dock's `roles-r
             await h.supervisor.rolesSend(DOCK, person, "team", [action(person, "guild", "approve")]);
             expect(h.pushed).toEqual([[{ sender: person, service: "guild", method: "approve" }]]);
             expect(h.signed()).toBe(1);
+            // THE FAULT: the host adds by the entry a plugin's own call comes by (the method's name handed, the
+            // service pushed on the call stack). It adds BY THE TWO NUMBERS, through the supervisor's own entry, in
+            // each making of the call (the first is cut off for the vault).
+            expect([...new Set(h.reached.filter((r) => r.includes("add-action")))]).toEqual(["supervisor.add-action"]);
         });
+
+    // THE FAULT: a method's text the dock hands back that is no name is numbered as something (0; a hash of the text) and added.
+    // AND: the action before it, which has a name, is added and sent, and the refusal is said after.
+    it("a send with a method's text that is no name is refused whole, in words: nothing is added, signed or sent", async () => {
+        const h = made(READABLE, "nothing");
+        await expect(h.supervisor.rolesSend(DOCK, READABLE, "team", [action(READABLE, "guild", "approve"), action(READABLE, "guild", "no way")])).rejects.toThrow("roles: Invalid method name");
+        expect([h.pushed, h.reached, h.signed()]).toEqual([[], [], 0]);
+    });
 
     for (const [kind, person] of PEOPLE)
         it(`THE CONTROL, a page's own call: a call a page makes adds its action and it leaves as today, in a frame of its own and in the frame that asked for the dock a moment before (signed in under ${kind})`, async () => {

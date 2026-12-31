@@ -61,6 +61,7 @@ import { type PublishKind, Publications } from "./publications";
 import type { SubscribedStore } from "./subscribed";
 import { startWithRoom } from "./room";
 import { SITE_FILTERS, pluginMayHaveChanged } from "./site-changed";
+import { numbered } from "./transaction";
 import { compilePlugin, startPlugin } from "./wasm-module";
 
 // What a page is told. (The same shapes as common-lib's client-plugin.ts.)
@@ -289,7 +290,8 @@ export type Submitted = {
  */
 export const ASK_AGAIN = { times: 34, ms: 300 };
 
-export type TxAction = { service: string; method: string; /** packed arguments */ data: Uint8Array };
+/** An action of a client plugin's transaction: its service and its method BY THE NUMBERS THE CHAIN READS THEM BY, never by a name. */
+export type TxAction = { service: bigint; method: bigint; /** packed arguments */ data: Uint8Array };
 export type SubmitRequest = {
     actions: TxAction[];
     /** The user is asked first (the broker's decision). */
@@ -1912,11 +1914,20 @@ export class ClientHost {
                 const channel = background ? background.page : asked;
                 if (typeof channel === "string") return this.fail(id, failure("host", channel));
                 // The broker's own record: its bytes are hex text or a list of numbers.
-                const actions = (args.actions as { service: string; method: string; data: string | number[] }[]).map((a) => ({
-                    service: a.service,
-                    method: a.method,
-                    data: typeof a.data === "string" ? fromHex(a.data) : Uint8Array.from(a.data),
-                }));
+                // EACH SERVICE'S AND METHOD'S NAME IS NUMBERED HERE, ONCE, WHERE IT IS READ (./transaction.ts `numbered`,
+                // the one codec this host packs by): from here on an action is its two numbers, and nothing after
+                // this line turns a name. A name that gives no number is refused here, in the words the check
+                // refused it with. THESE LINES LEAVE when the broker hands this host its packed record, which holds
+                // the numbers themselves.
+                let actions: TxAction[];
+                try {
+                    actions = (args.actions as { service: string; method: string; data: string | number[] }[]).map((a) =>
+                        numbered({ service: a.service, method: a.method, data: typeof a.data === "string" ? fromHex(a.data) : Uint8Array.from(a.data) }),
+                    );
+                } catch (e) {
+                    const why = failure("host", `the transaction cannot be packed: ${(e as Error).message}`);
+                    return this.fail(id, background ? notInBackground(why) : why);
+                }
                 // HOW MANY ACTIONS THE BROKER HANDED OVER, before this host adds its own (the publication suffix, below).
                 // The host adds AFTER them and nowhere else, so place i of the broker's list is place i of the transaction
                 // that is pushed: the places the broker names (`Submit.own`) need no shifting (./answers.ts `ownAnswers`).

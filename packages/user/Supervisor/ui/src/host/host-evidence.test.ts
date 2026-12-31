@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 import { accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import type { HostCall } from "./broker";
 import { type Channel, ClientHost, type HostDeps, type SubmitRequest } from "./host";
+import { spelt } from "../test/named";
 
 const turns = () => new Promise((r) => setTimeout(r, 5));
 /**
@@ -307,7 +308,8 @@ describe("a transaction several apps' plugins built (`submit` with the broker's 
         expect((await h.answerTo(id))?.method).toBe("ok");
         expect(h.submitted).toHaveLength(1);
         expect(h.submitted[0].joined).toEqual(joined);
-        expect(h.submitted[0].actions.map((a) => `${a.service}.${a.method}`)).toEqual(["bridge.receive", "tokens.transfer"]);
+        // (Each action is its two numbers by now: read here by what they spell.)
+        expect(h.submitted[0].actions.map((a) => `${spelt(a).service}.${spelt(a).method}`)).toEqual(["bridge.receive", "tokens.transfer"]);
         // `standing` as `once`: the wallet's plugin's word, from its own kept row; the host has no record to look in.
         const kept = [{ service: "tokens", how: "standing" }];
         expect((await h.answerTo(h.call("submit", OWN, receive, { joined: kept })))?.method).toBe("ok");

@@ -5,10 +5,11 @@ import { readFileSync } from "node:fs";
 
 import { describe, expect, it } from "vitest";
 
-import { type Claims, type ConsentStores, DENIED, DENIED_PREFIX, type OwnKeys, FRONT, JOINABLE_GUARDED, checkHostTransaction, checkSubmit, denied, ownerOf, publicationSuffix, publicationSuffixOf, sameActions } from "./consent";
+import { type Claims, type ConsentStores, DENIED, DENIED_PREFIX, type OwnKeys, FRONT, JOINABLE_GUARDED, checkHostTransaction, checkSubmit, denied, ownerOf, publicationSuffix, sameActions } from "./consent";
 import { fromHex } from "./host";
 import writeIf from "./set-app-path-if.vectors.json";
 import { KEY_EXTENDED, KEY_PLAIN, accountNumber, actionsOf, packSetRoots, packPublishAccount, packPublishAppKey, packSetAppPath, packSetAppPathIf, packSignedTransaction, packTransaction, setAppPathIfOf, setAppPathOf } from "./transaction";
+import { byNumber, named } from "../test/named";
 
 const n = (name: string) => accountNumber(name)!;
 type Act = { sender?: string; service: string; method: string; data: Uint8Array };
@@ -61,7 +62,7 @@ const claims = (_actions: Act[], change: Partial<Claims> = {}): Claims => ({
     confirm: false,
     ...change,
 });
-const packed = (actions: Act[], user = "alice") => packTransaction(actions.map((a) => ({ sender: user, ...a })));
+const packed = (actions: Act[], user = "alice") => packTransaction(named(actions.map((a) => ({ sender: user, ...a }))));
 const check = async (actions: Act[], change: Partial<Claims> = {}, options: Parameters<typeof world>[0] = {}) => {
     const { stores } = await world(options);
     const result = await checkHostTransaction(packed(actions), claims(actions, change), stores);
@@ -88,7 +89,7 @@ describe("OWN: a page's own app's actions, unasked", () => {
         expect(await check([act("shop")], {}, { entered: {} })).toMatch(/^not-signed-in/);
     });
     it("refused: an action whose sender is not the user (from the bytes), nobody signed in, a page that is no app", async () => {
-        const mixed = packTransaction([{ sender: "alice", ...act("shop") }, { sender: "bob", ...act("shop") }]);
+        const mixed = packTransaction(named([{ sender: "alice", ...act("shop") }, { sender: "bob", ...act("shop") }]));
         const { stores } = await world();
         const r = await checkHostTransaction(mixed, claims([act("shop"), act("shop")]), stores);
         expect(!r.ok && r.why).toMatch(/sent by another account is not signed as alice/);
@@ -427,7 +428,7 @@ describe("JOINED: a transaction several apps' plugins built, each other app's pl
     });
     it("an action sent by another account is not signed, joined or not", async () => {
         const { stores } = await world();
-        const result = await checkHostTransaction(packTransaction([{ sender: "alice", ...both[0] }, { sender: "bob", ...both[1] }]), claims(both, { joined: once }), stores);
+        const result = await checkHostTransaction(packTransaction(named([{ sender: "alice", ...both[0] }, { sender: "bob", ...both[1] }])), claims(both, { joined: once }), stores);
         expect(result).toEqual({ ok: false, why: "an action sent by another account is not signed as alice" });
     });
     it("what was handed in is copied first: changing the list afterwards changes nothing", async () => {
@@ -538,11 +539,27 @@ describe("THE PUBLICATION SUFFIX: the user's keys, published by the host at the 
             expect(asked.filter((a) => a.startsWith("ownKeys"))).toEqual([]);
         }
     });
-    it("the walk by NAMES (the supervisor's, before its rounds) is the walk by numbers", () => {
-        const lists: Act[][] = [own, [...own, pubKey()], [...own, pubAccount(), pubKey()], [pubKey(), ...own], [...own, act("key-roots", "removeAppKey")], [act("shop", "publishAppKey")], [pubAccount()]];
-        for (const list of lists) for (const page of ["shop", "key-roots"]) expect(publicationSuffixOf(list, page)).toBe(publicationSuffix(actionsOf(packed(list)), page));
-        expect(publicationSuffixOf([...own, pubAccount(), pubKey()], "shop")).toBe(2);
-        expect(publicationSuffixOf([...own, { service: "Key-Roots", method: "publishAppKey" }], "shop")).toBe(0);
+    it("ONE WALK, over the actions' numbers: as a transaction that is handed on holds them (the supervisor's, before its rounds) and as the bytes have them", () => {
+        // Each list with how many of its last actions are a publication's, for a page of shop.
+        const lists: [Act[], number][] = [
+            [own, 0],
+            [[...own, pubKey()], 1],
+            [[...own, pubAccount(), pubKey()], 2],
+            [[pubKey(), ...own], 0],
+            [[...own, act("key-roots", "removeAppKey")], 0],
+            [[act("shop", "publishAppKey")], 0],
+            [[pubAccount()], 1],
+        ];
+        for (const [list, count] of lists) {
+            const held = list.map(byNumber);
+            const read = actionsOf(packed(list));
+            expect([publicationSuffix(held, "shop"), publicationSuffix(read, "shop")], JSON.stringify(list.map((a) => `${a.service}.${a.method}`))).toEqual([count, count]);
+            // (A page of the directory itself has no suffix: its own actions are its own.)
+            expect([publicationSuffix(held, "key-roots"), publicationSuffix(read, "key-roots")]).toEqual([0, 0]);
+        }
+        // A NAME THAT IS THE DIRECTORY'S BUT FOR A CAPITAL is no account's: it is refused where a name is numbered, so
+        // no number of it reaches the walk.
+        expect(() => byNumber({ service: "Key-Roots", method: "publishAppKey", data: new Uint8Array(0) })).toThrow("not an account: Key-Roots");
     });
     it("the vault is asked once, for the user and the page's app, and only when there is a suffix", async () => {
         const first = await world();
@@ -642,7 +659,7 @@ describe("THE PUBLICATION SUFFIX: the user's keys, published by the host at the 
         expect(await check([...own, pubRoots(), pubAccount()])).toBe("own");
         expect(await check([...own, pubRoots(), pubKey()])).toBe("own");
         expect(await check([...own, pubRoots(), pubAccount(), pubKey("shop", KEY_EXTENDED)])).toBe("own");
-        expect(publicationSuffixOf([...own, pubRoots(), pubAccount(), pubKey()], "shop")).toBe(3);
+        expect(publicationSuffix([...own, pubRoots(), pubAccount(), pubKey()].map(byNumber), "shop")).toBe(3);
         // What was checked is the whole list, the roots too.
         const actions = [...own, pubRoots(), pubAccount()];
         const { stores, asked } = await world();
@@ -709,7 +726,7 @@ describe("THE PUBLICATION SUFFIX: the user's keys, published by the host at the 
         const his = [...own, pubRoots("bob")];
         expect((await checkHostTransaction(packed(his, "bob"), claims(his, { user: "bob" }), (await world({ entered: { shop: "bob" } })).stores)).ok).toBe(true);
         // alice's transaction where the `set` alone is SENT BY bob: no action of another sender is signed, the suffix's either.
-        const mixed = packTransaction([{ sender: "alice", ...own[0] }, { sender: "bob", ...pubRoots("bob") }]);
+        const mixed = packTransaction(named([{ sender: "alice", ...own[0] }, { sender: "bob", ...pubRoots("bob") }]));
         const said = await checkHostTransaction(mixed, claims(his), (await world()).stores);
         expect(said.ok ? "signed" : said.why).toMatch(/an action sent by another account is not signed as alice/);
         // A vault that answers for nobody but its own account (the host's: host.ts, frame.ts, supervisor.ts) refuses it too.
@@ -772,7 +789,7 @@ describe("THE PUBLICATION SUFFIX: the user's keys, published by the host at the 
     it("refused as ever: the page's app is entered as another account, and an action sent by another", async () => {
         expect(await check([...own, pubKey()], {}, { entered: { shop: "bob" } })).toMatch(/^not-signed-in: shop is not entered as alice/);
         const { stores } = await world();
-        const result = await checkHostTransaction(packTransaction([{ sender: "alice", ...own[0] }, { sender: "bob", ...pubKey("shop", KEY_PLAIN, "bob") }]), claims(own), stores);
+        const result = await checkHostTransaction(packTransaction(named([{ sender: "alice", ...own[0] }, { sender: "bob", ...pubKey("shop", KEY_PLAIN, "bob") }])), claims(own), stores);
         expect(result).toEqual({ ok: false, why: "an action sent by another account is not signed as alice" });
     });
 });
@@ -784,7 +801,7 @@ describe("nothing is added after the check", () => {
         const result = await checkHostTransaction(packed(actions), claims(actions), stores);
         if (!result.ok) throw new Error(result.why);
         const tapos = { expiration: 1_800_000_000n, flags: 0, refBlockIndex: 3, claimBudget: 0x2000 };
-        const signedAs = (list: Act[], user = "alice") => packTransaction(list.map((a) => ({ sender: user, ...a })), tapos);
+        const signedAs = (list: Act[], user = "alice") => packTransaction(named(list.map((a) => ({ sender: user, ...a }))), tapos);
         // The same actions with the signer's tapos: the one that was checked.
         expect(sameActions(signedAs(actions), result.checked)).toBe(true);
         // Two of other services appended, one appended, one prepended, one missing, two swapped.
@@ -806,15 +823,16 @@ describe("nothing is added after the check", () => {
 describe("the check as each place that hands a transaction on makes it (`checkSubmit`)", () => {
     it("packs what the host was given, with the user as every sender, and rejects with a failure's text", async () => {
         const { stores } = await world();
-        const tx = { actions: [act("shop")], confirm: false, under: undefined, opener: "shop" };
+        const tx = { actions: [act("shop")].map(byNumber), confirm: false, under: undefined, opener: "shop" };
         const checked = await checkSubmit(tx, "shop", "alice", stores);
         expect(checked.branch).toBe("own");
         expect(checked.actions.every((a) => a.sender === n("alice"))).toBe(true);
-        await expect(checkSubmit({ ...tx, actions: [act("tokens")] }, "shop", "alice", stores)).rejects.toThrow(/^host: an action of another service/);
+        await expect(checkSubmit({ ...tx, actions: [act("tokens")].map(byNumber) }, "shop", "alice", stores)).rejects.toThrow(/^host: an action of another service/);
         await expect(checkSubmit({ ...tx, confirm: true }, "shop", "alice", stores)).rejects.toThrow(/^declined: /);
-        await expect(checkSubmit({ ...tx, actions: [act("Not An App")] }, "shop", "alice", stores)).rejects.toThrow(/^host: the transaction cannot be packed/);
+        // (The actions are numbers here, and the signer is the one name left to number: one that is no account's is said so.)
+        await expect(checkSubmit(tx, "shop", "Not An App", stores)).rejects.toThrow(/^host: the transaction cannot be packed: not an account: Not An App$/);
         // Two of other services in front, handed on with a count of them: judged as any action is.
-        const led = { ...tx, actions: [...lead(), act("shop")], fuel: 2 };
+        const led = { ...tx, actions: [...lead(), act("shop")].map(byNumber), fuel: 2 };
         await expect(checkSubmit(led, "shop", "alice", stores)).rejects.toThrow(/^host: an action of another service is not signed for a page of shop unasked$/);
     });
 });

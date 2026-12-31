@@ -11,7 +11,8 @@ import { isDockBackgroundRequest } from "./background-dock";
 import { idbBackground } from "./background-store";
 import type { Channel, SubmitRequest } from "./host";
 import { fakeIndexedDb } from "./idb-fake";
-import { actionsOf, packTransaction } from "./transaction";
+import { actionsOf, packTransaction, sentBy } from "./transaction";
+import { byNumber } from "../test/named";
 
 type Seen = { deps: { submit(request: SubmitRequest): Promise<unknown>; user: string }; attached: Channel[]; answered: [Channel, number, string][] };
 const hosts = vi.hoisted(() => ({ made: [] as unknown[] }));
@@ -133,7 +134,7 @@ const answerTo = (channel: string, id: number, nth = 1) =>
 /** The host of the channel, as the frame made it (the one whose pages include it). */
 const hostOf = (channel: Channel) => made().find((h) => h.attached.includes(channel))!;
 const background = (channel: Channel, more: Partial<SubmitRequest> = {}): SubmitRequest => ({
-    actions: [{ service: "ex", method: "cancel", data: new Uint8Array([1, 2, 3]) }],
+    actions: [byNumber({ service: "ex", method: "cancel", data: new Uint8Array([1, 2, 3]) })],
     confirm: false,
     app: "ex",
     origin: "ex",
@@ -225,7 +226,7 @@ describe("THE FRAME'S OWN CHECK of a transaction sent in the background, where t
         const plugin = await opened(DOCK, dock.window, "dock/chat", { view: "chat" });
         await switches.set(CHAIN, "alice", "chat", true, REASON);
         const before = submits.length;
-        const chat = { app: "chat", origin: "chat", under: "chat", actions: [{ service: "chat", method: "send", data: new Uint8Array([1]) }] };
+        const chat = { app: "chat", origin: "chat", under: "chat", actions: [byNumber({ service: "chat", method: "send", data: new Uint8Array([1]) })] };
         await expect(hostOf(plugin).deps.submit(background(plugin, chat))).rejects.toThrow("host: no page asked for this transaction: no page of chat is open");
         expect(submits).toHaveLength(before);
         // The same transaction through a page of chat is signed.
@@ -264,7 +265,7 @@ describe("THE FRAME'S OWN CHECK of a transaction sent in the background, where t
 
     it("REFUSED WHILE A ROLE IS IN USE, also through a page that is still the person's (the role's own sign-in service's)", async () => {
         const page = await opened(DOCK, dock.window, "guild:1:main", { view: "guild" });
-        const guild = { app: "guild", origin: "guild", under: "guild", actions: [{ service: "guild", method: "tally", data: new Uint8Array([1]) }] };
+        const guild = { app: "guild", origin: "guild", under: "guild", actions: [byNumber({ service: "guild", method: "tally", data: new Uint8Array([1]) })] };
         await switches.set(CHAIN, "alice", "guild", true, REASON);
         const before = submits.length;
         await hostOf(page).deps.submit(background(page, guild));
@@ -288,7 +289,7 @@ describe("THE FRAME'S OWN CHECK of a transaction sent in the background, where t
     it("a page's own transaction through that channel is as it was: no mark, no switch read", async () => {
         const page = await opened(DOCK, dock.window, "notes:1:main", { view: "notes" });
         const before = submits.length;
-        await hostOf(page).deps.submit({ actions: [{ service: "notes", method: "save", data: new Uint8Array([1]) }], confirm: false, app: "notes", origin: "notes", under: undefined, channel: page });
+        await hostOf(page).deps.submit({ actions: [byNumber({ service: "notes", method: "save", data: new Uint8Array([1]) })], confirm: false, app: "notes", origin: "notes", under: undefined, channel: page });
         expect(submits).toHaveLength(before + 1);
         expect("background" in submits.at(-1)!.transaction).toBe(false);
     });
@@ -296,7 +297,7 @@ describe("THE FRAME'S OWN CHECK of a transaction sent in the background, where t
     // (Not about the background: this file's frame is the one that reaches `sign`, so what `sign` hands the host is held here.)
     it("WHAT THE KEY STORE'S SIDE READ of the actions' answers is handed to the host that asked, with the block; said by nobody, it is not there", async () => {
         const page = await opened(DOCK, dock.window, "notes:2:main", { view: "notes" });
-        const own = (): SubmitRequest => ({ actions: [{ service: "notes", method: "save", data: new Uint8Array([1]) }], confirm: false, app: "notes", origin: "notes", under: undefined, channel: page });
+        const own = (): SubmitRequest => ({ actions: [byNumber({ service: "notes", method: "save", data: new Uint8Array([1]) })], confirm: false, app: "notes", origin: "notes", under: undefined, channel: page });
         expect(await hostOf(page).deps.submit(own())).toEqual({ id: "", block: 5, floor: 5 });
         keyStoreSays.answers = [Uint8Array.of(7, 0, 0, 0), new Uint8Array(0)];
         try {
@@ -310,9 +311,9 @@ describe("THE FRAME'S OWN CHECK of a transaction sent in the background, where t
     // THE FAULT: the door's answer is dropped at the frame, and a role's send is handed to the dock held to nothing.
     it("THE DOOR'S ANSWER GOES WITH THE TRANSACTION to where it is handed on: the checked actions, as the person's", async () => {
         const page = await opened(DOCK, dock.window, "notes:3:main", { view: "notes" });
-        const save = { service: "notes", method: "save", data: new Uint8Array([1]) };
+        const save = byNumber({ service: "notes", method: "save", data: new Uint8Array([1]) });
         await hostOf(page).deps.submit({ actions: [save], confirm: false, app: "notes", origin: "notes", under: undefined, channel: page });
-        expect(submits.at(-1)!.checked).toMatchObject({ branch: "own", actions: actionsOf(packTransaction([{ sender: "alice", ...save }])) });
+        expect(submits.at(-1)!.checked).toMatchObject({ branch: "own", actions: actionsOf(packTransaction(sentBy("alice", [save]))) });
     });
 
     // (A page adds another app's action with nobody's word: the broker then says the person is to be asked, and the door refuses.)
@@ -327,9 +328,9 @@ describe("THE FRAME'S OWN CHECK of a transaction sent in the background, where t
         try {
             // (Opened while the role is in use: its plugin is told the role from its start.)
             const page = await opened(DOCK, dock.window, "notes:4:main", { view: "notes" });
-            const save = { service: "notes", method: "save", data: new Uint8Array([1]) };
+            const save = byNumber({ service: "notes", method: "save", data: new Uint8Array([1]) });
             const own = (): SubmitRequest => ({ actions: [save], confirm: false, app: "notes", origin: "notes", under: undefined, channel: page });
-            const unasked = (): SubmitRequest => ({ ...own(), actions: [save, { service: "tokens", method: "credit", data: new Uint8Array([2]) }], confirm: true });
+            const unasked = (): SubmitRequest => ({ ...own(), actions: [save, byNumber({ service: "tokens", method: "credit", data: new Uint8Array([2]) })], confirm: true });
             const before = submits.length;
             // In a role indeed: the page's own send is handed on as told the role.
             await hostOf(page).deps.submit(own());

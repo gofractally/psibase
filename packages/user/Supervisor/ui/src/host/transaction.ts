@@ -10,7 +10,7 @@
 // bytes that are not exactly one such record are an error, never a part.
 import { accountNumber as encodeAccount } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import * as psio from "../../../../../../external/psio/js/src/index";
-import { actionMethod } from "../method-number";
+import { actionMethod, methodNumber } from "../method-number";
 
 const { record, list, optional, nested, variant } = psio;
 const { bytes, fixedBytes, utf8, u8, u16, u32, u64, i64 } = psio;
@@ -53,35 +53,50 @@ const KNOWN_FLAGS = 1 | 2;
 export const accountNumber = (name: string): bigint | undefined => encodeAccount(name) || undefined;
 
 /** A method's name as its number (the chain's MethodNumber). */
-export { methodNumber } from "../method-number";
+export { methodNumber };
+
+/** An account's literal name as its number; thrown (`not an account: <name>`) where it is none. */
+const numberOf = (name: string): bigint => {
+    const n = accountNumber(name);
+    if (n === undefined) throw new Error(`not an account: ${name}`);
+    return n;
+};
 
 /**
- * The packed `Transaction` of these actions. The header and the claims are
- * the signer's to fill (the key store's, later the vault's); a check made
- * before they are known packs none, and the check reads neither. Throws on
- * flags the chain refuses, and on a claim whose verifier is not the 32 bytes
- * of a hash.
+ * An action's service and method GIVEN BY NAME, as the numbers the chain reads them by: THE ONE PLACE OF THIS HOST
+ * THAT NUMBERS AN ACTION'S NAMES, by the tree's one codec (`accountNumber` above; ../method-number.ts
+ * `actionMethod`). Whoever holds an action by name (the dock's wire, this origin's own two senders) comes here once;
+ * from then on the action is its numbers. Throws `not an account: <name>` on a service that is no account's literal
+ * name, and the method codec's words on a method that is none.
+ */
+export const numbered = (a: { service: string; method: string; data: Uint8Array }): { service: bigint; method: bigint; data: Uint8Array } => ({
+    service: numberOf(a.service),
+    method: actionMethod(a.method),
+    data: a.data,
+});
+
+/** These actions as `sender` sends them: the sender's NAME is numbered here, once for the list. Throws `not an account: <name>` where it is none. */
+export const sentBy = (sender: string, actions: readonly { service: bigint; method: bigint; data: Uint8Array }[]): PackedAction[] => {
+    const number = numberOf(sender);
+    return actions.map((a) => ({ sender: number, service: a.service, method: a.method, data: a.data }));
+};
+
+/**
+ * The packed `Transaction` of these actions, EACH BY ITS NUMBERS: no name is numbered here (`numbered`, `sentBy`).
+ * The header and the claims are the signer's to fill (the key store's, later the vault's); a check made before they
+ * are known packs none, and the check reads neither. Throws on a method that is none (0, or a number no method
+ * has), on flags the chain refuses, and on a claim whose verifier is not the 32 bytes of a hash.
  */
 export const packTransaction = (
-    actions: { sender: string | bigint; service: string | bigint; method: string | bigint; data: Uint8Array }[],
+    actions: readonly PackedAction[],
     tapos: Tapos = { expiration: 0n, flags: 0, refBlockIndex: 0, claimBudget: 0 },
     claims: PackedClaim[] = [],
 ): Uint8Array => {
-    const number = (account: string | bigint) => {
-        const n = typeof account === "bigint" ? account : accountNumber(account);
-        if (n === undefined) throw new Error(`not an account: ${account}`);
-        return n;
-    };
     if (tapos.flags & ~KNOWN_FLAGS) throw new Error("flags with a bit the chain refuses");
     if (claims.some((c) => !(c.verifier instanceof Uint8Array) || c.verifier.length !== HASH_BYTES)) throw new Error("a claim's verifier is the 32 bytes of its code's hash");
     return Transaction.encodeChecked({
         tapos,
-        actions: actions.map((a) => ({
-            sender: number(a.sender),
-            service: number(a.service),
-            method: actionMethod(a.method),
-            rawData: a.data,
-        })),
+        actions: actions.map((a) => ({ sender: a.sender, service: a.service, method: actionMethod(a.method), rawData: a.data })),
         claims: claims.map((c) => ({ verifier: c.verifier, rawData: c.data })),
     });
 };
@@ -330,6 +345,15 @@ const PublishAppKeyArgs = record(PUBLISH_APP_KEY, { app: account, kind: u8, key:
  */
 export const SET_ROOTS = "set";
 export const ROOTS_SUITE = 1;
+/**
+ * `key-roots` and the three methods of a publication AS THE CHAIN READS THEM: each of the names above numbered once,
+ * here, when this module loads (a name that gave no number stops it loading). What adds a publication
+ * (./publications.ts) and what finds one (./consent.ts) hold these numbers, and compare no name.
+ */
+export const KEY_ROOTS_NUMBER = numberOf(KEY_ROOTS_APP);
+export const SET_ROOTS_METHOD = actionMethod(SET_ROOTS);
+export const PUBLISH_ACCOUNT_METHOD = actionMethod(PUBLISH_ACCOUNT);
+export const PUBLISH_APP_KEY_METHOD = actionMethod(PUBLISH_APP_KEY);
 const SetRootsArgs = record(SET_ROOTS, { expectVersion: u32, suite: u8, encRoot: bytes, sigRoot: bytes });
 export const packSetRoots = (enc: Uint8Array, sig: Uint8Array): Uint8Array => SetRootsArgs.encodeChecked({ expectVersion: 0, suite: ROOTS_SUITE, encRoot: enc, sigRoot: sig });
 /** `publishAccount`'s arguments for a first-contact key (65 bytes). */

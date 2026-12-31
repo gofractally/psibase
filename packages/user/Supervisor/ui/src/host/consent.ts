@@ -249,7 +249,7 @@ import type { OwnKeys } from "./app-keys";
 import { WORDS_MAX, notTold, switchOff, wordsFault } from "./background";
 import { type NotEntered, failure, markNotEntered } from "./failure";
 import { isShell } from "./shell";
-import { KEY_EXTENDED, KEY_PLAIN, KEY_ROOTS_APP, PUBLISH_ACCOUNT, PUBLISH_APP_KEY, SET_ROOTS, packPublishAccount, packPublishAppKey, packSetRoots, type PackedAction, type PackedClaim, accountNumber, actionsOf, claimsOf, methodNumber, packTransaction, setAppPathIfOf, setAppPathOf, signedOf } from "./transaction";
+import { KEY_EXTENDED, KEY_PLAIN, KEY_ROOTS_APP, KEY_ROOTS_NUMBER, PUBLISH_ACCOUNT_METHOD, PUBLISH_APP_KEY_METHOD, SET_ROOTS_METHOD, packPublishAccount, packPublishAppKey, packSetRoots, type PackedAction, type PackedClaim, accountNumber, actionsOf, claimsOf, methodNumber, packTransaction, sentBy, setAppPathIfOf, setAppPathOf, signedOf } from "./transaction";
 
 /**
  * One piece of evidence as the broker hands it on (`Submit.evidence`,
@@ -572,25 +572,21 @@ const ownerNumber = (service: bigint) => FRONT_NUMBERS.get(service) ?? service;
 // The branches below read `rest`, which has neither the prefix nor the suffix: each keeps its rule as it was.
 // Refused with a suffix: nothing else in the transaction; `confirm` (refused for everything).
 // A page of `key-roots` itself has no suffix: its own actions are its own (OWN), whole.
-const KEY_ROOTS_NUMBER = accountNumber(KEY_ROOTS_APP)!;
 const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((byte, i) => byte === b[i]);
 const KEY_HEX = /^(?:[0-9a-f]{2})+$/;
 const keyBytes = (hex: string | undefined, length: number): Uint8Array | undefined =>
     typeof hex === "string" && hex.length === length * 2 && KEY_HEX.test(hex) ? Uint8Array.from(hex.match(/../g)!, (b) => parseInt(b, 16)) : undefined;
+/** The methods a publication suffix has, by their numbers, IN THE ORDER THEY COME; each at most once. Nothing is added here without the rule above being written again. */
+const SUFFIX_ORDER: readonly bigint[] = [SET_ROOTS_METHOD, PUBLISH_ACCOUNT_METHOD, PUBLISH_APP_KEY_METHOD];
 /**
- * The same question of a transaction as it is handed on, by NAMES (./supervisor.ts, before its rounds): answered by
- * the one walk below, so that who asks the vault and who checks never read a suffix differently.
+ * How many actions at the end of `actions` are a publication's, for a page of `page`. From the actions' numbers
+ * alone: as the check reads them from the bytes, and as a transaction that is handed on holds them (./supervisor.ts,
+ * before its rounds). The one walk, so that who asks the vault and who checks never read a suffix differently.
  */
-export const publicationSuffixOf = (actions: readonly { service: string; method: string }[], page: string): number =>
-    publicationSuffix(actions.map((a) => ({ service: accountNumber(a.service), method: methodNumber(a.method) })) as unknown as PackedAction[], page);
-/** The methods a publication suffix has, IN THE ORDER THEY COME; each at most once. Nothing is added here without the rule above being written again. */
-const SUFFIX_ORDER = [SET_ROOTS, PUBLISH_ACCOUNT, PUBLISH_APP_KEY] as const;
-/** How many actions at the end of `actions` are a publication's, for a page of `page`. From the bytes alone. */
-export const publicationSuffix = (actions: PackedAction[], page: string): number => {
+export const publicationSuffix = (actions: readonly { service: bigint; method: bigint }[], page: string): number => {
     if (page === KEY_ROOTS_APP) return 0;
-    const methods = SUFFIX_ORDER.map(methodNumber);
     let count = 0;
-    while (count < actions.length && actions[actions.length - 1 - count].service === KEY_ROOTS_NUMBER && methods.includes(actions[actions.length - 1 - count].method)) ++count;
+    while (count < actions.length && actions[actions.length - 1 - count].service === KEY_ROOTS_NUMBER && SUFFIX_ORDER.includes(actions[actions.length - 1 - count].method)) ++count;
     return count;
 };
 /** The pinned shape of a publication suffix; a sentence if it does not conform. `own`: the vault's answer. */
@@ -602,9 +598,9 @@ const publicationShape = (suffix: PackedAction[], page: string, own: OwnKeys | u
     if (!own || own.unsaid !== undefined) return "your vault could not say your keys on this device";
     const app = accountNumber(page);
     if (app === undefined) return "the page that asked is not an app's";
-    const roots = suffix.filter((a) => a.method === methodNumber(SET_ROOTS));
-    const account = suffix.filter((a) => a.method === methodNumber(PUBLISH_ACCOUNT));
-    const key = suffix.filter((a) => a.method === methodNumber(PUBLISH_APP_KEY));
+    const roots = suffix.filter((a) => a.method === SET_ROOTS_METHOD);
+    const account = suffix.filter((a) => a.method === PUBLISH_ACCOUNT_METHOD);
+    const key = suffix.filter((a) => a.method === PUBLISH_APP_KEY_METHOD);
     if (roots.length > 1 || account.length > 1 || key.length > 1) return "a publication names a key once";
     // (Each at most once, so the order is one comparison: the suffix is what is there of the three, in their order,
     // AND NOTHING ELSE: an action that is none of the three is not passed over, whatever found it.)
@@ -1045,7 +1041,8 @@ export const sameSigned = (signed: Uint8Array, checked: Checked, made: readonly 
  * beside its sentence.
  */
 export type HostTransaction = {
-    actions: { service: string; method: string; data: Uint8Array }[];
+    /** Each action's service and method BY THEIR NUMBERS, as the chain reads them: what is packed is these, and no name is numbered on the way to the check. */
+    actions: { service: bigint; method: bigint; data: Uint8Array }[];
     /** The broker's words: see `Claims`. */
     confirm: boolean;
     under: string | undefined;
@@ -1067,7 +1064,8 @@ export type HostTransaction = {
 export const checkSubmit = async (request: HostTransaction, page: string, user: string, stores: ConsentStores, shell?: string) => {
     let packed: Uint8Array;
     try {
-        packed = packTransaction(request.actions.map((a) => ({ sender: user, ...a })));
+        // (The one name numbered here is the signer's, once for the list: `sentBy`.)
+        packed = packTransaction(sentBy(user, request.actions));
     } catch (e) {
         throw new Error(failure("host", `the transaction cannot be packed: ${(e as Error).message}`));
     }

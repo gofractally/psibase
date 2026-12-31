@@ -13,6 +13,7 @@ import { type Channel, ClientHost, type HostDeps, type Payload, UNKNOWN_METHOD }
 import { type FromHost, type ToHost, memoryPorts, serveHost } from "./remote";
 import { isShell, viewOf } from "./shell";
 import { packTransaction } from "./transaction";
+import { named } from "../test/named";
 
 describe("which app a channel is the view of", () => {
     it("is the origin's own app, with no mark, when the page names none: every page, one of the reserved name `cli` too", () => {
@@ -39,7 +40,7 @@ describe("which app a channel is the view of", () => {
 });
 
 const act = (service: string, method = "act") => ({ service, method, data: Uint8Array.of(1, 2, 3) });
-const packed = (actions: ReturnType<typeof act>[], user = "alice") => packTransaction(actions.map((a) => ({ sender: user, ...a })));
+const packed = (actions: ReturnType<typeof act>[], user = "alice") => packTransaction(named(actions.map((a) => ({ sender: user, ...a }))));
 const stores = (entered: Record<string, string | undefined>, asked: string[] = []): ConsentStores => ({
     enteredAs: async (app) => (asked.push(app), entered[app]),
     verifiers: async () => ["verify-x"],

@@ -8,8 +8,14 @@ import type { AppKeyRequest, AppKeySaid } from "./app-keys";
 import type { HostCall } from "./broker";
 import { type Channel, ClientHost, type HostDeps, type SubmitRequest } from "./host";
 import { MARKS_TABLE, MARK_FOR_MS, MAX_ACTIONS, NO_VAULT, OTHER_KIND, OTHER_PASSKEY, PENDING, PUBLISHED, REMOVED, ROOTS_MARK_KEY, UNREAD_FOR_MS, appOfMarkKey, chainRefused, isOtherMark, isRemovedMark, markKey, removedMark, rootsQuery, rootsRowOf, rowsOf, rowsQuery } from "./publications";
-import { KEY_EXTENDED, KEY_PLAIN, accountNumber, packPublishAccount, packPublishAppKey, packSetRoots } from "./transaction";
+import { KEY_EXTENDED, KEY_PLAIN, accountNumber, methodNumber, packPublishAccount, packPublishAppKey, packSetRoots } from "./transaction";
+import { byNumber, writtenWith } from "../test/named";
 
+/** The directory and its three methods as a transaction the host holds names them: by number. */
+const KEY_ROOTS = accountNumber("key-roots")!;
+const [SET, PUBLISH_ACCOUNT, PUBLISH_APP_KEY] = ["set", "publishAccount", "publishAppKey"].map(methodNumber);
+/** An action of a transaction that was handed on, read by its numbers: `service.method`, the method as this file writes it. */
+const written = writtenWith("publishAccount", "publishAppKey");
 const turns = () => new Promise((r) => setTimeout(r, 5));
 const hexOf = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 const bytesOf = (hex: string) => Uint8Array.from(hex.match(/../g) ?? [], (b) => parseInt(b, 16));
@@ -69,16 +75,16 @@ const made = (options: { vault?: "none" | string; passkey?: string; roots?: bool
             if (world.submitFails) throw new Error(world.submitFails);
             // `set` FROM NONE ONLY CREATES, as the service does (KeyRoots/service, whose own test holds it to that):
             // over a pair that is there it does nothing and the transaction applies.
-            const set = request.actions.find((a) => a.service === "key-roots" && a.method === "set");
+            const set = request.actions.find((a) => a.service === KEY_ROOTS && a.method === SET);
             chain.block += 1;
             // (The two roots are the last 130 bytes of `set`'s arguments.)
             if (set && world.applies && !chain.roots) chain.roots = { enc: hexOf(set.data.slice(-130, -65)), sig: hexOf(set.data.slice(-65)) };
             if (world.applies)
                 for (const a of request.actions) {
-                    if (a.service !== "key-roots") continue;
+                    if (a.service !== KEY_ROOTS) continue;
                     // (suite u8 at 4, the key after the 9-byte head; app u64 at 4, kind at 12, the key after 17.)
-                    if (a.method === "publishAccount" && chain.firstContact === "") chain.firstContact = hexOf(a.data.slice(9));
-                    if (a.method === "publishAppKey") {
+                    if (a.method === PUBLISH_ACCOUNT && chain.firstContact === "") chain.firstContact = hexOf(a.data.slice(9));
+                    if (a.method === PUBLISH_APP_KEY) {
                         const app = [...["shop", "chat", "notes"]].find((name) => hexOf(packPublishAppKey(accountNumber(name)!, KEY_PLAIN, new Uint8Array(0))).slice(8, 24) === hexOf(a.data.slice(4, 12)))!;
                         if (!chain.keys.has(app)) chain.keys.set(app, { kind: a.data[12], key: hexOf(a.data.slice(17)) });
                     }
@@ -137,7 +143,7 @@ const made = (options: { vault?: "none" | string; passkey?: string; roots?: bool
         inner.hostCall({ id, from: app, app, origin: app, root, notification: false, confirm: false, method: "submit", json: JSON.stringify({ actions }), ...extra } as HostCall);
         const answer = await answerOf(id);
         const sent = submitted[before];
-        return { answer, sent, methods: sent?.actions.map((a) => `${a.service}.${a.method}`) ?? [], suffix: sent?.actions.slice(count) ?? [], channel };
+        return { answer, sent, methods: sent?.actions.map((a) => written(a)) ?? [], suffix: sent?.actions.slice(count) ?? [], channel };
     };
     /** `app`'s plugin calls `app_publish(kind)`. */
     const publish = async (app: string, kind: number, origin = app) => {
@@ -154,9 +160,10 @@ const made = (options: { vault?: "none" | string; passkey?: string; roots?: bool
     };
     return { chain, world, submitted, queries, asked, vaultAsked, logged, rows, submit, publish, passkey, docked };
 };
-const rootsAction = (passkey = "this") => ({ service: "key-roots", method: "set", data: packSetRoots(bytesOf(rootsOf(passkey).enc), bytesOf(rootsOf(passkey).sig)) });
-const accountAction = (passkey = "this") => ({ service: "key-roots", method: "publishAccount", data: packPublishAccount(bytesOf(firstOf(passkey))) });
-const keyAction = (app: string, kind: 1 | 2 = KEY_PLAIN, passkey = "this") => ({ service: "key-roots", method: "publishAppKey", data: packPublishAppKey(accountNumber(app)!, kind, bytesOf(kind === KEY_PLAIN ? plainOf(passkey, app) : extendedOf(passkey, app))) });
+// (Each as the host holds it: the service and the method by number.)
+const rootsAction = (passkey = "this") => byNumber({ service: "key-roots", method: "set", data: packSetRoots(bytesOf(rootsOf(passkey).enc), bytesOf(rootsOf(passkey).sig)) });
+const accountAction = (passkey = "this") => byNumber({ service: "key-roots", method: "publishAccount", data: packPublishAccount(bytesOf(firstOf(passkey))) });
+const keyAction = (app: string, kind: 1 | 2 = KEY_PLAIN, passkey = "this") => byNumber({ service: "key-roots", method: "publishAppKey", data: packPublishAppKey(accountNumber(app)!, kind, bytesOf(kind === KEY_PLAIN ? plainOf(passkey, app) : extendedOf(passkey, app))) });
 
 describe("the account's row rides the account's next transaction of any kind", () => {
     it("an ordinary transaction carries `publishAccount` last, passes the check, and the row is there; the next carries nothing and asks nothing", async () => {
@@ -165,6 +172,8 @@ describe("the account's row rides the account's next transaction of any kind", (
         expect(first.answer?.method).toBe("ok");
         expect(first.methods).toEqual(["shop.act", "shop.act", "key-roots.publishAccount"]);
         expect(first.suffix).toEqual([accountAction()]);
+        // THE FAULT: the line that says what was added names the method by the text of its number (small letters), or by nothing.
+        expect(h.logged.filter((l) => l.includes("added to this transaction"))).toEqual(["publication: publishAccount added to this transaction of shop"]);
         expect(h.chain.firstContact).toBe(firstOf("this"));
         // The vault was asked through THE PAGE'S frame (the appender's read, and the check's).
         expect(h.vaultAsked.every((a) => a.page === first.channel)).toBe(true);
@@ -481,8 +490,8 @@ describe("TWO TRANSACTIONS ASKED FOR TOGETHER: a row rides ONE of them", () => {
         await h.publish("shop", KEY_PLAIN);
         await Promise.all([h.submit("shop"), h.submit("shop"), h.submit("chat")]);
         expect(h.submitted.length).toBe(3);
-        const suffixes = h.submitted.map((sent) => sent.actions.filter((a) => a.service === "key-roots").map((a) => a.method));
-        expect(suffixes.flat().sort()).toEqual(["publishAccount", "publishAppKey"]);
+        const suffixes = h.submitted.map((sent) => sent.actions.filter((a) => a.service === KEY_ROOTS).map((a) => written(a)));
+        expect(suffixes.flat().sort()).toEqual(["key-roots.publishAccount", "key-roots.publishAppKey"]);
         expect(await h.publish("shop", KEY_PLAIN)).toBe(PUBLISHED);
         // A later failure does not take back what this device knows is there.
         h.world.submitFails = "chain: refused";
@@ -525,7 +534,7 @@ describe("THE PERSON'S REMOVE HOLDS (the mark the dock's door writes when their 
         // It does not lapse.
         h.world.now += 400 * MARK_FOR_MS;
         expect(await h.publish("shop", KEY_PLAIN)).toBe(REMOVED);
-        expect((await h.submit("shop")).suffix.filter((a) => a.method === "publishAppKey")).toEqual([]);
+        expect((await h.submit("shop")).suffix.filter((a) => a.method === PUBLISH_APP_KEY)).toEqual([]);
         expect(h.chain.keys.has("shop")).toBe(false);
         // "Publish again": the hold is taken away, and nothing is sent for it.
         h.rows.delete(MARK);
@@ -741,7 +750,7 @@ describe("THE ACCOUNT'S TWO OLDER KEY ROOTS ride the account's next transaction 
         const h = made({ roots: true });
         h.chain.firstContact = firstOf("this");
         const [a, b] = await Promise.all([h.submit("shop"), h.submit("chat")]);
-        expect(h.submitted.filter((sent) => sent.actions.some((x) => x.method === "set")).length).toBe(1);
+        expect(h.submitted.filter((sent) => sent.actions.some((x) => x.method === SET)).length).toBe(1);
         expect([a.answer?.method, b.answer?.method]).toEqual(["ok", "ok"]);
         const full = made({ roots: true });
         expect(await full.publish("shop", KEY_PLAIN)).toBe(PENDING);

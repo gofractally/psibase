@@ -21,6 +21,7 @@ import { type Channel, ClientHost, type HostDeps, type Payload, type SubmitReque
 import type { OutsideRequest, OutsideResponse } from "./outside";
 import { memoryOutside } from "./outside-store";
 import { accountNumber as n, packSetAppPath } from "./transaction";
+import { spelt } from "../test/named";
 
 const CHAIN = "c0ffee";
 // WHO IS SIGNED IN: a name whose number reads back as the name, and one whose number is a hash of it (the tree's own
@@ -265,7 +266,7 @@ describe("A CALL THE DOCK MARKED AS A READ, on its own channel to an app's plugi
         await h.call(dock.channel, "add");
         refusedAsRead(await h.answerTo(inRead));
         expect((await h.answerTo(inPress)).method).toBe("ok");
-        expect(h.submitted.map((s) => s.actions.map((a) => a.method))).toEqual([["add"]]);
+        expect(h.submitted.map((s) => s.actions.map((a) => spelt(a).method))).toEqual([["add"]]);
         // The read is still open, and still only reads.
         refusedAsRead(await h.answerTo(h.later("shop", read, { method: "submit", args: tx(["shop", "sell"]) })));
         expect(h.submitted).toHaveLength(1);

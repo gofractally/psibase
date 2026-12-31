@@ -17,6 +17,7 @@ import { type ConsentStores, type HostTransaction, checkSubmit } from "./consent
 import { type NotEntered, keyNeededOf, markKeyNeeded, markNotEntered, markSent, notEnteredOf, wasSent } from "./failure";
 import { type Channel, ClientHost, type HostDeps, type Payload, type SubmitRequest, type Submitted } from "./host";
 import { type FromHost, type Port, type ToHost, remoteHost, serveHost } from "./remote";
+import { byNumber } from "../test/named";
 
 /** Two ends that deliver to each other in order, a turn later (as ports do). What each end posts is also kept. */
 const pair = () => {
@@ -80,7 +81,7 @@ describe("a submit the check refused because an app is not entered as the accoun
         });
         s.frame.attach(s.channel("shop", { page: true }));
         const at = await until(() => s.attached[0]);
-        const request: SubmitRequest = { actions: [{ service: "shop", method: "buy", data: new Uint8Array([1]) }], confirm: false, app: "shop", origin: "shop", under: undefined, channel: at };
+        const request: SubmitRequest = { actions: [byNumber({ service: "shop", method: "buy", data: new Uint8Array([1]) })], confirm: false, app: "shop", origin: "shop", under: undefined, channel: at };
         const failedWith = () => s.services().submit(request).then(() => undefined, (e: Error) => [e.message, notEnteredOf(e), keyNeededOf(e), wasSent(e)]);
         // What the host's side hears of each, in turn: the text, this mark, the vault's mark, whether it was sent.
         expect([await failedWith(), await failedWith(), await failedWith(), await failedWith()]).toEqual([
@@ -98,7 +99,7 @@ describe("a submit the check refused because an app is not entered as the accoun
         const s = setup(() => new Promise(() => undefined));
         s.frame.attach(s.channel("shop", { page: true }));
         const at = await until(() => s.attached[0]);
-        const request: SubmitRequest = { actions: [{ service: "shop", method: "buy", data: new Uint8Array([1]) }], confirm: false, app: "shop", origin: "shop", under: undefined, channel: at };
+        const request: SubmitRequest = { actions: [byNumber({ service: "shop", method: "buy", data: new Uint8Array([1]) })], confirm: false, app: "shop", origin: "shop", under: undefined, channel: at };
         const said = async (notEntered: unknown) => {
             const before = s.toFrameSeen.length;
             const failed = s.services().submit(request).then(() => undefined, (e: Error) => [e.message, "notEntered" in e ? (e as { notEntered?: unknown }).notEntered : "none"]);

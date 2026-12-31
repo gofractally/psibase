@@ -11,6 +11,7 @@ import { describe, expect, it } from "vitest";
 import type { AppKeyRequest, AppKeySaid } from "./app-keys";
 import type { HostCall } from "./broker";
 import { type Channel, ClientHost, type HostDeps, type SubmitRequest } from "./host";
+import { writtenWith } from "../test/named";
 
 const turns = () => new Promise((r) => setTimeout(r, 5));
 const hexOf = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
@@ -19,8 +20,10 @@ const FIRST = "03" + hexOf(new TextEncoder().encode("first this".padEnd(64, ".")
 /** The user's keys in an app as this vault makes them (made up, as above). */
 const PLAIN = "02" + hexOf(new TextEncoder().encode("plain this".padEnd(32, ".")));
 const EXTENDED = "03" + hexOf(new TextEncoder().encode("extended this".padEnd(64, ".")));
+/** An action of the pushed transaction, read by its numbers: `service.method`, the host's own written as this file writes it. */
+const written = writtenWith("publishAccount");
 /** What the action at place `i` of the pushed transaction answered: its place, and what it was. */
-const answerOf = (action: { service: string; method: string }, i: number) => new TextEncoder().encode(`${i} ${action.service}.${action.method}`);
+const answerOf = (action: { service: bigint; method: bigint }, i: number) => new TextEncoder().encode(`${i} ${written(action)}`);
 const said = (i: number, name: string) => hexOf(new TextEncoder().encode(`${i} ${name}`));
 /**
  * What the host tells the broker where it hands NO answers: the block as ever, and no member `answers` at all (what
@@ -106,7 +109,7 @@ const made = (options: { vault?: boolean } = {}) => {
         await turns();
         const answer = answers.find((a) => a.id === id);
         const sent = submitted[before];
-        return { id, method: answer?.method, value: answer && JSON.parse(answer.json), pushed: sent?.actions.map((a) => `${a.service}.${a.method}`) };
+        return { id, method: answer?.method, value: answer && JSON.parse(answer.json), pushed: sent?.actions.map((a) => written(a)) };
     };
     return { world, answers, submit };
 };

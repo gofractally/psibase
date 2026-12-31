@@ -47,7 +47,7 @@
 // The read fails, nothing is added, and it is not read again for a while. There is no other behaviour for it.
 import type { AppKeyRequest, AppKeySaid, OwnKeys } from "./app-keys";
 import { ownKeysOf } from "./app-keys";
-import { KEY_EXTENDED, KEY_PLAIN, KEY_ROOTS_APP, PUBLISH_ACCOUNT, PUBLISH_APP_KEY, SET_ROOTS, accountNumber, packPublishAccount, packPublishAppKey, packSetRoots } from "./transaction";
+import { KEY_EXTENDED, KEY_PLAIN, KEY_ROOTS_APP, KEY_ROOTS_NUMBER, PUBLISH_ACCOUNT, PUBLISH_ACCOUNT_METHOD, PUBLISH_APP_KEY, PUBLISH_APP_KEY_METHOD, SET_ROOTS, SET_ROOTS_METHOD, accountNumber, packPublishAccount, packPublishAppKey, packSetRoots } from "./transaction";
 
 /** What `app_publish` answers (rust/psibase_client_plugin/src/host.rs `published`). */
 export const PUBLISHED = 0;
@@ -191,7 +191,14 @@ export const WAITS = {
 } as const;
 export const vaultWaits = (unsaid: string) => `vault-${unsaid}`;
 
-type Action = { service: string; method: string; data: Uint8Array };
+/** An action as the transaction it is added to holds it: its service and its method by their numbers (./transaction.ts). */
+type Action = { service: bigint; method: bigint; data: Uint8Array };
+/** The three methods as this file WRITES them, for its own log line: the names it holds itself, not a text made from a number. */
+const WRITTEN: ReadonlyMap<bigint, string> = new Map([
+    [SET_ROOTS_METHOD, SET_ROOTS],
+    [PUBLISH_ACCOUNT_METHOD, PUBLISH_ACCOUNT],
+    [PUBLISH_APP_KEY_METHOD, PUBLISH_APP_KEY],
+]);
 /** What was added to one transaction: the actions, and which rows they are for. */
 export type Suffix = { actions: Action[]; /** The account's older key roots ride (`set`). */ roots?: boolean; account: boolean; app?: string; /** The app whose page's transaction carries them. */ carrier: string };
 const NOTHING: Suffix = { actions: [], account: false, carrier: "" };
@@ -473,27 +480,27 @@ export class Publications<Page = unknown> {
                 if (this.noRootsRunning < 2) this.noRootsSkip = true;
                 else [this.noRootsUntil, this.noRootsRunning] = [this.deps.now() + MARK_FOR_MS, 0];
             }
-            if (wantRoots && own.roots && (await this.rootsAbsent(own.roots))) actions.push({ service: KEY_ROOTS_APP, method: SET_ROOTS, data: packSetRoots(bytes(own.roots.enc), bytes(own.roots.sig)) });
+            if (wantRoots && own.roots && (await this.rootsAbsent(own.roots))) actions.push({ service: KEY_ROOTS_NUMBER, method: SET_ROOTS_METHOD, data: packSetRoots(bytes(own.roots.enc), bytes(own.roots.sig)) });
             // (A row this device believes it knows is not written for: `same`, `other`, `failed`.)
             const account = found.account && !accountMark;
-            if (account) actions.push({ service: KEY_ROOTS_APP, method: PUBLISH_ACCOUNT, data: packPublishAccount(bytes(own.firstContact!)) });
+            if (account) actions.push({ service: KEY_ROOTS_NUMBER, method: PUBLISH_ACCOUNT_METHOD, data: packPublishAccount(bytes(own.firstContact!)) });
             const mine = kind === KEY_PLAIN ? own.plain : own.extended;
             const key = found.key === "absent" && mine !== undefined;
-            if (key) actions.push({ service: KEY_ROOTS_APP, method: PUBLISH_APP_KEY, data: packPublishAppKey(accountNumber(app)!, kind!, bytes(mine!)) });
+            if (key) actions.push({ service: KEY_ROOTS_NUMBER, method: PUBLISH_APP_KEY_METHOD, data: packPublishAppKey(accountNumber(app)!, kind!, bytes(mine!)) });
             // What does not fit is left for the next transaction: the app's row first (it is what the app asked for),
             // the older roots last.
             while (count + actions.length > MAX_ACTIONS) actions.shift();
-            const kept = (method: string) => actions.some((a) => a.method === method);
+            const kept = (method: bigint) => actions.some((a) => a.method === method);
             if (actions.length === 0) return NOTHING;
             // (The reads above yield, and another transaction may have taken a row meanwhile: tested again, and
             // taken, with no await between.)
-            const [roots2, account2, key2] = [kept(SET_ROOTS) && !this.flying.has(ROOTS_FLYING), kept(PUBLISH_ACCOUNT) && !this.flying.has(ACCOUNT_MARK), kept(PUBLISH_APP_KEY) && !this.flying.has(app)];
-            const riding = actions.filter((a) => (a.method === SET_ROOTS ? roots2 : a.method === PUBLISH_ACCOUNT ? account2 : key2));
+            const [roots2, account2, key2] = [kept(SET_ROOTS_METHOD) && !this.flying.has(ROOTS_FLYING), kept(PUBLISH_ACCOUNT_METHOD) && !this.flying.has(ACCOUNT_MARK), kept(PUBLISH_APP_KEY_METHOD) && !this.flying.has(app)];
+            const riding = actions.filter((a) => (a.method === SET_ROOTS_METHOD ? roots2 : a.method === PUBLISH_ACCOUNT_METHOD ? account2 : key2));
             if (riding.length === 0) return NOTHING;
             if (roots2) this.flying.add(ROOTS_FLYING);
             if (account2) this.flying.add(ACCOUNT_MARK);
             if (key2) this.flying.add(app);
-            this.deps.log?.(`publication: ${riding.map((a) => a.method).join(" and ")} added to this transaction of ${app}`);
+            this.deps.log?.(`publication: ${riding.map((a) => WRITTEN.get(a.method)).join(" and ")} added to this transaction of ${app}`);
             this.say("", app, page);
             return { actions: riding, ...(roots2 ? { roots: true } : {}), account: account2, ...(key2 ? { app } : {}), carrier: app };
         } catch (e) {

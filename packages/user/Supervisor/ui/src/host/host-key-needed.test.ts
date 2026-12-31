@@ -23,6 +23,7 @@ import { memoryBackground } from "./background-store";
 import type { HostCall, Outcome } from "./broker";
 import { asKeyNeeded, keyNeededOf, markKeyNeeded, markSent } from "./failure";
 import { type Channel, ClientHost, type HostDeps, type Payload, type SubmitRequest, type Submitted, keyNeededWords } from "./host";
+import { spelt } from "../test/named";
 
 const CHAIN = "c0ffee";
 /** The supervisor's own sentences (../supervisor.ts, the signing step), for the account `alice`: what the plugin is told. */
@@ -307,7 +308,7 @@ describe("NOTHING IS SENT AGAIN BY ITSELF", () => {
         // (Every timer the host set is run: none of them sends anything.)
         for (const timer of h.timers) if (!timer.cleared) timer.run();
         await h.settled();
-        expect(h.submitted.map((r) => r.actions.map((a) => a.method))).toEqual([["first"], ["second"]]);
+        expect(h.submitted.map((r) => r.actions.map((a) => spelt(a).method))).toEqual([["first"], ["second"]]);
         expect(timersAfterRefusal).toBe(0);
     });
 });
