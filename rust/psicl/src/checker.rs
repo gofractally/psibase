@@ -491,17 +491,17 @@ pub struct EvidenceCode(Vec<(AccountNumber, std::result::Result<Checksum256, NoC
 
 impl EvidenceCode {
     /// The accounts to ask about: those the pieces of evidence name
-    /// (`named`: their verify services, as the plugin wrote them), each
+    /// (`named`: their verify services, the numbers the plugin gave), each
     /// once, in the order they are first named. None for a transaction
-    /// with no evidence: nothing is asked then.
-    pub fn accounts<'a>(named: impl Iterator<Item = &'a str>) -> Result<Vec<AccountNumber>> {
+    /// with no evidence: nothing is asked then. The null account (the
+    /// number 0) is no service: refused before anything is asked.
+    pub fn accounts(named: impl Iterator<Item = AccountNumber>) -> Result<Vec<AccountNumber>> {
         let mut accounts = Vec::new();
-        for name in named {
-            // (The empty text is the null account's: no service either.)
-            let account = AccountNumber::from_exact(name)
-                .ok()
-                .filter(|account| account.value != 0)
-                .ok_or_else(|| anyhow!("not a service: {name:?}"))?;
+        for account in named {
+            // (Said by the text of its number, which is the empty text.)
+            if account.value == 0 {
+                return Err(anyhow!("not a service: {:?}", account.to_string()));
+            }
             if !accounts.contains(&account) {
                 accounts.push(account);
             }
@@ -1647,8 +1647,17 @@ pub(crate) mod tests {
         );
     }
 
+    /// The numbers of the accounts a test names (the empty text: the null
+    /// account's, 0), as the pieces of evidence hold them.
+    fn numbers(named: &[&str]) -> Vec<AccountNumber> {
+        named
+            .iter()
+            .map(|name| AccountNumber::from_exact(name).unwrap())
+            .collect()
+    }
+
     fn accounts(named: &[&str]) -> Result<Vec<String>, String> {
-        EvidenceCode::accounts(named.iter().copied())
+        EvidenceCode::accounts(numbers(named).into_iter())
             .map(|accounts| accounts.iter().map(|account| account.to_string()).collect())
             .map_err(|error| format!("{error:#}"))
     }
@@ -1668,20 +1677,14 @@ pub(crate) mod tests {
         );
     }
 
-    /// THE FAULT: a text that names no account left out of the asking (its
-    /// piece would then be claimed with whatever the lookup makes of it);
-    /// the empty text taken as an account (it is the null account's).
+    /// THE FAULT: the null account (the number 0, whose text is empty)
+    /// taken as a service and asked about. (A text that names no account
+    /// does not come here: a piece names its verify service by a number.)
     #[test]
-    fn a_text_that_names_no_account_is_refused_before_anything_is_asked() {
+    fn the_null_account_is_refused_before_anything_is_asked() {
         assert_eq!(
-            [
-                accounts(&["shop", "Not An Account"]),
-                accounts(&["shop", ""])
-            ],
-            [
-                Err(r#"not a service: "Not An Account""#.to_string()),
-                Err(r#"not a service: """#.to_string()),
-            ]
+            accounts(&["shop", ""]),
+            Err(r#"not a service: """#.to_string())
         );
     }
 
@@ -1690,7 +1693,7 @@ pub(crate) mod tests {
     /// (and so a row's flag there to be decided by).
     #[test]
     fn the_query_asks_for_the_hash_and_the_kind_of_each_accounts_code_and_for_no_flag() {
-        let asked = EvidenceCode::accounts(["shop", "shop+255"].into_iter()).unwrap();
+        let asked = EvidenceCode::accounts(numbers(&["shop", "shop+255"]).into_iter()).unwrap();
         assert_eq!(
             EvidenceCode::query(&asked),
             r#"query { a0: code(account: "shop") { codeHash vmType } a1: code(account: "shop+255") { codeHash vmType } }"#

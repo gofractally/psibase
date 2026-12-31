@@ -1246,7 +1246,7 @@ impl Driver {
                 self.renewal.again.insert(signed.id, how);
                 crate::dev_log(&format!(
                     "transaction {}: pushed once more, as it was signed: the node did not take the sign-in it went with",
-                    signed.txid
+                    super::hex_of(&signed.txid)
                 ));
                 self.push_signed(signed)
             }
@@ -1297,8 +1297,9 @@ impl Driver {
     }
 
     /// WHAT WAS SENT ENDS HERE, and its plugin is told `why`. A
-    /// transaction's end is told as every end of one is ([`Msg::Done`]):
-    /// where it was sent in the background, its person is told there, once.
+    /// transaction's end is told as every end of one is
+    /// ([`Driver::transaction_ended`]): where it was sent in the
+    /// background, its person is told there, once.
     /// A QUERY ON THE EVENT SOCKET: its subscription is over, as one the
     /// node refused is: the socket is told to let go of it, and the app's
     /// next subscription is held back on the host's schedule
@@ -1309,10 +1310,7 @@ impl Driver {
     fn ended(&mut self, sent: Sent, why: anyhow::Error) {
         match sent {
             Sent::Read(call) => self.done(call.id, Err(why)),
-            Sent::Push(signed, _) => self.handle(Msg::Done {
-                id: signed.id,
-                result: Err(why),
-            }),
+            Sent::Push(signed, _) => self.transaction_ended(signed.id, Err(why)),
             Sent::Query { sub, call, .. } => {
                 if let Some(entry) = self.subs.remove(&sub) {
                     if let Some(socket) = &self.socket {
@@ -4237,8 +4235,9 @@ mod tests {
     /// One action of shop's own.
     fn pay() -> Vec<host::Action> {
         vec![host::Action {
-            method: "pay".to_string(),
+            method: psibase_client_plugin::method!("pay"),
             data: vec![],
+            service: None,
         }]
     }
 
