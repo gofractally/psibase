@@ -1195,7 +1195,7 @@ fn answer_of(held: &Held) -> serde_json::Value {
     json!({
         "members": members.iter().map(|m| json!({
             "account": m.account.map(|a| a.to_string()),
-            "checker": m.key.as_ref().map(|k| k.verifier),
+            "checker": m.key.as_ref().map(|k| k.verifier.to_vec()),
             "key": m.key.as_ref().map(|k| hex(&k.rawData)),
             "level": word(m.level),
             "label": m.label,
