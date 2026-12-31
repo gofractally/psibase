@@ -359,15 +359,45 @@ pub const MAX_LOAD_WAITS: usize = 64;
 ///     host's `held`).
 /// What the host hands a module between two passes is in neither. One more
 /// than the figure of either is not delivered:
-///   - past BEGUN, a REQUEST is refused to its sender in words, and a
-///     NOTIFICATION is not delivered, which the log says with both
-///     addresses. The module they were for goes on and nothing it has open
-///     fails: A MODULE IS NEVER ENDED FOR WHAT OTHERS SEND IT. A module
+///   - past BEGUN, THE MODULE THE MESSAGE WAS FOR IS NOT ENDED: a REQUEST
+///     is refused to its sender in words, and a NOTIFICATION is not
+///     delivered, which the log says with both addresses. Only a module
 ///     that sent the notification to itself is ended: that is its own
-///     doing;
-///   - past ANSWERED, the module is ended, as a failed delivery ends it:
-///     the answers are to its own calls. The refusal a sender is handed is
-///     an answer to its own call, and is counted as one.
+///     doing. The module goes on and is still handed the answers to its
+///     own calls. One thing it has open fails then: a request that waited
+///     for a person's decision is handed to the plugin once more when the
+///     plugin says the decision is made ([`Broker::end_presentation`]);
+///     that delivery is of BEGUN, and past the figure the request is
+///     failed to its requester in the words of a refused request;
+///   - past ANSWERED, the module is ended, as a failed delivery ends it.
+///     The refusal a sender is handed is an answer to its own call, and is
+///     counted as one.
+/// WHAT FILLS ANSWERED: every answer the module is handed in the pass,
+/// whatever its call was made for and however many answers one call has.
+/// So other modules can fill it, and have the module ended, in three ways:
+///   - BY THE REQUESTS THEY SEND IT, where the module makes calls to serve
+///     a request. A call that counts is one to another module, or a host
+///     call the broker answers itself inside the pass: one it refuses,
+///     `dismiss`, and a transaction's calls but for those that wait for a
+///     host (the ones that submit it, and `tx_prove` while the host has
+///     not said which verify services are the app's). What a host answers
+///     comes between passes and is in neither count. A module that makes
+///     at most one such call for each request it serves, each answered
+///     once, and has no other call answered in that pass, is not ended by
+///     the requests it is sent: at most the figure of requests are handed
+///     on, and they draw at most the figure of answers. A module that
+///     makes k such calls for each request it serves can be ended by a
+///     sender of more than the figure / k requests in one pass, where the
+///     answers come in that pass;
+///   - BY THE ITEMS OF A STREAM: each item is an answer, so a module whose
+///     one call is answered with more than the figure of items in one pass
+///     is ended by the module it asked;
+///   - BY `held`: it is said to the requester of a request, and to the
+///     requester of each request above it, each time the callee refuses
+///     the request with `needs-user` while its view is presented for that
+///     decision (`hold`). A callee that refuses one request so
+///     more than the figure of times in one pass has each of those
+///     requesters ended.
 /// A module that was ended so is not started again in that pass, and none
 /// is started at an address whose BEGUN is at the figure: its login could
 /// not be handed. So a pass ends whatever modules send each other. A

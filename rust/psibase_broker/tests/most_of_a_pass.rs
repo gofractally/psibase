@@ -6,11 +6,30 @@
 //! counts an address, each with the one figure: what others BEGIN for it
 //! (requests, notifications), and what ANSWERS its own calls (replies).
 //! One more of what others begin is not delivered, and the module it was
-//! for goes on: a request is refused to its sender in words, a
-//! notification is named in the log (a module that sent it to itself is
-//! ended). One more answer ends the module it was for: the calls were its
-//! own. So a module is never ended for what others send it, and a pass
-//! ends, whatever modules send each other.
+//! for is not ended: a request is refused to its sender in words, a
+//! notification is named in the log (only a module that sent it to itself
+//! is ended). One more answer ends the module it was for. So a pass ends,
+//! whatever modules send each other.
+//!
+//! WHAT FILLS THE COUNT OF ANSWERS is every answer the module is handed in
+//! the pass, whatever its call was made for and however many answers one
+//! call has. So other modules can fill it, and have the module ended, in
+//! three ways:
+//!   - by the requests they send it, where the module makes calls to serve
+//!     a request (a call to another module, or a host call the broker
+//!     answers itself inside the pass). A module that makes at most one
+//!     such call for each request it serves, each answered once, and has
+//!     no other call answered in that pass, is not ended by the requests it
+//!     is sent. One that makes k such calls for each request can be ended
+//!     by a sender of more than the figure / k requests in one pass, where
+//!     the answers come in that pass (the case of the two calls,
+//!     `served_with_two_calls`);
+//!   - by the items of a stream: a module whose one call is answered with
+//!     more than the figure of items in one pass is ended by the module it
+//!     asked (the case of the items, `fed`);
+//!   - by `held`, said to the requester of a request, and of each request
+//!     above it, each time the callee refuses the request with `needs-user`
+//!     while its view is presented for that decision (no case here).
 
 use psibase_broker::broker::MAX_IN_A_PASS;
 use psibase_broker::{Broker, ModuleIo};
@@ -800,12 +819,14 @@ fn sent_while_it_waits(
     )
 }
 
-/// A PLUGIN IS NEVER ENDED FOR WHAT OTHERS SEND IT. Its own app's view
-/// sends it its most of notifications in one pass while it waits for the
-/// answer to a call of its own: it is handed them all, it is handed the
-/// answer in the same pass, and it lives. One notification more is not
-/// delivered and the log says so; the plugin is handed its answer and
-/// lives all the same.
+/// PAST ITS MOST OF WHAT OTHERS BEGIN FOR IT A PLUGIN IS NOT ENDED (it
+/// makes no call for what it is sent here; where it does, the answers are
+/// of its other count: the case of the two calls, `served_with_two_calls`).
+/// Its own app's view sends it its most of notifications in one pass while
+/// it waits for the answer to a call of its own: it is handed them all, it
+/// is handed the answer in the same pass, and it lives. One notification
+/// more is not delivered and the log says so; the plugin is handed its
+/// answer and lives all the same.
 #[test]
 fn a_plugin_sent_its_most_of_notifications_while_it_waits_is_handed_the_answer_it_is_owed_and_lives(
 ) {
@@ -850,6 +871,126 @@ fn a_plugin_sent_its_most_of_requests_while_it_waits_is_handed_the_answer_it_is_
                 MOST - 1,
                 false,
                 vec![stopped("tools")]
+            ),
+        ]
+    );
+}
+
+/// A plugin (`shop`) makes TWO calls for each request it serves, one to
+/// each of two other plugins (`bank`, `mint`), and answers the request
+/// when both have answered. Another app's plugin (`tools`) sends it `n`
+/// requests in one pass: all in one delivery, or (`in_turn`) the next when
+/// the last is answered. What became of the plugin: the requests it was
+/// handed, the answers it was handed to its own calls, whether it lives.
+/// Of the sender: the answers `ok` and the failures it was handed. And the
+/// log's lines.
+fn served_with_two_calls(
+    in_turn: bool,
+    n: u64,
+) -> (usize, usize, bool, usize, Vec<String>, Vec<String>) {
+    let mut broker = Broker::new("alice", "c");
+    let ((bank, _), (mint, _)) = (answers(), answers());
+    // The plugin numbers its own calls from 1: the two for the request it
+    // is handed `i`th are 2i - 1 and 2i. For each request it serves it
+    // keeps the number the request came under and how many of its two
+    // calls were answered.
+    let mut serving: Vec<(u64, u8)> = Vec::new();
+    let (plugin, plugin_seen) =
+        each(
+            move |e| match (e.method.as_str(), e.request, e.in_reply_to) {
+                ("work", number, None) if number != 0 => {
+                    serving.push((number, 0));
+                    let call = 2 * serving.len() as u64;
+                    vec![
+                        message("bank", "ask", call - 1),
+                        message("mint", "ask", call),
+                    ]
+                }
+                (OK, _, Some(call)) => {
+                    let served = &mut serving[(call as usize - 1) / 2];
+                    served.1 += 1;
+                    match served.1 {
+                        2 => vec![Envelope {
+                            in_reply_to: Some(served.0),
+                            method: OK.to_string(),
+                            ..Envelope::default()
+                        }],
+                        _ => vec![],
+                    }
+                }
+                _ => vec![],
+            },
+        );
+    let (sender, sender_seen) = each(move |e| {
+        let (first, last) = match (e.method.as_str(), e.in_reply_to, in_turn) {
+            ("poke", None, false) => (1, n),
+            ("poke", None, true) => (1, 1),
+            (OK, Some(answered), true) => (answered + 1, answered + 1),
+            _ => return vec![],
+        };
+        (first..=last.min(n))
+            .map(|number| message("shop", "work", number))
+            .collect()
+    });
+    assert!(broker.add_plugin("bank", bank));
+    assert!(broker.add_plugin("mint", mint));
+    assert!(broker.add_plugin("shop", plugin));
+    assert!(broker.add_plugin("tools", sender));
+    poke(&mut broker, "tools");
+    let answers_handed = plugin_seen
+        .borrow()
+        .iter()
+        .filter(|e| e.in_reply_to.is_some())
+        .count();
+    (
+        handed(&plugin_seen, "work"),
+        answers_handed,
+        broker.has("shop"),
+        handed(&sender_seen, OK),
+        failures(&sender_seen),
+        of_a_pass(&broker),
+    )
+}
+
+/// THE ANSWERS TO THE CALLS A PLUGIN MAKES TO SERVE A REQUEST ARE OF ITS
+/// OWN COUNT, so the requests another sends it can have it ended. A plugin
+/// that makes two calls for each request it serves is sent HALF the most
+/// of requests in one pass: it is handed every answer, its most exactly,
+/// serves them all and lives. With ONE REQUEST MORE the first answer for
+/// it is one more answer than the most: the plugin is ended. Where the
+/// requests came in one delivery, every one of them fails (the answers to
+/// those it had finished were not carried yet); where each came when the
+/// last was answered, half the most were served and the one more fails.
+#[test]
+fn a_plugin_that_makes_two_calls_for_each_request_it_serves_is_ended_by_their_answers_past_half_the_most_of_requests(
+) {
+    let half = MOST / 2;
+    assert_eq!(
+        [
+            (false, half),
+            (false, half + 1),
+            (true, half),
+            (true, half + 1)
+        ]
+        .map(|(in_turn, n)| served_with_two_calls(in_turn, n as u64)),
+        [
+            (half, MOST, true, half, vec![], vec![]),
+            (
+                half + 1,
+                MOST,
+                false,
+                0,
+                vec![ENDED.to_string(); half + 1],
+                vec![stopped("shop")]
+            ),
+            (half, MOST, true, half, vec![], vec![]),
+            (
+                half + 1,
+                MOST,
+                false,
+                half,
+                vec![ENDED.to_string()],
+                vec![stopped("shop")]
             ),
         ]
     );

@@ -49,20 +49,47 @@ for the client. The broker keeps two counts by address (an app's plugin and its 
 have their own), each from nothing at each pass and each with the one figure: what others
 BEGIN for the address (a request, a notification), and what ANSWERS a call of its own (an
 envelope with `in_reply_to`: an answer, a failure, an item of a stream, the host's `held`).
-One more than the figure of either is not delivered. Past the first count, a request is
-refused to its sender in words
+One more than the figure of either is not delivered.
+
+Past the first count the module the message was for is not ended. A request is refused to
+its sender in words
 (`host: <to> takes no more requests in this pass: 4096 messages were for it`), and a
 notification is not delivered and the log says so with both addresses
-(`<from> to <to>: not delivered: 4096 messages were for <to> in this pass`). The module they
-were for goes on and nothing it has open fails: a module is never ended for what others
-send it, and it is still handed the answers to its own calls. A module that sent the
-notification to itself is ended: that is its own doing. Past the second count the module is
-ended, as a failed delivery ends it, for the calls were its own: the log says
+(`<from> to <to>: not delivered: 4096 messages were for <to> in this pass`); only a module
+that sent the notification to itself is ended, which is its own doing. The module they were
+for goes on, and it is still handed the answers to its own calls. One thing it has open
+fails then: a request that waited for a person's decision is handed to the plugin once more
+when the plugin says the decision is made; that delivery is of the first count, and past
+the figure the request is failed to its requester in the words above.
+
+Past the second count the module is ended, as a failed delivery ends it: the log says
 `<address> stopped: more than 4096 messages were for it in one pass`, each call the module
 was to answer ends in words
 (`instance-ended: the module was stopped: more than 4096 messages were for it in one pass`),
-and what it asked is withdrawn. The refusal a sender is handed is an answer to its own call
-and is counted as one, so a module that asks without end is ended by its own count. A
+and what it asked is withdrawn. The second count is of every answer the module is handed in
+the pass, whatever its call was made for and however many answers one call has. So other
+modules can fill it, and have the module ended, in three ways:
+
+- By the requests they send it, where the module makes calls to serve a request. A call that
+  counts is one to another module, or a host call the broker answers itself inside the pass:
+  one it refuses, `dismiss`, and a transaction's calls but for those that wait for a host
+  (the ones that submit it, and `tx_prove` while the host has not said which verify services
+  are the app's). What a host answers comes between passes and is in neither count. A module
+  that makes at most one such call for each request it serves, each answered once, and has
+  no other call answered in that pass, is not ended by the requests it is sent: at most 4096
+  requests are handed on, and they draw at most 4096 answers. A module that makes k such
+  calls for each request it serves can be ended by a sender of more than 4096 / k requests in
+  one pass, where the answers come in that pass: with two calls a request, 2048 requests are
+  served, and the first answer for the 2049th ends the module.
+- By the items of a stream. Each item is an answer: a module whose one call is answered with
+  more than 4096 items in one pass is ended by the module it asked.
+- By `held`. The host's `held` is said to the requester of a request, and to the requester
+  of each request above it (32 requesters at most), each time the callee refuses the request with
+  `needs-user` while its view is presented for that decision. A callee that refuses one
+  request so more than 4096 times in one pass has each of those requesters ended.
+
+The refusal a sender is handed is an answer to its own call and is counted as one, so a
+module that asks without end is ended by its own count. A
 module that was ended so is not started again in that pass, and none is started at an
 address that had its most of what others begin for it (its login could not be handed): a
 request for it is refused in the words above, a notification for it is not delivered and
@@ -74,8 +101,10 @@ from `deliver`); how many envelopes one delivery leaves (their bytes have the tw
 above, their number has none, so a pass is bounded in deliveries and not in envelopes
 carried or in host calls put out); a loop that passes through the host (what the host hands
 a module between two passes is not counted, and a view run outside the broker is no member:
-it enters by the host each time, and what comes out for it is not counted); the depth of a
-chain of calls, the open requests and the broker's memory; and how many modules there are.
+it enters by the host each time, and what comes out for it is not counted); the log (one
+line for each notification that is not delivered, and the notifications of one delivery
+have no most in number); the depth of a chain of calls, the open requests and the broker's
+memory; and how many modules there are.
 
 The runtime entry points are in `rust/psibase_client_plugin/src/rt.rs` and
 `lib.rs`. The client plugins that pack a service's actions are built for `wasm32-wasip1` with
