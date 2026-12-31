@@ -1613,14 +1613,39 @@ impl Broker {
     /// as the app's own view). Its reply comes out of [`Broker::take_outside`]
     /// with `in_reply_to` the number returned here.
     pub fn request_as(&mut self, from: &str, to: &str, method: &str, body: Vec<u8>) -> u64 {
+        self.request_as_sent(
+            from,
+            Envelope {
+                to: to.to_string(),
+                method: method.to_string(),
+                body,
+                ..Envelope::default()
+            },
+        )
+    }
+
+    /// [`Broker::request_as`] for a requester that hands on WHAT A MODULE
+    /// OF ITS OWN SENT (a host that runs its terminals' views outside the
+    /// broker): `sent` is that module's envelope. Whom it is for, its
+    /// method, its body AND EVERYTHING ELSE A MODULE WRITES ON A REQUEST
+    /// (the accounts it lends) go in as the module wrote them, so the one
+    /// look at them is the look every member's envelope gets
+    /// ([`LENDS_NOT_BUILT`]): a host that passed on the address, the method
+    /// and the body alone would drop the rest unseen. What the broker
+    /// writes is written here whatever the module put there: the number,
+    /// and nothing of whose start it is, whom it answers, whom it is from,
+    /// what it is served for or where its chain began.
+    pub fn request_as_sent(&mut self, from: &str, sent: Envelope) -> u64 {
         self.next_id += 1;
         let local = self.next_id;
         let envelope = Envelope {
+            instance: 0,
             request: local,
-            to: to.to_string(),
-            method: method.to_string(),
-            body,
-            ..Envelope::default()
+            in_reply_to: None,
+            from: String::new(),
+            on_behalf_of: None,
+            origin: None,
+            ..sent
         };
         self.route_request(
             from,
@@ -9079,6 +9104,35 @@ mod tests {
                 3,
             )
         );
+    }
+
+    /// A REPLY LENDS NOTHING, WHATEVER IT CARRIES: the envelope an asker is
+    /// handed is the broker's own, with the answer's method and body and
+    /// no list. A plugin answers another's request with an envelope that
+    /// names an account to lend: the asker is handed that one answer, as
+    /// it would be without the list, and no list with it.
+    #[test]
+    fn a_reply_that_carries_a_list_is_handed_on_as_the_answer_it_is_and_without_the_list() {
+        let mut broker = Broker::new("alice", "c");
+        let (tokens, shop) = (Fake::default(), Fake::default());
+        broker.add_plugin("tokens", Box::new(tokens.clone()));
+        broker.add_plugin("shop", Box::new(shop.clone()));
+        broker.pump();
+        tokens.send_next(request("shop", "price", 5));
+        poke(&mut broker, "tokens");
+        let asked = shop.seen().last().expect("the request").request;
+        shop.send_next(Envelope {
+            lends: Some(vec![account("alice")]),
+            ..item(asked, OK, &[9])
+        });
+        poke(&mut broker, "shop");
+        let answers: Vec<(String, Vec<u8>, Option<Vec<AccountNumber>>)> = tokens
+            .seen()
+            .into_iter()
+            .filter(|e| e.in_reply_to == Some(5))
+            .map(|e| (e.method, e.body, e.lends))
+            .collect();
+        assert_eq!(answers, vec![(OK.to_string(), vec![9], None)]);
     }
 
     /// A MODULE'S REQUEST NAMED `last_say` IS DELIVERED TO NOBODY: the
