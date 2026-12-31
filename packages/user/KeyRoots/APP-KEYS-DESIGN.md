@@ -495,8 +495,9 @@ With the real processes (`KeyNotes/e2e/key-roots-terminal.mjs`, a scratch chain,
 NOT TESTED, said so: that the sign-in screen asks a PERSON for the vault password before the link (the
 screen's stage is built; the drivers have nobody at the screen and unlock beforehand); the peer check on
 Linux as the kernel answers it (its rules are unit-tested on any system: `vaultd.rs`
-`on_linux_an_undumpable_peer_is_answered_and_a_replaced_program_is_still_this_program`; the Linux branch
-itself is not compiled here); memory after a lock (2).
+`on_linux_an_undumpable_peer_is_answered_and_a_replaced_program_is_still_this_program`; the peer check's
+faults in `vaultd.rs` and `tests/vault_peer.rs` were planted and seen on macOS, and the check's Linux branch
+is not compiled on macOS: what is so on Linux is said in H above); memory after a lock (2).
 
 
 ## 4. Who may ask what, and the bounds
