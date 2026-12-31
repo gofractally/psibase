@@ -1678,7 +1678,17 @@ impl VaultClient {
         if let Err(why) = Wasm::load() {
             bail!("the vault process did not start: {why:#}");
         }
-        bail!("the vault process did not start (is vault.wasm beside psicl? see PSICL_VAULT_WASM)")
+        // THE MODULE IS RIGHT, AND THE LOOK TOOK ITS TIME: a process that is slow to load the same module may
+        // have opened its socket meanwhile. So the socket is tried ONCE more: one connect, nothing waited for.
+        if let Ok(stream) = UnixStream::connect(&path) {
+            return Ok(stream);
+        }
+        // What is known where nothing answers still, and no more: the module was read just now and is this
+        // psicl's, so nothing is asked about it.
+        bail!(
+            "the vault process did not start: vault.wasm was found and is this psicl's, and nothing answers at {}",
+            path.display()
+        )
     }
 
     /// One request to the vault process and its answer, as the process gave it.
