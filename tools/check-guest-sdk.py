@@ -18,8 +18,11 @@ where someone said so:
     other way round, fails (a new module of the library joins the SDK only
     with its line in the list, or stays out with a mark);
   - a module of the test part is on a `test` line, and no other;
-  - the switches are named in those two files and in no other file of the
-    library: the SDK is cut by whole modules, never inside one;
+  - the switches are named in those two files: the SDK is cut by whole
+    modules. The one way inside a module is a `less` line of the list,
+    which names top-level items of the module's own file: each of them
+    carries the first mark there, nothing else in the file names a switch,
+    and an item marked without its name on the line fails;
   - a `pub use` of a marked module carries the same mark;
   - every file a `held` line names after `<-` is a file a service links;
   - every crate of this tree that the library's `[dependencies]` name is on
@@ -84,6 +87,8 @@ PSIO_PIN = 'cmake/PsibaseDependencies.cmake'
 
 MOD_LINE = re.compile(r'^\s*(?:pub(?:\([a-z:_ ]+\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;')
 USE_LINE = re.compile(r'^pub use ([a-z_][a-z0-9_]*)::')
+ITEM_LINE = re.compile(r'^(?:pub(?:\([a-z:_ ]+\))?\s+)?(?:fn|mod|struct|enum|trait|type|const|static)\s+'
+                       r'([A-Za-z_][A-Za-z0-9_]*)')
 PATH_ATTR = re.compile(r'^#\[path\s*=\s*"([^"]+)"\]$')
 PSIO_COMMIT = re.compile(r'FetchContent_Declare\(\s*psio\s[^)]*?\bGIT_TAG\s+([0-9a-f]{40})\b')
 
@@ -139,6 +144,30 @@ def state(attrs, where):
                 % (where, said[0], OUT_MARK, TESTER_MARK, NATIVE_MARK, TEST_MARK))
 
 
+def marked_out(text, rel):
+    """The names of the top-level items of a file that carry the out mark,
+    in the file's order. Any other line that names a switch is refused."""
+    names, lines = [], text.split('\n')
+    for n, line in enumerate(lines, 1):
+        if SWITCH not in line:
+            continue
+        if line != OUT_MARK:
+            raise Wrong('%s:%d: names the switch `%s`: below the two top files the one line that '
+                        'may is the mark %s on a top-level item' % (rel, n, SWITCH, OUT_MARK))
+        named = None
+        for below in lines[n:]:
+            bare = below.strip()
+            if bare.startswith('#[') or bare.startswith('//'):
+                continue
+            named = ITEM_LINE.match(below)
+            break
+        if not named:
+            raise Wrong('%s:%d: the mark is on nothing this check can name (a top-level fn, mod, '
+                        'struct, enum, trait, type, const or static)' % (rel, n))
+        names.append(named.group(1))
+    return names
+
+
 def file_of(top, declared_in, is_mod_rs, name, attrs):
     """The file of `mod name;` declared in the file `declared_in`."""
     folder = os.path.dirname(declared_in)
@@ -157,10 +186,11 @@ def file_of(top, declared_in, is_mod_rs, name, attrs):
     raise Wrong('%s: `mod %s;` has no file (%s, %s)' % (declared_in, name, flat, deep))
 
 
-def walk(top, rel, is_mod_rs, prefix, part, modules, files, names_switch):
+def walk(top, rel, is_mod_rs, prefix, part, modules, files, names_switch, own_file):
     """Follows the `mod` lines of one file for one part. `modules` gets
     name -> state for the modules declared in the two top files; `files`
-    every file that is in the part."""
+    every file that is in the part; `own_file` module -> its own file for
+    the modules of the two top files that are in the part."""
     files.add(rel)
     text = read(top, rel)
     is_top = rel in TOPS
@@ -185,14 +215,16 @@ def walk(top, rel, is_mod_rs, prefix, part, modules, files, names_switch):
         if st != 'in' and not (st == 'tester' and part == 'test'):
             continue
         sub, sub_is_mod_rs = file_of(top, rel, is_mod_rs, name, attrs)
+        if is_top:
+            own_file[full] = sub
         walk(top, sub, sub_is_mod_rs, full + '::' if is_top else prefix, part, modules, files,
-             names_switch)
+             names_switch, own_file)
 
 
 def the_list(top):
     """guest.txt: ({module: (kind, [held-by files], where)}, [crate folders],
-    [outside names])."""
-    modules, crates, outside = {}, [], []
+    [outside names], {module: ([items it is less], where)})."""
+    modules, crates, outside, less = {}, [], [], {}
     for n, line in enumerate(read(top, LIST).split('\n'), 1):
         line = line.split('#', 1)[0].strip()
         if not line:
@@ -207,9 +239,11 @@ def the_list(top):
             modules[words[1]] = (words[0], [], where)
         elif words[0] == 'held' and len(words) >= 4 and words[2] == '<-':
             modules[words[1]] = ('held', words[3:], where)
+        elif words[0] == 'less' and len(words) >= 3 and words[1] not in less:
+            less[words[1]] = (words[2:], where)
         else:
             raise Wrong('%s: not a line of the list: %s' % (where, line))
-    return modules, crates, outside
+    return modules, crates, outside, less
 
 
 def path_crates(top):
@@ -279,21 +313,36 @@ def look(top):
     """(what is wrong, {part: (the library's files in it, every file of its
     digest)}, the commit of psio)."""
     try:
-        listed, crates, outside = the_list(top)
+        listed, crates, outside, less = the_list(top)
         seen = {}
         for part in PARTS:
-            modules, lib_files, names_switch = {}, set(), []
-            walk(top, TOPS[0], True, '', part, modules, lib_files, names_switch)
-            seen[part] = (modules, {f.replace(os.sep, '/') for f in lib_files}, names_switch)
+            modules, lib_files, names_switch, own_file = {}, set(), [], {}
+            walk(top, TOPS[0], True, '', part, modules, lib_files, names_switch, own_file)
+            seen[part] = (modules, {f.replace(os.sep, '/') for f in lib_files}, names_switch, own_file)
         psio = psio_commit(top) if 'psio' in outside else None
+        modules, _, names_switch, own_file = seen['test']
+        marked = {m: marked_out(read(top, own_file[m]), own_file[m]) for m in less if m in own_file}
     except Wrong as e:
         return [str(e)], {}, None
     wrong = []
-    modules, _, names_switch = seen['test']
     links = seen['service'][1]
     for rel in names_switch:
-        wrong.append('%s names the switch `%s`: only %s and %s may (the SDK is cut by whole modules)'
-                     % (rel, SWITCH, TOPS[0], TOPS[1]))
+        if rel not in [own_file[m] for m in marked]:
+            wrong.append('%s names the switch `%s`: only %s and %s may (the SDK is cut by whole '
+                         'modules), or the own file of a module with a `less` line in %s'
+                         % (rel, SWITCH, TOPS[0], TOPS[1], LIST))
+    for m, (names, where) in sorted(less.items()):
+        if m not in marked:
+            wrong.append('%s: `%s` is not a module of the SDK: take the line out' % (where, m))
+            continue
+        for name in marked[m]:
+            if name not in names:
+                wrong.append('%s: `%s` is marked %s and %s does not name it: add it to the line '
+                             '`less %s`, or take the mark off' % (own_file[m], name, OUT_MARK, where, m))
+        for name in names:
+            if marked[m].count(name) != 1:
+                wrong.append('%s: `%s::%s` is listed as out, and %s marks %d items of that name %s'
+                             % (where, m, name, own_file[m], marked[m].count(name), OUT_MARK))
     for m, st in sorted(modules.items()):
         line = listed.get(m)
         if st == 'in' and line is None:
@@ -552,6 +601,35 @@ def self_test():
         ('a crate of the tree, unlisted', {LIST: base[LIST].replace('crate rust/helper\n', '')}, 1,
          'names `helper`'),
         ('a line that is no line', {LIST: base[LIST] + 'sdk a b c\n'}, 1, 'not a line of the list'),
+        ('items out by the list and the mark',
+         {LIB + '/src/a.rs': '%s\n/// f\n#[inline]\npub fn f() {}\n%s\npub mod G {\n}\n' % (OUT_MARK, OUT_MARK)
+                             + base[LIB + '/src/a.rs'],
+          LIST: base[LIST] + 'less a f G\n'}, 0, 'the SDK is as listed'),
+        ('a marked item the list does not name',
+         {LIB + '/src/a.rs': '%s\nfn f() {}\n%s\nfn g() {}\n' % (OUT_MARK, OUT_MARK),
+          LIST: base[LIST] + 'less a f\n'}, 1, '`g` is marked'),
+        ('a listed item with no mark',
+         {LIB + '/src/a.rs': '%s\nfn f() {}\nfn g() {}\n' % OUT_MARK, LIST: base[LIST] + 'less a f g\n'},
+         1, '`a::g` is listed as out'),
+        ('the test mark on an item', {LIB + '/src/a.rs': '%s\nfn f() {}\n' % TESTER_MARK,
+                                      LIST: base[LIST] + 'less a f\n'}, 1, 'the one line that may'),
+        ('the switch in an expression of a listed module',
+         {LIB + '/src/a.rs': '%s\nfn f() {}\nconst X: bool = cfg!(%s);\n' % (OUT_MARK, SWITCH),
+          LIST: base[LIST] + 'less a f\n'}, 1, 'the one line that may'),
+        ('a mark on what has no name', {LIB + '/src/a.rs': '%s\nimpl X {}\n' % OUT_MARK,
+                                        LIST: base[LIST] + 'less a f\n'}, 1, 'nothing this check can name'),
+        ('a mark with nothing below it', {LIB + '/src/a.rs': '%s\nfn f() {}\n%s' % (OUT_MARK, OUT_MARK),
+                                          LIST: base[LIST] + 'less a f\n'}, 1, 'nothing this check can name'),
+        ('a mark inside an item', {LIB + '/src/a.rs': 'mod m {\n    %s\n    fn f() {}\n}\n' % OUT_MARK,
+                                   LIST: base[LIST] + 'less a f\n'}, 1, 'the one line that may'),
+        ('items listed for a module that is out', {LIST: base[LIST] + 'less b f\n'}, 1,
+         '`b` is not a module of the SDK'),
+        ('items listed for a module, marked in a file below it',
+         {LIB + '/src/t/under.rs': '%s\nfn f() {}\n' % OUT_MARK, LIST: base[LIST] + 'less t f\n'}, 1,
+         'under.rs names the switch'),
+        ('items listed twice for a module', {LIST: base[LIST] + 'less a f\nless a g\n'}, 1,
+         'not a line of the list'),
+        ('a list of no items', {LIST: base[LIST] + 'less a\n'}, 1, 'not a line of the list'),
         ('no commit named for psio', {PSIO_PIN: 'FetchContent_Declare(psitri\n    GIT_TAG %s)\n' % ('ab' * 20)},
          1, 'names no commit for psio'),
     ]
@@ -590,6 +668,9 @@ def self_test():
              {LIB + '/src/b.rs': '// out\n', 'rust/helper/README.md': 'other\n',
               'rust/helper/tests/t.rs': '// other\n', LIST: base[LIST] + '# a comment\n'}, (False, False)),
             ('a file of the SDK moves both', {LIB + '/src/services/deep/leaf.rs': '// in\n'}, (True, True)),
+            ('an item of the SDK marked out moves both',
+             {LIB + '/src/a.rs': '%s\nfn f() {}\n' % OUT_MARK + base[LIB + '/src/a.rs'],
+              LIST: base[LIST] + 'less a f\n'}, (True, True)),
             ('a file of the test part moves the test digest alone', {LIB + '/src/t/under.rs': '// in\n'},
              (False, True)),
             ('a service of the test part moves the test digest alone',

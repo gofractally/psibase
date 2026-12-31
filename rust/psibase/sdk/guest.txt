@@ -21,10 +21,15 @@
 #          `#[cfg(any(not(psibase_sdk), psibase_sdk_tester))]`): the chain a
 #          test runs on and what that chain needs.
 #
+# A `less` line beside a module's own line names top-level items of the
+# module's file that are out of both parts: each is marked
+# `#[cfg(not(psibase_sdk))]` there, and nothing else in that file names a
+# switch.
+#
 # What is out of both (marked `#[cfg(not(psibase_sdk))]`): snapshot,
-# deployments, refusal, secret_text, wif; and of the services nft,
-# registry, x_admin, x_keys. cli, local_socket and rpc were never in a
-# wasm build.
+# deployments, refusal, secret_text, wif; of the services nft, registry,
+# x_admin, x_keys; and the items of the `less` lines. cli, local_socket
+# and rpc were never in a wasm build.
 
 # --- the host, and what every service is built on
 sdk   native
@@ -110,6 +115,7 @@ kept  app_folder
 kept  app_profile
 kept  image_content_type
 kept  inclusion_proof
+kept  memo
 kept  services::appstore
 kept  services::auth_dyn
 kept  services::virtual_server
@@ -121,12 +127,14 @@ held  semver                  <- package.rs depgraph.rs
 held  site_files              <- package.rs
 held  actions                 <- package.rs
 held  trace                   <- package.rs
-held  package_handle          <- package.rs services/packages.rs services/tokens.rs services/token_types/content_id.rs
-held  memo                    <- services/tokens.rs
-held  services::tokens        <- schema.rs
+held  package_handle          <- package.rs services/packages.rs services/token_types/content_id.rs
+held  services::tokens        <- schema.rs services/virtual_server.rs
 held  services::packages      <- package.rs
 held  services::sites         <- package.rs
 held  services::x_sites       <- package.rs
+
+# --- of Tokens only the value types are held: its actions are out
+less  services::tokens        label_of Service verify_schema issuer
 
 # --- the test part: the chain a test of a service runs on
 test  tester
