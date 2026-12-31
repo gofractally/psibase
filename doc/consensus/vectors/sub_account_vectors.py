@@ -7,7 +7,9 @@ keep them (gofractally/psibase#3612), and the maker of the vector file beside it
                         and the index of labels hold after it, or the words it is refused
                         with; and moves of an account (a change of its code, of its auth
                         service, a hold, ...), each with the `authSequence` and the `state` of
-                        its row after it and how often the account is told
+                        its row after it and how often the account is told; and actions
+                        sent as a sub-account, each with the account it is run as, or the
+                        words it is refused with
 
     sub_account_vectors.py OUTPUT_DIRECTORY
     sub_account_vectors.py --check [DIRECTORY]
@@ -227,6 +229,71 @@ def moved(auth_sequence, state, move):
 
 
 # ---------------------------------------------------------------------------------------------
+# The rule of an action sent as a sub-account
+# ---------------------------------------------------------------------------------------------
+
+# An action of a transaction is run as its sender where WHO DECIDES for the sender says yes:
+# the sender's auth service, and the accounts service itself while the sender is held, which
+# says no to everything. A sender that is a sub-account is held, besides, to the account it
+# was when the question was asked: code decides for it, and code can change the account it
+# decides for while it is asked. So where the auth service, the number or the `state` of the
+# sub-account's row is other after the question than before it, the action is refused. A
+# primary account is asked about once and its row is not read.
+SUB, PRIMARY = "alice+2", "carol"
+NO_ROW = "account <sender> does not exist"
+HELD_NO = "<sender> is held: nothing can be done as it until the hold is released"
+NOT_AUTHORIZED = "Authorization for <sender> -> <action> failed"
+CHANGED = "subaccount authority changed"
+NOT_BY_A_WALK = "runAs: caller is not authorized"
+NO_CALLBACK_AS = {"objective": "Objective callbacks must have 'transact' as sender",
+                  "subjective": "Subjective callbacks must not have a sender"}
+
+# What the sender's auth service does when it is asked
+YES, NO, YES_MOVED = "says yes", "says no", "says yes, having moved the number of the account"
+
+# How the action is sent
+IN_A_TRANSACTION = "an action of a transaction"
+SECOND = "the second action of a transaction"
+SEQUENCED = "the first action of a sequenced transaction"
+BY_ITS_PRIMARY = "its primary account has transact run it (runAs)"
+ASKED_FIRST = "the first action of a transaction that transact is asked about (checkFirstAuth)"
+CALLBACKS = {"objective": "an objective callback of transact (addCallback)",
+             "subjective": "a subjective callback of transact (addCallback)"}
+WAYS = [IN_A_TRANSACTION, SECOND, SEQUENCED, BY_ITS_PRIMARY, ASKED_FIRST] + \
+    sorted(CALLBACKS.values())
+
+
+def sent(way, sender, row, state, decider):
+    """What becomes of an action that is sent this way as `sender`, whose row (if it has one)
+    has this `state` and whose auth service does this when it is asked: ("runs", the account it
+    is run as), ("asked",) where the question is all there is and the answer is yes, or
+    ("refused", words)."""
+    sub = "+" in sender
+    for kind, how in CALLBACKS.items():
+        # A callback is transact's own or nobody's: none is ever sent as an account
+        if way == how:
+            return ("refused", NO_CALLBACK_AS[kind])
+    if not row:
+        return ("refused", NO_ROW)
+    if way == BY_ITS_PRIMARY:
+        # The primary account may act as its sub-account, which is not asked, unless the
+        # sub-account is held: then the primary is one more account that stands behind it,
+        # and nobody stands behind a held account.
+        assert sub
+        return ("refused", NOT_BY_A_WALK) if state & HELD else ("runs", sender)
+    if state & HELD:
+        return ("refused", HELD_NO)
+    if decider == NO:
+        return ("refused", NOT_AUTHORIZED)
+    if way == ASKED_FIRST:
+        assert decider == YES
+        return ("asked",)
+    if decider == YES_MOVED and sub:
+        return ("refused", CHANGED)
+    return ("runs", sender)
+
+
+# ---------------------------------------------------------------------------------------------
 # The cases
 # ---------------------------------------------------------------------------------------------
 
@@ -324,6 +391,35 @@ LINKS = [
              ("child", "setAuthServ"), ("service", "otherCode")]),
 ]
 
+# (case, how the action is sent, the sender, whether the sender has a row, the `state` of the
+# row, what the sender's auth service does when it is asked)
+SENDS = [
+    # In a transaction: run as the sender where who decides for it says yes
+    ("T01", IN_A_TRANSACTION, SUB, 1, 0, YES),
+    ("T02", IN_A_TRANSACTION, SUB, 1, HELD, YES),
+    ("T03", IN_A_TRANSACTION, SUB, 1, 0, NO),
+    ("T04", IN_A_TRANSACTION, SUB, 0, 0, YES),
+    # The sub-account is not the account it was when its decider was asked: at any place in a
+    # transaction, and in a sequenced one
+    ("T05", IN_A_TRANSACTION, SUB, 1, 0, YES_MOVED),
+    ("T06", SECOND, SUB, 1, 0, YES_MOVED),
+    ("T07", SEQUENCED, SUB, 1, 0, YES_MOVED),
+    ("T08", SEQUENCED, SUB, 1, 0, YES),
+    ("T09", SEQUENCED, SUB, 1, HELD, YES),
+    # ... which is a rule of sub-accounts: a primary account's row is not read
+    ("T10", IN_A_TRANSACTION, PRIMARY, 1, 0, YES_MOVED),
+    # By its primary account, which does not ask the sub-account's auth service
+    ("R01", BY_ITS_PRIMARY, SUB, 1, 0, NO),
+    ("R02", BY_ITS_PRIMARY, SUB, 1, HELD, YES),
+    # Asked about and not run
+    ("F01", ASKED_FIRST, SUB, 1, 0, YES),
+    ("F02", ASKED_FIRST, SUB, 1, HELD, YES),
+    ("F03", ASKED_FIRST, SUB, 1, 0, NO),
+    # No callback is sent as an account
+    ("C01", CALLBACKS["objective"], SUB, 1, 0, YES),
+    ("C02", CALLBACKS["subjective"], SUB, 1, 0, YES),
+]
+
 # The actions as a caller packs them: the action's number, and its arguments (for
 # `setSubName` and `getSub` those of the first case: the sub-account `bob+2`, or its primary,
 # and the label `pit`; for `codeChanged` the account `bob+2`; for `setCodeByHash` the account
@@ -344,7 +440,8 @@ DEFINITION = (
     "parent, label) finds the sub-account. The empty label takes the name away. And the "
     "number of an account's row that ends what was signed for the account before "
     "(`authSequence`): which moves of an account add one to it, which leave it, and what "
-    "becomes of the byte `state` of the row with each.")
+    "becomes of the byte `state` of the row with each. And an action sent as a sub-account: "
+    "the account transact runs it as, or the words it is refused with.")
 
 NOTE = [
     "An account's number is written as 16 hexadecimal digits and `fullName` as 32, the most "
@@ -385,6 +482,19 @@ NOTE = [
     "not what the action was to change (the code the account runs, its auth service). `waits` "
     "names an action no service has yet: the case is of that action's rule and no test runs "
     "it until the action is there.",
+    "A case of `sends` is one action sent as `sender` (a sub-account, or a primary account "
+    "where the case is of one), on a chain of its own. `way` is how it is sent, one of "
+    "`ways`. `row` says whether the sender has a row (1) or none (0: nobody made the "
+    "account), `state` is the byte of that row, and `authService` is what the sender's auth "
+    "service does when it is asked whether the action may be sent: it says yes, it says no, "
+    "or it says yes having first had the accounts service add one to the sender's "
+    "`authSequence` (incAuthSeq, which an account's auth service may send). The action is "
+    "then run as `runsAs`; or it is `refused`, with these words, and nothing is changed; or "
+    "`asked` is 1: the question is all there is, its answer is yes, and no action is run. In "
+    "the words of a refusal `<sender>` stands for the sender's name as its number is written "
+    "and `<action>` for the service and the action the way transact writes them. A primary "
+    "account that is run as itself after its auth service moved its number has the number "
+    "that was moved: nothing holds it to the number it had.",
     "A case of `links` is one sub-account from its making on: after each step, `child` is "
     "the sub-account's `authSequence` and `service` that of the service it names as its auth "
     "service, in decimal. A step is a move of `account`, as in `moveSteps`; \"newAccount\" is "
@@ -450,6 +560,21 @@ def file_bytes():
             step.update((who, str(value)) for who, value in sorted(numbers.items()))
             said.append(step)
         links.append({"case": name, "steps": said})
+    sends = []
+    for name, way, sender, row, state, decider in SENDS:
+        assert way in WAYS and sender in (SUB, PRIMARY) and decider in (YES, NO, YES_MOVED)
+        case = {"case": name, "way": way, "sender": sender, "row": row, "state": state,
+                "authService": decider}
+        answer = sent(way, sender, row, state, decider)
+        if answer[0] == "refused":
+            case["refused"] = answer[1].replace("<sender>", sender)
+        elif answer[0] == "asked":
+            case["asked"] = 1
+        else:
+            case["runsAs"] = answer[1]
+        sends.append(case)
+    assert len({case["case"] for case in sends} | {case["case"] for case in moves}
+               | {case["case"] for case in cases}) == len(sends) + len(moves) + len(cases)
     members = [
         ("definition", DEFINITION),
         ("note", NOTE),
@@ -457,13 +582,16 @@ def file_bytes():
         ("texts", {"notASubAccount": NOT_A_SUB_ACCOUNT, "notALabel": NOT_A_LABEL,
                    "exhausted": EXHAUSTED, "onlySetcode": ONLY_SETCODE,
                    "emptyHash": EMPTY_HASH, "notStored": NOT_STORED,
-                   "unknownAuthService": UNKNOWN_AUTH_SERVICE}),
+                   "unknownAuthService": UNKNOWN_AUTH_SERVICE,
+                   "authorityChanged": CHANGED}),
         ("calls", [{"action": name, "method": number(method), "arguments": arguments}
                    for name, method, arguments in CALLS]),
         ("labels", cases),
         ("moveSteps", steps),
         ("moves", moves),
         ("links", links),
+        ("ways", WAYS),
+        ("sends", sends),
     ]
     lines = ["{"]
     for at, (name, value) in enumerate(members):

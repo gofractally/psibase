@@ -6,6 +6,12 @@
 // sender, the requester `runAs` takes unasked, and the walk of delegates.
 // And `runAs` takes the base of a numbered sub-account unasked whatever
 // the hold, where the Rust form asks while the sub-account is held.
+// And an action of a transaction whose sender is a sub-account
+// (gofractally/psibase#3612): the Rust form reads the sub-account's row
+// before it asks who decides for it and again after, and refuses the
+// action (`subaccount authority changed`) where the auth service, the
+// `authSequence` or the `state` of the row is other than it was. This
+// form asks once and reads nothing.
 #include <algorithm>
 #include <optional>
 #include <psibase/UiEvent.hpp>

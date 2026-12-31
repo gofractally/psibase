@@ -181,7 +181,9 @@ psibase_service_form(Transact DEFAULT rust CRATE transact-service PACKAGE Transa
     REFUSED "the C++ form asks the auth service of a sender where the Rust form asks the"
             "accounts service who decides for the sender (decider), so an account that is held"
             "would still send, and its runAs takes the base account of a held sub-account"
-            "without asking")
+            "without asking, and it does not read the row of a sub-account that sends before"
+            "and after it asks, where the Rust form refuses the action of a sub-account whose"
+            "row changed while its decider was asked")
 
 psibase_service_form(VerifyBls DEFAULT rust CRATE verify-bls-service PACKAGE VerifyBls)
 

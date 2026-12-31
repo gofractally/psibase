@@ -54,6 +54,15 @@ pub struct Gateway {
 /// calls into auth services using `auth_interface` to authenticate
 /// senders of top-level actions and uses of
 /// [runAs](crate::services::transact::Actions::runAs).
+///
+/// A top-level action whose sender is a sub-account is held to the
+/// account the sub-account was when the question was asked: where the
+/// auth service, the `authSequence` or the `state` of its row is other
+/// after `checkAuthSys` returned than before it was called, the action
+/// is refused ("subaccount authority changed"). An auth service that
+/// changes the account it decides for while it is asked has decided
+/// nothing.
+///
 /// Any service may become an auth service by implementing
 /// `auth_interface`. Any account may select any service to be
 /// its authenticator. Be careful; this allows that service to

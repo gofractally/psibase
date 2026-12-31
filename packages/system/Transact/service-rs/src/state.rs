@@ -934,6 +934,55 @@ pub fn check_auth(
     }
 }
 
+/// What an action is refused with where its sender, a sub-account, is not
+/// the account that its decider was asked about ([`check_sender`])
+const AUTHORITY_CHANGED: &str = "subaccount authority changed";
+
+/// THE CHECK OF THE SENDER OF AN ACTION OF A TRANSACTION. For a primary
+/// account it is the one question to who decides for it ([`check_auth`]).
+///
+/// A SUB-ACCOUNT IS HELD TO THE ACCOUNT IT WAS WHEN THE QUESTION WAS
+/// ASKED. Who decides for a sub-account is code somebody chose for it, and
+/// that code runs while it is asked: it can give the account another auth
+/// service, move its `authSequence` or have its code changed, and then say
+/// yes. So the account's row is read; who decides for it is asked of the
+/// accounts service (`decider`: `accounts` itself while the account is
+/// held, which refuses; never the auth service of the row by itself) and
+/// is asked the question; and the row is read again. Where the auth
+/// service, the `authSequence` or the `state` of the row is not what it
+/// was, the action is refused: a decider that changes the account while it
+/// is asked has decided nothing about the account that is there now.
+///
+/// `known`: as for [`check_auth`], and used for a primary account only. A
+/// sub-account's decider is asked for here, between the two readings.
+fn check_sender(
+    act: &Action,
+    claims: &[Claim],
+    first: bool,
+    known: Option<AccountNumber>,
+    gateway: Option<&Gateway>,
+) {
+    if !act.sender.is_subaccount() {
+        check_auth(act, claims, first, false, known, gateway);
+        return;
+    }
+    let before = accounts().getAccount(act.sender);
+    // (An account with no row: the accounts service refuses here, in its
+    // own words.)
+    let decider = accounts().decider(act.sender);
+    check_auth(act, claims, first, false, Some(decider), gateway);
+    let after = accounts().getAccount(act.sender);
+    let same = match (&before, &after) {
+        (Some(before), Some(after)) => {
+            before.authService == after.authService
+                && before.authSequence == after.authSequence
+                && before.state == after.state
+        }
+        _ => false,
+    };
+    check(same, AUTHORITY_CHANGED);
+}
+
 // Asks the event indexer for the merkle root of the events and writes it
 // into the status row. THE SYSTEM'S OWN WRITE, and the last thing of a
 // transaction: nothing of a billing service runs after it, so no code of
@@ -1087,11 +1136,10 @@ pub fn process_transaction(
         let named = without_data(act);
         if enforce_auth {
             let first = index == 0;
-            check_auth(
+            check_sender(
                 &named,
                 claims,
                 first,
-                false,
                 if first { first_auth_service } else { None },
                 gateway,
             );
