@@ -13,6 +13,9 @@
 // - The exception is what Supervisor's sign-in page asks about a passkey:
 //   a passkey can only be used from a page, so those requests are answered
 //   here (passkey/ops.ts).
+// - And the dock's sign-out as an account where the worker failed: the
+//   page then takes away itself what that sign-out takes away here, by the
+//   same script (`leftDockHere`). It opens no record to do so.
 
 /** Supervisor's origin: this page's host with its first label replaced. */
 const supervisor = `${location.protocol}//supervisor.${location.host.slice(location.host.indexOf(".") + 1)}`;
@@ -20,7 +23,7 @@ const supervisor = `${location.protocol}//supervisor.${location.host.slice(locat
 import type { PasskeyOps } from "./passkey/ops-entry";
 import { leftDockAs } from "./enter/dock";
 import { epochs, raiseEpoch } from "./enter/epoch";
-import { forPost } from "./keystore-wire";
+import { forPost, notPosted } from "./keystore-wire";
 import { here } from "./place";
 import { RUNNER_PAGE, RUNNER_PORT, type RunnerAsked } from "./sealed/wire";
 
@@ -32,30 +35,114 @@ const PASSKEY_OPS = "/passkey-ops.js";
  * browser copies the WHOLE buffer a typed array is a window onto, and the rest of such a buffer may hold a secret.
  * A message that holds what cannot be made so (a bare ArrayBuffer, a DataView) is NOT POSTED: the one who asked is
  * told that, in words and nothing else, in its place. No transfer list is ever passed.
+ *
+ * THE POST ITSELF IS INSIDE WHAT ANSWERS THAT: a value the walk lets through and the browser refuses to copy (a
+ * function, a symbol) ends the same way, so that no request is left with no answer for Supervisor to wait out.
  */
 const post = (message: { type: string; id?: unknown } & Record<string, unknown>): void => {
-    let out: unknown;
     try {
-        out = forPost(message);
+        window.parent.postMessage(forPost(message), supervisor);
     } catch (e) {
         if (typeof message.id !== "string") return;
-        out = { type: "vault-reply", id: message.id, ok: false, code: "failed", message: e instanceof Error ? e.message : String(e) };
+        window.parent.postMessage({ type: "vault-reply", id: message.id, ok: false, code: "failed", message: notPosted(e) }, supervisor);
     }
-    window.parent.postMessage(out, supervisor);
 };
 
-/** Loaded by its address, not through the bundler: see passkey/ops-entry.ts. */
+/** A request that is answered `failed` by this page itself, in words of its own that repeat nothing of the request. */
+const failed = (id: string, message: string) => post({ type: "vault-reply", id, ok: false, code: "failed", message });
+
+/** The passkey operations where their script is in this page already (it leaves them here: passkey/ops-entry.ts); nothing where it is not. */
+const opsInPage = (): PasskeyOps | undefined => (globalThis as unknown as { vaultPasskeyOps?: PasskeyOps }).vaultPasskeyOps;
+
+/** Loaded by its address, not through the bundler: see passkey/ops-entry.ts. FAILS where the script does not load, and where it loads and leaves no operations. */
 const passkeyOps = async (): Promise<PasskeyOps> => {
-    const there = () => (globalThis as unknown as { vaultPasskeyOps?: PasskeyOps }).vaultPasskeyOps;
-    if (!there()) await import(/* @vite-ignore */ PASSKEY_OPS);
-    return there()!;
+    if (!opsInPage()) await import(/* @vite-ignore */ PASSKEY_OPS);
+    const ops = opsInPage();
+    if (!ops) throw new Error("the passkey operations are not there");
+    return ops;
 };
+const PASSKEY_OPS_FAILED = "the vault's passkey operations did not load, and nothing was done: load the page again";
 
 const core = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
 // Where this frame is, as far as storage goes (place.ts): the worker cannot look.
 core.postMessage({ place: here(), epochs: epochs() });
 
+/**
+ * THE REQUESTS THE WORKER HOLDS (handed to it, and not answered by it yet), AND WHETHER THE WORKER FAILED: it did not
+ * load, or something in it was thrown at nobody. The browser tells this page of either in one way (`onerror`), and
+ * nothing then says which requests the worker still answers. So EACH REQUEST IT HOLDS IS ANSWERED `failed` AT THAT
+ * MOMENT, and each that comes after is answered so at once and is not handed to it: none is left for Supervisor to
+ * wait out. What the worker says after that is for a request that has its answer, and is not passed on.
+ *
+ * ONE REQUEST HAS MORE DONE FOR IT, WHETHER THE WORKER HELD IT AT THAT MOMENT OR IT COMES AFTER: the dock's sign-out
+ * as an account, which this page then does itself, and answers in the same words (`signedOutByPage`). So each request
+ * is kept WITH THE ACCOUNT IT SIGNS OUT OF THE DOCK, where it is such a sign-out: nothing says how far the worker came
+ * with one it held (a worker whose script does not load did nothing for it), and what that sign-out takes away from
+ * this place is safe to take away twice (keystore.ts `leftDockHere`: what is gone is not deleted again, and a locked
+ * vault stays locked).
+ */
+const held = new Map<string, string | undefined>();
+let workerFailed = false;
+const WORKER_FAILED = "the vault's worker failed and answers nothing: load the page again";
+
+/**
+ * THE DOCK'S SIGN-OUT AS `account`, DONE BY THIS PAGE ITSELF for the request `id`, the worker having failed. WHAT THE
+ * WORKER TAKES AWAY FROM THIS PLACE'S STORAGE FOR THAT SIGN-OUT, THIS PAGE TAKES AWAY (keystore.ts `leftDockHere`): the
+ * account's signing key kept here and its grants, and its vault here is locked (`signedOutHere`, the one place either
+ * sign-out does it; nothing else takes these away before a page of the vault next starts: `forgetStaleKeys`); and the
+ * dock's grants kept here that carry a vault secret, whoever's (enter/kept.ts `dropSecretGrants`). By the passkey
+ * operations' script, as the sign-in page's sign-out runs the same in a page (`pk/forget-account`): this script holds
+ * none of it.
+ *
+ * THE ANSWER IS THE ONE EVERY REQUEST HAS WITH THE WORKER FAILED, in the same words, whatever becomes of the taking
+ * away: it says nothing of what went, and Supervisor goes on as where the vault did not say.
+ *
+ * WHEN THE ANSWER IS POSTED. Supervisor goes on with its sign-out at the answer, and that may be what takes this page
+ * away; and Supervisor's own part of the sign-out is done only once it has the answer.
+ * - THE OPERATIONS' SCRIPT IS IN THIS PAGE ALREADY (an earlier request loaded it): the taking away is done first, and
+ *   the answer is posted once it has ended, also where it failed. What is waited for is this page's own store.
+ * - IT IS NOT IN THE PAGE YET: THE ANSWER IS POSTED AT ONCE, and the taking away follows once the script has loaded.
+ *   The script comes from the network, and nothing but the browser ends a load that does not end: an answer that
+ *   waited for it would hold up Supervisor's part for as long, and the dock's page waits less long than Supervisor
+ *   does. Where the page is taken away before the script has loaded, or the script does not load, nothing is taken
+ *   away, as where the taking away failed; the account's epoch is raised by then (the listener below), and what is
+ *   kept for the account and judged by that epoch does not stand. Another account's grant is judged by its own.
+ */
+const signedOutByPage = (id: string, account: string): void => {
+    const answered = () => failed(id, WORKER_FAILED);
+    const ops = opsInPage();
+    if (ops) {
+        void Promise.resolve()
+            .then(() => ops.leftDockHere(account))
+            .then(answered, answered);
+        return;
+    }
+    answered();
+    void passkeyOps()
+        .then((loaded) => loaded.leftDockHere(account))
+        .catch((e: unknown) => console.warn(`vault: ${account} was signed out of the dock with the worker failed, and what is kept here for it was not taken away:`, e));
+};
+
 let runner: HTMLIFrameElement | undefined;
+
+/**
+ * THE WORKER FAILED. It is ended at that moment (`terminate`): its requests are answered by this page from here on,
+ * and it is not left to go on with what it held. THE WALLED FRAME OF A SEALED MODULE LEAVES THE PAGE with it, as the
+ * worker's own sign-out has it leave (sealed/runner-client.ts `dropRunner`): the frame works for the worker alone.
+ * Then each request the worker held is answered, and the dock's sign-out as an account among them is done by this
+ * page.
+ */
+core.onerror = () => {
+    workerFailed = true;
+    core.terminate();
+    runner?.remove();
+    runner = undefined;
+    for (const [id, account] of held) {
+        if (account === undefined) failed(id, WORKER_FAILED);
+        else signedOutByPage(id, account);
+    }
+    held.clear();
+};
 
 /**
  * Safety: sealed modules run in a walled frame that has no origin, storage or network of the vault's, and this page
@@ -75,7 +162,10 @@ const sealedRunner = (asked: RunnerAsked) => {
 };
 
 core.onmessage = (event: MessageEvent<{ id: string } | RunnerAsked>) => {
+    // (Nothing a worker that failed still says is acted on: no answer of its is passed on, and no frame is made for it.)
+    if (workerFailed) return;
     if ("runner" in event.data) return sealedRunner(event.data);
+    held.delete(event.data.id);
     post({ type: "vault-reply", ...event.data });
 };
 
@@ -94,17 +184,20 @@ window.addEventListener("message", (event: MessageEvent) => {
             reply({ ok: false, code: "invalid-input", message: "not a request an app can make" });
             return;
         }
-        // (Loaded by its address, not through the bundler: see passkey/ops-entry.ts.)
-        void passkeyOps().then(({ PasskeyError, passkeyOp }) =>
-            passkeyOp(message.request).then(
-                (value) => reply({ ok: true, value }),
-                (e) =>
-                    reply({
-                        ok: false,
-                        code: e instanceof PasskeyError ? e.code : "failed",
-                        message: e instanceof Error ? e.message : String(e),
-                    }),
-            ),
+        // (Loaded by its address, not through the bundler: see passkey/ops-entry.ts. WHERE THEY DO NOT LOAD, THE
+        // REQUEST IS ANSWERED `failed` AT THAT MOMENT, as each one after it is that finds them missing still.)
+        void passkeyOps().then(
+            ({ PasskeyError, passkeyOp }) =>
+                passkeyOp(message.request).then(
+                    (value) => reply({ ok: true, value }),
+                    (e) =>
+                        reply({
+                            ok: false,
+                            code: e instanceof PasskeyError ? e.code : "failed",
+                            message: e instanceof Error ? e.message : String(e),
+                        }),
+                ),
+            () => failed(message.id, PASSKEY_OPS_FAILED),
         );
         return;
     }
@@ -126,7 +219,17 @@ window.addEventListener("message", (event: MessageEvent) => {
     // THE PERSON SIGNED OUT OF THE DOCK as an account (keystore.ts `ks/left` with `account`; the check above held it
     // to the app at the top): every copy of that account's keys kept anywhere in this browser stops standing
     // (enter/epoch.ts), before the worker is told, so that what it drops here is judged by the new number too.
-    if (leftDockAs(message.request)) raiseEpoch(String(message.request.account));
+    // TAKEN FROM `host` ALONE, the service of Supervisor's own plugins, as the worker's door takes what begins `ks/`
+    // (answer.ts): in another service's name it is no sign-out to this page either, on the worker's road or its own.
+    const signedOut = message.service === "host" && leftDockAs(message.request) ? String(message.request.account) : undefined;
+    if (signedOut !== undefined) raiseEpoch(signedOut);
+    if (workerFailed) {
+        // (A worker that failed is handed nothing more: see `held`. The epoch above is raised all the same, and the
+        // dock's sign-out as an account is then this page's own to do.)
+        if (signedOut === undefined) return failed(message.id, WORKER_FAILED);
+        return signedOutByPage(message.id, signedOut);
+    }
+    held.set(message.id, signedOut);
     core.postMessage({
         id: message.id,
         service: message.service,

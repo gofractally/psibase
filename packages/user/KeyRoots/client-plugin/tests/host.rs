@@ -341,9 +341,9 @@ fn key_of_is_refused_to_another_apps_plugin_before_anything_is_read_or_remembere
     let kept = |host: &Host| {
         (
             host.reads,
-            host.store.len("AccountKey"),
-            host.store.len("AppKey"),
-            host.store.len("AskedBy"),
+            host.store.len("AccountKeyByNumber"),
+            host.store.len("AppKeyByNumber"),
+            host.store.len("AskedByNumber"),
         )
     };
     let before = kept(&host);
@@ -548,10 +548,10 @@ fn no_ask_where_the_host_read_another_published_key_than_the_plugin_did() {
     );
     // (The vault was asked; what it made is for another key, and is not kept: asked anew next time.)
     assert_eq!(host.asks.len(), 1);
-    assert_eq!(host.store.len("Ask"), 0);
+    assert_eq!(host.store.len("AskByNumber"), 0);
     host.host_reads.clear();
     assert!(host.key_of(APP, "bob", APP).ask.is_some());
-    assert_eq!((host.asks.len(), host.store.len("Ask")), (2, 1));
+    assert_eq!((host.asks.len(), host.store.len("AskByNumber")), (2, 1));
 }
 
 #[test]
@@ -604,7 +604,7 @@ fn key_reply_is_for_the_app_whose_plugin_calls_and_nobody_else() {
         .unwrap();
     assert_eq!(said, None);
     assert!(host.answered.is_empty() && host.opened.is_empty());
-    assert_eq!(host.store.len("Answer"), 0);
+    assert_eq!(host.store.len("AnswerByNumber"), 0);
     // THE APP'S OWN PLUGIN: the vault's answer to the ask that came, to put in the message being sent.
     let said: Option<Vec<u8>> = host
         .call(
@@ -686,7 +686,7 @@ fn an_answer_nobody_asked_for_never_reaches_the_vault() {
     host.came("carol", &answer_to(&ask, 1));
     assert!(host.opened.is_empty());
     assert_eq!(
-        host.store.len("Answer") + host.store.len("DifferingAnswer"),
+        host.store.len("AnswerByNumber") + host.store.len("DifferingAnswerByNumber"),
         0
     );
     // BOB'S PUBLISHED KEY CHANGED since the ask: not opened either (the panel's matter first).
@@ -714,18 +714,27 @@ fn an_answer_that_opens_is_the_key_in_use_and_one_that_does_not_changes_nothing(
     let key = plain(&first, "one");
     // IT DOES NOT OPEN: nothing changes, and nothing is said to the app.
     host.came("bob", &answer_to(&ask, 1));
-    assert_eq!((host.opened.len(), host.store.len("Answer")), (1, 0));
+    assert_eq!(
+        (host.opened.len(), host.store.len("AnswerByNumber")),
+        (1, 0)
+    );
     assert_eq!(host.key_of(APP, "bob", APP).kind, key_kind::FIRST_CONTACT);
     // THE HOST OPENED IT UNDER ANOTHER PUBLISHED KEY than the plugin read: dropped.
     host.opens_as = Some((key_kind::PLAIN, key.clone()));
     host.host_reads.insert("bob".into(), published(1));
     host.came("bob", &answer_to(&ask, 2));
-    assert_eq!((host.opened.len(), host.store.len("Answer")), (2, 0));
+    assert_eq!(
+        (host.opened.len(), host.store.len("AnswerByNumber")),
+        (2, 0)
+    );
     host.host_reads.clear();
     // WHAT THE VAULT SAYS IS NOT A KEY of the kind it names: dropped.
     host.opens_as = Some((key_kind::PLAIN, vec![7u8; 33]));
     host.came("bob", &answer_to(&ask, 3));
-    assert_eq!((host.opened.len(), host.store.len("Answer")), (3, 0));
+    assert_eq!(
+        (host.opened.len(), host.store.len("AnswerByNumber")),
+        (3, 0)
+    );
     // IT OPENS: bob's own key in the app, used from now on in the child's place; no ask rides any more.
     host.opens_as = Some((key_kind::PLAIN, key.clone()));
     host.came("bob", &answer_to(&ask, 4));
@@ -823,9 +832,9 @@ fn a_differing_answer_is_listed_and_the_person_adopts_it_or_dismisses_it() {
     assert_eq!((said.state, &said.key[..]), (key_state::KEY, &one[..]));
     assert_eq!(
         (
-            host.store.len("DifferingAnswer"),
-            host.store.len("DismissedAnswer"),
-            host.store.len("ChangedKey")
+            host.store.len("DifferingAnswerByNumber"),
+            host.store.len("DismissedAnswerByNumber"),
+            host.store.len("ChangedKeyByNumber")
         ),
         (0, 1, 0)
     );
@@ -912,7 +921,7 @@ fn asks_and_answers_count_against_what_one_app_makes_the_device_remember() {
         assert!(said.ask.is_some() && !said.unremembered, "{n}");
     }
     assert_eq!(
-        (host.asks.len(), host.store.len("Ask")),
+        (host.asks.len(), host.store.len("AskByNumber")),
         (accounts, accounts)
     );
     // The last two: bob's key and the ask for him.
@@ -924,14 +933,17 @@ fn asks_and_answers_count_against_what_one_app_makes_the_device_remember() {
         (key_state::KEY, key_kind::FIRST_CONTACT, true, None)
     );
     assert_eq!(
-        (host.asks.len(), host.store.len("Ask")),
+        (host.asks.len(), host.store.len("AskByNumber")),
         (accounts + 1, accounts + 1)
     );
     // An ask that was made stays the one that rides.
     assert_eq!(host.key_of(APP, "bob", APP).ask, Some(ask.clone()));
     // AN ANSWER THAT OPENS IS NOT REMEMBERED past the count: the sender stays on the child.
     host.came("bob", &answer_to(&ask, 1));
-    assert_eq!((host.opened.len(), host.store.len("Answer")), (1, 0));
+    assert_eq!(
+        (host.opened.len(), host.store.len("AnswerByNumber")),
+        (1, 0)
+    );
     assert_eq!(host.key_of(APP, "bob", APP).kind, key_kind::FIRST_CONTACT);
     // ANOTHER APP has its own count: the same account asked about by its plugin is remembered for it.
     let said = host.key_of("chat", "dave", "chat");

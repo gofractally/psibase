@@ -1,6 +1,6 @@
 // Explorer shows block headers and nothing of what accounts do
 // (gofractally/psibase#2446), end to end in Chromium with a virtual passkey
-// against a running node booted with DevDefault (tools/apps-demo/demo-chain.sh).
+// against a running node booted with DevDefault (tools/page-load/boot-chain.sh).
 // Every step asserts what the PAGE shows and prints "ok" or "FAIL"; the
 // first failure ends the run.
 //
@@ -8,17 +8,21 @@
 //   1  a visitor (nobody signed in) asks the explorer service for what was
 //      removed (the transactions of a block, a transaction by its id, the
 //      counts of actions) and is refused; the schema names none of it;
-//   2  somebody signs up; the treasury pays them twice from the command
-//      line, with a memo and an amount this script looks for afterwards,
-//      once asking for a merkle event (the wallet's Send page has no such
-//      choice); the node is held for some seconds, so that a block is late;
+//      where the network lets visitors in, every view is drawn for them
+//      and the dashboard's head moves by itself;
+//   2  an account held by a key file this script makes signs in with that
+//      key (the tree's own packages have no sign-up) and opens Explorer;
+//      where the chain bills in a token, the treasury pays it twice from
+//      the command line, with a memo and an amount this script looks for
+//      afterwards, once asking for a merkle event (the wallet's Send page
+//      has no such choice); the node is held for some seconds, so that a
+//      block is late;
 //   3  the list of blocks, and the page of the block that holds a payment:
 //      number, id, time, producer, sizes, roots;
 //   4  Consensus: the change the boot announced; Time gaps: the usual
 //      interval and the late block; Forks: what the page can honestly say;
-//      Merkle events: the root of the block that has one; where the
-//      service which keeps the events is installed, the list of the
-//      block's events on its page; where it is not, that it is not;
+//      Merkle events: the root of the block that has one, and that the
+//      list of a block's events is not shown;
 //   5  on every Explorer page, signed in and signed out, at 1280 and at
 //      390 px: no memo, no amount, no method, no transaction id, no column
 //      for a sender or an action; the old addresses of the transaction
@@ -33,21 +37,19 @@
 //
 //   SHOTS    where pictures go (default /tmp/explorer-shots)
 //   CHROME   the browser to run (default: Chrome for Testing 1255)
+//   PSIBASE_CA  the directory of the node's certificate authority, where no
+//            keychain has it (the browser is launched by Home's e2e/lib.mjs)
 //   HOLD     seconds the node is held for the late block (default 6; 0: not held)
 //   LOAD_MS  the most the list of blocks may take to show (default 2000)
 //
-// Without PSIBASE and CHAIN_DIR no payment is made and the node is not
-// held: the steps that need them say NOT WALKED.
+// PSIBASE and CHAIN_DIR are needed: the account is made from the command
+// line. Without a token no payment is made, and that step says NOT WALKED.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
-import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 
-import { carryOn } from "../../../Supervisor/ui/e2e/signup-steps.mjs";
-
-const pwHome = process.env.PLAYWRIGHT_CORE ?? path.join(os.homedir(), "psibase-page-load/tools/page-load");
-const { chromium } = createRequire(path.join(pwHome, "package.json"))("playwright-core");
+import { HOME, browser } from "../../../Home/ui/e2e/lib.mjs";
 
 const port = process.argv[2];
 if (!/^\d+$/.test(port ?? "")) {
@@ -58,24 +60,23 @@ const rand = () => Array.from({ length: 6 }, () => String.fromCharCode(97 + Math
 const A = process.argv[3] ?? `xp${rand()}`;
 const host = process.env.PSIBASE_HOST ?? "psibase.localhost";
 const root = `${host}:${port}`;
-const WWW = `https://www.${root}`;
 const APP = `https://explorer.${root}`;
 const shots = process.env.SHOTS ?? "/tmp/explorer-shots";
 const HOLD = Number(process.env.HOLD ?? 6);
 const LOAD_MS = Number(process.env.LOAD_MS ?? 2000);
 fs.mkdirSync(shots, { recursive: true });
-const exe =
-    process.env.CHROME ??
-    path.join(os.homedir(), "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64", "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
-const browser = await chromium.launch({ executablePath: exe, headless: true });
 const T = 60000;
-const DESKTOP = { width: 1280, height: 900 };
+const DESKTOP = { width: 1280, height: 800 };
 const PHONE = { width: 390, height: 844 };
 
-// The command line, for what no page does: the treasury's payments.
+// The command line, for what no page does: the account's making, the treasury's payments.
 const chainDir = process.env.CHAIN_DIR;
 const cliBin = process.env.PSIBASE;
 const haveCli = !!(chainDir && cliBin && fs.existsSync(cliBin) && fs.existsSync(`${chainDir}/socket`));
+if (!haveCli) {
+    console.error("cannot run: PSIBASE names the psibase command and CHAIN_DIR the chain's folder (the one that holds its socket)");
+    process.exit(2);
+}
 const cli = (args, input) =>
     execFileSync(cliBin, [...args, "-a", `http://${host}/`, "--proxy", `unix:${chainDir}/socket`], {
         input,
@@ -85,7 +86,7 @@ const cli = (args, input) =>
     });
 
 const log = [];
-/** This script's ears on a page (the one a context starts with, and the vault's window a sign-up goes on in). */
+/** This script's ears on a page. */
 const listen = (page) => {
     page.on("console", (m) => log.push(`[console.${m.type()}] ${m.text().slice(0, 300)}`));
     page.on("pageerror", (e) => log.push(`[pageerror] ${e.message.slice(0, 300)}`));
@@ -99,14 +100,14 @@ const enter = async (viewport) => {
     listen(page);
     const cdp = await context.newCDPSession(page);
     await cdp.send("WebAuthn.enable");
-    const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
+    await cdp.send("WebAuthn.addVirtualAuthenticator", {
         options: { protocol: "ctap2", ctap2Version: "ctap2_1", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, hasPrf: true, hasLargeBlob: true, automaticPresenceSimulation: true },
     });
-    return { context, page, device: { cdp, authenticatorId } };
+    return { context, page };
 };
 
-// `page` is whoever the step at hand is about: the visitor, then the account. `device`: the passkeys of that page.
-let { context, page, device } = await enter(DESKTOP);
+// `page` is whoever the step at hand is about: the visitor, then the account.
+let { context, page } = await enter(DESKTOP);
 let passed = 0;
 const notWalked = [];
 const step = async (label, fn) => {
@@ -167,43 +168,89 @@ const data = async (query, p = page) => {
 };
 const number = (n) => new Intl.NumberFormat("en-US").format(n);
 
-// Explorer's pages. `/me` is the account's own and is shown to it only.
-const PAGES = ["/", "/blocks", "/merkle-events", "/consensus", "/forks", "/time-gaps", "/services", "/network"];
+// Explorer's pages.
+const PAGES = ["/", "/blocks", "/merkle-events", "/consensus", "/forks", "/time-gaps", "/network"];
 /**
  * Goes to one of Explorer's pages and waits until it shows what it reads
  * from the chain (the pages that look back through headers say which
  * blocks they looked at once they have), and then for its requests to end
  * (a page that follows the head never has none for long: three seconds).
  */
-const DRAWN = { "/": /Head block #[\d,]+/i, "/blocks": /Showing #[\d,]+/i, "/merkle-events": /Looked at blocks #/i, "/consensus": /Looked at blocks #/i, "/forks": /Last irreversible block #[\d,]+/i, "/time-gaps": /Looked at blocks #/i, "/services": /Services/i, "/network": /Network/i };
+const DRAWN = { "/": /Head block #[\d,]+/i, "/blocks": /Showing #[\d,]+/i, "/merkle-events": /Looked at blocks #/i, "/consensus": /Looked at blocks #/i, "/forks": /Last irreversible block #[\d,]+/i, "/time-gaps": /Looked at blocks #/i, "/network": /Network/i };
 const go = async (at, p = page) => {
     await p.goto(`${APP}${at}`);
     if (DRAWN[at]) await see(DRAWN[at], p);
     await p.waitForLoadState("networkidle", { timeout: 3000 }).catch(() => {});
 };
 
-// Signing up at the landing page: whatever the sign-in pages and the
-// provider show is answered until www is reached again (the steps are
-// signup-steps.mjs's; Www/ui/e2e/landing.mjs signs up the same way).
-const signUp = async (name) => {
-    await page.goto(`${WWW}/`);
-    await page.locator("[data-sign-in]").first().click();
-    await page.waitForURL((u) => u.host !== `www.${root}`, { timeout: T });
-    // The sign-in page's "Create an account", under "New here?".
-    await page.waitForSelector("#view-welcome:not([hidden]) #start-providers button", { timeout: T });
-    await page.click("#start-providers button >> nth=0");
-    // The sign-up service's first page, its provider, the invite's own page, where the name is chosen, the vault's
-    // window, where the passkey is made, Home, and on to www (signup-steps.mjs; gofractally/psibase#2532).
-    const visitor = { context, page, ...device, log: [], visited: [], hasPrf: true, handle: name };
-    await carryOn(visitor, name, { host: `www.${root}` });
-    // THE ACCOUNT'S PAGE IS THE VAULT'S WINDOW FROM HERE, and the passkey is on that window's device.
-    page = visitor.page;
-    device = { cdp: visitor.cdp, authenticatorId: visitor.authenticatorId };
-    listen(page);
-    await page.waitForSelector(`#account-button[data-user="${name}"]`, { timeout: T });
+// An account held by a key file: made from the command line, and brought
+// to this browser by the sign-in page's "Sign in with a key file" (the
+// steps are those of Producers/ui/e2e/walk.mjs). It ends in Home.
+const keys = fs.mkdtempSync(path.join(os.tmpdir(), "explorer-walk-"));
+process.on("exit", () => fs.rmSync(keys, { recursive: true, force: true }));
+const heldByKeyFile = (name) => {
+    const file = path.join(keys, `${name}.key`);
+    execFileSync(cliBin, ["key", "generate", "-o", file], { stdio: ["ignore", "pipe", "pipe"] });
+    cli(["create", "-k", file, name]);
+    return fs.readFileSync(file, "utf8").trim();
+};
+const atHomeAs = async (name) => {
+    const at = new URL(page.url());
+    return at.host === `home.${root}` && !at.pathname.startsWith("/common/enter") && (await page.evaluate(() => window.__home?.account).catch(() => undefined)) === name;
+};
+const signInWithKey = async (name, key) => {
+    const did = [];
+    const seen = (selector) => page.locator(selector).first().isVisible().catch(() => false);
+    const proceed = page.locator("button.si-btn", { hasText: new RegExp(`^\\s*(Continue|Log in) as ${name}\\s*$`) });
+    const byFile = page.locator("#below button", { hasText: "Sign in with a key file" });
+    let asked = false, named = false, back = false, file = false, given = false, pressed = 0;
+    await page.goto(`${HOME}/`);
+    const end = Date.now() + 150000;
+    while (!(given && (await atHomeAs(name)))) {
+        if (Date.now() > end) throw new Error(`the sign-in did not end in Home as ${name} (did: ${did.join(", ") || "nothing"})`);
+        const at = hostOf();
+        const signIn = at === `supervisor.${root}`;
+        const vault = at === `vault.${root}`;
+        if (at === `home.${root}` && !asked && (await seen('#welcome:not([hidden]) button[data-do="sign-in"]'))) {
+            await page.click('#welcome button[data-do="sign-in"]');
+            asked = true;
+            did.push('pressed Home\'s "Sign in"');
+        } else if (signIn && !given && (await seen("#import-key"))) {
+            await page.fill("#import-for", name);
+            await page.fill("#import-key", key);
+            await page.click("#import-go");
+            given = true;
+            did.push("gave the account's name and its key");
+        } else if (signIn && given && pressed < 3 && (await proceed.isVisible().catch(() => false))) {
+            const label = (await proceed.innerText().catch(() => "")).trim();
+            await proceed.click().catch(() => {});
+            pressed++;
+            did.push(`pressed "${label}"`);
+        } else if (signIn && !file && (await byFile.isVisible().catch(() => false))) {
+            await byFile.click();
+            file = true;
+            did.push('pressed "Sign in with a key file"');
+        } else if (signIn && !named && (await seen("#view-welcome:not([hidden]) #start-name"))) {
+            await page.fill("#start-name", name);
+            await page.waitForSelector("#btn-create:not([disabled])", { timeout: T });
+            const label = (await page.locator("#btn-create").innerText()).replace(/\s+/g, " ").trim();
+            await page.click("#btn-create");
+            named = true;
+            did.push(`typed the name and pressed "${label}"`);
+        } else if (vault && named && !back && (await seen("#cancel:not([hidden])"))) {
+            const label = (await page.locator("#cancel").innerText()).trim();
+            await page.click("#cancel");
+            back = true;
+            did.push(`no passkey of the account is on this device: pressed the vault page's "${label}"`);
+        } else if (vault && file && (await seen("#act:not([hidden])"))) {
+            await page.click("#act").catch(() => {});
+        }
+        await page.waitForTimeout(250);
+    }
+    return did;
 };
 /**
- * Opens Explorer as the account that is signed in at www. On the way the
+ * Opens Explorer as the account that is signed in at Home. On the way the
  * network's sign-in page may ask one thing, "Continue as <account>" (an app
  * is shown an account only at the visitor's word, once for each app): that
  * button is pressed. Explorer shows whose page it is in its sidebar.
@@ -212,7 +259,8 @@ const openAs = async (name) => {
     await page.goto(`${APP}/`);
     const end = Date.now() + T;
     let asked = false, pressed = false;
-    const there = async () => hostOf() === `explorer.${root}` && has(await shown().catch(() => ""), "My dashboard");
+    const menu = () => page.locator('[data-sidebar="footer"] button').first().innerText().catch(() => "");
+    const there = async () => hostOf() === `explorer.${root}` && (await menu()).includes(name);
     while (!(await there())) {
         if (Date.now() > end) throw new Error(`Explorer did not show ${name} signed in`);
         const button = page.locator("button.si-btn", { hasText: `Continue as ${name}` });
@@ -284,15 +332,47 @@ const noId = "00".repeat(32);
 if (visitorSeesExplorer) await step("1b a visitor's queries for a block's body are refused", () => refused("a visitor", 2, noId, []));
 else skip("1b a visitor's queries for a block's body are refused", "a visitor is not shown Explorer's origin; they are asked as the account in 2d, and with curl by whoever runs this");
 
+// Every view as a visitor has it: drawn from the chain, with nobody signed in.
+const VIEWS = { "/": "dashboard", "/blocks": "blocks", "/merkle-events": "merkle-events", "/consensus": "consensus", "/forks": "forks", "/time-gaps": "time-gaps", "/network": "network" };
+if (visitorSeesExplorer) {
+    await step("1c a visitor is shown every view, and a block's page", async () => {
+        for (const at of PAGES) {
+            await go(at);
+            check(has(await shown(), "Guest"), `${at}: the page does not show a visitor as a guest`);
+            await shot(`visitor-${VIEWS[at]}`);
+        }
+        const head = (await data("{ head { blockNum } }")).head.blockNum;
+        await go("/");
+        const first = await see(/Head block #[\d,]+/i);
+        const before = Number(/Head block #([\d,]+)/i.exec(first)[1].replace(/,/g, ""));
+        check(before >= head, `the dashboard's head is #${before}; the service said #${head} before it was opened`);
+        const end = Date.now() + T;
+        let after = before;
+        while (after <= before) {
+            check(Date.now() < end, `the dashboard's head stayed at #${before}`);
+            await sleep(300);
+            after = Number(/Head block #([\d,]+)/i.exec(await shown())[1].replace(/,/g, ""));
+        }
+        await page.goto(`${APP}/blocks/${head}`);
+        await see(`Block #${number(head)}`);
+        await see("Block ID");
+        await shot("visitor-block");
+        await page.goto(`${APP}/search?q=${head}`);
+        await see(`Block #${number(head)}`);
+        await shot("visitor-search");
+        return `${PAGES.length} views and block #${head}; the dashboard's head went from #${before} to #${after} by itself`;
+    });
+} else skip("1c a visitor is shown every view", "a visitor is not shown Explorer");
+
 // ------------------------------------------------------------------
 // 2  An account, payments to it, and a late block
 
 const visitor = { context, page };
-({ context, page, device } = await enter(DESKTOP));
-await step(`2a ${A} signs up at www and opens Explorer`, async () => {
-    await signUp(A);
+({ context, page } = await enter(DESKTOP));
+await step(`2a ${A}, an account held by a key file, signs in with that key and opens Explorer`, async () => {
+    const did = await signInWithKey(A, heldByKeyFile(A));
     const asked = await openAs(A);
-    return asked ? "asked once to continue as the account" : "not asked";
+    return `${did.join("; ")}; at Explorer ${asked ? "asked once to continue as the account" : "not asked"}`;
 });
 
 // What the payments say, which no Explorer page may show.
@@ -301,18 +381,11 @@ const AMOUNTS = [7131300, 4242100]; // 713.1300 and 424.2100 of the network's to
 const SECRETS = [MEMO, "713.13", "424.21", "7131300", "4242100", "7,131,300", "4,242,100"];
 const paid = []; // { blockNum, id }: the block each payment is in, and the transaction's id
 let proved = null; // the block of the payment that asked for a merkle event
-if (haveCli) {
+// The token the chain bills in, where it bills in one: the node's directory names it (tools/page-load/boot-chain.sh).
+const tokenFile = `${chainDir}/psi-token`;
+const token = fs.existsSync(tokenFile) ? Number(fs.readFileSync(tokenFile, "utf8").trim()) : 0;
+if (token > 0) {
     await step("2b the treasury pays the account twice, once asking for a merkle event", async () => {
-        const trace = JSON.parse(cli(["push", "--trace", "json", "-"], JSON.stringify([{ sender: "prod", service: "genesis", method: "get_token", data: {} }])));
-        let token;
-        const walk = (x) => {
-            if (Array.isArray(x)) return x.forEach(walk);
-            if (!x || typeof x !== "object") return;
-            if (x.action?.method === "get_token" && x.retval != null && token === undefined) token = Number(x.retval);
-            Object.values(x).forEach(walk);
-        };
-        walk(trace);
-        check(token > 0, "the chain has no network token");
         const own = (account) => ({ trustee: account, beneficiary: account, kind: 0, tag: "0" });
         for (const [i, value] of AMOUNTS.entries()) {
             const before = (await data("{ head { blockNum } }")).head.blockNum;
@@ -333,11 +406,11 @@ if (haveCli) {
         proved = withRoot[0];
         return `blocks #${paid[0].from}..#${paid[0].to} and #${paid[1].from}..#${paid[1].to}; event root in #${proved.blockNum}`;
     });
-} else skip("2b the treasury pays the account", "PSIBASE and CHAIN_DIR name no client and node directory");
+} else skip("2b the treasury pays the account", "the chain bills in no token (the node's directory has no psi-token file)");
 
 let held = null; // { before, after }: the head either side of the hold
-const pidFile = chainDir ? `${chainDir}/psinode.pid` : "";
-if (haveCli && HOLD > 0 && fs.existsSync(pidFile)) {
+const pidFile = `${chainDir}/psinode.pid`;
+if (HOLD > 0 && fs.existsSync(pidFile)) {
     await step(`2c the node is held for ${HOLD} s, so that a block is late`, async () => {
         const pid = Number(fs.readFileSync(pidFile, "utf8").trim());
         const before = (await data("{ head { blockNum } }")).head.blockNum;
@@ -462,14 +535,11 @@ await step("4c Forks: what the page saw, and that the node keeps no record", asy
     return "nothing replaced; says the node records none";
 });
 
-await step("4d Merkle events: the block with an event root, and the list of its events where the service that keeps them is installed", async () => {
+await step("4d Merkle events: the block with an event root, and that the list of a block's events is not shown", async () => {
     await go("/merkle-events");
-    const installed = (await data("{ merkleServiceInstalled }")).merkleServiceInstalled;
-    const all = await see(installed ? "Blocks with merkle events" : "The service that keeps them is not installed on this chain.");
-    // With the service, the page says what is shown and no longer that the list is not available
-    // (once a block with an event has been asked of it).
-    if (installed && proved) await see("on a block's page, the list of its merkle events");
-    let what = installed ? "the merkle service is installed on this chain" : "says the service is not installed";
+    const all = await see("Blocks with merkle events");
+    await see("the list of a block's merkle events");
+    let what = "says the list of a block's events is not shown";
     if (proved) {
         const rows = await page.locator("table tbody tr").evaluateAll((list) => list.map((tr) => [...tr.querySelectorAll("td")].map((td) => td.innerText.replace(/\s+/g, " ").trim())));
         const row = rows.find((r) => r[0] === number(proved.blockNum));
@@ -482,23 +552,7 @@ await step("4d Merkle events: the block with an event root, and the list of its 
         const text = (await shown()).toLowerCase();
         check(!text.includes("none: no merkle event was emitted in this block"), "the block's page says it has no merkle event");
         check(text.split(rootHex).length >= 3, "the block's page does not show the event root under Merkle events");
-        if (!installed) await see("The service that keeps them is not installed on this chain.");
-        else {
-            // THE LIST OF THE BLOCK'S MERKLE EVENTS, which the merkle service keeps: who published
-            // each one (the payment's receipt is the token service's), its key, its message, its leaf.
-            await see("Published by");
-            const events = await page
-                .locator("table")
-                .filter({ hasText: "Published by" })
-                .locator("tbody tr")
-                .evaluateAll((list) => list.map((tr) => [...tr.querySelectorAll("td")].map((td) => td.innerText.replace(/\s+/g, " ").trim())));
-            check(events.length >= 1, "the block's page lists no merkle event");
-            check(events.some((e) => e[1] === "tokens"), `no merkle event published by tokens is listed: ${JSON.stringify(events).slice(0, 300)}`);
-            check(events.every((e) => /^[0-9a-f]*$/.test(e[2]) && /^[0-9a-f]*$/.test(e[3])), "a key or a message is not shown as hex");
-            const now = (await shown()).toLowerCase();
-            check(!now.includes("not available yet"), "the block's page still says the list is not available");
-            what += `; its ${events.length} merkle event(s) listed`;
-        }
+        check((await page.locator("table").filter({ hasText: "Published by" }).count()) === 0, "the block's page lists merkle events");
         await shot("block-with-event-root-desktop");
         what += `; #${proved.blockNum} listed with its root, which its page shows`;
         void one;
@@ -520,16 +574,12 @@ await step("4d Merkle events: the block with an event root, and the list of its 
 // "Transaction root", which no word here matched.)
 const HEADER_MEMBER = /\bTransactions hash\b/gi;
 const COLUMNS = [/\btransactions\b/i, /\bsender\b/i, /\bactions?\b/i, /\bsigned by\b/i, /\bmemo\b/i, /\bamount\b/i];
-// The one sentence that names them, to say that they are not shown.
+// The sentences that name them, to say that they are not shown or looked up.
 const DISCLAIMER = "It does not show the transactions inside a block.";
-// The pages that list what is installed (packages with their descriptions,
-// the services' names) have such words in what a package says of itself:
-// on them only what the payments said is looked for.
-const DESCRIBES = ["/services", "/network"];
+const NOT_LOOKED_UP = "It does not look up transactions or accounts.";
 const clean = async (who, at, p) => {
-    const all = (await shown(p)).replaceAll(DISCLAIMER, "").replace(HEADER_MEMBER, "");
+    const all = (await shown(p)).replaceAll(DISCLAIMER, "").replaceAll(NOT_LOOKED_UP, "").replace(HEADER_MEMBER, "");
     for (const secret of SECRETS) check(!all.includes(secret), `${who}, ${at}: the page shows "${secret}"`);
-    if (DESCRIBES.some((d) => at.startsWith(d))) return all;
     for (const column of COLUMNS) check(!column.test(all), `${who}, ${at}: the page has ${column}: …${all.slice(Math.max(0, all.search(column) - 60), all.search(column) + 60)}…`);
     check(!/\btransfer\b/i.test(all), `${who}, ${at}: the page names a transfer`);
     return all;
@@ -537,22 +587,15 @@ const clean = async (who, at, p) => {
 const blocksOfInterest = () => [...new Set([...paid.map((p) => p.block), ...(proved ? [proved.blockNum] : [])])];
 await step("5a signed in: no page shows a transaction, a sender, an action or an amount", async () => {
     const visited = [];
-    for (const at of [...PAGES, ...blocksOfInterest().map((n) => `/blocks/${n}`), `/accounts/${A}`, "/accounts/prod"]) {
+    for (const at of [...PAGES, ...blocksOfInterest().map((n) => `/blocks/${n}`)]) {
         await go(at);
         if (at.startsWith("/blocks/")) await see("Block ID");
         await sleep(400);
         await clean(A, at, page);
+        if (VIEWS[at]) await shot(`account-${VIEWS[at]}`);
         visited.push(at);
     }
-    // The account's own page shows what is its own (its balances, its
-    // fuel): not the payments' memo, and no list of what it did.
-    await page.goto(`${APP}/me`);
-    await see(A);
-    await sleep(1500);
-    const mine = await shown();
-    check(!mine.includes(MEMO), "the account's own page shows a payment's memo");
-    for (const column of [/\btransactions\b/i, /\bsender\b/i, /\bactions?\b/i]) check(!column.test(mine), `the account's own page has ${column}`);
-    return `${visited.length} pages, and /me`;
+    return `${visited.length} pages`;
 });
 
 await step("5b the addresses of the old transaction pages lead nowhere", async () => {
@@ -578,6 +621,7 @@ await step("5c the search finds a block by number and by id, and no transaction"
     await page.goto(`${APP}/search?q=${id}`);
     await see(/Block #|No results|Nothing/i);
     const byId = await clean(A, "/search by a block's id", page);
+    await shot("account-search");
     check(byId.includes(number(blockNum)) || hostOf() === `explorer.${root}`, "the search by a block's id shows nothing");
     await page.goto(`${APP}/search?q=${noId}`);
     await sleep(1500);
@@ -589,13 +633,12 @@ if (visitorSeesExplorer) {
     await step("5d signed out: no page shows a transaction, a sender, an action, an amount or the account", async () => {
         const p = visitor.page;
         const visited = [];
-        for (const at of [...PAGES, ...blocksOfInterest().map((n) => `/blocks/${n}`), `/accounts/${A}`, "/accounts/prod"]) {
+        for (const at of [...PAGES, ...blocksOfInterest().map((n) => `/blocks/${n}`)]) {
             await go(at, p);
             if (at.startsWith("/blocks/")) await see("Block ID", p);
             await sleep(400);
             const all = await clean("a visitor", at, p);
-            // (An account's page is asked for by its name, and says whether there is such an account.)
-            if (at !== "/services" && !at.startsWith("/accounts/")) check(!all.includes(A), `a visitor, ${at}: the page shows the account ${A}`);
+            check(!all.includes(A), `a visitor, ${at}: the page shows the account ${A}`);
             visited.push(at);
         }
         await refused("a visitor", paid[0]?.block ?? 2, noId, [MEMO, A]);

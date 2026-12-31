@@ -275,7 +275,145 @@ fn an_adopted_key_and_one_that_is_as_remembered_again_leave_the_list() {
     assert_eq!(changed.field(&next.answer, "changedKeys"), list(json!([])));
     // (`key_of`'s own read, and none for the list.)
     assert_eq!(host.reads.len(), reads + 1);
-    assert_eq!(host.store.len("ChangedKey"), 0);
+    assert_eq!(host.store.len("ChangedKeyByNumber"), 0);
+}
+
+/// A hashed account: its registered name, and the text of its number.
+const NAME: &str = "tkbznonku";
+const NUMBER: &str = "#lahl5g6q6hxia";
+
+// FAULT: the open query says a hashed account's changed key by the text
+// of its number (the note holds the number, and the name is the host's to
+// say), or does not say it at all.
+#[test]
+fn a_hashed_accounts_changed_key_is_said_to_the_open_query_by_the_accounts_name() {
+    let mut host = Host::start();
+    host.registry.insert(account(NAME).value, NAME.to_string());
+    let (a, b) = (published(0), published(1));
+    // The app's plugin uses the account's key, under THE TEXT OF ITS NUMBER.
+    host.chain.insert(NAME.into(), a.clone());
+    key_of(&mut host, APP, NUMBER, APP);
+    let changed = Prepared::new(CHANGED);
+    let query = host.watch(&changed);
+    host.item(query);
+
+    // THE KEY CHANGES, and the plugin finds that: the open query is answered again, with the key BY THE NAME.
+    host.chain.insert(NAME.into(), b.clone());
+    key_of(&mut host, APP, NUMBER, APP);
+    let next = host.item(query);
+    assert_eq!(
+        changed.field(&next.answer, "changedKeys"),
+        list(
+            json!([{"account": NAME, "app": "", "was": fingerprint(&a), "now": fingerprint(&b), "answer": false}])
+        )
+    );
+}
+
+/// A hashed account's changed key is noted and listed to an open query;
+/// THE HOST THEN HAS NO NAME FOR THE NUMBER, once (it answers the number's
+/// own text), and `call` is made under the text of the number meanwhile;
+/// the host says the name again and the list is made again from the words
+/// held (a query is opened). What that list says.
+fn listed_after(call: impl Fn(&mut Host, &[u8])) -> (Value, Value) {
+    let mut host = Host::start();
+    let number = account(NAME).value;
+    host.registry.insert(number, NAME.to_string());
+    let (a, b) = (published(0), published(1));
+    host.chain.insert(NAME.into(), a.clone());
+    key_of(&mut host, APP, NAME, APP);
+    host.chain.insert(NAME.into(), b.clone());
+    key_of(&mut host, APP, NAME, APP);
+    let changed = Prepared::new(CHANGED);
+    let query = host.watch(&changed);
+    host.item(query);
+
+    host.registry.clear();
+    call(&mut host, &b);
+    host.registry.insert(number, NAME.to_string());
+
+    let again = host.watch(&changed);
+    let said = host.item(again);
+    (
+        changed.field(&said.answer, "changedKeys"),
+        list(
+            json!([{"account": NAME, "app": "", "was": fingerprint(&a), "now": fingerprint(&b), "answer": false}]),
+        ),
+    )
+}
+
+// FAULT (the three that follow): where the host has no name for an
+// account, a call about it answers or holds "no account", a word nobody
+// read. That word takes the place of the directory's word on the noted
+// key, the next making of the list erases the note by it, and the person
+// is never shown the key that changed. The directory was not asked.
+#[test]
+fn a_note_outlives_a_key_of_under_the_numbers_text_while_the_host_has_no_name_for_it() {
+    let (listed, noted) = listed_after(|host, _| {
+        let _: Result<KeyOf, String> =
+            host.call(APP, "key_of", (NUMBER.to_string(), APP.to_string()));
+    });
+    assert_eq!(listed, noted);
+}
+
+#[test]
+fn a_note_outlives_a_review_key_under_the_numbers_text_while_the_host_has_no_name_for_it() {
+    let (listed, noted) = listed_after(|host, _| {
+        let _: Result<bool, String> =
+            host.call(APP, "review_key", (NUMBER.to_string(), APP.to_string()));
+    });
+    assert_eq!(listed, noted);
+}
+
+#[test]
+fn a_note_outlives_an_adopt_key_under_the_numbers_text_while_the_host_has_no_name_for_it() {
+    let (listed, noted) = listed_after(|host, now| {
+        let _ = press(host, "adopt_key", NUMBER, "", &fingerprint(now));
+    });
+    assert_eq!(listed, noted);
+}
+
+// FAULT: the host says, for a noted account's number, a text that is no
+// name of that number (another account's name). The directory is asked
+// by that name and the note is judged, and erased, by another account's
+// keys; or the list is said whole and shorter, with no word that an
+// account could not be asked about; or the note is erased.
+#[test]
+fn a_list_fails_in_words_where_the_host_says_another_accounts_name_and_the_note_stays() {
+    let mut host = Host::start();
+    let number = account(NAME).value;
+    host.registry.insert(number, NAME.to_string());
+    let (a, b) = (published(0), published(1));
+    host.chain.insert(NAME.into(), a.clone());
+    key_of(&mut host, APP, NAME, APP);
+    host.chain.insert(NAME.into(), b.clone());
+    key_of(&mut host, APP, NAME, APP);
+    let changed = Prepared::new(CHANGED);
+    let query = host.watch(&changed);
+    host.item(query);
+
+    // THE HOST SAYS THE NUMBER IS CALLED WHAT ANOTHER ACCOUNT IS CALLED, and the person has the list read again.
+    // THE FIELD FAILS, in the words for it: the account could not be asked about.
+    host.registry.insert(number, "bob".to_string());
+    host.refresh().unwrap();
+    let failed = host.item(query);
+    assert_eq!(
+        changed.failure(&failed.answer),
+        Some(
+            "the key roots directory could not be read: what the host said is not what the account is called"
+                .to_string()
+        )
+    );
+
+    // THE NOTE IS LEFT: the host says the name again, the list is read again, and the key is listed as it was.
+    host.registry.insert(number, NAME.to_string());
+    host.refresh().unwrap();
+    let healed = host.item(query);
+    assert_eq!(
+        changed.field(&healed.answer, "changedKeys"),
+        list(
+            json!([{"account": NAME, "app": "", "was": fingerprint(&a), "now": fingerprint(&b), "answer": false}])
+        )
+    );
 }
 
 // FAULT: an app that became full is not said until something else
@@ -331,7 +469,7 @@ fn a_noted_key_whose_word_is_not_held_is_read_once_and_a_failed_read_is_the_fiel
         .join()
         .unwrap()
     };
-    assert_eq!(store.len("ChangedKey"), 1);
+    assert_eq!(store.len("ChangedKeyByNumber"), 1);
     let changed = Prepared::new(CHANGED);
 
     // ANOTHER INSTANCE: the row is in the table, the word is not held.

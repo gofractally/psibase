@@ -1,0 +1,3 @@
+query($before: Int, $maxBlocks: Int) {
+  timeGaps(before: $before, maxBlocks: $maxBlocks) { gaps { blockNum time producer previousTime previousProducer gapMs missedBlocks } total usualIntervalMs longestMs scanned { first last hasOlder } }
+}

@@ -67,8 +67,9 @@ use serde::Deserialize;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// A noted key: the account, and the app (empty: the account's own key).
-pub type Noted = (String, String);
+/// A noted key, as its row on the device is keyed: the account's NUMBER,
+/// and the app's ([`api::NO_APP`]: the account's own key).
+pub type Noted = (AccountNumber, AccountNumber);
 
 /// How the list of changed keys is made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -301,7 +302,7 @@ pub async fn changed_current(just_opened: bool) {
 /// The directory's word `read` on `key` was read by a making of the list.
 pub fn learned(key: &Noted, read: &AccountRead) {
     with(|s| {
-        s.reads.insert(key.clone(), read.clone());
+        s.reads.insert(*key, read.clone());
     });
 }
 

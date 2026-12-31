@@ -3,11 +3,13 @@
 // the host. A table is a map from a key's bytes to a row's bytes, in the
 // order of the keys' bytes; the host knows nothing of what a row means.
 //
-// Here keys, rows and cursors travel as lowercase hex, which sorts as the
-// bytes do. The rules are rust/psibase_client_plugin/src/{store,page}.rs.
+// Keys, rows and cursors remain bytes throughout: nothing here is hex text
+// and nothing is JSON. (A plugin's call arrives as one packed record with
+// bytes in it, and is answered one: table-wire.ts reads and writes them.)
+// The rules are rust/psibase_client_plugin/src/{store,page}.rs.
 //
 // WHERE A TABLE IS KEPT is the host's choice per table:
-//   - by default in IndexedDB, per user and app (`indexedDbTables`);
+//   - by default in IndexedDB, per user and app (`indexedDbBackend`);
 //   - or BOUND to an adapter (`bind`): another store that already holds the
 //     records, read and written in place. This is how a client plugin and a
 //     legacy plugin share ONE store with no copy and no migration (tokens's
@@ -17,10 +19,9 @@
 //     so that it can be reached over a port.
 //
 // A group of writes is applied whole or not at all, to what the store holds
-// NOW: `apply` runs under a Web Lock named for the user and app, so that two
-// hosts (two tabs under plan B, a tab and a worker) never interleave a
-// read-modify-write.
-
+// NOW. IndexedDB serializes checks and changes in one transaction, even if
+// another writer does not use the Web Lock. Separate adapters cannot
+// participate in that transaction.
 //
 // ON SAFARI (checked on Safari itself, 26.3.1: gofractally/psibase#2376) both IndexedDB and Web
 // Locks at this origin are per TOP-LEVEL origin: an app's tables as kept here
@@ -28,69 +29,164 @@
 // app's page would find them empty), and the lock excludes only hosts under
 // the same app's pages. The default store is therefore not yet the one
 // store for every app's page that the design asks for.
-import { HOST_TABLES_DB } from "./storage-keys";
+import { firstKey, rowKey, tableReads, type TableReads } from "./idb-table-reads";
+import { HOST_TABLES_DB, HOST_TABLES_ROWS, HOST_TABLES_VERSION, upgradeHostTables } from "./storage-keys";
 
-export type Page = { first: number | null; after: string | null; last: number | null; before: string | null };
-export type Write = { table: string; key: string; value: string | null; check: boolean; expect: string | null };
-export type Edge = { node: string; cursor: string };
+export type Page = { first: number | null; after: Uint8Array | null; last: number | null; before: Uint8Array | null };
+export type Write = { table: string; key: Uint8Array; value: Uint8Array | null; check: boolean; expect: Uint8Array | null };
+export type Edge = { node: Uint8Array; cursor: Uint8Array };
 export type Connection = {
     edges: Edge[];
-    pageInfo: { hasNextPage: boolean; hasPreviousPage: boolean; startCursor: string; endCursor: string };
+    pageInfo: { hasNextPage: boolean; hasPreviousPage: boolean; startCursor: Uint8Array; endCursor: Uint8Array };
     block: number;
 };
 
-/** One table of one app and user: every row, by key. Small by design. */
+/** One table of one app and user, ordered by key. */
 export interface TableBackend {
-    /** All rows, as [key hex, row hex]; any order. */
-    rows(): Promise<[string, string][]>;
-    get(key: string): Promise<string | null>;
+    /** Ordered stores can seek directly. Small adapters may supply just rows(). */
+    range?(page: Page): Promise<Connection>;
+    /** All rows, as [key, row]; any order. */
+    rows(): Promise<[Uint8Array, Uint8Array][]>;
+    get(key: Uint8Array): Promise<Uint8Array | null>;
     /** Applied together. `null` removes. */
-    put(rows: [string, string | null][]): Promise<void>;
+    put(rows: [Uint8Array, Uint8Array | null][]): Promise<void>;
 }
+
+type TableSource = {
+    (app: string, table: string): TableBackend;
+    /** The store transfers ownership of its snapshots. Direct callers retain their inputs. */
+    applyBatch?(app: string, writes: Write[], owned?: boolean): Promise<boolean>;
+};
 
 /** Where the tables of one user are. */
 export interface TableStore {
-    get(app: string, table: string, key: string): Promise<string | null>;
+    get(app: string, table: string, key: Uint8Array): Promise<Uint8Array | null>;
     range(app: string, table: string, page: Page): Promise<Connection>;
     apply(app: string, writes: Write[]): Promise<boolean>;
 }
 
-const MAX_PAGE = 100;
+export const compareBytes = (a: Uint8Array, b: Uint8Array): number => {
+    const length = Math.min(a.length, b.length);
+    for (let i = 0; i < length; i++) {
+        if (a[i] !== b[i]) return a[i] - b[i];
+    }
+    return a.length - b.length;
+};
 
-/** page_of of page.rs, over rows sorted by key. */
-export const pageOf = (sorted: [string, string][], page: Page): Connection => {
+export const equalBytes = (a: Uint8Array | null, b: Uint8Array | null): boolean =>
+    a === b || (a !== null && b !== null && a.length === b.length && compareBytes(a, b) === 0);
+
+const copy = (a: Uint8Array) => {
+    if (!(a instanceof Uint8Array)) throw new Error("expected table bytes");
+    return new Uint8Array(a);
+};
+
+export const snapshotWrite = ({ table, key, value, check, expect }: Write) => ({
+    table,
+    key: copy(key),
+    value: value === null ? null : copy(value),
+    check,
+    expect: expect === null ? null : copy(expect),
+});
+
+const boundIndex = <V>(rows: [Uint8Array, V][], key: Uint8Array, upper = false) => {
+    let lo = 0;
+    let hi = rows.length;
+    while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        const order = compareBytes(rows[mid][0], key);
+        if (order < 0 || (upper && order === 0)) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+};
+
+/** A sorted map that owns its keys and compares them by content. Values, as in Map, are borrowed. */
+export class BytesMap<V> {
+    readonly #rows: [Uint8Array, V][] = [];
+
+    constructor(entries?: Iterable<readonly [Uint8Array, V]>) {
+        if (entries) for (const [key, value] of entries) this.set(key, value);
+    }
+
+    get size() { return this.#rows.length; }
+    clear() { this.#rows.length = 0; }
+
+    #index(key: Uint8Array) {
+        const i = boundIndex(this.#rows, key);
+        return i < this.size && equalBytes(this.#rows[i][0], key) ? i : -1;
+    }
+
+    get(key: Uint8Array): V | undefined { return this.#rows[this.#index(key)]?.[1]; }
+    has(key: Uint8Array) { return this.#index(key) >= 0; }
+
+    set(key: Uint8Array, value: V): this {
+        const i = boundIndex(this.#rows, key);
+        if (i < this.size && equalBytes(this.#rows[i][0], key)) this.#rows[i][1] = value;
+        else this.#rows.splice(i, 0, [copy(key), value]);
+        return this;
+    }
+
+    delete(key: Uint8Array): boolean {
+        const i = this.#index(key);
+        if (i < 0) return false;
+        this.#rows.splice(i, 1);
+        return true;
+    }
+
+    *entries(): IterableIterator<[Uint8Array, V]> {
+        for (const [key, value] of this.#rows) yield [copy(key), value];
+    }
+    *keys() { for (const [key] of this.#rows) yield copy(key); }
+    *values() { for (const [, value] of this.#rows) yield value; }
+    [Symbol.iterator]() { return this.entries(); }
+
+    range(this: BytesMap<Uint8Array>, page: Page) { return pageOf(this.#rows, page); }
+}
+
+/** The most rows one page has, whatever size is asked (page.rs `MAX_PAGE`). */
+export const MAX_PAGE = 100;
+
+const pageBounds = (page: Page) => {
     const forward = page.last === null || page.last === undefined;
     if (!forward && page.first !== null && page.first !== undefined) throw new Error("a page is `first` or `last`, not both");
     const size = Math.min(MAX_PAGE, (forward ? page.first : page.last) ?? MAX_PAGE);
-    const cursor = (c: string | null) => {
-        if (!c) return undefined;
-        if (c.length % 2 !== 0 || !/^[0-9a-f]*$/.test(c)) throw new Error("not a cursor");
+    if (!Number.isInteger(size) || size < 0) throw new Error("invalid page size");
+    const cursor = (c: Uint8Array | null) => {
+        if (c == null) return undefined;
+        if (!(c instanceof Uint8Array)) throw new Error("not a cursor");
         return c;
     };
     const after = cursor(page.after);
     const before = cursor(page.before);
-    const empty: Connection = {
-        edges: [],
-        pageInfo: { hasNextPage: false, hasPreviousPage: false, startCursor: "", endCursor: "" },
-        block: 0,
-    };
-    if (after !== undefined && before !== undefined && after >= before) return empty;
-    const window = sorted.filter(([k]) => (after === undefined || k > after) && (before === undefined || k < before));
-    const more = window.length > size;
-    const rows = forward ? window.slice(0, size) : window.slice(Math.max(0, window.length - size));
-    const below = after !== undefined && sorted.some(([k]) => k <= after);
-    const above = before !== undefined && sorted.some(([k]) => k >= before);
-    const edges = rows.map(([k, v]) => ({ node: v, cursor: k }));
-    return {
-        edges,
-        pageInfo: {
-            hasNextPage: forward ? more : above,
-            hasPreviousPage: forward ? below : more,
-            startCursor: edges[0]?.cursor ?? "",
-            endCursor: edges[edges.length - 1]?.cursor ?? "",
-        },
-        block: 0,
-    };
+    return { forward, size, after, before };
+};
+
+const connection = (edges: Edge[], hasPreviousPage: boolean, hasNextPage: boolean): Connection => ({
+    edges,
+    pageInfo: {
+        hasNextPage,
+        hasPreviousPage,
+        startCursor: edges[0]?.cursor ?? new Uint8Array(),
+        endCursor: edges[edges.length - 1]?.cursor ?? new Uint8Array(),
+    },
+    block: 0,
+});
+
+/** page_of of page.rs, over rows sorted by key. */
+export const pageOf = (sorted: [Uint8Array, Uint8Array][], page: Page): Connection => {
+    const { forward, size, after, before } = pageBounds(page);
+    if (after && before && compareBytes(after, before) >= 0) return connection([], false, false);
+    const lo = after ? boundIndex(sorted, after, true) : 0;
+    const hi = before ? boundIndex(sorted, before) : sorted.length;
+    const start = forward ? lo : Math.max(lo, hi - size);
+    const end = forward ? Math.min(hi, lo + size) : hi;
+    const edges: Edge[] = [];
+    for (let i = start; i < end; ++i) {
+        const [key, value] = sorted[i];
+        edges.push({ cursor: copy(key), node: copy(value) });
+    }
+    return connection(edges, forward ? lo > 0 : start > lo, forward ? end < hi : hi < sorted.length);
 };
 
 export type Locker = <T>(name: string, run: () => Promise<T>) => Promise<T>;
@@ -113,7 +209,7 @@ export const webLocks: Locker = (() => {
  */
 export const createTableStore = (
     user: string,
-    backend: (app: string, table: string) => TableBackend,
+    backend: TableSource,
     lock: Locker = webLocks,
 ) => {
     const bound = new Map<string, TableBackend>();
@@ -121,17 +217,39 @@ export const createTableStore = (
     const store: TableStore & { bind(app: string, table: string, adapter: TableBackend): void } = {
         /** `app`'s `table` is kept by `adapter` from now on. */
         bind: (app, table, adapter) => void bound.set(`${app}/${table}`, adapter),
-        get: (app, table, key) => of(app, table).get(key),
-        range: async (app, table, page) => {
-            const rows = await of(app, table).rows();
-            rows.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-            return pageOf(rows, page);
+        get: async (app, table, key) => {
+            const adapter = bound.get(`${app}/${table}`);
+            if (!adapter) return backend(app, table).get(key);
+            const value = await adapter.get(copy(key));
+            return value === null ? null : copy(value);
         },
-        apply: (app, writes) =>
-            lock(`psibase-client-plugin-tables:${user}:${app}`, async () => {
+        range: async (app, table, page) => {
+            const source = of(app, table);
+            if (source.range) return source.range(page);
+            const request = {
+                ...page,
+                after: page.after == null ? null : copy(page.after),
+                before: page.before == null ? null : copy(page.before),
+            };
+            const rows = await source.rows();
+            rows.sort(([a], [b]) => compareBytes(a, b));
+            return pageOf(rows, request);
+        },
+        apply: async (app, changes) => {
+            // The caller can reuse its buffer as soon as this call yields, even while the lock is pending.
+            const writes = changes.map(snapshotWrite);
+            return lock(`psibase-client-plugin-tables:${user}:${app}`, async () => {
+                if (!writes.length) return true;
+                const custom = bound.size && writes.find((w) => bound.has(`${app}/${w.table}`));
+                if (custom) {
+                    if (writes.some((w) => w.table !== custom.table))
+                        throw new Error("cannot make a batch atomic across independent table adapters");
+                } else if (backend.applyBatch) {
+                    return backend.applyBatch(app, writes, true);
+                }
                 for (const w of writes)
-                    if (w.check && (await of(app, w.table).get(w.key)) !== (w.expect ?? null)) return false;
-                const byTable = new Map<string, [string, string | null][]>();
+                    if (w.check && !equalBytes(await of(app, w.table).get(w.key), w.expect)) return false;
+                const byTable = new Map<string, [Uint8Array, Uint8Array | null][]>();
                 for (const w of writes) {
                     let rows = byTable.get(w.table);
                     if (!rows) byTable.set(w.table, (rows = []));
@@ -139,35 +257,56 @@ export const createTableStore = (
                 }
                 for (const [table, rows] of byTable) await of(app, table).put(rows);
                 return true;
-            }),
+            });
+        },
     };
     return store;
 };
 
-/** Tables in memory: for tests, and for a browser that refuses IndexedDB. */
+/**
+ * Tables in memory: for tests, and for a context that has no `indexedDB` at all. ./deps.ts falls back to this only
+ * where making `indexedDbBackend` throws, which is where that name is not defined. A browser that has the name and
+ * refuses the open is NOT served from memory: the open is lazy (`db` below, at the first call), so there every table
+ * call is rejected with the open's error, and the next call tries the open again.
+ */
 export const memoryBackend = () => {
-    const tables = new Map<string, Map<string, string>>();
+    const tables = new Map<string, BytesMap<Uint8Array>>();
     return (app: string, table: string): TableBackend => {
         const name = `${app}/${table}`;
-        const rows = () => tables.get(name) ?? tables.set(name, new Map()).get(name)!;
+        const rows = () => tables.get(name) ?? tables.set(name, new BytesMap<Uint8Array>()).get(name)!;
         return {
-            rows: async () => [...rows()],
-            get: async (key) => rows().get(key) ?? null,
+            range: async (page) => rows().range(page),
+            rows: async () => Array.from(rows(), ([key, value]) => [key, copy(value)]),
+            get: async (key) => {
+                const value = rows().get(key);
+                return value === undefined ? null : copy(value);
+            },
             put: async (changes) => {
                 for (const [k, v] of changes) {
                     if (v === null) rows().delete(k);
-                    else rows().set(k, v);
+                    else rows().set(k, copy(v));
                 }
             },
         };
     };
 };
 
-const ROWS = "rows";
+const ROWS = HOST_TABLES_ROWS;
+
+// Structured cloning a subarray would retain every byte of the backing buffer.
+const exact = (value: Uint8Array) =>
+    value.buffer instanceof ArrayBuffer && value.byteLength === value.buffer.byteLength ? value : copy(value);
+
+// This project's DOM declarations predate getAllRecords. Older engines use
+// an ordinary cursor with the same bounds, direction and look-ahead.
+type OrderedStore = IDBObjectStore & {
+    getAllRecords?(options: { query: IDBKeyRange; count: number; direction: IDBCursorDirection }):
+        IDBRequest<{ key: IDBValidKey; value: Uint8Array }[]>;
+};
 
 /**
  * Tables in IndexedDB (database `HOST_TABLES_DB` of the supervisor's
- * origin): a row's key is [chain id, user, app, table, key hex]. Rows of one
+ * origin): a row's key is [chain id, user, app, table, key bytes]. Rows of one
  * user or one network are never read as another's: both are part of every
  * key. `eraseHostKept()` (storage-keys.ts) removes the database.
  */
@@ -175,10 +314,32 @@ export const indexedDbBackend = (chain: string, user: string, idb: IDBFactory = 
     let opened: Promise<IDBDatabase> | undefined;
     const db = () =>
         (opened ??= new Promise<IDBDatabase>((resolve, reject) => {
-            const request = idb.open(HOST_TABLES_DB, 1);
-            request.onupgradeneeded = () => request.result.createObjectStore(ROWS);
+            const request = idb.open(HOST_TABLES_DB, HOST_TABLES_VERSION);
+            // Made, or brought to this version, as every opener does it (storage-keys.ts).
+            request.onupgradeneeded = (event) => upgradeHostTables(request, event.oldVersion);
+            // HELD UP: the database is at an older version, and another
+            // connection to it does not close. The browser does not end
+            // such an open: it says `blocked` once and goes on waiting, for
+            // as long as that connection lives. THE OPEN FAILS IN WORDS, AT
+            // ONCE, for the call that made it and for every table call that
+            // comes while it is held up (they are answered by this same
+            // refusal: an open of their own would only wait behind this
+            // one, without a word). THE CONNECTION THAT ARRIVES when the
+            // other one closes IS CLOSED AT ONCE (below): nobody waits for
+            // it any more. The step has run by then, and the next table
+            // call opens the database again.
+            let refused = false;
+            request.onblocked = () => {
+                refused = true;
+                reject(new Error("the plugins' tables could not be opened: another connection holds them at an older version and does not close"));
+            };
             request.onsuccess = () => {
                 const made = request.result;
+                if (refused) {
+                    made.close();
+                    opened = undefined;
+                    return;
+                }
                 // Somebody is deleting the database (`eraseHostKept`: the
                 // person erases what this browser kept) or changing it: this
                 // connection is closed AT ONCE, so that they are not held
@@ -202,28 +363,164 @@ export const indexedDbBackend = (chain: string, user: string, idb: IDBFactory = 
             request.onsuccess = () => resolve(request.result);
             request.onerror = () => reject(request.error);
         });
-    return (app: string, table: string): TableBackend => ({
-        rows: async () => {
-            const store = (await db()).transaction(ROWS, "readonly").objectStore(ROWS);
-            const range = IDBKeyRange.bound([chain, user, app, table, ""], [chain, user, app, table, "￿"]);
-            const [keys, values] = await Promise.all([done(store.getAllKeys(range)), done(store.getAll(range))]);
-            return keys.map((k, i) => [(k as string[])[4], values[i] as string]);
-        },
-        get: async (key) => {
-            const store = (await db()).transaction(ROWS, "readonly").objectStore(ROWS);
-            return ((await done(store.get([chain, user, app, table, key]))) as string | undefined) ?? null;
-        },
-        put: async (changes) => {
-            const tx = (await db()).transaction(ROWS, "readwrite");
-            const store = tx.objectStore(ROWS);
-            for (const [k, v] of changes) {
-                if (v === null) store.delete([chain, user, app, table, k]);
-                else store.put(v, [chain, user, app, table, k]);
+    type Read = {
+        issue(store: OrderedStore, plan: TableReads): () => void;
+        reject(error: unknown): void;
+    };
+    type ReadGroup = { app: string; reads: Read[] };
+    let pending: ReadGroup | undefined;
+    const startReads = (group: ReadGroup) => {
+        const fail = (error: unknown) => group.reads.forEach((read) => read.reject(error));
+        const clear = () => {
+            if (pending === group) pending = undefined;
+        };
+        queueMicrotask(clear);
+        void db().then((database) => {
+            const tx = database.transaction(ROWS, "readonly");
+            const store = tx.objectStore(ROWS) as OrderedStore;
+            tx.onabort = () => fail(tx.error ?? new Error("table read aborted"));
+            const plan = tableReads(store, chain, user, group.app, compareBytes);
+            const finish = group.reads.map((read) => read.issue(store, plan));
+            plan.flush();
+            tx.oncomplete = () => finish.forEach((complete) => complete());
+        }).catch(fail);
+    };
+    const read = <T>(app: string, issue: (store: OrderedStore, plan: TableReads) => () => T) =>
+        new Promise<T>((resolve, reject) => {
+            if (!pending || pending.app !== app || pending.reads.length >= 64) {
+                pending = { app, reads: [] };
+                startReads(pending);
             }
-            await new Promise<void>((resolve, reject) => {
-                tx.oncomplete = () => resolve();
-                tx.onerror = tx.onabort = () => reject(tx.error);
+            pending.reads.push({
+                issue(store, plan) {
+                    const result = issue(store, plan);
+                    return () => {
+                        try {
+                            resolve(result());
+                        } catch (error) {
+                            reject(error);
+                        }
+                    };
+                },
+                reject,
+            });
+        });
+    const applyBatch = async (app: string, changes: Write[], owned = false): Promise<boolean> => {
+        pending = undefined;
+        const writes = owned ? changes : changes.map(snapshotWrite);
+        const database = await db();
+        return new Promise((resolve, reject) => {
+            const tx = database.transaction(ROWS, "readwrite");
+            const store = tx.objectStore(ROWS);
+            const key = (w: Write) => [chain, user, app, w.table, exact(w.key).buffer as ArrayBuffer];
+            let matches = true;
+            let fault: unknown;
+            tx.oncomplete = () => resolve(matches);
+            tx.onabort = () => reject(fault ?? tx.error ?? new Error("table write aborted"));
+
+            // Issue every check against the original rows, including repeated keys.
+            // Enqueue writes in the last success callback while the transaction is active.
+            const write = () => {
+                try {
+                    for (const w of writes) {
+                        if (w.value === null) store.delete(key(w));
+                        else store.put(exact(w.value), key(w));
+                    }
+                } catch (error) {
+                    // A synchronous exception does not roll back earlier requests by itself.
+                    fault = error;
+                    tx.abort();
+                }
+            };
+            // (The checks of this batch that are not read yet. Not the read group `pending` above.)
+            let unchecked = 0;
+            for (const w of writes) {
+                if (!w.check) continue;
+                ++unchecked;
+                const request = store.get(key(w));
+                request.onsuccess = () => {
+                    if (!equalBytes(request.result ?? null, w.expect)) matches = false;
+                    if (--unchecked === 0 && matches) write();
+                };
+            }
+            if (!unchecked) write();
+        });
+    };
+
+    const tableOf = (app: string, table: string): TableBackend => ({
+        range: async (page) => {
+            const { forward, size, after, before } = pageBounds(page);
+            if (after && before && compareBytes(after, before) >= 0) return connection([], false, false);
+            const key = (k: ArrayBuffer | []) => [chain, user, app, table, k];
+            const low = key(firstKey);
+            const high = key([]);
+            const lower = after && copy(after);
+            const upper = before && copy(before);
+            const start = lower ? key(lower.buffer as ArrayBuffer) : low;
+            const end = upper ? key(upper.buffer as ArrayBuffer) : high;
+            // Nothing precedes the empty key. IndexedDB rejects equal bounds with an open end.
+            const bounds = upper?.length === 0 ? undefined : IDBKeyRange.bound(start, end, !!lower, !!upper);
+            return read(app, (store, plan) => {
+                const cursor = forward ? lower : upper;
+                const other = cursor && plan.boundary(table, forward, cursor);
+                const edges: Edge[] = [];
+                let more = false;
+                const accept = (cursor: Uint8Array, node: Uint8Array) => {
+                    if (edges.length === size) more = true;
+                    else edges.push({ node, cursor });
+                };
+                const direction = forward ? "next" : "prev";
+                const single = () => {
+                    if (bounds && store.getAllRecords) {
+                        const request = store.getAllRecords({ query: bounds, count: size + 1, direction });
+                        request.onsuccess = () => request.result.forEach((r) => accept(rowKey(r.key), r.value));
+                    } else if (bounds) {
+                        const request = store.openCursor(bounds, direction);
+                        request.onsuccess = () => {
+                            const row = request.result;
+                            if (!row) return;
+                            accept(rowKey(row.key), row.value);
+                            if (!more) row.continue();
+                        };
+                    }
+                };
+                if (forward && lower && upper && bounds) {
+                    plan.add(table, { lower, upper, point: false, limit: size + 1, accept, single });
+                } else single();
+                return () => {
+                    const adjacent = other?.() ?? false;
+                    if (!forward) edges.reverse();
+                    return connection(edges, forward ? adjacent : more, forward ? more : adjacent);
+                };
             });
         },
+        rows: async () => {
+            const store = (await db()).transaction(ROWS, "readonly").objectStore(ROWS);
+            const range = IDBKeyRange.bound([chain, user, app, table, firstKey], [chain, user, app, table, []]);
+            const [keys, values] = await Promise.all([done(store.getAllKeys(range)), done(store.getAll(range))]);
+            return keys.map((k, i) => [rowKey(k), values[i] as Uint8Array]);
+        },
+        get: async (key) => {
+            const k = copy(key);
+            return read(app, (store, plan) => {
+                let value: Uint8Array | null = null;
+                plan.add(table, {
+                    lower: k,
+                    upper: k,
+                    point: true,
+                    limit: 1,
+                    accept: (_, row) => { value = row; },
+                    single() {
+                        const request = store.get([chain, user, app, table, k.buffer]);
+                        request.onsuccess = () => { value = request.result ?? null; };
+                    },
+                });
+                return () => value;
+            });
+        },
+        put: async (changes) => {
+            await applyBatch(app, changes.map(([key, value]) => ({ table, key, value, check: false, expect: null })));
+        },
     });
+    return Object.assign(tableOf, { applyBatch });
 };

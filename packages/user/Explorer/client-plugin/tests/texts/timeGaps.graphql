@@ -1,0 +1,1 @@
+query { timeGaps(maxBlocks: 9) { gaps { blockNum time producer previousTime previousProducer gapMs missedBlocks } total usualIntervalMs longestMs scanned { first last hasOlder } } }

@@ -6,7 +6,7 @@ import { runInNewContext } from "node:vm";
 
 import { describe, expect, it } from "vitest";
 
-import { type Field, KEY_LENGTHS, KS_FIELDS, MOST_CHILD, TextRefusal, WireRefusal, bytesExactly, bytesOfAnySize, childOf, forPost, fromWire, toWire } from "./keystore-wire";
+import { EITHER_CASE, type Field, KEY_LENGTHS, KS_FIELDS, MOST_CHILD, TextRefusal, WALLET_FIELDS, WireRefusal, bytesExactly, bytesOfAnySize, childOf, forPost, fromWire, isWalletRequest, toWire } from "./keystore-wire";
 
 const hex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 /** `length` bytes, each different from the one before it and none of them `ee`. */
@@ -120,15 +120,55 @@ const maker = () => {
     };
     return all;
 };
-const TABLE = KS_FIELDS as Record<string, { request?: Record<string, Field>; answer?: Record<string, Field> }>;
+/** Both tables: the key store's messages, and a wallet's three requests. */
+const TABLE = { ...KS_FIELDS, ...WALLET_FIELDS } as Record<string, { request?: Record<string, Field>; answer?: Record<string, Field> }>;
 const REQUESTS = Object.entries(TABLE).flatMap(([op, fields]) => (fields.request ? [[op, fields.request] as const] : []));
 const ANSWERS = Object.entries(TABLE).flatMap(([op, fields]) => (fields.answer ? [[op, fields.answer] as const] : []));
 
 describe("THE TABLE: which member of which message is bytes or the child's number", () => {
-    it("names 42 members: 24 of a request and 18 of an answer; 2 of them are the child's number, the others bytes", () => {
-        const leaves = (field: Field): string[] => (field.is === "list" ? leaves(field.of) : field.is === "members" ? Object.values(field.of).flatMap(leaves) : [field.is]);
-        const of = (side: (readonly [string, Record<string, Field>])[]) => side.flatMap(([, fields]) => Object.values(fields).flatMap(leaves));
-        expect({ request: of(REQUESTS).length, answer: of(ANSWERS).length, child: [...of(REQUESTS), ...of(ANSWERS)].filter((is) => is === "child").length }).toEqual({ request: 24, answer: 18, child: 2 });
+    it("names THESE MEMBERS, each by its operation and its place in the message: bytes, but for the two that are the child's number", () => {
+        /** The members a field names, by their place: a list's items as `[]`, a member of members after a dot. */
+        const places = (field: Field, at: string): string[] =>
+            field.is === "list" ? places(field.of, `${at}[]`) : field.is === "members" ? Object.entries(field.of).flatMap(([name, of]) => places(of, `${at}.${name}`)) : [field.is === "child" ? `${at}: the child's number` : at];
+        const of = (side: (readonly [string, Record<string, Field>])[]) => Object.fromEntries(side.map(([op, fields]) => [op, Object.entries(fields).flatMap(([name, field]) => places(field, name))]));
+        expect({ request: of(REQUESTS), answer: of(ANSWERS) }).toEqual({
+            request: {
+                "ks/sign": ["digest", "publicKey"],
+                "ks/seal": ["data"],
+                "ks/open": ["sealed"],
+                "ks/app-public": ["roots.enc", "roots.sig"],
+                "ks/app-decap": ["expected", "key.child: the child's number", "items[].eph", "items[].context"],
+                "ks/key-ask": ["firstContact", "nonce"],
+                "ks/key-answer": ["ask"],
+                "ks/key-answer-open": ["firstContact", "answer"],
+                "ks/child-public": ["xpub", "child: the child's number"],
+                "ks/app-sign": ["expected", "items[].digest", "items[].context"],
+                "ks/sealed-run": ["hash", "records[]", "args"],
+                "ks/delete": ["publicKey"],
+                "public-key": ["key.tweak", "key.expected"],
+                "extended-public": ["key.tweak", "key.expected"],
+                sign: ["items[].key.tweak", "items[].key.expected", "items[].digest", "items[].message"],
+            },
+            answer: {
+                "ks/sign": ["signature"],
+                "ks/seal": ["sealed"],
+                "ks/open": ["data"],
+                "ks/roots": ["enc", "sig"],
+                "ks/app-public": ["enc", "sig"],
+                "ks/app-decap": ["secrets[]"],
+                "ks/account-keys": ["firstContact"],
+                "ks/key-ask": ["ask"],
+                "ks/key-answer": ["answer"],
+                "ks/key-answer-open": ["key"],
+                "ks/app-pub": ["key"],
+                "ks/app-xpub": ["key"],
+                "ks/child-public": ["key"],
+                "ks/app-sign": ["signatures[]"],
+                "ks/sealed-run": ["result", "sealed[]"],
+                "public-key": ["publicKey"],
+                sign: ["signatures[]"],
+            },
+        });
     });
 });
 
@@ -292,7 +332,7 @@ describe("THE DOOR'S TEXT: an answer is read as strictly as the vault reads a re
         const made = maker()(fields);
         const rest = { opened: true, kind: 2, note: some(3) };
         const carried = { ...rest, ...(made.carried as object) };
-        expect(fromWire(op, carried)).toEqual({ ...rest, ...(made.text as object) });
+        expect(fromWire({ op }, carried)).toEqual({ ...rest, ...(made.text as object) });
         expect(carried).toEqual({ ...rest, ...(made.carried as object) });
     });
 
@@ -301,21 +341,61 @@ describe("THE DOOR'S TEXT: an answer is read as strictly as the vault reads a re
             const made = maker()(fields);
             const others = Object.fromEntries(Object.entries(made.text as object).filter(([member]) => member !== name));
             // As text: the hex of the very bytes.
-            expect(fromWire(op, { ...(made.carried as object), [name]: (made.text as Record<string, unknown>)[name] }), `${name} as text`).toEqual(others);
+            expect(fromWire({ op }, { ...(made.carried as object), [name]: (made.text as Record<string, unknown>)[name] }), `${name} as text`).toEqual(others);
             // A byte too many, in the member or in one of the members it is a list of.
             const longer = (value: unknown): unknown => (Array.isArray(value) ? [value[0], longer(value[1])] : Uint8Array.from([...(value as Uint8Array), 0]));
             const field = fields[name];
             const sized = field.is === "bytes" ? field.lengths : field.is === "list" && field.of.is === "bytes" ? field.of.lengths : undefined;
-            if (sized) expect(fromWire(op, { ...(made.carried as object), [name]: longer((made.carried as Record<string, unknown>)[name]) }), `${name} a byte longer`).toEqual(others);
+            if (sized) expect(fromWire({ op }, { ...(made.carried as object), [name]: longer((made.carried as Record<string, unknown>)[name]) }), `${name} a byte longer`).toEqual(others);
             // One of a list as text.
-            if (field.is === "list") expect(fromWire(op, { ...(made.carried as object), [name]: [((made.carried as Record<string, unknown[]>)[name])[0], "11"] }), `${name} with one of them text`).toEqual(others);
+            if (field.is === "list") expect(fromWire({ op }, { ...(made.carried as object), [name]: [((made.carried as Record<string, unknown[]>)[name])[0], "11"] }), `${name} with one of them text`).toEqual(others);
         }
     });
 
     it("what is no answer of the table's is handed on as it is", () => {
-        for (const value of [null, undefined, "11", 7, [some(2)]]) expect(fromWire("ks/sign", value)).toEqual(value);
+        for (const value of [null, undefined, "11", 7, [some(2)]]) expect(fromWire({ op: "ks/sign" }, value)).toEqual(value);
         const other = { publicKey: "K1:abc", signature: some(64) };
-        expect(fromWire("ks/import", other)).toBe(other);
+        expect(fromWire({ op: "ks/import" }, other)).toBe(other);
+    });
+});
+
+// ---------------------------------------------------- a wallet's requests
+//
+// What an app asks about the keys under its own sub-seeds (answer.ts): three requests that are no `ks/` message.
+
+const WALLET_KEY = { seed: "bitcoin", suite: "bip39-bip32-k1-v1", path: [1, 2] };
+
+describe("A WALLET'S REQUESTS", () => {
+    it("`isWalletRequest`: the three that hold bytes, and nothing of the key store's", () => {
+        const asked = (op: unknown) => isWalletRequest({ op });
+        expect(["public-key", "extended-public", "sign"].map(asked)).toEqual([true, true, true]);
+        expect(["ks/sign", "ks/own", "status", "export-ticket", "toString", "", undefined, 7].map(asked)).toEqual([false, false, false, false, false, false, false, false]);
+        expect([null, undefined, "sign"].map(isWalletRequest)).toEqual([false, false, false]);
+    });
+
+    describe("THE OLDER PLUGIN INTERFACE'S HEX (`EITHER_CASE`): capitals are read, and nothing else is read that small letters are not", () => {
+        const digest = (text: unknown) => ({ op: "sign", items: [{ kind: "ecdsa", key: WALLET_KEY, digest: text }] });
+        const read = (text: unknown, how?: typeof EITHER_CASE) => {
+            try {
+                return hex((toWire(digest(text), how).items as { digest: Uint8Array }[])[0].digest);
+            } catch (e) {
+                if (e instanceof TextRefusal) return `${e.code}: ${e.message}`;
+                throw e;
+            }
+        };
+
+        it("capital letters, small ones and both in one text are the same bytes; the strict reading refuses a capital", () => {
+            const small = hex(Uint8Array.from({ length: 32 }, (_, i) => 0xa0 + i));
+            const mixed = small.slice(0, 31).toUpperCase() + small.slice(31);
+            expect([read(small, EITHER_CASE), read(small.toUpperCase(), EITHER_CASE), read(mixed, EITHER_CASE)]).toEqual([small, small, small]);
+            expect(read(small)).toBe(small);
+            expect(read(small.toUpperCase())).toBe("invalid-input: items[0].digest: a digest is hex text, two small letters a byte, of 32 bytes");
+        });
+
+        it("what is no hex of the member's size is refused in words that never repeat it: half a byte, a letter that is no hex, another size, `0x`, a list of numbers, bytes", () => {
+            const words = "invalid-input: items[0].digest: a digest is hex text, two digits a byte, of 32 bytes";
+            for (const not of ["AB".repeat(32).slice(1), `ZZ${"AB".repeat(31)}`, "AB".repeat(31), "AB".repeat(33), `0x${"AB".repeat(31)}`, "", Array.from(some(32)), some(32), 7, true]) expect(read(not, EITHER_CASE)).toBe(words);
+        });
     });
 });
 

@@ -134,6 +134,21 @@ pub struct AppSite {
     pub content_policy: Option<String>,
 }
 
+/// An install step: an action the app's account sends each time the app
+/// is installed, after its code is set. It is written so that doing it
+/// again changes nothing.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppInstallStep {
+    /// The account the action is sent to.
+    pub service: String,
+    /// The action's method, by its name.
+    pub method: String,
+    /// The action's arguments by name.
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub arguments: serde_json::Map<String, serde_json::Value>,
+}
+
 /// `psibase.json`: what an app folder is. (The app's name and what is
 /// said of it to people are in `profile.json` and `appstore/`.)
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
@@ -158,6 +173,10 @@ pub struct AppManifest {
     /// The services the app was built against, by account.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub dependencies: BTreeMap<String, AppDependency>,
+    /// The install steps, in the order they are done. A deploy does not
+    /// run them yet ([`AppManifest::install_note`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub install: Vec<AppInstallStep>,
 }
 
 impl AppManifest {
@@ -223,7 +242,32 @@ impl AppManifest {
                 ));
             }
         }
+        if manifest.account.is_none() && !manifest.install.is_empty() {
+            return Err(anyhow::anyhow!("{APP_MANIFEST}: an app with install steps says which account sends them (\"account\")"));
+        }
+        for (before, step) in manifest.install.iter().enumerate() {
+            let at = before + 1;
+            let AppInstallStep {
+                service, method, ..
+            } = step;
+            service.parse::<crate::AccountName>().map_err(|_| {
+                anyhow::anyhow!("{APP_MANIFEST}: install: step {at} is sent to {service:?}, which is not an account name")
+            })?;
+            if method.is_empty() || method.parse::<crate::MethodNumber>().is_err() {
+                return Err(anyhow::anyhow!("{APP_MANIFEST}: install: step {at} sends {method:?}, which is not a method's name"));
+            }
+        }
         Ok(manifest)
+    }
+
+    /// What a deploy says of the install steps, where the app has any.
+    pub fn install_note(&self) -> Option<String> {
+        (!self.install.is_empty()).then(|| {
+            format!(
+                "{} install steps are listed in {APP_MANIFEST}; a deploy does not run them yet",
+                self.install.len()
+            )
+        })
     }
 
     /// The code files: the sub-account number (0: the account itself; 1:
@@ -531,6 +575,132 @@ mod tests {
             fault(r#"{"dependencies":{"tokens":"it moves tokens"}}"#).starts_with("psibase.json: ")
         );
         assert!(fault(r#"{"dependencies":{"tokens":{"schema":"xyz"}}}"#).contains("sha-256 in hex"));
+    }
+
+    // Mirror: rust/app-reader/tests/install.rs holds the build to writing
+    // this text (`the_manifest_says_the_steps_last_and_in_order`).
+    const WITH_STEPS: &str = r#"{
+    "account": "chat",
+    "code": {
+        "server/chat.wasm": ""
+    },
+    "dependencies": {
+        "ipfs": {
+            "reason": "keeps the app's folder"
+        },
+        "setcode": {
+            "reason": "sets the account's code when the folder is deployed"
+        }
+    },
+    "install": [
+        {
+            "service": "chat",
+            "method": "init"
+        },
+        {
+            "service": "chat+1",
+            "method": "say",
+            "arguments": {
+                "words": [
+                    "a \"b\"",
+                    "c"
+                ],
+                "times": 2,
+                "loud": false,
+                "to": {
+                    "room": "everyone"
+                },
+                "none": []
+            }
+        }
+    ]
+}
+"#;
+
+    #[test]
+    fn install_steps_are_read_in_order_as_the_build_writes_them() {
+        let manifest = AppManifest::parse(WITH_STEPS).unwrap();
+        let steps: Vec<(&str, &str, String)> = manifest
+            .install
+            .iter()
+            .map(|step| {
+                (
+                    step.service.as_str(),
+                    step.method.as_str(),
+                    serde_json::to_string(&step.arguments).unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            steps,
+            [
+                ("chat", "init", "{}".to_string()),
+                (
+                    "chat+1",
+                    "say",
+                    r#"{"words":["a \"b\"","c"],"times":2,"loud":false,"to":{"room":"everyone"},"none":[]}"#
+                        .to_string()
+                ),
+            ]
+        );
+        assert_eq!(
+            manifest.install_note().as_deref(),
+            Some("2 install steps are listed in psibase.json; a deploy does not run them yet")
+        );
+        // Written again, it reads as it was.
+        assert_eq!(
+            AppManifest::parse(&serde_json::to_string(&manifest).unwrap()).unwrap(),
+            manifest
+        );
+        // An app with no step says nothing of them.
+        let none = AppManifest::parse(FULL).unwrap();
+        assert_eq!(none.install_note(), None);
+        assert!(!serde_json::to_string(&none).unwrap().contains("install"));
+    }
+
+    #[test]
+    fn an_install_step_that_is_not_one_is_refused_in_words() {
+        let fault = |text: &str| AppManifest::parse(text).unwrap_err().to_string();
+        let steps = |steps: &str| format!(r#"{{"account":"chat","install":[{steps}]}}"#);
+        assert_eq!(
+            fault(&steps(
+                r#"{"service":"chat","method":"init"},{"service":"To Do","method":"init"}"#
+            )),
+            "psibase.json: install: step 2 is sent to \"To Do\", which is not an account name"
+        );
+        assert_eq!(
+            fault(&steps(r##"{"service":"#ozfpdizuzqoya","method":"init"}"##)),
+            "psibase.json: install: step 1 is sent to \"#ozfpdizuzqoya\", which is not an account name"
+        );
+        for method in ["", "bad name", "init()"] {
+            assert_eq!(
+                fault(&steps(&format!(
+                    r#"{{"service":"chat","method":"{method}"}}"#
+                ))),
+                format!(
+                    "psibase.json: install: step 1 sends {method:?}, which is not a method's name"
+                )
+            );
+        }
+        assert!(
+            fault(&steps(
+                r#"{"service":"chat","method":"init","sender":"alice"}"#
+            ))
+            .contains("unknown field `sender`"),
+            "no step names its sender"
+        );
+        assert!(fault(&steps(r#"{"service":"chat"}"#)).contains("missing field `method`"));
+        assert!(fault(&steps(r#"{"method":"init"}"#)).contains("missing field `service`"));
+        assert!(fault(&steps(
+            r#"{"service":"chat","method":"init","arguments":["everyone"]}"#
+        ))
+        .starts_with("psibase.json: "));
+        assert!(fault(r#"{"account":"chat","install":{"method":"init"}}"#)
+            .starts_with("psibase.json: "));
+        assert_eq!(
+            fault(r#"{"install":[{"service":"chat","method":"init"}]}"#),
+            "psibase.json: an app with install steps says which account sends them (\"account\")"
+        );
     }
 
     #[test]

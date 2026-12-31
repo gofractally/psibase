@@ -546,7 +546,7 @@ describe("Supervisor.hostSubmit", () => {
         const pubRoots = (enc = ENC, sig = SIG) => ({ service: "key-roots", method: "set", data: packSetRoots(bytesOf(enc), bytesOf(sig)) });
         const vaultSays = (refuse?: string, roots?: { enc: string; sig: string }) => {
             const asked: { account: string; op: string; app?: string; label?: string }[] = [];
-            // (As the vault's frame answers: every key and the signature as BYTES. The check compares hex, which the door makes of them: vault-door.ts.)
+            // (As the vault's frame answers: every key and the signature as BYTES, and the check compares bytes.)
             vault.request.mockImplementation(async (_service: string, _as: string, request: { op: string; account: string; app?: string; label?: string }) => {
                 if (request.op === "ks/roots") return roots && request.account === "alice" ? { ok: true, value: { enc: bytesOf(roots.enc), sig: bytesOf(roots.sig) } } : { ok: false, code: "invalid-input" };
                 if (!request.op.startsWith("ks/account-keys") && !request.op.startsWith("ks/app-")) return { ok: true, value: { signature: SIGNATURE } };
@@ -668,11 +668,13 @@ describe("Supervisor.hostSubmit", () => {
                 );
                 return [done, pushed.length];
             };
-            const own = { firstContact: FIRST, plain: PLAIN, extended: EXTENDED };
+            const own = { firstContact: bytesOf(FIRST), plain: bytesOf(PLAIN), extended: bytesOf(EXTENDED) };
             expect(await run(own)).toEqual(["signed", 1]);
             expect(await run(undefined)).toEqual(["publication: your vault could not say your keys on this device", 0]);
             expect(await run({ unsaid: "locked" })).toEqual(["vault-locked: your vault is locked on this device: open it with your passkey", 0]);
-            expect((await run({ ...own, plain: "02" + "99".repeat(32) }))[0]).toMatch(/^publication: the key in the publication is not your key in tokens/);
+            expect((await run({ ...own, plain: bytesOf("02" + "99".repeat(32)) }))[0]).toMatch(/^publication: the key in the publication is not your key in tokens/);
+            // (The true key as hex is no key: the check takes bytes.)
+            expect(await run({ ...own, plain: PLAIN })).toEqual(["publication: the key in the publication is not your key in tokens as your vault makes it", 0]);
         });
 
         it("the vault is asked for no keys where there is no suffix", async () => {

@@ -7,7 +7,7 @@
 // the vault or a kept key would be answered `locked` or `no-key`, which is what each request below is answered once
 // it is well formed; and what is refused as `invalid-input` in the reader's words was refused before that.
 import { bytesToHex } from "@noble/hashes/utils";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { fakeIndexedDBOver } from "./browser.testkit";
 import { publicSpki } from "./keystore-codec";
@@ -26,9 +26,10 @@ beforeAll(async () => {
     const w: Record<string, unknown> = {};
     w.top = w;
     vi.stubGlobal("window", w);
-    (globalThis as { indexedDB?: unknown }).indexedDB = fakeIndexedDBOver(new Map());
+    vi.stubGlobal("indexedDB", fakeIndexedDBOver(new Map()));
     answer = (await import("./answer")).answer;
 });
+afterAll(() => vi.unstubAllGlobals());
 const ask = (request: Record<string, unknown>) => answer("host", "host", request as never);
 /** How `run` ended: `answered`, or the code and the words it was refused with. */
 const ending = (run: Promise<unknown>): Promise<string> =>

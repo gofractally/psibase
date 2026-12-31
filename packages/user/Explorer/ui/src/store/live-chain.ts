@@ -1,7 +1,15 @@
 import type { BlockHeader, BlockRecord, ForkObservation } from "@/lib/types";
 
+import {
+    type BlockLog,
+    type HostState,
+    type LiveAnswer,
+    forkOf,
+    recentOf,
+    recentRequest,
+    recordOf,
+} from "@/lib/block-log";
 import { parseChainTime } from "@/lib/format";
-import { fetchBlocks } from "@/lib/queries";
 
 export type LiveStatus = "connecting" | "live" | "stalled" | "error";
 
@@ -57,9 +65,8 @@ export interface LiveChainState {
     status: LiveStatus;
     error: string | null;
     lastBlockAt: number;
-    lastPollAt: number;
-    seeded: boolean;
-    version: number;
+    /** When the last answer came. */
+    updatedAt: number;
     stats: ChainStats;
     /**
      * Blocks this page held that were replaced by others at the same height,
@@ -71,14 +78,11 @@ export interface LiveChainState {
     watchingSince: number;
 }
 
-const WINDOW = 720; // blocks kept in memory (~12 min at 1 block/s)
-const SEED = 300;
-const POLL_MS = 1000;
-const HIDDEN_POLL_MS = 5000;
-const STALL_MS = 6000;
-/** How far back the window is checked again when the chain no longer continues it. */
-const FORK_RECHECK = 60;
-const FORK_HISTORY = 100;
+/** How long after a block the chain is said to have no new blocks. */
+export const STALL_MS = 6000;
+
+export const ENDED = "Explorer stopped answering.";
+export const LOST = "The connection to the node was lost.";
 
 const ZERO_HASH = /^0+$/;
 
@@ -200,240 +204,164 @@ const computeStats = (blocks: BlockRecord[]): ChainStats => {
 
 type Listener = () => void;
 
-const initialState = (): LiveChainState => ({
+export interface Clock {
+    now: () => number;
+    setTimeout: (fire: () => void, ms: number) => unknown;
+    clearTimeout: (timer: unknown) => void;
+}
+
+const deviceClock: Clock = {
+    now: () => Date.now(),
+    setTimeout: (fire, ms) => setTimeout(fire, ms),
+    clearTimeout: (timer) =>
+        clearTimeout(timer as ReturnType<typeof setTimeout>),
+};
+
+const initialState = (now: number): LiveChainState => ({
     blocks: [],
     head: null,
     status: "connecting",
     error: null,
     lastBlockAt: 0,
-    lastPollAt: 0,
-    seeded: false,
-    version: 0,
+    updatedAt: 0,
     stats: emptyStats(),
     forks: [],
-    watchingSince: Date.now(),
+    watchingSince: now,
 });
 
-class LiveChainStore {
-    private state: LiveChainState = initialState();
+export class LiveChainStore {
+    private state: LiveChainState;
     private listeners = new Set<Listener>();
-    private timer: ReturnType<typeof setTimeout> | null = null;
-    private running = false;
-    private inFlight = false;
-    private generation = 0;
-    /** The service caps pages by size, so the seed may cover fewer than SEED blocks. */
-    private hasOlder = false;
+    private stops: (() => void)[] | null = null;
+    private stall: unknown = null;
+    private connected = true;
+    private lost = "";
+    private failure: string | null = null;
+
+    constructor(
+        private readonly plugin: () => BlockLog,
+        private readonly clock: Clock = deviceClock,
+    ) {
+        this.state = initialState(clock.now());
+    }
 
     getState = () => this.state;
 
     subscribe = (listener: Listener) => {
         this.listeners.add(listener);
-        if (!this.running) this.start();
+        if (!this.stops) this.start();
         return () => {
             this.listeners.delete(listener);
         };
     };
 
     start() {
-        if (this.running) return;
-        this.running = true;
-        document.addEventListener("visibilitychange", this.onVisibility);
-        void this.tick();
+        if (this.stops) return;
+        const plugin = this.plugin();
+        let stopLive = this.open(plugin);
+        this.stops = [
+            () => stopLive(),
+            plugin.onSession(() => {
+                stopLive();
+                stopLive = this.open(plugin);
+            }),
+            plugin.onState(this.onState),
+        ];
     }
 
     stop() {
-        this.running = false;
-        document.removeEventListener("visibilitychange", this.onVisibility);
-        if (this.timer) clearTimeout(this.timer);
-        this.timer = null;
+        this.stops?.forEach((stop) => stop());
+        this.stops = null;
+        this.disarm();
     }
 
-    private onVisibility = () => {
-        if (document.visibilityState === "visible") {
-            if (this.timer) clearTimeout(this.timer);
-            void this.tick();
-        }
-    };
+    private open(plugin: BlockLog) {
+        return plugin.live(recentRequest(), this.onItem, (error) =>
+            this.fail(error || ENDED),
+        );
+    }
 
     private emit(patch: Partial<LiveChainState>) {
-        this.state = { ...this.state, ...patch, version: this.state.version + 1 };
+        this.state = { ...this.state, ...patch };
         for (const l of this.listeners) l();
     }
 
-    private schedule(immediate = false) {
-        if (!this.running) return;
-        if (this.timer) clearTimeout(this.timer);
-        const delay = immediate
-            ? 0
-            : document.visibilityState === "hidden"
-              ? HIDDEN_POLL_MS
-              : POLL_MS;
-        this.timer = setTimeout(() => void this.tick(), delay);
+    private disarm() {
+        if (this.stall !== null) this.clock.clearTimeout(this.stall);
+        this.stall = null;
     }
 
-    private async tick() {
-        if (this.inFlight) return;
-        this.inFlight = true;
-        const generation = this.generation;
-        let behind = false;
-        try {
-            behind = await this.poll(generation);
-        } catch (err) {
-            if (generation === this.generation) {
-                this.emit({
-                    status: "error",
-                    error: err instanceof Error ? err.message : String(err),
-                    lastPollAt: Date.now(),
-                });
-            }
-        }
-        try {
-            await this.backfill(generation);
-        } catch {
-            // Not a connection problem; retried on the next tick
-        }
-        // A reset while this poll was in flight already started a new one
-        if (generation !== this.generation) return;
-        this.inFlight = false;
-        this.schedule(behind);
+    private arm() {
+        this.disarm();
+        this.stall = this.clock.setTimeout(() => {
+            this.stall = null;
+            this.emit({ status: this.status() });
+        }, STALL_MS);
     }
 
-    /** Prepends older blocks until the window holds SEED blocks. */
-    private async backfill(generation: number) {
-        const { blocks } = this.state;
-        if (
-            generation !== this.generation ||
-            !this.hasOlder ||
-            blocks.length === 0 ||
-            blocks.length >= SEED
-        ) {
-            return;
-        }
-        const connection = await fetchBlocks({
-            lt: blocks[0].header.blockNum,
-            last: SEED - blocks.length,
+    private status(lastBlockAt = this.state.lastBlockAt): LiveStatus {
+        if (this.failure !== null || !this.connected) return "error";
+        if (lastBlockAt === 0) return "connecting";
+        return this.clock.now() - lastBlockAt >= STALL_MS ? "stalled" : "live";
+    }
+
+    private said() {
+        return this.failure ?? (this.connected ? null : this.lost || LOST);
+    }
+
+    private fail(error: string) {
+        this.failure = error;
+        this.emit({
+            status: this.status(),
+            error: this.said(),
+            updatedAt: this.clock.now(),
         });
-        if (generation !== this.generation) return;
-        this.hasOlder = connection.pageInfo.hasPreviousPage;
-        const older = connection.edges.map((e) => e.node);
-        if (older.length === 0) return;
-
-        const merged = [...older, ...this.state.blocks].slice(-WINDOW);
-        this.emit({ blocks: merged, stats: computeStats(merged) });
     }
 
-    /**
-     * The chain no longer continues the window: some of the blocks held here
-     * were undone and others took their place. Reads the end of the window
-     * again, notes which blocks were replaced, and returns the window as the
-     * node has it now.
-     */
-    private async reconcile(
-        generation: number,
-        blocks: BlockRecord[],
-    ): Promise<{ blocks: BlockRecord[]; forks: ForkObservation[] } | null> {
-        const lastNum = blocks[blocks.length - 1].header.blockNum;
-        const connection = await fetchBlocks({
-            le: lastNum,
-            last: Math.min(FORK_RECHECK, blocks.length),
-        });
-        if (generation !== this.generation) return null;
-        const current = new Map(
-            connection.edges.map((e) => [e.node.header.blockNum, e.node]),
-        );
-        const seenAt = Date.now();
-        const forks: ForkObservation[] = [];
-        const kept: BlockRecord[] = [];
-        for (const held of blocks) {
-            const now = current.get(held.header.blockNum);
-            if (!now) {
-                // Older than what was read again, or no longer on the chain
-                if (held.header.blockNum < (connection.edges[0]?.node.header.blockNum ?? 0))
-                    kept.push(held);
-                continue;
-            }
-            if (now.id !== held.id) {
-                forks.push({
-                    blockNum: held.header.blockNum,
-                    seenAt,
-                    abandoned: [
-                        {
-                            id: held.id,
-                            producer: held.header.producer,
-                            time: held.header.time,
-                        },
-                    ],
-                    adopted: {
-                        id: now.id,
-                        producer: now.header.producer,
-                        time: now.header.time,
-                    },
-                });
-            }
-            kept.push(now);
+    private onState = (state: HostState) => {
+        const connected = state.status !== "stale" && state.status !== "not live";
+        if (connected === this.connected && state.reason === this.lost) return;
+        this.connected = connected;
+        this.lost = state.reason;
+        this.emit({ status: this.status(), error: this.said() });
+    };
+
+    private onItem = (item: LiveAnswer) => {
+        const now = this.clock.now();
+        let recent;
+        try {
+            recent = recentOf(item.answer);
+        } catch (e) {
+            return this.fail(e instanceof Error ? e.message : String(e));
         }
-        return { blocks: kept, forks: forks.reverse() };
-    }
-
-    /** Returns whether more new blocks are waiting than one page could hold. */
-    private async poll(generation: number): Promise<boolean> {
-        const { seeded } = this.state;
-        let { blocks, forks } = this.state;
-        const lastNum = blocks.length
-            ? blocks[blocks.length - 1].header.blockNum
-            : null;
-        const connection = await fetchBlocks(
-            seeded && lastNum !== null
-                ? { gt: lastNum, first: WINDOW }
-                : { last: SEED },
-        );
-        if (generation !== this.generation) return false;
-        if (!seeded) this.hasOlder = connection.pageInfo.hasPreviousPage;
-        const incoming = connection.edges
-            .map((e) => e.node)
-            .filter((b) => lastNum === null || b.header.blockNum > lastNum);
-        const now = Date.now();
-
-        // The next block names the block before it. If that is not the last
-        // block held here, the chain switched to another branch below it.
-        if (
-            incoming.length > 0 &&
-            lastNum !== null &&
-            incoming[0].header.blockNum === lastNum + 1 &&
-            incoming[0].header.previous !== blocks[blocks.length - 1].id
-        ) {
-            const reconciled = await this.reconcile(generation, blocks);
-            if (!reconciled) return false;
-            blocks = reconciled.blocks;
-            forks = [...reconciled.forks, ...forks].slice(0, FORK_HISTORY);
-        }
-
-        if (incoming.length > 0) {
-            const merged = [...blocks, ...incoming].slice(-WINDOW);
-            this.emit({
-                blocks: merged,
-                head: merged[merged.length - 1].header,
-                status: "live",
-                error: null,
-                lastBlockAt: now,
-                lastPollAt: now,
-                seeded: true,
-                stats: computeStats(merged),
+        this.failure = recent.failure || null;
+        const { watchingSince } = this.state;
+        const forks = recent.forks
+            .map(forkOf)
+            .filter((fork) => fork.seenAt >= watchingSince);
+        if (!recent.read) {
+            return this.emit({
+                status: this.status(),
+                error: this.said(),
+                updatedAt: now,
                 forks,
             });
-        } else {
-            const stalled =
-                this.state.lastBlockAt > 0 &&
-                now - this.state.lastBlockAt > STALL_MS;
-            this.emit({
-                status: stalled ? "stalled" : seeded ? "live" : "connecting",
-                error: null,
-                lastPollAt: now,
-                seeded: true,
-            });
         }
-        return seeded && connection.pageInfo.hasNextPage;
-    }
+        const blocks = recent.blocks.map(recordOf);
+        const newest = blocks[blocks.length - 1];
+        const held = this.state.blocks[this.state.blocks.length - 1];
+        const moved = !!newest && newest.id !== held?.id;
+        if (moved) this.arm();
+        const lastBlockAt = moved ? now : this.state.lastBlockAt;
+        this.emit({
+            blocks,
+            head: newest?.header ?? null,
+            lastBlockAt,
+            status: this.status(lastBlockAt),
+            error: this.said(),
+            updatedAt: now,
+            stats: computeStats(blocks),
+            forks,
+        });
+    };
 }
-
-export const liveChain = new LiveChainStore();

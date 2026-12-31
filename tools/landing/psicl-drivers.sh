@@ -13,9 +13,15 @@
 #
 # WHEN: a change that touches rust/psicl, rust/psibase_client_plugin, an
 # app's cli-view or an app's client-plugin runs these three WHOLE before it
-# lands (they are in no default test pattern: `ctest -L live`, or this
-# script). A change to what the terminal shows broke most of them unseen
-# once, because nothing ran them.
+# lands. THIS SCRIPT, CALLED BY HAND, IS WHAT RUNS THEM: no ctest entry
+# calls it and no test pattern names the three (rust/CMakeLists.txt says
+# why there is none, and that one returns under the label `live`). A change
+# to what the terminal shows broke most of them unseen once, because
+# nothing ran them.
+# ON A TREE THAT HAS NO www CRATES THE THREE CANNOT RUN: wallet_test.py and
+# pty_test.py refuse to start without www's two modules, landing_many_apps.py
+# is given www's view, and rust/psicl/dev-build.sh, which this script builds
+# with, lays out no module of www.
 #
 # <tools-dir>    what a chain is booted from: rust/release/psibase,
 #                share/psibase/packages and the Rust node, as `psinoder`
@@ -170,7 +176,7 @@ fi
 export PSIBASE_CA
 echo "tools:   $TOOLS   node: $PSINODE_BIN"
 
-# psicl, the vault's module and the modules `--dev` names: one build.
+# psicl, the vault's module and this tree's modules that `--dev` names: one build.
 TARGET=${PSICL_TARGET:-$WORK/target}
 APPS="$WORK/apps"
 echo "build:   rust/psicl/dev-build.sh into $APPS (cargo in $TARGET), log $WORK/logs/dev-build.log"

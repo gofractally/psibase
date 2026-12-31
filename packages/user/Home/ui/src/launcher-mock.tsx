@@ -70,6 +70,8 @@
 //   #signed-missed-asked   one was, and an app's page reads the record: Home's question stands over the notice
 //   #host-ask, #role-approve, #role-added, #role-layer, #role-refused (each also with -long): what the dock itself
 //                          asks a person to approve, as pictures (approvals-mock.ts)
+//   #sent, #sent-role      a transaction goes out as the account in use: the account button pulses, by Home's own
+//                          code; the strip has the presses that say so (sent-pulse-mock.ts)
 import { approvalsState } from "./approvals-mock";
 import { namedApp } from "./arrive";
 import { mountBackground } from "./background";
@@ -88,6 +90,7 @@ import { NET_CLOSE, netPanel } from "./net-panel";
 import { type Books, openApps } from "./open-apps";
 import { stageUnderPanel } from "./panel-stage";
 import { pressHold } from "./press-hold";
+import { sentPulseState } from "./sent-pulse-mock";
 import { settingsView } from "./settings";
 import { shownFor } from "./settings-core";
 import { sheetTurns } from "./sheet-turns";
@@ -717,6 +720,8 @@ const toState = () => {
     accountMenuState(location.hash, el, mark);
     // (The dock's own approvals, as pictures: approvals-mock.ts says the states.)
     approvalsState(location.hash, el, mark);
+    // (A transaction goes out as the account in use: sent-pulse-mock.ts says the states.)
+    sentPulseState(location.hash, el, mark);
     const [, word, rest] = /^#(ask|settings|acts|signed-ask|signed-elsewhere|signed-missed)(.*)$/.exec(location.hash) ?? [];
     if (!word) return;
     // (The same state however the page was left: the questions that were up are over, and the sample's three apps have asked.)

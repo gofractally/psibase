@@ -143,13 +143,16 @@ const signOutEverywhere = async (p) => {
     // (erasing it is the person's own act: "Erase what this browser kept" in Home's settings).
     await p.page.evaluate(() => new Promise((resolve, reject) => {
         localStorage.setItem("psibase.client-host.identity.v1", JSON.stringify({ wallet: { user: "somebody", token: "t" } }));
-        const open = indexedDB.open("psibase-client-plugin-tables", 1);
-        open.onupgradeneeded = () => open.result.createObjectStore("rows");
+        // (At the host's version, src/host/storage-keys.ts `HOST_TABLES_VERSION`, with the host's step, `upgradeHostTables`:
+        // the store made where it lacks, emptied below version 2; the row as the host keeps one: [chain id, user, app,
+        // table, the key's bytes] and the row's bytes.)
+        const open = indexedDB.open("psibase-client-plugin-tables", 2);
+        open.onupgradeneeded = (event) => (!open.result.objectStoreNames.contains("rows") ? open.result.createObjectStore("rows") : event.oldVersion < 2 ? open.transaction.objectStore("rows").clear() : undefined);
         open.onerror = () => reject(open.error);
         open.onsuccess = () => {
             const db = open.result;
             const tx = db.transaction("rows", "readwrite");
-            tx.objectStore("rows").put(new Uint8Array([1]), ["chain", "somebody", "wallet", "watched", "k"]);
+            tx.objectStore("rows").put(new Uint8Array([1]), ["chain", "somebody", "wallet", "watched", new Uint8Array([0x6b]).buffer]);
             tx.oncomplete = () => { db.close(); resolve(); };
             tx.onerror = () => reject(tx.error);
         };
@@ -162,11 +165,11 @@ const signOutEverywhere = async (p) => {
         const row = !kept.includes("psibase-client-plugin-tables")
             ? undefined
             : await new Promise((resolve, reject) => {
-                  const open = indexedDB.open("psibase-client-plugin-tables", 1);
+                  const open = indexedDB.open("psibase-client-plugin-tables", 2);
                   open.onerror = () => reject(open.error);
                   open.onsuccess = () => {
                       const db = open.result;
-                      const got = db.transaction("rows", "readonly").objectStore("rows").get(["chain", "somebody", "wallet", "watched", "k"]);
+                      const got = db.transaction("rows", "readonly").objectStore("rows").get(["chain", "somebody", "wallet", "watched", new Uint8Array([0x6b]).buffer]);
                       got.onsuccess = () => (db.close(), resolve(got.result ? Array.from(got.result) : null));
                       got.onerror = () => (db.close(), reject(got.error));
                   };

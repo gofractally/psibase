@@ -33,11 +33,13 @@ const extendedOf = (user: string, app: string, label = "enc") => madeKey(65, 2, 
 /** The account's two older key roots as the vault says them (65 bytes each, two different ones). */
 const rootsOf = (user: string) => ({ enc: madeKey(65, 2, "enc root", user), sig: madeKey(65, 3, "sig root", user) });
 const vaultKeys = (user: string, app: string): OwnKeys => ({
-    firstContact: toHex(firstContactOf(user)),
-    plain: toHex(plainOf(user, app)),
-    extended: toHex(extendedOf(user, app)),
-    roots: { enc: toHex(rootsOf(user).enc), sig: toHex(rootsOf(user).sig) },
+    firstContact: firstContactOf(user),
+    plain: plainOf(user, app),
+    extended: extendedOf(user, app),
+    roots: rootsOf(user),
 });
+/** A key written as hex where the check takes bytes: what a vault's answer never is. */
+const asText = (key: Uint8Array) => toHex(key) as unknown as Uint8Array;
 // The arguments as key-roots' own test packs them in Rust (packages/user/KeyRoots/service/src/app_key_tests.rs,
 // `the_publish_actions_arguments_are_these_bytes`): a first-contact key of 65 bytes 0x11; for the app `shop`, a plain
 // key of 33 bytes 0x22 and an extended one of 65 bytes 0x33.
@@ -677,7 +679,18 @@ describe("THE PUBLICATION SUFFIX: the user's keys, published by the host at the 
         // The vault says no such key (or what is no key): nothing is equal to nothing.
         expect(await check([...own, pubKey()], {}, { ownKeys: () => ({}) })).toMatch(rx);
         expect(await check([...own, pubAccount()], {}, { ownKeys: () => ({}) })).toMatch(first);
-        expect(await check([...own, pubKey()], {}, { ownKeys: () => ({ plain: "02", extended: "zz" }) })).toMatch(rx);
+        expect(await check([...own, pubKey()], {}, { ownKeys: () => ({ plain: Uint8Array.of(2), extended: extendedOf("alice", "shop").slice(1) }) })).toMatch(rx);
+    });
+    // FAULT CAUGHT, each row by its name: the check makes a key out of the hex of one, so a vault's answer that is
+    // text is taken for the key.
+    it.each([
+        ["the app's plain key", () => pubKey(), (said) => ({ ...said, plain: asText(said.plain!) }), /^publication: the key in the publication is not your key in shop/],
+        ["the app's extended key", () => pubKey("shop", KEY_EXTENDED), (said) => ({ ...said, extended: asText(said.extended!) }), /^publication: the key in the publication is not your key in shop/],
+        ["the account's first-contact key", () => pubAccount(), (said) => ({ ...said, firstContact: asText(said.firstContact!) }), /^publication: the first-contact key in the publication is not the one your vault makes/],
+        ["the first of the two older roots", () => pubRoots(), (said) => ({ ...said, roots: { enc: asText(said.roots!.enc), sig: said.roots!.sig } }), /^publication: the key roots in the publication are not the account's two/],
+        ["the second of the two older roots", () => pubRoots(), (said) => ({ ...said, roots: { enc: said.roots!.enc, sig: asText(said.roots!.sig) } }), /^publication: the key roots in the publication are not the account's two/],
+    ] as [string, () => Act, (said: OwnKeys) => OwnKeys, RegExp][])("refused: THE TRUE KEY AS HEX IS NO KEY (%s): the check takes the vault's bytes and makes none out of text", async (_what, published, change, words) => {
+        expect(await check([...own, published()], {}, { ownKeys: (u, a) => change(vaultKeys(u, a)) })).toMatch(words);
     });
     it("refused: ONE BYTE of either action changed, anywhere in it", async () => {
         const [account, key] = [pubAccount(), pubKey()];
@@ -784,7 +797,7 @@ describe("THE PUBLICATION SUFFIX: the user's keys, published by the host at the 
         const noRoots = (u: string, a: string): OwnKeys => ({ ...vaultKeys(u, a), roots: undefined });
         expect(await check([...own, pubRoots()], {}, { ownKeys: noRoots })).toMatch(rx);
         expect(await check([...own, pubAccount(), pubKey()], {}, { ownKeys: noRoots })).toBe("own");
-        expect(await check([...own, pubRoots()], {}, { ownKeys: (u, a) => ({ ...vaultKeys(u, a), roots: { enc: "02", sig: "zz" } }) })).toMatch(rx);
+        expect(await check([...own, pubRoots()], {}, { ownKeys: (u, a) => ({ ...vaultKeys(u, a), roots: { enc: Uint8Array.of(2), sig: sig.slice(1) } }) })).toMatch(rx);
         expect(await check([...own, pubRoots()], {}, { ownKeys: () => ({ unsaid: "locked" }) })).toMatch(/^vault-locked: /);
     });
     it("`set` refused: FOR ANOTHER ACCOUNT. The roots are those of the account the transaction is signed as, asked of the vault for that account and no other", async () => {

@@ -10,7 +10,13 @@ import { sha256 } from "@noble/hashes/sha256";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { recordRequest } from "../auth-record";
+import type { AppKeyRequest, AppKeySaid } from "./app-keys";
+import { fakeIndexedDb, fakeKeyRange } from "./idb-fake";
+import { ACCOUNT_MARK, MARKS_TABLE, OTHER_PASSKEY, Publications, REMOVED, ROOTS_MARK_KEY, accountFailedKey, markBytes, markKey, removedMark, rootsFailedKey } from "./publications";
 import { rootsDoors } from "./publish-roots-doors";
+import { HOST_OWN_APP } from "./storage-keys";
+import { MAX_PAGE, createTableStore, indexedDbBackend } from "./tables";
+import { KEY_PLAIN } from "./transaction";
 
 type Key = { checker: string; key: string };
 const CASES = (JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../../../system/AuthSig/test/vectors/record-pql.json"), "utf8")) as { cases: { account: string; answer: string; record: { owner: Key; active: Key } | null }[] }).cases;
@@ -74,5 +80,211 @@ describe("the key an account signs with, as its record has it (`activeKey`)", ()
         for (const [answer, status] of cases) await expect(withAnswer(answer, status).doors.activeKey("erin"), `${status} ${answer.slice(0, 16)}`).rejects.toThrow(/the account's key could not be read/);
         // (The same door, the same account, the whole answer: read.)
         expect((await handed(withAnswer(whole), "erin")).der).toBe(the("erin").record!.active.key);
+    });
+});
+
+/**
+ * The doors with a key directory that takes text and answers `data` to every query, and a vault that says `vault`.
+ * `asked`: what the vault was asked, as it was asked.
+ */
+const withDirectory = (data: unknown, vault: () => AppKeySaid) => {
+    const asked: unknown[] = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => (new URL(String(input)).pathname === "/graphql" ? new Response(JSON.stringify({ data })) : new Response("", { status: 404 })));
+    const doors = rootsDoors(
+        "c0ffee",
+        async () => "a-token",
+        async (request) => (asked.push(request), vault()),
+        async () => ({ ok: false, code: "invalid-input", message: "not asked here" }),
+    );
+    return { doors, asked };
+};
+const says = (value: unknown) => (): AppKeySaid => ({ ok: true, value });
+
+// Keys made up here (the doors compare bytes and never ask whether they are points).
+const PLAIN = "02" + "5a".repeat(32);
+const EXTENDED = "03" + "6b".repeat(64);
+const FIRST = "03" + "7c".repeat(64);
+const [ENC, SIG] = ["02" + "1d".repeat(64), "03" + "2e".repeat(64)];
+/** `key` with its last byte another. */
+const another = (key: string) => bytesOf(key).map((byte, at, all) => (at === all.length - 1 ? byte ^ 1 : byte));
+
+describe("whether the directory's row holds THIS vault's key (`mine`, `rootsMine`): THE VAULT'S BYTES against the chain's hex", () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    it("an app's row: the vault is asked for the key of the row's kind, and its bytes are the row's hex (of either case) or they are not", async () => {
+        const rows = { myAppKeys: [{ app: "shop", kind: 1, key: PLAIN.toUpperCase() }, { app: "chat", kind: 2, key: EXTENDED }] };
+        const plain = withDirectory(rows, says({ key: bytesOf(PLAIN) }));
+        expect(await plain.doors.mine("erin", "shop")).toBe(true);
+        expect(plain.asked).toEqual([{ op: "ks/app-pub", account: "erin", app: "shop", label: "enc" }]);
+        const extended = withDirectory(rows, says({ key: bytesOf(EXTENDED) }));
+        expect(await extended.doors.mine("erin", "chat")).toBe(true);
+        expect(extended.asked).toEqual([{ op: "ks/app-xpub", account: "erin", app: "chat", label: "enc" }]);
+        expect(await withDirectory(rows, says({ key: another(PLAIN) })).doors.mine("erin", "shop")).toBe(false);
+        expect(await withDirectory(rows, says({ key: bytesOf(PLAIN).slice(0, -1) })).doors.mine("erin", "shop")).toBe(false);
+        expect(await withDirectory({ myAppKeys: [{ app: "shop", kind: 1, key: "zz" }] }, says({ key: bytesOf(PLAIN) })).doors.mine("erin", "shop")).toBe(false);
+    });
+
+    it("the account's own row: the vault's first-contact key against the row's", async () => {
+        const row = { account: { account: "erin", state: "first-contact", firstContact: FIRST } };
+        const w = withDirectory(row, says({ firstContact: bytesOf(FIRST) }));
+        expect(await w.doors.mine("erin", "")).toBe(true);
+        expect(w.asked).toEqual([{ op: "ks/account-keys", account: "erin" }]);
+        expect(await withDirectory(row, says({ firstContact: another(FIRST) })).doors.mine("erin", "")).toBe(false);
+    });
+
+    it("the older key roots: both of the vault's two against the pair the chain holds, each in its place", async () => {
+        const pair = { roots: { account: "erin", state: "roots", roots: { encRoot: ENC.toUpperCase(), sigRoot: SIG } } };
+        const w = withDirectory(pair, says({ enc: bytesOf(ENC), sig: bytesOf(SIG) }));
+        expect(await w.doors.rootsMine("erin")).toBe(true);
+        expect(w.asked).toEqual([{ op: "ks/roots", account: "erin" }]);
+        expect(await withDirectory(pair, says({ enc: bytesOf(SIG), sig: bytesOf(ENC) })).doors.rootsMine("erin")).toBe(false);
+        expect(await withDirectory(pair, says({ enc: bytesOf(ENC), sig: another(SIG) })).doors.rootsMine("erin")).toBe(false);
+        expect(await withDirectory(pair, says({ enc: another(ENC), sig: bytesOf(SIG) })).doors.rootsMine("erin")).toBe(false);
+    });
+
+    const ROWS = { myAppKeys: [{ app: "shop", kind: 1, key: PLAIN }] };
+    const ROW = { account: { account: "erin", state: "first-contact", firstContact: FIRST } };
+    const PAIR = { roots: { account: "erin", state: "roots", roots: { encRoot: ENC, sigRoot: SIG } } };
+    type Doors = ReturnType<typeof rootsDoors>;
+    // FAULT CAUGHT, each row by its name: the vault's text is made bytes (the very hex of the row then is "the
+    // vault's key"), or an answer that says no key is taken for one that says another.
+    it.each([
+        ["an app's key said as the hex of the row", ROWS, says({ key: PLAIN }), (doors) => doors.mine("erin", "shop")],
+        ["an answer with no key in it", ROWS, says({}), (doors) => doors.mine("erin", "shop")],
+        ["a locked vault", ROWS, () => ({ ok: false, code: "locked" }), (doors) => doors.mine("erin", "shop")],
+        ["the first-contact key said as the hex of the row", ROW, says({ firstContact: FIRST }), (doors) => doors.mine("erin", "")],
+        ["both roots said as the hex of the pair", PAIR, says({ enc: ENC, sig: SIG }), (doors) => doors.rootsMine("erin")],
+        ["one of the two roots said as hex", PAIR, says({ enc: bytesOf(ENC), sig: SIG }), (doors) => doors.rootsMine("erin")],
+        ["a vault that is not here, asked for the roots", PAIR, () => ({ ok: false, code: "not-here" }), (doors) => doors.rootsMine("erin")],
+    ] as [string, unknown, () => AppKeySaid, (doors: Doors) => Promise<boolean | undefined>][])("IT CANNOT BE TOLD for %s: text is no key of the vault's, and no answer is no key", async (_what, data, vault, asks) => {
+        expect(await asks(withDirectory(data, vault).doors)).toBeUndefined();
+    });
+
+    it("the vault is not asked where the directory has no row for the app, or no pair for the account", async () => {
+        const absent = withDirectory(ROWS, says({ key: bytesOf(PLAIN) }));
+        expect([await absent.doors.mine("erin", "notes"), absent.asked]).toEqual([undefined, []]);
+        const none = withDirectory({ roots: { account: "erin", state: "no-roots", roots: null } }, says({ enc: bytesOf(ENC), sig: bytesOf(SIG) }));
+        expect([await none.doors.rootsMine("erin"), none.asked]).toEqual([undefined, []]);
+    });
+});
+
+// THE DEVICE'S MARKS, AS THE DOORS KEEP AND READ THEM: the host's own rows of the table store, kept under a name no
+// account can have (storage-keys.ts `HOST_OWN_APP`), so no app's table call names them. On the tests' fake of
+// IndexedDB (idb-fake.ts), with the host's own publications (publications.ts) over the same store.
+describe("the device's marks of published keys (`hold`, `release`, `held`, `others`, `markFor`, `rootsMarked`)", () => {
+    afterEach(() => vi.unstubAllGlobals());
+    let made = 0;
+    /**
+     * A device, and the doors on a chain of its own: the doors keep one backend an account and chain for as long as
+     * their module lives, so each test names another chain. `again`: other doors on that chain, as the frame makes
+     * them at each request of the dock's. `opens`: how often the database was opened. `store`: the host's own table
+     * store for an account on that chain.
+     */
+    const device = () => {
+        const fake = fakeIndexedDb();
+        const open = vi.spyOn(fake.idb, "open");
+        vi.stubGlobal("indexedDB", fake.idb);
+        vi.stubGlobal("IDBKeyRange", fakeKeyRange);
+        const chain = `c0ffee0${++made}`;
+        const unasked = async (): Promise<AppKeySaid> => ({ ok: false, code: "invalid-input", message: "not asked here" });
+        const again = () => rootsDoors(chain, async () => undefined, unasked, unasked);
+        return { doors: again(), again, opens: () => open.mock.calls.length, store: (account: string) => createTableStore(account, indexedDbBackend(chain, account)) };
+    };
+    /** What a list answered, and how many rows' values were read for it (the fake copies a value each time one is read). */
+    const read = async <T>(list: () => Promise<T>): Promise<[T, number]> => {
+        const copied = vi.spyOn(globalThis, "structuredClone");
+        try {
+            const listed = await list();
+            return [listed, copied.mock.calls.filter(([value]) => value instanceof Uint8Array).length];
+        } finally {
+            copied.mockRestore();
+        }
+    };
+
+    it("the hold the door writes is the mark the host reads, and the marks the host writes are the ones the doors list", async () => {
+        const d = device();
+        // The host's publications for alice over the device's store: a vault that says its keys and roots, and a
+        // directory that holds, for the account, for the app and for the older roots, keys this vault does not make.
+        const publications = new Publications({
+            user: "alice",
+            appKeys: async (request: AppKeyRequest): Promise<AppKeySaid> =>
+                request.op === "ks/account-keys" ? { ok: true, value: { firstContact: bytesOf(FIRST) } }
+                : request.op === "ks/app-pub" ? { ok: true, value: { key: bytesOf(PLAIN) } }
+                : request.op === "ks/app-xpub" ? { ok: true, value: { key: bytesOf(EXTENDED) } }
+                : request.op === "ks/roots" ? { ok: true, value: { enc: bytesOf(ENC), sig: bytesOf(SIG) } }
+                : { ok: false, code: "invalid-input" },
+            query: async (_service, query) =>
+                JSON.stringify(query.includes("roots(account:")
+                    ? { data: { roots: { account: "alice", state: "roots", roots: { encRoot: hexOf(another(ENC)), sigRoot: SIG } } } }
+                    : { data: { keysOf: [{ account: "alice", state: "keys", kind: KEY_PLAIN, key: hexOf(another(PLAIN)), firstContact: hexOf(another(FIRST)) }] } }),
+            tables: d.store("alice"),
+            now: () => 1_000_000,
+        });
+        // THE PERSON'S REMOVE, as the door writes it: the host answers the app `removed` and makes no answer to an
+        // ask about its key; the door lists it.
+        await d.doors.hold("alice", "shop");
+        const held = [await publications.answerKind("shop"), await publications.asked("shop", KEY_PLAIN), await d.doors.held("alice"), await d.doors.others("alice"), await d.doors.rootsMarked("alice")];
+        // LIFTED: the app's ask goes on to the directory, whose rows hold other keys; the host marks both, and the
+        // doors list both, the account's own first.
+        await d.doors.release("alice", "shop");
+        const lifted = [await publications.asked("shop", KEY_PLAIN), await d.doors.held("alice"), await d.doors.others("alice"), await d.doors.rootsMarked("alice")];
+        // THE OLDER ROOTS of another passkey, marked by the host at the account's next transaction (nothing is added).
+        const roots = [(await publications.suffix("shop", 1, true)).actions, await d.doors.rootsMarked("alice")];
+        expect([held, lifted, roots]).toEqual([["held", REMOVED, ["shop"], [], false], [OTHER_PASSKEY, [], [ACCOUNT_MARK, "shop"], false], [[], true]]);
+    });
+
+    it("a list is ONE PAGE over the keys of apps' marks: no other row of the table is read for it, and of more marks than a page has, the most a page has and one row more; A NAMED APP'S MARK IS READ BY ITS KEY, one row, past the page as inside it", async () => {
+        const d = device();
+        // Apps' marks, every second one a removal and the others a key of another passkey; and beside them the
+        // table's other rows: the account's own mark, the older roots', two refusals (their keys sort before the
+        // apps'), and a row of a kind nothing writes today, whose key sorts after them.
+        const other = markBytes({ what: "other", at: 1 });
+        const row = (key: Uint8Array, value: Uint8Array) => ({ table: MARKS_TABLE, key, value, check: false, expect: null });
+        const kept = (account: string, apps: string[]) =>
+            d.store(account).apply(HOST_OWN_APP, [
+                ...apps.map((app, i) => row(markKey(app), i % 2 ? removedMark(1) : other)),
+                row(markKey(ACCOUNT_MARK), other),
+                row(ROOTS_MARK_KEY, other),
+                row(rootsFailedKey("app000"), markBytes({ what: "failed", at: 1 })),
+                row(accountFailedKey("app000"), markBytes({ what: "failed", at: 1 })),
+                row(new TextEncoder().encode("rows of a later kind"), other),
+            ]);
+        // alice: more apps' marks than a page has. bob: three.
+        const apps = Array.from({ length: MAX_PAGE + 7 }, (_, i) => `app${String(i).padStart(3, "0")}`);
+        await kept("alice", apps);
+        await kept("bob", apps.slice(0, 3));
+        const page = apps.slice(0, MAX_PAGE);
+        // (`others` reads the account's own mark beside the page: one row more.)
+        expect([await read(() => d.doors.held("alice")), await read(() => d.doors.others("alice")), await read(() => d.doors.held("bob")), await read(() => d.doors.others("bob"))]).toEqual([
+            [page.filter((_, i) => i % 2), MAX_PAGE + 1],
+            [[ACCOUNT_MARK, ...page.filter((_, i) => !(i % 2))], MAX_PAGE + 2],
+            [["app001"], 3],
+            [[ACCOUNT_MARK, "app000", "app002"], 4],
+        ]);
+        // AN APP THAT IS NAMED (`markFor`): its mark is read by its own key, ONE ROW, whether the lists reach it or
+        // not. alice's marks inside the page and past it, of both kinds; a mark of another kind (the row holds this
+        // device's key), which is neither; an app with no mark; the account's own; and bob, who has no such app.
+        await d.store("alice").apply(HOST_OWN_APP, [row(markKey("same-app"), markBytes({ what: "same", kind: KEY_PLAIN, at: 1 }))]);
+        const named = (account: string, app: string) => read(() => d.doors.markFor(account, app));
+        expect([
+            [await named("alice", apps[0]), await named("alice", apps[1])],
+            [await named("alice", apps[MAX_PAGE + 4]), await named("alice", apps[MAX_PAGE + 5])],
+            [await named("alice", "same-app"), await named("alice", "app999"), await named("alice", ACCOUNT_MARK), await named("bob", apps[MAX_PAGE + 4])],
+        ]).toEqual([
+            [["other", 1], ["removed", 1]],
+            [["other", 1], ["removed", 1]],
+            [[undefined, 1], [undefined, 0], ["other", 1], [undefined, 0]],
+        ]);
+    });
+
+    it("ONE BACKEND AN ACCOUNT AND CHAIN, whichever doors ask: the database is opened once for an account, and once more for another", async () => {
+        const d = device();
+        await d.doors.hold("alice", "shop");
+        const calls = [await d.doors.held("alice"), await d.doors.others("alice"), await d.doors.rootsMarked("alice")];
+        await d.doors.release("alice", "shop");
+        const one = d.opens();
+        const others = [await d.again().held("alice"), d.opens()];
+        await d.doors.held("bob");
+        expect([calls, one, others, d.opens()]).toEqual([[["shop"], [], false], 1, [[], 1], 2]);
     });
 });

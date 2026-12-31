@@ -160,21 +160,23 @@ another network; psicl itself calls, there, only that network's own
 ## Build
 
 ```sh
-rust/psicl/dev-build.sh            # psicl + the tokens modules + the echo test plugin -> /tmp/psicl-dev
+rust/psicl/dev-build.sh            # psicl and vault.wasm beside it, in cargo's target; the modules it is tried with -> $TMPDIR/psicl-dev (/tmp/psicl-dev where TMPDIR is not set)
 ```
 
-(`TARGET` chooses where cargo builds; the tree needs `external/psio`.)
+(`TARGET` chooses where cargo builds, by default `build/psicl-dev-target` in
+the tree; the tree needs `external/psio`.)
 
-On this line (the base) `dev-build.sh` cannot run as it is: it builds the
-modules of `www` and `contacts`, and this tree has no such crates. Its head
-says so, and when it is turned.
+`dev-build.sh` builds only crates this tree has, and this tree has no crates
+of `www` or `contacts`: no module of either is in what it lays out. Its head
+lists what it lays out, and names the scripts under `tests/` that this does
+not serve.
 
 ## Test
 
 ```sh
 # Every native test of the client side, in two workspaces:
 cd rust && cargo test -p psicl -p psibase_client_plugin -p psibase_broker -p psibase_vault    # the screen, the vault's process, the runtime, the broker, the vault
-# Two of psicl's tests ask the vault's module as the build makes it (one of them over the vault process's socket), and say "NOT RUN" without it:
+# Three of psicl's tests load the vault's module as the build makes it (one of them over the vault process's socket), and say "NOT RUN" without it:
 #   PSICL_VAULT_WASM=<target>/wasm32-unknown-unknown/<profile>/psibase_vault.wasm   (cargo build -p psibase_vault --target wasm32-unknown-unknown)
 # Under packages/ a native test NEEDS the host as its target: packages/.cargo/config.toml
 # builds for wasm by default, and without --target the tests are built as wasm and do not run.
@@ -315,6 +317,16 @@ first needed, found beside the binary or by `$PSICL_VAULT_WASM`) that owns
 the key files and listens on `~/.psicl/vault.sock` (0600; the peer's user
 is checked, and that its program is this psicl, which stops only a casual
 script). The process stays, like an agent, until `psicl vault stop`.
+
+The process runs the module only if it is this psicl's. The module answers
+which vault it is (its export `form`: `psibase_vault::FORM`, written in that
+crate and nowhere else), psicl is built with the same constant, and it is
+the number the process gives for itself in every answer. A module that
+answers another number, or has no `form`, is refused as it is loaded, before
+the socket is bound: the words name both numbers (or "none") and say to
+build the module from the sources psicl is built from, or to name the right
+file in `$PSICL_VAULT_WASM`. A psicl that started the process says the same
+words.
 
 **The vault is locked** (`src/lock.rs`; `packages/user/KeyRoots/APP-KEYS-DESIGN.md`,
 section 3A). The process starts LOCKED and locks again when nothing was
@@ -699,20 +711,26 @@ the request the opener was serving.
 
 ## Where this has been run
 
-**The terminal client has so far been run on macOS only** (arm64). Nothing in it is
-written for macOS alone: the peer's uid is asked through tokio's `UnixStream::peer_cred`
-(`SO_PEERCRED` on Linux, `getpeereid` on macOS: `tokio/src/net/unix/ucred.rs`), the
-file modes and `symlink_metadata` are std's, `getuid` / `setsid` / `dup2` are POSIX, and
-`pty_test.py` waits for a process with a pidfd where there is no kqueue. But none of it
-has been built or run on Linux yet, and psicl is not in the CMake build. (Remove this
-paragraph when a Linux run is in.) On an x86 Linux server, from the repository's root,
+**The terminal client has so far been run on macOS only** (arm64). What is written for
+macOS alone has its other beside it: who a peer's program is (`vaultd.rs`: `LOCAL_PEERPID`
+there, `SO_PEERCRED` and `/proc/<pid>/exe` on Linux), where a key's passphrase is kept
+(`keep.rs`: the Keychain there, a file elsewhere) and what opens a browser (`signin.rs`:
+`open` there, `xdg-open` elsewhere). Of the rest: the peer's uid is asked through tokio's
+`UnixStream::peer_cred` (`SO_PEERCRED` on Linux, `getpeereid` on macOS:
+`tokio/src/net/unix/ucred.rs`), the file modes and `symlink_metadata` are std's, `getuid` /
+`setsid` / `dup2` are POSIX, and `pty_test.py` waits for a process with a pidfd where
+there is no kqueue. But none of it has been built or run on Linux yet. psicl is in the
+CMake build: the `rust` step of the top CMakeLists.txt builds it with `psibase` (one cargo
+command) and puts `vault.wasm` beside them, and ctest's `rs-test-terminal` runs its tests
+with those of the crates the keys and names come from. (Remove this paragraph when a Linux
+run is in.) On an x86 Linux server, from the repository's root,
 with `external/psio` present (the CMake configure fetches it) and the rust targets
 `wasm32-unknown-unknown` and `wasm32-wasip1` installed:
 
 ```
 cargo build --release --manifest-path rust/Cargo.toml -p psicl          # no features
 cargo test  --release --manifest-path rust/Cargo.toml -p psicl -p psibase_client_plugin -p psibase_broker -p psibase_vault
-TARGET=$PWD/build-psicl rust/psicl/dev-build.sh /tmp/psicl-dev          # psicl, vault.wasm beside it, and the modules the tests load
+TARGET=$PWD/build-psicl rust/psicl/dev-build.sh /tmp/psicl-dev          # psicl, vault.wasm beside it, and the modules it lays out (none of `www`)
 # Against a node. $NODE holds ./psinode, ./rust/release/psibase and ./share/psibase/packages
 # (a build directory of this repository has them); --tcp needs PSIBASE_CA, the directory of
 # the certificate authority tools/page-load/boot-chain.sh is given. No display is needed: the pty
@@ -727,8 +745,8 @@ PSICL_PORT=8777 PSICL_CHAIN=/tmp/psicl-test-chain PSICL_PRIVATE=1 python3 rust/p
 (`pty_test.py` uses `ps -o tty=`, `ps -o stat=` and `pgrep -P`, which procps has; Python 3.9
 or later for `os.pidfd_open`.)
 
-(On this line, the base, `dev-build.sh` and the two scripts of that block cannot run: see
-"Test".)
+(On this line, the base, the two scripts of that block cannot run: see "Test". Both refuse
+to start without the two modules of `www`, and `dev-build.sh` makes none here.)
 
 ## The broker process (stage 1 of "the terminal's host is a process of its own")
 
