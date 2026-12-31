@@ -51,7 +51,7 @@ import { askUntilAnswered, unreachedWords, nextWait } from "./reach";
 // (What the dock keeps on this device is filed by network: its two stores, and where this load's chain id comes from.)
 import { askNode, chainAsker, startGate } from "./by-network";
 import { kept } from "./kept";
-import { type AskedFrom, type Carried, accountControl, knownWho, welcomeShown, askedFrom, askedOnce, sharedAsking, stillWhereAsked, helloTo, askingWords, atListing, blockWords, carriedAdd, carriedPress, carriedWords, unpublishedWords, otherAccountKeyWords, otherAppKeyWords, removedKeyWords, pressFailedWords, holdsPresses, keptPlace, mayFrame, isNetworksOwn, networksOwnKnown, asksStandingFirst, unframedGets, mayGoOn, mutedRemove, mutedWords, namedApp, mayBeAccount, strayKindOf, type StrayKind, outsideWords, refusedWords, visitorWords, sendingWords, visitorRound, forgetSent, signInAsksTab, pageAsksSignIn, pageAskGets, waitsForList, STORE_ASKS, strayWords } from "./arrive";
+import { type AskedFrom, type Carried, accountControl, knownWho, welcomeShown, askedFrom, askedOnce, sharedAsking, stillWhereAsked, helloTo, askingWords, atListing, blockWords, carriedAdd, carriedPress, carriedWords, unpublishedWords, otherAccountKeyWords, otherAppKeyWords, removedKeyWords, pressFailedWords, lineOnceRead, holdsPresses, keptPlace, mayFrame, isNetworksOwn, networksOwnKnown, asksStandingFirst, unframedGets, mayGoOn, mutedRemove, mutedWords, namedApp, mayBeAccount, strayKindOf, type StrayKind, outsideWords, refusedWords, visitorWords, sendingWords, visitorRound, forgetSent, signInAsksTab, pageAsksSignIn, pageAskGets, waitsForList, STORE_ASKS, strayWords } from "./arrive";
 import { askWaits } from "./ask-waits";
 import { type Goes, type Known, blockAsker, carrying as carryingFor, whatGoes } from "./what-goes";
 import { type Entered, type Relay, proposedWords,  roleWordFor, sendHold, roleLeftWords, confirmDown, saysUnread, cantConfirmWords, readThrough, askTillAnswered, oneAnswer, rolesAsked, rolesDrawn, ROLES_AGAIN, ROLE_KEY, stackOnStart, stackFor, notEnteredWords, type RoleNote, roleNoteOf, roleNoteAfter, sendAfterConfirm, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, roleRowLabel, rowsListed, MORE_WORDS, enteredFrom, mustApprove, approvalOf, keysAfterApproval, relayAnswerAsked, type ApprovalSheet } from "./roles-core";
@@ -2332,7 +2332,8 @@ const accountSettingsPath = (account: string) => `/${account}/profile`;
  * account in that app. An app's key is published with something the person does in the app; HERE THE PERSON SEES
  * THEM AND CAN REMOVE ONE, by a press of their own and nothing else (one transaction of the account's). `rows`:
  * as the supervisor's frame said when the panel was opened (undefined: not said, or no directory). `rowBusy`: the
- * app whose row is being removed; `rowSaid`: why a press did not do what it says, or that no answer came to it.
+ * app whose row is being removed; `rowSaid`: why a press did not do what it says, or that it is not known whether
+ * it did. That line goes at the next press, and when the rows are read again (`readKeyRows`).
  */
 let rows: KeyRow[] | undefined;
 /** How long after the account is known the dock looks for a key that is not this device's. */
@@ -2351,10 +2352,16 @@ const UNREAD_KEYS = "Could not read your published keys.";
  */
 const NO_DIRECTORY = "no-directory";
 let noDirectory = false;
-/** `atStart`: the look for the notice once the dock has settled (answered from the frame's marks alone); else the panel's read, after which `then` runs unless the network has no directory. */
-const readKeyRows = (atStart = false, then?: () => void) => {
+/** How many presses on a row have ended while this page lives: by it a read of the rows knows whether it was asked after the press whose line stands under them (`rowSaid`). */
+let rowPresses = 0;
+/**
+ * `atStart`: the look for the notice once the dock has settled (answered from the frame's marks alone); else the panel's read, after which `then` runs unless the network has no directory.
+ * `ownLook`: the panel's own read after a press that was refused because the list changed: the line of that refusal stays under the rows it reads.
+ */
+const readKeyRows = (atStart = false, then?: () => void, ownLook = false) => {
     const as = who;
     if (!as || !carry || apart !== undefined || rowBusyOn || noDirectory) return;
+    const asked = rowPresses;
     void carry.keyRows(as, undefined, false, atStart).then(
         (said) => {
             if (who !== as || rowBusyOn) return;
@@ -2363,6 +2370,9 @@ const readKeyRows = (atStart = false, then?: () => void) => {
             then?.();
             rows = said;
             rowsUnread = false;
+            // THE LINE UNDER THE ROWS GOES WHEN THE ROWS ARE READ: they say how the keys are listed now (arrive.ts
+            // `lineOnceRead` has the rule, and which two reads leave the line).
+            rowSaid = lineOnceRead(rowSaid, asked === rowPresses, ownLook);
             // (The top bar says it too: ./dock notice, `drawTop`.)
             drawTop();
             drawPanels();
@@ -2412,17 +2422,20 @@ const removeKeyRow = (app: string, pressed: boolean) => {
             },
             (e: unknown) => {
                 if (who !== as) return;
-                rowSaid = pressFailedWords(again, e);
+                // (The row's app as the panel names it: the line of a hold that stands says it.)
+                rowSaid = pressFailedWords(again, e, row.app);
                 changed = e instanceof KeyRowsChanged;
             },
         )
         .finally(() => {
+            // (A read that was asked before this press ended does not take its line away: `readKeyRows`.)
+            rowPresses += 1;
             if (who !== as) return;
             rowBusy = "";
             rowBusyOn = false;
             drawTop();
             drawPanels();
-            if (changed) readKeyRows(false);
+            if (changed) readKeyRows(false, undefined, true);
         });
 };
 /**

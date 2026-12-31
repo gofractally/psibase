@@ -298,8 +298,10 @@ export interface Carrier {
      * (`shown`), never a number of the carrier's own, and that it was shown as holding a key that is not this
      * device's where it was (`other`, the row's own). The caller says `true` only for a press the browser says
      * the person made. No page's request for this is carried (`CARRIED`). Rejects where it could not be read or done;
-     * with `KeyRowsUnanswered` where the wait ended with no answer: whether it was done is not known then; and with
-     * `KeyRowsChanged` where the answer's code says that the list changed: nothing was done.
+     * with `KeyRowsUnanswered` where the wait ended with no answer: whether it was done is not known then; with
+     * `KeyRowsChanged` where the answer's code says that the list changed: nothing was done; with `KeyRowsNotKnown`
+     * where it says that a Remove left for the node and its outcome is not known; and with `KeyRowsHoldStands` where
+     * it says that a Remove failed and the frame's hold for it could not be taken back.
      */
     /** `marked`: the dock's look at its start, answered only from a mark the supervisor's frame keeps (no rows, and nothing asked of the node, where there is none). */
     keyRows(as: string, row: KeyRow | undefined, press: boolean, marked?: boolean): Promise<KeyRow[]>;
@@ -478,6 +480,25 @@ const CHANGED = "changed";
  * its words; its words are the frame's own sentence, which the panel shows as it is.
  */
 export class KeyRowsChanged extends Error {}
+/**
+ * A PRESS ON A PUBLISHED KEY WAS ANSWERED UNDER THE CODE `not-known`: its Remove left for the node, and the frame was
+ * told nothing that says whether it applied. IT MAY STILL APPLY. A failure of a kind of its own, known by the
+ * answer's code and never by its words; its words are the frame's own failure, which the panel does not show.
+ */
+export class KeyRowsNotKnown extends Error {}
+/**
+ * A PRESS ON A PUBLISHED KEY WAS ANSWERED UNDER THE CODE `hold-stands`: its Remove failed with nothing left for the
+ * node, and the frame could not take back the hold it had written for it, so the key is published as before and
+ * the app is kept from publishing it on this device. A failure of a kind of its own, known by the answer's code and
+ * never by its words; its words are what the Remove failed with.
+ */
+export class KeyRowsHoldStands extends Error {}
+/** THE KIND A FAILED ANSWER ABOUT THE PUBLISHED KEYS IS OF, BY ITS CODE (the Supervisor's host/publish-roots.ts `keyRowsFailed`). A code that is none of these: a plain failure. */
+const FAILED_AS = new Map<unknown, new (message: string) => Error>([
+    [CHANGED, KeyRowsChanged],
+    ["not-known", KeyRowsNotKnown],
+    ["hold-stands", KeyRowsHoldStands],
+]);
 
 /** How long the dock waits for an answer to a question of its own. */
 export const ASK_WAIT_MS = 20_000;
@@ -1324,8 +1345,8 @@ export const carrier = (deps: {
                     clearTimeout(waits.timer);
                     const rows = rowed.ok === true ? keyRowsOf(rowed.rows) : undefined;
                     if (rows) waits.resolve(rows);
-                    // (THE LIST CHANGED is known by the answer's code; every other failure, whatever its words, is a plain one.)
-                    else waits.reject(new (rowed.ok === false && rowed.code === CHANGED ? KeyRowsChanged : Error)(typeof rowed.message === "string" ? rowed.message.slice(0, 200) : "not said"));
+                    // (WHAT KIND OF FAILURE IT IS is known by the answer's code (`FAILED_AS`); every other failure, whatever its words, is a plain one.)
+                    else waits.reject(new ((rowed.ok === false ? FAILED_AS.get(rowed.code) : undefined) ?? Error)(typeof rowed.message === "string" ? rowed.message.slice(0, 200) : "not said"));
                     return;
                 }
                 const sealed = m.payload as { kind?: unknown; id?: unknown; ok?: unknown; data?: unknown; code?: unknown; message?: unknown };

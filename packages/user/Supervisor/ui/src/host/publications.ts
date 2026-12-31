@@ -38,15 +38,22 @@
 // and marks what it finds, so a publication is never made over a row that holds another key; where another
 // device's key landed between that read and the block, the action did nothing and the next read finds it.
 //
-// THE PERSON'S REMOVE HOLDS (`removed`, written by the dock's door when their press removed an app's row:
+// THE PERSON'S REMOVE HOLDS (`removed`, written by the dock's door when their press removes an app's row:
 // ./publish-roots.ts): the app's `app_publish` is answered `removed`, nothing is queued and nothing rides, FOR AS
-// LONG AS THE MARK IS THERE. It does not lapse; only the person's own press in their account's panel ("Publish
-// again") takes it away, and NO MARK THIS HOST WRITES IS WRITTEN OVER IT (`write`). THE STORE'S STEP TO VERSION 2
+// LONG AS THE MARK IS THERE. It does not lapse. WHAT TAKES IT AWAY: the person's own press in their account's panel
+// ("Publish again"); and the door's taking back of a hold THAT THE SAME PRESS WROTE, where its Remove failed with
+// nothing left for the node (./publish-roots.ts `keyRowsAsked`: a hold that stood before the press stays, and so
+// does the hold of a Remove that left for the node with its outcome not known). NO MARK THIS HOST WRITES IS WRITTEN
+// OVER IT (`write`). THE STORE'S STEP TO VERSION 2
 // EMPTIES THE STORE (./storage-keys.ts `upgradeHostTables`), SO A HOLD MADE BEFORE THAT STEP IS GONE WITH IT: the
 // app can publish its row again from this device, and the person presses Remove again to hold it. It is THIS
 // DEVICE'S: another device of the account that never saw the removal can publish the row again (a stated limit).
 // A ROW THAT A TRANSACTION WAS GIVEN BEFORE THE MARK WAS WRITTEN STILL RIDES: `suffix` reads the app's mark at its
 // start, and where the directory then has no row for the app it writes no mark and so looks at none again.
+// AN ASK THAT READ THE APP'S MARK BEFORE THE HOLD WAS WRITTEN, and then finds no row in the directory, looks at no
+// mark again either (`answered`): it answers "pending" and queues the wish WITH THE HOLD IN PLACE. Nothing rides
+// for it: every transaction reads the app's mark first. The wish rides once the person lifts the hold, with no new
+// ask.
 //
 // AN OLDER DIRECTORY (one without the create-only actions) does not answer `keysOf` either: they are one package.
 // The read fails, nothing is added, and it is not read again for a while. There is no other behaviour for it.
@@ -74,7 +81,9 @@ export const MAX_ACTIONS = 64;
 export const MARK_FOR_MS = 24 * 60 * 60 * 1000;
 /**
  * How often a mark's write is tried where the record was, by the time of the write, another than the one looked at
- * (`write`): each try looks again. (The dock's door is the one other writer of these records, a press at a time.)
+ * (`write`): the write is tried three times, the look is made again twice (before the second write and before the
+ * third). (The dock's door is the one other writer of these records: the frame takes presses as they come, and the
+ * dock holds one at a time only while it waits.)
  */
 const WRITE_TRIES = 3;
 /** How long the directory is left alone after it could not be read (an older service, a node that did not answer). */
@@ -348,7 +357,7 @@ export class Publications<Page = unknown> {
      * THE LOOK AND THE WRITE ARE ONE TRANSACTION OF THE STORE: the write carries, as its condition, the record that
      * was looked at and was no removal (`check`, `expect`), and the store writes only where the record is still that
      * one, byte for byte (./tables.ts `apply`). Where another record is there by then, nothing was written and the
-     * look is made again, `WRITE_TRIES` times at most.
+     * look is made again: the write is tried `WRITE_TRIES` times at most, so the look is made again twice.
      * `looked`: the record as the caller has just read it (one read then serves both); not given: it is read here.
      * ANSWERS `removed` where the record is a removal (nothing is written, and the caller answers as at a removal);
      * `written`; or `unkept` (the store failed the write, or the record was another at every try: nothing is
@@ -565,6 +574,10 @@ export class Publications<Page = unknown> {
         if (key === "same") return PUBLISHED;
         if (key === "other-kind") return OTHER_KIND;
         if (key === "other") return OTHER_PASSKEY;
+        // (NO ROW IN THE DIRECTORY: no mark is written, so none is looked at again. WHERE THE PERSON REMOVED THE
+        // APP'S KEY SINCE THIS CALL READ ITS MARK, the wish is queued here with the hold in place and the app is
+        // answered "pending": nothing rides for it, since `suffix` reads the app's mark first, until the person
+        // lifts the hold.)
         return this.pending.set(app, kind), PENDING;
     }
 
@@ -658,7 +671,8 @@ export class Publications<Page = unknown> {
             // (Only where the directory has no row for the app. WHERE THE PERSON REMOVED THE APP'S KEY SINCE THIS CALL
             // READ ITS MARK, and the directory still held the row (`removed`): no row of the app's is added, as where
             // the removal is read at the start, and the queued wish stays as a wish queued before a removal does.
-            // Where the directory has no row by then, no mark is written and none is looked at: the row is added.)
+            // Where the directory has no row by then, no mark is written and none is looked at: the row is added.
+            // An ask has the like window, and nothing rides by it: `answered`.)
             const key = found.key === "absent" && mine !== undefined;
             if (key) actions.push({ service: KEY_ROOTS_NUMBER, method: PUBLISH_APP_KEY_METHOD, data: packPublishAppKey(accountNumber(app)!, kind!, mine!) });
             // What does not fit is left for the next transaction: the app's row first (it is what the app asked for),

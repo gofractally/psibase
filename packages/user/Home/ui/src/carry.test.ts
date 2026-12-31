@@ -2,7 +2,7 @@
 // the app, and what the supervisor tells the dock itself.
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { ASK_WAIT_MS, type Asked, KeyRowsChanged, KeyRowsUnanswered, MESSAGE, NOT_CARRIED, REQUEST, ROOTS_WAIT_MS, carrier, pressedRow, userOfState } from "./carry";
+import { ASK_WAIT_MS, type Asked, KeyRowsChanged, KeyRowsHoldStands, KeyRowsNotKnown, KeyRowsUnanswered, MESSAGE, NOT_CARRIED, REQUEST, ROOTS_WAIT_MS, carrier, pressedRow, userOfState } from "./carry";
 
 const made = (who: string | null = "alice", more: Partial<Parameters<typeof carrier>[0]> = {}) => {
     const posted: Record<string, unknown>[] = [];
@@ -754,6 +754,22 @@ describe("the account's published keys, an app each", () => {
         carry.back(back("dock", { kind: "key-rows", id: posted.at(-1)!.id, ...payload }));
         expect(await asked).toEqual(ended);
     });
+    /** The kind of a failure of `keyRows`, as the panel tells them apart. */
+    const kindOf = (e: unknown) => (e instanceof KeyRowsChanged ? "changed" : e instanceof KeyRowsNotKnown ? "not known" : e instanceof KeyRowsHoldStands ? "hold stands" : e instanceof KeyRowsUnanswered ? "unanswered" : "plain");
+    it.each([
+        ["not-known", "not known"],
+        ["hold-stands", "hold stands"],
+        ["unavailable", "plain"],
+        ["a-code-of-no-kind", "plain"],
+    ])("THE KIND OF A FAILED ANSWER GOES BY ITS CODE (`%s`: %s), and its words are the frame's", async (code, kind) => {
+        const { carry, posted } = made();
+        const asked = carry.keyRows("alice", CHAT, true).then(
+            () => "done",
+            (e: unknown) => [kindOf(e), (e as Error).message],
+        );
+        carry.back(back("dock", { kind: "key-rows", id: posted.at(-1)!.id, ok: false, code, message: "chain: refused" }));
+        expect(await asked).toEqual([kind, "chain: refused"]);
+    });
     describe("the wait for the frame's answer about them ends with none", () => {
         afterEach(() => void vi.useRealTimers());
         /** How a request ended, as the panel can tell it: whether the failure is of the wait's own kind, and its words. */
@@ -775,7 +791,7 @@ describe("the account's published keys, an app each", () => {
             await vi.advanceTimersByTimeAsync(0);
             expect(answered).toEqual([[false, "no answer"]]);
         });
-        it("A READ: when it ends and in what words are as for every question of the dock's (the shorter wait, \"no answer\")", async () => {
+        it("A READ (A PIN OF WHAT WAS SO BEFORE THE WAIT HAD A KIND OF ITS OWN, nothing of it is new): when it ends and in what words are as for every question of the dock's (the shorter wait, \"no answer\")", async () => {
             vi.useFakeTimers();
             const { carry } = made();
             const ended = ending(carry.keyRows("alice", undefined, false));

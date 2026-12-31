@@ -844,7 +844,11 @@ describe("the account's keys were not published with what the person did: what t
     });
 });
 
-describe("the dock's sentences under a published key, and for a press on one that got no answer", () => {
+/** WHAT THE PERSON READS WHERE IT IS NOT KNOWN WHETHER A PRESS ON A PUBLISHED KEY WAS DONE, whole: after Remove, and after "Publish again". */
+const REMOVAL_NOT_KNOWN = "It is not known yet whether the key was removed: the removal may still happen. Leave Settings and open it again to see how it is listed now.";
+const ALLOWING_NOT_KNOWN = "It is not known yet whether publishing was allowed again: that may still happen. Leave Settings and open it again to see how the key is listed now.";
+
+describe("the dock's sentences under a published key, and for a press of which it is not known whether it was done", () => {
     it("ANOTHER PASSKEY'S KEY FOR THE ACCOUNT: what it means here, the press and its cost; what follows the Remove is said as what may happen", async () => {
         const { otherAccountKeyWords } = await import("./arrive");
         expect(otherAccountKeyWords()).toBe(
@@ -864,11 +868,15 @@ describe("the dock's sentences under a published key, and for a press on one tha
         );
     });
     it.each([
-        ["Remove", false, "No answer came in time, so it is not known whether the key was removed: the removal may still happen. Leave Settings and open it again to see how it is listed now."],
-        ['"Publish again"', true, "No answer came in time, so it is not known whether publishing was allowed again: that may still happen. Leave Settings and open it again to see how the key is listed now."],
-    ])("THE WAIT FOR THE ANSWER TO A PRESS ENDED WITH NONE (%s): not known whether it was done, it may still be, and where the person sees which", async (_press, again, said) => {
-        const { unansweredWords } = await import("./arrive");
-        expect(unansweredWords(again)).toBe(said);
+        ["Remove", false, REMOVAL_NOT_KNOWN],
+        ['"Publish again"', true, ALLOWING_NOT_KNOWN],
+    ])("WHETHER A PRESS WAS DONE IS NOT KNOWN (%s): it may still be, and where the person sees which", async (_press, again, said) => {
+        const { notKnownWords } = await import("./arrive");
+        expect(notKnownWords(again)).toBe(said);
+    });
+    it("A HOLD THAT STANDS BESIDE A PUBLISHED KEY: the sentence whole, with the app as its row names it", async () => {
+        const { holdStandsWords } = await import("./arrive");
+        expect(holdStandsWords("chat")).toBe("This device could not take back its own note that the key is removed, so chat is kept from publishing it here: press Remove again.");
     });
 });
 
@@ -882,25 +890,64 @@ describe("the line under the published keys for a press that failed (pressFailed
     it.each(PRESSES)("THE LIST CHANGED, the answer's code said (after %s): the frame's sentence is the line AS IT IS, with no lead-in", async (_press, again) => {
         const { pressFailedWords } = await import("./arrive");
         const { KeyRowsChanged } = await import("./carry");
-        expect(pressFailedWords(again, new KeyRowsChanged(CHANGED))).toBe(CHANGED);
+        expect(pressFailedWords(again, new KeyRowsChanged(CHANGED), "chat")).toBe(CHANGED);
     });
     it.each(PRESSES)("EVERY OTHER FAILURE KEEPS ITS LEAD-IN (after %s): also one whose words are that sentence, and one that is no Error", async (_press, again, lead) => {
         const { pressFailedWords } = await import("./arrive");
-        expect([pressFailedWords(again, new Error("vault-locked: nothing was sent")), pressFailedWords(again, new Error(CHANGED)), pressFailedWords(again, "words that are no Error")]).toEqual([
+        expect([pressFailedWords(again, new Error("vault-locked: nothing was sent"), "chat"), pressFailedWords(again, new Error(CHANGED), "chat"), pressFailedWords(again, "words that are no Error", "chat")]).toEqual([
             `${lead}: vault-locked: nothing was sent`,
             `${lead}: ${CHANGED}`,
             `${lead}: words that are no Error`,
         ]);
     });
-    it.each(PRESSES)("THE WAIT ENDED WITH NO ANSWER (after %s): the wait's own sentence, with no lead-in", async (_press, again) => {
-        const { pressFailedWords, unansweredWords } = await import("./arrive");
+    it.each([
+        ["Remove", false, REMOVAL_NOT_KNOWN],
+        ['"Publish again"', true, ALLOWING_NOT_KNOWN],
+    ])("THE WAIT ENDED WITH NO ANSWER (after %s): the sentence for what is not known, whole (it passes the line's cut uncut) and with no lead-in", async (_press, again, said) => {
+        const { pressFailedWords } = await import("./arrive");
         const { KeyRowsUnanswered } = await import("./carry");
-        expect(pressFailedWords(again, new KeyRowsUnanswered())).toBe(unansweredWords(again));
+        expect(pressFailedWords(again, new KeyRowsUnanswered(), "chat")).toBe(said);
+    });
+    it.each(PRESSES)("A REMOVE'S OUTCOME IS NOT KNOWN, the answer's code said (after %s): THE SAME SENTENCE as where the wait ended after Remove, whole and with no lead-in; the frame's own words are not shown", async (_press, again) => {
+        const { pressFailedWords } = await import("./arrive");
+        const { KeyRowsNotKnown } = await import("./carry");
+        expect(pressFailedWords(again, new KeyRowsNotKnown("chain: the node answered 502"), "chat")).toBe(REMOVAL_NOT_KNOWN);
+    });
+    /** What follows the failure's words where the hold stands, whole, for the app `notes`. */
+    const HOLD_STANDS = "This device could not take back its own note that the key is removed, so notes is kept from publishing it here: press Remove again.";
+    it("THE HOLD STANDS, the answer's code said: the failure's line as of any failure, then THAT SENTENCE WHOLE with the row's app in it; a full stop between the two where the line does not end a sentence", async () => {
+        const { pressFailedWords } = await import("./arrive");
+        const { KeyRowsHoldStands } = await import("./carry");
+        expect([pressFailedWords(false, new KeyRowsHoldStands("chain: refused"), "notes"), pressFailedWords(false, new KeyRowsHoldStands("chain: the node is busy."), "notes")]).toEqual([
+            `Not removed: chain: refused. ${HOLD_STANDS}`,
+            `Not removed: chain: the node is busy. ${HOLD_STANDS}`,
+        ]);
+    });
+    it("THE HOLD STANDS AFTER A FAILURE OF MANY WORDS: the failure's line is cut at 200 characters FIRST, and the sentence after it is never cut", async () => {
+        const { pressFailedWords } = await import("./arrive");
+        const { KeyRowsHoldStands } = await import("./carry");
+        expect(pressFailedWords(false, new KeyRowsHoldStands("x".repeat(250)), "notes")).toBe(`Not removed: ${"x".repeat(187)}. ${HOLD_STANDS}`);
     });
     it("the line is cut at 200 characters, lead-in and all", async () => {
         const { pressFailedWords } = await import("./arrive");
         const { KeyRowsChanged } = await import("./carry");
-        expect([pressFailedWords(false, new Error("x".repeat(250))), pressFailedWords(true, new KeyRowsChanged("y".repeat(250)))]).toEqual([`Not removed: ${"x".repeat(187)}`, "y".repeat(200)]);
+        expect([pressFailedWords(false, new Error("x".repeat(250)), "chat"), pressFailedWords(true, new KeyRowsChanged("y".repeat(250)), "chat")]).toEqual([`Not removed: ${"x".repeat(187)}`, "y".repeat(200)]);
+    });
+});
+
+describe("the line under the published keys once a read of the rows is answered (lineOnceRead)", () => {
+    const LINE = "Not removed: chain: refused";
+    it("IT GOES: the rows just read say how the keys are listed now", async () => {
+        const { lineOnceRead } = await import("./arrive");
+        expect(lineOnceRead(LINE, true, false)).toBe("");
+    });
+    it("IT STAYS for a read that was asked before the press of that line ended: its rows are older than the line", async () => {
+        const { lineOnceRead } = await import("./arrive");
+        expect(lineOnceRead(LINE, false, false)).toBe(LINE);
+    });
+    it("IT STAYS for the panel's own look after a press refused because the list changed: the sentence speaks of the list this read draws", async () => {
+        const { lineOnceRead } = await import("./arrive");
+        expect(lineOnceRead("The list changed; look again.", true, true)).toBe("The list changed; look again.");
     });
 });
 
