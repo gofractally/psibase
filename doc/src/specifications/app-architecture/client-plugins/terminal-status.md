@@ -96,28 +96,89 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   host's clock) and kept for a second since that answer, and only while no subscription
   call of the app's is held. The browser host looks at each head (at each one that is
   still followed when its turn comes), when such a one is let go of, and when one ends at
-  the socket (the app's newer subscription took its place, or the socket ended it). One
+  the socket (the app's newer subscription took its place, or the socket ended it). It
+  does NOT look where it ends a subscription for a reason of its own, of which there are
+  four, also not where that one was answered after the row and kept: the row and the count
+  are not ended there. Two of the four are always counted on top of them, each as one more
+  that came to nothing, after which every next one of the app's is held: the node refuses
+  one (also one it had answered before), and the account names of an answer cannot be
+  loaded (or more of its answers wait for those names than the host lets wait, which ends
+  it in the same words). An answer that the query the host compiled cannot read (the
+  service has other field definitions than the query was compiled for, or the read of
+  the answer fails) goes free ONCE: the schema is forgotten and asked for anew for the
+  plugin's next subscription, which is how a service that changed its fields is read
+  again. The SECOND such answer of the app's in a row, whatever the query, with no answer
+  of the app's read by a query the host compiled in between, is counted like a refusal: a
+  new schema did not help.
+  The fourth counts nothing: the drop of every subscription at once where what
+  the host held of the chain is no longer true (the node's chain is another, or a read is
+  answered from far below the block the pages were shown). That drop is made at most once
+  in the time the host leaves between two such readings again (`REREAD_EVERY_MS`): within
+  that time of the last one the subscriptions stand. Where nothing was counted (the first
+  answer that cannot be read, and the drop) the row and the count are as they were:
+  whatever they held before is still held, also what the plugin subscribes to again where
+  it is among that; where they held nothing (a moment had passed it on already, or there
+  was no row and no count) it is asked of the node at once, while the app is under the
+  most of its own (below). After all four the person's next moment after the wait passes
+  on what is held. One
   that stood before says nothing of what came to nothing after it, neither by an update
   nor by an answer the node gives it again. So the wait is a least time, the count grows
   where the next one comes to nothing too, and a plugin that pauses and subscribes anew is
   held: UNLESS a subscription of its own was answered after them and kept in between, and
   the host looked at it in one of those three ways once it was kept, while no call of the
   app's was held. Then the row and the count ended, and whatever the plugin subscribes to
-  next is passed on at once, however often, until one of the app's comes to nothing
-  again; a query that cannot be made ready, or that the node refuses, does so in a later
+  next is passed on at once, until one of the app's comes to nothing again or the app is
+  at the most of its own (below); a query that cannot be made ready, or that the node
+  refuses, does so in a later
   turn of the host, so every one asked for in the turn before was passed on. So a query
   that keeps coming to nothing beside others that are answered and kept is let through,
   without a person's moment, in at most one such stretch in a kept time (a second): what
-  is bounded is how often the row and the count end, not how often the plugin asks in
-  between. One that was kept (a second since its first answer, however lately the node
+  is bounded there is how often the row and the count end; how often the plugin asks in
+  between is bounded by the most of its own. One that was kept (a second since its first
+  answer, however lately the node
   answered it again) and does not end them changes nothing when it is let go of: it is not
   counted as short-lived either. One that ends at the socket is never counted as
   short-lived, however soon after its answer.
+  A MOST OF ITS OWN bounds what an app's plugin has asked of the node with nobody acting,
+  whatever becomes of each subscription. The browser host counts, for each app, the
+  subscribe queries it hands to its socket since the person's last moment for that app.
+  Each handing counts one when it is made: whether the socket sends it at once, sends it
+  when a connection opens, or never sends it because it was replaced or let go of before
+  one opened; and whether one that was sent is then kept, refused, let go of, replaced or
+  lost with its connection. ONE THING TAKES ONE OFF AGAIN: a subscription that ends with
+  a connection, or with an attempt at one, and whose query was sent on no connection is
+  taken off its app's count, by one, and the count does not go below nought. The node
+  was asked nothing for it. So a node that cannot be reached holds nobody, however long
+  it stays so (the socket makes its next attempt after a pause of at most 10 s, and a
+  plugin may subscribe again at each one that fails); connections that open, are sent
+  the query and are lost count, and reach the figure. Nothing is taken off at a
+  replacement or a let-go, sent or not, nor for one that was sent on any connection.
+  One that is held counts nothing, and a subscription to the head counts nothing. With
+  this count of handings at 256 (`MOST_UNATTENDED`; the figure is written once, in
+  `rust/psicl/tests/data/hold-figures.json`, for every host that keeps such a count: the
+  browser host keeps it and holds its constant to the file by a test; the terminal host
+  keeps none) one more is not handed on: the app is held as after a refusal (it is
+  counted as one more that came to nothing: the same wait, the same moment), whatever
+  its next subscriptions ask. Every moment of the app
+  sets the count of handings to nought, inside a wait or not, and nothing else does;
+  nothing lowers it but that and the taking off above: not a clock, not a head, not an
+  answer, not the end of the plugin's instance. For an app with no page and no dock
+  channel of its own in that host, a moment of any page there does so. The host cannot
+  tell a person's press from a call that a page makes by itself: each is a moment. So
+  the figure bounds a plugin whose page stays silent; an app whose page calls its plugin
+  by itself is not bounded by it. What a moment passes on goes through the same gate and
+  counts from nought: of more held calls than the figure that many are handed on and the
+  rest stay held. The event socket follows ONE query of an app: a newer one is listed,
+  and sent where a connection is open, BEFORE the older one's plugin is told that it was
+  replaced, so what that plugin asks on hearing it takes the newer one's place in its
+  turn, and no two of an app are followed. A plugin that keeps two subscriptions of one
+  service up, and asks each again when it is replaced, is held at the most of its own.
   A replacement by a query not yet let go
   of in the row does not lengthen the wait: the same query asked again, and the first hold
   at the bound, wait 2 s. WHILE one is held the browser host SAYS SO, for the plugin is told
   nothing new and its page would go on saying it is live: it tells that app's pages the
-  state "not live", with the reason in words, from the hold until the subscription is passed
+  state "not live", with the reason in words (a hold made at the most of its own has words
+  of its own: nothing came to nothing there), from the hold until the subscription is passed
   on AND answered, then "live" again; each change once. Not the dock's own channel to the
   app's plugin (there "not live" is a host that lost the network), and not a guest's page;
   and while the socket's own word is not "live", that word is what a page is told.

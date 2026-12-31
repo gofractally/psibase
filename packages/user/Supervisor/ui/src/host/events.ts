@@ -294,8 +294,12 @@ export type EventSocketHandlers = {
     answer(sub: number, block: number, status: number, body: Uint8Array): void;
     /** `time`: the block's, seconds since 1970, as the node said it with the events. */
     events(sub: number, block: number, time: number, bodies: Uint8Array[]): void;
-    /** The subscription is over; `reason` is a failure with a kind. */
-    ended(sub: number, reason: string): void;
+    /**
+     * The subscription is over; `reason` is a failure with a kind. `unsent`: it ends with a connection, or with an
+     * attempt at one, and its query was sent on none. Never said of one that ends another way (another took its
+     * place; the node no longer keeps its blocks), sent or not.
+     */
+    ended(sub: number, reason: string, unsent: boolean): void;
     /**
      * The node's reset notice (the chain switched forks; `block`: the block it names, the last that did not change), told once, before the subscriptions are ended for it.
      * Told the same way, with 0 (no block is named), where the node closed a connection it had kept because the chain goes on from another branch (ANOTHER BRANCH, at the top).
@@ -451,11 +455,12 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
 
     // Every subscription ends with `reason`. The list is emptied BEFORE anybody is told: whoever is told
     // may ask again in the same turn (a plugin may ask again at once), and what it asks then is of the
-    // next connection, not of the list being ended.
+    // next connection, not of the list being ended. Each is told whether its query was sent on any connection: one
+    // that was only listed, while nothing was open or a probe held it back, ends here `unsent`.
     const endAll = (reason: string) => {
-        const ending = [...wanted.keys()];
+        const ending = [...wanted];
         wanted.clear();
-        for (const sub of ending) on.ended(sub, reason);
+        for (const [sub, want] of ending) on.ended(sub, reason, !want.sent);
     };
 
     // THE NEXT PROBE of a node that has no place: one bare connection, 30 to 60 s on. Each one scheduled takes the
@@ -655,7 +660,7 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
                 // from the answer to an earlier request: the listeners of that service count as not heard for
                 // the rest of this connection.
                 if (putBack([want.service])) notHeard(want.service);
-                on.ended(message.sub, failure("reset", "the node no longer keeps the blocks since the answer"));
+                on.ended(message.sub, failure("reset", "the node no longer keeps the blocks since the answer"), false);
                 return;
             }
         }
@@ -754,27 +759,47 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
          * for another of its doors (a pql request for `/pql`). Replaces the service's earlier one.
          */
         subscribe(sub: number, service: string, query: string | Uint8Array, door?: QueryDoor) {
-            for (const [old, want] of [...wanted])
-                if (want.service === service) {
-                    wanted.delete(old);
-                    on.ended(old, failure("host", "replaced by a newer subscription"));
-                }
+            // THE NEW ONE IS LISTED, AND SENT WHERE IT CAN BE, BEFORE ANYBODY IS TOLD THAT IT TOOK ANOTHER'S PLACE:
+            // whoever is told may subscribe again in the same turn (a plugin may ask again at once), and what it asks
+            // then takes THIS one's place in its turn. (Told first, that newer call was listed and sent first and
+            // this one after it: two of one service followed, the older asked last. `endAll` empties its list first
+            // for the same reason.)
+            const replaced = [...wanted].filter(([, want]) => want.service === service).map(([old]) => old);
+            for (const old of replaced) wanted.delete(old);
             const want: Wanted = { service, query, ...(door ? { door } : {}), sent: false };
             wanted.set(sub, want);
-            if (!started) {
-                started = true;
-                connect();
-            } else if (open && !probing) sendQuery(sub, want);
-            // THE NODE SAID IT HAS NO PLACE, and this is not a query it was asked in that time: whoever asks has
-            // nothing to show for it. Asked at once, whatever the floor: on a new connection, or on the probe's if
-            // one is under way. (One it was asked is held, and a probe stays bare for it: see the top. Where a
-            // connection that asks is under way and not open yet, there is nothing to take over: it goes at the opening.)
-            else if (noPlace) {
-                const before = asked.get(service);
-                if (before && sameQuery(before, want)) return;
-                if (socket) takeOver();
-                else connect();
+            // (Never `unsent`, whether the replaced one was sent or only listed: it ends with no connection's end.)
+            const tell = () => {
+                for (const old of replaced) on.ended(old, failure("host", "replaced by a newer subscription"), false);
+            };
+            try {
+                if (!started) {
+                    started = true;
+                    connect();
+                } else if (open && !probing) sendQuery(sub, want);
+                // THE NODE SAID IT HAS NO PLACE, and this is not a query it was asked in that time: whoever asks has
+                // nothing to show for it. Asked at once, whatever the floor: on a new connection, or on the probe's if
+                // one is under way. (One it was asked is held, and a probe stays bare for it: see the top. Where a
+                // connection that asks is under way and not open yet, there is nothing to take over: it goes at the opening.)
+                else if (noPlace) {
+                    const before = asked.get(service);
+                    if (!before || !sameQuery(before, want)) {
+                        if (socket) takeOver();
+                        else connect();
+                    }
+                }
+            } catch (thrown) {
+                // A THROW IN THE SENDING (a connection whose `send` throws) DOES NOT SKIP THE TELLING: the replaced
+                // one's place is taken all the same, and its call does not stay open with nothing behind it. The
+                // sending's throw is the one that comes up: a throw of the telling's own is dropped here.
+                try {
+                    tell();
+                } catch {
+                    // (Dropped: see above.)
+                }
+                throw thrown;
             }
+            tell();
         },
         unsubscribe(sub: number) {
             const want = wanted.get(sub);
