@@ -8,7 +8,7 @@
 #
 #   NODE    psinode, rust/release/psibase, share/psibase/packages   [~/psibase-psicl-node]
 #   MODULES what rust/psicl/dev-build.sh made                       [/tmp/psicl-dev]
-#   PSICL   the psicl binary                    [~/psibase-psicl-target/rust/release/psicl]
+#   PSICL   the psicl binary     [<tree>/build/psicl-dev-target/rust/release/psicl]
 #   PORT    [8693]     CHAIN  [/tmp/psicl-demo-chain]
 #   HOMES   where the two vaults go: $HOMES-alice, $HOMES-bob       [~/.psicl-demo]
 #   PASSPHRASE of both vaults                                       [demo]
@@ -19,7 +19,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 NODE=${NODE:-$HOME/psibase-psicl-node}
 MODULES=${MODULES:-/tmp/psicl-dev}
-PSICL=${PSICL:-$HOME/psibase-psicl-target/rust/release/psicl}
+PSICL=${PSICL:-$ROOT/build/psicl-dev-target/rust/release/psicl}
 PORT=${PORT:-8693}
 CHAIN=${CHAIN:-/tmp/psicl-demo-chain}
 HOMES=${HOMES:-$HOME/.psicl-demo}
