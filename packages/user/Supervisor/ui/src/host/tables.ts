@@ -38,7 +38,7 @@ export type Connection = {
     block: number;
 };
 
-/** One table of one app and user: every row, by key. Small by design. */
+/** One table of one app and user, ordered by key. */
 export interface TableBackend {
     /** Ordered stores can seek directly. Small adapters may supply just rows(). */
     range?(page: Page): Promise<Connection>;
@@ -185,6 +185,13 @@ export const memoryBackend = () => {
 
 const ROWS = "rows";
 
+// This project's DOM declarations predate getAllRecords. Older engines use
+// an ordinary cursor with the same bounds, direction and look-ahead.
+type OrderedStore = IDBObjectStore & {
+    getAllRecords?(options: { query: IDBKeyRange; count: number; direction: IDBCursorDirection }):
+        IDBRequest<{ key: IDBValidKey; value: string }[]>;
+};
+
 /**
  * Tables in IndexedDB (database `HOST_TABLES_DB` of the supervisor's
  * origin): a row's key is [chain id, user, app, table, key hex]. Rows of one
@@ -272,25 +279,31 @@ export const indexedDbBackend = (chain: string, user: string, idb: IDBFactory = 
             const database = await db();
             return new Promise<Connection>((resolve, reject) => {
                 const tx = database.transaction(ROWS, "readonly");
-                const store = tx.objectStore(ROWS);
-                // One key across the opposite boundary determines that page flag.
-                // The cursor reads just the requested window and one look-ahead row.
+                const store = tx.objectStore(ROWS) as OrderedStore;
+                // Probe one key on the other side of the window in the same snapshot.
                 const other = forward
                     ? after && store.getKey(IDBKeyRange.bound(low, key(after)))
                     : before && store.getKey(IDBKeyRange.bound(key(before), high));
                 const edges: Edge[] = [];
                 let more = false;
-                const request = store.openCursor(bounds, forward ? "next" : "prev");
-                request.onsuccess = () => {
-                    const cursor = request.result;
-                    if (!cursor) return;
-                    if (edges.length === size) {
-                        more = true;
-                        return;
-                    }
-                    edges.push({ node: cursor.value, cursor: (cursor.key as string[])[4] });
-                    cursor.continue();
+                const append = (item: { key: IDBValidKey; value: string }) => {
+                    if (edges.length === size) more = true;
+                    else edges.push({ node: item.value, cursor: (item.key as string[])[4] });
                 };
+                const direction = forward ? "next" : "prev";
+                if (store.getAllRecords) {
+                    // A single request avoids one browser round trip per row.
+                    const request = store.getAllRecords({ query: bounds, count: size + 1, direction });
+                    request.onsuccess = () => request.result.forEach(append);
+                } else {
+                    const request = store.openCursor(bounds, direction);
+                    request.onsuccess = () => {
+                        const cursor = request.result;
+                        if (!cursor) return;
+                        append(cursor);
+                        if (!more) cursor.continue();
+                    };
+                }
                 tx.onabort = () => reject(tx.error ?? new Error("table read aborted"));
                 tx.oncomplete = () => {
                     const adjacent = !!other && other.result !== undefined;
