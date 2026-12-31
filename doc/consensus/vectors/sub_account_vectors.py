@@ -848,17 +848,20 @@ OWN_RECORD_IN_WAIT = [
 # these the names of a list are kept for control as on the account's own road, by the same
 # answer (`in_wait`, which reads the auth service of the account that is ASKED, the service
 # and the action, and nothing else). Taken as built: the older names of the lists
-# (setAuthServ) already went so. STATED, as the lists are. Two of the roads have a case, each
+# (setAuthServ) already went so. STATED, as the lists are. Three of these have a case, each
 # with an account under auth-sig that has an owner key and another key as its active key:
 A_MEMBER = ("a shared account whose one member is the account, in a transaction of its own "
             "signed with the member's key")
 AN_OWNED = ("an account under auth-delg whose owner is the account, in a transaction of its "
             "own signed with the owner's key")
+A_MANAGER = ("the account itself, for another account, which is under auth-dyn and has it as "
+             "its manager")
 # (case, the road, the account the action is sent as, the account whose record the action
 # writes, the service and the action)
 FOR_ANOTHER = [
     ("Y01", A_MEMBER, "team", "team", "auth-multi", "setRecord"),
     ("Y02", AN_OWNED, "ownedone", "ownedone", "auth-dyn", "set_mgmt"),
+    ("Y03", A_MANAGER, SETTER, "tendedone", "auth-dyn", "set_mgmt"),
 ]
 
 
@@ -1390,7 +1393,8 @@ NOTE = [
     "approval for a send and for a change of control, and auth-multi puts the shared "
     "account's own action to the member's auth service with the key that signed; or `sender` "
     "is under auth-delg and `asked` is its owner, and auth-delg puts what is sent as the "
-    "owned account to the owner's auth service. "
+    "owned account to the owner's auth service; or `sender` is `asked` itself and the action "
+    "is for the account `writes`, which is under auth-dyn and has `asked` as its manager. "
     "The transaction is signed as `by` says, with `asked`'s active key: the action is "
     "`refused` with these words, which are transact's for the account it is sent as, and "
     "nothing is written. `withTheOwnerKey` is what the same action comes to signed with "
@@ -1398,8 +1402,8 @@ NOTE = [
     "action that changes nothing of who controls an account, sent as `sender` and signed "
     "with the active key, is taken first. A list goes by service and action: it reads "
     "neither whose record an action writes nor as whom the action is sent. No case: a member "
-    "that is itself a shared account, a producer, and a definer or a manager that sends for "
-    "another account.",
+    "that is itself a shared account, a producer, a definer that sends setDefiner for "
+    "another account, and a manager that is a shared account.",
     "A case of `setActAsBy` is one setActAs(`child`, true, ..) for a sub-account whose own "
     "auth service takes it (a stand-in of the test, as in `byAuthService`), sent by its "
     "primary account `sender`, which is under the auth service `under`, on a chain of its own "
@@ -1650,7 +1654,8 @@ def file_bytes():
         # The account that is asked is under auth-sig, and the answer is that of its list:
         # whoever the action is sent as, and whosever record it writes
         assert (to, action) in KEPT_FOR_CONTROL[U_SIG]
-        assert sender != SETTER and writes == sender
+        assert (sender == SETTER) == (road == A_MANAGER)
+        assert (writes != sender) == (road == A_MANAGER)
         case = {"case": name, "asked": SETTER, "under": U_SIG, "road": road, "sender": sender,
                 "writes": writes, "to": to, "action": action, "by": BY_ACTIVE}
         answer = in_wait(U_SIG, to, action, BY_ACTIVE)
@@ -1659,7 +1664,7 @@ def file_bytes():
         assert in_wait(U_SIG, to, action, BY_OWNER) == ("taken",)
         case["withTheOwnerKey"] = {"taken": 1}
         for_another.append(case)
-    assert {case["road"] for case in for_another} == {A_MEMBER, AN_OWNED}
+    assert {case["road"] for case in for_another} == {A_MEMBER, AN_OWNED, A_MANAGER}
     assert len({case["case"] for case in sends} | {case["case"] for case in moves}
                | {case["case"] for case in cases} | {case["case"] for case in acts}
                | {case["case"] for case in by_service}

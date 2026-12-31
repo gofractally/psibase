@@ -7883,6 +7883,9 @@ fn an_account_changes_its_record_in_wait_at_auth_sig_only_with_that_records_owne
 ///   `auth-delg` puts what is sent as the owned account to the owner's
 ///   auth service. The action names the owned account's first manager at
 ///   `auth-dyn`.
+/// - A MANAGER (Y03): `sender` is `asked` itself, the manager of another
+///   account under `auth-dyn`, and the action hands that account on to
+///   another manager.
 ///
 /// AN ACTION THAT CHANGES NOTHING OF WHO CONTROLS AN ACCOUNT IS SENT THE
 /// SAME WAY FIRST, signed with the active key (`accounts::signOut` as
@@ -7895,7 +7898,8 @@ fn an_account_changes_its_record_in_wait_at_auth_sig_only_with_that_records_owne
 /// file says is named, not the first alone.
 ///
 /// No case here: a member that is itself a shared account, a producer,
-/// and a definer or a manager that sends for another account.
+/// a definer that sends `setDefiner` for another account, and a manager
+/// that is a shared account.
 #[test]
 fn a_control_list_is_kept_where_its_account_acts_for_another_account() {
     let file = sub_account_vectors();
@@ -7906,7 +7910,7 @@ fn a_control_list_is_kept_where_its_account_acts_for_another_account() {
             .iter()
             .map(|case| text(case, "case"))
             .collect::<Vec<_>>(),
-        ["Y01", "Y02"],
+        ["Y01", "Y02", "Y03"],
         "the cases this test is known to run"
     );
     let kept = kept_for_control_in_the_sources();
@@ -7916,6 +7920,8 @@ fn a_control_list_is_kept_where_its_account_acts_for_another_account() {
                             of its own signed with the member's key";
     const AN_OWNED: &str = "an account under auth-delg whose owner is the account, in a \
                             transaction of its own signed with the owner's key";
+    const A_MANAGER: &str = "the account itself, for another account, which is under auth-dyn \
+                             and has it as its manager";
     let (mut refused, mut taken) = (0, 0);
     let mut wrong: Vec<String> = Vec::new();
 
@@ -8013,6 +8019,32 @@ fn a_control_list_is_kept_where_its_account_acts_for_another_account() {
                     manager_then,
                 )
             }
+            A_MANAGER => {
+                assert_eq!(
+                    (to.as_str(), method.as_str(), &name),
+                    ("auth-dyn", "set_mgmt", &asked),
+                    "{id}"
+                );
+                assert_ne!(writes, name, "{id}");
+                // (`auth-dyn` makes the account, and its manager is who
+                // asked for it)
+                let managed = by_itself(
+                    &mut chain,
+                    &mut now,
+                    action(
+                        &asked,
+                        "auth-dyn",
+                        "newAccount",
+                        psio::to_pssz(&(account(&writes),)),
+                    ),
+                );
+                assert_eq!(managed.map(|_| ()), Ok(()), "{id}");
+                assert_eq!(dyn_manager(&chain, &writes), Some(account(&asked)), "{id}");
+                (
+                    psio::to_pssz(&(account(&writes), account(MANAGER))),
+                    manager_then,
+                )
+            }
             other => panic!("{id}: a road this test does not know: {other}"),
         };
         let who = account(&name);
@@ -8094,7 +8126,7 @@ fn a_control_list_is_kept_where_its_account_acts_for_another_account() {
         }
     }
     assert!(wrong.is_empty(), "not as the file says: {wrong:#?}");
-    assert_eq!((refused, taken), (2, 2));
+    assert_eq!((refused, taken), (3, 3));
 }
 
 // ---------------------------------------------------------------------
