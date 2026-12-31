@@ -809,8 +809,8 @@ export class ClientHost {
     /**
      * THE SUBSCRIPTIONS THAT WERE HELD, ARE PASSED ON AND ARE NOT ANSWERED YET (the call → its app): from the moment
      * that passed one on (`passOn`) until the host answers its call, with the node's answer or with a failure
-     * (`answer`), its plugin lets go of it, or the instance that made it is over (`instanceOver`). Nothing of the app
-     * is followed until then: `saysHeld`.
+     * (`answer`), its plugin lets go of it, or the instance that made it is over (`instanceOver`). What it asks for
+     * is not followed until then: `saysHeld`.
      */
     private passedOn = new Map<number, string>();
     /**
@@ -1662,14 +1662,16 @@ export class ClientHost {
     }
 
     /**
-     * A HELD SUBSCRIPTION IS SAID, NOT KEPT SILENT. While a subscription of an app's is held (`due`) nothing of the
-     * app is followed: what its plugin holds is as of its last answer, and nobody asks for more until a person's
-     * moment. The plugin is told nothing new (its call stays open), so a page that shows what its plugin says went
-     * on saying that it is live (seen on a node, 2026-12-21: an exchange's page, for a minute, while nothing was
-     * asked for it). So THE HOST SAYS IT, in the state it tells the app's PAGES: "not live", with `HELD_REASON` (of
-     * a hold made at `MOST_UNATTENDED`: `UNATTENDED_REASON`, `stateTo`),
-     * from the hold until the subscription is passed on AND ANSWERED (`passedOn`: until its answer nothing is
-     * followed yet; one the node refuses again is held again, and nothing new is said); then "live" again.
+     * A HELD SUBSCRIPTION IS SAID, NOT KEPT SILENT. While a subscription of an app's is held (`due`) what it asks for
+     * is not followed: what its plugin holds of that is as of its last answer, and nobody asks for more until a
+     * person's moment. (After one that came to nothing that is every query of the app's. After one its plugin let go
+     * of as soon as it was answered only the same query is held, and another of the app's may be followed
+     * meanwhile: the page is told of the hold all the same.) The plugin is told nothing new (its call stays open),
+     * so a page that shows what its plugin says went on saying that it is live (seen on a node, 2026-12-21: an
+     * exchange's page, for a minute, while nothing was asked for it). So THE HOST SAYS IT, in the state it tells
+     * the app's PAGES: "not live", with `HELD_REASON` (of a hold made at `MOST_UNATTENDED`: `UNATTENDED_REASON`,
+     * `stateTo`), from the hold until the subscription is passed on AND ANSWERED (`passedOn`: until its answer it is
+     * not followed yet; one the node refuses again is held again, and nothing new is said); then "live" again.
      *   - A page is told when that CHANGED for its app, once: this is called wherever it may have, and tells at the
      *     end of the host's turn (`depth`), so a subscription let go of and another held in one turn say nothing.
      *   - ONLY PAGES (`Channel.page`), not the dock's own channel to an app's plugin: the dock takes "not live"
@@ -3493,7 +3495,7 @@ export class ClientHost {
         // that is sent may take the place of one that was answered after the record and kept, which is then asked
         // whether the record is over (`ended`, `recordEnds`): nothing this moment passes on stands in its way, so the
         // record ends alike where one call was held and where several were.
-        // (Each is not answered yet, and nothing of the app is followed until it is: `passedOn`, `saysHeld`.)
+        // (Each is not answered yet, and what it asks for is not followed until it is: `passedOn`, `saysHeld`.)
         const passing: [number, () => void][] = [];
         for (const [id, held] of this.held)
             if (held.app === app) {

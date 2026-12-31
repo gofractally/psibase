@@ -102,18 +102,23 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   are not ended there. Two of the four are always counted on top of them, each as one more
   that came to nothing, after which every next one of the app's is held: the node refuses
   one (also one it had answered before), and the account names of an answer cannot be
-  loaded. An answer that the query the host compiled cannot read (the service has other
-  field definitions) goes free ONCE: the schema is forgotten and asked for anew for the
-  plugin's next subscription, which is how a service that changed its fields is read
-  again. The SECOND such answer of the app's in a row, whatever the query, with no answer
-  of the app's read in between, is counted like a refusal: a new schema did not help. The
-  fourth counts nothing: the drop of every subscription at once where what the host held
-  of the chain is no longer true (the node's chain is another, or a read is answered from
-  far below the block the pages were shown). Where nothing was counted the row and the
-  count are as they were: whatever they held before is still held, also what the plugin
-  subscribes to again where it is among that; where they held nothing (a moment had
-  passed it on already, or there was no row and no count) it is asked of the node at
-  once. After all four the person's next moment after the wait passes on what is held. One
+  loaded (or more of its answers wait for those names than the host lets wait, which ends
+  it in the same words). An answer that the query the host compiled cannot read (the
+  service has other field definitions) goes free ONCE: the schema is forgotten and asked
+  for anew for the plugin's next subscription, which is how a service that changed its
+  fields is read again. The SECOND such answer of the app's in a row, whatever the query,
+  with no answer of the app's read in between, is counted like a refusal: a new schema did
+  not help. The fourth counts nothing: the drop of every subscription at once where what
+  the host held of the chain is no longer true (the node's chain is another, or a read is
+  answered from far below the block the pages were shown). That drop is made at most once
+  in the time the host leaves between two such readings again (`REREAD_EVERY_MS`): within
+  that time of the last one the subscriptions stand. Where nothing was counted (the first
+  answer that cannot be read, and the drop) the row and the count are as they were:
+  whatever they held before is still held, also what the plugin subscribes to again where
+  it is among that; where they held nothing (a moment had passed it on already, or there
+  was no row and no count) it is asked of the node at once, while the app is under the
+  most of its own (below). After all four the person's next moment after the wait passes
+  on what is held. One
   that stood before says nothing of what came to nothing after it, neither by an update
   nor by an answer the node gives it again. So the wait is a least time, the count grows
   where the next one comes to nothing too, and a plugin that pauses and subscribes anew is
