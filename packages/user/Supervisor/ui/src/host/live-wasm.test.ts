@@ -17,6 +17,7 @@ import { accountName, accountNumberFromString } from "../../../../CommonApi/comm
 import { byNumber, channelOf, writtenWith } from "../test/named";
 import type { AppKeyRequest, AppKeySaid } from "./app-keys";
 import { memoryBackground } from "./background-store";
+import { createTableStore, memoryBackend } from "./tables";
 import type { HostCall } from "./broker";
 import { type Channel, ClientHost, type HostDeps, type Payload } from "./host";
 import type { SubmitRequest } from "./host";
@@ -591,7 +592,6 @@ describe.skipIf(!built)("what a plugin's own actions answered, through the real 
      */
     const signedIn = async (answers: (request: SubmitRequest) => Uint8Array[] | undefined, vault = false) => {
         const submitted: SubmitRequest[] = [];
-        const rows = new Map<string, string>();
         const got: Payload[] = [];
         /** Looked at again each time the host says something to the page. */
         const looks: (() => void)[] = [];
@@ -606,16 +606,7 @@ describe.skipIf(!built)("what a plugin's own actions answered, through the real 
             });
         const { host } = made(PLUGIN, {
             user: "alice",
-            tables: {
-                get: async (app: string, table: string, key: string) => rows.get(`${app}/${table}/${key}`) ?? null,
-                apply: async (app: string, writes: { table: string; key: string; value: string | null }[]) => {
-                    for (const w of writes) {
-                        if (w.value === null) rows.delete(`${app}/${w.table}/${w.key}`);
-                        else rows.set(`${app}/${w.table}/${w.key}`, w.value);
-                    }
-                    return true;
-                },
-            },
+            tables: createTableStore("alice", memoryBackend()),
             ...(vault
                 ? {
                       appKeys: async (request: AppKeyRequest): Promise<AppKeySaid> => {

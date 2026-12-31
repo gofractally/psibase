@@ -12,6 +12,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { AppKeyRequest, AppKeySaid } from "./app-keys";
+import { createTableStore, memoryBackend } from "./tables";
 import type { HostCall } from "./broker";
 import { type Channel, ClientHost, type HostDeps, type SubmitRequest } from "./host";
 import { type WrittenHostCall, appliedOf, handedOut } from "../test/handed-out";
@@ -47,20 +48,10 @@ const made = (options: { vault?: boolean } = {}) => {
     };
     const submitted: SubmitRequest[] = [];
     const answers: { id: number; method: string; json: string }[] = [];
-    const rows = new Map<string, string>();
     const host = new ClientHost({
         user: "alice",
         chain: "c0ffee",
-        tables: {
-            get: async (app: string, table: string, key: string) => rows.get(`${app}/${table}/${key}`) ?? null,
-            apply: async (app: string, writes: { table: string; key: string; value: string | null }[]) => {
-                for (const w of writes) {
-                    if (w.value === null) rows.delete(`${app}/${w.table}/${w.key}`);
-                    else rows.set(`${app}/${w.table}/${w.key}`, w.value);
-                }
-                return true;
-            },
-        },
+        tables: createTableStore("alice", memoryBackend()),
         ...(options.vault
             ? {
                   appKeys: async (request: AppKeyRequest): Promise<AppKeySaid> => {
