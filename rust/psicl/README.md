@@ -711,7 +711,8 @@ the request the opener was serving.
 
 ## Where this has been run
 
-**The terminal client has so far been run on macOS only** (arm64). What is written for
+**The terminal client's live drivers (`wallet_test.py`, `pty_test.py`,
+`landing_many_apps.py`) have so far been run on macOS only** (arm64). What is written for
 macOS alone has its other beside it: who a peer's program is (`vaultd.rs`: `LOCAL_PEERPID`
 there, `SO_PEERCRED` and `/proc/<pid>/exe` on Linux), where a key's passphrase is kept
 (`keep.rs`: the Keychain there, a file elsewhere) and what opens a browser (`signin.rs`:
@@ -719,11 +720,11 @@ there, `SO_PEERCRED` and `/proc/<pid>/exe` on Linux), where a key's passphrase i
 `UnixStream::peer_cred` (`SO_PEERCRED` on Linux, `getpeereid` on macOS:
 `tokio/src/net/unix/ucred.rs`), the file modes and `symlink_metadata` are std's, `getuid` /
 `setsid` / `dup2` are POSIX, and `pty_test.py` waits for a process with a pidfd where
-there is no kqueue. But none of it has been built or run on Linux yet. psicl is in the
-CMake build: the `rust` step of the top CMakeLists.txt builds it with `psibase` (one cargo
-command) and puts `vault.wasm` beside them, and ctest's `rs-test-terminal` runs its tests
-with those of the crates the keys and names come from. (Remove this paragraph when a Linux
-run is in.) On an x86 Linux server, from the repository's root,
+there is no kqueue. psicl is in the CMake build: the `rust` step of the top CMakeLists.txt
+builds it with `psibase` (one cargo command) and puts `vault.wasm` beside them, and ctest's
+`rs-test-terminal` runs its tests with those of the crates the keys and names come from.
+That unit entry runs in the Linux build; the live drivers have not run there. (Remove this
+paragraph when they have.) On an x86 Linux server, from the repository's root,
 with `external/psio` present (the CMake configure fetches it) and the rust targets
 `wasm32-unknown-unknown` and `wasm32-wasip1` installed:
 
