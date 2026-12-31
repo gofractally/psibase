@@ -78,7 +78,12 @@ fn take_owner(chain: &Chain, account: AccountNumber, manager: &SigningKey, key: 
 /// change of who controls the account, `daily` for everything else.
 /// (`auth-sig` calls them its owner key and its active key. Both are the
 /// manager's: neither is the owner the accounts service keeps.)
-fn two_keyed(chain: &Chain, name: AccountNumber, control: &SigningKey, daily: &SigningKey) {
+pub(super) fn two_keyed(
+    chain: &Chain,
+    name: AccountNumber,
+    control: &SigningKey,
+    daily: &SigningKey,
+) {
     chain.new_account(name).unwrap();
     let spec = |key: &SigningKey| auth_sig::KeySpec::of(public(key).into());
     ok(push(
@@ -91,7 +96,7 @@ fn two_keyed(chain: &Chain, name: AccountNumber, control: &SigningKey, daily: &S
     ));
 }
 
-fn auth_service_of(chain: &Chain, account: AccountNumber) -> AccountNumber {
+pub(super) fn auth_service_of(chain: &Chain, account: AccountNumber) -> AccountNumber {
     accounts::Wrapper::push_from(chain, ASKER)
         .getAuthOf(account)
         .get()
@@ -99,7 +104,7 @@ fn auth_service_of(chain: &Chain, account: AccountNumber) -> AccountNumber {
 }
 
 /// What an auth service is asked about: an action by its name.
-fn about(service: AccountNumber, method: &str) -> Option<ServiceMethod> {
+pub(super) fn about(service: AccountNumber, method: &str) -> Option<ServiceMethod> {
     Some(ServiceMethod {
         service,
         method: MethodNumber::from(method),
@@ -124,7 +129,7 @@ fn holders_of(chain: &Chain, code: &CodeRow) -> u32 {
 
 /// What action `index` of a transaction returned, packed.
 #[track_caller]
-fn returned(trace: &TransactionTrace, index: usize) -> Vec<u8> {
+pub(super) fn returned(trace: &TransactionTrace, index: usize) -> Vec<u8> {
     assert_eq!(trace.error_text(), None);
     let root = trace.action_traces.last().expect("the transaction ran");
     let mut results: Vec<Vec<u8>> = psio::from_pssz(&root.raw_retval).unwrap();
@@ -148,7 +153,7 @@ fn relayed_in(bytes: &[u8]) -> (CallFrame, CallFrame) {
 }
 
 /// The module `service` runs.
-fn module_of(chain: &Chain, service: AccountNumber) -> Vec<u8> {
+pub(super) fn module_of(chain: &Chain, service: AccountNumber) -> Vec<u8> {
     let row = chain
         .kv_get::<CodeRow, _>(CodeRow::DB, &code_key(service))
         .unwrap()
@@ -786,7 +791,7 @@ fn the_owner_replaces_the_manager(chain: psibase::Chain) -> Result<(), psibase::
 }
 
 /// What a call of an account that runs no code is refused with.
-const NO_CODE: &str = "service account";
+pub(super) const NO_CODE: &str = "service account";
 
 /// What anybody sends to take alice by her code: its `relay`, which sends
 /// as alice, makes bob who decides for her under `auth-delg`.

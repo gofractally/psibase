@@ -327,7 +327,8 @@ namespace SystemService
          static constexpr std::size_t maxRecoveryRequests = 8;
 
          // TODO(cpp-catch-up): in the Rust form `accounts::claimOwner` is a
-         // control action too.
+         // control action too, and so are `setcode::setCode`, `authCode`,
+         // `setCodeStaged` and `setFlags`.
          /// This is an implementation of the standard auth service interface defined in [SystemService::AuthInterface]
          ///
          /// This action is automatically called by `transact` when an account using this auth service submits a

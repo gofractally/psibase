@@ -174,9 +174,12 @@
 //! CONTROL. Changing the record (`setRecord`, `setDefiner`), the
 //! account's auth service (`accounts::setAuthServ`), taking an owner
 //! (`accounts::claimOwner`, whose key then changes the auth service by
-//! `transact::asOwner`) or anything sent through `transact::runAs` needs
-//! the record's control rule: `control` approvals, at least as many as a
-//! send needs.
+//! `transact::asOwner`), giving the account code (`setcode::setCode`,
+//! `authCode`, `setCodeStaged`: code an account runs calls
+//! `setAuthServ` as the account with nobody asked; and `setFlags`, by
+//! which a service is let write any account's code) or anything sent
+//! through `transact::runAs` needs the record's control rule: `control`
+//! approvals, at least as many as a send needs.
 //!
 //! A SET DEFINED BY ANOTHER SERVICE. An account may name a definer: then
 //! no member list is stored, and each time the members are needed the
@@ -336,13 +339,15 @@ pub fn is_control(service: AccountNumber, method: MethodNumber) -> bool {
 /// (`checkAuthSys` is asked about an action that is sent, or, for a login,
 /// about no action at all: that is not a pattern.)
 pub fn is_control_pattern(service: AccountNumber, method: MethodNumber) -> bool {
-    use psibase::services::{accounts, transact};
+    use psibase::services::{accounts, setcode, transact};
     if service.value == 0 {
         return true;
     }
     let is = |name: &str| method.value == 0 || method == MethodNumber::from(name);
     (service == SERVICE && (is("setRecord") || is("setDefiner") || is("inviteMembers")))
         || (service == accounts::SERVICE && (is("setAuthServ") || is("claimOwner")))
+        || (service == setcode::SERVICE
+            && (is("setCode") || is("authCode") || is("setCodeStaged") || is("setFlags")))
         || (service == transact::SERVICE && is("runAs"))
         // (Who owns an account under auth-delg: sent as an account this
         // one owns, it is put to this account.)

@@ -12,6 +12,13 @@ mod service {
     /// to; the node checks that when it stores the code
     /// (doc/consensus/claims.md, section 5). No bytes and size 0 remove
     /// the account's code.
+    ///
+    /// The sender is `service`, or has its consent (`authCode`). Code an
+    /// account runs acts as the account with no auth service asked, so an
+    /// auth service that asks more for a change of who controls an account
+    /// asks it for this action: `auth-sig` the owner key, `auth-multi` its
+    /// control rule. The same for `authCode`, `setCodeStaged` and
+    /// `setFlags`.
     #[action]
     fn setCode(
         service: AccountNumber,
@@ -29,6 +36,7 @@ mod service {
     /// under exactly this `vmType` and `vmVersion` (0: the chain's default
     /// version, as in `setCode`).
     /// Held in the service's memory; the `setCode` that uses it removes it.
+    /// A change of control to the sender's auth service, as `setCode` is.
     #[action]
     fn authCode(service: AccountNumber, codeHash: Checksum256, vmType: u8, vmVersion: u8) {
         unimplemented!()
@@ -53,6 +61,9 @@ mod service {
         unimplemented!();
     }
 
+    /// The sender takes the code that `from` staged for it under `id`,
+    /// which must be `codeHash`. A change of control to the sender's auth
+    /// service, as `setCode` is.
     #[action]
     fn setCodeStaged(
         from: AccountNumber,
@@ -115,6 +126,10 @@ mod service {
         unimplemented!()
     }
 
+    /// Sets the flags of `service`: what the node lets its code do, the
+    /// writing of any account's code among it. Only this service's own
+    /// account sends it. A change of control to that account's auth
+    /// service, as `setCode` is.
     #[action]
     fn setFlags(service: crate::AccountNumber, flags: u64) {
         unimplemented!()

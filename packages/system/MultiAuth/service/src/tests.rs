@@ -4,6 +4,7 @@
 #![allow(non_snake_case)]
 
 mod billing;
+mod code;
 mod demo;
 mod invites;
 mod owner;

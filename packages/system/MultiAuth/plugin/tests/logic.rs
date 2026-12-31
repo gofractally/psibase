@@ -235,6 +235,10 @@ fn a_change_of_control_needs_the_control_number() {
         ("auth-multi", "setDefiner"),
         ("accounts", "setAuthServ"),
         ("accounts", "claimOwner"),
+        ("setcode", "setCode"),
+        ("setcode", "authCode"),
+        ("setcode", "setCodeStaged"),
+        ("setcode", "setFlags"),
         ("transact", "runAs"),
     ] {
         let change = act("larimerllc", service, method, &[]);
@@ -1070,6 +1074,13 @@ fn a_method_named_as_the_chain_keeps_it_is_the_same_method() {
     );
     for kept in ["setauthserv", "claimowner"] {
         assert!(is_control(&[act("larimerllc", "accounts", kept, &[])]));
+    }
+    for name in ["setCode", "authCode", "setCodeStaged", "setFlags"] {
+        let kept = MethodNumber::from(name).to_string();
+        assert!(
+            is_control(&[act("larimerllc", "setcode", &kept, &[])]),
+            "{name}"
+        );
     }
 }
 

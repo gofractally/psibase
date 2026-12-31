@@ -257,6 +257,7 @@ pub mod service {
     use psibase::*;
 
     const ACCOUNTS: AccountNumber = account!("accounts");
+    const SETCODE: AccountNumber = account!("setcode");
     const TRANSACT: AccountNumber = account!("transact");
     const MIN_PAUSE_SECONDS: u32 = 60 * 60;
     const MIN_FREEZE_SECONDS: u32 = 24 * 60 * 60;
@@ -362,6 +363,12 @@ pub mod service {
         if action.service == ACCOUNTS {
             return any
                 || ["setAuthServ", "claimOwner"]
+                    .iter()
+                    .any(|name| action.method == method(name));
+        }
+        if action.service == SETCODE {
+            return any
+                || ["setCode", "authCode", "setCodeStaged", "setFlags"]
                     .iter()
                     .any(|name| action.method == method(name));
         }
