@@ -377,16 +377,6 @@ pub mod roots;
 pub mod sealed_run;
 pub mod sealing;
 
-/// An account's name as its number, as `psibase_names` computes it: its
-/// two modules, by path (the crate itself brings what a module with no
-/// imports cannot have).
-#[allow(dead_code)]
-#[path = "../../psibase_names/src/account_number.rs"]
-mod account_number;
-#[allow(dead_code)]
-#[path = "../../psibase_names/src/name_encoder.rs"]
-mod name_encoder;
-
 /// The vault's state: the keys that are unlocked, and the accounts' key
 /// roots it was handed since it started. Nothing else.
 #[derive(Default)]
