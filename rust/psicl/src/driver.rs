@@ -4916,10 +4916,28 @@ impl Driver {
     ///     not read here.
     /// `call`: which call it answers (`id`), and the NAMES of the app and
     /// of where it started, for a person's eyes and for what this host
-    /// keeps by an app's name. (And the address of the module that asked,
-    /// for one sent in the background: [`Driver::in_background`].)
+    /// keeps by an app's name (its open views, the background switch, the
+    /// question, the waiting transaction's app). THE TWO NAMES ARE HELD TO
+    /// THE RECORD'S NUMBERS FIRST: a call that names another app than its
+    /// record does is no transaction, and nothing is signed for it. (And
+    /// the address of the module that asked, for one sent in the
+    /// background: [`Driver::in_background`].)
     fn submit(&mut self, call: HostCall, said: SubmitCall) -> Result<()> {
-        // WHICH VIEW ASKED, before anything else: a transaction that no
+        // THE NAMES BESIDE THE RECORD ARE THE RECORD'S NUMBERS, before
+        // anything else is read: what is decided below by an app's NAME is
+        // then decided for the app the record holds, and for no other. (An
+        // app whose number is a hash: its name gives that number here as it
+        // did where the broker kept it.) Refused in the words the browser's
+        // host says it in.
+        if account_said(&call.app) != Some(said.app)
+            || account_said(&call.origin) != Some(said.origin)
+        {
+            return Err(anyhow!(
+                "{}: the call names another app than its record does",
+                call.method
+            ));
+        }
+        // WHICH VIEW ASKED, before anything more: a transaction that no
         // view's open request accounts for (one a plugin starts from an
         // event or a timer) is refused here, whatever it is sent with.
         // Nothing of it is packed, approved or kept. ONE WAY THROUGH for
@@ -8834,6 +8852,42 @@ pub(crate) mod tests {
                 "a transaction's evidence says who attached each piece",
                 "taken",
             ]
+        );
+    }
+
+    /// THE NAMES BESIDE A RECORD ARE THE RECORD'S NUMBERS, OR NOTHING IS
+    /// SIGNED. This host keeps things by an app's name and decides by them
+    /// (which view is open, the background switch, the question's first
+    /// line, whose the waiting transaction is), so a call whose `app` or
+    /// whose `origin` names another app than the record beside it holds is
+    /// refused, in the words the browser's host says it in. No broker makes
+    /// such a pair: they are handed here. The call and the record that
+    /// agree are taken.
+    #[tokio::test]
+    async fn a_call_that_names_another_app_than_its_record_does_is_refused_and_one_that_agrees_is_taken(
+    ) {
+        let (mut driver, shop, one, _two, home) = two_terminals("names-beside-record");
+        alice_can_sign(&mut driver, &home);
+        the_view_asks(&mut driver, &shop, &one, 1);
+        let root = open_request_of(&driver, 1);
+        let agrees = the_record_of(&a_submit_of("shop", root), &["shop"], Vec::new(), None);
+        let handed = [
+            SubmitCall {
+                app: number("mall"),
+                ..agrees.clone()
+            },
+            SubmitCall {
+                origin: number("mall"),
+                ..agrees.clone()
+            },
+            agrees,
+        ];
+        let another = "submit: the call names another app than its record does";
+        // (One comparison of the three: a fault in one half of the check
+        // does not hide what became of the other.)
+        assert_eq!(
+            handed.map(|said| tried_as(&mut driver, a_submit_of("shop", root), said)),
+            [another, another, "taken"]
         );
     }
 
