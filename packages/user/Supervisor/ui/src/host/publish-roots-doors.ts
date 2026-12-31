@@ -8,7 +8,7 @@ import { failure } from "./failure";
 import { GRAPHQL, createPql } from "./pql";
 import { ACCOUNT_MARK, MARKS_TABLE, ROOTS_MARK_KEY, appOfMarkKey, isOtherMark, isRemovedMark, markKey, removedMark, rootsQuery, rootsRowOf } from "./publications";
 import { noteResponse, noteSending } from "./signed-log";
-import { indexedDbBackend } from "./tables";
+import { equalBytes, indexedDbBackend } from "./tables";
 import { KEY_ROOTS, NO_DIRECTORY, type KeyRow, type RootsDoors } from "./publish-roots";
 
 const text = new TextEncoder();
@@ -119,9 +119,9 @@ export const rootsDoors = (chain: string, token: () => Promise<string | undefine
         others: async (account) =>
             (await indexedDbBackend(chain, account)(KEY_ROOTS, MARKS_TABLE).rows())
                 .filter(([, mark]) => isOtherMark(mark))
-                .map(([key]) => (key === markKey(ACCOUNT_MARK) ? ACCOUNT_MARK : appOfMarkKey(key)))
+                .map(([key]) => (equalBytes(key, markKey(ACCOUNT_MARK)) ? ACCOUNT_MARK : appOfMarkKey(key)))
                 .filter((app): app is string => app !== undefined),
-        rootsMarked: async (account) => (await indexedDbBackend(chain, account)(KEY_ROOTS, MARKS_TABLE).rows()).some(([key, mark]) => key === ROOTS_MARK_KEY && isOtherMark(mark)),
+        rootsMarked: async (account) => isOtherMark(await indexedDbBackend(chain, account)(KEY_ROOTS, MARKS_TABLE).get(ROOTS_MARK_KEY)),
         rootsMine: async (account) => {
             const row = rootsRowOf(new TextDecoder().decode((await pql.post(KEY_ROOTS, GRAPHQL, text.encode(rootsQuery(account)), false)).body), account);
             if (!row) return undefined;

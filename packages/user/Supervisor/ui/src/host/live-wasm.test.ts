@@ -17,6 +17,7 @@ import { accountName, accountNumberFromString } from "../../../../CommonApi/comm
 import { byNumber, channelOf, writtenWith } from "../test/named";
 import type { AppKeyRequest, AppKeySaid } from "./app-keys";
 import { memoryBackground } from "./background-store";
+import { createTableStore, memoryBackend } from "./tables";
 import type { HostCall } from "./broker";
 import { type Channel, ClientHost, type HostDeps, type Payload } from "./host";
 import type { SubmitRequest } from "./host";
@@ -78,6 +79,49 @@ const made = (plugin: string, more: Partial<HostDeps> = {}) => {
     };
     return { host, page };
 };
+
+describe.skipIf(!built)("a plugin's table calls through the real supervisor.wasm and a real client plugin: keys and rows of bytes", () => {
+    for (const [contract, plugin] of [
+        [3, PLUGIN_NO_STREAMS],
+        [4, PLUGIN],
+    ] as const) {
+        it(`contract ${contract}: a row written and read back by the plugin is the same bytes, under a key that is no text: an empty row, and a row of no text, larger than a page of memory, that changes`, async () => {
+            const tables = createTableStore("alice", memoryBackend());
+            const h = made(plugin, { user: "alice", tables });
+            try {
+                const board = await h.page();
+                const seen: unknown[] = [];
+                for (const [size, run] of [
+                    [0, 0],
+                    [65537, 1],
+                    [65537, 2],
+                ]) {
+                    // (`table_probe` says whether the plugin read back what it wrote; the row is then read here, from the store.)
+                    const same = await board.call("table_probe", { size, run });
+                    const stored = await tables.get("board", "Probe", Uint8Array.of(255, 0, 128));
+                    seen.push({ same, bytes: stored instanceof Uint8Array, length: stored?.length, head: [...(stored?.subarray(0, 5) ?? [])] });
+                }
+                expect(seen).toEqual([
+                    { same: true, bytes: true, length: 0, head: [] },
+                    { same: true, bytes: true, length: 65537, head: [129, 1, 0, 0, 0] },
+                    { same: true, bytes: true, length: 65537, head: [130, 2, 0, 0, 0] },
+                ]);
+            } finally {
+                h.host.end();
+            }
+        });
+
+        it(`contract ${contract}: after a batch its check refused, the host's pages, forward and backward and continued by their cursors, are those of the library's own store`, async () => {
+            const h = made(plugin, { user: "alice", tables: createTableStore("alice", memoryBackend()) });
+            try {
+                const board = await h.page();
+                expect(await board.call("table_pages")).toBe(true);
+            } finally {
+                h.host.end();
+            }
+        });
+    }
+});
 
 describe.skipIf(!built)("a page's live query through the real supervisor.wasm and a plugin of contract 4", () => {
     it("is answered at once and again after a change, in the plugin's own bytes; stopped, the plugin evaluates no more; a page that goes is stopped at the plugin too", async () => {
@@ -591,7 +635,6 @@ describe.skipIf(!built)("what a plugin's own actions answered, through the real 
      */
     const signedIn = async (answers: (request: SubmitRequest) => Uint8Array[] | undefined, vault = false) => {
         const submitted: SubmitRequest[] = [];
-        const rows = new Map<string, string>();
         const got: Payload[] = [];
         /** Looked at again each time the host says something to the page. */
         const looks: (() => void)[] = [];
@@ -606,16 +649,7 @@ describe.skipIf(!built)("what a plugin's own actions answered, through the real 
             });
         const { host } = made(PLUGIN, {
             user: "alice",
-            tables: {
-                get: async (app: string, table: string, key: string) => rows.get(`${app}/${table}/${key}`) ?? null,
-                apply: async (app: string, writes: { table: string; key: string; value: string | null }[]) => {
-                    for (const w of writes) {
-                        if (w.value === null) rows.delete(`${app}/${w.table}/${w.key}`);
-                        else rows.set(`${app}/${w.table}/${w.key}`, w.value);
-                    }
-                    return true;
-                },
-            },
+            tables: createTableStore("alice", memoryBackend()),
             ...(vault
                 ? {
                       appKeys: async (request: AppKeyRequest): Promise<AppKeySaid> => {

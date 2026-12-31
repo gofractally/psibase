@@ -42,9 +42,10 @@
 //   6. No cache: every call reads what the store holds now. (Answering
 //      `get` and `range` from one copy for the length of ONE plugin call is
 //      the host's to add where a call is known; nothing here outlives a call.)
+import { bytes, list, record, utf8 } from "../../../../../../external/psio/js/src/index";
 import { failure } from "./failure";
 import { type BatchOp, MOST_KEYS, MOST_PLAIN_BYTES, type RowStore, toHex } from "./hostdb-rows";
-import { type Connection, type Page, type TableStore, type Write, pageOf } from "./tables";
+import { BytesMap, type Connection, type Page, type TableStore, type Write, compareBytes, equalBytes, pageOf, snapshotWrite } from "./tables";
 import { AES_INFO, HMAC_INFO, MODE_NON_TRANSACTIONAL, NONCE_BYTES, PLUGIN_SERVICE, TAG_BYTES } from "./token-reader";
 
 export const MOST_TABLES_PER_APP = 8;
@@ -74,7 +75,7 @@ export type Sealer = {
  * this in: the same item `openStore` of token-reader.ts reads, under the
  * same lock. That reader's keys only open; these also seal.)
  */
-export const sealerOf = async (clientKey: Uint8Array, subtle: SubtleCrypto, random: (bytes: Uint8Array) => Uint8Array): Promise<Sealer> => {
+export const sealerOf = async (clientKey: Uint8Array, subtle: SubtleCrypto, random: (bytes: Uint8Array<ArrayBuffer>) => Uint8Array): Promise<Sealer> => {
     if (clientKey.length !== 32) throw new Error("the client key is not 32 bytes");
     const text = new TextEncoder();
     let hmacKey: CryptoKey;
@@ -112,70 +113,33 @@ export const sealerOf = async (clientKey: Uint8Array, subtle: SubtleCrypto, rand
 };
 
 // ---------------------------------------------------------------------
-// The three values, each stated once, each read STRICTLY (anything else is "does not read").
+// Both sealed values are PSSZ. Rows are opaque bytes, names are table suffixes.
+type Entry = [Uint8Array, Uint8Array];
+const Table = list(record("HostTableEntry", { key: bytes, value: bytes }));
+const Index = list(utf8);
 
-const VERSION = 1;
-const text = new TextEncoder();
-const utf8 = (bytes: Uint8Array): string | undefined => {
+export const encodeTable = (rows: Entry[]): Uint8Array => {
+    const sorted = [...rows].sort(([a], [b]) => compareBytes(a, b));
+    if (sorted.some(([key], i) => i > 0 && equalBytes(sorted[i - 1][0], key))) throw new Error(failure("refused", "duplicate table key"));
+    return Table.encodeChecked(sorted.map(([key, value]) => ({ key, value })));
+};
+
+export const decodeTable = (packed: Uint8Array): Entry[] | undefined => {
     try {
-        return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+        const rows = Table.decode(packed, { rejectUnknown: true });
+        if (rows.some(({ key }, i) => i > 0 && compareBytes(rows[i - 1].key, key) >= 0)) return undefined;
+        return rows.map(({ key, value }) => [key, value]);
     } catch {
         return undefined;
     }
 };
-const HEX_BYTES = /^(?:[0-9a-f]{2})*$/;
-const unhex = (hex: string) => Uint8Array.from(hex.match(/../g) ?? [], (pair) => parseInt(pair, 16));
 
-/**
- * A table's value: the version byte, then for each row, in the order of the
- * keys' bytes: u32 key length, the key, u32 row length, the row (lengths
- * little-endian). Keys strictly ascending. `rows` are [key hex, row hex].
- */
-export const encodeTable = (rows: [string, string][]): Uint8Array => {
-    const sorted = [...rows].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-    if (sorted.flat().some((part) => !HEX_BYTES.test(part))) throw new Error(failure("refused", "a key or a row that is not bytes as hex"));
-    const size = 1 + sorted.reduce((n, [k, v]) => n + 8 + k.length / 2 + v.length / 2, 0);
-    const bytes = new Uint8Array(size);
-    const view = new DataView(bytes.buffer);
-    bytes[0] = VERSION;
-    let at = 1;
-    for (const part of sorted.flat()) {
-        view.setUint32(at, part.length / 2, true);
-        bytes.set(unhex(part), at + 4);
-        at += 4 + part.length / 2;
-    }
-    return bytes;
-};
-export const decodeTable = (bytes: Uint8Array): [string, string][] | undefined => {
-    if (bytes.length < 1 || bytes[0] !== VERSION) return undefined;
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    const rows: [string, string][] = [];
-    let at = 1;
-    const part = () => {
-        if (at + 4 > bytes.length) return undefined;
-        const length = view.getUint32(at, true);
-        if (at + 4 + length > bytes.length) return undefined;
-        at += 4 + length;
-        return toHex(bytes.subarray(at - length, at));
-    };
-    while (at < bytes.length) {
-        const key = part();
-        const row = key === undefined ? undefined : part();
-        if (key === undefined || row === undefined) return undefined;
-        if (rows.length && !(rows[rows.length - 1][0] < key)) return undefined;
-        rows.push([key, row]);
-    }
-    return rows;
-};
-
-/** The index's value: the version byte, then JSON: the list of name suffixes (what follows "non-trx:host:"), ascending, distinct. */
-const encodeIndex = (names: Set<string>) => Uint8Array.from([VERSION, ...text.encode(JSON.stringify([...names].sort()))]);
-const decodeIndex = (bytes: Uint8Array): Set<string> | undefined => {
-    if (bytes.length < 1 || bytes[0] !== VERSION) return undefined;
+const encodeIndex = (names: Set<string>) => Index.encodeChecked([...names].sort());
+const decodeIndex = (packed: Uint8Array): Set<string> | undefined => {
     try {
-        const list: unknown = JSON.parse(utf8(bytes.subarray(1)) ?? "");
-        if (!Array.isArray(list) || list.some((name) => typeof name !== "string" || !/^host-table:/.test(name))) return undefined;
-        return new Set(list as string[]);
+        const names = Index.decode(packed, { rejectUnknown: true });
+        if (names.some((name, i) => !name.startsWith("host-table:") || (i > 0 && names[i - 1] >= name))) return undefined;
+        return new Set(names);
     } catch {
         return undefined;
     }
@@ -254,7 +218,7 @@ export const hostRecords = (rows: RowStore, sealer: Sealer) => {
     };
 
     /** A table's rows from what was read of it; throws if it is held and does not read. Absent: empty. */
-    const tableOf = (row: Held): [string, string][] => {
+    const tableOf = (row: Held): Entry[] => {
         if (row.plain === null) return [];
         const decoded = row.plain && decodeTable(row.plain);
         if (!decoded) throw new Error(failure("unavailable", "a table on this device does not read"));
@@ -264,16 +228,23 @@ export const hostRecords = (rows: RowStore, sealer: Sealer) => {
     const tables = (user: string): TableStore => {
         const read = async (app: string, table: string) => tableOf((await readAll([tableSuffix(user, app, table)])).get(tableSuffix(user, app, table))!);
         return {
-            get: async (app, table, key) => (await read(app, table)).find(([k]) => k === key)?.[1] ?? null,
-            range: async (app: string, table: string, page: Page): Promise<Connection> => pageOf(await read(app, table), page),
-            apply: (app, writes: Write[]) => {
+            get: async (app, table, key) => {
+                const sought = new Uint8Array(key);
+                return (await read(app, table)).find(([k]) => equalBytes(k, sought))?.[1] ?? null;
+            },
+            range: async (app: string, table: string, page: Page): Promise<Connection> => {
+                const bounds = { ...page, before: page.before && new Uint8Array(page.before), after: page.after && new Uint8Array(page.after) };
+                return pageOf(await read(app, table), bounds);
+            },
+            apply: (app, changes: Write[]) => {
+                const writes = changes.map(snapshotWrite);
                 const names = [...new Set(writes.map((w) => w.table))];
                 return change<boolean>(
                     names.map((table) => tableSuffix(user, app, table)),
                     (held, index) => {
-                        const next = new Map(names.map((table) => [table, new Map(tableOf(held.get(tableSuffix(user, app, table))!))]));
+                        const next = new Map(names.map((table) => [table, new BytesMap(tableOf(held.get(tableSuffix(user, app, table))!))]));
                         // The plugin's own checks, on what the store holds NOW.
-                        for (const w of writes) if (w.check && (next.get(w.table)!.get(w.key) ?? null) !== (w.expect ?? null)) return { done: false };
+                        for (const w of writes) if (w.check && !equalBytes(next.get(w.table)!.get(w.key) ?? null, w.expect)) return { done: false };
                         for (const w of writes) {
                             if (w.value === null) next.get(w.table)!.delete(w.key);
                             else next.get(w.table)!.set(w.key, w.value);
