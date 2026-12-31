@@ -159,16 +159,25 @@ export const settingsKey = (vs: Uint8Array, scope: Scope, service: string) =>
 export const SUITES = ["bip39-bip32-k1-v1", "slip10-p256-v1"] as const;
 export type Suite = (typeof SUITES)[number];
 
-/** Why `suite` is neither of the two words; nothing where it is one. In the words a key's making has for it (core.ts). */
-export const suiteFault = (suite: unknown): string | undefined => ((SUITES as readonly unknown[]).includes(suite) ? undefined : `unsupported suite ${String(suite)}`);
+/**
+ * WHY `suite` IS NO SUITE; nothing where it is one of the two words. EACH SENTENCE IS TRUE OF WHAT CAME: what names
+ * none (no text, or an empty one) is told that a key names its suite; a word that is neither of the two is named, in
+ * the words a key's making has for it (core.ts).
+ */
+export const suiteFault = (suite: unknown): string | undefined => {
+    if (typeof suite !== "string" || suite === "") return "a key names its suite";
+    return (SUITES as readonly string[]).includes(suite) ? undefined : `unsupported suite ${suite}`;
+};
 
 /**
  * WHY `path` IS NO PATH; nothing where it is one: a list of at most `MAX_PATH` components, each a whole number from 0
  * to 2^32 - 1. THE ONE RULE AND ITS SENTENCES, for where a key is derived (`checkPath`) and for where a request that
- * names one is read (answer.ts `refOf`).
+ * names one is read (answer.ts `refOf`). EACH SENTENCE IS TRUE OF WHAT CAME: what is no list (text and nothing among
+ * them) is told that a path is one, and only a list is told how many components it may have.
  */
 export const pathFault = (path: unknown): string | undefined => {
-    if (!Array.isArray(path) || path.length > MAX_PATH) return `a path has at most ${MAX_PATH} components`;
+    if (!Array.isArray(path)) return "a path is a list of whole numbers";
+    if (path.length > MAX_PATH) return `a path has at most ${MAX_PATH} components`;
     for (const step of path) if (!Number.isInteger(step) || step < 0 || step > 0xffffffff) return "a path component is a 32-bit number";
     return undefined;
 };
