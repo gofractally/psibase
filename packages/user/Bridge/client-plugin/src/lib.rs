@@ -40,10 +40,11 @@ use api::{
 use psibase::AccountNumber;
 use psibase_client_plugin::{
     self as pcp, envelope, host, interface, kind, table, Connection, Edge, Error, Notify, Page,
-    Remote, Result, Table,
+    PageInfo, Remote, Result, Table,
 };
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use relay_client_api as carrier;
+use std::collections::BTreeMap;
 use tokens_client_api::TokenInfo;
 
 /// A transfer the user sent from this chain, on this device.
@@ -136,7 +137,8 @@ fn site_of(text: &str) -> Result<String> {
 /// How many of the user's newest `sent` events are read to find the
 /// number of the transfer just sent.
 const NEWEST_SENT: u32 = 10;
-/// The most tokens `deposits` asks about, and the most vaults `holdings`.
+/// The most networks a card is drawn for, the most chains `chains` shows,
+/// the most tokens `sendable` asks about, and the most vaults `holdings`.
 const MAX_ASKED: usize = 32;
 
 // The wallet's plugin's methods this one calls, declared here so that
@@ -366,10 +368,99 @@ async fn typed_token(text: &str) -> Result<Option<TokenInfo>> {
 /// person writes it. A token the wallet does not know is shown by its
 /// number, the amount in its smallest unit.
 async fn shown(token: u32, units: u64) -> Result<(String, String)> {
-    Ok(match the_wallet().token(token).await? {
-        Some(info) => (name_of(&info), decimal(units, info.precision)),
+    Ok(shown_as(
+        the_wallet().token(token).await?.as_ref(),
+        token,
+        units,
+    ))
+}
+
+/// The same, from what the wallet said of the token (none: it knows no
+/// such token).
+fn shown_as(info: Option<&TokenInfo>, token: u32, units: u64) -> (String, String) {
+    match info {
+        Some(info) => (name_of(info), decimal(units, info.precision)),
         None => (format!("#{token}"), units.to_string()),
-    })
+    }
+}
+
+/// WHAT THE WALLET SAID OF EACH TOKEN OF ONE ANSWER. A list's rows are
+/// shown through this: the wallet's plugin is asked ONCE FOR A TOKEN, and
+/// the rows of the answer that name the same token share what it said.
+/// (It lives for one call: nothing the wallet said is kept after it.)
+#[derive(Default)]
+struct Known(BTreeMap<u32, Option<TokenInfo>>);
+
+impl Known {
+    /// As [`shown`].
+    async fn shown(&mut self, token: u32, units: u64) -> Result<(String, String)> {
+        if !self.0.contains_key(&token) {
+            let info = the_wallet().token(token).await?;
+            self.0.insert(token, info);
+        }
+        Ok(shown_as(
+            self.0.get(&token).and_then(Option::as_ref),
+            token,
+            units,
+        ))
+    }
+}
+
+/// THE PAGE A LIST OF THE CHAIN'S IS READ BY: how many rows, and the token
+/// they come after. Such a list is read forward only, from its start
+/// (`first`, `after`). A page that names no size is the first rows, as
+/// many as one page holds at most: never the whole list. A cursor is the
+/// `end_cursor` an earlier answer handed out: a token's number.
+fn forward(page: &Page) -> Result<(usize, Option<u32>)> {
+    if page.last.is_some() || page.before.is_some() {
+        return Err(Error::new(
+            "this list is read from its start: `first` and `after`",
+        ));
+    }
+    let size = page
+        .first
+        .unwrap_or(pcp::page::MAX_PAGE)
+        .clamp(1, pcp::page::MAX_PAGE) as usize;
+    let after = match page.after.as_deref().filter(|cursor| !cursor.is_empty()) {
+        Some(cursor) => Some(
+            cursor
+                .parse::<u32>()
+                .map_err(|_| Error::new("not a cursor of this list"))?,
+        ),
+        None => None,
+    };
+    Ok((size, after))
+}
+
+/// A page read forward from the chain, as a connection: where it says
+/// more follow, the next page is asked with `after: end_cursor`.
+fn forward_page<T>(
+    edges: Vec<Edge<T>>,
+    more: bool,
+    end: Option<u32>,
+    after: Option<u32>,
+) -> Connection<T> {
+    // Where more follow: where the service stopped, which need not be a
+    // row (it asks about so many tokens a request). Else the last row's.
+    let last = edges.last().map(|edge| edge.cursor.clone());
+    let end_cursor = match (more, end) {
+        (true, Some(token)) => Some(token.to_string()),
+        _ => last,
+    };
+    Connection {
+        page_info: PageInfo {
+            // (With nowhere to go on from, a caller would ask the same page again.)
+            has_next_page: more && end_cursor.is_some(),
+            has_previous_page: after.is_some(),
+            start_cursor: edges
+                .first()
+                .map(|edge| edge.cursor.clone())
+                .unwrap_or_default(),
+            end_cursor: end_cursor.unwrap_or_default(),
+        },
+        edges,
+        block: 0,
+    }
 }
 
 /// The transaction's id as a receipt shows it (hex; nothing where the
@@ -1836,21 +1927,27 @@ impl ApiHandler for Bridge {
         Ok(chains)
     }
 
-    async fn deposits(&self) -> Result<Vec<Deposit>> {
+    async fn deposits(&self, page: Page) -> Result<Connection<Deposit>> {
         let user = mine()?;
-        // Everything the bridge holds for this account, as the chain says
-        // it: whoever sent it, from whatever device.
-        let mut deposits = Vec::new();
-        for (token, _wrapped, units) in query::all_deposits(&user.to_string()).await? {
-            let (token_name, amount) = shown(token, units).await?;
-            deposits.push(Deposit {
-                token,
-                token_name,
-                amount,
-                units,
+        let (size, after) = forward(&page)?;
+        // ONE PAGE of what the bridge holds for this account, as the
+        // chain says it: whoever sent it, from whatever device.
+        let held = query::deposits_page(&user.to_string(), size, after).await?;
+        let mut known = Known::default();
+        let mut edges = Vec::with_capacity(held.rows.len());
+        for (token, _wrapped, units) in held.rows {
+            let (token_name, amount) = known.shown(token, units).await?;
+            edges.push(Edge {
+                node: Deposit {
+                    token,
+                    token_name,
+                    amount,
+                    units,
+                },
+                cursor: token.to_string(),
             });
         }
-        Ok(deposits)
+        Ok(forward_page(edges, held.more, held.end, after))
     }
 
     async fn take(&self, token: u32) -> Result<Receipt> {
@@ -1884,19 +1981,33 @@ impl ApiHandler for Bridge {
         })
     }
 
-    async fn holdings(&self) -> Result<Holdings> {
+    async fn holdings(&self, page: Page) -> Result<Holdings> {
         own()?;
-        let mut holdings = Holdings::default();
-        for wrapped in query::wrapped_tokens().await? {
-            let (token_name, _) = shown(wrapped.token, 0).await?;
-            holdings.wrapped.push(WrappedToken {
-                token: wrapped.token,
-                token_name,
-                home_chain: logic::hex(&wrapped.chain),
-                home_token: wrapped.home_token,
+        let (size, after) = forward(&page)?;
+        // ONE PAGE of the wrapped tokens here.
+        let listed = query::wrapped_tokens(size, after).await?;
+        // (The wallet is asked once for a token, for the whole answer.)
+        let mut known = Known::default();
+        let mut edges = Vec::with_capacity(listed.rows.len());
+        for wrapped in listed.rows {
+            let (token_name, _) = known.shown(wrapped.token, 0).await?;
+            edges.push(Edge {
+                cursor: wrapped.token.to_string(),
+                node: WrappedToken {
+                    token: wrapped.token,
+                    token_name,
+                    home_chain: logic::hex(&wrapped.chain),
+                    home_token: wrapped.home_token,
+                },
             });
         }
-        if host::user().is_empty() {
+        let mut holdings = Holdings {
+            wrapped: forward_page(edges, listed.more, listed.end, after),
+            locked: Vec::new(),
+        };
+        // What is locked comes with the first page: whoever asks for a
+        // later page of the wrapped tokens has it.
+        if after.is_some() || host::user().is_empty() {
             return Ok(holdings);
         }
         // What is locked: asked for the tokens and chains this account
@@ -1915,7 +2026,7 @@ impl ApiHandler for Bridge {
         asked.truncate(MAX_ASKED);
         let held = query::vaults(&asked).await?;
         for ((token, chain), units) in asked.into_iter().zip(held) {
-            let (token_name, amount) = shown(token, units).await?;
+            let (token_name, amount) = known.shown(token, units).await?;
             holdings.locked.push(Locked {
                 token,
                 token_name,

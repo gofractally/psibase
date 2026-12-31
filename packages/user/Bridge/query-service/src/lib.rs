@@ -152,6 +152,89 @@ pub struct Held {
     pub wrapped: bool,
 }
 
+/// The most rows one page of `deposits` holds.
+pub const MAX_PAGE: usize = 100;
+/// The most tokens one `deposits` asks the token service about. An
+/// account's deposits are found by asking about each token the bridge can
+/// hold (there is no list of them by account), and a token with nothing
+/// in the deposit is passed over: so a request stops here, says that more
+/// may follow, and names the token to go on after.
+pub const MAX_SCAN: usize = 400;
+/// The most wrapped tokens one `wrappedTokens` gives: a page of 100, and
+/// the one row more by which its reader knows there is a next page.
+pub const MAX_WRAPPED: usize = 101;
+
+/// ONE PAGE of what the bridge holds for an account (`deposits`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, async_graphql::SimpleObject)]
+pub struct HeldPage {
+    /// In the order of the tokens' numbers. Fewer than were asked for,
+    /// or none, where the request stopped at its most tokens.
+    pub rows: Vec<Held>,
+    /// More may follow: ask again with `after: endCursor`.
+    pub has_next_page: bool,
+    /// The number of the last token this request looked at (it need not
+    /// be a row's): the next page goes on after it. Null: it looked at
+    /// none.
+    pub end_cursor: Option<u32>,
+}
+
+/// Two lists of tokens, each in the order of its numbers, as one in that
+/// order: the wrapped tokens (true) and the tokens of this chain opened
+/// to deposits (false). A number in both is given once, as wrapped.
+pub fn in_order(
+    wrapped: impl Iterator<Item = u32>,
+    opened: impl Iterator<Item = u32>,
+) -> impl Iterator<Item = (u32, bool)> {
+    let (mut wrapped, mut opened) = (wrapped.peekable(), opened.peekable());
+    std::iter::from_fn(move || match (wrapped.peek(), opened.peek()) {
+        (Some(w), Some(o)) if w == o => {
+            opened.next();
+            wrapped.next().map(|token| (token, true))
+        }
+        (Some(w), Some(o)) if w > o => opened.next().map(|token| (token, false)),
+        (Some(_), _) => wrapped.next().map(|token| (token, true)),
+        (None, _) => opened.next().map(|token| (token, false)),
+    })
+}
+
+/// A PAGE OF AN ACCOUNT'S DEPOSITS, read off `tokens` (the tokens the
+/// bridge can hold, after the page's cursor, in the order of their
+/// numbers): `amount` says what is in the deposit of each, and a token
+/// with nothing is passed over. It stops when the row after the page's
+/// last is found (there is a next page, which starts with it), when
+/// `tokens` ends (there is none), or when it has asked about `most`
+/// tokens (there may be one). `amount` is called at most `most` times.
+pub fn held_page(
+    tokens: impl Iterator<Item = (u32, bool)>,
+    mut amount: impl FnMut(u32) -> u64,
+    first: usize,
+    most: usize,
+) -> HeldPage {
+    let mut page = HeldPage::default();
+    let mut asked = 0;
+    for (token, wrapped) in tokens {
+        if asked == most {
+            page.has_next_page = true;
+            break;
+        }
+        asked += 1;
+        let amount = amount(token);
+        if amount > 0 {
+            if page.rows.len() == first {
+                page.has_next_page = true;
+                break;
+            }
+            page.rows.push(Held {
+                token,
+                amount: amount.to_string(),
+                wrapped,
+            });
+        }
+        page.end_cursor = Some(token);
+    }
+    page
+}
+
 /// A bridge message, read: what a `Lock` or a `Return` says. All none
 /// where the bytes are neither.
 #[derive(Debug, Clone, Default, PartialEq, Eq, async_graphql::SimpleObject)]
@@ -432,11 +515,21 @@ mod service {
             })
         }
 
-        /// Every wrapped token here.
-        async fn wrapped_tokens(&self) -> Vec<Home> {
+        /// THE WRAPPED TOKENS HERE, in the order of their numbers: at
+        /// most `first` of them (101 at most, and where none is named)
+        /// after the token `after`. A reader that wants pages of 100
+        /// asks for 101: the last row says there is a next page, which
+        /// is asked with `after`: the number of the 100th.
+        async fn wrapped_tokens(&self, first: Option<u32>, after: Option<u32>) -> Vec<Home> {
+            let first = first.map_or(MAX_WRAPPED, |n| (n as usize).min(MAX_WRAPPED));
+            // (No token has a number after the highest.)
+            let Some(from) = after.map_or(Some(0), |after| after.checked_add(1)) else {
+                return Vec::new();
+            };
             table()
                 .get_index_pk()
-                .iter()
+                .range(from..)
+                .take(first)
                 .map(|row| home_row(&row))
                 .collect()
         }
@@ -754,9 +847,11 @@ mod service {
             Ok(held.amount.value.to_string())
         }
 
-        /// EVERYTHING the bridge holds for `user`: each token with
-        /// something in the account's deposit, whoever sent it and from
-        /// whatever device. The user only.
+        /// WHAT the bridge holds for `user`, ONE PAGE of it: each token
+        /// with something in the account's deposit, whoever sent it and
+        /// from whatever device, in the order of the tokens' numbers. At
+        /// most `first` rows (100 at most, and where none is named) after
+        /// the token `after`. The user only.
         ///
         /// A deposit is the token service's row, by (account, token, the
         /// bridge, kind 16), and the token service lists a trustee's rows
@@ -765,33 +860,44 @@ mod service {
         /// tokens here and the tokens of this chain opened to deposits
         /// (the bridge's own two tables, a row a token). One read a
         /// token; nothing is written for a transfer.
-        async fn deposits(&self, user: AccountNumber) -> async_graphql::Result<Vec<Held>> {
+        ///
+        /// ONE REQUEST ASKS ABOUT AT MOST 400 TOKENS (`MAX_SCAN`). It
+        /// then answers the rows it found, which may be fewer than
+        /// `first` or none, with `hasNextPage` true and `endCursor` the
+        /// last token it looked at: the next request goes on after it.
+        async fn deposits(
+            &self,
+            user: AccountNumber,
+            first: Option<u32>,
+            after: Option<u32>,
+        ) -> async_graphql::Result<HeldPage> {
             self.own(user)?;
+            let first = first.map_or(MAX_PAGE, |n| (n as usize).clamp(1, MAX_PAGE));
+            // (No token has a number after the highest.)
+            let Some(from) = after.map_or(Some(0), |after| after.checked_add(1)) else {
+                return Ok(HeldPage::default());
+            };
             let deposit =
                 bridge::chain::address(&bridge_core::deposit(bridge::SERVICE.value, user.value));
-            let mut tokens: Vec<(u32, bool)> = table()
-                .get_index_pk()
-                .iter()
-                .map(|row| (row.token, true))
-                .collect();
-            let opened = OpenedTable::with_service(bridge::SERVICE);
-            tokens.extend(opened.get_index_pk().iter().map(|row| (row.token, false)));
-            let mut held = Vec::new();
-            for (token, wrapped) in tokens {
-                let amount = tokens::Wrapper::call()
-                    .getEscrow(token, deposit.clone())
-                    .amount
-                    .value;
-                if amount > 0 {
-                    held.push(Held {
-                        token,
-                        amount: amount.to_string(),
-                        wrapped,
-                    });
-                }
-            }
-            held.sort_by_key(|row| row.token);
-            Ok(held)
+            // The two tables are read a row at a time, from the cursor
+            // on, and no further than the page goes.
+            let wrapped = table().get_index_pk();
+            let opened = OpenedTable::with_service(bridge::SERVICE).get_index_pk();
+            let tokens = in_order(
+                wrapped.range(from..).map(|row| row.token),
+                opened.range(from..).map(|row| row.token),
+            );
+            Ok(held_page(
+                tokens,
+                |token| {
+                    tokens::Wrapper::call()
+                        .getEscrow(token, deposit.clone())
+                        .amount
+                        .value
+                },
+                first,
+                MAX_SCAN,
+            ))
         }
 
         /// The transfers `user` sent from this chain, the newest first:
@@ -849,5 +955,163 @@ mod service {
         // the file store (`site-store = "files"` in ../service/Cargo.toml),
         // which an account with a server of its own names itself.
         serve_graphql(&request, Query { user }).or_else(|| psibase::serve_site(&request, "site"))
+    }
+}
+
+/// The pages of `deposits` held to their rule, with no chain: the tokens
+/// the bridge can hold and what an account has of each are given here.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    /// Every page of an account's deposits, each asked after the cursor
+    /// of the one before, and how many tokens each asked about.
+    fn pages(
+        tokens: &[(u32, bool)],
+        held: &BTreeMap<u32, u64>,
+        first: usize,
+        most: usize,
+    ) -> Vec<(HeldPage, usize)> {
+        let mut pages = Vec::new();
+        let mut after: Option<u32> = None;
+        loop {
+            let mut asked = 0;
+            let page = held_page(
+                tokens
+                    .iter()
+                    .copied()
+                    .filter(|(token, _)| after.map_or(true, |after| *token > after)),
+                |token| {
+                    asked += 1;
+                    held.get(&token).copied().unwrap_or(0)
+                },
+                first,
+                most,
+            );
+            let more = page.has_next_page;
+            if more {
+                assert!(
+                    page.end_cursor > after,
+                    "a page that says there is more goes on"
+                );
+            }
+            after = page.end_cursor.or(after);
+            pages.push((page, asked));
+            assert!(pages.len() < 1000, "the pages never end");
+            if !more {
+                return pages;
+            }
+        }
+    }
+
+    fn rows(page: &HeldPage) -> Vec<u32> {
+        page.rows.iter().map(|row| row.token).collect()
+    }
+
+    #[test]
+    fn the_two_tables_are_read_as_one_list_in_the_order_of_the_tokens() {
+        let listed: Vec<(u32, bool)> =
+            in_order([3, 7, 12].into_iter(), [1, 7, 9, 40].into_iter()).collect();
+        assert_eq!(
+            listed,
+            [
+                (1, false),
+                (3, true),
+                (7, true),
+                (9, false),
+                (12, true),
+                (40, false)
+            ]
+        );
+        assert_eq!(in_order(std::iter::empty(), std::iter::empty()).count(), 0);
+    }
+
+    #[test]
+    fn more_deposits_than_a_page_come_in_pages_with_no_gap_and_no_repeat() {
+        let tokens: Vec<(u32, bool)> = (1..=250).map(|token| (token, token % 2 == 0)).collect();
+        let held: BTreeMap<u32, u64> = (1..=250).map(|token| (token, token as u64 * 10)).collect();
+        let pages = pages(&tokens, &held, MAX_PAGE, MAX_SCAN);
+        assert_eq!(
+            pages
+                .iter()
+                .map(|(page, _)| (page.rows.len(), page.has_next_page, page.end_cursor))
+                .collect::<Vec<_>>(),
+            [
+                (100, true, Some(100)),
+                (100, true, Some(200)),
+                (50, false, Some(250))
+            ]
+        );
+        let all: Vec<u32> = pages.iter().flat_map(|(page, _)| rows(page)).collect();
+        assert_eq!(all, (1..=250).collect::<Vec<_>>());
+        assert_eq!(
+            pages[1].0.rows[0],
+            Held {
+                token: 101,
+                amount: "1010".to_string(),
+                wrapped: false
+            }
+        );
+    }
+
+    #[test]
+    fn a_token_with_nothing_is_passed_over_and_the_last_page_says_so() {
+        let tokens: Vec<(u32, bool)> = (1..=10).map(|token| (token, true)).collect();
+        let held = BTreeMap::from([(2, 5), (5, 1), (9, 7)]);
+        // Two rows a page: the third is found, so there is a next page,
+        // and it starts with that row.
+        let two = pages(&tokens, &held, 2, MAX_SCAN);
+        assert_eq!(two.len(), 2);
+        assert_eq!(
+            (rows(&two[0].0), two[0].0.has_next_page),
+            (vec![2, 5], true)
+        );
+        assert_eq!((rows(&two[1].0), two[1].0.has_next_page), (vec![9], false));
+        // Three rows a page: every token after the third was asked
+        // about, none holds anything, and no next page is promised.
+        let three = pages(&tokens, &held, 3, MAX_SCAN);
+        assert_eq!(three.len(), 1);
+        assert_eq!(
+            (rows(&three[0].0), three[0].0.has_next_page, three[0].1),
+            (vec![2, 5, 9], false, 10)
+        );
+    }
+
+    #[test]
+    fn one_request_asks_about_so_many_tokens_and_the_next_goes_on_after_them() {
+        // A thousand tokens the bridge can hold; this account has
+        // something of one, far down the list.
+        let tokens: Vec<(u32, bool)> = (1..=1000).map(|token| (token, false)).collect();
+        let held = BTreeMap::from([(900, 3)]);
+        let pages = pages(&tokens, &held, MAX_PAGE, MAX_SCAN);
+        assert_eq!(
+            pages
+                .iter()
+                .map(|(page, asked)| (rows(page), page.has_next_page, page.end_cursor, *asked))
+                .collect::<Vec<_>>(),
+            [
+                (vec![], true, Some(400), 400),
+                (vec![], true, Some(800), 400),
+                (vec![900], false, Some(1000), 200)
+            ]
+        );
+    }
+
+    #[test]
+    fn an_account_with_nothing_and_a_bridge_with_no_token_give_an_empty_last_page() {
+        let none = pages(&[], &BTreeMap::new(), MAX_PAGE, MAX_SCAN);
+        assert_eq!(none, [(HeldPage::default(), 0)]);
+        let tokens: Vec<(u32, bool)> = (1..=5).map(|token| (token, true)).collect();
+        let nothing = pages(&tokens, &BTreeMap::new(), MAX_PAGE, MAX_SCAN);
+        assert_eq!(nothing.len(), 1);
+        assert_eq!(
+            (
+                rows(&nothing[0].0),
+                nothing[0].0.has_next_page,
+                nothing[0].0.end_cursor
+            ),
+            (vec![], false, Some(5))
+        );
     }
 }

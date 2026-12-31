@@ -215,7 +215,10 @@ impl Played {
                 self.signed_out,
                 psio::to_pssz(&connection(self.waiting.clone())),
             ),
-            "deposits" => own(self.signed_out, psio::to_pssz(&self.deposits)),
+            "deposits" => own(
+                self.signed_out,
+                psio::to_pssz(&connection(self.deposits.clone())),
+            ),
             // `send_to`: to a network kept on this device (chain-b.example is, and any the view kept with
             // `use_provider`); another is refused as not seen yet.
             "send_to" => {
@@ -546,7 +549,7 @@ fn deposit() -> api::Deposit {
 
 fn holdings() -> api::Holdings {
     api::Holdings {
-        wrapped: vec![
+        wrapped: connection(vec![
             api::WrappedToken {
                 token: 12,
                 token_name: "#12".to_string(),
@@ -559,7 +562,7 @@ fn holdings() -> api::Holdings {
                 home_chain: "cc".repeat(32),
                 home_token: 1,
             },
-        ],
+        ]),
         locked: vec![api::Locked {
             token: 7,
             token_name: "cfe".to_string(),

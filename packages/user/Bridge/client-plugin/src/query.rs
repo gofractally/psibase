@@ -121,18 +121,45 @@ pub async fn named(token: u32) -> Result<(String, u64)> {
     ))
 }
 
-pub async fn wrapped_tokens() -> Result<Vec<Home>> {
-    let data = data(
-        "query { wrappedTokens { homeChain homeToken token homeName homeIssuer sameName } }"
-            .to_string(),
-    )
+/// ONE PAGE of a list the service gives in the order of its tokens'
+/// numbers: the rows, whether more follow, and the token the next page is
+/// asked after (none: the service looked at no token).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Paged<T> {
+    pub rows: Vec<T>,
+    pub more: bool,
+    pub end: Option<u32>,
+}
+
+/// A page's two arguments, as every paged field here takes them.
+fn paged(first: usize, after: Option<u32>) -> String {
+    match after {
+        Some(after) => format!("first: {first}, after: {after}"),
+        None => format!("first: {first}"),
+    }
+}
+
+/// ONE PAGE of the wrapped tokens here: at most `size` of them after the
+/// token `after`. The service gives a list and no word of what follows:
+/// it is asked for one row more than the page, and that row says there is
+/// a next page.
+pub async fn wrapped_tokens(size: usize, after: Option<u32>) -> Result<Paged<Home>> {
+    let data = data(format!(
+        "query {{ wrappedTokens({}) {{ homeChain homeToken token homeName homeIssuer sameName }} }}",
+        paged(size + 1, after)
+    ))
     .await?;
     let rows = data["wrappedTokens"]
         .as_array()
         .ok_or_else(|| left_out("the wrapped tokens"))?;
-    rows.iter()
+    let mut rows = rows
+        .iter()
         .map(|row| home_of(row)?.ok_or_else(|| left_out("a wrapped token")))
-        .collect()
+        .collect::<Result<Vec<Home>>>()?;
+    let more = rows.len() > size;
+    rows.truncate(size);
+    let end = rows.last().map(|row| row.token);
+    Ok(Paged { rows, more, end })
 }
 
 fn unhex(text: &str) -> Option<Vec<u8>> {
@@ -183,16 +210,34 @@ pub async fn deposits(user: &str, tokens: &[u32]) -> Result<Vec<u64>> {
         .collect()
 }
 
-/// Everything the bridge holds for `user`: (token, a wrapped token, units).
-pub async fn all_deposits(user: &str) -> Result<Vec<(u32, bool, u64)>> {
+/// ONE PAGE of what the bridge holds for `user`: at most `size` rows
+/// after the token `after`, each (token, a wrapped token, units). The
+/// service says whether more may follow and where it stopped: it asks
+/// about so many tokens a request, so a page may hold fewer rows than
+/// asked, or none, and still have a next.
+pub async fn deposits_page(
+    user: &str,
+    size: usize,
+    after: Option<u32>,
+) -> Result<Paged<(u32, bool, u64)>> {
     let data = data(format!(
-        r#"query {{ deposits(user: "{user}") {{ token amount wrapped }} }}"#
+        r#"query {{ deposits(user: "{user}", {}) {{ rows {{ token amount wrapped }} hasNextPage endCursor }} }}"#,
+        paged(size, after)
     ))
     .await?;
-    let rows = data["deposits"]
+    let page = &data["deposits"];
+    let rows = page["rows"]
         .as_array()
         .ok_or_else(|| left_out("the deposits"))?;
-    rows.iter()
+    // (Never more than was asked for: a longer answer is not cut to
+    // fit, which would leave rows out between this page and the next.)
+    if rows.len() > size {
+        return Err(Error::new(
+            "the bridge service's answer holds more than was asked for",
+        ));
+    }
+    let rows = rows
+        .iter()
         .map(|row| {
             Ok((
                 row["token"].as_u64().ok_or_else(|| left_out("a token"))? as u32,
@@ -202,7 +247,14 @@ pub async fn all_deposits(user: &str) -> Result<Vec<(u32, bool, u64)>> {
                 units(&row["amount"], "a deposit")?,
             ))
         })
-        .collect()
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Paged {
+        rows,
+        more: page["hasNextPage"]
+            .as_bool()
+            .ok_or_else(|| left_out("whether more is held"))?,
+        end: page["endCursor"].as_u64().map(|token| token as u32),
+    })
 }
 
 /// A transfer the user sent, as the service's `sent` event has it.

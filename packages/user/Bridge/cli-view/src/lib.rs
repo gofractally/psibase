@@ -30,6 +30,9 @@ use std::cell::RefCell;
 
 /// How many transfers one screen asks for.
 pub const PAGE: u32 = 20;
+/// How many deposits, and how many wrapped tokens, one screen asks for:
+/// the first page of each, as many as a page holds at most.
+pub const LISTED: u32 = pcp::page::MAX_PAGE;
 
 /// The fields of the send form, in order.
 const TOKEN: usize = 0;
@@ -83,9 +86,17 @@ struct Ui {
     deposits: Vec<api::Deposit>,
     /// The other chains this device knows, as they are shown.
     chains: Vec<api::ChainSeen>,
-    holdings: api::Holdings,
+    holdings: Held,
     message: String,
     failed: bool,
+}
+
+/// What is here for anybody, as the screen holds it: the first page of
+/// the wrapped tokens, and what is locked.
+#[derive(Default)]
+struct Held {
+    wrapped: Vec<api::WrappedToken>,
+    locked: Vec<api::Locked>,
 }
 
 thread_local! {
@@ -584,11 +595,11 @@ async fn load() -> Result<()> {
     watcher
         .run(|| async {
             // What is here for anybody; then the signed-in account's own.
-            let holdings = plugin().holdings().await?;
+            let holdings = plugin().holdings(Page::first(LISTED)).await?;
             let own = async {
                 let sent = plugin().sent(Page::first(PAGE)).await?;
                 let waiting = plugin().waiting(Page::first(PAGE)).await?;
-                let deposits = plugin().deposits().await?;
+                let deposits = plugin().deposits(Page::first(LISTED)).await?;
                 let chains = plugin().chains().await?;
                 Ok::<_, pcp::Error>((sent, waiting, deposits, chains))
             };
@@ -599,15 +610,18 @@ async fn load() -> Result<()> {
             };
             with(|ui| {
                 ui.loaded = true;
-                ui.holdings = holdings;
+                ui.holdings = Held {
+                    wrapped: holdings.wrapped.edges.into_iter().map(|e| e.node).collect(),
+                    locked: holdings.locked,
+                };
                 ui.signed_in = own.is_some();
                 let (sent, waiting, deposits, chains) = own
-                    .map(|(s, w, d, c)| (s.edges, w.edges, d, c))
+                    .map(|(s, w, d, c)| (s.edges, w.edges, d.edges, c))
                     .unwrap_or((Vec::new(), Vec::new(), Vec::new(), Vec::new()));
                 ui.chains = chains;
                 ui.sent = sent.into_iter().map(|e| e.node).collect();
                 ui.waiting = waiting.into_iter().map(|e| e.node).collect();
-                ui.deposits = deposits;
+                ui.deposits = deposits.into_iter().map(|e| e.node).collect();
                 if ui.signed_in {
                     ui.shown = None;
                 }
