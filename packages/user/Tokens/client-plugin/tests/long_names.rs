@@ -106,12 +106,14 @@ fn start_as(user: &str) -> u64 {
     broker::reset();
     played::reset();
     broker::login(plugin, user, "tokens", "c0ffee");
-    let range = one(sent(), "table_range");
+    let range = one(sent(), "table_scan");
+    let asked = psio::from_pssz::<args::table_scan>(&range.body).unwrap();
+    let nothing_kept = psibase_client_plugin::store::Store::default();
     broker::reply(
         plugin,
         range.request,
         OK,
-        psio::to_pssz(&Connection::<Vec<u8>>::default()),
+        psio::to_pssz(&nothing_kept.scan(&asked.table, &asked.page).unwrap()),
     );
     let subscribe = one(sent(), "subscribe");
     let query = String::from_utf8(

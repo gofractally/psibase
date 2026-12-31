@@ -37,12 +37,12 @@ Views and plugins are deployed by app authors; clients are upgraded by users; ne
 for the other. So:
 
 - **A version.** A module says the contract it was built for with one more export,
-  `contract() -> u32` (`psibase_client_plugin::CONTRACT`, today 3; a module without the
+  `contract() -> u32` (`psibase_client_plugin::CONTRACT`, today 5; a module without the
   export is of version 1). From 3 on an action a module adds to a transaction is numbers and
   bytes (`host::Action`: its method by its number and, where it names one, its service by
   its account's number); a module of 1 or 2 hands its method as text, which no client reads,
   and no client runs one. A module that answers a request more than once (a live query), or
-  asks another module such a request, is of contract 4 (`CONTRACT_STREAMS`): everything of 3,
+  asks another module such a request, is of contract 6 (`CONTRACT_STREAMS`): everything of 5,
   one more answer to a request being served, and the host's word that the asker let go. A
   client carries more than one answer only from such a module and only to one. A host checks it once, right after instantiating the module and
   before anything is delivered to it.

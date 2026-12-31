@@ -91,7 +91,7 @@ gofractally/psibase#2311.
 
 ## Implementation
 
-- **Transport.** A module of contract 4 (`export! { contract: 4, ... }`,
+- **Transport.** A module of contract 6 (`export! { contract: 6, ... }`,
   `rust/psibase_client_plugin/src/macros.rs`) implements `fn live(query: Vec<u8>) -> Live`.
   `live::serve` sends the next item only when its packed bytes differ from the last;
   `live::open` and `live::watch` open another module's live query (`src/live.rs`). The

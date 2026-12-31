@@ -80,10 +80,10 @@ fn start() -> u64 {
     played::reset();
     broker::login(plugin, "alice", "tokens", "c0ffee");
     // First the watch list, from the host's storage: empty.
-    let range = one(sent(), "table_range");
+    let range = one(sent(), "table_scan");
     assert_eq!(range.to, HOST);
     assert_eq!(
-        psio::from_pssz::<args::table_range>(&range.body)
+        psio::from_pssz::<args::table_scan>(&range.body)
             .unwrap()
             .table,
         "Watched"
@@ -92,7 +92,7 @@ fn start() -> u64 {
         plugin,
         range.request,
         OK,
-        psio::to_pssz(&Connection::<Vec<u8>>::default()),
+        scanned(std::iter::empty(), &range.body),
     );
     // Then one subscription: the wallet query.
     let subscribe = one(sent(), "subscribe");
@@ -303,7 +303,7 @@ fn when_the_subscription_ends_the_plugin_says_stale_and_asks_again() {
     let out = sent();
     assert_eq!(events_of(&out), ["stale"]);
     // It reads its watch list and subscribes again, with no timer between.
-    let range = one(out, "table_range");
+    let range = one(out, "table_scan");
     // What it holds is still answered, and says it is not current.
     let summary: api::Summary = call("summary", psio::to_pssz(&())).unwrap();
     assert_eq!(
@@ -320,7 +320,7 @@ fn when_the_subscription_ends_the_plugin_says_stale_and_asks_again() {
         plugin,
         range.request,
         OK,
-        psio::to_pssz(&Connection::<Vec<u8>>::default()),
+        scanned(std::iter::empty(), &range.body),
     );
     let again = one(sent(), "subscribe");
     let out = answer(again.request, 50);
@@ -881,12 +881,12 @@ fn a_query_the_node_refuses_is_said_and_fails_the_reads_that_waited() {
 /// The plugin asks again: its watch list from the host's storage (empty),
 /// then the subscription.
 fn resubscribed(out: Vec<Envelope>) -> Envelope {
-    let range = one(out, "table_range");
+    let range = one(out, "table_scan");
     broker::reply(
         plugin,
         range.request,
         OK,
-        psio::to_pssz(&Connection::<Vec<u8>>::default()),
+        scanned(std::iter::empty(), &range.body),
     );
     one(sent(), "subscribe")
 }
@@ -1271,6 +1271,25 @@ fn own() -> tokens::Address {
 
 type Store = std::collections::BTreeMap<(String, Vec<u8>), Vec<u8>>;
 
+/// What a host answers `table_scan`: the page asked for, of the rows it
+/// keeps under that table, read as every table's page is read
+/// (`psibase_client_plugin::store::Store::scan`).
+fn scanned<'a>(
+    rows: impl Iterator<Item = (&'a (String, Vec<u8>), &'a Vec<u8>)>,
+    body: &[u8],
+) -> Vec<u8> {
+    let asked = psio::from_pssz::<args::table_scan>(body).unwrap();
+    let mut store = psibase_client_plugin::store::Store::default();
+    for ((table, key), value) in rows {
+        store
+            .tables
+            .entry(table.clone())
+            .or_default()
+            .insert(key.clone(), value.clone());
+    }
+    psio::to_pssz(&store.scan(&asked.table, &asked.page).unwrap())
+}
+
 /// Answers what the plugin asks of the host's storage and of its
 /// presenting, until it asks no more. Returns everything else it sent.
 fn host_serves(store: &mut Store) -> Vec<Envelope> {
@@ -1295,20 +1314,8 @@ fn host_serves(store: &mut Store) -> Vec<Envelope> {
                         psio::to_pssz(&store.get(&(get.table, get.key)).cloned()),
                     );
                 }
-                "table_range" => {
-                    let range = psio::from_pssz::<args::table_range>(&e.body).unwrap();
-                    let mut rows = Connection::<Vec<u8>>::default();
-                    for (n, ((_, _), value)) in store
-                        .iter()
-                        .filter(|((table, _), _)| *table == range.table)
-                        .enumerate()
-                    {
-                        rows.edges.push(psibase_client_plugin::page::Edge {
-                            node: value.clone(),
-                            cursor: n.to_string(),
-                        });
-                    }
-                    broker::reply(plugin, e.request, OK, psio::to_pssz(&rows));
+                "table_scan" => {
+                    broker::reply(plugin, e.request, OK, scanned(store.iter(), &e.body));
                 }
                 "table_apply" => {
                     for write in psio::from_pssz::<args::table_apply>(&e.body)

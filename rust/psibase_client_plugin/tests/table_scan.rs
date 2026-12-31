@@ -1,0 +1,1345 @@
+//! A table read a page at a time: the host is asked with `table_scan`,
+//! whose cursors are the rows' KEYS as bytes, and never with the call it
+//! replaced (`table_range`, whose cursors were text). A key is at most
+//! 1024 bytes wherever one is handed over.
+//!
+//! The records are held to the bytes they pack to, written out here (how a
+//! record packs is said at the top of `contract_shapes.rs`; a record whose
+//! every member is bounded is small enough that its places are 2 bytes
+//! wide, not 4). What the library does with them is run against the played
+//! host (`rt::testing`).
+//!
+//! The packed forms are also in ONE FILE that every side reads
+//! (`tests/data/packed-scan.json`). WITH `UPDATE_VECTORS` SET the test of
+//! that file writes it and then compares it with what it wrote: it cannot
+//! fail then. Run it once more without the variable.
+
+use pcp::envelope::{Envelope, ERROR, HOST, OK};
+use pcp::page::{
+    cursor_of, key_out_of_bounds, ScanConnection, ScanEdge, ScanPage, ScanPageInfo, MAX_KEY,
+    MAX_PAGE,
+};
+use pcp::rt::testing as host;
+use pcp::store::{Store, Write};
+use pcp::{host as broker, interface, table, Batch, Connection, Page, Result, Table};
+use psibase_client_plugin as pcp;
+use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The bytes a line of hex digits stands for; spaces only set its parts
+/// apart for the reader.
+fn bytes(digits: &str) -> Vec<u8> {
+    let digits: String = digits.split_whitespace().collect();
+    assert!(digits.len() % 2 == 0, "{digits}");
+    (0..digits.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&digits[at..at + 2], 16).expect("hex"))
+        .collect()
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Kept {
+    pub id: u32,
+    pub count: u64,
+}
+table!(Kept, persistent, u32, |row| row.id);
+
+/// A row found by text: its key is as long as its name makes it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Named {
+    pub name: String,
+}
+table!(Named, persistent, String, |row| row.name.clone());
+
+/// The same, kept in the module's own memory.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Held {
+    pub name: String,
+}
+table!(Held, transient, String, |row| row.name.clone());
+
+interface! {
+    pub trait Api = "test" {
+        fn kept(page: Page) -> Connection<Kept>;
+        fn kept_by_keys(page: ScanPage) -> ScanConnection;
+        fn named(name: String) -> Option<Named>;
+        fn name(name: String);
+        fn unname(name: String);
+        fn name_both(first: String, second: String) -> bool;
+        fn named_after(name: String) -> ScanConnection;
+        fn named_before(name: String) -> ScanConnection;
+        fn hold(name: String) -> u32;
+        fn held_by_keys(page: ScanPage) -> ScanConnection;
+        fn held_after(name: String) -> ScanConnection;
+    }
+}
+
+struct Plugin;
+
+impl ApiHandler for Plugin {
+    async fn kept(&self, page: Page) -> Result<Connection<Kept>> {
+        Table::<Kept>::new().range(page).await
+    }
+    async fn kept_by_keys(&self, page: ScanPage) -> Result<ScanConnection> {
+        Table::<Kept>::new().scan(page).await
+    }
+    async fn named(&self, name: String) -> Result<Option<Named>> {
+        Table::<Named>::new().get(&name).await
+    }
+    async fn name(&self, name: String) -> Result<()> {
+        Table::<Named>::new().put(&Named { name }).await
+    }
+    async fn unname(&self, name: String) -> Result<()> {
+        Table::<Named>::new().erase(&name).await
+    }
+    async fn name_both(&self, first: String, second: String) -> Result<bool> {
+        Batch::new()
+            .put(&Named { name: first })
+            .put(&Named { name: second })
+            .commit()
+            .await
+    }
+    // The page is made HERE, from a name: a scan that a plugin's own
+    // caller hands it is held to a key's length where it is unpacked.
+    async fn named_after(&self, name: String) -> Result<ScanConnection> {
+        let page = ScanPage {
+            after: Some(psio::to_key(&name)),
+            ..ScanPage::first(1)
+        };
+        Table::<Named>::new().scan(page).await
+    }
+    async fn named_before(&self, name: String) -> Result<ScanConnection> {
+        let page = ScanPage {
+            before: Some(psio::to_key(&name)),
+            ..ScanPage::last(1)
+        };
+        Table::<Named>::new().scan(page).await
+    }
+    async fn hold(&self, name: String) -> Result<u32> {
+        let table = Table::<Held>::new();
+        let put = table.put(&Held { name }).await;
+        put.map(|()| table.len() as u32)
+    }
+    async fn held_by_keys(&self, page: ScanPage) -> Result<ScanConnection> {
+        Table::<Held>::new().scan(page).await
+    }
+    async fn held_after(&self, name: String) -> Result<ScanConnection> {
+        let page = ScanPage {
+            after: Some(psio::to_key(&name)),
+            ..ScanPage::first(1)
+        };
+        Table::<Held>::new().scan(page).await
+    }
+}
+
+pcp::export! {
+    interfaces: [api::Tag],
+    tables: [Kept, Named, Held],
+    dispatch: |m: pcp::Incoming| async move { api_dispatch(&Plugin, &m.method, &m.body).await },
+}
+
+fn start() {
+    host::reset();
+    host::login(__dispatcher, "alice", "test", "c0ffee");
+    assert!(host::sent().is_empty());
+}
+
+fn one(sent: Vec<Envelope>) -> Envelope {
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    sent.into_iter().next().unwrap()
+}
+
+/// Asks the plugin `method` as its own view does, and hands back the one
+/// message the plugin then sent: its question to the host, or its answer.
+fn ask(number: u64, method: &str, body: Vec<u8>) -> Envelope {
+    host::request(__dispatcher, "test/view", number, method, body);
+    one(host::sent())
+}
+
+/// The one message was the plugin's refusal to its caller, in these words:
+/// so the host was asked nothing.
+fn refused(sent: Envelope) -> String {
+    assert_eq!(
+        (sent.to.as_str(), sent.method.as_str()),
+        ("test/view", ERROR),
+        "the one message is the refusal to the caller: {sent:?}"
+    );
+    psio::from_pssz::<String>(&sent.body).unwrap()
+}
+
+/// The key a row of `Kept` is under: what its cursor is, in bytes.
+fn key(id: u32) -> Vec<u8> {
+    psio::to_key(&id)
+}
+
+/// THE FAULT THIS CATCHES: a page asked for with its members in another
+/// order (`after` read as `before` turns a list round), or a cursor that is
+/// anything but the key's own bytes.
+#[test]
+fn a_scan_asks_by_keys_as_bytes_and_packs_as_these_bytes() {
+    let page = ScanPage {
+        first: Some(2),
+        after: Some(vec![0, 0, 0, 7]),
+        last: None,
+        before: None,
+    };
+    let packed = bytes(SCAN_PAGE_AFTER);
+    assert_eq!(hex(&psio::to_pssz(&page)), hex(&packed));
+    assert_eq!(psio::from_pssz::<ScanPage>(&packed).unwrap(), page);
+    // The key is the last four bytes, as they are: no digits, no length.
+    assert_eq!(packed[packed.len() - 4..], [0, 0, 0, 7]);
+
+    let back = ScanPage {
+        first: None,
+        after: None,
+        last: Some(3),
+        before: Some(vec![0xff]),
+    };
+    let packed = bytes(SCAN_PAGE_BEFORE);
+    assert_eq!(hex(&psio::to_pssz(&back)), hex(&packed));
+    assert_eq!(psio::from_pssz::<ScanPage>(&packed).unwrap(), back);
+
+    // A bound that is there and EMPTY is a key (the least there is), and
+    // is not "no bound": the two are told apart on the wire.
+    let from_least = ScanPage {
+        after: Some(Vec::new()),
+        ..ScanPage::first(2)
+    };
+    let packed = bytes(SCAN_PAGE_AFTER_LEAST);
+    assert_eq!(hex(&psio::to_pssz(&from_least)), hex(&packed));
+    assert_eq!(psio::from_pssz::<ScanPage>(&packed).unwrap(), from_least);
+    let packed = bytes(SCAN_PAGE_FIRST);
+    assert_eq!(hex(&psio::to_pssz(&ScanPage::first(2))), hex(&packed));
+    assert_eq!(
+        psio::from_pssz::<ScanPage>(&packed).unwrap(),
+        ScanPage::first(2)
+    );
+}
+
+/// 4 bytes of fixed part, said in 2 (the two members that are none, and
+/// last, are not written): where `first` is, where `after` is; then 2, and
+/// the key behind the byte that says it is there.
+const SCAN_PAGE_AFTER: &str = "0400 0400 0800 02000000 01 00000007";
+/// All four members: `first` is none (nothing where it would be), `after`
+/// is none (the one byte 0), `last` is 3, `before` is the one byte ff.
+const SCAN_PAGE_BEFORE: &str = "0800 0800 0800 0900 0d00 00 03000000 01 ff";
+const SCAN_PAGE_FIRST: &str = "0200 0200 02000000";
+/// After the EMPTY key: the byte that says a key is there, and no key
+/// bytes behind it.
+const SCAN_PAGE_AFTER_LEAST: &str = "0400 0400 0800 02000000 01";
+
+fn two_rows() -> ScanConnection {
+    ScanConnection {
+        edges: vec![
+            ScanEdge {
+                node: vec![0xa1, 0xa2],
+                cursor: vec![0, 0, 0, 8],
+            },
+            ScanEdge {
+                node: vec![0xb1],
+                cursor: vec![0, 0, 0, 9],
+            },
+        ],
+        page_info: ScanPageInfo {
+            has_next_page: true,
+            has_previous_page: false,
+            start_cursor: Some(vec![0, 0, 0, 8]),
+            end_cursor: Some(vec![0, 0, 0, 9]),
+        },
+        block: 0x0102_0304,
+    }
+}
+
+/// A page whose one row is under the empty key.
+fn the_least_row() -> ScanConnection {
+    ScanConnection {
+        edges: vec![ScanEdge {
+            node: vec![0xc1],
+            cursor: Vec::new(),
+        }],
+        page_info: ScanPageInfo {
+            has_next_page: true,
+            has_previous_page: false,
+            start_cursor: Some(Vec::new()),
+            end_cursor: Some(Vec::new()),
+        },
+        block: 0,
+    }
+}
+
+/// THE FAULT THIS CATCHES: a page answered with its members in another
+/// order, a row's bytes and its key changed about, or a page of no rows
+/// that reads as a page whose row is under the empty key.
+#[test]
+fn a_scans_answer_packs_as_the_rows_with_their_keys_then_where_the_page_stands() {
+    let packed = bytes(SCAN_CONNECTION);
+    assert_eq!(hex(&psio::to_pssz(&two_rows())), hex(&packed));
+    assert_eq!(
+        psio::from_pssz::<ScanConnection>(&packed).unwrap(),
+        two_rows()
+    );
+    // 12 bytes of fixed part: where the rows begin, where the page's
+    // standing begins, the block.
+    assert_eq!(packed[..4], 12u32.to_le_bytes());
+    assert_eq!(packed[12..16], [4, 3, 2, 1]);
+    // A row is its bytes and then its key, each whole.
+    assert_eq!(
+        hex(&psio::to_pssz(&two_rows().edges[0])),
+        hex(&bytes(SCAN_EDGE))
+    );
+    // The standing: the two flags, then the keys of the two ends, each
+    // behind the byte that says it is there.
+    assert_eq!(
+        hex(&psio::to_pssz(&two_rows().page_info)),
+        hex(&bytes(SCAN_PAGE_INFO))
+    );
+
+    // NO ROWS: the two ends are none, and nothing is written for them.
+    let none = ScanConnection::default();
+    assert_eq!(none.page_info.start_cursor, None);
+    assert_eq!(none.page_info.end_cursor, None);
+    let packed = bytes(SCAN_CONNECTION_NO_ROWS);
+    assert_eq!(hex(&psio::to_pssz(&none)), hex(&packed));
+    assert_eq!(psio::from_pssz::<ScanConnection>(&packed).unwrap(), none);
+    assert_eq!(
+        hex(&psio::to_pssz(&none.page_info)),
+        hex(&bytes(SCAN_PAGE_INFO_NO_ROWS))
+    );
+
+    // THE EMPTY KEY'S ROW: its ends are there and empty, and are not the
+    // bytes of "no rows".
+    let least = the_least_row();
+    let packed = bytes(SCAN_PAGE_INFO_LEAST);
+    assert_eq!(hex(&psio::to_pssz(&least.page_info)), hex(&packed));
+    assert_eq!(
+        psio::from_pssz::<ScanPageInfo>(&packed).unwrap(),
+        least.page_info
+    );
+    assert_ne!(packed, bytes(SCAN_PAGE_INFO_NO_ROWS));
+    assert_eq!(
+        psio::from_pssz::<ScanConnection>(&psio::to_pssz(&least)).unwrap(),
+        least
+    );
+}
+
+/// The fixed part (12: the rows at 12, the standing at 55, the block);
+/// the two rows, each found by where it begins among them (8 and 26); the
+/// standing.
+const SCAN_CONNECTION: &str = "0c000000 0c000000 37000000 04030201 \
+     08000000 1a000000 \
+     08000000 08000000 0a000000 a1a2 00000008 \
+     08000000 08000000 09000000 b1 00000009 \
+     0600 01 00 0600 0b00 01 00000008 01 00000009";
+const SCAN_EDGE: &str = "08000000 08000000 0a000000 a1a2 00000008";
+/// 6 bytes of fixed part, said in 2: the two flags, where the first key
+/// is, where the last key is; then each key behind its byte.
+const SCAN_PAGE_INFO: &str = "0600 01 00 0600 0b00 01 00000008 01 00000009";
+/// The two flags and nothing else: the ends are none, and are left out.
+const SCAN_PAGE_INFO_NO_ROWS: &str = "0200 00 00";
+const SCAN_PAGE_INFO_LEAST: &str = "0600 01 00 0600 0700 01 01";
+const SCAN_CONNECTION_NO_ROWS: &str = "0c000000 0c000000 0c000000 00000000 0200 00 00";
+
+/// THE FAULT THIS CATCHES: a persistent table still read by the call that
+/// is gone (no host answers it: every page of every persistent table would
+/// fail), or read with a cursor that is not the key.
+#[test]
+fn a_persistent_table_is_read_by_table_scan_with_the_keys_as_bytes() {
+    start();
+    let after = Page::after(2, cursor_of(&key(7)));
+    let asked = ask(1, "kept", psio::to_pssz(&(after,)));
+    assert_eq!(
+        (asked.to.as_str(), asked.method.as_str()),
+        (HOST, "table_scan")
+    );
+    // The body, whole: the table's name and the scan, as these bytes.
+    assert_eq!(hex(&asked.body), hex(&bytes(TABLE_SCAN_ARGS)));
+    let args: broker::api::args::table_scan = psio::from_pssz(&asked.body).unwrap();
+    assert_eq!(args.table, "Kept");
+    assert_eq!(
+        args.page,
+        ScanPage {
+            first: Some(2),
+            after: Some(key(7)),
+            last: None,
+            before: None,
+        }
+    );
+
+    // The host answers the rows with their keys.
+    let rows = [Kept { id: 8, count: 80 }, Kept { id: 9, count: 90 }];
+    let answer = ScanConnection {
+        edges: rows
+            .iter()
+            .map(|row| ScanEdge {
+                node: psio::to_pssz(row),
+                cursor: key(row.id),
+            })
+            .collect(),
+        page_info: ScanPageInfo {
+            has_next_page: true,
+            has_previous_page: true,
+            start_cursor: Some(key(8)),
+            end_cursor: Some(key(9)),
+        },
+        block: 0,
+    };
+    host::reply(__dispatcher, asked.request, OK, psio::to_pssz(&answer));
+    let reply = one(host::sent());
+    assert_eq!(reply.method, OK);
+    let page: Connection<Kept> = psio::from_pssz(&reply.body).unwrap();
+    assert_eq!(page.nodes().cloned().collect::<Vec<_>>(), rows);
+    // What the plugin's own caller pages on by is each row's key, as the
+    // cursor a `Page` takes: the next page is asked from the last of them.
+    assert_eq!(
+        page.edges
+            .iter()
+            .map(|e| e.cursor.as_str())
+            .collect::<Vec<_>>(),
+        ["00000008", "00000009"]
+    );
+    assert_eq!(
+        (
+            page.page_info.start_cursor.as_str(),
+            page.page_info.end_cursor.as_str()
+        ),
+        ("00000008", "00000009")
+    );
+    assert!(page.page_info.has_next_page && page.page_info.has_previous_page);
+
+    // Backwards: `before` is the key, and `after` is none.
+    let before = Page::before(5, page.page_info.start_cursor.clone());
+    let asked = ask(2, "kept", psio::to_pssz(&(before,)));
+    let args: broker::api::args::table_scan = psio::from_pssz(&asked.body).unwrap();
+    assert_eq!(
+        args.page,
+        ScanPage {
+            first: None,
+            after: None,
+            last: Some(5),
+            before: Some(key(8)),
+        }
+    );
+    // A page of no rows: its ends are none, and as text they are empty.
+    host::reply(
+        __dispatcher,
+        asked.request,
+        OK,
+        psio::to_pssz(&ScanConnection::default()),
+    );
+    let page: Connection<Kept> = psio::from_pssz(&one(host::sent()).body).unwrap();
+    assert!(page.edges.is_empty());
+    assert_eq!(
+        (
+            page.page_info.start_cursor.as_str(),
+            page.page_info.end_cursor.as_str()
+        ),
+        ("", "")
+    );
+}
+
+/// The table's name (`Kept`), then the scan as it packs alone
+/// (`SCAN_PAGE_AFTER`).
+const TABLE_SCAN_ARGS: &str = "08000000 08000000 0c000000 4b657074 \
+     0400 0400 0800 02000000 01 00000007";
+
+/// THE FAULT THIS CATCHES: text that is no cursor sent to the host as some
+/// key or other, so that a page of the wrong rows comes back with nothing
+/// to say so; a second text taken for a key that has one already (upper
+/// case); the empty text taken for a cursor at all.
+#[test]
+fn a_cursor_that_is_no_keys_hex_fails_before_the_host_is_asked() {
+    start();
+    for cursor in ["zz", "abc", "0g", "0A", "FF", ""] {
+        for page in [Page::after(2, cursor), Page::before(2, cursor)] {
+            let said = refused(ask(1, "kept", psio::to_pssz(&(page,))));
+            assert_eq!(said, "not a cursor", "{cursor:?}");
+        }
+    }
+    // The lower-case text of the same key is a cursor.
+    let asked = ask(2, "kept", psio::to_pssz(&(Page::after(2, "0a"),)));
+    assert_eq!(asked.method, "table_scan");
+    // And a page with no size, as before.
+    let said = refused(ask(3, "kept", psio::to_pssz(&(Page::default(),))));
+    assert_eq!(said, "a page needs a size: `first` or `last`");
+}
+
+fn store(keys: &[&[u8]]) -> Store {
+    let mut store = Store::default();
+    let writes: Vec<Write> = keys
+        .iter()
+        .map(|key| Write {
+            table: "t".to_string(),
+            key: key.to_vec(),
+            value: Some(vec![key.len() as u8]),
+            check: false,
+            expect: None,
+        })
+        .collect();
+    assert!(store.apply(&writes));
+    store
+}
+
+fn keys(page: &ScanConnection) -> Vec<Vec<u8>> {
+    page.edges.iter().map(|e| e.cursor.clone()).collect()
+}
+
+/// THE FAULT THIS CATCHES: a bound taken as inclusive (a row shown twice,
+/// at the end of one page and the start of the next), an empty key taken
+/// for no bound (the first row never passed), a page that says no more
+/// rows follow when they do, or a scan whose bounds are the wrong way
+/// round stopping the host that answers it.
+#[test]
+fn a_store_is_scanned_between_two_keys_that_are_both_left_out() {
+    // The empty key is a row like any other, and the least.
+    let rows: [&[u8]; 5] = [b"", b"a", b"b", b"b\0", b"c"];
+    let store = store(&rows);
+    let scan = |page: ScanPage| store.scan("t", &page).unwrap();
+
+    let first = scan(ScanPage::first(2));
+    assert_eq!(keys(&first), [b"".to_vec(), b"a".to_vec()]);
+    assert!(first.page_info.has_next_page && !first.page_info.has_previous_page);
+    assert_eq!(first.page_info.start_cursor, Some(b"".to_vec()));
+    assert_eq!(first.page_info.end_cursor, Some(b"a".to_vec()));
+    // A row carries its bytes, not its key's.
+    assert_eq!(first.edges[1].node, [1]);
+
+    // After a key: that row is left out, and the rows before it are told.
+    let next = scan(ScanPage {
+        after: Some(b"a".to_vec()),
+        ..ScanPage::first(2)
+    });
+    assert_eq!(keys(&next), [b"b".to_vec(), b"b\0".to_vec()]);
+    assert!(next.page_info.has_next_page && next.page_info.has_previous_page);
+
+    // After the EMPTY key: the empty key's row is passed. With no bound it
+    // is the first row.
+    let after_least = scan(ScanPage {
+        after: Some(Vec::new()),
+        ..ScanPage::first(1)
+    });
+    assert_eq!(keys(&after_least), [b"a".to_vec()]);
+    assert!(after_least.page_info.has_previous_page);
+    // Before the EMPTY key there is nothing, whatever the table holds.
+    let before_least = scan(ScanPage {
+        before: Some(Vec::new()),
+        ..ScanPage::last(2)
+    });
+    assert!(before_least.edges.is_empty());
+    assert_eq!(before_least.page_info.end_cursor, None);
+    assert!(before_least.page_info.has_next_page && !before_least.page_info.has_previous_page);
+
+    // From the back, before a key: that row is left out too.
+    let last = scan(ScanPage {
+        before: Some(b"c".to_vec()),
+        ..ScanPage::last(2)
+    });
+    assert_eq!(keys(&last), [b"b".to_vec(), b"b\0".to_vec()]);
+    assert!(last.page_info.has_next_page && last.page_info.has_previous_page);
+    let whole_back = scan(ScanPage::last(10));
+    assert_eq!(keys(&whole_back).len(), 5);
+    assert!(!whole_back.page_info.has_next_page && !whole_back.page_info.has_previous_page);
+
+    // Between two keys, both left out; and nothing between a key and itself.
+    let between = scan(ScanPage {
+        after: Some(b"a".to_vec()),
+        before: Some(b"c".to_vec()),
+        ..ScanPage::first(10)
+    });
+    assert_eq!(keys(&between), [b"b".to_vec(), b"b\0".to_vec()]);
+    let none = scan(ScanPage {
+        after: Some(b"b".to_vec()),
+        before: Some(b"b".to_vec()),
+        ..ScanPage::first(10)
+    });
+    assert_eq!(none, ScanConnection::default());
+    // THE BOUNDS THE WRONG WAY ROUND (`after` above `before`): no rows, in
+    // either direction, and the host that answers is not stopped by it.
+    // Both flags are false, though rows lie on both sides.
+    for size in [ScanPage::first(2), ScanPage::last(2)] {
+        let crossed = scan(ScanPage {
+            after: Some(b"b\0".to_vec()),
+            before: Some(b"a".to_vec()),
+            ..size
+        });
+        assert_eq!(crossed, ScanConnection::default());
+    }
+
+    // A page of NO SIZE that is asked for by saying 0: no rows, and what
+    // follows is told.
+    let nothing = scan(ScanPage::first(0));
+    assert!(nothing.edges.is_empty());
+    assert!(nothing.page_info.has_next_page);
+    // More than a page holds is a page's most: here, all there is.
+    let most = scan(ScanPage::first(1000));
+    assert_eq!(keys(&most).len(), 5);
+    assert!(!most.page_info.has_next_page);
+    let many: Vec<Vec<u8>> = (0..150u16).map(|i| i.to_be_bytes().to_vec()).collect();
+    let many: Vec<&[u8]> = many.iter().map(Vec::as_slice).collect();
+    let big = self::store(&many);
+    for size in [ScanPage::first(1000), ScanPage::last(1000)] {
+        let page = big.scan("t", &size).unwrap();
+        assert_eq!(page.edges.len(), MAX_PAGE as usize);
+    }
+
+    // A table nobody wrote is an empty page, and a scan with no size, or
+    // with both, is refused.
+    assert_eq!(
+        store.scan("other", &ScanPage::first(3)).unwrap(),
+        ScanConnection::default()
+    );
+    assert!(store.scan("t", &ScanPage::default()).is_err());
+    assert!(store
+        .scan(
+            "t",
+            &ScanPage {
+                last: Some(1),
+                ..ScanPage::first(1)
+            }
+        )
+        .is_err());
+
+    // The page a `Page` asks for is the same rows, with each key as its
+    // hex: the one windowing serves both.
+    let by_text = ScanPage::try_from(&Page::after(2, cursor_of(b"a"))).unwrap();
+    assert_eq!(scan(by_text), next);
+    let as_text = next.into_connection();
+    assert_eq!(
+        as_text
+            .edges
+            .iter()
+            .map(|e| e.cursor.as_str())
+            .collect::<Vec<_>>(),
+        ["62", "6200"]
+    );
+    assert_eq!(as_text.page_info.end_cursor, "6200");
+}
+
+/// THE FAULT THIS CATCHES (the bytes form): a page of no rows whose end is
+/// written as EMPTY BYTES. A reader that pages on "after the end" would
+/// then ask after the empty key, and the row under it is never seen.
+#[test]
+fn a_page_of_no_rows_has_no_ends_so_the_empty_keys_row_is_not_passed_by() {
+    let rows: [&[u8]; 2] = [b"", b"a"];
+    let store = store(&rows);
+    let nothing = store.scan("t", &ScanPage::first(0)).unwrap();
+    assert!(nothing.edges.is_empty());
+    assert!(nothing.page_info.has_next_page);
+    assert_eq!(
+        (
+            &nothing.page_info.start_cursor,
+            &nothing.page_info.end_cursor
+        ),
+        (&None, &None),
+        "a page with no rows has no ends"
+    );
+    // Paging on from that end is paging on from no bound: the empty key's
+    // row is the first one answered.
+    let on = store
+        .scan(
+            "t",
+            &ScanPage {
+                after: nothing.page_info.end_cursor.clone(),
+                ..ScanPage::first(1)
+            },
+        )
+        .unwrap();
+    assert_eq!(keys(&on), [b"".to_vec()]);
+    // Its end IS there, and is the empty key: the next page passes it.
+    assert_eq!(on.page_info.end_cursor, Some(Vec::new()));
+    let last = store
+        .scan(
+            "t",
+            &ScanPage {
+                after: on.page_info.end_cursor.clone(),
+                ..ScanPage::first(1)
+            },
+        )
+        .unwrap();
+    assert_eq!(keys(&last), [b"a".to_vec()]);
+    assert!(!last.page_info.has_next_page);
+}
+
+/// A played host's answer to the scan the plugin asked: from `store`,
+/// whatever table the plugin named.
+fn answer_from(store: &Store, asked: &Envelope) -> ScanConnection {
+    assert_eq!(
+        (asked.to.as_str(), asked.method.as_str()),
+        (HOST, "table_scan")
+    );
+    let args: broker::api::args::table_scan = psio::from_pssz(&asked.body).unwrap();
+    let page = store.scan("t", &args.page).unwrap();
+    host::reply(__dispatcher, asked.request, OK, psio::to_pssz(&page));
+    page
+}
+
+/// A store whose table has a row under the EMPTY key and one under `7`,
+/// each a packed `Kept`.
+fn with_the_least_row() -> Store {
+    let mut store = Store::default();
+    let row = |key: Vec<u8>, id: u32| Write {
+        table: "t".to_string(),
+        key,
+        value: Some(psio::to_pssz(&Kept { id, count: 1 })),
+        check: false,
+        expect: None,
+    };
+    assert!(store.apply(&[row(Vec::new(), 0), row(key(7), 7)]));
+    store
+}
+
+/// THE FAULT THIS CATCHES (the text form): the empty text read back as "no
+/// cursor". The empty key's row has the empty text for its cursor, so a
+/// plugin that pages on after it would be answered the same row again.
+#[test]
+fn text_never_names_the_empty_key_so_its_row_is_not_answered_twice() {
+    start();
+    let store = with_the_least_row();
+    let asked = ask(1, "kept", psio::to_pssz(&(Page::first(1),)));
+    answer_from(&store, &asked);
+    let page: Connection<Kept> = psio::from_pssz(&one(host::sent()).body).unwrap();
+    assert_eq!(page.nodes().map(|row| row.id).collect::<Vec<_>>(), [0]);
+    assert!(page.page_info.has_next_page);
+    // Its cursor is the empty text: text has no name for the empty key.
+    assert_eq!(page.page_info.end_cursor, "");
+    // Paging on after it is REFUSED; the same row does not come again.
+    let on = Page::after(1, page.page_info.end_cursor.clone());
+    let said = refused(ask(2, "kept", psio::to_pssz(&(on,))));
+    assert_eq!(said, "not a cursor");
+
+    // BY KEYS the same table is paged through, each row once.
+    let asked = ask(3, "kept_by_keys", psio::to_pssz(&(ScanPage::first(1),)));
+    answer_from(&store, &asked);
+    let first: ScanConnection = psio::from_pssz(&one(host::sent()).body).unwrap();
+    assert_eq!(keys(&first), [Vec::<u8>::new()]);
+    assert_eq!(first.page_info.end_cursor, Some(Vec::new()));
+    let on = ScanPage {
+        after: first.page_info.end_cursor.clone(),
+        ..ScanPage::first(1)
+    };
+    let asked = ask(4, "kept_by_keys", psio::to_pssz(&(on,)));
+    answer_from(&store, &asked);
+    let second: ScanConnection = psio::from_pssz(&one(host::sent()).body).unwrap();
+    assert_eq!(keys(&second), [key(7)]);
+    assert!(!second.page_info.has_next_page);
+}
+
+/// THE FAULT THIS CATCHES: a table read by keys through text after all
+/// (the bounds made hex on the way), or the rows unpacked and packed again
+/// on the way back: what the host is asked is the page as it was given,
+/// and what the caller is handed is what the host answered.
+#[test]
+fn a_table_is_scanned_by_keys_and_hands_back_the_rows_as_bytes() {
+    start();
+    let page = ScanPage {
+        after: Some(key(7)),
+        before: Some(key(10)),
+        ..ScanPage::first(2)
+    };
+    let asked = ask(1, "kept_by_keys", psio::to_pssz(&(page.clone(),)));
+    assert_eq!(
+        (asked.to.as_str(), asked.method.as_str()),
+        (HOST, "table_scan")
+    );
+    let args: broker::api::args::table_scan = psio::from_pssz(&asked.body).unwrap();
+    assert_eq!((args.table.as_str(), &args.page), ("Kept", &page));
+
+    let rows = [Kept { id: 8, count: 80 }, Kept { id: 9, count: 90 }];
+    let answer = ScanConnection {
+        edges: rows
+            .iter()
+            .map(|row| ScanEdge {
+                node: psio::to_pssz(row),
+                cursor: key(row.id),
+            })
+            .collect(),
+        page_info: ScanPageInfo {
+            has_next_page: false,
+            has_previous_page: true,
+            start_cursor: Some(key(8)),
+            end_cursor: Some(key(9)),
+        },
+        block: 41,
+    };
+    host::reply(__dispatcher, asked.request, OK, psio::to_pssz(&answer));
+    let reply = one(host::sent());
+    assert_eq!(reply.method, OK);
+    assert_eq!(hex(&reply.body), hex(&psio::to_pssz(&answer)));
+    let handed: ScanConnection = psio::from_pssz(&reply.body).unwrap();
+    assert_eq!(
+        psio::from_pssz::<Kept>(&handed.edges[1].node).unwrap(),
+        rows[1]
+    );
+
+    // A transient table is read the same way, and asks nobody.
+    host::request(
+        __dispatcher,
+        "test/view",
+        2,
+        "hold",
+        psio::to_pssz(&("b".to_string(),)),
+    );
+    host::request(
+        __dispatcher,
+        "test/view",
+        3,
+        "hold",
+        psio::to_pssz(&("a".to_string(),)),
+    );
+    host::sent();
+    let reply = ask(4, "held_by_keys", psio::to_pssz(&(ScanPage::last(1),)));
+    assert_eq!(
+        (reply.to.as_str(), reply.method.as_str()),
+        ("test/view", OK)
+    );
+    let held: ScanConnection = psio::from_pssz(&reply.body).unwrap();
+    assert_eq!(keys(&held), [psio::to_key(&"b".to_string())]);
+    assert!(held.page_info.has_previous_page && !held.page_info.has_next_page);
+    assert_eq!(
+        psio::from_pssz::<Held>(&held.edges[0].node).unwrap().name,
+        "b"
+    );
+}
+
+/// THE FAULT THIS CATCHES: a host that answers more rows than were asked
+/// for (how much a module holds would be the host's to decide), a row
+/// that is not the table's, or bytes that are no page: each handed on to
+/// the plugin's caller as if it were the page.
+#[test]
+fn an_answer_of_too_many_rows_or_of_rows_that_are_not_the_tables_is_refused() {
+    let rows = [Kept { id: 8, count: 80 }, Kept { id: 9, count: 90 }];
+    let two = ScanConnection {
+        edges: rows
+            .iter()
+            .map(|row| ScanEdge {
+                node: psio::to_pssz(row),
+                cursor: key(row.id),
+            })
+            .collect(),
+        page_info: ScanPageInfo {
+            has_next_page: false,
+            has_previous_page: false,
+            start_cursor: Some(key(8)),
+            end_cursor: Some(key(9)),
+        },
+        block: 0,
+    };
+    let mut not_a_row = two.clone();
+    not_a_row.edges[1].node = vec![1];
+
+    let calls = [
+        ("kept", psio::to_pssz(&(Page::first(1),))),
+        ("kept_by_keys", psio::to_pssz(&(ScanPage::first(1),))),
+        ("kept", psio::to_pssz(&(Page::last(1),))),
+    ];
+    for (method, body) in calls {
+        start();
+        // Two rows where one was asked for.
+        let asked = ask(1, method, body);
+        assert_eq!(asked.method, "table_scan");
+        host::reply(__dispatcher, asked.request, OK, psio::to_pssz(&two));
+        assert_eq!(
+            refused(one(host::sent())),
+            "table scan exceeded the requested page size",
+            "{method}"
+        );
+    }
+    for method in ["kept", "kept_by_keys"] {
+        start();
+        let two_asked = |number: u64| {
+            let body = if method == "kept" {
+                psio::to_pssz(&(Page::first(2),))
+            } else {
+                psio::to_pssz(&(ScanPage::first(2),))
+            };
+            ask(number, method, body)
+        };
+        // As many as were asked for: taken.
+        let asked = two_asked(1);
+        host::reply(__dispatcher, asked.request, OK, psio::to_pssz(&two));
+        assert_eq!(one(host::sent()).method, OK, "{method}");
+        // A row that does not unpack as the table's row: the page is
+        // refused whole.
+        let asked = two_asked(2);
+        host::reply(__dispatcher, asked.request, OK, psio::to_pssz(&not_a_row));
+        let said = refused(one(host::sent()));
+        assert!(said.starts_with("pssz"), "{method}: {said}");
+        // Bytes that are no page at all.
+        let asked = two_asked(3);
+        host::reply(__dispatcher, asked.request, OK, vec![0, 1]);
+        let said = refused(one(host::sent()));
+        assert!(said.starts_with("pssz"), "{method}: {said}");
+    }
+}
+
+/// The longest name whose key is a key's most bytes, and that key.
+fn longest_name() -> (String, Vec<u8>) {
+    let name = (1..=MAX_KEY)
+        .map(|length| "n".repeat(length))
+        .find(|name| psio::to_key(name).len() == MAX_KEY)
+        .expect("a text whose key is exactly the most bytes");
+    let key = psio::to_key(&name);
+    (name, key)
+}
+
+const KEY_TOO_LONG: &str = "a table's key is at most 1024 bytes";
+
+/// THE FAULT THIS CATCHES: a key's bound taken off one of the types a key
+/// is a member of, or put at another figure than `MAX_KEY`: a host that
+/// unpacks a page, a row or a write would hold a key of any length.
+#[test]
+fn a_key_is_at_most_1024_bytes_wherever_one_is_handed_over() {
+    assert_eq!(key_out_of_bounds(&[]), None);
+    assert_eq!(key_out_of_bounds(&vec![7; MAX_KEY]), None);
+    let said = key_out_of_bounds(&vec![7; MAX_KEY + 1]).expect("one byte too many");
+    assert_eq!(said, KEY_TOO_LONG);
+    // The words say the constant's figure.
+    assert!(said.contains(&format!("at most {MAX_KEY} bytes")), "{said}");
+
+    /// A record with a key of `length` bytes is written (by the write
+    /// that looks) and read back at the most, and one byte over is packed
+    /// by the plain write, refused by every reader, and refused by the
+    /// write that looks.
+    fn held<T>(what: &str, with_key: impl Fn(Vec<u8>) -> T)
+    where
+        T: psio::pssz::PsszPack<psio::Pssz>
+            + psio::pssz::PsszUnpack<psio::Pssz>
+            + PartialEq
+            + std::fmt::Debug,
+    {
+        let most = with_key(vec![7; MAX_KEY]);
+        let packed = psio::try_to_pssz(&most).unwrap_or_else(|why| panic!("{what}: {why}"));
+        assert_eq!(packed, psio::to_pssz(&most), "{what}");
+        assert_eq!(psio::from_pssz::<T>(&packed).unwrap(), most, "{what}");
+        let over = with_key(vec![7; MAX_KEY + 1]);
+        let packed = psio::to_pssz(&over);
+        let why = psio::from_pssz::<T>(&packed).expect_err(what).to_string();
+        assert_eq!(why, "pssz: BoundedList overflow", "{what}");
+        assert!(psio::try_to_pssz(&over).is_err(), "{what}");
+    }
+    held("a scan's `after`", |key| ScanPage {
+        after: Some(key),
+        ..ScanPage::first(1)
+    });
+    held("a scan's `before`", |key| ScanPage {
+        before: Some(key),
+        ..ScanPage::last(1)
+    });
+    held("a row's key", |key| ScanEdge {
+        node: vec![1],
+        cursor: key,
+    });
+    held("a page's first key", |key| ScanPageInfo {
+        start_cursor: Some(key),
+        ..ScanPageInfo::default()
+    });
+    held("a page's last key", |key| ScanPageInfo {
+        start_cursor: Some(vec![1]),
+        end_cursor: Some(key),
+        ..ScanPageInfo::default()
+    });
+    held("a write's key", |key| Write {
+        table: "t".to_string(),
+        key,
+        value: Some(vec![1]),
+        check: false,
+        expect: None,
+    });
+    // And inside what crosses: a whole answer, and the bodies of the two
+    // calls that carry a key in a record.
+    let scan_body = |key: Vec<u8>| {
+        psio::to_pssz(&broker::api::args::table_scan {
+            table: "t".to_string(),
+            page: ScanPage {
+                after: Some(key),
+                ..ScanPage::first(1)
+            },
+        })
+    };
+    let apply_body = |key: Vec<u8>| {
+        psio::to_pssz(&broker::api::args::table_apply {
+            writes: vec![Write {
+                table: "t".to_string(),
+                key,
+                value: None,
+                check: false,
+                expect: None,
+            }],
+        })
+    };
+    let most = vec![7; MAX_KEY];
+    let over = vec![7; MAX_KEY + 1];
+    assert!(psio::from_pssz::<broker::api::args::table_scan>(&scan_body(most.clone())).is_ok());
+    assert!(psio::from_pssz::<broker::api::args::table_apply>(&apply_body(most)).is_ok());
+    let why = psio::from_pssz::<broker::api::args::table_scan>(&scan_body(over.clone()))
+        .err()
+        .expect("a scan after a key too long");
+    assert_eq!(why.to_string(), "pssz: BoundedList overflow");
+    let why = psio::from_pssz::<broker::api::args::table_apply>(&apply_body(over))
+        .err()
+        .expect("a write under a key too long");
+    assert_eq!(why.to_string(), "pssz: BoundedList overflow");
+    held("a scan's answer", |key| ScanConnection {
+        edges: vec![ScanEdge {
+            node: vec![1],
+            cursor: key,
+        }],
+        ..ScanConnection::default()
+    });
+
+    // A store that is handed a scan with a longer bound refuses it in the
+    // rule's words, as a table does before it asks.
+    let rows: [&[u8]; 1] = [b"a"];
+    let store = store(&rows);
+    for page in [
+        ScanPage {
+            after: Some(vec![7; MAX_KEY + 1]),
+            ..ScanPage::first(1)
+        },
+        ScanPage {
+            before: Some(vec![7; MAX_KEY + 1]),
+            ..ScanPage::last(1)
+        },
+    ] {
+        assert_eq!(page.out_of_bounds(), Some(KEY_TOO_LONG));
+        let said = store.scan("t", &page).expect_err("a bound too long");
+        assert_eq!(said.to_string(), KEY_TOO_LONG);
+    }
+    let at_most = ScanPage {
+        after: Some(vec![7; MAX_KEY]),
+        before: Some(vec![8; MAX_KEY]),
+        ..ScanPage::first(1)
+    };
+    assert_eq!(at_most.out_of_bounds(), None);
+    assert!(store.scan("t", &at_most).is_ok());
+}
+
+/// THE FAULT THIS CATCHES: a get, a put, an erase or a scan that sends a
+/// key of any length to the host (which then holds it, or refuses it in
+/// words of its own), or a group of writes sent with one such key in it.
+#[test]
+fn a_longer_key_fails_before_anything_is_sent() {
+    let (name, most) = longest_name();
+    let long = format!("{name}n");
+    assert_eq!(most.len(), MAX_KEY);
+    assert_eq!(psio::to_key(&long).len(), MAX_KEY + 1);
+    let text = |name: &str| psio::to_pssz(&(name.to_string(),));
+
+    // AT THE MOST the host is asked, with the key whole.
+    start();
+    let asked = ask(1, "named", text(&name));
+    assert_eq!(
+        (asked.to.as_str(), asked.method.as_str()),
+        (HOST, "table_get")
+    );
+    let args: broker::api::args::table_get = psio::from_pssz(&asked.body).unwrap();
+    assert_eq!(args.key, most);
+    assert_eq!(key_out_of_bounds(&args.key), None);
+    let asked = ask(2, "name", text(&name));
+    assert_eq!(asked.method, "table_apply");
+    let args: broker::api::args::table_apply = psio::from_pssz(&asked.body).unwrap();
+    assert_eq!(args.writes[0].key, most);
+    let asked = ask(3, "unname", text(&name));
+    assert_eq!(asked.method, "table_apply");
+    let asked = ask(4, "named_after", text(&name));
+    assert_eq!(asked.method, "table_scan");
+    let args: broker::api::args::table_scan = psio::from_pssz(&asked.body).unwrap();
+    assert_eq!(args.page.after, Some(most.clone()));
+    let asked = ask(5, "named_before", text(&name));
+    assert_eq!(asked.method, "table_scan");
+    let args: broker::api::args::table_scan = psio::from_pssz(&asked.body).unwrap();
+    assert_eq!(args.page.before, Some(most.clone()));
+
+    // ONE BYTE MORE: the one message is the refusal to the caller.
+    start();
+    let over = psio::to_key(&long);
+    let calls = [
+        ("named", text(&long)),
+        ("name", text(&long)),
+        ("unname", text(&long)),
+        ("named_after", text(&long)),
+        ("named_before", text(&long)),
+        // A group with one such key in it, whichever it is: none is sent.
+        ("name_both", psio::to_pssz(&(long.clone(), "a".to_string()))),
+        ("name_both", psio::to_pssz(&("a".to_string(), long.clone()))),
+        // By text cursors too: the hex of a key that is too long.
+        ("kept", psio::to_pssz(&(Page::after(1, cursor_of(&over)),))),
+        ("kept", psio::to_pssz(&(Page::before(1, cursor_of(&over)),))),
+        // A table in the module's own memory is held to the same rule.
+        ("hold", text(&long)),
+        ("held_after", text(&long)),
+    ];
+    for (at, (method, body)) in calls.into_iter().enumerate() {
+        let said = refused(ask(10 + at as u64, method, body));
+        assert_eq!(said, KEY_TOO_LONG, "{method}");
+    }
+    // Nothing was kept in memory by the refused put: the next row put is
+    // the table's only one. (A put that is taken also tells the host that
+    // the module's state changed: the answer is found among the two.)
+    host::request(__dispatcher, "test/view", 30, "hold", text("a"));
+    let sent = host::sent();
+    let reply = sent
+        .iter()
+        .find(|message| message.to == "test/view")
+        .expect("the answer to the put");
+    assert_eq!(psio::from_pssz::<u32>(&reply.body).unwrap(), 1);
+
+    // A scan that a plugin's own CALLER hands it never reaches the table
+    // with a longer key: the type refuses it where it is unpacked.
+    let handed = psio::to_pssz(&(ScanPage {
+        after: Some(over),
+        ..ScanPage::first(1)
+    },));
+    let said = refused(ask(31, "kept_by_keys", handed));
+    assert!(said.ends_with("pssz: BoundedList overflow"), "{said}");
+}
+
+// ---------------------------------------------------------------------
+// The file every side reads
+
+fn quoted(text: &str) -> String {
+    format!("\"{text}\"")
+}
+
+fn number_or_null(number: Option<u32>) -> String {
+    number.map_or("null".to_string(), |n| quoted(&n.to_string()))
+}
+
+fn bytes_or_null(bytes: &Option<Vec<u8>>) -> String {
+    bytes
+        .as_ref()
+        .map_or("null".to_string(), |b| quoted(&hex(b)))
+}
+
+/// The scans the file holds, each with what a store says of it (`None`:
+/// it is answered; else the fixed words it is refused in).
+fn pages() -> Vec<(&'static str, ScanPage, Option<&'static str>)> {
+    let after = |n: u32, key: Vec<u8>| ScanPage {
+        after: Some(key),
+        ..ScanPage::first(n)
+    };
+    let before = |n: u32, key: Vec<u8>| ScanPage {
+        before: Some(key),
+        ..ScanPage::last(n)
+    };
+    vec![
+        ("first-two-no-bound", ScanPage::first(2), None),
+        ("first-two-after-a-key", after(2, vec![0, 0, 0, 7]), None),
+        ("last-three-before-a-key", before(3, vec![0xff]), None),
+        ("first-two-after-the-empty-key", after(2, Vec::new()), None),
+        ("last-two-before-the-empty-key", before(2, Vec::new()), None),
+        (
+            "between-two-keys",
+            ScanPage {
+                before: Some(b"c".to_vec()),
+                ..after(MAX_PAGE, b"a".to_vec())
+            },
+            None,
+        ),
+        ("first-none", ScanPage::first(0), None),
+        (
+            "more-than-a-page-holds",
+            ScanPage::last(1000),
+            None, // answered: at most 100 rows
+        ),
+        (
+            "after-a-key-of-the-most-bytes",
+            after(1, vec![0x6b; MAX_KEY]),
+            None,
+        ),
+        (
+            "no-size",
+            ScanPage::default(),
+            Some("a page needs a size: `first` or `last`"),
+        ),
+        (
+            "both-sizes",
+            ScanPage {
+                last: Some(1),
+                ..ScanPage::first(1)
+            },
+            Some("a page is `first` (+ `after`) or `last` (+ `before`), not both"),
+        ),
+        (
+            "after-a-key-one-byte-too-long",
+            after(1, vec![0x6b; MAX_KEY + 1]),
+            Some(KEY_TOO_LONG),
+        ),
+        (
+            "before-a-key-one-byte-too-long",
+            before(1, vec![0x6b; MAX_KEY + 1]),
+            Some(KEY_TOO_LONG),
+        ),
+    ]
+}
+
+/// The answers the file holds.
+fn connections() -> Vec<(&'static str, ScanConnection)> {
+    let both_sides = ScanConnection {
+        edges: vec![ScanEdge {
+            node: psio::to_pssz(&Kept { id: 8, count: 80 }),
+            cursor: key(8),
+        }],
+        page_info: ScanPageInfo {
+            has_next_page: true,
+            has_previous_page: true,
+            start_cursor: Some(key(8)),
+            end_cursor: Some(key(8)),
+        },
+        block: 0,
+    };
+    vec![
+        ("two-rows", two_rows()),
+        ("no-rows", ScanConnection::default()),
+        (
+            "no-rows-and-rows-after",
+            ScanConnection {
+                page_info: ScanPageInfo {
+                    has_next_page: true,
+                    ..ScanPageInfo::default()
+                },
+                ..ScanConnection::default()
+            },
+        ),
+        ("the-empty-keys-row", the_least_row()),
+        ("one-row-with-rows-on-both-sides", both_sides),
+    ]
+}
+
+const ABOUT: &str = "The packed forms of a table read a page at a time by keys (psibase_client_plugin::page::ScanPage, ScanConnection; the host call table_scan). Every number is decimal digits in a string; every byte string is lower-case hex, and the empty string is the EMPTY byte string, which is a key like any other; null is none. bounds: the most bytes of a key (a bound of a scan, the key of a row, an end of a page, the key of a get or of a write) and the most rows of a page, whatever size is asked. pages: one ScanPage each (first, after, last, before; both bounds are left out of what is answered), as it packs alone (packed), and refused: null where a store answers it, else the fixed words it is refused in. A reader that unpacks by the types is refused a key that is too long before any words of this file: at the unpack. call: the whole body of table_scan for the table named, with the page named. connections: one ScanConnection each (the rows as bytes with their keys, whether rows lie after and before, the keys of the two ends, which are null where the page has no rows, and the block), as it packs (packed). WRITTEN BY rust/psibase_client_plugin/tests/table_scan.rs (UPDATE_VECTORS=1), which holds this file to its own cases; for the hosts' tests to read.";
+
+/// The whole file, as this crate's cases make it.
+fn file() -> String {
+    let mut out = String::from("{\n");
+    out += &format!(" \"about\": {},\n", quoted(ABOUT));
+    out += &format!(
+        " \"bounds\": {{\"maxKey\": {}, \"maxPage\": {}}},\n",
+        quoted(&MAX_KEY.to_string()),
+        quoted(&MAX_PAGE.to_string())
+    );
+    out += " \"pages\": [\n";
+    let rows: Vec<String> = pages()
+        .iter()
+        .map(|(name, page, refused)| {
+            format!(
+                "  {{\"name\": {}, \"first\": {}, \"after\": {}, \"last\": {}, \"before\": {}, \"packed\": {}, \"refused\": {}}}",
+                quoted(name),
+                number_or_null(page.first),
+                bytes_or_null(&page.after),
+                number_or_null(page.last),
+                bytes_or_null(&page.before),
+                quoted(&hex(&psio::to_pssz(page))),
+                refused.map_or("null".to_string(), quoted)
+            )
+        })
+        .collect();
+    out += &rows.join(",\n");
+    out += "\n ],\n";
+    let all = pages();
+    let (name, page, _) = &all[1];
+    out += &format!(
+        " \"call\": {{\"table\": \"Kept\", \"page\": {}, \"body\": {}}},\n",
+        quoted(name),
+        quoted(&hex(&psio::to_pssz(&broker::api::args::table_scan {
+            table: "Kept".to_string(),
+            page: page.clone(),
+        })))
+    );
+    out += " \"connections\": [\n";
+    let rows: Vec<String> = connections()
+        .iter()
+        .map(|(name, page)| {
+            let edges: Vec<String> = page
+                .edges
+                .iter()
+                .map(|edge| {
+                    format!(
+                        "{{\"node\": {}, \"cursor\": {}}}",
+                        quoted(&hex(&edge.node)),
+                        quoted(&hex(&edge.cursor))
+                    )
+                })
+                .collect();
+            format!(
+                "  {{\"name\": {}, \"edges\": [{}], \"hasNextPage\": {}, \"hasPreviousPage\": {}, \"startCursor\": {}, \"endCursor\": {}, \"block\": {}, \"packed\": {}}}",
+                quoted(name),
+                edges.join(", "),
+                page.page_info.has_next_page,
+                page.page_info.has_previous_page,
+                bytes_or_null(&page.page_info.start_cursor),
+                bytes_or_null(&page.page_info.end_cursor),
+                quoted(&page.block.to_string()),
+                quoted(&hex(&psio::to_pssz(page)))
+            )
+        })
+        .collect();
+    out += &rows.join(",\n");
+    out += "\n ]\n}\n";
+    out
+}
+
+const PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/packed-scan.json");
+
+/// THE FILE IS WHAT THIS CRATE PACKS, AND WHAT IT REFUSES: a change to a
+/// member of a scan's records, to a bound or to a refusal's words changes
+/// the file's text and fails here until the file is written again on
+/// purpose; every other side's test then reads the new bytes.
+///
+/// The cases are held to the code first: each page that is answered is
+/// read back from its bytes and answered by a store, each refused one is
+/// refused by a store in exactly the file's words, and the cases whose
+/// bytes are written out above are those bytes.
+#[test]
+fn the_scan_vectors_every_side_reads_are_these_bytes() {
+    let rows: [&[u8]; 3] = [b"", b"a", b"b"];
+    let store = store(&rows);
+    for (name, page, refused) in pages() {
+        let said = store.scan("t", &page).map_err(|why| why.to_string());
+        match refused {
+            None => {
+                assert!(said.is_ok(), "{name}: {said:?}");
+                let packed = psio::try_to_pssz(&page).expect(name);
+                assert_eq!(psio::from_pssz::<ScanPage>(&packed).unwrap(), page);
+            }
+            Some(words) => assert_eq!(said, Err(words.to_string()), "{name}"),
+        }
+    }
+    let packed_page = |name: &str| {
+        let (_, page, _) = pages()
+            .into_iter()
+            .find(|(n, _, _)| *n == name)
+            .expect("a page of that name");
+        hex(&psio::to_pssz(&page))
+    };
+    for (name, written_out) in [
+        ("first-two-no-bound", SCAN_PAGE_FIRST),
+        ("first-two-after-a-key", SCAN_PAGE_AFTER),
+        ("last-three-before-a-key", SCAN_PAGE_BEFORE),
+        ("first-two-after-the-empty-key", SCAN_PAGE_AFTER_LEAST),
+    ] {
+        assert_eq!(packed_page(name), hex(&bytes(written_out)), "{name}");
+    }
+    for (name, page) in connections() {
+        let packed = psio::try_to_pssz(&page).expect(name);
+        assert_eq!(psio::from_pssz::<ScanConnection>(&packed).unwrap(), page);
+        let written_out = match name {
+            "two-rows" => SCAN_CONNECTION,
+            "no-rows" => SCAN_CONNECTION_NO_ROWS,
+            _ => continue,
+        };
+        assert_eq!(hex(&packed), hex(&bytes(written_out)), "{name}");
+    }
+
+    let now = file();
+    assert!(now.contains(&format!("\"body\": \"{}\"", hex(&bytes(TABLE_SCAN_ARGS)))));
+    if std::env::var("UPDATE_VECTORS").is_ok() {
+        std::fs::write(PATH, &now).unwrap();
+    }
+    assert_eq!(
+        std::fs::read_to_string(PATH).unwrap_or_default(),
+        now,
+        "run once with UPDATE_VECTORS=1 if the change is meant"
+    );
+}

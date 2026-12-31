@@ -5,7 +5,7 @@
 use crate::call::{Call, Remote, Stream, Streaming};
 use crate::envelope::HOST;
 use crate::names::{AccountNumber, MethodNumber};
-use crate::page::{Connection, Page};
+use crate::page::{ScanConnection, ScanPage};
 use crate::store::Write;
 use crate::Result;
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
@@ -143,6 +143,14 @@ pub struct Update {
 ///
 /// Packed, `service` is the trailing optional: an action of the plugin's
 /// own service is the method's 8 bytes and the arguments, nothing more.
+///
+/// ANOTHER SENDER AND PROOFS ARE NEVER MEMBERS OF THIS RECORD. An action
+/// sent as somebody other than the signed-in user is handed over by a call
+/// of its own, whose arguments are the sender, the action and its proofs:
+/// a host that does not know the call answers "no such method", which is a
+/// refusal. A member is not: NO TRAILING MEMBER IS ADDED TO THIS RECORD
+/// LATER, because a host built before it would skip the member it does not
+/// know and sign the action as the signed-in person.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Action {
     pub method: MethodNumber,
@@ -150,6 +158,53 @@ pub struct Action {
     /// None: the plugin's own service. Some: a service this plugin's app
     /// is the front of.
     pub service: Option<AccountNumber>,
+}
+
+/// The most actions of one transaction, stated ONCE for this crate and for
+/// whoever is built on it: what a list handed to `submit`, `tx_add` and
+/// their kin comes to at most in one transaction, and the most a sign-in
+/// service is asked about ([`crate::signin::Sending`], whose list is held
+/// to it wherever one is unpacked).
+pub const MAX_ACTIONS: usize = 64;
+
+/// AN ACTION AS NUMBERS AND BYTES, wherever one crosses a module's boundary
+/// that is not being added to a transaction: one an app stored and its
+/// owning app is to show, one of a transaction a sign-in service is asked
+/// about ([`crate::signin::Sending`]). All four members are said: an
+/// [`Action`] leaves its service and its sender to the broker, and a
+/// stored one has nobody to fill them in.
+///
+/// NO NAME TRAVELS, and no address: the service and the sender are their
+/// accounts' numbers, the method the 8 bytes the chain calls it by, the
+/// data the arguments as the service packs them. Whoever is handed one
+/// reads `data` by its own service's types and by nothing else.
+///
+/// [`show`] hands a list of them to the host and [`shown`] hands one to the
+/// app that owns it.
+///
+/// It can be read IN PLACE (`psio::PsszView`): a host counts a show's
+/// actions and looks at each one's three numbers on the bytes that came,
+/// before it copies any arguments.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    psio::PsszView,
+    ToPsszSchema,
+    JsonText,
+)]
+pub struct Stored {
+    /// The service the action is of.
+    pub service: AccountNumber,
+    pub method: MethodNumber,
+    /// The method's packed arguments.
+    pub data: Vec<u8>,
+    /// The account the action is sent as.
+    pub sender: AccountNumber,
 }
 
 /// What became of a transaction that was applied.
@@ -289,6 +344,117 @@ pub fn evidence_out_of_bounds(evidence: &[Evidence]) -> Option<String> {
     None
 }
 
+/// The most accounts one request lends ([`crate::Envelope::lends`]).
+pub const MAX_LENT: usize = 8;
+
+/// Why a list of lent accounts is out of bounds, in words; `None`: within
+/// them. A list is 1 to [`MAX_LENT`] different numbers, none of them 0: an
+/// empty list is not "nothing lent" (that is said by saying no list), and
+/// no account has the number 0. The one statement of the rule, for a
+/// module before it sends and for the broker when it takes the envelope.
+pub fn lent_out_of_bounds(accounts: &[AccountNumber]) -> Option<&'static str> {
+    if accounts.is_empty() {
+        return Some("a request that lends names at least one account: nothing lent is said by saying no list");
+    }
+    if accounts.len() > MAX_LENT {
+        // The words say MAX_LENT's figure a second time; a test holds the
+        // two together (tests/contract_shapes.rs).
+        return Some("a request lends at most 8 accounts");
+    }
+    if accounts.iter().any(|account| account.value == 0) {
+        return Some("a lent account is an account's number: 0 is no account's");
+    }
+    if accounts
+        .iter()
+        .enumerate()
+        .any(|(at, account)| accounts[..at].contains(account))
+    {
+        return Some("a request lends an account once: the list names one twice");
+    }
+    None
+}
+
+/// The most stored actions one [`show`] holds.
+pub const MAX_SHOWN: usize = 16;
+
+/// The most bytes the BODY of one [`show`] is, PACKED: what crosses from
+/// the plugin to the host, which is the list with each action's four
+/// members and their places, and not the arguments (`data`) alone. A host
+/// holds a show to it by the length of what came, before it unpacks
+/// anything ([`show_too_long`]).
+///
+/// ONE ITEM HAS NO SMALLER BOUND OF ITS OWN. A stored action is shown
+/// whatever it is (a stored `setCode` carries a whole program), so one
+/// item may be as long as an action in a transaction may be, and the
+/// chain gives an action no figure of its own: it holds the whole
+/// transaction, with its proofs, to its `maxBlockSize`, which a chain
+/// sets (4 MiB where it says nothing) and which is never over 8 MiB. That
+/// ceiling is this figure: no chain takes an action longer than it. What
+/// a particular chain takes is less, and is its host's to know.
+pub const MAX_SHOWN_BYTES: usize = 8 << 20;
+
+/// Why a show's body of `packed` bytes is too long, in fixed words;
+/// `None`: it is within [`MAX_SHOWN_BYTES`]. For a host, on the length of
+/// the body that came, BEFORE it unpacks any of it; a list it has
+/// unpacked, or one a module is about to send, is held by
+/// [`stored_out_of_bounds`], which says the same words.
+pub fn show_too_long(packed: usize) -> Option<&'static str> {
+    // The words say MAX_SHOWN_BYTES's figure a second time; a test holds
+    // the two together (tests/show.rs).
+    (packed > MAX_SHOWN_BYTES).then_some("the stored actions of one show are at most 8 MiB packed")
+}
+
+/// The length of the body of [`show`] for this list, as it packs: psio
+/// counts it, nothing is packed.
+fn show_body_len(stored: &[Stored]) -> usize {
+    psio::pssz::PsszPack::<psio::Pssz>::pssz_size(&(stored,))
+}
+
+/// Why a list of stored actions is out of a show's bounds, in fixed
+/// words; `None`: within them. At most [`MAX_SHOWN`] actions (none is a
+/// show of nothing); each with a service, a method and a sender that are
+/// not 0 (no account and no method has that number); the body they pack
+/// to at most [`MAX_SHOWN_BYTES`] ([`show_too_long`]). Outside them the
+/// WHOLE show is refused.
+///
+/// THE ONE STATEMENT OF THE RULE. [`show`] holds a list to it before
+/// anything is sent, and A HOST MUST CHECK BY IT TOO when it takes a
+/// show: a module need not be built on this crate, and one that is can
+/// send any body.
+///
+/// A 0 REFUSES THE WHOLE SHOW; the record is not listed beside the
+/// others. That fails closed, on purpose: a record with a service, a
+/// method or a sender of 0 is nobody's, no app can show what it is, and a
+/// show that leaves out part of what was stored is one nobody should
+/// decide by, since what a person cannot see they do not sign. (The rule
+/// that an item over a bound is LISTED in the host's words and does not
+/// refuse the rest is about an item's SIZE, where a chain takes less than
+/// this crate's ceiling. It is the host's rule, and is not here.)
+pub fn stored_out_of_bounds(stored: &[Stored]) -> Option<&'static str> {
+    if stored.len() > MAX_SHOWN {
+        // The words say MAX_SHOWN's figure a second time; a test holds
+        // the two together (tests/show.rs).
+        return Some("a show holds at most 16 stored actions");
+    }
+    let mut arguments = 0usize;
+    for item in stored {
+        if item.service.value == 0 {
+            return Some("a stored action's service is an account's number: 0 is no account's");
+        }
+        if item.method.value == 0 {
+            return Some("a stored action's method is a method's number: 0 is no method's");
+        }
+        if item.sender.value == 0 {
+            return Some("a stored action's sender is an account's number: 0 is no account's");
+        }
+        arguments = arguments.saturating_add(item.data.len());
+    }
+    // A body is longer than the arguments in it. Looking at their sum
+    // first (which saturates) keeps the exact length below a sum of at
+    // most 8 MiB and a few hundred bytes: it cannot wrap on any target.
+    show_too_long(arguments).or_else(|| show_too_long(show_body_len(stored)))
+}
+
 /// A question for the user, shown by the client and never by a view.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Question {
@@ -381,8 +547,28 @@ crate::interface! {
         fn dismiss(request: String);
         /// See [`dismiss_to`]. A host without it answers "no such method".
         fn dismiss_to(request: String, asker: String, back: String);
+        /// See [`show`]. A host without it answers "no such method".
+        fn show(stored: Vec<Stored>);
+        /// See [`shown`]. A host without it answers "no such method".
+        fn shown() -> Stored;
+        /// A row of one of the calling module's persistent tables. THE
+        /// KEY HAS NO TYPE THAT BOUNDS IT (it is an argument by itself):
+        /// a host MUST CALL [`crate::page::key_out_of_bounds`] on it and
+        /// refuse in its words. Use [`crate::Table::get`], which does
+        /// before it sends.
         fn table_get(table: String, key: Vec<u8>) -> Option<Vec<u8>>;
-        fn table_range(table: String, page: Page) -> Connection<Vec<u8>>;
+        /// A page of one of the calling module's persistent tables, in
+        /// key order: the rows after the key `after` or before the key
+        /// `before` (each exclusive), each with its key as its cursor.
+        /// KEYS ARE BYTES both ways: no cursor is text. (It replaced
+        /// `table_range`, whose cursors were text: one way to read a
+        /// table.) A key is at most [`crate::page::MAX_KEY`] bytes, held
+        /// on the types both ways. Use [`crate::Table::scan`], or
+        /// [`crate::Table::range`] for text cursors.
+        fn table_scan(table: String, page: ScanPage) -> ScanConnection;
+        /// Writes of the calling module's persistent tables, applied
+        /// together or not at all. Each key is at most
+        /// [`crate::page::MAX_KEY`] bytes, held on [`Write`].
         fn table_apply(writes: Vec<Write>) -> bool;
         // ---- the user's own files (see [`pick_files`]); a host without
         // them answers "no such method" ----
@@ -1603,6 +1789,55 @@ pub fn dismiss_to(
 pub fn dismiss(request: impl Into<String>) -> Call<()> {
     proxy().dismiss(request.into())
 }
+
+/// THE OWNING APP SHOWS A STORED ACTION. An app that keeps other apps'
+/// actions for later (a shared account's proposal) cannot say what one of
+/// them does: only the app whose service the action is of can. So the
+/// plugin of the page that lists them hands them to the host, and under
+/// that page, where the page cannot draw, each action's own app shows
+/// what it is.
+///
+/// For the plugin of the ASKING page, in a call that page made. It names
+/// NO APP: the client finds each action's app from the action's service
+/// number. A show replaces the one the same page made before, and a show
+/// of nothing shows nothing. The bounds are [`stored_out_of_bounds`]:
+/// outside them the whole show FAILS HERE, in those words, and nothing is
+/// sent. (The host must check too, and that function's doc says why.)
+///
+/// The answer is that the show was taken. Nothing of what an app then
+/// drew comes back, and no word passes from a show to the page that
+/// asked for it. An app that does not show its actions is named by the
+/// client, which says no more of the action than that.
+pub async fn show(stored: Vec<Stored>) -> Result<()> {
+    if let Some(words) = stored_out_of_bounds(&stored) {
+        return Err(crate::Error::new(words));
+    }
+    proxy().show(stored).await
+}
+
+/// THE STORED ACTION THIS APP IS TO SHOW: the owning app's side of
+/// [`show`]. It takes nothing, so there is nothing to guess: the client
+/// answers by the call it is asked in, which is one the app's own show
+/// page (`/show.html`) or view ([`crate::term::view::Show`]) made, and it
+/// answers only the plugin of the app that owns the action's service.
+/// Anywhere else it fails.
+///
+/// The plugin reads `data` by its own service's types and answers its
+/// page a record of its own, from the method [`SHOW_STORED`].
+///
+/// A CALL THAT SHOWS ONLY READS. Under it the client refuses, to this
+/// plugin and to every plugin it calls: a transaction, a presentation, a
+/// question, another show, the person's keys, an outside host, work in
+/// the background and the file chooser.
+pub fn shown() -> Call<Stored> {
+    proxy().shown()
+}
+
+/// The method an app's plugin has if the app shows its stored actions:
+/// it takes nothing, calls [`shown`], and answers the app's own show page
+/// a record of the app's own. That a plugin has it is how the client
+/// knows the app shows: nothing else is asked.
+pub const SHOW_STORED: &str = "show_stored";
 
 /// Asks the user; a person takes as long as they take.
 ///
