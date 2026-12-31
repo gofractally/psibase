@@ -603,9 +603,12 @@ TEST_CASE("http-server: a signed-in sub-account of a long name is told the name 
    CHECK(whoami(direct) == told(name));
 }
 
-// NO ANSWER OF THE QUERY ENDS FOR A ROW THAT IS NOT THERE (RAccounts.cpp,
-// the note above `primaryOf`). The rows of this case are put without the
-// service, which writes none of them now:
+// NO ANSWER OF THE QUERY ENDS FOR A MISSING ROW THAT A NAME IS MADE FROM
+// (RAccounts.cpp, the note above `primaryOf`): the row of a sub-account's
+// primary, and the row of an auth service. No more is held here: a key of
+// the index of names with no row of its own still ends a page, and this
+// case makes none. Its rows are put without the service, which writes
+// none of them now:
 //
 // - `qsuba` has an auth service whose number is made from a hash and has
 //   no row, and `qsubd` one that is a sub-account whose primary has no row;

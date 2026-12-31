@@ -39,9 +39,9 @@ namespace SystemService
 
    namespace
    {
-      // NO ANSWER OF THIS SERVICE ENDS FOR A ROW THAT IS NOT THERE. Two
-      // rows a name is made from can be missing, and one such row would
-      // otherwise end every list and page it is in, for whoever asks:
+      // NO ANSWER ENDS FOR A MISSING ROW THAT A NAME IS MADE FROM. There
+      // are two such rows, and a missing one would otherwise end every
+      // list and page its account is in, for whoever asks:
       //
       // - the row of a sub-account's PRIMARY. The accounts service makes
       //   no sub-account without it and takes no row away, so no row it
@@ -50,6 +50,10 @@ namespace SystemService
       //   from a hash. The accounts service asks for that row before it
       //   takes an auth service; a row written before it asked can name
       //   one that has none.
+      //
+      // That is said of those two rows and of no other. A key of the index
+      // of names that has no row of its own, or another name than its
+      // primary's row holds, still ends the page (`NameIndex::row`).
       //
       // Where a name cannot be made, an account asked for BY NAME or by
       // number is not found (`lookup`, `accountNames`), and a list that
