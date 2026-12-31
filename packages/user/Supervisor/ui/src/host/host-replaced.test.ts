@@ -254,6 +254,29 @@ const turn = (h: Made, n: number, sub: number) => {
     return true;
 };
 
+/**
+ * The record of `app` as the host holds it (host.ts `failedSubs`): its count, how many of its row were short-lived,
+ * when it was last made (ms after `since`), and whether a moment has passed its calls on. "none": there is none.
+ */
+const record = (h: Made, since: number, app = APP) => {
+    const kept = (h.host as unknown as { failedSubs: Map<string, { count: number; at: number; passed?: true; short: number }> }).failedSubs.get(app);
+    return kept ? { count: kept.count, short: kept.short, at: kept.at - since, passed: kept.passed === true } : "none";
+};
+/** The calls that are held now (host.ts `held`), by their numbers. */
+const held = (h: Made) => [...(h.host as unknown as { held: Map<number, unknown> }).held.keys()];
+/**
+ * What the plugin's call `id` was told so far, in order: the text of each answer; of A NOTICE, WHICH HAS NO
+ * ANSWER (a head told to one that is followed), the block it is of, as `{ notice }`; and the words of a failure.
+ */
+const answersOf = (h: Made, id: number) =>
+    h.replies
+        .filter((r) => r.id === id)
+        .map((r) => {
+            if (r.method !== "next") return r.value;
+            const told = r.value as { block: number; answer: string | null };
+            return told.answer === null ? { notice: told.block } : new TextDecoder().decode(fromHex(told.answer));
+        });
+
 describe("a plugin lets go of a subscription as soon as it was answered", () => {
     it("and asks a DIFFERENT query: the node is asked for it at once, and the page is shown its answer, with no action of the person and no timer", async () => {
         const h = made();
@@ -412,16 +435,6 @@ describe("a subscription that came to nothing and that its plugin did not let go
 // REACH THE NODE: its query cannot be made ready (the host has a compiler here), or it is held.
 describe("what ends an app's record of subscriptions that came to nothing", () => {
     const DAY = 24 * 60 * 60_000;
-    /**
-     * The record of `app` as the host holds it (host.ts `failedSubs`): its count, how many of its row were short-lived,
-     * when it was last made (ms after `since`), and whether a moment has passed its calls on. "none": there is none.
-     */
-    const record = (h: Made, since: number, app = APP) => {
-        const kept = (h.host as unknown as { failedSubs: Map<string, { count: number; at: number; passed?: true; short: number }> }).failedSubs.get(app);
-        return kept ? { count: kept.count, short: kept.short, at: kept.at - since, passed: kept.passed === true } : "none";
-    };
-    /** The calls that are held now (host.ts `held`), by their numbers. */
-    const held = (h: Made) => [...(h.host as unknown as { held: Map<number, unknown> }).held.keys()];
     /**
      * A page of the app is open, and its plugin follows the list (`list`: that call; subscription 1): answered, and
      * it STANDS for more than the kept time. Then ANOTHER query of the app's COMES TO NOTHING: it cannot be made
@@ -678,18 +691,6 @@ describe("what ends an app's record of subscriptions that came to nothing", () =
     // ASKED and WHAT THE PLUGIN'S CALLS WERE ANSWERED.
     const THIRD = ask("{ markets mine: orders first: market }");
     const REPLACED = "host: replaced by a newer subscription";
-    /**
-     * What the plugin's call `id` was told so far, in order: the text of each answer; of A NOTICE, WHICH HAS NO
-     * ANSWER (a head told to one that is followed), the block it is of, as `{ notice }`; and the words of a failure.
-     */
-    const answersOf = (h: Made, id: number) =>
-        h.replies
-            .filter((r) => r.id === id)
-            .map((r) => {
-                if (r.method !== "next") return r.value;
-                const told = r.value as { block: number; answer: string | null };
-                return told.answer === null ? { notice: told.block } : new TextDecoder().decode(fromHex(told.answer));
-            });
     /**
      * The plugin follows the head (`heads`; subscription 1). Its list (2) is answered and let go of at once: THE
      * RECORD, count 1 and a row of 1, made at `at`. `holds`: it asks the list again at once, which is held (`same`).
@@ -951,5 +952,58 @@ describe("what ends an app's record of subscriptions that came to nothing", () =
         const again = h.call("subscribe", WIDER);
         await turns();
         expect([read, record(h, at), h.asked(), held(h), answersOf(h, again)]).toEqual([1, { count: 1, short: 2, at: 1000, passed: false }, [2, 3], [again], []]);
+    });
+});
+
+// A SUBSCRIBE WHOSE QUERY IS BEING MADE READY (host.ts `readying`): GraphQL text, for a host that has a compiler, is
+// made ready before anything is sent, which takes a turn or more. The call is open meanwhile, and its plugin may let
+// go of it. WHEN THE MAKING READY SETTLES FOR A CALL ITS PLUGIN LET GO OF, NOTHING MORE IS DONE FOR IT: where it
+// failed, nothing is counted and no record is made (nobody waits for that query); where it succeeded, nothing is sent
+// to the node and nothing is followed (it would be followed with nobody to hear it, and nothing would stop it). One
+// whose plugin still waits is failed and counted, or sent and followed, as ever.
+describe("a subscribe whose query is being made ready when its plugin lets go of it", () => {
+    /** The subscriptions the host follows now (host.ts `subs`), by their numbers. */
+    const followed = (h: Made) => [...(h.host as unknown as { subs: Map<number, unknown> }).subs.keys()];
+    /** The subscribe calls whose query is being made ready now (host.ts `readying`). */
+    const readying = (h: Made) => [...(h.host as unknown as { readying: Set<number> }).readying];
+    /** A page of the app is open and its plugin follows the head (subscription 1): the socket is up, so what is sent is sent at once. */
+    const headUp = async (h: Made) => {
+        await h.page();
+        h.call("subscribe", { request: { content_type: "application/x-psibase-head", body: "" } });
+        await h.up();
+    };
+
+    it.each([
+        [
+            "ITS PLUGIN LET GO OF IT meanwhile: nothing is counted and no record is made, the call is answered nothing, and another query asked next is made ready and asked of the node at once",
+            true,
+        ],
+        ["its plugin still waits: it is counted, the call is failed in the compiler's words, and another query asked next is held, neither made ready nor asked of the node", false],
+    ] as const)("THE MAKING READY FAILS, and %s", async (_what, letsGo) => {
+        const h = made({ compiler: true });
+        await headUp(h);
+        const at = h.clock();
+        const call = h.call("subscribe", ask(UNREADY));
+        const making = readying(h);
+        if (letsGo) h.dropped(call);
+        await turns();
+        const next = h.call("subscribe", LIST);
+        await turns();
+        expect([making, readying(h), record(h, at), answersOf(h, call), held(h), h.compiled, h.asked()]).toEqual(
+            letsGo ? [[call], [], "none", [], [], [UNREADY, "{ markets }"], [3]] : [[call], [], { count: 1, short: 0, at: 0, passed: false }, ["refused: the query could not be made ready"], [next], [UNREADY], []],
+        );
+    });
+
+    it.each([
+        ["ITS PLUGIN LET GO OF IT meanwhile: the node is sent nothing, and nothing but the head is followed", true],
+        ["its plugin still waits: the node is sent its query, and it is followed", false],
+    ] as const)("THE MAKING READY SUCCEEDS, and %s", async (_what, letsGo) => {
+        const h = made({ compiler: true });
+        await headUp(h);
+        const call = h.call("subscribe", LIST);
+        const making = readying(h);
+        if (letsGo) h.dropped(call);
+        await turns();
+        expect([making, readying(h), h.compiled, h.asked(), followed(h)]).toEqual(letsGo ? [[call], [], ["{ markets }"], [], [1]] : [[call], [], ["{ markets }"], [2], [1, 2]]);
     });
 });

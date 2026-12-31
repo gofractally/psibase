@@ -787,6 +787,15 @@ export class ClientHost {
      * is followed until then: `saysHeld`.
      */
     private passedOn = new Map<number, string>();
+    /**
+     * THE SUBSCRIBE CALLS WHOSE QUERY IS BEING MADE READY (`subscribe`: GraphQL text, compiled for a service that
+     * takes pql, which takes a turn or more): a call is here from where the compiler is asked until that settles, or
+     * until its plugin lets go of it (`cancelled`). Such a call is in neither `held` nor `subs`, and in `passedOn`
+     * only where a moment passed it on: this is what says, when the making ready settles, whether its plugin still
+     * waits for it. FOR ONE THAT IS NO LONGER HERE NOTHING MORE IS DONE: it is not sent to the node and not
+     * followed, and where the making ready failed nothing is counted and no record is made.
+     */
+    private readying = new Set<number>();
     /** The apps whose pages were last told that a subscription of theirs is held (`saysHeld`). */
     private saidHeld = new Set<string>();
     /** How deep in `process` this host is: what `saysHeld` tells is told when the turn is over, once. */
@@ -1930,9 +1939,11 @@ export class ClientHost {
         // plugin dropped stayed open on the node's socket, and nothing counted it: `letGo`.)
         if (call.method === "cancelled") {
             // (One that is HELD was not asked for, and now never is: `due`. One that was passed on and is not answered
-            // is waited for no more. What that changes for the app's pages is told when this turn is over: `saysHeld`.)
+            // is waited for no more. What that changes for the app's pages is told when this turn is over: `saysHeld`.
+            // One whose query is being made ready is not sent when that is done, and not counted where it fails.)
             this.held.delete(id);
             this.passedOn.delete(id);
+            this.readying.delete(id);
             for (const [sub, entry] of this.subs)
                 if (entry.call === id) {
                     this.subs.delete(sub);
@@ -3461,22 +3472,28 @@ export class ClientHost {
             // made ready) is failed at once, and a plugin that keeps its subscription up subscribes
             // again at once: not held, that was a loop with a request in it, as fast as the browser
             // could turn (seen 2026-12-10: pql.ts, `ask`).
-            return this.due(call, asks, () => void pql.compile(call.app, text).then(
-                (made) => {
-                    if (this.ended) return;
-                    if (made) {
-                        compiled = made;
-                        query = made.body;
-                        const pql = door(PQL)!;
-                        queryDoor = { target: pql.path, contentType: pql.contentType ?? PQL };
-                    }
-                    start();
-                },
-                (error) => {
-                    this.subFailed(call.app);
-                    this.fail(call.id, error instanceof Error ? error.message : String(error));
-                },
-            ));
+            // (A CALL ITS PLUGIN LETS GO OF WHILE ITS QUERY IS MADE READY is waited for by nobody: `readying`. When the
+            // making ready settles, nothing more is done for it: it is not sent, and its failure is not counted.)
+            return this.due(call, asks, () => {
+                this.readying.add(call.id);
+                void pql.compile(call.app, text).then(
+                    (made) => {
+                        if (!this.readying.delete(call.id) || this.ended) return;
+                        if (made) {
+                            compiled = made;
+                            query = made.body;
+                            const pql = door(PQL)!;
+                            queryDoor = { target: pql.path, contentType: pql.contentType ?? PQL };
+                        }
+                        start();
+                    },
+                    (error) => {
+                        if (!this.readying.delete(call.id)) return;
+                        this.subFailed(call.app);
+                        this.fail(call.id, error instanceof Error ? error.message : String(error));
+                    },
+                );
+            });
         }
         start();
     }
