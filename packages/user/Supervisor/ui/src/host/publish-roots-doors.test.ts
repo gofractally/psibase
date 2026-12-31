@@ -12,7 +12,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { recordRequest } from "../auth-record";
 import type { AppKeyRequest, AppKeySaid } from "./app-keys";
 import { fakeIndexedDb, fakeKeyRange } from "./idb-fake";
-import { ACCOUNT_MARK, MARKS_TABLE, OTHER_PASSKEY, PENDING, PUBLISHED, Publications, REMOVED, ROOTS_MARK_KEY, accountFailedKey, markBytes, markKey, removedMark, rootsFailedKey } from "./publications";
+import { ACCOUNT_MARK, MARKS_TABLE, MAX_ACTIONS, OTHER_PASSKEY, PENDING, PUBLISHED, Publications, REMOVED, ROOTS_MARK_KEY, accountFailedKey, markBytes, markKey, removedMark, rootsFailedKey } from "./publications";
 import { rootsDoors } from "./publish-roots-doors";
 import { HOST_OWN_APP, HOST_TABLES_DB, HOST_TABLES_ROWS } from "./storage-keys";
 import { MAX_PAGE, type TableStore, createTableStore, indexedDbBackend } from "./tables";
@@ -400,28 +400,33 @@ describe("the device's marks of published keys (`hold`, `release`, `held`, `othe
         ]);
     });
 
-    it("THE SILENCE IS OF THAT ONE CASE: another failure of a transaction's publication is said (`failed`), once; with that said, a transaction whose marks cannot be read says nothing, and the next one that carries a row says that one rides", async () => {
+    it("THE SILENCE IS OF AN UNREAD MARK, NOT OF EVERY FAILURE: with another reason said before it (no room), a transaction whose marks cannot be read says nothing, neither `failed` nor that one waits or rides; another failure of a transaction's publication is said (`failed`), once; and the next transaction that carries a row says that one rides", async () => {
         const d = device();
         const store = d.store("alice");
         const WORDS = "the tables of this test could not be read";
         let unread = false;
         const h = hostOver({ get: (...read) => (unread ? Promise.reject(new Error(WORDS)) : store.get(...read)), apply: (...write) => store.apply(...write) });
-        // A FAILURE THAT IS NO MARK'S READ: the directory holds for the account a key this vault does not make, and
-        // the host's own telling of that fails. (A vault that does not answer is not such a failure: it is said in
-        // the vault's own word.)
+        // A REASON THAT IS NOT `failed`, SAID FIRST: a transaction that has no room for another action.
+        const full = [(await h.publications.suffix("shop", MAX_ACTIONS, true)).actions, [...h.waited]];
+        // THEN THE MARKS CANNOT BE READ: nothing is said, neither that one waits nor that one rides. (A reason is
+        // said once and not again while it stands: said as `failed` here, it would be another than the one said
+        // before, and would be said. After `failed` it could not be told from silence.)
+        unread = true;
+        const silent = [await h.added("shop"), [...h.waited], [...h.unadded]];
+        // A FAILURE THAT IS NO MARK'S READ IS SAID, once: the directory holds for the account a key this vault does
+        // not make, and the host's own telling of that fails. (A vault that does not answer is not such a failure:
+        // it is said in the vault's own word.)
+        unread = false;
         h.world.firstContact = hexOf(another(FIRST));
         h.world.other = "the host could not tell it";
-        const failed = [await h.added("shop"), [...h.waited], [...h.unadded], await h.added("shop"), [...h.waited]];
-        // THEN THE MARKS CANNOT BE READ: nothing is said, neither that one waits nor that one rides.
-        unread = true;
-        const silent = [await h.added("shop"), [...h.waited]];
-        // READ AGAIN, the app asks and its row rides. THAT is said, once: what was said before had been left as it was.
-        unread = false;
+        const failed = [await h.added("shop"), [...h.waited], h.unadded.slice(1), await h.added("shop"), [...h.waited]];
+        // The app asks and its row rides. THAT is said, once.
         const rides = [await h.publications.asked("shop", KEY_PLAIN), await h.added("shop"), [...h.waited], await h.added("shop"), [...h.waited]];
-        expect([failed, silent, rides]).toEqual([
-            [[], ["failed shop"], ["publication: nothing added (the host could not tell it)"], [], ["failed shop"]],
-            [[], ["failed shop"]],
-            [PENDING, [PUBLISH_APP_KEY_METHOD], ["failed shop", " shop"], [], ["failed shop", " shop"]],
+        expect([full, silent, failed, rides]).toEqual([
+            [[], ["no-room shop"]],
+            [[], ["no-room shop"], [unreadLine(WORDS)]],
+            [[], ["no-room shop", "failed shop"], ["publication: nothing added (the host could not tell it)"], [], ["no-room shop", "failed shop"]],
+            [PENDING, [PUBLISH_APP_KEY_METHOD], ["no-room shop", "failed shop", " shop"], [], ["no-room shop", "failed shop", " shop"]],
         ]);
     });
 
