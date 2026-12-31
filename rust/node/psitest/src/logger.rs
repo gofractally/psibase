@@ -8,7 +8,8 @@
 //!
 //! A record made while a host function works on a chain carries the chain's
 //! name as `Host` and the time of the block being built as `TimeStamp`
-//! (`BOOST_LOG_SCOPED_THREAD_TAG` in the C++): [`ChainScope`].
+//! (`BOOST_LOG_SCOPED_THREAD_TAG` in the C++): the scopes of `psitest-chain`'s
+//! logger.
 
 use psinode_config::log::config::Config;
 use psinode_config::log::core::Logger;

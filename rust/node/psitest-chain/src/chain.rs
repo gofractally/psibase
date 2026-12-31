@@ -48,7 +48,7 @@ pub struct Shared {
 /// list of.
 #[allow(non_snake_case)]
 #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack)]
-pub struct EmittedEvent {
+pub(crate) struct EmittedEvent {
     pub blockNum: u32,
     pub service: AccountNumber,
     pub kind: u32,
@@ -57,7 +57,7 @@ pub struct EmittedEvent {
 
 /// `psibase::UiEvent` and its members (`UiEvent.hpp`), for the check an
 /// event must pass before a test is given it.
-pub mod ui_event {
+pub(crate) mod ui_event {
     use psibase::AccountNumber;
 
     /// `eventKindShift`, `eventTypeBits`, `numEventKinds`: the node's own
@@ -163,7 +163,7 @@ const SEND_FILES_FLAG: u32 = 2;
 
 /// What a request was, for the record of its answer.
 #[derive(Default, Clone)]
-pub struct RequestInfo {
+pub(crate) struct RequestInfo {
     pub method: String,
     pub target: Vec<u8>,
     pub host: String,
@@ -171,7 +171,7 @@ pub struct RequestInfo {
 
 /// `QueryTimes`
 #[derive(Clone, Copy)]
-pub struct QueryTimes {
+pub(crate) struct QueryTimes {
     pub pack_time: Duration,
     pub service_load_time: Duration,
     pub database_time: Duration,
@@ -181,7 +181,7 @@ pub struct QueryTimes {
 
 /// `HttpSocket`: the socket of one `httpRequest` of a test. The reply a
 /// service sends on it is kept until the test takes it with `socketRecv`.
-pub struct HttpSocket {
+pub(crate) struct HttpSocket {
     base: SocketBase,
     pub response: RefCell<Vec<u8>>,
     pub trace: RefCell<TransactionTrace>,
@@ -419,9 +419,9 @@ fn empty_trace() -> TransactionTrace {
 
 /// `test_chain`
 /// The unlock secret of every test chain's vault. Not a secret.
-pub const TEST_VAULT_SECRET: [u8; 32] = *b"psitest vault unlock secret v1.\0";
+pub(crate) const TEST_VAULT_SECRET: [u8; 32] = *b"psitest vault unlock secret v1.\0";
 
-pub struct TestChain {
+pub(crate) struct TestChain {
     pub db: SharedDatabase,
     pub writer: WriterPtr,
     pub sys: Rc<SystemContext>,
@@ -444,7 +444,7 @@ pub struct TestChain {
 }
 
 /// How many blocks back a test can ask as of (`httpRequestAt`).
-pub const KEPT_BLOCKS: usize = 256;
+pub(crate) const KEPT_BLOCKS: usize = 256;
 
 impl TestChain {
     /// The state as of block `num` is `revision` from here on: what was
@@ -747,7 +747,7 @@ impl TestChain {
             Some(id) => Ok(psinode_native::fork_db::previous_delta_of(
                 &self.sys,
                 &self.writer,
-                &id,
+                id,
             )?),
             None => Ok(Some(None)),
         }
@@ -984,7 +984,7 @@ impl Drop for TestChain {
 
 /// The record `BlockContext::exec` and `verifyProof` make of a transaction
 /// (channel `transaction`): its id and its trace.
-pub fn log_transaction(text: &str, id: &Checksum256, trace: &TransactionTrace) {
+pub(crate) fn log_transaction(text: &str, id: &Checksum256, trace: &TransactionTrace) {
     let mut record = Record::new(Level::Info, text);
     record.set("Channel", "transaction");
     record.set("TransactionId", Value::Hash(*id));
@@ -994,7 +994,7 @@ pub fn log_transaction(text: &str, id: &Checksum256, trace: &TransactionTrace) {
 
 /// The record of an HTTP request whose service did not answer while it ran
 /// (`testerHttpRequest`).
-pub fn log_serve(socket: &HttpSocket, chain: &TestChain) {
+pub(crate) fn log_serve(socket: &HttpSocket, chain: &TestChain) {
     let trace = std::mem::replace(&mut *socket.trace.borrow_mut(), empty_trace());
     let error = trace.error_text();
     let mut record = match &error {

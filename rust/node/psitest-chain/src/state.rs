@@ -6,20 +6,55 @@ use std::borrow::Cow;
 use std::rc::Rc;
 
 pub struct TesterState {
-    /// `--timing`
-    pub timing: bool,
-    pub sockets: Vec<Option<Rc<HttpSocket>>>,
-    pub chains: Vec<Option<Box<TestChain>>>,
+    pub(crate) timing: bool,
+    pub(crate) sockets: Vec<Option<Rc<HttpSocket>>>,
+    pub(crate) chains: Vec<Option<Box<TestChain>>>,
     /// `removeOnFailure`: the paths asked for, each with the names that
     /// were in it then (None: there was nothing at the path).
-    pub remove_on_failure: Vec<(std::path::PathBuf, Option<Vec<std::ffi::OsString>>)>,
-    pub shared: Rc<Shared>,
-    pub result_key: Vec<u8>,
-    pub result_value: Vec<u8>,
-    /// `std::cout <<`
-    pub write_stdout: fn(&[u8]),
-    /// `std::cerr <<`
-    pub write_stderr: fn(&[u8]),
+    pub(crate) remove_on_failure: Vec<(std::path::PathBuf, Option<Vec<std::ffi::OsString>>)>,
+    pub(crate) shared: Rc<Shared>,
+    pub(crate) result_key: Vec<u8>,
+    pub(crate) result_value: Vec<u8>,
+    pub(crate) write_stdout: fn(&[u8]),
+    pub(crate) write_stderr: fn(&[u8]),
+}
+
+impl TesterState {
+    /// No chain yet. `timing` is `--timing`; `write_stdout` and
+    /// `write_stderr` are given what the C++ writes with `std::cout <<` and
+    /// `std::cerr <<`.
+    pub fn new(
+        shared: Rc<Shared>,
+        timing: bool,
+        write_stdout: fn(&[u8]),
+        write_stderr: fn(&[u8]),
+    ) -> Self {
+        TesterState {
+            timing,
+            sockets: Vec::new(),
+            chains: Vec::new(),
+            remove_on_failure: Vec::new(),
+            shared,
+            result_key: Vec::new(),
+            result_value: Vec::new(),
+            write_stdout,
+            write_stderr,
+        }
+    }
+
+    /// Closes the sockets, then the chains.
+    pub fn close(&mut self) {
+        self.sockets.clear();
+        self.chains.clear();
+    }
+
+    /// What `removeOnFailure` promises, for a program that did not end
+    /// with success, once the chains are closed. A path that was not there
+    /// is removed with all in it; from one that was, every entry that was
+    /// not in it.
+    pub fn remove_what_was_made(&self) {
+        remove_what_was_made(&self.remove_on_failure)
+    }
 }
 
 /// What a host function fails with: the C++ exception types `main` tells
@@ -52,11 +87,11 @@ pub type HostResult<T> = Result<T, Fail>;
 
 /// `throw std::runtime_error(text)`, `psibase::check`, `abortMessage` of
 /// the native side: all arrive in `main` as a `std::exception`.
-pub fn std_fail<T>(text: impl Into<String>) -> HostResult<T> {
+pub(crate) fn std_fail<T>(text: impl Into<String>) -> HostResult<T> {
     Err(Fail::Std(text.into()))
 }
 
-pub fn native<T, E: std::fmt::Display>(result: Result<T, E>) -> HostResult<T> {
+pub(crate) fn native<T, E: std::fmt::Display>(result: Result<T, E>) -> HostResult<T> {
     result.map_err(|e| Fail::Std(e.to_string()))
 }
 
@@ -122,37 +157,50 @@ pub fn memory_at(memory_len: usize, ptr: u32, size: u64) -> HostResult<usize> {
 }
 
 /// The test module's linear memory, as a host function of the chains
-/// reads and writes it: a span or a pointer is checked against `size`
-/// before its bytes are asked for.
+/// reads and writes it.
+///
+/// SAFETY OF AN IMPLEMENTATION: `read` and `write` are asked only for at
+/// least one byte, in a range that was checked against `size`. An empty
+/// span is accepted wherever it points, so it never reaches them.
 pub trait Memory {
     fn size(&self) -> usize;
-    fn bytes(&self, span: Span) -> Cow<'_, [u8]>;
-    fn put(&mut self, at: u32, bytes: &[u8]);
+    fn read(&self, span: Span) -> Cow<'_, [u8]>;
+    fn write(&mut self, at: u32, bytes: &[u8]);
+
+    fn bytes(&self, span: Span) -> Cow<'_, [u8]> {
+        if span.len == 0 {
+            Cow::Borrowed(&[])
+        } else {
+            self.read(span)
+        }
+    }
+    fn put(&mut self, at: u32, bytes: &[u8]) {
+        if !bytes.is_empty() {
+            self.write(at, bytes)
+        }
+    }
 }
 
 impl Memory for [u8] {
     fn size(&self) -> usize {
         self.len()
     }
-    fn bytes(&self, span: Span) -> Cow<'_, [u8]> {
-        Cow::Borrowed(slice(self, span))
+    fn read(&self, span: Span) -> Cow<'_, [u8]> {
+        Cow::Borrowed(&self[span.ptr as usize..span.ptr as usize + span.len as usize])
     }
-    fn put(&mut self, at: u32, bytes: &[u8]) {
+    fn write(&mut self, at: u32, bytes: &[u8]) {
         self[at as usize..at as usize + bytes.len()].copy_from_slice(bytes);
     }
 }
 
 /// The names in a directory (none when it cannot be read).
-pub fn entries_of(directory: &std::path::Path) -> Vec<std::ffi::OsString> {
+pub(crate) fn entries_of(directory: &std::path::Path) -> Vec<std::ffi::OsString> {
     std::fs::read_dir(directory)
         .map(|entries| entries.flatten().map(|entry| entry.file_name()).collect())
         .unwrap_or_default()
 }
 
-/// What `removeOnFailure` promises, for a program that did not end with
-/// success; the chains are closed. A path that was not there is removed
-/// with all in it; from one that was, every entry that was not in it.
-pub fn remove_what_was_made(asked: &[(std::path::PathBuf, Option<Vec<std::ffi::OsString>>)]) {
+fn remove_what_was_made(asked: &[(std::path::PathBuf, Option<Vec<std::ffi::OsString>>)]) {
     let remove = |path: &std::path::Path| {
         let _ = match std::fs::symlink_metadata(path) {
             Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(path),

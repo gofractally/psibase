@@ -1,5 +1,6 @@
 //! The tester's host functions (module `psibase`), given to the test
-//! module's engine: registered as at `programs/psitest/main.cpp:2033-2060`.
+//! module's engine: registered as `register_callbacks` of
+//! `programs/psitest/main.cpp` registers them.
 //! What each one does is in `psitest-chain` (`host.rs`); here a function
 //! is handed the module's memory and the tester's state, and what it
 //! fails with is turned into the engine's failure.

@@ -1,5 +1,6 @@
-//! The tester's host functions (module `psibase`):
-//! `programs/psitest/main.cpp:1475-2018`, registered at `:2033-2060`.
+//! The tester's host functions (module `psibase`): the members of
+//! `callbacks` in `programs/psitest/main.cpp` that `register_callbacks`
+//! names.
 //!
 //! The databases functions take a chain handle and a database number, not
 //! a `KvHandle`. `runAction`, `pushTransaction` and `httpRequest` leave
@@ -444,7 +445,7 @@ fn tester_http_request(
         let result = tc.exec_serve(action);
         let mut trace = tc.take_trace();
         if let Err(e) = &result {
-            psinode_native::error::fail_trace(&mut trace, &e);
+            psinode_native::error::fail_trace(&mut trace, e);
         }
         *socket.trace.borrow_mut() = trace;
         // The run closed the socket with its error's words: answered now
@@ -585,6 +586,7 @@ pub fn kv_max<M: Memory + ?Sized>(
 }
 
 /// `kvPut`
+#[allow(clippy::too_many_arguments)]
 pub fn kv_put<M: Memory + ?Sized>(
     memory: &M,
     state: &mut TesterState,
@@ -653,6 +655,7 @@ pub fn clear_events(state: &mut TesterState, chain: u32) -> HostResult<()> {
 }
 
 /// `putEventsRow`: writes one row of one of the three.
+#[allow(clippy::too_many_arguments)]
 pub fn put_events_row<M: Memory + ?Sized>(
     memory: &M,
     state: &mut TesterState,

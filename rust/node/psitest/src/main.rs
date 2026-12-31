@@ -233,17 +233,12 @@ fn run(wasm: &str, args: Vec<String>, options: &RunOptions) -> Result<(), Failur
         interrupt: interrupt.clone(),
         args,
         files: wasi::initial_files(),
-        tester: TesterState {
-            timing: options.timing,
-            sockets: Vec::new(),
-            chains: Vec::new(),
-            remove_on_failure: Vec::new(),
+        tester: TesterState::new(
             shared,
-            result_key: Vec::new(),
-            result_value: Vec::new(),
-            write_stdout: wasi::write_stdout,
-            write_stderr: wasi::write_stderr,
-        },
+            options.timing,
+            wasi::write_stdout,
+            wasi::write_stderr,
+        ),
     };
     let mut store = Store::new(&engine, state);
     store.limiter(|s| &mut s.limits);
@@ -307,12 +302,11 @@ fn run(wasm: &str, args: Vec<String>, options: &RunOptions) -> Result<(), Failur
     };
     // The chains go before the engine's caches (C++: `state` is destroyed
     // when `run` returns).
-    store.data_mut().tester.sockets.clear();
-    store.data_mut().tester.chains.clear();
+    store.data_mut().tester.close();
     // removeOnFailure: success is the start function returning, or
     // proc_exit(0).
     if !matches!(result, Ok(()) | Err(Failure::Exit(0))) {
-        state::remove_what_was_made(&store.data().tester.remove_on_failure);
+        store.data().tester.remove_what_was_made();
     }
     result
 }

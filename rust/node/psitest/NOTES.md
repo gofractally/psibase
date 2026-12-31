@@ -38,8 +38,8 @@ tester needs.
 | `src/main.rs` | the command line, the environment, exit statuses and messages; `run` (the store, the instance, `_start`, the deadline thread) | `main.cpp:2122-2466` |
 | `src/engine.rs` | the test module's engine: configuration, artifact key and store, backtraces (`printFrames`, the C++ ABI demangler) | `main.cpp:71-205`, `:917-960` |
 | `src/wasi.rs` | the WASI preview 1 subset, 21 functions, and `env.testerExecute`, over the same C library calls | `main.cpp:207-298`, `:729-804`, `:994-1473` |
-| `src/host.rs` | registers the `psibase.*` host functions with the engine | `main.cpp:2033-2086` |
-| `../psitest-chain/src/host.rs` | the `psibase.*` host functions, over any memory a caller hands in | `main.cpp:1475-2018` |
+| `src/host.rs` | registers the `psibase.*` host functions with the engine | `register_callbacks` of `main.cpp` |
+| `../psitest-chain/src/host.rs` | the `psibase.*` host functions, over any memory a caller hands in | the members of `callbacks` in `main.cpp` that `register_callbacks` names |
 | `../psitest-chain/src/chain.rs` | `TestChain` (`test_chain`), `HttpSocket`, `NullSocket`, the check an event passes before a test is given it (`checkedRecord`) | `main.cpp:386-907`, part of `UiEvents.cpp` |
 | `src/state.rs`, `../psitest-chain/src/state.rs` | what the store holds; how a host function fails; the pointer and span checks of the C++ wrapper | `state`, `callbacks`, `wasmtime_backend.hpp:374-393`, `WasmtimeHost.hpp:17-29` |
 | `src/logger.rs`, `../psitest-chain/src/logger.rs` | the console logger in the C++ format, over `psinode-config`'s port of `log.cpp`; the chains' records and scoped thread tags | `ConsoleLog`, the scoped thread tags |
@@ -402,11 +402,11 @@ chain made of a C++ producer's directory, 204 blocks).
 From `rust/node/psizam`:
 
 ```sh
-perl -e 'alarm 2400; exec @ARGV' cargo test --offline -j 6 -p psitest -p psinode-native -p psizam --features psizam/engine
-perl -e 'alarm 1500; exec @ARGV' cargo clippy --offline --no-deps --all-targets -p psitest -p psinode-native -p psizam --features psizam/engine -- -D warnings
+perl -e 'alarm 2400; exec @ARGV' cargo test --offline -j 6 -p psitest -p psitest-chain -p psinode-native -p psizam --features psizam/engine
+perl -e 'alarm 1500; exec @ARGV' cargo clippy --offline --no-deps --all-targets -p psitest -p psitest-chain -p psinode-native -p psizam --features psizam/engine -- -D warnings
 ```
 
-`psitest`: 13 tests (2 unit, 11 process). `psinode-native`: 19 unit (3 of
+`psitest`: 39 process tests in ten programs (one of them ignored); `psitest-chain`: the 4 unit tests of the chains. `psinode-native`: 19 unit (3 of
 the indexer port and 1 of the file store are new), 13 + 3 + 1 + 9 + 1 + 2 +
 12 integration as before. `psizam::engine`: 10 unit (1 new), 18 + 10 + 1 + the
 signals process as before. Clippy with `-D warnings` is clean for the three

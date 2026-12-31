@@ -92,21 +92,28 @@ impl Record {
         }
     }
 
+    /// A name set again keeps its place and takes the new value.
     pub fn set(&mut self, name: &'static str, value: impl Into<Value>) -> &mut Self {
-        self.attributes.push((name, value.into()));
+        let value = value.into();
+        match self.attributes.iter_mut().find(|(n, _)| *n == name) {
+            Some(slot) => slot.1 = value,
+            None => self.attributes.push((name, value)),
+        }
         self
     }
 }
 
+type Sink = Box<dyn Fn(&Record)>;
+
 thread_local! {
-    static SINK: RefCell<Option<Box<dyn Fn(&Record)>>> = const { RefCell::new(None) };
+    static SINK: RefCell<Option<Sink>> = const { RefCell::new(None) };
     static SCOPE: RefCell<Vec<(TimeStamp, String)>> = const { RefCell::new(Vec::new()) };
     static TRANSACTION: RefCell<Vec<Checksum256>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Who is given the records of this thread from here on. Until it is set a
 /// record is dropped.
-pub fn set_sink(sink: Box<dyn Fn(&Record)>) {
+pub fn set_sink(sink: Sink) {
     SINK.with(|s| *s.borrow_mut() = Some(sink));
 }
 
@@ -136,7 +143,7 @@ pub fn emit(mut record: Record) {
 }
 
 /// `BOOST_LOG_SCOPED_THREAD_TAG("TimeStamp", ...)` and `("Host", ...)`.
-pub struct ChainScope;
+pub(crate) struct ChainScope;
 
 impl ChainScope {
     pub fn new(time: TimeStamp, host: &str) -> ChainScope {
@@ -157,7 +164,7 @@ impl Drop for ChainScope {
 /// `BlockContext::exec` and `verifyProof`: every record made while a
 /// transaction, or one of its proofs, is executed carries the
 /// transaction's id.
-pub struct TransactionScope;
+pub(crate) struct TransactionScope;
 
 impl TransactionScope {
     pub fn new(id: Checksum256) -> TransactionScope {

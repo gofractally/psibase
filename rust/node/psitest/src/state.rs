@@ -6,9 +6,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use wasmtime::{Caller, Memory, StoreLimits};
 
-pub use psitest_chain::state::{
-    put_u32, put_u64, remove_what_was_made, slice, slice_mut, Fail, Span, TesterState,
-};
+pub use psitest_chain::state::{put_u32, put_u64, slice, slice_mut, Fail, Span, TesterState};
 
 pub struct State {
     /// The module's linear memory, once it is instantiated.
