@@ -5,10 +5,11 @@
 import { describe, expect, it } from "vitest";
 
 import type { AppKeyRequest, AppKeySaid } from "./app-keys";
+import { BytesMap } from "./tables";
 import type { HostCall } from "./broker";
 import { type Channel, ClientHost, type HostDeps } from "./host";
 import { ASKS_AN_HOUR, ASKS_AN_HOUR_OF_ONE, ASK_EVERY_MS, AskBounds, type KeyAskRequest, firstContactOf, keyAskAnswer, keyAskRequest } from "./key-ask";
-import { markKey, MARKS_TABLE, removedMark } from "./publications";
+import { markBytes, markKey, MARKS_TABLE, removedMark } from "./publications";
 import { channelOf } from "../test/named";
 
 const turns = () => new Promise((r) => setTimeout(r, 5));
@@ -31,14 +32,14 @@ const made = (options: { user?: string; door?: boolean } = {}) => {
     const asked: KeyAskRequest[] = [];
     const queries: string[] = [];
     const answers: { id: number; method: string; json: string }[] = [];
-    const rows = new Map<string, string>();
+    const rows = new BytesMap<Uint8Array>();
     const host = new ClientHost({
         user: options.user ?? "alice",
         chain: "c0ffee",
         tables: {
-            get: async (app: string, table: string, key: string) => {
+            get: async (app: string, table: string, key: Uint8Array) => {
                 if (world.tablesFail) throw new Error("no tables");
-                return rows.get(`${app}/${table}/${key}`) ?? null;
+                return app === "key-roots" && table === MARKS_TABLE ? rows.get(key) ?? null : null;
             },
             apply: async () => true,
         },
@@ -85,9 +86,9 @@ const made = (options: { user?: string; door?: boolean } = {}) => {
         const answer = answers.find((a) => a.id === id);
         return answer && { method: answer.method, value: JSON.parse(answer.json) };
     };
-    const hold = (app: string) => rows.set(`key-roots/${MARKS_TABLE}/${markKey(app)}`, removedMark(world.now));
-    /** This device's mark that `app`'s key of `kind` is published (as publications.ts keeps it: hex of `same:<kind>:<when>`). */
-    const published = (app: string, kind: number) => rows.set(`key-roots/${MARKS_TABLE}/${markKey(app)}`, Buffer.from(`same:${kind}:${world.now}`).toString("hex"));
+    const hold = (app: string) => rows.set(markKey(app), removedMark(world.now));
+    /** This device's mark that `app`'s key of `kind` is published (as publications.ts keeps it). */
+    const published = (app: string, kind: number) => rows.set(markKey(app), markBytes({ what: "same", kind, at: world.now }));
     /** `app`'s plugin declares the kind of key it publishes (`app_publish`). */
     const declare = (app: string, kind: number) => ask("app_publish", { kind }, undefined, app);
     return { world, asked, queries, ask, hold, declare, published };

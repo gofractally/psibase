@@ -10,7 +10,7 @@ import { MOST_PLAIN_BYTES, SEAL_BYTES, localRows, nodeRows, toHex } from "./host
 
 const key = (n: number) => n.toString(16).padStart(64, "0");
 const bytes = (length: number, fill = 1) => new Uint8Array(length).fill(fill);
-const sha = async (b: Uint8Array) => toHex(await webcrypto.subtle.digest("SHA-256", b));
+const sha = async (b: Uint8Array<ArrayBuffer>) => toHex(await webcrypto.subtle.digest("SHA-256", b));
 /** A browser that the legacy path has started (it holds a device cookie) and the node's client in it. */
 const started = async (route: "kv-read" | "plain-get" = "kv-read") => {
     const node = fakeHostDb();
