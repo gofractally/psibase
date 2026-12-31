@@ -61,7 +61,7 @@ export const take = async (slot: Slot): Promise<string | undefined> => {
  * value is. What a round of another app's had waiting here, in another tab, ends with it. AND ONLY WHAT THE REQUEST
  * CARRIES: a value the browser does not send with a request of the document that asks is not reached, and ends when
  * its time is up. So do the slots of one request that CommonApi's sign-out does not take: how many of one request it
- * takes is CommonApi's figure, written once, there.
+ * takes, and which of them it leaves where a request names more, is CommonApi's rule, written once, there.
  *
  * Asked by an account's sign-out of this browser on the sign-in page (passkey/ops.ts `pk/forget-account`) and by the
  * dock's sign-out as an account, IN ONE PLACE: the frame's page asks as that request comes, before its worker is told

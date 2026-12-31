@@ -328,8 +328,17 @@ const KEY_NOT_OUT = {
 /**
  * WHAT FOLLOWS IT WHERE THE ACCOUNT'S EPOCH READS, as it ends the sentence that state has where the key was taken out
  * (keystore.ts `KEPT_MEANWHILE`): the same key file brought in again is kept, its record naming the account once, at
- * the epoch as it reads then (keystore.ts `keepBroughtKey`), whatever stamp lay there. NOT WHERE THE EPOCH CANNOT BE
- * READ: a keep that begins there ends at its first look.
+ * the epoch as it reads then (keystore.ts `keepBroughtKey`), whatever stamp it named the account at before. NOT SO
+ * WHERE THE RECORD UNDER THE KEY'S ID IS THE ACCOUNT'S OWN (the key file's key is the one its passkey made, kept here
+ * already): that record gains nothing and keeps the stamp it had (`keepBroughtKey`). The keep then answers the key's
+ * name all the same, and a stamp the epoch has moved past stays so; a use of the account's passkey keeps that key
+ * anew (`keepActiveKey`).
+ *
+ * NOT SAID WHERE THE EPOCH CANNOT BE READ, where what the same file brought in again comes to is one of two things.
+ * WHILE THE BROWSER STILL KEEPS NO COOKIE OF THE VAULT'S, that keep ends at its first look (`pk/keep-brought`), and
+ * nothing is kept. WHERE THE COOKIE HAD ONLY GONE and the browser keeps one again, the first look makes the epoch 1
+ * anew (enter/epoch.ts `presentEpoch`) and the key IS kept, its record naming the account once, at that epoch (the
+ * account's own record apart, as above).
  */
 const TRY_AGAIN = " Try again.";
 
