@@ -385,7 +385,8 @@ describe("a subscription that came to nothing and that its plugin did not let go
 });
 
 // WHAT ENDS AN APP'S RECORD OF SUBSCRIPTIONS THAT CAME TO NOTHING, its count and its row together (host.ts
-// `recordEnds`, `endsRecord`), looked at at every head and when a subscription is let go of:
+// `recordEnds`, `endsRecord`), looked at at every head, when a subscription is let go of, and when one ends at the
+// socket:
 //   - ONLY A SUBSCRIPTION OF THE APP'S THAT WAS ANSWERED AFTER IT, and kept for the kept time since that answer
 //     (`KEPT_MS`). Its FIRST answer, strictly later on the host's clock: an update of one that stood before, or an
 //     answer the node gives such a one again, is no such answer.
@@ -774,5 +775,38 @@ describe("what ends an app's record of subscriptions that came to nothing", () =
         h.call("subscribe", LIST);
         await turns();
         expect([over, answersOf(h, wider), h.asked(), held(h)]).toEqual(["none", ["the list and my orders", "reset: the node no longer keeps the blocks since the answer"], [2, 3, 4], []]);
+    });
+
+    // THE LIMIT OF THE RULE, ON ITS OWN ROAD. What ends a record is a FIRST ANSWER after it, whenever the
+    // subscription was asked for: so one that was SENT BEFORE another came to nothing and is answered after it ends
+    // the record once it was kept, and a plugin that asks the failed query again then is not held, with nobody there.
+    it("ONE SENT BEFORE ANOTHER CAME TO NOTHING, FIRST ANSWERED AFTER IT AND KEPT, ENDS THE RECORD at a head; told of that head, the plugin asks the failed query again: it is passed on with no person's moment, made ready again, and comes to nothing again in the compiler's words", async () => {
+        const h = made({ compiler: true });
+        await h.page();
+        // The list is sent, and not answered yet. ANOTHER query cannot be made ready: the record. The plugin does
+        // not ask that one again, so no call is held.
+        const list = h.call("subscribe", LIST);
+        await h.up();
+        h.call("subscribe", ask(UNREADY));
+        await turns();
+        const at = h.clock();
+        const sent = [h.asked(), record(h, at)];
+        // 1 ms later the node answers the list, and it stands for the kept time.
+        await h.pass(1);
+        h.answers(1, 10, "the list");
+        await h.pass(KEPT_MS);
+        let again = 0;
+        h.plugin.heard = (reply) => {
+            if (reply.id === list && reply.method === "next" && !again) again = h.call("subscribe", ask(UNREADY));
+        };
+        h.head(11);
+        await turns();
+        expect([sent, h.compiled, answersOf(h, again), held(h), record(h, at)]).toEqual([
+            [[1], { count: 1, short: 0, at: 0, passed: false }],
+            ["{ markets }", UNREADY, UNREADY],
+            ["refused: the query could not be made ready"],
+            [],
+            { count: 1, short: 0, at: 1001, passed: false },
+        ]);
     });
 });
