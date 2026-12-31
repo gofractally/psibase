@@ -1,0 +1,1 @@
+{"errors":[{"message":"Cannot query field \"transactions\" on type \"BlockQuery\".","locations":[{"line":1,"column":42}]}]}

@@ -1,0 +1,1 @@
+query { blocks(last: 1) { edges { node { transactions { id } } } } }

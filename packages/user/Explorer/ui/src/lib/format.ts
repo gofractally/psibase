@@ -4,8 +4,6 @@ import {
     formatDistanceToNowStrict,
 } from "date-fns";
 
-import { zAccountNumber } from "@shared/lib/schemas/account";
-
 /** psibase emits timestamps like 2026-09-08T20:31:15.000000Z (6 fractional digits); a
  *  block's time has no fraction (2026-09-08T20:31:15Z). Both are read. */
 export const parseChainTime = (time: string): Date => {
@@ -104,9 +102,6 @@ export const blockNumFromId = (id: string): number | null => {
 };
 
 export const isHash = (value: string) => /^[0-9a-fA-F]{64}$/.test(value);
-
-export const isAccountName = (value: string) =>
-    zAccountNumber.safeParse(value).success;
 
 export const pct = (part: number, total: number, digits = 1) =>
     total === 0 ? "0%" : `${((part / total) * 100).toFixed(digits)}%`;

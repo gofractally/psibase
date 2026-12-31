@@ -10,40 +10,32 @@ import {
     formatTime,
     parseChainTime,
 } from "@/lib/format";
-import {
-    fetchBlockHeader,
-    fetchChainId,
-    fetchInstalledPackages,
-    fetchNetworkName,
-    fetchSnapshotInfo,
-} from "@/lib/queries";
+import { fetchBlock } from "@/lib/queries";
 import { GENESIS_BLOCK } from "@/lib/types";
 import { useLiveChain, useNow } from "@/store/use-live-chain";
 
-import { AccountLink } from "@/components/account-link";
-import { DocLabel } from "@/components/doc-link";
+import { AccountName } from "@/components/account-name";
 import { Hash } from "@/components/hash";
 import { StatusDot } from "@/components/live-indicator";
 import { KeyValue, PageHeader, Panel } from "@/components/page-header";
 import { StatCard } from "@/components/stat-card";
 import { TimeAgo } from "@/components/time-ago";
-import { DOC_PATHS } from "@/lib/docs";
+
+import { useBranding } from "@shared/hooks/use-branding";
 
 export const NetworkPage = () => {
-    const { head, stats, status, lastPollAt, error } = useLiveChain();
+    const { head, stats, status, updatedAt, error } = useLiveChain();
     const now = useNow();
 
-    const networkName = useQuery({ queryKey: ["branding", "name"], queryFn: fetchNetworkName, staleTime: Infinity });
-    const chainId = useQuery({ queryKey: ["chain", "id"], queryFn: fetchChainId, staleTime: Infinity });
-    const snapshot = useQuery({ queryKey: ["transact", "snapshot"], queryFn: fetchSnapshotInfo, staleTime: 60_000 });
-    const packages = useQuery({ queryKey: ["packages", "installed"], queryFn: fetchInstalledPackages, staleTime: 5 * 60_000 });
+    const networkName = useBranding();
     const genesis = useQuery({
-        queryKey: ["block", GENESIS_BLOCK, "header"],
-        queryFn: () => fetchBlockHeader(GENESIS_BLOCK),
+        queryKey: ["block", GENESIS_BLOCK],
+        queryFn: () => fetchBlock(GENESIS_BLOCK),
         staleTime: Infinity,
     });
+    const genesisAt = genesis.data?.header.time;
 
-    const genesisTime = genesis.data ? parseChainTime(genesis.data.time).getTime() : null;
+    const genesisTime = genesisAt ? parseChainTime(genesisAt).getTime() : null;
     const chainAge = genesisTime ? (now - genesisTime) / 1000 : null;
     const totalBlocks = head ? head.blockNum - GENESIS_BLOCK + 1 : null;
     const blocksPerDay = stats.avgInterval > 0 ? Math.round(86400 / stats.avgInterval) : null;
@@ -75,7 +67,7 @@ export const NetworkPage = () => {
                     label="Network age"
                     accent="var(--chart-2)"
                     value={chainAge !== null ? formatDuration(chainAge) : "—"}
-                    sub={genesis.data ? `since ${formatTime(genesis.data.time)}` : "loading…"}
+                    sub={genesisAt ? `since ${formatTime(genesisAt)}` : genesis.isPending ? "loading…" : ""}
                 />
                 <StatCard
                     label="Blocks"
@@ -97,7 +89,7 @@ export const NetworkPage = () => {
                             <StatusDot /> {status}
                         </span>
                     }
-                    sub={lastPollAt ? <>polled <TimeAgo time={lastPollAt} tooltip={false} /></> : "…"}
+                    sub={updatedAt ? <>updated <TimeAgo time={updatedAt} tooltip={false} /></> : "…"}
                 />
             </div>
 
@@ -105,7 +97,7 @@ export const NetworkPage = () => {
                 <Panel title="Identity">
                     <KeyValue label="Network name">{networkName.data || <span className="text-muted-foreground">unset</span>}</KeyValue>
                     <KeyValue label="Network ID">
-                        {chainId.data ? <Hash value={chainId.data} full /> : <span className="text-muted-foreground text-xs">unavailable</span>}
+                        {genesis.data ? <Hash value={genesis.data.id} full /> : <span className="text-muted-foreground text-xs">unavailable</span>}
                     </KeyValue>
                     <KeyValue label="Head block">
                         {head ? (
@@ -113,7 +105,7 @@ export const NetworkPage = () => {
                                 <span className="flex min-w-0 flex-wrap items-center gap-2">
                                     #{formatNumber(head.blockNum)}
                                     <span className="text-muted-foreground">by</span>
-                                    <AccountLink name={head.producer} />
+                                    <AccountName name={head.producer} />
                                 </span>
                                 <span className="text-muted-foreground ml-auto shrink-0">
                                     <TimeAgo time={head.time} />
@@ -122,53 +114,20 @@ export const NetworkPage = () => {
                         ) : "—"}
                     </KeyValue>
                     <KeyValue label="Genesis block">
-                        {genesis.data ? (
+                        {genesisAt ? (
                             <span className="flex flex-wrap items-center gap-2 font-mono text-xs">
                                 <Link to={`/blocks/${GENESIS_BLOCK}`} className="text-primary hover:underline">
                                     #{GENESIS_BLOCK}
                                 </Link>
-                                <span>{formatTime(genesis.data.time)}</span>
+                                <span>{formatTime(genesisAt)}</span>
                             </span>
                         ) : "—"}
                     </KeyValue>
-                    <KeyValue label="Last snapshot">
-                        {snapshot.data ? (
-                            <span className="text-xs">
-                                {formatTime(snapshot.data.lastSnapshot)}
-                                <span className="text-muted-foreground">
-                                    {" "}· interval {snapshot.data.snapshotInterval ? formatDuration(snapshot.data.snapshotInterval) : "disabled"}
-                                </span>
-                            </span>
-                        ) : <span className="text-muted-foreground text-xs">unavailable</span>}
-                    </KeyValue>
-                    <KeyValue label="Installed packages">
-                        {packages.data ? formatNumber(packages.data.length) : "—"}
-                    </KeyValue>
                 </Panel>
 
-                <Panel
-                    title={
-                        <DocLabel path={DOC_PATHS.peerConsensus} topic="peer consensus">
-                            Consensus
-                        </DocLabel>
-                    }
-                >
-                    <KeyValue
-                        label={
-                            <DocLabel path={DOC_PATHS.peerConsensus} topic="consensus terms">
-                                Term
-                            </DocLabel>
-                        }
-                    >
-                        {head?.term ?? "—"}
-                    </KeyValue>
-                    <KeyValue
-                        label={
-                            <DocLabel path={DOC_PATHS.peerConsensus} topic="block finality">
-                                Commit
-                            </DocLabel>
-                        }
-                    >
+                <Panel title="Consensus">
+                    <KeyValue label="Term">{head?.term ?? "—"}</KeyValue>
+                    <KeyValue label="Commit">
                         {head ? (
                             <span className="font-mono text-xs">
                                 #{formatNumber(head.commitNum)}{" "}

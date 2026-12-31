@@ -38,12 +38,12 @@ add_page_unit_tests(XProxy-ui-tests        local/XProxy/ui)
 add_page_unit_tests(VirtualServer-ui-tests system/VirtualServer/ui)
 add_page_unit_tests(AppStore-ui-tests      user/AppStore/ui)
 add_page_unit_tests(Bridge-ui-tests        user/Bridge/ui)
+add_page_unit_tests(Explorer-ui-tests      user/Explorer/ui)
 add_page_unit_tests(Ipfs-ui-tests          user/Ipfs/ui)
 add_page_unit_tests(Producers-ui-tests     system/Producers/ui)
 add_page_unit_tests(Relay-ui-tests         user/Relay/ui)
 add_page_unit_tests(Tokens-ui-tests        user/Tokens/ui)
 add_page_unit_tests(Vault-ui-tests         user/Vault/ui)
 
-# Explorer has no `test` script; the sign-up page is outside the yarn project.
-add_page_node_tests(Explorer-ui-tests user/Explorer/ui --test test/quiet-fields.test.mjs)
+# The sign-up page is outside the yarn project.
 add_page_node_tests(XSignup-ui-tests  local/XSignup/ui --test test/words.test.mjs)

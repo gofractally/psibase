@@ -2117,12 +2117,14 @@ __metadata:
     eslint: "npm:^9.15.0"
     lucide-react: "npm:^0.475.0"
     motion: "npm:^12.18.1"
+    psio: "workspace:*"
     react: "npm:^19.1.0"
     react-dom: "npm:^19.1.0"
     react-router-dom: "npm:^6.26.1"
     recharts: "npm:2.15.4"
     typescript: "npm:^5.7.3"
     vite: "npm:^5.4.1"
+    vitest: "npm:2.1.9"
     zod: "npm:^3.24.2"
   languageName: unknown
   linkType: soft
