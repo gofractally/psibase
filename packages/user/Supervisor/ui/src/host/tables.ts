@@ -144,7 +144,8 @@ export class BytesMap<V> {
     range(this: BytesMap<Uint8Array>, page: Page) { return pageOf(this.#rows, page); }
 }
 
-const MAX_PAGE = 100;
+/** The most rows one page has, whatever size is asked (page.rs `MAX_PAGE`). */
+export const MAX_PAGE = 100;
 
 const pageBounds = (page: Page) => {
     const forward = page.last === null || page.last === undefined;

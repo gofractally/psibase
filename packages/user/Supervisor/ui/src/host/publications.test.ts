@@ -9,6 +9,7 @@ import { BytesMap } from "./tables";
 import type { HostCall } from "./broker";
 import { type Channel, ClientHost, type HostDeps, type SubmitRequest } from "./host";
 import { MARKS_TABLE, MARK_FOR_MS, MAX_ACTIONS, NO_VAULT, OTHER_KIND, OTHER_PASSKEY, PENDING, PUBLISHED, REMOVED, ROOTS_MARK_KEY, UNREAD_FOR_MS, appOfMarkKey, chainRefused, isOtherMark, isRemovedMark, markBytes, markKey, removedMark, rootsQuery, rootsRowOf, rowsOf, rowsQuery } from "./publications";
+import { HOST_OWN_APP } from "./storage-keys";
 import { KEY_EXTENDED, KEY_PLAIN, accountNumber, methodNumber, packPublishAccount, packPublishAppKey, packSetRoots } from "./transaction";
 import { type WrittenHostCall, appliedOf, handedOut } from "../test/handed-out";
 import { byNumber, channelOf, writtenWith } from "../test/named";
@@ -48,11 +49,12 @@ const made = (options: { vault?: "none" | string; passkey?: string; roots?: bool
     const host = new ClientHost({
         user: "alice",
         chain: "c0ffee",
+        // (The marks are the host's own rows: table `MARKS_TABLE` under `HOST_OWN_APP`, and under no app's name.)
         tables: {
-            get: async (app: string, table: string, key: Uint8Array) => app === "key-roots" && table === MARKS_TABLE ? rows.get(key) ?? null : null,
+            get: async (app: string, table: string, key: Uint8Array) => app === HOST_OWN_APP && table === MARKS_TABLE ? rows.get(key) ?? null : null,
             apply: async (app: string, writes: { table: string; key: Uint8Array; value: Uint8Array | null }[]) => {
                 for (const w of writes) {
-                    expect([app, w.table]).toEqual(["key-roots", MARKS_TABLE]);
+                    expect([app, w.table]).toEqual([HOST_OWN_APP, MARKS_TABLE]);
                     if (w.value === null) rows.delete(w.key);
                     else rows.set(w.key, w.value);
                 }

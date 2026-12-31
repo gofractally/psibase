@@ -27,8 +27,9 @@
 // service would do nothing, and the user would pay for it), and a row with ANOTHER key than this vault makes is
 // remembered and told, never retried.
 //
-// WHAT THIS DEVICE REMEMBERS (the host's tables for the user, under the directory's name), each for a day and then
-// read again: `same` (the row holds this vault's key, of a kind), `other` (it holds a key this vault does not
+// WHAT THIS DEVICE REMEMBERS (the host's own rows in the table store for the user: table `MARKS_TABLE` under
+// `HOST_OWN_APP`, ./storage-keys.ts, a name no account can have, so no app's table call names them), each for a day
+// and then read again: `same` (the row holds this vault's key, of a kind), `other` (it holds a key this vault does not
 // make), `failed` (TWO transactions running that carried the publication were refused by the chain: it is not
 // added again for a day). A FIRST refusal is kept in memory only: the one transaction that follows goes without
 // the publication (the person's retry), and the one after carries it again.
@@ -40,8 +41,10 @@
 // THE PERSON'S REMOVE HOLDS (`removed`, written by the dock's door when their press removed an app's row:
 // ./publish-roots.ts): the app's `app_publish` is answered `removed`, nothing is queued and nothing rides, FOR AS
 // LONG AS THE MARK IS THERE. It does not lapse; only the person's own press in their account's panel ("Publish
-// again") takes it away. It is THIS DEVICE'S: another device of the account that never saw the removal can
-// publish the row again (a stated limit).
+// again") takes it away. THE STORE'S STEP TO VERSION 2 EMPTIES THE STORE (./storage-keys.ts `upgradeHostTables`), SO
+// A HOLD MADE BEFORE THAT STEP IS GONE WITH IT: the app can publish its row again from this device, and the person
+// presses Remove again to hold it. It is THIS DEVICE'S: another device of the account that never saw the removal
+// can publish the row again (a stated limit).
 //
 // AN OLDER DIRECTORY (one without the create-only actions) does not answer `keysOf` either: they are one package.
 // The read fails, nothing is added, and it is not read again for a while. There is no other behaviour for it.
@@ -50,6 +53,7 @@ import { BytesMap, type TableStore } from "./tables";
 import type { AppKeyRequest, AppKeySaid, OwnKeys } from "./app-keys";
 import { ownKeysOf, sameBytes } from "./app-keys";
 import { bytesOfCall } from "./call-bytes";
+import { HOST_OWN_APP } from "./storage-keys";
 import { KEY_EXTENDED, KEY_PLAIN, KEY_ROOTS_APP, KEY_ROOTS_NUMBER, PUBLISH_ACCOUNT, PUBLISH_ACCOUNT_METHOD, PUBLISH_APP_KEY, PUBLISH_APP_KEY_METHOD, SET_ROOTS, SET_ROOTS_METHOD, accountNumber, packPublishAccount, packPublishAppKey, packSetRoots } from "./transaction";
 
 /** What `app_publish` answers (rust/psibase_client_plugin/src/host.rs `published`). */
@@ -74,7 +78,10 @@ export const UNREAD_FOR_MS = 60 * 1000;
  * this host lives (the dock is told the same by `no-directory`, ./publish-roots.ts).
  */
 export const NO_DIRECTORY_SAID = "refused: the node refused the query (404)";
-/** The host's table for the marks (under the app `key-roots`), and the key of the account's own row in it. */
+/**
+ * The host's table for the marks, and the key of the account's own row in it. Its rows are the host's own: kept under
+ * `HOST_OWN_APP` (./storage-keys.ts), a name no account can have, so no app's table call names them.
+ */
 export const MARKS_TABLE = "published";
 export const ACCOUNT_MARK = "";
 
@@ -188,7 +195,7 @@ export type PublicationDeps<Page> = {
     appKeys?(request: AppKeyRequest, page?: Page): Promise<AppKeySaid>;
     /** One GraphQL query of a service as the user, at the host's floor or `atLeast`; rejects where it is not answered. */
     query(service: string, text: string, atLeast?: number): Promise<string>;
-    /** The host's tables (./tables.ts): only `key-roots`' `MARKS_TABLE` is touched. */
+    /** The host's tables (./tables.ts): only `MARKS_TABLE` under `HOST_OWN_APP` (the host's own rows) is touched. */
     tables: Pick<TableStore, "get" | "apply">;
     now(): number;
     /** The directory holds a key for the user (in `app`; "": the account's own) that this device's passkey does not make. */
@@ -285,14 +292,14 @@ export class Publications<Page = unknown> {
     }
     private async markAt(key: Uint8Array): Promise<Mark | undefined> {
         try {
-            return markOf(await this.deps.tables.get(KEY_ROOTS_APP, MARKS_TABLE, key), this.deps.now());
+            return markOf(await this.deps.tables.get(HOST_OWN_APP, MARKS_TABLE, key), this.deps.now());
         } catch {
             return undefined;
         }
     }
     private async setMarkAt(key: Uint8Array, mark: Mark | undefined): Promise<void> {
         try {
-            await this.deps.tables.apply(KEY_ROOTS_APP, [{ table: MARKS_TABLE, key, value: mark ? markBytes(mark) : null, check: false, expect: null }]);
+            await this.deps.tables.apply(HOST_OWN_APP, [{ table: MARKS_TABLE, key, value: mark ? markBytes(mark) : null, check: false, expect: null }]);
         } catch {
             // (Not kept: the next transaction reads the row again.)
         }
@@ -406,7 +413,7 @@ export class Publications<Page = unknown> {
         if (app === KEY_ROOTS_APP || accountNumber(app) === undefined) return "untold";
         let mark: Mark | undefined;
         try {
-            mark = markOf(await this.deps.tables.get(KEY_ROOTS_APP, MARKS_TABLE, markKey(app)), this.deps.now());
+            mark = markOf(await this.deps.tables.get(HOST_OWN_APP, MARKS_TABLE, markKey(app)), this.deps.now());
         } catch {
             return "untold";
         }

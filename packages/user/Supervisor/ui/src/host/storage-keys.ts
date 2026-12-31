@@ -21,10 +21,12 @@
 //     No credential, no token and no key is in them: a plugin is never
 //     given one.
 //     THE HOST'S OWN MARKS OF PUBLISHED KEYS ARE KEPT THERE TOO, as the rows
-//     of app `key-roots`, table `published` (publications.ts): for an app,
-//     that its key was read as published, that another key is there, that
-//     an append failed, or that the person removed it. App names and
-//     times: no credential, no token, no key.
+//     of table `published` (publications.ts) whose app part is
+//     `HOST_OWN_APP` (below): a name no account can have, so no app's
+//     table call names them. For an app, that its key was read as
+//     published, that another key is there, that an append failed, or that
+//     the person removed it. App names and times: no credential, no token,
+//     no key.
 //     THE DATABASE IS AT VERSION 2 (`HOST_TABLES_VERSION`). Version 1 kept
 //     keys and rows as hex text; nothing reads that form any more, and the
 //     step to version 2 (`upgradeHostTables`) empties the store. So with
@@ -77,6 +79,16 @@ export const HOST_TABLES_DB = "psibase-client-plugin-tables";
 export const HOST_TABLES_VERSION = 2;
 /** The one object store of `HOST_TABLES_DB`. */
 export const HOST_TABLES_ROWS = "rows";
+/**
+ * THE APP PART OF THE KEY OF EVERY ROW THE HOST KEEPS FOR ITSELF in `HOST_TABLES_DB` (its marks of published keys:
+ * publications.ts, publish-roots-doors.ts). IT IS NO ACCOUNT'S TEXT: not a name (no name has a parenthesis), not a
+ * numbered account (`name+n`) and not the text of a number (`#...`). A plugin's table call is filed under its app's
+ * name, and an app's name is an account's (a plugin of another name is never started), so the host's own rows are
+ * kept under a name no account can have, and no app's table call names them. Everything that keeps a row of the
+ * host's own in the table store reads this constant, and nothing writes its text a second time.
+ * (table-json.test.ts holds it to "no account's text" with the reader of an account's text, not with a pattern.)
+ */
+export const HOST_OWN_APP = "(host)";
 export const HOST_HABITS_DB = "psibase-client-host-habits";
 export const HOST_HABITS_STORE = "subscribed";
 export const HOST_OUTSIDE_DB = "psibase-client-host-outside";

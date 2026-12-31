@@ -4,12 +4,18 @@
 // asked; then through the host's own three cases (host.ts), with a broker that is a stand-in.
 // (The JSON here is written by this test in the form the broker is read to write: a byte value in upper-case hex,
 // an absent optional as null. What the broker really writes: live-wasm.test.ts, where its module is built.)
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
+import type { AppKeySaid } from "./app-keys";
 import type { HostCall, Outcome } from "./broker";
 import { ClientHost, type HostDeps } from "./host";
+import { fakeIndexedDb, fakeKeyRange } from "./idb-fake";
+import { MARKS_TABLE, markBytes, markKey } from "./publications";
+import { rootsDoors } from "./publish-roots-doors";
+import { HOST_OWN_APP } from "./storage-keys";
 import { tableApply, tableGet, tableRange } from "./table-json";
-import { type TableStore, createTableStore, memoryBackend } from "./tables";
+import { type TableStore, createTableStore, indexedDbBackend, memoryBackend } from "./tables";
 
 const bytes = (...n: number[]) => new Uint8Array(n);
 const write = (key: string, value: string | null, expect?: string | null) => ({ table: "T", key, value, check: expect !== undefined, expect: expect ?? null });
@@ -129,6 +135,49 @@ describe("a plugin's table call, turned where the host hands it to the store", (
                 block: 0,
             },
         ]);
+    });
+});
+
+// THE HOST'S OWN ROWS ARE KEPT UNDER A NAME NO ACCOUNT CAN HAVE (storage-keys.ts `HOST_OWN_APP`), SO NO APP'S TABLE
+// CALL NAMES THEM. Over the store as the host has it (IndexedDB, here the tests' fake of it), with the mark written
+// and read back by the host's own writer and reader (publish-roots-doors.ts).
+describe("the host's own rows and a plugin's table call", () => {
+    afterEach(() => vi.unstubAllGlobals());
+    const hex = (bytes: Uint8Array) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+
+    it("the name the host's own rows are kept under is no account's text, as the reader of an account's text reads it", () => {
+        // (The reader the host itself uses for a text that names an account: a name, a numbered account, the text of
+        // a number. 0: the text is none of them.)
+        expect(accountNumberFromString(HOST_OWN_APP)).toBe(0n);
+    });
+
+    it("a table call stamped with any account's text, on the marks' table at the key of an app's mark, neither reads the host's mark, nor lists it, nor removes it, nor writes over it", async () => {
+        const fake = fakeIndexedDb();
+        vi.stubGlobal("indexedDB", fake.idb);
+        vi.stubGlobal("IDBKeyRange", fakeKeyRange);
+        const unasked = async (): Promise<AppKeySaid> => ({ ok: false, code: "invalid-input", message: "not asked here" });
+        const doors = rootsDoors("c0ffee", async () => undefined, unasked, unasked);
+        await doors.hold("alice", "shop");
+        const store = createTableStore("alice", indexedDbBackend("c0ffee", "alice"));
+        const key = hex(markKey("shop"));
+        const over = hex(markBytes({ what: "same", kind: 1, at: 1 }));
+        // An account's text of each form: the directory's own name, the app the mark is for, the shortest and the
+        // longest name, one with digits and hyphens, a numbered account, and the text of a number.
+        const stamped = ["key-roots", "shop", "a", "abcdefghijklmnopqrstuvwx", "a1-b2-c3", "key-roots+1", "#paaaaaaaaaaaa"];
+        const seen: unknown[] = [];
+        for (const app of stamped) {
+            seen.push([
+                app,
+                accountNumberFromString(app) !== 0n,
+                await tableGet(store, app, { table: MARKS_TABLE, key }),
+                (await tableRange(store, app, { table: MARKS_TABLE, page: { first: 10 } })).edges,
+                await tableApply(store, app, { writes: [{ table: MARKS_TABLE, key, value: null, check: false, expect: null }] }),
+                await tableApply(store, app, { writes: [{ table: MARKS_TABLE, key, value: over, check: false, expect: null }] }),
+            ]);
+        }
+        // (Each call was answered as a call on a table of the app's own, which held nothing; and the host's mark is
+        // there after all of them, as it was written.)
+        expect([seen, await doors.held("alice")]).toEqual([stamped.map((app) => [app, true, null, [], true, true]), ["shop"]]);
     });
 });
 
