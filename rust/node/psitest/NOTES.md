@@ -38,10 +38,11 @@ tester needs.
 | `src/main.rs` | the command line, the environment, exit statuses and messages; `run` (the store, the instance, `_start`, the deadline thread) | `main.cpp:2122-2466` |
 | `src/engine.rs` | the test module's engine: configuration, artifact key and store, backtraces (`printFrames`, the C++ ABI demangler) | `main.cpp:71-205`, `:917-960` |
 | `src/wasi.rs` | the WASI preview 1 subset, 21 functions, and `env.testerExecute`, over the same C library calls | `main.cpp:207-298`, `:729-804`, `:994-1473` |
-| `src/host.rs` | the 26 `psibase.*` host functions | `main.cpp:1475-2018` |
-| `src/chain.rs` | `TestChain` (`test_chain`), `HttpSocket`, `NullSocket`, the check an event passes before a test is given it (`checkedRecord`) | `main.cpp:386-907`, part of `UiEvents.cpp` |
-| `src/state.rs` | what the store holds; how a host function fails; the pointer and span checks of the C++ wrapper | `state`, `callbacks`, `wasmtime_backend.hpp:374-393`, `WasmtimeHost.hpp:17-29` |
-| `src/logger.rs` | the console logger in the C++ format, over `psinode-config`'s port of `log.cpp` | `ConsoleLog`, the scoped thread tags |
+| `src/host.rs` | registers the `psibase.*` host functions with the engine | `main.cpp:2033-2086` |
+| `../psitest-chain/src/host.rs` | the `psibase.*` host functions, over any memory a caller hands in | `main.cpp:1475-2018` |
+| `../psitest-chain/src/chain.rs` | `TestChain` (`test_chain`), `HttpSocket`, `NullSocket`, the check an event passes before a test is given it (`checkedRecord`) | `main.cpp:386-907`, part of `UiEvents.cpp` |
+| `src/state.rs`, `../psitest-chain/src/state.rs` | what the store holds; how a host function fails; the pointer and span checks of the C++ wrapper | `state`, `callbacks`, `wasmtime_backend.hpp:374-393`, `WasmtimeHost.hpp:17-29` |
+| `src/logger.rs`, `../psitest-chain/src/logger.rs` | the console logger in the C++ format, over `psinode-config`'s port of `log.cpp`; the chains' records and scoped thread tags | `ConsoleLog`, the scoped thread tags |
 | `tests/cli.rs`, `tests/modules/*.wat` | 11 process-level tests: the five CTest cases of `programs/psitest/CMakeLists.txt`, the command line, arguments, `abortMessage`, a bad pointer, a chain and its databases | |
 | `compare.py` | the differential acceptance run | plan T30 |
 

@@ -811,7 +811,7 @@ struct test_chain
    // block is one a node accepted.
    //
    // A block being built is finished first. Returns the block's id. The
-   // twin of TestChain::push_stored_block in rust/node/psitest/src/chain.rs.
+   // twin of TestChain::push_stored_block in rust/node/psitest-chain/src/chain.rs.
    psibase::Checksum256 pushStoredBlock(std::span<const char> row)
    {
       finishBlock();
