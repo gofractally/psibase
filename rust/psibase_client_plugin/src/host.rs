@@ -181,7 +181,22 @@ pub const MAX_ACTIONS: usize = 64;
 ///
 /// [`show`] hands a list of them to the host and [`shown`] hands one to the
 /// app that owns it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+///
+/// It can be read IN PLACE (`psio::PsszView`): a host counts a show's
+/// actions and looks at each one's three numbers on the bytes that came,
+/// before it copies any arguments.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    psio::PsszView,
+    ToPsszSchema,
+    JsonText,
+)]
 pub struct Stored {
     /// The service the action is of.
     pub service: AccountNumber,
@@ -342,6 +357,8 @@ pub fn lent_out_of_bounds(accounts: &[AccountNumber]) -> Option<&'static str> {
         return Some("a request that lends names at least one account: nothing lent is said by saying no list");
     }
     if accounts.len() > MAX_LENT {
+        // The words say MAX_LENT's figure a second time; a test holds the
+        // two together (tests/contract_shapes.rs).
         return Some("a request lends at most 8 accounts");
     }
     if accounts.iter().any(|account| account.value == 0) {
@@ -360,8 +377,11 @@ pub fn lent_out_of_bounds(accounts: &[AccountNumber]) -> Option<&'static str> {
 /// The most stored actions one [`show`] holds.
 pub const MAX_SHOWN: usize = 16;
 
-/// The most bytes the arguments (`data`) of one show's stored actions
-/// are, all together.
+/// The most bytes the BODY of one [`show`] is, PACKED: what crosses from
+/// the plugin to the host, which is the list with each action's four
+/// members and their places, and not the arguments (`data`) alone. A host
+/// holds a show to it by the length of what came, before it unpacks
+/// anything ([`show_too_long`]).
 ///
 /// ONE ITEM HAS NO SMALLER BOUND OF ITS OWN. A stored action is shown
 /// whatever it is (a stored `setCode` carries a whole program), so one
@@ -373,18 +393,50 @@ pub const MAX_SHOWN: usize = 16;
 /// a particular chain takes is less, and is its host's to know.
 pub const MAX_SHOWN_BYTES: usize = 8 << 20;
 
+/// Why a show's body of `packed` bytes is too long, in fixed words;
+/// `None`: it is within [`MAX_SHOWN_BYTES`]. For a host, on the length of
+/// the body that came, BEFORE it unpacks any of it; a list it has
+/// unpacked, or one a module is about to send, is held by
+/// [`stored_out_of_bounds`], which says the same words.
+pub fn show_too_long(packed: usize) -> Option<&'static str> {
+    // The words say MAX_SHOWN_BYTES's figure a second time; a test holds
+    // the two together (tests/show.rs).
+    (packed > MAX_SHOWN_BYTES).then_some("the stored actions of one show are at most 8 MiB packed")
+}
+
+/// The length of the body of [`show`] for this list, as it packs: psio
+/// counts it, nothing is packed.
+fn show_body_len(stored: &[Stored]) -> usize {
+    psio::pssz::PsszPack::<psio::Pssz>::pssz_size(&(stored,))
+}
+
 /// Why a list of stored actions is out of a show's bounds, in fixed
 /// words; `None`: within them. At most [`MAX_SHOWN`] actions (none is a
 /// show of nothing); each with a service, a method and a sender that are
-/// not 0 (no account and no method has that number); their arguments at
-/// most [`MAX_SHOWN_BYTES`] together. Outside them the WHOLE show is
-/// refused. The one statement of the rule: the broker checks by it when
-/// it takes a [`show`].
+/// not 0 (no account and no method has that number); the body they pack
+/// to at most [`MAX_SHOWN_BYTES`] ([`show_too_long`]). Outside them the
+/// WHOLE show is refused.
+///
+/// THE ONE STATEMENT OF THE RULE. [`show`] holds a list to it before
+/// anything is sent, and A HOST MUST CHECK BY IT TOO when it takes a
+/// show: a module need not be built on this crate, and one that is can
+/// send any body.
+///
+/// A 0 REFUSES THE WHOLE SHOW; the record is not listed beside the
+/// others. That fails closed, on purpose: a record with a service, a
+/// method or a sender of 0 is nobody's, no app can show what it is, and a
+/// show that leaves out part of what was stored is one nobody should
+/// decide by, since what a person cannot see they do not sign. (The rule
+/// that an item over a bound is LISTED in the host's words and does not
+/// refuse the rest is about an item's SIZE, where a chain takes less than
+/// this crate's ceiling. It is the host's rule, and is not here.)
 pub fn stored_out_of_bounds(stored: &[Stored]) -> Option<&'static str> {
     if stored.len() > MAX_SHOWN {
+        // The words say MAX_SHOWN's figure a second time; a test holds
+        // the two together (tests/show.rs).
         return Some("a show holds at most 16 stored actions");
     }
-    let mut total = 0usize;
+    let mut arguments = 0usize;
     for item in stored {
         if item.service.value == 0 {
             return Some("a stored action's service is an account's number: 0 is no account's");
@@ -395,12 +447,12 @@ pub fn stored_out_of_bounds(stored: &[Stored]) -> Option<&'static str> {
         if item.sender.value == 0 {
             return Some("a stored action's sender is an account's number: 0 is no account's");
         }
-        total = total.saturating_add(item.data.len());
+        arguments = arguments.saturating_add(item.data.len());
     }
-    if total > MAX_SHOWN_BYTES {
-        return Some("the stored actions of one show hold at most 8 MiB of arguments together");
-    }
-    None
+    // A body is longer than the arguments in it. Looking at their sum
+    // first (which saturates) keeps the exact length below a sum of at
+    // most 8 MiB and a few hundred bytes: it cannot wrap on any target.
+    show_too_long(arguments).or_else(|| show_too_long(show_body_len(stored)))
 }
 
 /// A question for the user, shown by the client and never by a view.
@@ -1745,14 +1797,18 @@ pub fn dismiss(request: impl Into<String>) -> Call<()> {
 /// NO APP: the client finds each action's app from the action's service
 /// number. A show replaces the one the same page made before, and a show
 /// of nothing shows nothing. The bounds are [`stored_out_of_bounds`]:
-/// outside them the whole show fails, in those words.
+/// outside them the whole show FAILS HERE, in those words, and nothing is
+/// sent. (The host must check too, and that function's doc says why.)
 ///
 /// The answer is that the show was taken. Nothing of what an app then
 /// drew comes back, and no word passes from a show to the page that
 /// asked for it. An app that does not show its actions is named by the
 /// client, which says no more of the action than that.
-pub fn show(stored: Vec<Stored>) -> Call<()> {
-    proxy().show(stored)
+pub async fn show(stored: Vec<Stored>) -> Result<()> {
+    if let Some(words) = stored_out_of_bounds(&stored) {
+        return Err(crate::Error::new(words));
+    }
+    proxy().show(stored).await
 }
 
 /// THE STORED ACTION THIS APP IS TO SHOW: the owning app's side of
