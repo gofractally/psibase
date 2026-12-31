@@ -59,7 +59,7 @@ use crate::query::Held;
 use key_roots_core::ui::KeyRootsUi;
 use psibase::{AccountNumber, UiEvents};
 use psibase_client_plugin::{
-    self as pcp, host,
+    self as pcp, host, rt,
     stamp::{self, Stamp},
     Error, Result, Signal,
 };
@@ -632,7 +632,7 @@ impl Reader {
             start
         });
         if start {
-            pcp::spawn(follow(user));
+            pcp::spawn(follow());
         }
     }
 
@@ -696,8 +696,12 @@ fn over() -> bool {
 /// published keys: one subscription, and when it ends the next, at once.
 /// THE HOST holds a subscription until the node can be asked; nothing
 /// here pauses, and nothing here reads because time passed.
-async fn follow(user: String) -> Result<()> {
-    let me = account(&user);
+async fn follow() -> Result<()> {
+    // WHO IS SIGNED IN, BY NUMBER, as the runtime says it
+    // (`rt::user_number`): no text of the account is read here. (The
+    // number of nobody: none, and no event is the user's.) The service
+    // the runtime says by its name alone, so that one is read.
+    let me = Some(rt::user_number()).filter(|me| me.value != 0);
     let service = account(&host::service());
     loop {
         // Whether this subscription's answer came, and the answer itself

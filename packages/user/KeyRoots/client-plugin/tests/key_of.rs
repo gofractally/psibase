@@ -533,7 +533,17 @@ fn the_directorys_answer_is_read_exactly() {
     let (_, plain, extended) = chat_rows();
     let (alice, first) = published(0);
     assert_eq!(account_query("alice", "chat").unwrap(), "query { keysOf(accounts: [\"alice\"], app: \"chat\") { account state kind key firstContact } }");
-    assert!(account_query("al\"ice", "chat").is_err() && account_query("alice", "Ch at").is_err());
+    // (A text that is no name is refused where it would meet the query's text, in the words a call's edge has for
+    // the same text: an account's, an app's.)
+    let refused =
+        |account: &str, app: &str| account_query(account, app).unwrap_err().text().to_string();
+    assert_eq!(
+        (refused("al\"ice", "chat"), refused("alice", "Ch at")),
+        (
+            format!("{:?} is not an account name", "al\"ice"),
+            format!("{:?} is not an app's name", "Ch at")
+        )
+    );
     let answer = |state: &str, kind: u32, key: &str, first: &str| {
         format!(
             r#"{{"data":{{"keysOf":[{{"account":"{alice}","state":"{state}","kind":{kind},"key":"{key}","firstContact":"{first}"}}]}}}}"#
