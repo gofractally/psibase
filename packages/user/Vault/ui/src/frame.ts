@@ -136,11 +136,18 @@ const WORKER_FAILED = "the vault's worker failed and answers nothing: load the p
  * THE DOCK'S SIGN-OUT AS `account`, DONE BY THIS PAGE ITSELF for the request `id`, the worker having failed. WHAT THE
  * WORKER TAKES AWAY FROM THIS PLACE'S STORAGE FOR THAT SIGN-OUT, THIS PAGE TAKES AWAY (keystore.ts `leftDockHere`): the
  * account's signing key kept here and its grants, and its vault here is locked (`signedOutHere`, the one place either
- * sign-out does it; nothing else takes these away before a page of the vault next starts: `forgetStaleKeys`); and the
- * dock's grants kept here that carry a vault secret, whoever's (enter/kept.ts `dropSecretGrants`). By the passkey
- * operations' script, as the sign-in page's sign-out runs the same in a page (`pk/forget-account`): this script holds
- * none of it. WHAT THE SIGN-OUT ASKS OF THE NODE IS ASKED ALREADY, by the listener below as the request came: nothing
- * here asks it again.
+ * sign-out does it); and the dock's grants kept here that carry a vault secret, whoever's (enter/kept.ts
+ * `dropSecretGrants`). By the passkey operations' script, as the sign-in page's sign-out runs the same in a page
+ * (`pk/forget-account`): this script holds none of it. WHAT THE SIGN-OUT ASKS OF THE NODE IS ASKED ALREADY, by the
+ * listener below as the request came: nothing here asks it again.
+ *
+ * WITH THE WORKER FAILED, NOTHING ELSE IN THIS FRAME TAKES AWAY WHAT IS THE ACCOUNT'S HERE. What this page leaves of
+ * it is judged afterwards by the account's epoch, which the listener below raises as the request comes. IN THE
+ * VAULT'S OWN STORAGE: by a page of the vault as it starts (keystore.ts `forgetStaleKeys`: the key goes and the vault
+ * is locked). IN STORAGE THE BROWSER KEEPS APART, where no page of the vault looks: by the worker of another frame
+ * there. A grant that is behind goes as such a frame starts, and before a request of the key store's that it answers
+ * (enter/kept.ts `dropFallenApart`, `dropFallen`); a key that is behind goes at a request to sign with it
+ * (keystore.ts `signWithKept`).
  *
  * THE ANSWER IS THE ONE EVERY REQUEST HAS WITH THE WORKER FAILED, in the same words, whatever becomes of the taking
  * away: it says nothing of what went, and Supervisor goes on as where the vault did not say. THAT IS ALSO WHAT HAS

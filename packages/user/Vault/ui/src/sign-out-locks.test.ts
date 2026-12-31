@@ -18,8 +18,9 @@
 // store over a stand-in for the browser's databases and with its modules loaded anew. They share what one host's
 // documents share: the node and the cookies. A frame shares a page's storage where it is given it.
 //
-// A STORE THAT FAILS: the stand-in can be made to fail at one operation on one kind of id (`failing`), as a browser's
-// store ends a transaction with an error and leaves the row as it was. Each of the sign-out's three steps is tried
+// A STORE THAT FAILS: the stand-in can be made to fail at one operation on one kind of id (`failing`), every time it
+// is asked that or the first time only, as a browser's store ends a transaction with an error and leaves the row as
+// it was. Each of the sign-out's three steps is tried
 // whatever became of the others, each vault under the name among them; and what the sign-in page's sign-out does
 // around the three (the account's epoch raised before them; after them the waiting key request dropped and the node
 // asked to end the host's session) is done whatever became of them (the two sections before the last). For the
@@ -56,8 +57,8 @@ const VAULT_DB = "psibase-vault";
 
 /** What a browser keeps for the vault's host in ONE storage: its databases, by name. */
 type Kept = Stored;
-/** What the browser's store is made to fail at: `op` on a row whose id begins with `id`. */
-type Failing = { op: "delete" | "put"; id: string };
+/** What the browser's store is made to fail at: `op` on a row whose id begins with `id`. `once`: the first time it is asked that, and not again. */
+type Failing = { op: "delete" | "put"; id: string; once?: true };
 /** Where the store fails, for one test. As the browser's: the transaction ends with an error and the row is as it was. */
 let failing: Failing[];
 /** What a transaction that was made to fail ends with: it says which. */
@@ -66,6 +67,7 @@ const storeFailed = (at: Failing) => `the store failed: ${at.op} ${at.id}`;
 const databases = (kept: Kept) =>
     fakeIndexedDB(kept, (op, id) => {
         const at = failing.find((f) => f.op === op && id.startsWith(f.id));
+        if (at?.once) failing = failing.filter((f) => f !== at);
         return at && new Error(storeFailed(at));
     });
 
@@ -474,6 +476,87 @@ describe("A STEP OF THE SIGN-OUT THAT FAILS DOES NOT LEAVE THE OTHERS UNDONE (ke
     }
 });
 
+describe("WITHIN A STEP, EACH RECORD OF THE ACCOUNT'S IS TRIED WHATEVER BECAME OF THE OTHERS: each key record kept for it (keystore.ts `forgetAccountKey`) and each grant kept for it (enter/kept.ts `dropGrant`). One that the store fails at stays, the rest go, and the sign-out fails with the first failure once all were tried", () => {
+    /**
+     * A FRAME IN STORAGE OF ITS OWN THAT KEEPS TWO KEY RECORDS OF THE ACCOUNT'S: its own signing key (it signed in there
+     * with its passkey) and a key file's key that was brought in for it (`pk/keep-brought`). `out` is told to it WHILE
+     * THE STORE FAILS where the records `fails` names are taken out: the first and the second AS THE STORE LISTS THEM,
+     * which is the order they are tried in. What it ended with (the store's failure by which record it was at, not by
+     * the record's id), and which of the two are left.
+     */
+    const signedOutOfTwoKeys = async (out: (told: Place) => Promise<unknown>, fails: readonly ("first" | "second")[]) => {
+        const frame = await open("frame");
+        await signIn(frame, PASSKEY);
+        await at(frame).ops.passkeyOp({ op: "pk/keep-brought", account: ACCOUNT, privateKey: exportedKeyPem(new Uint8Array(32).fill(9)) });
+        const listed = await at(frame).store.idsWith("key:");
+        expect(listed.length, "the two key records").toBe(2);
+        const where = fails.map((which) => ({ op: "delete", id: listed[which === "first" ? 0 : 1] }) as const);
+        failing = [...where];
+        const ended = await ending(out(frame));
+        failing = [];
+        const nth = where.map(storeFailed).indexOf(ended);
+        return {
+            ended: nth < 0 ? ended : `the store's failure at the ${fails[nth]}`,
+            left: [...rows(frame).keys()].filter((id) => id.startsWith("key:")).map((id) => (id === listed[0] ? "first" : id === listed[1] ? "second" : "another")),
+        };
+    };
+    /** Where the store fails as a grant for this chain is taken out, and one for the other chain. */
+    const THIS_CHAINS = { op: "delete", id: `grant:${bytesToHex(CHAIN)}:` } as const;
+    const OTHER_CHAINS = { op: "delete", id: `grant:${bytesToHex(OTHER_CHAIN)}:` } as const;
+    /**
+     * A FRAME IN STORAGE OF ITS OWN THAT KEEPS A GRANT OF THE ACCOUNT'S FOR EACH OF TWO CHAINS (the host was moved to a
+     * new chain, and what the browser kept for the old one is still in it), this chain's listed first. Neither carries
+     * a vault secret: nothing but the account's own sign-out takes them. `out` is told to it WHILE THE STORE FAILS at
+     * `where`. What it ended with, and which of the two are left.
+     */
+    const signedOutOfTwoChains = async (out: (told: Place) => Promise<unknown>, where: readonly Failing[]) => {
+        const frame = await open("frame");
+        await signIn(frame, PASSKEY);
+        for (const chainId of [CHAIN, OTHER_CHAIN]) {
+            await at(frame).grants.keepGrant({
+                chainId,
+                account: ACCOUNT,
+                app: "notes",
+                epoch: frame.epoch.presentEpoch(ACCOUNT),
+                time: 0,
+                partitionSecret: new Uint8Array(32).fill(1),
+                signingKey: signingKey(PASSKEY),
+                serviceSecret: new Uint8Array(32).fill(2),
+                settingsKey: new Uint8Array(32).fill(3),
+                imported: {},
+                erasable: {},
+            });
+        }
+        const left = () => [...rows(frame).keys()].filter((id) => id.startsWith("grant:")).map((id) => (id.startsWith(THIS_CHAINS.id) ? "this chain's" : "the other chain's"));
+        expect(left(), "before the sign-out, as they are listed").toEqual(["this chain's", "the other chain's"]);
+        failing = [...where];
+        const ended = await ending(out(frame));
+        failing = [];
+        return { ended, left: left() };
+    };
+
+    for (const [name, out] of SIGN_OUTS) {
+        it(`${name}, TWO KEY RECORDS ARE THE ACCOUNT'S AND THE STORE FAILS AT THE FIRST: the second is gone all the same, and the sign-out fails with that failure`, async () => {
+            expect(await signedOutOfTwoKeys(out, ["first"])).toEqual({ ended: "the store's failure at the first", left: ["first"] });
+        });
+
+        it(`${name}, AND THE STORE FAILS AT BOTH KEY RECORDS: both stay, and the sign-out fails with the failure that came first`, async () => {
+            expect(await signedOutOfTwoKeys(out, ["first", "second"])).toEqual({ ended: "the store's failure at the first", left: ["first", "second"] });
+        });
+
+        it(`${name}, THE ACCOUNT HAS A GRANT FOR EACH OF TWO CHAINS AND THE STORE FAILS AT THE FIRST: the second is gone all the same, and the sign-out fails with that failure`, async () => {
+            expect(await signedOutOfTwoChains(out, [THIS_CHAINS])).toEqual({ ended: storeFailed(THIS_CHAINS), left: ["this chain's"] });
+        });
+    }
+
+    // (ON THE SIGN-IN PAGE'S SIGN-OUT ALONE: on the dock's, told to a worker under an app's pages, the grants that no
+    // longer stand are dropped before the road is taken, and the store's failure at the first of them is the request's
+    // first whatever comes after it. That is held where the store fails at the account's own grant, below.)
+    it(`${SIGN_OUTS[1][0]}, AND THE STORE FAILS AT BOTH GRANTS: both stay, and the sign-out fails with the failure that came first`, async () => {
+        expect(await signedOutOfTwoChains(SIGN_OUTS[1][1], [THIS_CHAINS, OTHER_CHAINS])).toEqual({ ended: storeFailed(THIS_CHAINS), left: ["this chain's", "the other chain's"] });
+    });
+});
+
 describe("THE SIGN-IN PAGE'S SIGN-OUT GOES ON AFTER A STEP THAT FAILS (passkey/ops.ts `pk/forget-account`): the account's epoch is raised before the three; after them the waiting key request is dropped and the node asked to end the host's session, each whatever became of what came before it; the sign-out fails once all were tried, with the first failure as they are handed on: the three's, then the request's, then the epoch's sentence (it is handed on last, though the raise is made first)", () => {
     const KEY = { op: "delete", id: "key:" } as const;
     const REQUEST = { op: "delete", id: "signer-key" } as const;
@@ -709,6 +792,65 @@ describe("THE DOCK'S SIGN-OUT AS AN ACCOUNT IS ONE ROAD (keystore.ts `leftDockHe
             expect(await leftDockOfThree(out, [BOBS_GRANT, DAVES_GRANT])).toEqual({ ended: storeFailed(BOBS_GRANT), keys, grants: ["bob", "carol", "dave"] });
         });
     }
+
+    // THE STORE FAILS AT THE ACCOUNT'S OWN GRANT. On the worker's road that grant is the first thing the store is asked
+    // to take out, BEFORE THE ROAD ITSELF: under an app's pages the worker drops what no longer stands before any
+    // request (keystore.ts `keyStoreOp`; enter/kept.ts `dropFallen`), and the frame's page raised the account's epoch
+    // before the worker was told. That failure ends every other request there. THE SIGN-OUT TAKES ITS ROAD ALL THE
+    // SAME, each part of it tried, and fails with the first failure of them all once the road ended.
+    /** Where the store fails as the account's own grant is taken out; and where it fails there once and takes it out when asked again. */
+    const OWN_GRANT = { op: "delete", id: `grant:${bytesToHex(CHAIN)}:${ACCOUNT}` } as const;
+    const OWN_GRANT_ONCE = { ...OWN_GRANT, once: true } as const;
+    /**
+     * SUCH A FRAME IN STORAGE OF ITS OWN, WHICH KEEPS ALL THAT THE SIGN-OUT TAKES: the account's signing key; THE
+     * ACCOUNT'S OWN GRANT for the dock and those of Bob, Dave and Erin, which each carry a vault secret, and Carol's,
+     * which carries none; a request that waits for the account's signing key; and A VAULT UNDER THE ACCOUNT'S NAME,
+     * OPEN. (The vault is put there by the tests' door: no page of the vault makes one in storage that its own page
+     * left no mark in. The sign-out's lock asks no place, and is held here as one of the road's parts.) `out` is told to
+     * it WHILE THE STORE FAILS at `where`. What it ended with, and what the storage holds after it.
+     */
+    const leftDockOfAll = async (out: (told: Place) => Promise<unknown>, where: readonly Failing[]) => {
+        const frame = await open("frame");
+        await signIn(frame, PASSKEY);
+        const n = accountNumber(ACCOUNT);
+        const root = rootOfSeed(CHAIN, seedOf(CHAIN, new Uint8Array(32).fill(PASSKEY)));
+        await openVault(frame.session, frame.store, ACCOUNT, vaultWrapKey(CHAIN, root, n), new Uint8Array(16).fill(PASSKEY), { derived: vaultSecretOf(CHAIN, root, n), foundOwn: true });
+        for (const account of [ACCOUNT, "bob", "dave", "erin"]) await dockGrant(frame, account, true);
+        await dockGrant(frame, "carol", false);
+        await at(frame).ops.passkeyOp({ op: "pk/key-begin", account: ACCOUNT, refused: true });
+        const all = () => ({ ...holds(frame), waits: rows(frame).has(WAITING), vaultOpen: (rows(frame).get(`${bytesToHex(CHAIN)}:${ACCOUNT}`) as VaultRecord).cache !== undefined });
+        expect(all(), "before it").toEqual({ keys: 1, grants: [ACCOUNT, "bob", "carol", "dave", "erin"], waits: true, vaultOpen: true });
+        failing = [...where];
+        const ended = await out(frame).catch((e: unknown) => (e instanceof Error ? e.message : String(e)));
+        failing = [];
+        return { ended, ...all() };
+    };
+
+    for (const [road, out] of DOCK_ROADS) {
+        it(`IN STORAGE KEPT APART, THE STORE FAILS WHERE THE ACCOUNT'S OWN GRANT IS TAKEN OUT, on ${road}: the account's key is gone, the vault under its name is locked, the request that waits for its key waits no longer and the three other accounts' grants that carry a vault secret are gone all the same; the account's own grant and a grant that carries none stay, and the sign-out fails with that failure`, async () => {
+            expect(await leftDockOfAll(out, [OWN_GRANT])).toEqual({ ended: storeFailed(OWN_GRANT), keys: 0, grants: [ACCOUNT, "carol"], waits: false, vaultOpen: false });
+        });
+
+        it(`AND THE STORE FAILS THERE ONCE (asked again, it takes that grant out), on ${road}: all that the sign-out takes is gone, and the sign-out fails with that failure all the same`, async () => {
+            expect(await leftDockOfAll(out, [OWN_GRANT_ONCE])).toEqual({ ended: storeFailed(OWN_GRANT), keys: 0, grants: ["carol"], waits: false, vaultOpen: false });
+        });
+    }
+
+    it(`AND WHERE THE ACCOUNT'S KEY IS TAKEN OUT TOO, on ${DOCK_ROADS[0][0]}: IT FAILS WITH THE GRANT'S FAILURE, the first on that road (the worker drops what no longer stands before the road's own first part, the key); the vault is locked, the request waits no longer and the other accounts' grants are gone all the same`, async () => {
+        expect(await leftDockOfAll(DOCK_ROADS[0][1], [OWN_GRANT, KEY])).toEqual({ ended: storeFailed(OWN_GRANT), keys: 1, grants: [ACCOUNT, "carol"], waits: false, vaultOpen: false });
+    });
+
+    it(`THE SAME TWO, on ${DOCK_ROADS[1][0]}: IT FAILS WITH THE KEY'S FAILURE, the first on that road (the page drops nothing before the road's own first part); the vault is locked, the request waits no longer and the other accounts' grants are gone all the same`, async () => {
+        expect(await leftDockOfAll(DOCK_ROADS[1][1], [OWN_GRANT, KEY])).toEqual({ ended: storeFailed(KEY), keys: 1, grants: [ACCOUNT, "carol"], waits: false, vaultOpen: false });
+    });
+
+    it("EVERY OTHER REQUEST IS ENDED BY THAT FAILURE: the dock's Log out that names nobody, the account's own grant standing no longer (its epoch was raised) and the store failing where it is taken out, fails with that failure, and nothing went", async () => {
+        const logOutAfterARaise = (told: Place) => {
+            at(told).epoch.raiseEpoch(ACCOUNT);
+            return dockLogOut(told);
+        };
+        expect(await leftDockOfAll(logOutAfterARaise, [OWN_GRANT])).toEqual({ ended: storeFailed(OWN_GRANT), keys: 1, grants: [ACCOUNT, "bob", "carol", "dave", "erin"], waits: true, vaultOpen: true });
+    });
 });
 
 // WHAT IS SO TODAY, AND NO RULE (gofractally/psibase#3454). A frame whose storage the browser keeps apart cannot reach

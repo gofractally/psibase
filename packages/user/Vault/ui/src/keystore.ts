@@ -34,7 +34,6 @@
 // `host` service forwards reach them (answer.ts); an app's requests for
 // its own keys have no operation that names one of these.
 import { isAppName, takeFor, takeOwnLogin } from "./transit";
-import { isAccountName } from "../../../../shared-ui/lib/account-form.ts";
 import { bytesToHex } from "@noble/hashes/utils";
 
 import { PsszError } from "../../../../../external/psio/js/src/pssz";
@@ -43,7 +42,7 @@ import { fixedBytes, record, u8 } from "../../../../../external/psio/js/src/type
 import { VaultError } from "./core";
 import { accountNumber } from "./derive";
 import { keyId, readRecord } from "./cli-login/chain-record";
-import { DOCK_APP } from "./enter/dock";
+import { DOCK_APP, leftDockAs } from "./enter/dock";
 import { type Epochs, dockGrantWithoutSecret, dropFallen, dropGrant, dropSecretGrants, grantOf, grantSigning, heldFor, vaultSecretKept } from "./enter/kept";
 import { believed } from "./enter/believed";
 import { dropPending, pendingRequest, requestForNoKey } from "./enter/request";
@@ -283,11 +282,18 @@ export const keepAccountKey = async (account: string, secret: PrivateKey, epoch?
  * `changeRecord`): what goes is what is the account's AT THE REMOVAL (`keptFor`), and a record that is not the
  * account's any more, or names it no more, is left as it is. No sealing is compared: a sign-out removes what is the
  * account's at that moment, whichever record that is.
+ *
+ * EACH KEY RECORD IS TRIED WHATEVER BECAME OF THE OTHERS, its look and its removal: one that the store fails at stays,
+ * the rest of the account's go, and this fails with the first failure once all were tried. WHERE THE LISTING OF THE
+ * RECORDS ITSELF FAILS, NONE IS TRIED, and this fails with that failure.
  */
 export const forgetAccountKey = async (account: string): Promise<void> => {
-    for (const id of await store.idsWith("key:")) {
+    const failures: unknown[] = [];
+    const forget = async (id: string) => {
         if (keptFor(await store.getRecord<Kept>(id), account)) await store.changeRecord<Kept>(id, (now) => (keptFor(now, account) ? { remove: true } : undefined));
-    }
+    };
+    for (const id of await store.idsWith("key:")) await forget(id).catch((e: unknown) => void failures.push(e));
+    if (failures.length) throw failures[0];
 };
 
 /**
@@ -409,6 +415,11 @@ export const signedOutHere = async (account: string): Promise<void> => {
  * EACH IS TRIED WHATEVER BECAME OF THE OTHER, and it fails with the first failure once both were tried. Else it
  * answers HOW MANY GRANTS WENT FOR THE VAULT SECRET THEY CARRY: the account's own grant went with its sign-out,
  * before them, and is not counted.
+ *
+ * ONE THING STANDS BEFORE THIS ROAD WHERE THE WORKER TAKES IT, AND NOT WHERE THE PAGE DOES: under an app's pages the
+ * worker drops, before any request, every grant kept here that no longer stands (`keyStoreOp`; enter/kept.ts
+ * `dropFallen`), and the account's own is among them, its epoch being raised by then. A store that fails there does
+ * not keep the worker from this road: the request fails with that failure, the first, once this road ended.
  *
  * NOTHING IS ASKED OF THE NODE HERE. What this sign-out asks of it (to end what is in transit at this host: transit.ts
  * `endInTransit`; gofractally/psibase#3641) the frame's page asks as the request comes, before its worker is told and
@@ -1131,7 +1142,16 @@ export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Prom
     // Whether this is the vault's own storage, or a frame's own under an app's pages (place.ts).
     const direct = await store.seesOwnPage();
     // (Under an app's pages: whatever is kept here and no longer stands goes now, whatever is asked.)
-    if (!direct) await dropFallen(epochs);
+    // A STORE THAT FAILS THERE ENDS THE REQUEST, BUT FOR ONE: THE DOCK'S SIGN-OUT AS AN ACCOUNT (enter/dock.ts
+    // `leftDockAs`, the rule the frame's page raises the account's epoch by before this worker is told: frame.ts). The
+    // account's own grant is then among what no longer stands, and the store may fail right at it. That sign-out
+    // takes its road all the same (`ks/left`, below), and fails with this failure, the first, once its road ended.
+    const failures: unknown[] = [];
+    if (!direct)
+        await dropFallen(epochs).catch((e: unknown) => {
+            if (!leftDockAs(request)) throw e;
+            failures.push(e);
+        });
     switch (request.op) {
         case "ks/sign": {
             // (Read and held to their sizes before any key is looked up.)
@@ -1156,12 +1176,19 @@ export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Prom
             // failed). Another account's key and vault are not touched, and another app's "Log out" forgets nothing:
             // it leaves that app, not the person. THE NODE IS ASKED NOTHING HERE: the frame's page asked it to end
             // what is in transit at this host before this worker was told (frame.ts).
-            // (Under an app's pages, what no longer stands went before this, as before every request: `dropFallen`
-            // above. A store that fails there ends the request before this road is taken; the node is asked by then.)
-            // (AN ACCOUNT'S NAME, by the one shared rule for one: shared-ui account-form.ts. Not an app's, which was
-            // asked here: an account's name may begin with a digit, and such an account's key was never forgotten.)
+            // (Under an app's pages, what no longer stands goes before this, as before every request: `dropFallen`
+            // above, the account's own grant among it. A STORE THAT FAILS THERE DOES NOT KEEP THIS SIGN-OUT FROM ITS
+            // ROAD: each part of it is tried all the same, and the request then fails with the first failure of
+            // them all, that one. The node is asked by then.)
+            // (WHETHER IT IS THAT SIGN-OUT: the dock's, with AN ACCOUNT'S NAME by the one shared rule for one
+            // (`leftDockAs`; shared-ui account-form.ts). Not an app's name, which was asked here: an account's name
+            // may begin with a digit, and such an account's key was never forgotten.)
+            if (leftDockAs(request)) {
+                const dropped = await leftDockHere(request.account).catch((e: unknown) => void failures.push(e));
+                if (failures.length) throw failures[0];
+                return { dropped, forgot: request.account };
+            }
             const account = request.account;
-            if (app === DOCK_APP && account !== undefined && isAccountName(account)) return { dropped: await leftDockHere(account), forgot: account };
             const dropped = direct ? 0 : await dropSecretGrants(app);
             if (account === undefined || app !== DOCK_APP) return { dropped };
             // (The dock's Log out that names what is no account's name: done as one that names nobody, and refused.)

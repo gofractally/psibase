@@ -243,6 +243,9 @@ const givesUpSignedOut = async (account: string): Promise<never> => {
  * - `not-known`: a part failed, and that read failed too; or a part failed and no key was named (`publicId`: the
  *   key that was brought in; a carried key's keep names none and tells nobody a sentence of the vault's).
  *
+ * THE READ'S FAILURE IS WARNED OF TOO, after the close's and as the close's is: it is in no sentence, and the console
+ * is where `not-known` has its reason. It names the account and no key.
+ *
  * A KEY THAT COULD NOT BE TAKEN AWAY THEN STILL LIES HERE with the stamp it was written with (a brought key's: the
  * epoch read before its keep; a carried key's: the epoch it was kept at in the vault's own storage). WHAT THE KEY
  * STORE DOES WITH IT AT A REQUEST TO SIGN DEPENDS ON WHOSE STORAGE THIS IS (keystore.ts `ks/sign`, `signWithKept`):
@@ -266,7 +269,10 @@ const closedAsSignedOut = async (account: string, publicId?: string): Promise<Ke
     if (publicId === undefined) return "not-known";
     return stillKeptFor(account, publicId).then(
         (still) => (still ? "still-kept" : "taken-out"),
-        () => "not-known",
+        (e: unknown) => {
+            console.warn(`vault: it could not be read whether the key that was being kept for ${account} is still kept here:`, e);
+            return "not-known";
+        },
     );
 };
 /** What became of a key's record where its keep was closed as a sign-out closes a place (`closedAsSignedOut`). */
@@ -322,8 +328,17 @@ const KEY_NOT_OUT = {
 /**
  * WHAT FOLLOWS IT WHERE THE ACCOUNT'S EPOCH READS, as it ends the sentence that state has where the key was taken out
  * (keystore.ts `KEPT_MEANWHILE`): the same key file brought in again is kept, its record naming the account once, at
- * the epoch as it reads then (keystore.ts `keepBroughtKey`), whatever stamp lay there. NOT WHERE THE EPOCH CANNOT BE
- * READ: a keep that begins there ends at its first look.
+ * the epoch as it reads then (keystore.ts `keepBroughtKey`), whatever stamp it named the account at before. NOT SO
+ * WHERE THE RECORD UNDER THE KEY'S ID IS THE ACCOUNT'S OWN (the key file's key is the one its passkey made, kept here
+ * already): that record gains nothing and keeps the stamp it had (`keepBroughtKey`). The keep then answers the key's
+ * name all the same, and a stamp the epoch has moved past stays so; a use of the account's passkey keeps that key
+ * anew (`keepActiveKey`).
+ *
+ * NOT SAID WHERE THE EPOCH CANNOT BE READ, where what the same file brought in again comes to is one of two things.
+ * WHILE THE BROWSER STILL KEEPS NO COOKIE OF THE VAULT'S, that keep ends at its first look (`pk/keep-brought`), and
+ * nothing is kept. WHERE THE COOKIE HAD ONLY GONE and the browser keeps one again, the first look makes the epoch 1
+ * anew (enter/epoch.ts `presentEpoch`) and the key IS kept, its record naming the account once, at that epoch (the
+ * account's own record apart, as above).
  */
 const TRY_AGAIN = " Try again.";
 
