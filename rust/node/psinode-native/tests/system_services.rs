@@ -1231,7 +1231,7 @@ fn accounts_query(chain: &mut Chain, text: &str) -> serde_json::Value {
     response["data"].clone()
 }
 
-/// THE BODY OF THE TWO TESTS BELOW, on a chain whose `accounts+1` is the
+/// THE FIRST PART OF THE TEST BELOW, on a chain whose `accounts+1` is the
 /// query service written in C++ (RAccounts): a long name, which is
 /// hashed, and its sub-account 255 are registered and held row by row
 /// (`register_and_check_name`), and the query service then answers for
@@ -1318,37 +1318,12 @@ fn the_query_service_answers_by_name(chain: &mut Chain) -> (&'static str, String
 }
 
 /// The modules a build of the C++ services left in the folder
-/// `PSIBASE_ACCOUNT_WASM` names (the main build folder), by their names
+/// `PSIBASE_ACCOUNT_WASM` names (the main build folder), by their names.
+/// The ctest entry `rust-node-cpp-raccounts` (rust/CMakeLists.txt) names
+/// that folder and runs the test below.
 fn built_cpp_module(name: &str) -> Vec<u8> {
     let dir = std::path::PathBuf::from(std::env::var_os("PSIBASE_ACCOUNT_WASM").unwrap());
     std::fs::read(dir.join(format!("{name}.wasm"))).unwrap()
-}
-
-/// Run the C++ services on the Rust node with Rust action and row codecs:
-/// the C++ form of accounts, with the query service.
-///
-/// TODO(cpp-catch-up): the C++ form of accounts writes the primary's name
-/// into a sub-account's row. This test holds the row to the rule of the
-/// Rust form (`register_and_check_name`: a sub-account's `fullName` is its
-/// own label, 0 at first), so it fails at that line, before the query
-/// service is asked anything, until that form follows
-/// (gofractally/psibase#3612). The query service over the rows of the
-/// Rust form is the test after this one.
-#[test]
-#[ignore = "set PSIBASE_ACCOUNT_WASM to the CMake directory with Db, Accounts and RAccounts WASM"]
-fn a_hash_is_not_a_registration_and_a_child_inherits_the_spelling() {
-    let mut chain = Chain::with_services(
-        "accounts",
-        wat::parse_str(TRANSACT_WAT).unwrap(),
-        false,
-        vec![
-            ("db", CodeRow::IS_PRIVILEGED, built_cpp_module("Db")),
-            ("accounts", 0, built_cpp_module("Accounts")),
-            ("accounts+1", 0, built_cpp_module("RAccounts")),
-        ],
-        |_| {},
-    );
-    the_query_service_answers_by_name(&mut chain);
 }
 
 /// THE PAIR EVERY BUILD PACKS: the Rust form of accounts (the stored
