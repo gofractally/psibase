@@ -699,3 +699,154 @@ describe.skipIf(!built)("what a plugin's own actions answered, through the real 
         h.host.end();
     });
 });
+
+// A SEND THAT CARRIES EVIDENCE, THROUGH THE SAME TWO REAL MODULES (host.ts `verifiers`; ./verifiers.ts; ./transaction.ts
+// `packVerifiers`; rust/psibase_broker/src/broker.rs `verifiers_said`). The board's `proved(verify, claim, proof)` sends
+// one action `stamp` of its own with ONE piece of evidence, for the page that asks: the claim, which the account
+// numbered `verify` checks against the proof.
+// REAL HERE, and made by hand nowhere: the broker's wait (it asks this host `verifiers` for the board and hands out
+// nothing meanwhile), the host's packed list as the module's own export `set_verifiers` reads it, the record of the
+// transaction the broker then hands out, and the broker's refusal of a piece whose verify service the list it was
+// handed does not hold. STOOD IN FOR: the chain (the requests of ./verifiers.ts, answered when a test says so), and
+// whoever signs and pushes (`submit`).
+describe.skipIf(!built)("a plugin's send with evidence and the host's packed list, through the real supervisor.wasm and a real plugin", () => {
+    const BOARD = accountNumberFromString("board");
+    const VERIFY = accountNumberFromString("verify-brd");
+    /** A claim and its proof, in hex as a page writes bytes: no byte of one is a byte of the other, and the claim has a 0 and a 255. */
+    const CLAIM = "00ff7f80";
+    const PROOF = "c328";
+    /** What the board's action answers here: the u32 0x01020304 as a service packs it, and that number as the plugin says it. */
+    const ANSWERED = Uint8Array.of(4, 3, 2, 1);
+    const NUMBER = String(0x01020304);
+    const DELEGATED = { authService: "auth-delg" };
+    /**
+     * The chain as the list's requests see it (./verifiers.ts): `own` owns the board and installed the one package,
+     * whose services are the board and `verify-brd`; who owns `verify-brd` NOW is `keeper`; the board has no validator.
+     */
+    const chain = (service: string, query: string, keeper: string): unknown => {
+        // (The requests that ask of each service of the package at once name them `a0`, `a1`, ...: here there is the one.)
+        const each = query.includes("a0:");
+        if (service === "accounts") return each ? { a0: DELEGATED } : { getAccount: query.includes("+255") ? null : DELEGATED };
+        if (service === "auth-delg") return each ? { a0: { owner: keeper } } : { owner: { owner: "own" } };
+        if (service === "packages")
+            return { installed: { edges: [{ node: { owner: "own", accounts: ["board", "verify-brd"], services: ["board", "verify-brd"] } }], pageInfo: { hasNextPage: false, endCursor: "" } } };
+        throw new Error(`refused: ${service} is not asked for a list`);
+    };
+
+    /**
+     * A host for alice (no node) whose app `board` has the plugin, with the board's own page open, over the chain of
+     * `chain` with `keeper`. THE CHAIN ANSWERS NOTHING until `answers()` is called: each request is noted when it is
+     * asked, and waits.
+     */
+    const proving = async (plugin: string, keeper: string) => {
+        const submitted: SubmitRequest[] = [];
+        const got: Payload[] = [];
+        /** The service each request to the chain was sent to, in order: noted when it is ASKED, answered or not. */
+        const asked: string[] = [];
+        /** The app of each list the module's own `set_verifiers` was called with, noted when the module has taken it. */
+        const handed: string[] = [];
+        /** Every host call the real broker handed this host: its name and the app the broker stamped on it. */
+        const calls: [string, string][] = [];
+        /** THE REAL BROKER'S RECORD of each `submit` among them, as its one packed record says it: the submitting app, each piece (its bytes in hex), and who attached each. */
+        const records: unknown[] = [];
+        /** Looked at again each time one of the above is noted, and each time the host says something to the page. */
+        const looks: (() => void)[] = [];
+        const noted = () => looks.splice(0).forEach((look) => look());
+        const until = <T>(look: () => T | undefined | false) =>
+            new Promise<T>((resolve) => {
+                const again = () => {
+                    const found = look();
+                    if (found) resolve(found);
+                    else looks.push(again);
+                };
+                again();
+            });
+        let answers!: () => void;
+        const answering = new Promise<void>((resolve) => (answers = resolve));
+        const { host } = made(plugin, {
+            user: "alice",
+            submit: async (request: SubmitRequest) => (submitted.push(request), { block: 12, answers: request.actions.map(() => ANSWERED) }),
+            query: async (service: string, _type: string, body: Uint8Array) => {
+                asked.push(service);
+                noted();
+                await answering;
+                return new TextEncoder().encode(JSON.stringify({ data: chain(service, new TextDecoder().decode(body), keeper) }));
+            },
+        } as unknown as Partial<HostDeps>);
+        const channel: Channel = channelOf({ app: "board", send: (payload) => (got.push(payload), noted()) });
+        host.attach(channel);
+        await until(() => got.some((p) => p.kind === "state" && p.state.status === "live"));
+        const inner = host as unknown as { hostCall(call: HostCall): void; broker: { setVerifiers(app: string, packed: Uint8Array, now: number): unknown } };
+        const hostCall = inner.hostCall.bind(host);
+        inner.hostCall = (call) => {
+            calls.push([call.method, call.app]);
+            if (call.method === "submit") {
+                const { app, submit } = callOf(call.packed!);
+                records.push({ app, evidence: submit.evidence?.map((piece) => [piece.verifyService, Buffer.from(piece.claim).toString("hex"), Buffer.from(piece.proof).toString("hex")]), by: submit.evidenceBy });
+            }
+            hostCall(call);
+        };
+        // (The module's own `set_verifiers` is called as the host calls it, with the host's app and the host's bytes. Noted, once the module answered: the app. The bytes are read by the module alone.)
+        const setVerifiers = inner.broker.setVerifiers.bind(inner.broker);
+        inner.broker.setVerifiers = (app, packed, now) => {
+            const outcome = setVerifiers(app, packed, now);
+            handed.push(app);
+            noted();
+            return outcome;
+        };
+        let last = 100;
+        /** The board's page asks its plugin `proved` with the piece that names the account numbered `verify`: the call's number. */
+        const proves = (verify: bigint) => {
+            const id = ++last;
+            host.call(channel, id, "proved", JSON.stringify({ verify: String(verify), claim: CLAIM, proof: PROOF }));
+            return id;
+        };
+        const reply = (id: number) => got.find((p): p is Extract<Payload, { kind: "reply" }> => p.kind === "reply" && p.id === id);
+        /** What the page's call is answered AS OF NOW: what the plugin said; where the call failed, the words it failed in; undefined: it still waits. */
+        const answered = (id: number) => {
+            const answer = reply(id);
+            return answer && (answer.ok ? (JSON.parse(answer.json) as unknown) : { failed: answer.message });
+        };
+        /** The same, once the call is answered. */
+        const said = async (id: number) => (await until(() => reply(id)), answered(id));
+        return { host, asked, handed, calls, records, submitted, until, answers: () => answers(), proves, reply, answered, said };
+    };
+    /** The one piece as the broker's record says it, attached by the board. */
+    const piece = (verify: bigint) => ({ app: BOARD, evidence: [[verify, CLAIM, PROOF]], by: [BOARD] });
+
+    for (const [name, plugin] of [
+        ["of contract 4", PLUGIN],
+        ["built without streams", PLUGIN_NO_STREAMS],
+    ] as const)
+        it(`a plugin ${name}: NOTHING IS HANDED OUT while the host reads the board's list; handed the packed list by the module's own \`set_verifiers\`, the broker hands out the transaction with the piece and who attached it, and the page's call is answered`, async () => {
+            const h = await proving(plugin, "own");
+            const id = h.proves(VERIFY);
+            // The chain is asked (or the call ended with nothing asked): the broker asked for the board's list, and nothing else came of the call.
+            await h.until(() => h.asked.length > 0 || h.reply(id));
+            expect([h.calls, h.records, h.submitted.length, h.answered(id)]).toEqual([[["verifiers", "board"]], [], 0, undefined]);
+            h.answers();
+            // The module has taken the list (or the call ended without): in that same turn the broker handed out the transaction.
+            await h.until(() => h.handed.length > 0 || h.reply(id));
+            expect([h.handed, h.records]).toEqual([["board"], [piece(VERIFY)]]);
+            // The check read the list again, the transaction was pushed, and the plugin was handed what its action answered.
+            expect([await h.said(id), h.calls]).toEqual([[NUMBER], [["verifiers", "board"], ["submit", "board"]]]);
+            h.host.end();
+        });
+
+    it("A LIST THAT DOES NOT HOLD THE VERIFY SERVICE: the broker, handed it, refuses the send in its own words and hands out nothing; it keeps the list, so the board's next send, whose piece names the board itself, goes on with the host not asked again", async () => {
+        // (`verify-brd` has another owner now than the board's: the chain's list for the board is the board alone.)
+        const h = await proving(PLUGIN, "buyer");
+        h.answers();
+        const refused = h.proves(VERIFY);
+        // The module has taken the list: in that same turn the broker refused what waited for it.
+        await h.until(() => h.handed.length > 0 || h.reply(refused));
+        expect([h.answered(refused), h.handed, h.calls, h.submitted.length]).toEqual([
+            { failed: "verify-brd is not a verify service of board's (its own account, its own validator, or one its package installed with it)" },
+            ["board"],
+            [["verifiers", "board"]],
+            0,
+        ]);
+        expect([await h.said(h.proves(BOARD)), h.calls, h.records]).toEqual([[NUMBER], [["verifiers", "board"], ["submit", "board"]], [piece(BOARD)]]);
+        h.host.end();
+    });
+});
