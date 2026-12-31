@@ -30,9 +30,44 @@ use std::cell::RefCell;
 
 /// How many transfers one screen asks for.
 pub const PAGE: u32 = 20;
-/// How many deposits, and how many wrapped tokens, one screen asks for:
-/// the first page of each, as many as a page holds at most.
+/// How many deposits, and how many wrapped tokens, one call asks for:
+/// a page of each, as many as a page holds at most. The view reads the
+/// first page of each, says where a list goes on, and asks for the next
+/// page when the person asks for more (`m`).
 pub const LISTED: u32 = pcp::page::MAX_PAGE;
+
+/// Under a list that goes on: how many of its rows the view shows.
+fn more_follow(shown: usize) -> String {
+    format!("More follow; this view shows the first {shown}.")
+}
+/// In the place of a list's "nothing", where no row came and more may
+/// follow: the chain has not looked at every token yet.
+const NONE_SO_FAR: &str = "None among the tokens looked at so far; more follow.";
+/// The key that brings a list's next rows, named on the line as a row
+/// names its key.
+const MORE_KEY: &str = "m more";
+
+/// A LINE THAT SAYS A LIST GOES ON, with the key that brings its next
+/// rows named on it. `key`: a click on the line is that key (not while a
+/// text is typed on the screen: there the letter would be typed).
+fn goes_on_line(
+    lines: &mut Vec<Line<'static>>,
+    hits: &mut Vec<(usize, String)>,
+    text: &str,
+    key: bool,
+    style: Style,
+) {
+    if key {
+        hits.push((lines.len(), "m".to_string()));
+    }
+    lines.push(Line::styled(format!("  {text}   {MORE_KEY}"), style));
+}
+
+/// Where a list goes on after an answer: the cursor its next page is
+/// asked after. None: the answer was the list's last page.
+fn next_of(info: &pcp::PageInfo) -> Option<String> {
+    (info.has_next_page && !info.end_cursor.is_empty()).then(|| info.end_cursor.clone())
+}
 
 /// The fields of the send form, in order.
 const TOKEN: usize = 0;
@@ -84,6 +119,12 @@ struct Ui {
     /// A transfer opened by its link with nobody signed in: shown, not kept.
     shown: Option<api::Waiting>,
     deposits: Vec<api::Deposit>,
+    /// Where the deposits go on: the cursor their next page is asked
+    /// after. None: every one is shown.
+    more_deposits: Option<String>,
+    /// How many times everything was read: the answer to a next page that
+    /// was asked before a read belongs to the lists as they were.
+    reads: u64,
     /// The other chains this device knows, as they are shown.
     chains: Vec<api::ChainSeen>,
     holdings: Held,
@@ -91,11 +132,14 @@ struct Ui {
     failed: bool,
 }
 
-/// What is here for anybody, as the screen holds it: the first page of
-/// the wrapped tokens, and what is locked.
+/// What is here for anybody, as the screen holds it: the wrapped tokens
+/// read so far, where they go on, and what is locked.
 #[derive(Default)]
 struct Held {
     wrapped: Vec<api::WrappedToken>,
+    /// The cursor the next page of the wrapped tokens is asked after.
+    /// None: every one is shown.
+    more: Option<String>,
     locked: Vec<api::Locked>,
 }
 
@@ -381,23 +425,25 @@ fn redraw() {
                     lines.push(Line::styled("Bridge", head));
                     note(&mut lines, "Send tokens to someone on another network.", dim);
                     lines.push(Line::from(""));
-                    let count = |n: usize, one: &str, many: &str| match (ui.loaded, n) {
-                        (false, _) | (_, 0) => String::new(),
-                        (_, 1) => format!("   1 {one}"),
-                        (_, n) => format!("   {n} {many}"),
+                    // (`more`: the list goes on. The rows shown are counted, and it says there are more.)
+                    let count = |n: usize, more: bool, one: &str, many: &str| match (ui.loaded, n, more) {
+                        (false, _, _) | (_, 0, false) => String::new(),
+                        (_, n, true) => format!("   {n} or more {many}"),
+                        (_, 1, false) => format!("   1 {one}"),
+                        (_, n, false) => format!("   {n} {many}"),
                     };
                     hits.push((lines.len(), "w".to_string()));
                     let given = match (ui.loaded, ui.waiting.len()) {
                         (false, _) | (_, 0) => String::new(),
                         (_, n) => format!("   {n} you were given"),
                     };
-                    lines.push(Line::styled(format!("  w   Received, not yet in your balance{}{given}", count(ui.deposits.len(), "to take", "to take")), bold));
+                    lines.push(Line::styled(format!("  w   Received, not yet in your balance{}{given}", count(ui.deposits.len(), ui.more_deposits.is_some(), "to take", "to take")), bold));
                     hits.push((lines.len(), "s".to_string()));
                     lines.push(Line::styled("  s   Send to another network", bold));
                     hits.push((lines.len(), "o".to_string()));
-                    lines.push(Line::styled(format!("  o   On its way{}", count(ui.sent.len(), "transfer you sent", "transfers you sent")), bold));
+                    lines.push(Line::styled(format!("  o   On its way{}", count(ui.sent.len(), false, "transfer you sent", "transfers you sent")), bold));
                     hits.push((lines.len(), "h".to_string()));
-                    lines.push(Line::styled(format!("  h   Tokens from other networks, and what is held here{}", count(ui.holdings.wrapped.len(), "token", "tokens")), bold));
+                    lines.push(Line::styled(format!("  h   Tokens from other networks, and what is held here{}", count(ui.holdings.wrapped.len(), ui.holdings.more.is_some(), "token", "tokens")), bold));
                     if ui.loaded && !ui.signed_in {
                         lines.push(Line::from(""));
                         lines.push(Line::styled("  Sign in to send, and to receive what waits for you.", dim));
@@ -474,12 +520,22 @@ fn redraw() {
                     };
                     // FIRST what arrived: it is here, and one press takes it.
                     lines.push(Line::styled("Received, not yet in your balance", head));
+                    // WHERE THE LIST GOES ON it says so, and names the key that brings the next rows: under the rows
+                    // shown, or in the place of "Nothing." where no row came (never "Nothing." while more may follow).
+                    let goes_on = ui.more_deposits.is_some();
                     if ui.deposits.is_empty() {
-                        lines.push(Line::styled(if ui.loaded { "  Nothing." } else { "  …" }, dim));
+                        if goes_on {
+                            goes_on_line(&mut lines, &mut hits, NONE_SO_FAR, selected.is_some(), dim);
+                        } else {
+                            lines.push(Line::styled(if ui.loaded { "  Nothing." } else { "  …" }, dim));
+                        }
                     }
                     for (i, deposit) in ui.deposits.iter().enumerate() {
                         hits.push((lines.len(), format!("row:{i}")));
                         lines.push(Line::styled(format!("{} {} {}   Enter take into balance", mark(selected == Some(i)), deposit.amount, deposit.token_name), row_style(selected == Some(i))));
+                    }
+                    if goes_on && !ui.deposits.is_empty() {
+                        goes_on_line(&mut lines, &mut hits, &more_follow(ui.deposits.len()), selected.is_some(), dim);
                     }
                     lines.push(Line::from(""));
                     // Then the transfers the person was given: what the
@@ -523,8 +579,14 @@ fn redraw() {
                 }
                 Mode::Holdings(selected) => {
                     lines.push(Line::styled("Tokens from other networks", head));
+                    // (Where the list goes on: as on the first screen.)
+                    let goes_on = ui.holdings.more.is_some();
                     if ui.holdings.wrapped.is_empty() {
-                        lines.push(Line::styled(if ui.loaded { "  None: no token of another network has arrived here." } else { "  …" }, dim));
+                        if goes_on {
+                            goes_on_line(&mut lines, &mut hits, NONE_SO_FAR, true, dim);
+                        } else {
+                            lines.push(Line::styled(if ui.loaded { "  None: no token of another network has arrived here." } else { "  …" }, dim));
+                        }
                     }
                     for (i, token) in ui.holdings.wrapped.iter().enumerate() {
                         hits.push((lines.len(), format!("row:{i}")));
@@ -535,6 +597,9 @@ fn redraw() {
                         for line in wrapped(&format!("Home: {}", chain_of_ui(ui, &token.home_chain)), width.saturating_sub(2)) {
                             lines.push(Line::styled(format!("    {line}"), dim));
                         }
+                    }
+                    if goes_on && !ui.holdings.wrapped.is_empty() {
+                        goes_on_line(&mut lines, &mut hits, &more_follow(ui.holdings.wrapped.len()), true, dim);
                     }
                     lines.push(Line::from(""));
                     lines.push(Line::styled("Held here for other networks", head));
@@ -608,12 +673,20 @@ async fn load() -> Result<()> {
                 Err(error) if error.kind() == kind::NOT_SIGNED_IN => None,
                 Err(error) => return Err(error),
             };
+            // (Whether each list goes on is kept with its rows.)
+            let more_wrapped = next_of(&holdings.wrapped.page_info);
+            let more_deposits = own
+                .as_ref()
+                .and_then(|(_, _, deposits, _)| next_of(&deposits.page_info));
             with(|ui| {
                 ui.loaded = true;
+                ui.reads += 1;
                 ui.holdings = Held {
                     wrapped: holdings.wrapped.edges.into_iter().map(|e| e.node).collect(),
+                    more: more_wrapped,
                     locked: holdings.locked,
                 };
+                ui.more_deposits = more_deposits;
                 ui.signed_in = own.is_some();
                 let (sent, waiting, deposits, chains) = own
                     .map(|(s, w, d, c)| (s.edges, w.edges, d.edges, c))
@@ -647,6 +720,65 @@ async fn reload() {
         say(Err(error));
     }
     redraw();
+}
+
+/// THE NEXT ROWS of one of the chain's two lists, when the person asks
+/// for more (`m`): one call, for the page after the last one read, and
+/// its rows go under those shown. `deposits`: the deposits; else the
+/// wrapped tokens. An answer that comes back after everything was read
+/// again, or after another answer moved the list on, belongs to the list
+/// as it was, and is dropped. Where the list has ended, nothing is asked.
+async fn more(deposits: bool) {
+    let (after, reads) = with(|ui| {
+        let after = match deposits {
+            true => ui.more_deposits.clone(),
+            false => ui.holdings.more.clone(),
+        };
+        (after, ui.reads)
+    });
+    let Some(after) = after else {
+        return;
+    };
+    let page = Page::after(LISTED, after.as_str());
+    let failed = if deposits {
+        match plugin().deposits(page).await {
+            Ok(next) => with(|ui| {
+                if ui.reads == reads && ui.more_deposits.as_deref() == Some(after.as_str()) {
+                    let before = ui.deposits.len();
+                    ui.more_deposits = next_of(&next.page_info);
+                    ui.deposits.extend(next.edges.into_iter().map(|e| e.node));
+                    // (The transfers given are listed under the deposits:
+                    // one of them that is selected stays selected.)
+                    let added = ui.deposits.len() - before;
+                    let given = waiting_rows(ui).len();
+                    if let Mode::Waiting(selected) = &mut ui.mode {
+                        if given > 0 && *selected >= before {
+                            *selected += added;
+                        }
+                    }
+                }
+                None
+            }),
+            Err(error) => Some(error),
+        }
+    } else {
+        match plugin().holdings(page).await {
+            // (What is locked came with the first page.)
+            Ok(next) => with(|ui| {
+                if ui.reads == reads && ui.holdings.more.as_deref() == Some(after.as_str()) {
+                    ui.holdings.more = next_of(&next.wrapped.page_info);
+                    ui.holdings
+                        .wrapped
+                        .extend(next.wrapped.edges.into_iter().map(|e| e.node));
+                }
+                None
+            }),
+            Err(error) => Some(error),
+        }
+    };
+    if let Some(error) = failed {
+        say(Err(error));
+    }
 }
 
 /// A key typed into a line of text. False: it was not one for the text.
@@ -918,6 +1050,7 @@ impl ViewHandler for View {
                 match code {
                     "Esc" | "q" => enter(Mode::Menu),
                     "r" => reload().await,
+                    "m" => more(true).await,
                     "l" => enter(Mode::Link(String::new())),
                     "p" => {
                         if let Some(row) = link {
@@ -1058,6 +1191,7 @@ impl ViewHandler for View {
             Mode::Holdings(selected) => match code {
                 "Esc" | "q" => enter(Mode::Menu),
                 "r" => reload().await,
+                "m" => more(false).await,
                 "b" => {
                     // A wrapped token goes only home: the form says where.
                     if let Some(wrapped) = with(|ui| ui.holdings.wrapped.get(selected).cloned()) {

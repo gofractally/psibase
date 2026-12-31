@@ -9,7 +9,7 @@ use bridge_client_api::{self as api, api::args, state};
 use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, OK};
 use psibase_client_plugin::rt::testing as client;
 use psibase_client_plugin::term::{Frame, Key};
-use psibase_client_plugin::{Connection, Edge, PageInfo};
+use psibase_client_plugin::{Connection, Edge, Page, PageInfo};
 
 const PLUGIN: &str = "bridge";
 
@@ -71,8 +71,16 @@ struct Played {
     signed_out: bool,
     sent: Vec<api::Progress>,
     waiting: Vec<api::Waiting>,
+    /// What the bridge holds for him, and what is here: THE WHOLE of each
+    /// list (the wrapped tokens as the rows of `holdings.wrapped`). The
+    /// plugin answers them a page at a time.
     deposits: Vec<api::Deposit>,
     holdings: api::Holdings,
+    /// The places in each list at which an answer comes with NO ROW and
+    /// says more follow, once: the chain looked at tokens with nothing
+    /// and stopped there. (Place 0: the first page comes so.)
+    deposits_empty_at: Vec<usize>,
+    wrapped_empty_at: Vec<usize>,
     /// What `send`, `take_back`, `receive`, `void`, `take` and `add_link`
     /// answer: a refusal, if any.
     refuse: Option<String>,
@@ -116,6 +124,53 @@ fn connection<T>(rows: Vec<T>) -> Connection<T> {
         .collect();
     Connection {
         page_info: PageInfo::default(),
+        edges,
+        block: 0,
+    }
+}
+
+/// ONE PAGE of a list the chain gives by pages, as the plugin answers it:
+/// forward only, 100 rows at most, and where more follow the cursor the
+/// next page is asked after. A cursor here is a row's place in the list
+/// (`C7`: after the row at place 7); the view hands it back as it got it.
+/// At a place of `empty_at` the answer has no row and says more follow,
+/// and its cursor (`C7x`) goes on from the same place.
+fn page_of<T: Clone>(rows: &[T], page: &Page, empty_at: &[usize]) -> Connection<T> {
+    let size = page.first.unwrap_or(100).clamp(1, 100) as usize;
+    let after = page.after.clone().unwrap_or_default();
+    let from = match after.trim_start_matches('C').trim_end_matches('x') {
+        "" => 0,
+        place => (place.parse::<i64>().unwrap() + 1) as usize,
+    };
+    if empty_at.contains(&from) && !after.ends_with('x') {
+        return Connection {
+            page_info: PageInfo {
+                has_next_page: true,
+                has_previous_page: from > 0,
+                start_cursor: String::new(),
+                end_cursor: format!("C{}x", from as i64 - 1),
+            },
+            edges: Vec::new(),
+            block: 0,
+        };
+    }
+    let edges: Vec<Edge<T>> = rows
+        .iter()
+        .enumerate()
+        .skip(from)
+        .take(size)
+        .map(|(i, node)| Edge {
+            cursor: format!("C{i}"),
+            node: node.clone(),
+        })
+        .collect();
+    Connection {
+        page_info: PageInfo {
+            has_next_page: from + size < rows.len(),
+            has_previous_page: from > 0,
+            start_cursor: edges.first().map(|e| e.cursor.clone()).unwrap_or_default(),
+            end_cursor: edges.last().map(|e| e.cursor.clone()).unwrap_or_default(),
+        },
         edges,
         block: 0,
     }
@@ -203,9 +258,39 @@ impl Played {
             }
         };
         let (method, body) = match envelope.method.as_str() {
+            // The two lists of the chain, a page at a time. A page asked
+            // with a cursor is written down (it is no read of a load);
+            // what is locked comes with the first page only.
             "holdings" => {
-                self.loads += 1;
-                (OK, psio::to_pssz(&self.holdings))
+                let a: args::holdings = psio::from_pssz(&envelope.body).unwrap();
+                let later = match &a.page.after {
+                    Some(after) => {
+                        self.asked
+                            .push(("holdings".to_string(), format!("after {after}")));
+                        true
+                    }
+                    None => {
+                        self.loads += 1;
+                        false
+                    }
+                };
+                let rows: Vec<api::WrappedToken> = self
+                    .holdings
+                    .wrapped
+                    .edges
+                    .iter()
+                    .map(|edge| edge.node.clone())
+                    .collect();
+                (
+                    OK,
+                    psio::to_pssz(&api::Holdings {
+                        wrapped: page_of(&rows, &a.page, &self.wrapped_empty_at),
+                        locked: match later {
+                            true => Vec::new(),
+                            false => self.holdings.locked.clone(),
+                        },
+                    }),
+                )
             }
             "sent" => own(
                 self.signed_out,
@@ -215,10 +300,17 @@ impl Played {
                 self.signed_out,
                 psio::to_pssz(&connection(self.waiting.clone())),
             ),
-            "deposits" => own(
-                self.signed_out,
-                psio::to_pssz(&connection(self.deposits.clone())),
-            ),
+            "deposits" => {
+                let a: args::deposits = psio::from_pssz(&envelope.body).unwrap();
+                if let Some(after) = &a.page.after {
+                    self.asked
+                        .push(("deposits".to_string(), format!("after {after}")));
+                }
+                own(
+                    self.signed_out,
+                    psio::to_pssz(&page_of(&self.deposits, &a.page, &self.deposits_empty_at)),
+                )
+            }
             // `send_to`: to a network kept on this device (chain-b.example is, and any the view kept with
             // `use_provider`); another is refused as not seen yet.
             "send_to" => {
@@ -1952,6 +2044,212 @@ fn wrapped_tokens_and_what_is_locked_are_shown_and_a_wrapped_token_is_sent_back_
         screen.contains("  None: no token of another network has arrived here.")
             && screen.contains("  Nothing you sent is held here."),
         "{screen}"
+    );
+}
+
+// ---- a list that goes on ----
+
+/// So many deposits, of the tokens 1, 2, …: each `1.00 #<token>`.
+fn deposits_of(n: u32) -> Vec<api::Deposit> {
+    (1..=n)
+        .map(|token| api::Deposit {
+            token,
+            token_name: format!("#{token}"),
+            amount: "1.00".to_string(),
+            units: 100,
+        })
+        .collect()
+}
+
+/// So many wrapped tokens here, and nothing locked.
+fn wrapped_of(n: u32) -> api::Holdings {
+    api::Holdings {
+        wrapped: connection(
+            (1..=n)
+                .map(|token| api::WrappedToken {
+                    token,
+                    token_name: format!("#{token}"),
+                    home_chain: there(),
+                    home_token: token,
+                })
+                .collect(),
+        ),
+        locked: Vec::new(),
+    }
+}
+
+/// The tokens of the rows of the screen that have `what`, in order.
+fn listed(screen: &str, what: &str) -> Vec<String> {
+    screen
+        .lines()
+        .filter(|line| line.contains(what))
+        .map(|line| {
+            line.split_whitespace()
+                .find(|word| word.starts_with('#'))
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect()
+}
+
+const TAKE: &str = "Enter take into balance";
+const SEND_BACK: &str = "b send back";
+
+#[test]
+fn a_list_that_goes_on_says_so_in_its_count_and_under_its_rows() {
+    // More of each list than one page holds. (A screen tall enough to
+    // show a whole page: the view does not scroll.)
+    let mut played = Played {
+        deposits: deposits_of(120),
+        holdings: wrapped_of(120),
+        ..Default::default()
+    }
+    .open_at(120, 300);
+    // It opens on what was received: the first page, and one line under it.
+    assert_eq!(listed(&played.screen, TAKE).len(), 100);
+    assert_eq!(
+        played.row_with("More follow"),
+        "More follow; this view shows the first 100. m more"
+    );
+    assert_eq!(
+        played.rows_below(TAKE, 100),
+        "More follow; this view shows the first 100. m more",
+        "under the last row"
+    );
+    // The menu counts the rows shown, and says there are more.
+    played.key("Esc");
+    assert_eq!(
+        played.row_with("Received, not yet"),
+        "w Received, not yet in your balance 100 or more to take"
+    );
+    assert_eq!(
+        played.row_with("Tokens from other networks"),
+        "h Tokens from other networks, and what is held here 100 or more tokens"
+    );
+    played.key("h");
+    assert_eq!(listed(&played.screen, SEND_BACK).len(), 100);
+    assert_eq!(
+        played.row_with("More follow"),
+        "More follow; this view shows the first 100. m more"
+    );
+    assert!(played.asked().is_empty(), "no further page was asked for");
+}
+
+#[test]
+fn where_no_row_came_and_more_may_follow_it_never_says_nothing() {
+    // The chain looked at tokens he has nothing of and stopped: the first
+    // page of each list has no row, and more may follow.
+    let mut played = Played {
+        deposits: vec![deposit()],
+        deposits_empty_at: vec![0],
+        holdings: wrapped_of(1),
+        wrapped_empty_at: vec![0],
+        ..Default::default()
+    }
+    .open();
+    // No row: it opens on the menu, and the counts say there may be more.
+    assert_eq!(
+        played.row_with("Received, not yet"),
+        "w Received, not yet in your balance 0 or more to take"
+    );
+    assert_eq!(
+        played.row_with("Tokens from other networks"),
+        "h Tokens from other networks, and what is held here 0 or more tokens"
+    );
+    played.key("w");
+    assert_eq!(
+        played.row_below("Received, not yet in your balance"),
+        "None among the tokens looked at so far; more follow. m more"
+    );
+    assert!(!played.screen.contains("Nothing."), "{}", played.screen);
+    // m asks for what follows, once; what is held for him is found.
+    played.key("m");
+    assert_eq!(played.asked(), [said("deposits", "after C-1x")]);
+    assert_eq!(
+        played.row_below("Received, not yet in your balance"),
+        "▸ 10.00 #12 Enter take into balance"
+    );
+    assert!(
+        !played.screen.contains("ore follow"),
+        "the list has ended:\n{}",
+        played.screen
+    );
+    // Where a list has ended, m asks nothing.
+    played.key("m");
+    assert!(played.asked().is_empty());
+    // The wrapped tokens the same.
+    played.key("h");
+    assert_eq!(
+        played.row_below("Tokens from other networks"),
+        "None among the tokens looked at so far; more follow. m more"
+    );
+    assert!(
+        !played.screen.contains("None: no token"),
+        "{}",
+        played.screen
+    );
+    played.key("m");
+    assert_eq!(played.asked(), [said("holdings", "after C-1x")]);
+    assert_eq!(listed(&played.screen, SEND_BACK), ["#1"]);
+    assert!(!played.screen.contains("ore follow"), "{}", played.screen);
+}
+
+#[test]
+fn m_brings_the_next_rows_under_those_shown_and_a_selected_transfer_stays_selected() {
+    let mut played = Played {
+        deposits: deposits_of(250),
+        holdings: wrapped_of(120),
+        waiting: vec![waiting(4, state::READY)],
+        ..Default::default()
+    }
+    .open_at(120, 400);
+    // The transfer he was given is listed under the deposits: select it.
+    played.key("row:100");
+    assert!(
+        played.row_with("number 4").starts_with('▸'),
+        "{}",
+        played.row_with("number 4")
+    );
+    // ONE PRESS, ONE CALL, for the page after the last row shown; its
+    // rows go under those shown, and the line counts the rows shown now.
+    played.key("m");
+    assert_eq!(played.asked(), [said("deposits", "after C99")]);
+    assert_eq!(listed(&played.screen, TAKE).len(), 200);
+    assert_eq!(
+        played.row_with("More follow"),
+        "More follow; this view shows the first 200. m more"
+    );
+    assert!(
+        played.row_with("number 4").starts_with('▸'),
+        "the same transfer is still selected"
+    );
+    played.key("m");
+    assert_eq!(played.asked(), [said("deposits", "after C199")]);
+    // Every deposit once, in the list's order; and the list has ended.
+    assert_eq!(
+        listed(&played.screen, TAKE),
+        (1..=250).map(|n| format!("#{n}")).collect::<Vec<_>>()
+    );
+    assert!(!played.screen.contains("More follow"));
+    assert!(played.row_with("number 4").starts_with('▸'));
+    played.key("Esc");
+    assert_eq!(
+        played.row_with("Received, not yet"),
+        "w Received, not yet in your balance 250 to take 1 you were given"
+    );
+    // The wrapped tokens the same.
+    played.key("h");
+    played.key("m");
+    assert_eq!(played.asked(), [said("holdings", "after C99")]);
+    assert_eq!(
+        listed(&played.screen, SEND_BACK),
+        (1..=120).map(|n| format!("#{n}")).collect::<Vec<_>>()
+    );
+    assert!(!played.screen.contains("More follow"));
+    played.key("Esc");
+    assert_eq!(
+        played.row_with("Tokens from other networks"),
+        "h Tokens from other networks, and what is held here 120 tokens"
     );
 }
 
