@@ -132,7 +132,7 @@ export const dropFallenApart = async (epochs: Epochs): Promise<void> => {
  *
  * EACH SUCH GRANT IS TRIED WHATEVER BECAME OF THE OTHERS: one that the store fails to delete stays, the rest go, and
  * this fails with the first failure once all were tried. WHERE THE LISTING ITSELF FAILS, NONE IS TRIED: the grants
- * kept here are all read before one is deleted (`all`), and a store that fails at that reading ends this there.
+ * kept here are all read before one is deleted (`all`), and a store that fails while they are read ends this there.
  */
 export const dropSecretGrants = async (app: string): Promise<number> => {
     const failures: unknown[] = [];
