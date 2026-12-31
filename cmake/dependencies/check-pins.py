@@ -4,15 +4,25 @@ wasm engine (gofractally/psibase#2389). Both are consensus: a store one node
 writes the other reads, and a module compiles to the same costs. Nothing
 keeps the pins in step but this check.
 
-  check-pins.py <psibase source dir> [<psizam source dir>]
+  check-pins.py [--engine-sources-optional] <psibase source dir> [<psizam source dir>]
 
 psizam's directory defaults to <source>/external/psizam, where the build
 fetches it. Prints every pin it compared; exits 1 on any difference or on
 anything it could not read.
+
+Only a build of the C++ node fetches psizam. With --engine-sources-optional
+(what a build without the C++ node passes) a psizam directory that is not
+there is no failure: psitri is compared as always, the wasm engine's
+revision is NOT, the output says so, and the exit code is 77, which the
+test entry reads as skipped, not as passed. A psizam directory that is
+there is read as always, with or without the option.
 """
 import re
 import sys
 from pathlib import Path
+
+# What the test entry reads as skipped (rust/CMakeLists.txt, SKIP_RETURN_CODE).
+SKIPPED = 77
 
 
 def fail(problems):
@@ -29,11 +39,14 @@ def one(pattern, path, what):
 
 
 def main():
-    if len(sys.argv) not in (2, 3):
+    args = sys.argv[1:]
+    optional = '--engine-sources-optional' in args
+    args = [a for a in args if a != '--engine-sources-optional']
+    if len(args) not in (1, 2) or any(a.startswith('--') for a in args):
         print(__doc__)
         sys.exit(2)
-    src = Path(sys.argv[1])
-    psizam = Path(sys.argv[2]) if len(sys.argv) == 3 else src / 'external' / 'psizam'
+    src = Path(args[0])
+    psizam = Path(args[1]) if len(args) == 2 else src / 'external' / 'psizam'
     problems = []
 
     deps = src / 'cmake' / 'PsibaseDependencies.cmake'
@@ -59,7 +72,13 @@ def main():
     # The wasm engine: the C++ node's is whatever the pinned psizam's shim names
     shim = psizam / 'wasmtime' / 'shim' / 'Cargo.toml'
     if not shim.is_file():
-        fail(problems + ['%s is not there: cannot read the C++ node\'s wasmtime revision' % shim])
+        if not optional or psizam.exists():
+            fail(problems + ['%s is not there: cannot read the C++ node\'s wasmtime revision' % shim])
+        if problems:
+            fail(problems)
+        print('NOT CHECKED: the wasm engine. %s is not there (only a build of the C++ node' % psizam)
+        print('fetches it), so the C++ node\'s wasmtime revision could not be read. psitri agrees.')
+        sys.exit(SKIPPED)
     engine = r'(?m)^wasmtime\s*=\s*\{[^}]*rev\s*=\s*"([0-9a-f]{40})"'
     cpp_wasmtime = one(engine, shim, 'wasmtime rev')
     print('C++   wasmtime %s  (psizam wasmtime/shim/Cargo.toml)' % cpp_wasmtime)

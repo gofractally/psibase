@@ -2,12 +2,23 @@ enable_testing()
 
 # The C++ node and the Rust node build against the same psitri and the same
 # wasm engine revision (gofractally/psibase#2389).
+#
+# The engine's revision on the C++ side is read from psizam's sources, which
+# only a build of the C++ node fetches (external/psizam-core.cmake). Without
+# PSIBASE_BUILD_CPP_NODE a source tree that never fetched them has nothing to
+# read: the entry then compares psitri, says that the engine was not checked
+# and reads as SKIPPED (exit code 77), never as passed. Where the sources are
+# there they are read, whatever this build builds. (gofractally/psibase#3667.)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(pins_agree_args)
+if(NOT PSIBASE_BUILD_CPP_NODE)
+    list(APPEND pins_agree_args --engine-sources-optional)
+endif()
 add_test(
     NAME pins-agree
-    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/cmake/dependencies/check-pins.py ${CMAKE_SOURCE_DIR}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/cmake/dependencies/check-pins.py ${pins_agree_args} ${CMAKE_SOURCE_DIR}
 )
-set_tests_properties(pins-agree PROPERTIES LABELS rust-node)
+set_tests_properties(pins-agree PROPERTIES LABELS rust-node SKIP_RETURN_CODE 77)
 
 # A collision can silently dispatch another table's state deltas to the
 # wrong validator. Check the two registries before compiling either node.
