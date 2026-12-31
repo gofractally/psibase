@@ -57,14 +57,20 @@ pub struct Who {
 }
 
 impl Who {
-    /// What the account is called, to word something for a person and to
-    /// name it to the host's vault calls: its name, or where the host has
-    /// none the text of its number.
-    fn called(&self) -> String {
-        match &self.name {
-            Some(name) => name.clone(),
-            None => self.number.text(),
-        }
+    /// THE ACCOUNT'S NAME, for the three things that take one: the
+    /// directory's service, the host's vault calls, and the words a person
+    /// is shown. WHERE THE HOST HAS NO NAME FOR THE ACCOUNT THIS FAILS, in
+    /// words that say so with the text the account was asked under (it was
+    /// named by the text of its number: a name that is handed over is the
+    /// name). NO OTHER TEXT STANDS IN FOR A NAME: neither the service nor
+    /// the vault is ever handed the text of a number.
+    fn name(&self) -> Result<&str> {
+        self.name.as_deref().ok_or_else(|| {
+            Error::new(format!(
+                "the host could not say what the account {} is called",
+                self.number.text()
+            ))
+        })
     }
 }
 
@@ -139,6 +145,10 @@ async fn asked_names(
         return Ok(said);
     }
     signed_in()?;
+    // THE LIST IS CUT HERE into calls of the most the host takes. "One call of the host for a `roots_of`" leans on
+    // the most accounts a `roots_of` takes being no more than that: two bounds, the interface's and the library's,
+    // that nothing else ties. This does not compile if the first passes the second.
+    const _: () = assert!(api::MAX_ACCOUNTS <= MAX_ACCOUNT_NAMES);
     for asked in wanted.chunks(MAX_ACCOUNT_NAMES) {
         let names = match host::account_names(asked.to_vec()).await {
             Ok(names) => names,
@@ -389,17 +399,20 @@ pub fn read_account(account: &str, answer: &str, block: u32) -> Result<AccountRe
 
 /// The directory's word on `account` now, with the block it was read at.
 /// The service is asked by the account's NAME, about the app of the NAME
-/// `app`. An account the host has no name for is NO ACCOUNT, which is what
-/// the service says of a name nobody has: nothing is asked, and no other
-/// text is tried.
+/// `app`.
+///
+/// WHERE THE HOST HAS NO NAME FOR THE ACCOUNT THIS FAILS, saying so
+/// ([`Who::name`]): the directory takes a name, so it was not asked, and
+/// no other text is tried. THERE IS THEN NO WORD OF THE DIRECTORY'S, AND
+/// NONE IS MADE IN ITS PLACE. (A "no account" made here would be held for
+/// a noted key as the directory's own word, and the next making of the
+/// list would erase the note by it: a note is erased only by what the
+/// directory answered.) So `key_of`, `review_key` and `adopt_key` fail
+/// there too, before a table is written and before anything is handed to
+/// `picture::looked`. (`roots_of` does not come here: see there.)
 async fn account_now(account: &Who, app: &str) -> Result<AccountRead> {
     signed_in()?;
-    let Some(name) = &account.name else {
-        return Ok(AccountRead {
-            state: key_state::NO_ACCOUNT,
-            ..AccountRead::default()
-        });
-    };
+    let name = account.name()?;
     let read = host::read(account_query(name, app)?).await?;
     let text =
         String::from_utf8(read.body).map_err(|_| Error::new("the service's answer is not text"))?;
@@ -477,11 +490,11 @@ fn decided(
     held: Option<&Remembered>,
     held_app: Option<&RememberedApp>,
 ) -> Result<(KeyOf, Option<Remembered>, Option<RememberedApp>)> {
-    let called = account.called();
+    let called = account.name()?;
     let no = |why: api::NoKeys| Error::new(format!("{called}'s published key: {why}"));
     let whom = Named {
         number: account.number,
-        text: &called,
+        text: called,
     };
     let (base, remember) = api::decide(whom, app, read, held).map_err(no)?;
     let (answer, remember_app) =
@@ -517,8 +530,8 @@ fn asker(app: Named<'_>) -> AccountNumber {
 /// makes the random bytes). None: no vault here to make one, the host read another published key than this
 /// plugin did, or the asking app has made the device remember as much as one app may.
 ///
-/// THE VAULT'S CALL IS NAMED BY THE ACCOUNT'S NAME (`called`), like the service's query: the host reads the
-/// account's published key by it, and the service answers a name only.
+/// THE VAULT'S CALL IS NAMED BY THE ACCOUNT'S NAME (`Who::name`), like the service's query: the host reads the
+/// account's published key by it, and the service answers a name only. It is handed a name or it is not made.
 async fn ask_for(
     account: &Who,
     app: Named<'_>,
@@ -541,7 +554,7 @@ async fn ask_for(
     if before.is_none() && !api::may_remember(count, 1) {
         return Ok(None);
     }
-    let Ok(made) = host::key_ask(&account.called(), app.text).await else {
+    let Ok(made) = host::key_ask(account.name()?, app.text).await else {
         return Ok(None);
     };
     if made.first_contact != read.first_contact || made.ask.len() != api::ASK_LEN {
@@ -717,14 +730,13 @@ pub async fn review(look: Look) -> Result<Reviewed> {
             // WHAT THE ACCOUNT IS CALLED is the host's to say for a hashed account. WHERE THE HOST HAS NO NAME FOR
             // IT, OR CANNOT BE ASKED NOW, THE NOTE IS LEFT AS IT IS and nothing is said of it: the directory is
             // asked by name, so it was not asked, and only its answer about the account erases a note.
-            let Some(name) = name_in(row.account, &said, &mut unread) else {
+            let Some(called) = name_in(row.account, &said, &mut unread) else {
                 continue;
             };
             let who = Who {
                 number: row.account,
-                name: Some(name),
+                name: Some(called.clone()),
             };
-            let called = who.called();
             let held = Table::<Remembered>::new().get(&who.number).await?;
             if row.app == NO_APP {
                 // (An account that cannot be read now is left as it is: nothing is said of it.)
@@ -907,14 +919,11 @@ impl KeyRoots {
         {
             return Ok(());
         }
-        // (The vault's call is named by the account's NAME, like the service's query.)
-        let opened = host::key_answer_open(
-            &account.called(),
-            app.text,
-            made.ask.clone(),
-            bytes.to_vec(),
-        )
-        .await?;
+        // (The vault's call is named by the account's NAME, like the service's query: a name, or it is not made.
+        // An account the host has no name for does not come this far: `account_now` failed for it above.)
+        let opened =
+            host::key_answer_open(account.name()?, app.text, made.ask.clone(), bytes.to_vec())
+                .await?;
         if !opened.opened || opened.first_contact != read.first_contact {
             return Ok(());
         }
@@ -987,7 +996,7 @@ impl KeyRoots {
                     return Ok(false);
                 };
                 Ok(host::ask(changed_question(
-                    &account.called(),
+                    account.name()?,
                     "",
                     &held.first_contact,
                     &read.first_contact,
@@ -1002,7 +1011,7 @@ impl KeyRoots {
                 };
                 // (Over the remembered row; or, where the key in use was the account's own answer, as a first row.)
                 Ok(host::ask(changed_question(
-                    &account.called(),
+                    account.name()?,
                     app.text,
                     &held.key,
                     &read.key,
@@ -1178,16 +1187,19 @@ impl ApiHandler for KeyRoots {
         let who = named(account).await?;
         // THE ANSWER THAT CAME: taken to the vault only where this device made the ask it names, for the published
         // key the chain holds now, and only where these very bytes were not opened before. Whatever is wrong with
-        // it, nothing is said and nothing changes.
+        // it, nothing is said and nothing changes. (An account the host has no name for: the directory cannot be
+        // asked about it, so `take` ends there, before the vault.)
         if let Some(bytes) = answer {
             let _ = self.take(&who, app, &bytes).await;
         }
         // THE ASK THAT CAME: this account's vault's answer, to ride the message the person is sending now. The
         // host refuses where the user holds the app's key removed, outside a call the app's page began, or too
-        // often: then there is nothing to put.
-        match ask {
-            Some(ask) if ask.len() == api::ASK_LEN => {
-                Ok(host::key_answer(&who.called(), app.text, ask)
+        // often: then there is nothing to put. THE VAULT IS HANDED THE ACCOUNT'S NAME OR NOTHING: where the host
+        // has no name for the account the call is not made (never under the text of the number), and there is
+        // nothing to put either.
+        match (ask, &who.name) {
+            (Some(ask), Some(name)) if ask.len() == api::ASK_LEN => {
+                Ok(host::key_answer(name, app.text, ask)
                     .await
                     .ok()
                     .filter(|made| api::ANSWER_LENS.contains(&made.len())))
@@ -1224,6 +1236,9 @@ impl ApiHandler for KeyRoots {
 
     async fn adopt_key(&self, account: String, app: String, now: String) -> Result<bool> {
         own_view()?;
+        // SOMEBODY IS SIGNED IN: asked here, BEFORE ANY TABLE IS READ, as in every call that reads one. (The
+        // tables are the signed-in account's.)
+        signed_in()?;
         // THE CALL'S EDGE: the account's text is read to its number here, once.
         let account = account_at(&account)?;
         let (seen, adopted) = if app.is_empty() {
@@ -1248,7 +1263,6 @@ impl ApiHandler for KeyRoots {
                 Table::<Remembered>::new().put_if(&row, Some(&held)).await?,
             )
         } else {
-            signed_in()?;
             let app = app_at(&app)?;
             let seen = (account.number, app.number);
             let who = named(account).await?;
@@ -1296,12 +1310,18 @@ impl ApiHandler for KeyRoots {
 
     async fn dismiss_key(&self, account: String, app: String, now: String) -> Result<bool> {
         own_view()?;
-        // (The answer that differs is found by the two numbers: no name is needed, and nobody is asked for one.
-        // What is not an app's name has no answer kept.)
+        // SOMEBODY IS SIGNED IN: asked here, before any table is read, as in `adopt_key`.
+        signed_in()?;
+        // THE CALL'S EDGE, as in `adopt_key`: the account's text and the app's are read to their numbers here,
+        // once. THE EMPTY APP TEXT IS THE ACCOUNT'S OWN KEY, as there: a key the chain holds, which cannot be
+        // dismissed (only an account's own answer can), so there is nothing to dismiss. ANY OTHER TEXT THAT IS NO
+        // APP'S NAME IS REFUSED, in the words every call has for it.
+        // (The answer that differs is found by the two numbers: no name is needed, and nobody is asked for one.)
         let account = account_at(&account)?;
-        let Some(app) = Named::app(&app) else {
+        if app.is_empty() {
             return Ok(false);
-        };
+        }
+        let app = app_at(&app)?;
         let key = (account.number, app.number);
         let differing = Table::<api::DifferingAnswer>::new();
         // (The very answer the person was shown the fingerprint of, or nothing.)
@@ -1338,8 +1358,11 @@ impl ApiHandler for KeyRoots {
                 api::MAX_ACCOUNTS
             )));
         }
-        // THE SERVICE IS ASKED BY NAME, as for `key_of`; an account the host has no name for is no account, and is
-        // not asked about. Each entry names its account by the text it was asked under.
+        // THE SERVICE IS ASKED BY NAME, as for `key_of`. Each entry names its account by the text it was asked
+        // under. IN THIS LIST an account the host has no name for is an entry that says "no account", and is not
+        // asked about: the others of the list are answered all the same. That is this call's own rule, and no word
+        // of the directory's is made by it: nothing on the device is noted, held or erased by `roots_of`. (The
+        // calls about ONE account fail where the host has no name for it: `account_now`.)
         let names: Vec<Option<String>> = {
             // THE CALL'S EDGE: each text is read to its number here, once.
             let mut edge = Vec::with_capacity(accounts.len());

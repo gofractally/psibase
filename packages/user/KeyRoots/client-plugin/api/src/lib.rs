@@ -42,9 +42,15 @@ pub const SERVICE: &str = "key-roots";
 pub const SERVICE_NUMBER: AccountNumber = AccountNumber::constant(SERVICE);
 
 /// NO APP: what a row on the device, or a noted key, holds in the place
-/// of an app where it is about THE ACCOUNT'S OWN published key. No account
-/// has the number 0 ([`account_of`] and [`number_of`] refuse the text of
-/// it), so it is no app's number.
+/// of an app where it is about THE ACCOUNT'S OWN published key. The
+/// number 0 is no account's and no app's, and no call's text becomes it:
+/// - 0 is what a text that is no account's reads to, and the one text
+///   that is the number 0 itself (`#aaaaaaaaaaaaa`) reads to it as well,
+///   so [`account_of`] refuses 0 whatever text it came from;
+/// - [`number_of`] takes a name and no other text, and no name's number
+///   is 0: the code of a name always has a bit set (the coder's last
+///   step writes one), and a number that is a name's hash has its top
+///   bit.
 pub const NO_APP: AccountNumber = AccountNumber::new(0);
 
 /// The most accounts one `roots_of` asks about.
@@ -1020,7 +1026,10 @@ interface! {
         /// What the directory says of each of up to [`MAX_ACCOUNTS`]
         /// names, in the order asked. For ANY app's plugin, as the
         /// signed-in account; nobody signed in: an error of the kind
-        /// `not-signed-in`. Asks nobody anything.
+        /// `not-signed-in`. Asks nobody anything. An account handed over
+        /// as the text of a number the host has no name for is an entry
+        /// that says [`state::NO_ACCOUNT`], and the others are answered
+        /// all the same.
         fn roots_of(accounts: Vec<String>) -> Vec<Entry>;
 
         /// WHAT TO SEAL TO for `account` in `app`: the one way a plugin
@@ -1041,9 +1050,12 @@ interface! {
         /// ([`account_of`]): one account under either, and what the device
         /// remembers of it is found under either. The directory's service
         /// is asked by the registered name, which for the text of a hashed
-        /// number the host says; a number the host has no name for is
-        /// [`key_state::NO_ACCOUNT`]. The answer's `account` is the text
-        /// that was asked under.
+        /// number the host says. WHERE THE HOST HAS NO NAME FOR THE NUMBER
+        /// THE CALL FAILS, saying that the host could not say what the
+        /// account is called: the directory was not asked, and no answer
+        /// is made in its place ([`review_key`] and [`adopt_key`] fail the
+        /// same way). The answer's `account` is the text that was asked
+        /// under.
         fn key_of(account: String, app: String) -> KeyOf;
 
         /// THE ASK'S TWO VALUES, HANDED OVER BY THE APP THAT CARRIES THEM
@@ -1063,9 +1075,11 @@ interface! {
         /// app. Answered: the bytes to put in THAT message (this
         /// account's vault's answer). `None`: there is nothing to put
         /// (no ask; the user removed their key in the app and holds it;
-        /// the vault is locked; asked too often; or this is not a call a
-        /// page of the app began). The sender then stays on the
-        /// first-contact child, which always works.
+        /// the vault is locked; asked too often; this is not a call a
+        /// page of the app began; or the host has no name for `account`:
+        /// the vault is handed an account's name, or is not asked). The
+        /// sender then stays on the first-contact child, which always
+        /// works.
         fn key_reply(account: String, app: String, ask: Option<Vec<u8>>, answer: Option<Vec<u8>>) -> Option<Vec<u8>>;
 
         /// THE PERSON IS SHOWN that `account`'s published key changed (its
