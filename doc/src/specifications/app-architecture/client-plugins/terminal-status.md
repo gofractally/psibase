@@ -205,15 +205,28 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   A COMMAND IN A VIEW'S PLACE (`psicl <app> <command>`, `psicl call`, a line of `psicl
   session`: `reflect::Plugin::call`) has no bar to say "not live" on. Where it waits for
   its plugin, a subscription THAT IS ITS OWN is held whose plugin still waits for it, and
-  NOTHING IS ON ITS WAY (`Driver::not_live`), it ends at once as failed, in fixed words:
+  NOTHING IS ON ITS WAY (`Driver::not_live`), it ends at once as failed, a failure of the
+  kind `not-live`, in fixed words:
   which apps' updates are on hold, that the command has no answer, and that the next
   command asks again, not sooner than the wait. ITS OWN is a held subscription that was
   made for the command's request (that request is at the root of its call, whichever app's
   plugin made it), and one of the app the command was sent to (made for that request or of
   the plugin's own accord). Another app's held subscription that was not made for the
   command's request neither ends the command nor is named in its words: the command waits
-  as it does where nothing is held. Where a transaction that command sent was
-  answered as applied, one more sentence says so. It does not wait for its request's time,
+  as it does where nothing is held. WHAT IS KNOWN OF THE TRANSACTIONS THAT WERE SENT WHILE
+  THE COMMAND RAN is said after those words, each where it is so: that one the command
+  sent was applied; that one a plugin sent of its own accord was (no view's request is at
+  the root of its call: it is not called the command's); that the outcome of one is not
+  known. A transaction another view's request sent is none of the command's and is said in
+  neither. ONE VALUE (`Driver::known`) gives those sentences and, WHATEVER THE FAILURE WAS
+  (the end at the hold, the plugin's own failure, the request's time), a failed run's exit
+  status (1: none is known to be applied and no outcome is unknown; 3: one was applied,
+  and its block is said and written down as after a success; 4: none is known to be
+  applied and the outcome of one is not known) and what a session's `error` line of a
+  `call` says beside `error` (`"transaction":"applied","block":N`, or
+  `"transaction":"unknown-outcome"`). In a session each `call` line is a command of its
+  own: a transaction that was sent before the line began, or after it ended, is not said
+  of it, whenever it is applied. It does not wait for its request's time,
   and nothing is scheduled. ITS REQUEST IS WITHDRAWN BEFORE IT ENDS THERE, as a view's that
   the view lets go of: the broker keeps nothing of it, what still comes for it is dropped,
   and the plugin that served it is told that nobody waits for it (`cancel`), in the same

@@ -1428,7 +1428,12 @@ impl Driver {
     fn ended(&mut self, sent: Sent, why: anyhow::Error) {
         match sent {
             Sent::Read(call) => self.not_answered(&call, why),
-            Sent::Push(signed, _) => self.transaction_ended(signed.id, Err(why)),
+            // (The node did not try it: for the command that runs it is
+            // known not to be applied, [`Driver::known`].)
+            Sent::Push(signed, _) => {
+                self.sent_meanwhile.ended(signed.id, None, false);
+                self.transaction_ended(signed.id, Err(why))
+            }
             Sent::Query { sub, call, .. } => {
                 if let Some(entry) = self.subs.remove(&sub) {
                     if let Some(socket) = &self.socket {
@@ -1963,13 +1968,14 @@ mod tests {
     use super::*;
     use crate::checker::tests::{is_record_asked, record_answer};
     use crate::checkers::tests::{checkers_answer, the_standard_checkers, CHECKERS_LINE};
+    use crate::driver::status;
     use crate::driver::tests::{
-        a_driver, a_driver_at, alice_can_sign, asks_host, has_a_locked_key, the_users_record,
-        the_view_asks, OwnHome,
+        a_driver, a_driver_at, alice_can_sign, asks_host, error_stream, has_a_locked_key,
+        the_users_record, the_view_asks, OwnHome,
     };
     use crate::node::tests::{
-        a_root, a_signing_head, applied_with, body_of, head_answer, node_holding_back, FarEnd,
-        HeldBack, HEAD_LINE, HELD_BACK,
+        a_root, a_signing_head, applied_with, body_of, head_answer, node_at_a_unix_socket,
+        node_holding_back, FarEnd, HeldBack, HEAD_LINE, HELD_BACK,
     };
     use crate::views::tests::Fake;
     use psibase_client_plugin::envelope::{CANCEL, ERROR};
@@ -2379,6 +2385,18 @@ mod tests {
         sign_in: SignIn,
         takes: Takes,
     ) -> (Node, Played) {
+        such_a_node(None, record, sign_in, takes).await
+    }
+
+    /// [`a_node_that_no_longer_takes_the_token`], LISTENING WHERE `at`
+    /// SAYS: on a unix socket at that path, binding no port
+    /// ([`node_at_a_unix_socket`]); none: on a port of its own.
+    async fn such_a_node(
+        at: Option<&std::path::Path>,
+        record: Vec<u8>,
+        sign_in: SignIn,
+        takes: Takes,
+    ) -> (Node, Played) {
         let given = AtomicUsize::new(0);
         let (sockets, came) = tokio::sync::mpsc::unbounded_channel();
         let (holds, held) = tokio::sync::mpsc::unbounded_channel();
@@ -2464,7 +2482,10 @@ mod tests {
                 ("404 Not Found", String::new(), Vec::new())
             }
         };
-        let (node, lines, requests) = node_holding_back(play, Some(sockets), Some(holds)).await;
+        let (node, lines, requests) = match at {
+            Some(path) => node_at_a_unix_socket(path, play, Some(sockets), Some(holds)),
+            None => node_holding_back(play, Some(sockets), Some(holds)).await,
+        };
         let played = Played {
             lines,
             requests,
@@ -10452,7 +10473,7 @@ mod tests {
     /// What a command is told that ends because the updates of `apps` are
     /// on hold and nothing is on its way.
     fn told_not_live(apps: &str) -> String {
-        format!("not live: updates of {apps} are on hold since a subscription came to nothing, and this command has no answer. The next command asks again, not sooner than the wait.")
+        format!("not-live: updates of {apps} are on hold since a subscription came to nothing, and this command has no answer. The next command asks again, not sooner than the wait.")
     }
 
     /// What a command's call came to, with an error as its words.
@@ -10530,16 +10551,18 @@ mod tests {
     /// moment ago. The command asks shop's plugin ([`a_shop_that_pays`]),
     /// which sends a transaction and subscribes: that subscription is
     /// held. THE NODE HOLDS THE PUSH'S ANSWER BACK; then it answers as
-    /// `how` says. Whether the command waited for the node to have the
-    /// push, what it came to, and how often the node got a push.
+    /// `how` says. THE RUN ENDS as a command's does ([`the_run_ends`]).
+    /// Whether the command waited for the node to have the push, how its
+    /// run ended (none: the command did not end), and how often the node
+    /// got a push.
     async fn a_command_that_pays_at_the_hold(
         name: &str,
         answers: bool,
         how: Push,
-    ) -> (bool, Option<Came>, usize) {
+    ) -> (bool, Option<Ended>, usize) {
         let takes = Takes::of(&[GIVEN]);
         takes.the_next_pushes_go(&[Push::Held]);
-        let (mut driver, _plugin, _home, mut played) =
+        let (mut driver, _plugin, home, mut played) =
             a_session_at_its_node(name, false, SignIn::Gives, &takes, true).await;
         // (A command's run: shop has no view here, and the command stands
         // in for it. As in [`shops_view_is_open`]: no fuel app, and this
@@ -10548,26 +10571,89 @@ mod tests {
         driver.broker.set_fuel_app("");
         driver.told_of = 70;
         driver.sub_failed("shop");
+        let said = error_stream(&mut driver);
         let shop = a_shop_that_pays(answers);
         driver.broker.add_plugin("shop", Box::new(shop));
         driver.settle();
         let says = Some(a_pushs_answer(how));
-        let (waited, ended) =
+        let (waited, came) =
             a_command_across_a_held_request(&mut driver, &mut played, "shop", says).await;
+        let ended = came.map(|came| the_run_ends(&mut driver, &home, &said, came));
         (waited, ended, pushes(&played.lines))
     }
+
+    /// HOW A COMMAND'S RUN ENDED ([`the_run_ends`]).
+    #[derive(Debug, PartialEq)]
+    struct Ended {
+        /// What the command came to: its answer, or its failure's words.
+        came: Came,
+        /// The exit status of a run that failed. None: the command was
+        /// answered, and its run does not fail.
+        status: Option<i32>,
+        /// What the run said on its error stream, a line each, from when
+        /// the test began to listen.
+        said: Vec<String>,
+        /// The block that is written down for the command after this one.
+        /// 0: none is.
+        written: u32,
+    }
+
+    /// As [`Ended`] is written in a test.
+    fn ended(came: Came, status: Option<i32>, said: &[&str], written: u32) -> Option<Ended> {
+        Some(Ended {
+            came,
+            status,
+            said: said.iter().map(|line| line.to_string()).collect(),
+            written,
+        })
+    }
+
+    /// A COMMAND'S RUN ENDS, having come to `came`, AS `psicl call` AND
+    /// `psicl <app> <command>` END ONE: by the function they end by
+    /// (`crate::command_ended`), which says what is known of the
+    /// transactions that were sent, writes an applied block down (here in
+    /// a file of the test's home) and gives a failed run its status
+    /// (`crate::status_of`: what the process ends with). `said`: the
+    /// driver's error stream, as the test listens to it
+    /// ([`error_stream`]).
+    fn the_run_ends(
+        driver: &mut Driver,
+        home: &OwnHome,
+        said: &std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        came: Came,
+    ) -> Ended {
+        let file = crate::floor_record::file(&home.0);
+        let came = came.map_err(|words| anyhow!("{words}"));
+        let came = crate::command_ended(Some(file.as_path()), driver, came);
+        let status = came.as_ref().err().map(crate::status_of);
+        let said = said.lock().unwrap().clone();
+        Ended {
+            came: came.map_err(|error| format!("{error:#}")),
+            status,
+            said,
+            written: crate::floor_record::stated(&file, crate::driver::now_ms()),
+        }
+    }
+
+    /// What a run says of a transaction of the command's own that was
+    /// applied by the node of these tests ([`Push::Applied`]).
+    const APPLIED_IN_70: &str = "applied in block 70";
 
     /// A PUSH IS NEVER CUT OFF. The command's plugin has sent a transaction
     /// and its push is at the node, unanswered, while a subscription of
     /// the app's is held: the node owes the push its answer, and THE
     /// COMMAND WAITS. The node says that it was applied, the plugin
     /// answers the command, and the command has its answer. Pushed once.
-    /// THE FAULT: only a subscription counted as something owed: the
-    /// command ends as "not live" with its transaction at the node.
+    /// ITS RUN DOES NOT FAIL: it says the block the transaction is in and
+    /// writes it down for the command after it.
+    /// THE FAULTS: only a subscription counted as something owed: the
+    /// command ends as "not live" with its transaction at the node; and
+    /// the block not said, or not written down.
     #[tokio::test]
     async fn a_command_whose_push_is_at_the_node_waits_for_it_though_a_subscription_is_held() {
         let came = a_command_that_pays_at_the_hold("m-push", true, Push::Applied).await;
-        assert_eq!(came, (true, Some(Ok("null".to_string())), 1));
+        let answered = ended(Ok("null".to_string()), None, &[APPLIED_IN_70], 70);
+        assert_eq!(came, (true, answered, 1));
     }
 
     /// WHERE A TRANSACTION OF THE COMMAND'S WAS APPLIED AND THE COMMAND THEN
@@ -10576,26 +10662,36 @@ mod tests {
     /// waits for its subscription, which is held. Nothing is owed any
     /// more: the command ends in the fixed words, WITH THE SENTENCE THAT
     /// THE TRANSACTION IT SENT WAS APPLIED, so that whoever reads them
-    /// does not send it again. THE FAULTS: the sentence left out; and the
-    /// transaction not kept as this command's. (A command that sent none
-    /// is told the words without it: every other test of these words.)
+    /// does not send it again. ITS RUN FAILS WITH THE STATUS OF A FAILED
+    /// COMMAND WHOSE TRANSACTION WAS APPLIED, and before it ends the block
+    /// is said and written down exactly as after a command that was
+    /// answered (the test above). THE FAULTS: the sentence left out; the
+    /// transaction not kept as this command's; the plain failure's
+    /// status; and the block not said, or not written down, where the
+    /// command failed. (A command that sent none is told the words
+    /// without the sentence: every other test of these words.)
     #[tokio::test]
     async fn a_command_that_ends_at_the_hold_after_its_transaction_was_applied_says_so() {
         let came = a_command_that_pays_at_the_hold("m-applied", false, Push::Applied).await;
         let mut words = told_not_live("shop");
         words.push_str(" The transaction this command sent was applied.");
-        assert_eq!(came, (true, Some(Err(words)), 1));
+        let failed = ended(Err(words), Some(status::APPLIED), &[APPLIED_IN_70], 70);
+        assert_eq!(came, (true, failed, 1));
     }
 
     /// ... AND ONLY THEN. The same, and the node does not try the
     /// transaction (its head did not get to the block in its time): the
     /// plugin is told so and waits on for its subscription. The command
-    /// ends in the fixed words WITHOUT that sentence. THE FAULT: a
-    /// transaction that ended otherwise counted as applied.
+    /// ends in the fixed words WITHOUT that sentence, its run with THE
+    /// PLAIN FAILURE'S STATUS, and nothing is said or written down of a
+    /// block: the transaction is known not to be applied. THE FAULTS: a
+    /// transaction that ended otherwise counted as applied; and one the
+    /// node did not try counted as one whose outcome is not known.
     #[tokio::test]
     async fn a_command_whose_transaction_was_not_applied_is_not_told_that_it_was() {
         let came = a_command_that_pays_at_the_hold("m-not-applied", false, Push::TooLate).await;
-        assert_eq!(came, (true, Some(Err(told_not_live("shop"))), 1));
+        let failed = ended(Err(told_not_live("shop")), Some(status::FAILED), &[], 0);
+        assert_eq!(came, (true, failed, 1));
     }
 
     /// SHOP'S PLUGIN, PLAYED, FOR A TRANSACTION THAT IS ANOTHER REQUEST'S.
@@ -10633,19 +10729,24 @@ mod tests {
     /// push is at the node, so the command waits; the node says that it
     /// was applied, and nothing is on its way any more. The command ends
     /// in the fixed words WITHOUT the sentence: the transaction that was
-    /// applied is not one it sent. Pushed once. THE FAULT: every
-    /// transaction sent while a command waits kept as that command's.
+    /// applied is not one it sent. Pushed once. ITS RUN ENDS WITH THE
+    /// PLAIN FAILURE'S STATUS, AND NOTHING IS SAID OR WRITTEN DOWN AS
+    /// APPLIED: another view's request is none of this command's.
+    /// THE FAULTS: every transaction sent while a command waits kept as
+    /// that command's; and the driver's own last applied block taken for
+    /// the command's, whoever sent the transaction.
     #[tokio::test]
     async fn a_command_is_not_told_that_another_requests_transaction_was_applied() {
         let takes = Takes::of(&[GIVEN]);
         takes.the_next_pushes_go(&[Push::Held]);
-        let (mut driver, _plugin, _home, mut played) =
+        let (mut driver, _plugin, home, mut played) =
             a_session_at_its_node("m-another-requests", false, SignIn::Gives, &takes, true).await;
         // (As in [`a_command_that_pays_at_the_hold`].)
         driver.stand_in("shop");
         driver.broker.set_fuel_app("");
         driver.told_of = 70;
         driver.sub_failed("shop");
+        let said = error_stream(&mut driver);
         let shop = a_shop_that_pays_for_an_earlier_request();
         driver.broker.add_plugin("shop", Box::new(shop));
         driver.settle();
@@ -10656,11 +10757,403 @@ mod tests {
             .request_as(&from, "shop", "other", psio::to_pssz(&(7u32,)));
         driver.settle();
         let says = Some(a_pushs_answer(Push::Applied));
-        let (waited, ended) =
+        let (waited, came) =
             a_command_across_a_held_request(&mut driver, &mut played, "shop", says).await;
+        let run = came.map(|came| the_run_ends(&mut driver, &home, &said, came));
+        let failed = ended(Err(told_not_live("shop")), Some(status::FAILED), &[], 0);
+        assert_eq!((waited, run, pushes(&played.lines)), (true, failed, 1));
+    }
+
+    // -----------------------------------------------------------------
+    // How a command's run ends, and what a session's line says, by what
+    // is known of the transactions that were sent while the command ran
+    // ([`Driver::known`]). AT A NODE THAT LISTENS ON A UNIX SOCKET and
+    // binds no port ([`a_run_at_a_socket`]).
+
+    /// WHAT SHOP'S PLAYED PLUGIN DOES FOR A COMMAND, said by the command's
+    /// number, a sum of these ([`a_shop_told_by_the_command`]).
+    const PAYS_ONCE: u32 = 1;
+    const PAYS_TWICE: u32 = 2;
+    const OF_ITS_OWN_ACCORD: u32 = 4;
+    const SUBSCRIBES: u32 = 8;
+    const THEN_ANSWERS: u32 = 16;
+    const THEN_FAILS: u32 = 32;
+
+    /// The words shop's played plugin fails a command in; and the words it
+    /// sends a transaction in the background under.
+    const NOT_PLACED: &str = "the order was not placed";
+    const RENT: &str = "pay the rent that is due";
+
+    /// What a run says of a transaction shop's plugin sent in the
+    /// background that was applied: the person is told of it when its
+    /// answer comes (`crate::background::Told`), and the run says its
+    /// block and whose it was when it ends.
+    const TOLD_OF_THE_RENT: &str =
+        "shop sent a background transaction. It was applied. shop says: pay the rent that is due";
+    const SHOPS_OWN_IN_70: &str =
+        "applied in block 70: a transaction shop sent of its own accord while this command ran";
+    /// And what a failed run says where the outcome of one is not known.
+    const NO_WORD_OF_ONE: &str = "the outcome of a transaction sent while this command ran is not known: look before sending it again";
+
+    /// SHOP'S PLUGIN, PLAYED, FOR COMMANDS THAT SAY WHAT IT DOES. Asked by
+    /// a command (the probe's `other`, with the number `x`):
+    ///   - [`SUBSCRIBES`]: it subscribes, at once;
+    ///   - it sends transactions of one action of its own, ONE AFTER
+    ///     ANOTHER, each when the one before has its answer, whatever the
+    ///     answer is: first, with [`OF_ITS_OWN_ACCORD`], one that serves no
+    ///     request, in the background (`submit_under`, with the words
+    ///     [`RENT`]); then [`PAYS_ONCE`] or [`PAYS_TWICE`]: so many WHILE
+    ///     IT SERVES THE COMMAND;
+    ///   - when the last of them has its answer (or at once, where it sends
+    ///     none): [`THEN_ANSWERS`]: it answers the command;
+    ///     [`THEN_FAILS`]: it fails the command, in the words
+    ///     [`NOT_PLACED`]; neither: it says nothing more.
+    fn a_shop_told_by_the_command() -> impl psibase_broker::ModuleIo + 'static {
+        use crate::driver::tests::{a_subscription_to, its_answer_to, to_the_host, Acting};
+        use psibase_client_plugin::envelope::Envelope;
+        // The command it serves (its request, and its number `x`); whether
+        // the one of its own accord is still to send, and how many for the
+        // command; the request of its own whose answer it waits for; and
+        // the last number it gave a request of its own.
+        let mut command: Option<(u64, u32)> = None;
+        let (mut own, mut left) = (false, 0);
+        let mut waits: Option<u64> = None;
+        let mut number = 60;
+        Acting::of(move |instance, heard| {
+            let mut says = Vec::new();
+            match (heard.in_reply_to, heard.method.as_str()) {
+                (None, "other") => {
+                    let (x,): (u32,) = psio::from_pssz(&heard.body).unwrap();
+                    command = Some((heard.request, x));
+                    (own, left) = (x & OF_ITS_OWN_ACCORD != 0, x & 3);
+                    if x & SUBSCRIBES != 0 {
+                        number += 1;
+                        says.push(a_subscription_to(instance, number, "{ orders }"));
+                    }
+                }
+                (Some(answered), _) if Some(answered) == waits => waits = None,
+                _ => return says,
+            }
+            let Some((request, x)) = command else {
+                return says;
+            };
+            number += 1;
+            if own {
+                own = false;
+                waits = Some(number);
+                let sends = psio::to_pssz(&(pay(), RENT.to_string()));
+                says.push(to_the_host(instance, None, number, "submit_under", sends));
+            } else if left > 0 {
+                left -= 1;
+                waits = Some(number);
+                let (serves, sends) = (Some(request), psio::to_pssz(&(pay(),)));
+                says.push(to_the_host(instance, serves, number, "submit", sends));
+            } else {
+                command = None;
+                if x & THEN_ANSWERS != 0 {
+                    says.push(its_answer_to(instance, request));
+                } else if x & THEN_FAILS != 0 {
+                    says.push(Envelope {
+                        instance,
+                        in_reply_to: Some(request),
+                        method: ERROR.to_string(),
+                        body: psio::to_pssz(&NOT_PLACED.to_string()),
+                        ..Envelope::default()
+                    });
+                }
+            }
+            says
+        })
+    }
+
+    /// What a run said on its error stream, as a test listens to it
+    /// ([`error_stream`]).
+    type ErrorStream = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+
+    /// ALICE'S SESSION FOR A COMMAND'S RUN OF SHOP'S, AT A NODE THAT
+    /// LISTENS ON A UNIX SOCKET in the test's home and binds no port
+    /// ([`such_a_node`]): as [`a_session_at_its_node`] makes one, her key
+    /// open. The home is a short folder of the test's own (a socket's
+    /// path has a small bound), removed with it. The command stands in
+    /// for shop's view; there is no fuel app; this client's state is of
+    /// block 70; shop's plugin is the played one that does what a command
+    /// says ([`a_shop_told_by_the_command`]); and the test listens to the
+    /// run's error stream from here on.
+    async fn a_run_at_a_socket(
+        name: &str,
+        sign_in: SignIn,
+        takes: &Takes,
+    ) -> (Driver, OwnHome, Played, ErrorStream) {
+        let dir = format!("/tmp/psicl-ns-{}-{name}", std::process::id());
+        let dir = std::path::PathBuf::from(dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        let (mut driver, _plugin, home) = a_driver_at(dir, false, "alice", "shop");
+        alice_can_sign(&mut driver, &home);
+        let record = the_users_record(&driver);
+        let socket = home.0.join("node");
+        let (mut node, played) =
+            such_a_node(Some(socket.as_path()), record, sign_in, takes.clone()).await;
+        node.token = driver.node.token.clone();
+        node.token.set(Some(OLD.to_string()));
+        driver.node = node;
+        the_home_says(&home, OLD, 4);
+        driver.note_session();
+        driver.stand_in("shop");
+        driver.broker.set_fuel_app("");
+        driver.told_of = 70;
+        let said = error_stream(&mut driver);
+        let shop = a_shop_told_by_the_command();
+        driver.broker.add_plugin("shop", Box::new(shop));
+        driver.settle();
+        (driver, home, played, said)
+    }
+
+    /// "Background transactions" is switched on for shop, by the driver's
+    /// user on its network.
+    fn shop_may_send_in_the_background(driver: &Driver) {
+        crate::background::Switches::of(&driver.home, &driver.chain, &driver.user)
+            .set("shop", true, Some("Pay your rent when it is due"), 1)
+            .unwrap();
+    }
+
+    /// `runs` RUNS AT A NODE THAT ENDS THE CONNECTION, UNANSWERED, OF EVERY
+    /// REQUEST IT HOLDS BACK MEANWHILE (`held`: the request has failed,
+    /// and its client has no word of what became of it). What `runs` came
+    /// to; none: it did not end within a minute.
+    async fn with_no_word_of_what_the_node_holds<T>(
+        held: &mut tokio::sync::mpsc::UnboundedReceiver<HeldBack>,
+        runs: impl std::future::Future<Output = T>,
+    ) -> Option<T> {
+        let mut runs = std::pin::pin!(runs);
+        let ends = async {
+            loop {
+                tokio::select! {
+                    biased;
+                    ended = &mut runs => return ended,
+                    Some(request) = held.recv() => drop(request),
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(60), ends)
+            .await
+            .ok()
+    }
+
+    /// A COMMAND OF SHOP'S IS RUN, with the number `x` (what its plugin
+    /// does for it), at a node that gives no word of what it holds back
+    /// ([`with_no_word_of_what_the_node_holds`]), AND ITS RUN ENDS
+    /// ([`the_run_ends`]). None: the command did not end.
+    async fn a_run_of(
+        driver: &mut Driver,
+        home: &OwnHome,
+        played: &mut Played,
+        said: &ErrorStream,
+        x: u32,
+    ) -> Option<Ended> {
+        let plugin = crate::reflect::tests::plugin_of("shop");
+        let mut events = std::collections::VecDeque::new();
+        let json = format!(r#"{{"x":{x}}}"#);
+        let call = plugin.call(driver, "other", &json, &mut events);
+        let came = with_no_word_of_what_the_node_holds(&mut played.held, call).await?;
+        let came = came.map_err(|error| format!("{error:#}"));
+        Some(the_run_ends(driver, home, said, came))
+    }
+
+    /// A FAILED COMMAND WHOSE TRANSACTION HAS NO WORD OF ITS OUTCOME ENDS
+    /// WITH THE STATUS THAT SAYS SO, WHATEVER THE FAILURE WAS. The
+    /// command's plugin sends a transaction for it; the node has the push
+    /// and ends the connection with no answer. The plugin is told that
+    /// the outcome is not known and FAILS THE COMMAND IN ITS OWN WORDS.
+    /// The run ends with the status of an outcome that is not known and
+    /// says so on its error stream; no block is said or written down.
+    /// Pushed once.
+    /// THE FAULTS: a transaction with no word of its outcome not counted
+    /// (the plain failure's status, and nothing said); and the status
+    /// looked for only where the command ended at the hold.
+    #[tokio::test]
+    async fn a_failed_command_whose_transactions_outcome_is_not_known_ends_with_the_status_for_it()
+    {
+        let takes = Takes::of(&[GIVEN]);
+        takes.the_next_pushes_go(&[Push::Held]);
+        let (mut driver, home, mut played, said) =
+            a_run_at_a_socket("unknown", SignIn::Gives, &takes).await;
+        let does = PAYS_ONCE | THEN_FAILS;
+        let run = a_run_of(&mut driver, &home, &mut played, &said, does).await;
+        let failed = Err(NOT_PLACED.to_string());
+        let failed = ended(failed, Some(status::NOT_KNOWN), &[NO_WORD_OF_ONE], 0);
+        assert_eq!((run, pushes(&played.lines)), (failed, 1));
+    }
+
+    /// WHERE ONE WAS APPLIED AND ANOTHER'S OUTCOME IS NOT KNOWN, THE STATUS
+    /// IS THE APPLIED ONE'S AND THE WORDS SAY BOTH. One of shop's
+    /// subscriptions came to nothing a moment ago. The command's plugin
+    /// subscribes (held) and sends two transactions for the command, one
+    /// after the other: the node applies the first, and ends the
+    /// connection of the second with no answer. The plugin says nothing
+    /// more, nothing is owed, and the command ends at the hold: its words
+    /// say that the transaction it sent was applied AND that an outcome
+    /// is not known; the run says the block and that an outcome is not
+    /// known, writes the block down, and ends with the applied status.
+    /// Pushed twice.
+    /// THE FAULTS: the unknown outcome put before the applied one (its
+    /// status); the unknown outcome left out of the words, or of what
+    /// the run says, where one was applied.
+    #[tokio::test]
+    async fn a_failed_command_with_one_applied_and_one_unknown_ends_as_applied_and_says_both() {
+        let takes = Takes::of(&[GIVEN]);
+        takes.the_next_pushes_go(&[Push::Applied, Push::Held]);
+        let (mut driver, home, mut played, said) =
+            a_run_at_a_socket("both", SignIn::Gives, &takes).await;
+        driver.sub_failed("shop");
+        let does = PAYS_TWICE | SUBSCRIBES;
+        let run = a_run_of(&mut driver, &home, &mut played, &said, does).await;
+        let mut words = told_not_live("shop");
+        words.push_str(" The transaction this command sent was applied.");
+        words.push_str(" The outcome of a transaction sent while this command ran is not known: look before sending it again.");
+        let said = [APPLIED_IN_70, NO_WORD_OF_ONE];
+        let failed = ended(Err(words), Some(status::APPLIED), &said, 70);
+        assert_eq!((run, pushes(&played.lines)), (failed, 2));
+    }
+
+    /// A TRANSACTION A PLUGIN SENT OF ITS OWN ACCORD WHILE THE COMMAND RAN
+    /// COUNTS, AND THE WORDS SAY WHOSE IT WAS. "Background transactions"
+    /// is on for shop, and one of shop's subscriptions came to nothing a
+    /// moment ago. Asked by the command, shop's plugin subscribes (held)
+    /// and sends a transaction THAT SERVES NO REQUEST, in the background;
+    /// the node applies it, and the person is told as of every such one.
+    /// The plugin says nothing more and the command ends at the hold. NO
+    /// TRANSACTION WAS SENT FOR THE COMMAND'S REQUEST, and one was applied
+    /// while it ran: the run ends with the applied status, its block is
+    /// said and written down, and both the command's words and the run's
+    /// line say that shop sent it of its own accord. Neither calls it the
+    /// command's. Pushed once.
+    /// THE FAULTS: a transaction counted by its root alone (the plain
+    /// failure's status, no block said or written, no sentence); and one
+    /// sent of a plugin's own accord said in the words of the command's
+    /// own.
+    #[tokio::test]
+    async fn a_failed_command_during_which_a_plugin_sent_one_of_its_own_accord_says_whose_it_was() {
+        let takes = Takes::of(&[GIVEN]);
+        takes.the_next_pushes_go(&[Push::Applied]);
+        let (mut driver, home, mut played, said) =
+            a_run_at_a_socket("own-accord", SignIn::Gives, &takes).await;
+        shop_may_send_in_the_background(&driver);
+        driver.sub_failed("shop");
+        let does = OF_ITS_OWN_ACCORD | SUBSCRIBES;
+        let run = a_run_of(&mut driver, &home, &mut played, &said, does).await;
+        let mut words = told_not_live("shop");
+        words.push_str(
+            " A transaction shop sent of its own accord while this command ran was applied.",
+        );
+        let said = [TOLD_OF_THE_RENT, SHOPS_OWN_IN_70];
+        let failed = ended(Err(words), Some(status::APPLIED), &said, 70);
+        assert_eq!((run, pushes(&played.lines)), (failed, 1));
+    }
+
+    /// A COMMAND THAT IS ANSWERED DOES NOT FAIL, WHATEVER A PLUGIN SENT OF
+    /// ITS OWN ACCORD. The same, with nothing held: shop's plugin sends
+    /// one in the background, the node applies it, and the plugin answers
+    /// the command. The run does not fail; the block is said, as shop's
+    /// own, and written down.
+    /// THE FAULT: a run given a failed run's status for what is known of
+    /// its transactions, though its command was answered.
+    #[tokio::test]
+    async fn a_command_that_is_answered_does_not_fail_whatever_a_plugin_sent_of_its_own_accord() {
+        let takes = Takes::of(&[GIVEN]);
+        takes.the_next_pushes_go(&[Push::Applied]);
+        let (mut driver, home, mut played, said) =
+            a_run_at_a_socket("own-answered", SignIn::Gives, &takes).await;
+        shop_may_send_in_the_background(&driver);
+        let does = OF_ITS_OWN_ACCORD | THEN_ANSWERS;
+        let run = a_run_of(&mut driver, &home, &mut played, &said, does).await;
+        let said = [TOLD_OF_THE_RENT, SHOPS_OWN_IN_70];
+        let answered = ended(Ok("null".to_string()), None, &said, 70);
+        assert_eq!((run, pushes(&played.lines)), (answered, 1));
+    }
+
+    /// A TRANSACTION THE NODE DID NOT TRY, AND FOR WHICH THE SIGN-IN COULD
+    /// NOT BE RENEWED, IS KNOWN NOT TO BE APPLIED. The node no longer takes
+    /// the session's token: it does not try the command's transaction, for
+    /// want of a session. The host signs in again, and the node fails that
+    /// sign-in: the plugin is told that the transaction was not tried, and
+    /// fails the command. The run ends with THE PLAIN FAILURE'S STATUS and
+    /// says nothing of a transaction: its outcome is known. Pushed once,
+    /// one sign-in.
+    /// THE FAULT: the end of a transaction on this road not told to the
+    /// record: it stays "pushed and not answered", and the run ends with
+    /// the status of an outcome that is not known.
+    #[tokio::test]
+    async fn a_failed_command_whose_transaction_the_node_never_tried_ends_with_the_plain_status() {
+        let takes = Takes::of(&[]);
+        let (mut driver, home, mut played, said) =
+            a_run_at_a_socket("not-tried", SignIn::Fails, &takes).await;
+        let does = PAYS_ONCE | THEN_FAILS;
+        let run = a_run_of(&mut driver, &home, &mut played, &said, does).await;
+        let failed = ended(Err(NOT_PLACED.to_string()), Some(status::FAILED), &[], 0);
         assert_eq!(
-            (waited, ended, pushes(&played.lines)),
-            (true, Some(Err(told_not_live("shop"))), 1)
+            (run, pushes(&played.lines), count(&played.lines, LOGIN_LINE)),
+            (failed, 1, 1)
+        );
+    }
+
+    /// WHAT A SESSION'S LINE SAYS OF THE TRANSACTIONS THAT WERE SENT WHILE
+    /// ITS CALL RAN, AND OF NO OTHER. Five `call` lines of one session,
+    /// each carried out as `psicl session` carries one out
+    /// (`crate::reflect::session_line`):
+    ///   1. the plugin sends a transaction for the call, it is applied,
+    ///      and the plugin answers: an `ok` line, WITH NOTHING ADDED;
+    ///   2. the plugin fails the call and sends nothing: `error` alone.
+    ///      THE TRANSACTION OF LINE 1 WAS APPLIED BEFORE THIS CALL BEGAN,
+    ///      and nothing is said of it here;
+    ///   3. one is sent and applied, and the plugin fails the call:
+    ///      `"transaction":"applied"` and its block beside `error`;
+    ///   4. one is sent, the node ends its connection with no answer, and
+    ///      the plugin fails the call: `"transaction":"unknown-outcome"`;
+    ///   5. two are sent, the first applied and the second with no word:
+    ///      `"transaction":"applied"` and the block.
+    /// Pushed five times.
+    /// THE FAULTS: the record not begun anew at a `call` line, and the
+    /// driver's own last applied block taken for the call's, whenever it
+    /// was applied (lines 2 and 4 say `applied`); the members left out;
+    /// members added to an `ok` line.
+    #[tokio::test]
+    async fn a_sessions_error_line_says_what_is_known_of_the_transactions_sent_while_its_call_ran()
+    {
+        let takes = Takes::of(&[GIVEN]);
+        let applied = Push::Applied;
+        takes.the_next_pushes_go(&[applied, applied, Push::Held, applied, Push::Held]);
+        let (mut driver, _home, mut played, _said) =
+            a_run_at_a_socket("lines", SignIn::Gives, &takes).await;
+        let plugin = crate::reflect::tests::plugin_of("shop");
+        let mut answered = Vec::new();
+        for does in [
+            PAYS_ONCE | THEN_ANSWERS,
+            THEN_FAILS,
+            PAYS_ONCE | THEN_FAILS,
+            PAYS_ONCE | THEN_FAILS,
+            PAYS_TWICE | THEN_FAILS,
+        ] {
+            let line = format!(r#"call other {{"x":{does}}}"#);
+            let mut events = std::collections::VecDeque::new();
+            let carried_out =
+                crate::reflect::session_line(&mut driver, &plugin, &line, &mut events);
+            let lines = with_no_word_of_what_the_node_holds(&mut played.held, carried_out).await;
+            answered.push(lines.unwrap_or_default().join("\n"));
+        }
+        let error = |members: &str| format!(r#"{{"error":"{NOT_PLACED}"{members}}}"#);
+        let applied = r#","transaction":"applied","block":70"#;
+        assert_eq!(
+            (answered, pushes(&played.lines)),
+            (
+                vec![
+                    r#"{"ok":null}"#.to_string(),
+                    error(""),
+                    error(applied),
+                    error(r#","transaction":"unknown-outcome""#),
+                    error(applied)
+                ],
+                5
+            )
         );
     }
 

@@ -379,6 +379,19 @@ pub async fn command(driver: &mut Driver, plugin: &Plugin, line: CommandLine) ->
 /// wait <event> [seconds]      {"event": "...", "args": {...}}  or  {"error": "..."}
 /// events                      what was emitted and not yet reported, then {"ok": null}
 /// ```
+///
+/// THE `error` LINE OF A `call` says beside `error` what is known of the
+/// transactions that were sent while that call ran ([`sent_members`]):
+///
+/// ```text
+/// {"error": "...", "transaction": "applied", "block": N}    one was applied
+/// {"error": "...", "transaction": "unknown-outcome"}        none is known to be
+///                                                           applied, and the outcome
+///                                                           of one is not known
+/// {"error": "..."}                                          neither
+/// ```
+///
+/// An `ok` line says nothing of them.
 pub async fn session(driver: &mut Driver, plugin: &Plugin) -> Result<()> {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     std::thread::spawn(move || {
@@ -408,55 +421,98 @@ async fn session_on(
     lines: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
 ) -> Result<()> {
     let mut events = VecDeque::new();
-    let error = |e: anyhow::Error| {
-        format!(
-            "{{\"error\":{}}}",
-            serde_json::Value::String(format!("{e:#}"))
-        )
-    };
     loop {
         let line = tokio::select! {
             line = lines.recv() => match line { Some(line) => line, None => return Ok(()) },
             _ = driver.step(crate::driver::NO_LIMIT) => continue,
         };
-        let line = line.trim();
-        let (command, rest) = line.split_once(' ').unwrap_or((line, ""));
-        let out = match command {
-            "" => continue,
-            "call" => {
-                let (method, json) = rest.trim().split_once(' ').unwrap_or((rest.trim(), ""));
-                match plugin.call(driver, method, json, &mut events).await {
-                    Ok(result) => format!("{{\"ok\":{result}}}"),
-                    Err(e) => error(e),
-                }
-            }
-            "wait" => {
-                let mut parts = rest.split_whitespace();
-                let name = parts.next().unwrap_or("");
-                let seconds: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(30);
-                plugin
-                    .wait(driver, name, Duration::from_secs(seconds), &mut events)
-                    .await
-                    .unwrap_or_else(error)
-            }
-            "events" => {
-                for message in driver.broker.take_outside() {
-                    if message.in_reply_to.is_none() {
-                        events.push_back(plugin.event_json(&message.method, &message.body));
-                    }
-                }
-                for event in events.drain(..) {
-                    println!("{event}");
-                }
-                "{\"ok\":null}".to_string()
-            }
-            other => error(anyhow!("not a command: {other} (call, wait, events)")),
-        };
-        println!("{out}");
+        for out in session_line(driver, plugin, &line, &mut events).await {
+            println!("{out}");
+        }
         use std::io::Write;
         std::io::stdout().flush().context("standard output")?;
     }
 }
+
+/// ONE LINE OF `psicl session` IS CARRIED OUT: the lines it is answered
+/// with, in their order (none for an empty line).
+///
+/// A `call` IS A COMMAND OF ITS OWN: what its `error` line says of a
+/// transaction is of those that were sent while THIS call ran, so the
+/// record of them begins anew with it ([`Driver::new_command`]) and is
+/// read when it ends ([`Driver::known`]).
+pub(crate) async fn session_line(
+    driver: &mut Driver,
+    plugin: &Plugin,
+    line: &str,
+    events: &mut VecDeque<String>,
+) -> Vec<String> {
+    let error = |e: anyhow::Error, members: &str| {
+        format!(
+            "{{\"error\":{}{members}}}",
+            serde_json::Value::String(format!("{e:#}"))
+        )
+    };
+    let line = line.trim();
+    let (command, rest) = line.split_once(' ').unwrap_or((line, ""));
+    match command {
+        "" => Vec::new(),
+        "call" => {
+            let (method, json) = rest.trim().split_once(' ').unwrap_or((rest.trim(), ""));
+            driver.new_command();
+            match plugin.call(driver, method, json, events).await {
+                Ok(result) => vec![format!("{{\"ok\":{result}}}")],
+                Err(e) => vec![error(e, &sent_members(&driver.known()))],
+            }
+        }
+        "wait" => {
+            let mut parts = rest.split_whitespace();
+            let name = parts.next().unwrap_or("");
+            let seconds: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(30);
+            let waited = plugin
+                .wait(driver, name, Duration::from_secs(seconds), events)
+                .await;
+            vec![waited.unwrap_or_else(|e| error(e, ""))]
+        }
+        "events" => {
+            for message in driver.broker.take_outside() {
+                if message.in_reply_to.is_none() {
+                    events.push_back(plugin.event_json(&message.method, &message.body));
+                }
+            }
+            let mut out: Vec<String> = events.drain(..).collect();
+            out.push("{\"ok\":null}".to_string());
+            out
+        }
+        other => vec![error(
+            anyhow!("not a command: {other} (call, wait, events)"),
+            "",
+        )],
+    }
+}
+
+/// WHAT THE `error` LINE OF A SESSION'S `call` SAYS BESIDE `error` of the
+/// transactions that were sent while the call ran (`known`), as members
+/// of the line's object, each after a comma:
+///   - one WAS APPLIED: `"transaction":"applied","block":N`, the newest
+///     block one of them is in. (Also where the outcome of another is not
+///     known.) It is the same for one the call's own request sent and for
+///     one a plugin sent of its own accord meanwhile;
+///   - none is known to be applied and THE OUTCOME OF ONE IS NOT KNOWN:
+///     `"transaction":"unknown-outcome"`;
+///   - neither: nothing.
+fn sent_members(known: &crate::driver::Known) -> String {
+    use psibase_client_plugin::kind::UNKNOWN_OUTCOME;
+    match (known.block(), known.not_known) {
+        (Some(block), _) => format!(",\"transaction\":\"{APPLIED}\",\"block\":{block}"),
+        (None, 0) => String::new(),
+        (None, _) => format!(",\"transaction\":\"{UNKNOWN_OUTCOME}\""),
+    }
+}
+
+/// What `transaction` is on a session's `error` line where one was
+/// applied ([`sent_members`]).
+const APPLIED: &str = "applied";
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -593,7 +649,7 @@ pub(crate) mod tests {
     /// What such a command is told, where the held subscription is
     /// `app`'s.
     fn not_live(app: &str) -> Option<Came> {
-        Some(Err(format!("not live: updates of {app} are on hold since a subscription came to nothing, and this command has no answer. The next command asks again, not sooner than the wait.")))
+        Some(Err(format!("not-live: updates of {app} are on hold since a subscription came to nothing, and this command has no answer. The next command asks again, not sooner than the wait.")))
     }
 
     /// HOW A PLAYED PLUGIN ANSWERS A COMMAND (the probe's `other`).

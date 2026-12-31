@@ -1143,26 +1143,221 @@ const HELD_REASON: &str = "updates are on hold: act here after a short wait";
 
 /// WHAT A COMMAND IS TOLD that ends because a subscription is held and
 /// nothing is on its way that could bring its answer
-/// ([`Driver::not_live`]): the app is not live, why, and that the next
-/// command asks again. `{apps}`: the apps whose held subscriptions are
-/// that command's own.
-const NOT_LIVE: &str = "not live: updates of {apps} are on hold since a subscription came to nothing, and this command has no answer. The next command asks again, not sooner than the wait.";
+/// ([`Driver::not_live`]), after the kind every such end has
+/// ([`kind::NOT_LIVE`]: the words begin `not-live: `): which apps' updates
+/// are on hold, why, and that the next command asks again. `{apps}`: the
+/// apps whose held subscriptions are that command's own.
+const AT_THE_HOLD: &str = "updates of {apps} are on hold since a subscription came to nothing, and this command has no answer. The next command asks again, not sooner than the wait.";
 
-/// And after it, where a transaction that command sent was answered as
-/// applied: so that nobody sends it again.
+/// And after it, what is known of the transactions that were sent while
+/// that command ran ([`Known`]), so that nobody sends one again that was
+/// applied, each in the sentence that is true of whose it was
+/// ([`Whose`]): that one of the command's own was applied; that one
+/// `{app}` sent of its own accord was; and that the outcome of one is not
+/// known.
 const APPLIED_ALL_THE_SAME: &str = " The transaction this command sent was applied.";
+const APPLIED_OF_ITS_OWN_ACCORD: &str =
+    " A transaction {app} sent of its own accord while this command ran was applied.";
+const OUTCOME_NOT_KNOWN: &str = " The outcome of a transaction sent while this command ran is not known: look before sending it again.";
 
-/// A COMMAND THAT WAITS FOR ITS PLUGIN ([`Driver::command_begins`]).
+/// What a command's run says on its error stream of a transaction that
+/// was applied and was not the command's own (`main.rs`), after the block
+/// it is in: `{app}` sent it of its own accord while the command ran.
+pub const SENT_OF_ITS_OWN_ACCORD: &str =
+    "a transaction {app} sent of its own accord while this command ran";
+
+/// And what a FAILED run says there where the outcome of one is not
+/// known.
+pub const A_RUNS_OUTCOME_NOT_KNOWN: &str = "the outcome of a transaction sent while this command ran is not known: look before sending it again";
+
+/// HOW A FAILED RUN OF A COMMAND ENDS (`psicl call`, `psicl <app>
+/// <command>`): this process's exit status, by what is known of the
+/// transactions that were sent while the command ran
+/// ([`Known::failed_status`]). EACH FIGURE IS WRITTEN HERE AND NOWHERE
+/// ELSE. (A command that is answered ends 0, whatever was sent.)
+pub mod status {
+    /// Failed; no transaction that was sent while the command ran is
+    /// known to be applied, and none has an outcome that is not known.
+    /// Also every failure that is not a command's.
+    pub const FAILED: i32 = 1;
+    /// Failed, and a transaction that was sent while the command ran WAS
+    /// APPLIED: its block is said and written down as after a success.
+    pub const APPLIED: i32 = 3;
+    /// Failed, and THE OUTCOME of a transaction that was sent while the
+    /// command ran IS NOT KNOWN; none is known to be applied.
+    pub const NOT_KNOWN: i32 = 4;
+}
+
+/// WHOSE A TRANSACTION IS that was sent while a command ran
+/// ([`SentMeanwhile`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Whose {
+    /// The command's own: the command's request is at the root of the call
+    /// that sent it ([`HostCall::root`]).
+    TheCommands,
+    /// This app's, SENT OF ITS OWN ACCORD while the command ran: no
+    /// request of a view is at the root of the call its plugin made.
+    OwnAccord(String),
+}
+
+/// THE TRANSACTIONS THAT WERE SENT WHILE A COMMAND OF THIS RUN RAN, and
+/// what became of each: the ONE record that a failed run's exit status,
+/// what the run says and writes down of an applied transaction, a
+/// session's members and the words of an end at the hold all go by
+/// ([`Driver::known`]).
+///
+/// WHICH ARE IN IT is decided in one place
+/// ([`Driver::counts_for_the_command`]): one whose sending was asked for
+/// for the command's request, or of a plugin's own accord. NEVER ANOTHER
+/// VIEW'S REQUEST'S.
+///
+/// WHILE IT RAN: a one-shot run has one command, with every turn of
+/// `psicl <app> <command>`, and one record. In a session each `call` line
+/// is a command and BEGINS A NEW RECORD ([`Driver::new_command`]), and
+/// what the line says is read when the line ends: so one that was asked
+/// for before the line began is not in its record, whenever its answer
+/// comes, and one asked for after it ended is in a record nobody reads.
+/// (The driver's own last applied block, [`Driver::last_applied`], is of
+/// every transaction this process sent and is not looked at for any of
+/// this.)
+#[derive(Debug, Default)]
+struct SentMeanwhile {
+    /// Every one whose sending was asked for (the broker's number of its
+    /// call), and whose it is.
+    asked: Vec<(u64, Whose)>,
+    /// Those of them that were signed and pushed and have no answer yet.
+    at_the_node: Vec<u64>,
+    /// Those that were applied, in the order their answers came: the
+    /// block each is in, and whose it is.
+    applied: Vec<(u32, Whose)>,
+    /// How many were answered with no word of what became of them
+    /// ([`kind::UNKNOWN_OUTCOME`]).
+    no_word: usize,
+}
+
+impl SentMeanwhile {
+    /// The sending of one was asked for, by the call `id`.
+    fn asked(&mut self, id: u64, whose: Whose) {
+        self.asked.push((id, whose));
+    }
+
+    /// The transaction of the call `id` was signed and is pushed: from
+    /// here its outcome is not known until its answer comes.
+    fn pushed(&mut self, id: u64) {
+        let asked = self.asked.iter().any(|(asked, _)| *asked == id);
+        if asked && !self.at_the_node.contains(&id) {
+            self.at_the_node.push(id);
+        }
+    }
+
+    /// What became of the pushed transaction of the call `id` is known:
+    /// applied in the block `applied_in`; or, with none, whether no word
+    /// came of what became of it (`no_word`: false where it is known that
+    /// it was not applied). One that is not in this record, or was not
+    /// pushed, changes nothing.
+    fn ended(&mut self, id: u64, applied_in: Option<u32>, no_word: bool) {
+        let Some(at) = self.at_the_node.iter().position(|pushed| *pushed == id) else {
+            return;
+        };
+        self.at_the_node.remove(at);
+        let whose = self.asked.iter().find(|(asked, _)| *asked == id);
+        match (applied_in, whose) {
+            (Some(block), Some((_, whose))) => self.applied.push((block, whose.clone())),
+            _ => self.no_word += usize::from(no_word),
+        }
+    }
+
+    /// WHAT IS KNOWN NOW ([`Known`]).
+    fn known(&self) -> Known {
+        Known {
+            applied: self.applied.clone(),
+            not_known: self.no_word + self.at_the_node.len(),
+        }
+    }
+}
+
+/// WHAT IS KNOWN OF THE TRANSACTIONS THAT WERE SENT WHILE A COMMAND RAN
+/// ([`Driver::known`]): the one value everything that is said of them,
+/// and a failed run's exit status, is made of.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Known {
+    /// Those that WERE APPLIED, in the order their answers came: the
+    /// block each is in, and whose it is.
+    pub applied: Vec<(u32, Whose)>,
+    /// How many have AN OUTCOME THAT IS NOT KNOWN: answered with no word
+    /// of what became of it, or pushed and not answered.
+    pub not_known: usize,
+}
+
+impl Known {
+    /// THE EXIT STATUS OF A RUN WHOSE COMMAND FAILED ([`status`]), whatever
+    /// the failure was. Where one was applied and another's outcome is not
+    /// known: the applied one's.
+    pub fn failed_status(&self) -> i32 {
+        match (self.applied.is_empty(), self.not_known) {
+            (false, _) => status::APPLIED,
+            (true, 0) => status::FAILED,
+            (true, _) => status::NOT_KNOWN,
+        }
+    }
+
+    /// The newest block one of them was applied in: what is written down
+    /// for the command after this one, and what a session's line names.
+    pub fn block(&self) -> Option<u32> {
+        self.applied.iter().map(|(block, _)| *block).max()
+    }
+
+    /// The newest block ONE OF THE COMMAND'S OWN was applied in.
+    pub fn its_own(&self) -> Option<u32> {
+        let own = |(block, whose): &(u32, Whose)| (*whose == Whose::TheCommands).then_some(*block);
+        self.applied.iter().filter_map(own).max()
+    }
+
+    /// The apps whose plugin SENT ONE OF ITS OWN ACCORD that was applied,
+    /// each once, in the order their first answers came, with the newest
+    /// block one of that app's was applied in.
+    pub fn of_their_own_accord(&self) -> Vec<(&str, u32)> {
+        let mut apps: Vec<(&str, u32)> = Vec::new();
+        for (block, whose) in &self.applied {
+            let Whose::OwnAccord(app) = whose else {
+                continue;
+            };
+            match apps.iter_mut().find(|(named, _)| *named == app.as_str()) {
+                Some((_, newest)) => *newest = (*newest).max(*block),
+                None => apps.push((app.as_str(), *block)),
+            }
+        }
+        apps
+    }
+
+    /// WHAT THE WORDS OF AN END AT THE HOLD SAY OF IT, after their own
+    /// sentences ([`AT_THE_HOLD`]): nothing; that one of the command's own
+    /// was applied; of each app, that one it sent of its own accord was;
+    /// and that an outcome is not known. Each where it is so.
+    fn said_at_the_hold(&self) -> String {
+        let mut said = String::new();
+        if self.its_own().is_some() {
+            said.push_str(APPLIED_ALL_THE_SAME);
+        }
+        for (app, _) in self.of_their_own_accord() {
+            said.push_str(&APPLIED_OF_ITS_OWN_ACCORD.replace("{app}", app));
+        }
+        if self.not_known > 0 {
+            said.push_str(OUTCOME_NOT_KNOWN);
+        }
+        said
+    }
+}
+
+/// A COMMAND THAT WAITS FOR ITS PLUGIN ([`Driver::command_begins`]): one
+/// request of a command's (a command that takes several turns asks one
+/// for each).
 struct Waits {
     /// Its request: the root of every call that is made for it
     /// ([`HostCall::root`]).
     root: u64,
     /// The app it was sent to: the one whose plugin was asked.
     app: String,
-    /// The calls that sent a transaction for it.
-    sent: Vec<u64>,
-    /// One of those was answered as applied.
-    applied: bool,
 }
 
 /// What a plugin asked to subscribe to, AS THE PLUGIN MADE THE REQUEST: its
@@ -1768,6 +1963,9 @@ pub struct Driver {
     /// driver while it waits. None: no command waits (always so in a
     /// process whose apps have views).
     command: Option<Waits>,
+    /// The transactions that were sent while the command of this run ran,
+    /// and what became of each ([`SentMeanwhile`], [`Driver::known`]).
+    sent_meanwhile: SentMeanwhile,
     pub head: Option<Head>,
     tables: HashMap<String, Tables>,
     /// The files the user chose, by app: what a plugin may read or write
@@ -2408,12 +2606,6 @@ impl Driver {
             };
             self.acted(seat, &app, &words, outcome);
         }
-        // (APPLIED, and sent for the command that waits: where that
-        // command ends while its plugin still waits, it says so,
-        // [`Driver::not_live`].)
-        if let (Some(command), true) = (&mut self.command, result.is_ok()) {
-            command.applied |= command.sent.contains(&id);
-        }
         match result {
             Ok(applied) => {
                 if let Err(why) = self.broker.host_applied(id, applied) {
@@ -2709,6 +2901,7 @@ impl Driver {
             connection: Connection::Quiet,
             connects: false,
             command: None,
+            sent_meanwhile: SentMeanwhile::default(),
             head: None,
             tables: HashMap::new(),
             grants: crate::files::Grants::default(),
@@ -4069,13 +4262,11 @@ impl Driver {
             psibase_broker::broker::SUBMIT => {
                 let said = submit_said(&call.body)
                     .map_err(|why| anyhow!("{}: bad arguments: {why}", call.method))?;
-                // (Sent for the command that waits: where it is answered
-                // as applied, that command knows,
-                // [`Driver::transaction_ended`].)
-                if let Some(command) = &mut self.command {
-                    if command.root == call.root {
-                        command.sent.push(id);
-                    }
+                // (Asked for for the request of the command that runs,
+                // or of the plugin's own accord: the command's run goes
+                // by what becomes of it, [`Driver::known`].)
+                if let Some(whose) = self.counts_for_the_command(&call) {
+                    self.sent_meanwhile.asked(id, whose);
                 }
                 self.submit(call, said)?;
             }
@@ -5288,7 +5479,8 @@ impl Driver {
     /// its way brings the command its answer: only a later moment passes
     /// the held on, and the next command is that moment. So it does not
     /// wait for its request's time: it is told at once that the app is
-    /// not live, and why ([`NOT_LIVE`]).
+    /// not live, and why: a failure of the kind [`kind::NOT_LIVE`], in
+    /// the words [`AT_THE_HOLD`].
     ///
     /// ITS OWN is a held subscription
     ///   - that was made for the command's request: the call's root is
@@ -5307,9 +5499,11 @@ impl Driver {
     /// subscription's first answer. The look is made again after each
     /// step of the driver: every answer, refusal and end is one.
     ///
-    /// WHERE A TRANSACTION THIS COMMAND SENT WAS ANSWERED AS APPLIED, the
-    /// words say so ([`APPLIED_ALL_THE_SAME`]): whoever reads them does
-    /// not send it again.
+    /// WHAT IS KNOWN OF THE TRANSACTIONS THAT WERE SENT WHILE THE COMMAND
+    /// RAN is said after that ([`Driver::known`]): that one of its own was
+    /// applied, that one a plugin sent of its own accord was, that an
+    /// outcome is not known. Whoever reads the words does not send again
+    /// what was applied.
     ///
     /// NO CLOCK: the look is at what the driver and the broker hold.
     pub fn not_live(&mut self, root: u64) -> Option<String> {
@@ -5334,26 +5528,61 @@ impl Driver {
         if owed {
             return None;
         }
-        let mut words = NOT_LIVE.replace("{apps}", &apps.join(", "));
-        // (It ends here: nothing is kept for it.)
-        let ended = self.command.take().filter(|command| command.root == root);
-        if ended.is_some_and(|command| command.applied) {
-            words.push_str(APPLIED_ALL_THE_SAME);
-        }
+        let mut words = failure(
+            kind::NOT_LIVE,
+            AT_THE_HOLD.replace("{apps}", &apps.join(", ")),
+        );
+        words.push_str(&self.known().said_at_the_hold());
+        // (It ends here: no command waits any more.)
+        self.command_over(root);
         Some(words)
     }
 
     /// A COMMAND OF THIS RUN STANDS IN FOR A VIEW AND HAS ASKED THE PLUGIN
     /// OF `app`, as the request `root` (what `Broker::request_as` gave):
-    /// it waits from now. (Whatever was kept for a command before it is
+    /// it waits from now. (Whatever was kept for a request before it is
     /// gone: that one's call ended, or was let go of.)
     pub fn command_begins(&mut self, root: u64, app: &str) {
         self.command = Some(Waits {
             root,
             app: app.to_string(),
-            sent: Vec::new(),
-            applied: false,
         });
+    }
+
+    /// WHETHER A TRANSACTION COUNTS FOR THE COMMAND OF THIS RUN, and whose
+    /// it is: THE ONE PLACE THAT SAYS SO, where a plugin asks for its
+    /// sending (`call`).
+    ///   - the command's request is at the root of the call
+    ///     ([`HostCall::root`]): the command's own, whichever app's plugin
+    ///     sends it;
+    ///   - no view's request is (root 0): the plugin sends it OF ITS OWN
+    ///     ACCORD;
+    ///   - ANOTHER VIEW'S REQUEST IS: none of this command's. It is not
+    ///     counted, and nothing is said of it here.
+    fn counts_for_the_command(&self, call: &HostCall) -> Option<Whose> {
+        let its_request = |command: &Waits| command.root == call.root;
+        match (self.command.as_ref().is_some_and(its_request), call.root) {
+            (true, _) => Some(Whose::TheCommands),
+            (false, 0) => Some(Whose::OwnAccord(call.app.clone())),
+            (false, _) => None,
+        }
+    }
+
+    /// A NEW COMMAND OF THIS RUN BEGINS (a `call` line of a session): what
+    /// was sent while the one before it ran is that one's, and the record
+    /// begins anew ([`SentMeanwhile`]). A one-shot run never calls this:
+    /// it has one command.
+    pub fn new_command(&mut self) {
+        self.sent_meanwhile = SentMeanwhile::default();
+    }
+
+    /// WHAT IS KNOWN NOW OF THE TRANSACTIONS THAT WERE SENT WHILE THE
+    /// COMMAND OF THIS RUN RAN ([`Known`]): the one value a failed run's
+    /// exit status, what the run says and writes down of an applied
+    /// transaction, a session's members and the words of an end at the
+    /// hold are made of.
+    pub fn known(&self) -> Known {
+        self.sent_meanwhile.known()
     }
 
     /// The command whose request was `root` has its answer: nothing is
@@ -6197,6 +6426,9 @@ impl Driver {
             }
             None => format!("transaction {shown}: pushed once"),
         });
+        // (Where it is one that counts for the command that runs, its
+        // outcome is not known from here until its answer comes.)
+        self.sent_meanwhile.pushed(id);
         self.push_signed(Signed {
             id,
             seat,
@@ -6265,6 +6497,13 @@ impl Driver {
             psibase::next_sequence(first, TimePointSec::from_ticks(last as i64));
         }
         let (result, applied) = outcome_of(answer, txid, &refused_key, &whose);
+        // (What the command that runs goes by, where this one counts for
+        // it: the block it is in, or that no word came of it.)
+        let no_word = result.as_ref().is_err_and(|error| {
+            psibase_client_plugin::failure_parts(&format!("{error:#}")).0 == kind::UNKNOWN_OUTCOME
+        });
+        let block = applied.as_ref().map(|applied| applied.block.number);
+        self.sent_meanwhile.ended(id, block, no_word);
         if let Some(applied) = applied {
             self.last_applied = Some(applied);
         }
@@ -10319,6 +10558,97 @@ pub(crate) mod tests {
         }
     }
 
+    // ---------------------------- what a command's run knows of its sends
+    //
+    // The record of the transactions that were sent while a command ran
+    // (`SentMeanwhile`), and what is made of it (`Known`). What reaches
+    // the record at a node is the tests' in `renewal.rs`.
+
+    /// WHAT IS KNOWN OF THE TRANSACTIONS IN THE RECORD, step by step.
+    /// One whose sending was asked for and that was not pushed is not
+    /// sent: nothing is known of it. PUSHED AND NOT ANSWERED, its outcome
+    /// is not known. Answered as applied it is among the applied, with
+    /// its block and whose it is, and not unknown any more. Answered with
+    /// NO WORD of what became of it, its outcome stays not known.
+    /// Answered as NOT APPLIED it is neither. An answer for one that is
+    /// not in the record, and a second answer for one that has its own,
+    /// change nothing.
+    /// THE FAULTS: one that is pushed and not answered not counted; one
+    /// with no word not counted; one known not to be applied counted as
+    /// not known; an answer taken for one that was never pushed here.
+    #[test]
+    fn what_is_known_of_the_sent_is_what_was_applied_and_what_has_no_word_or_no_answer() {
+        let shops = || Whose::OwnAccord("shop".to_string());
+        let mut sent = SentMeanwhile::default();
+        let mut known = Vec::new();
+        sent.asked(1, Whose::TheCommands);
+        sent.asked(2, shops());
+        sent.asked(3, Whose::TheCommands);
+        sent.asked(4, Whose::TheCommands);
+        known.push(sent.known());
+        sent.pushed(1);
+        known.push(sent.known());
+        sent.ended(1, Some(70), false);
+        known.push(sent.known());
+        sent.pushed(2);
+        sent.ended(2, None, true);
+        known.push(sent.known());
+        sent.pushed(3);
+        sent.ended(3, None, false);
+        known.push(sent.known());
+        sent.pushed(4);
+        known.push(sent.known());
+        // (Not in the record; and one that has its answer.)
+        sent.pushed(9);
+        sent.ended(9, Some(71), false);
+        sent.ended(1, Some(72), false);
+        known.push(sent.known());
+        let applied = vec![(70, Whose::TheCommands)];
+        let with = |applied: &[(u32, Whose)], not_known| Known {
+            applied: applied.to_vec(),
+            not_known,
+        };
+        assert_eq!(
+            known,
+            [
+                with(&[], 0),
+                with(&[], 1),
+                with(&applied, 0),
+                with(&applied, 1),
+                with(&applied, 1),
+                with(&applied, 2),
+                with(&applied, 2)
+            ]
+        );
+    }
+
+    /// A FAILED RUN'S EXIT STATUS, BY WHAT IS KNOWN: 1 where none was
+    /// applied and no outcome is unknown; 3 where one was applied; 4 where
+    /// none is known to be applied and an outcome is not known; and 3
+    /// where one was applied and another's outcome is not known.
+    /// THE FAULTS: two figures exchanged; the unknown outcome put before
+    /// the applied one.
+    #[test]
+    fn a_failed_runs_status_is_1_and_3_where_one_was_applied_and_4_where_an_outcome_is_not_known() {
+        let status = |applied: &[(u32, Whose)], not_known| {
+            let known = Known {
+                applied: applied.to_vec(),
+                not_known,
+            };
+            known.failed_status()
+        };
+        let applied = [(70, Whose::OwnAccord("shop".to_string()))];
+        assert_eq!(
+            (
+                status(&[], 0),
+                status(&applied, 0),
+                status(&[], 1),
+                status(&applied, 1)
+            ),
+            (1, 3, 4, 3)
+        );
+    }
+
     // ------------------------------------------------ the person is told
     //
     // EVERY TRANSACTION SENT IN THE BACKGROUND IS TOLD TO THE PERSON, ONCE,
@@ -10327,7 +10657,9 @@ pub(crate) mod tests {
 
     /// What the driver's terminals WITH NO SCREEN are told on their error
     /// stream, from here on.
-    fn error_stream(driver: &mut Driver) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
+    pub(crate) fn error_stream(
+        driver: &mut Driver,
+    ) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
         let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let to = lines.clone();
         driver.to_error_stream = Box::new(move |line| to.lock().unwrap().push(line.to_string()));

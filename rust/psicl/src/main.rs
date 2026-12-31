@@ -690,15 +690,66 @@ async fn driver(context: &mut Context_) -> Result<Driver> {
     Ok(driver)
 }
 
-/// A command's transaction was applied: says in which block (on the error
-/// stream), and writes the block down for the command after this one.
-fn said_applied(context: &Context_, driver: &Driver) {
-    if let Some(applied) = &driver.last_applied {
-        eprintln!("{}", applied_line(applied));
-        if let Some(file) = &context.floor_file {
-            floor_record::record(file, applied.block.number, driver::now_ms());
-        }
+/// A COMMAND'S RUN IS OVER (`psicl call`, `psicl <app> <command>`), and
+/// what it came to is `result`. WHAT IS KNOWN OF THE TRANSACTIONS THAT WERE
+/// SENT WHILE IT RAN ([`Driver::known`]) is said and written down here,
+/// THE SAME WHETHER THE COMMAND WAS ANSWERED OR FAILED, and a failed run's
+/// exit status is made of that same value:
+///   - one WAS APPLIED: in which block, on the error stream (so that the
+///     result alone is on the output), and the block is written down for
+///     the command after this one (`floor_record`; `floor_file`: where,
+///     for a signed-in user). A later call reads its write with
+///     `--at-least-block <number>`;
+///   - the command FAILED and the outcome of one is not known: that is
+///     said too;
+///   - one sent in the background that the network has not answered is
+///     said, not waited for ([`Driver::run_ended`]);
+///   - the command FAILED: its error, with the status the process ends in
+///     ([`Failed`]: [`driver::Known::failed_status`]). A command that was
+///     answered is handed its answer: the run ends 0 whatever was sent.
+fn command_ended<T>(
+    floor_file: Option<&std::path::Path>,
+    driver: &mut Driver,
+    result: Result<T>,
+) -> Result<T> {
+    let known = driver.known();
+    for line in said_of_the_sent(&known, result.is_err()) {
+        (driver.to_error_stream)(&line);
     }
+    if let (Some(file), Some(block)) = (floor_file, known.block()) {
+        floor_record::record(file, block, driver::now_ms());
+    }
+    driver.run_ended();
+    result.map_err(|why| {
+        anyhow::Error::new(Failed {
+            status: known.failed_status(),
+            why,
+        })
+    })
+}
+
+/// A COMMAND THAT FAILED, and the exit status its run ends in
+/// ([`driver::status`]). Its words are the failure's own.
+#[derive(Debug)]
+struct Failed {
+    status: i32,
+    why: anyhow::Error,
+}
+
+impl std::fmt::Display for Failed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:#}", self.why)
+    }
+}
+
+impl std::error::Error for Failed {}
+
+/// THE EXIT STATUS OF A RUN THAT ENDED WITH `error`: a failed command's
+/// own ([`Failed`]); of every other failure, the plain one.
+fn status_of(error: &anyhow::Error) -> i32 {
+    error
+        .downcast_ref::<Failed>()
+        .map_or(driver::status::FAILED, |failed| failed.status)
 }
 
 async fn run(cli: Cli) -> Result<()> {
@@ -875,7 +926,7 @@ async fn run(cli: Cli) -> Result<()> {
             )
             .await?
             {
-                std::process::exit(1);
+                std::process::exit(driver::status::FAILED);
             }
             Ok(())
         }
@@ -1021,13 +1072,10 @@ async fn run(cli: Cli) -> Result<()> {
                     json.as_deref().unwrap_or(""),
                     &mut VecDeque::new(),
                 )
-                .await?;
-            // A transaction of this call was applied: in which block (on
-            // the error stream, so that the result alone is on the output).
-            // A later call reads its write with `--at-least-block <number>`.
-            said_applied(&context, &driver);
-            // (One sent in the background that the network has not answered: said, not waited for.)
-            driver.run_ended();
+                .await;
+            // (Answered or failed: what is known of its transactions is
+            // said and written down, and a failed run's status is made.)
+            let result = command_ended(context.floor_file.as_deref(), &mut driver, result)?;
             println!("{result}");
             Ok(())
         }
@@ -1234,9 +1282,7 @@ async fn run(cli: Cli) -> Result<()> {
                 driver.terminal(0).unattended = Some(Unattended { approve: line.yes });
                 driver.terminal(0).kept = own_kept(&context.home);
                 let result = reflect::command(&mut driver, &plugin, line).await;
-                said_applied(&context, &driver);
-                driver.run_ended();
-                return result;
+                return command_ended(context.floor_file.as_deref(), &mut driver, result);
             }
             let args = OpenArgs {
                 app: Some(app.clone()),
@@ -1936,10 +1982,34 @@ fn test_sign_in(
     Ok(())
 }
 
-/// What `psicl call` says of a transaction it sent, on the error stream:
-/// the block the transaction is in, which the node's reply named.
-fn applied_line(applied: &driver::LastApplied) -> String {
-    format!("psicl: applied in block {}", applied.block.number)
+/// WHAT A COMMAND'S RUN SAYS OF THE TRANSACTIONS THAT WERE SENT WHILE IT
+/// RAN (`known`), a line each, as they go to the error stream behind
+/// `psicl: `:
+///   - one of the command's own was applied: the block the newest of
+///     them is in, which the node's reply named;
+///   - one an app's plugin sent OF ITS OWN ACCORD was applied: the same,
+///     and that it was that app's (a line for each such app). It is not
+///     called the command's;
+///   - the command FAILED (`failed`) and the outcome of one is not known:
+///     that it is not, and to look before it is sent again.
+fn said_of_the_sent(known: &driver::Known, failed: bool) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Some(block) = known.its_own() {
+        lines.push(applied_line(block));
+    }
+    for (app, block) in known.of_their_own_accord() {
+        let whose = driver::SENT_OF_ITS_OWN_ACCORD.replace("{app}", app);
+        lines.push(format!("{}: {whose}", applied_line(block)));
+    }
+    if failed && known.not_known > 0 {
+        lines.push(driver::A_RUNS_OUTCOME_NOT_KNOWN.to_string());
+    }
+    lines
+}
+
+/// That a transaction was applied, and the block it is in.
+fn applied_line(block: u32) -> String {
+    format!("applied in block {block}")
 }
 
 #[cfg(test)]
@@ -1962,15 +2032,59 @@ mod tests {
         );
     }
 
+    /// WHAT A RUN SAYS OF ITS TRANSACTIONS, a line each. Of one of the
+    /// command's own that was applied: its block, the newest. Of one an
+    /// app's plugin sent of its own accord: its block, and that it was
+    /// that app's; said for each app once, with that app's newest block.
+    /// That an outcome is not known: of a failed run only.
+    /// THE FAULTS: the newest block of all said as the command's own; an
+    /// app's own send said in the command's line; the not-known line said
+    /// of a run that was answered, or left out of one that failed.
     #[test]
-    fn a_call_names_the_block_of_its_transaction() {
-        let block = psibase_client_plugin::stamp::Stamp {
-            number: 58,
-            id: "ab".repeat(32),
+    fn a_run_says_of_each_applied_transaction_whose_it_was_and_of_an_unknown_outcome_when_it_failed(
+    ) {
+        use driver::{Known, Whose};
+        let shops = || Whose::OwnAccord("shop".to_string());
+        let own = Known {
+            applied: vec![(58, Whose::TheCommands)],
+            not_known: 0,
         };
+        let mixed = Known {
+            applied: vec![
+                (58, Whose::TheCommands),
+                (60, shops()),
+                (61, Whose::OwnAccord("bank".to_string())),
+                (63, shops()),
+            ],
+            not_known: 2,
+        };
+        let shops_line =
+            "applied in block 63: a transaction shop sent of its own accord while this command ran";
+        let banks_line =
+            "applied in block 61: a transaction bank sent of its own accord while this command ran";
+        let not_known = "the outcome of a transaction sent while this command ran is not known: look before sending it again";
         assert_eq!(
-            applied_line(&driver::LastApplied { block }),
-            "psicl: applied in block 58"
+            (
+                said_of_the_sent(&own, true),
+                said_of_the_sent(&mixed, false),
+                said_of_the_sent(&mixed, true),
+                said_of_the_sent(&Known::default(), true)
+            ),
+            (
+                vec!["applied in block 58".to_string()],
+                vec![
+                    "applied in block 58".to_string(),
+                    shops_line.to_string(),
+                    banks_line.to_string()
+                ],
+                vec![
+                    "applied in block 58".to_string(),
+                    shops_line.to_string(),
+                    banks_line.to_string(),
+                    not_known.to_string()
+                ],
+                Vec::new()
+            )
         );
     }
 
@@ -2499,6 +2613,6 @@ fn main() {
         .expect("a runtime");
     if let Err(error) = runtime.block_on(run(cli)) {
         eprintln!("psicl: {error:#}");
-        std::process::exit(1);
+        std::process::exit(status_of(&error));
     }
 }

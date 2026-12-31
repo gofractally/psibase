@@ -590,6 +590,41 @@ same call is asked when a terminal is there). A subscription's end has one too:
 asked again (30 to 60 s, spread) is psicl's, for every plugin; a plugin
 subscribes again at once and is answered when the node can be asked.
 
+## How a command's run ends
+
+A command (`psicl call`, `psicl <app> <command>`) that waits for its
+plugin while a subscription of its own is on hold, with nothing on its way
+that could bring the answer, ends at once in a failure of the kind
+`not-live` (`not-live: updates of <app> are on hold …`).
+
+The run's exit status says what is known of the transactions that were
+sent while the command ran:
+
+- `0`: the command was answered.
+- `1`: the command failed; no transaction sent while it ran is known to
+  be applied, and none has an outcome that is not known.
+- `3`: the command failed, and a transaction sent while it ran (by the
+  command, or by a plugin of its own accord) was applied. Its block is
+  said (`psicl: applied in block N`; of one a plugin sent of its own
+  accord the line names the app) and written down for the next command,
+  as after a success.
+- `4`: the command failed, and the outcome of a transaction sent while it
+  ran is not known; none is known to be applied. Look before sending it
+  again.
+
+Where one was applied and the outcome of another is not known the status
+is `3` and both are said. A transaction that another view's request sent
+never counts. Whatever the failure was (the end at the hold, the plugin's
+own failure, the request's time), the status is by this rule. `2` is no
+command's: a line psicl does not take as its own, or a sign-in that no
+browser reached in time.
+
+In `psicl session` the `error` line of a `call` says the same of the
+transactions sent while that call ran, beside `error`:
+`"transaction":"applied","block":N` where one was applied, and
+`"transaction":"unknown-outcome"` where none is known to be applied and
+the outcome of one is not known. An `ok` line says neither.
+
 ## JSON (`call`, `session`, `describe --typescript`)
 
 psio's interoperable form: bytes are one string of hex digits, a 64-bit
