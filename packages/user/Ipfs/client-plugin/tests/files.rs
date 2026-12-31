@@ -474,12 +474,12 @@ impl Host {
                     self.put.push(chunks.len());
                     for chunk in chunks {
                         assert_eq!(core::sha256(&chunk.data), chunk.hash);
-                        if tier == 1 && !self.chunks.contains_key(&chunk.hash) {
-                            self.replicated.insert(chunk.hash);
+                        if tier == 1 && !self.chunks.contains_key(&*chunk.hash) {
+                            self.replicated.insert(chunk.hash.into());
                         } else if tier == 0 {
-                            self.replicated.remove(&chunk.hash);
+                            self.replicated.remove(&*chunk.hash);
                         }
-                        self.chunks.insert(chunk.hash, chunk.data);
+                        self.chunks.insert(chunk.hash.into(), chunk.data);
                     }
                 }
                 MK_NODE => {

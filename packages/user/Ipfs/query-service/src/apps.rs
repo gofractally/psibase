@@ -64,7 +64,8 @@ psio::graphql_scalar!(Place);
 fn id_at(account: AccountNumber, names: &[&str]) -> Option<String> {
     if names.is_empty() {
         // The account's top folder itself.
-        return store::root_of(IPFS, account).map(|root| ipfs::core::Cid::node(root).to_string());
+        return store::root_of(IPFS, account)
+            .map(|root| ipfs::core::Cid::node(root.into()).to_string());
     }
     store::find(IPFS, account, names).map(|entry| entry.cid.to_string())
 }
@@ -147,7 +148,7 @@ impl Apps {
     /// files changed since they were published.
     fn site_shown(&self, account: AccountNumber) -> Option<String> {
         match store::site_of(IPFS, account) {
-            store::Site::Folder(folder) => Some(ipfs::core::Cid::node(folder).to_string()),
+            store::Site::Folder(folder) => Some(ipfs::core::Cid::node(folder.into()).to_string()),
             store::Site::None | store::Site::Differs(_) => None,
         }
     }
@@ -160,7 +161,7 @@ impl Apps {
         if let Some(entry) =
             store::find(IPFS, user, &[APPS]).filter(|entry| entry.kind == ipfs::FOLDER)
         {
-            if let Some(bytes) = store::folder_bytes(IPFS, &entry.cid.digest) {
+            if let Some(bytes) = store::folder_bytes(IPFS, &entry.cid.digest.into()) {
                 for entry in ipfs::core::folder_unpack(&bytes)
                     .into_iter()
                     .filter(|entry| entry.kind == ipfs::FOLDER)

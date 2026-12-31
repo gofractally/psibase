@@ -115,7 +115,7 @@ impl Key {
     /// The signature `verify-k1` accepts over a hash: 64 bytes, r then s,
     /// s in the low half.
     pub fn sign(&self, hash: &Checksum256) -> Vec<u8> {
-        let signature: k256::ecdsa::Signature = self.secret.sign_prehash(hash).unwrap();
+        let signature: k256::ecdsa::Signature = self.secret.sign_prehash(&hash[..]).unwrap();
         signature
             .normalize_s()
             .unwrap_or(signature)
@@ -1075,9 +1075,9 @@ pub fn receivable(
         relay::SERVICE,
         &format!(
             "hasCheckpoint(chain: \"{}\", number: {}, channel: \"{}\")",
-            relay_core::hex(&from.id),
+            relay_core::hex(&from.id[..]),
             proven.checkpoint,
-            relay_core::hex(&channel)
+            relay_core::hex(&channel[..])
         ),
     )["hasCheckpoint"]
         .as_bool()
@@ -1125,9 +1125,9 @@ pub fn receivable_by_block(
         relay::SERVICE,
         &format!(
             "hasBlockRoot(chain: \"{}\", number: {}, channel: \"{}\")",
-            relay_core::hex(&from.id),
+            relay_core::hex(&from.id[..]),
             proven.block,
-            relay_core::hex(&channel)
+            relay_core::hex(&channel[..])
         ),
     )["hasBlockRoot"]
         .as_bool()
@@ -1213,9 +1213,9 @@ pub fn name_proof_of(
         relay::SERVICE,
         &format!(
             "hasCheckpoint(chain: \"{}\", number: {}, channel: \"{}\")",
-            relay_core::hex(&from.id),
+            relay_core::hex(&from.id[..]),
             events.checkpoint,
-            relay_core::hex(&channel)
+            relay_core::hex(&channel[..])
         ),
     )["hasCheckpoint"]
         .as_bool()

@@ -222,7 +222,7 @@ fn bytes_are_hex_in_a_psio_record() {
     }
     let value = Holder {
         bytes: vec![0x00, 0x01, 0xff],
-        digest: [0xab; 32],
+        digest: [0xab; 32].into(),
     };
     let text = format!(r#"{{"bytes":"0001FF","digest":"{}"}}"#, "AB".repeat(32));
     assert_eq!(psio::to_ijson(&value), text);

@@ -68,7 +68,7 @@ fn block_id(number: u32, fork: u32) -> Checksum256 {
     let mut id = [0u8; 32];
     id[..4].copy_from_slice(&number.to_be_bytes());
     id[28..].copy_from_slice(&fork.to_be_bytes());
-    id
+    id.into()
 }
 
 fn status(previous: Checksum256) -> StatusRow {
@@ -76,7 +76,7 @@ fn status(previous: Checksum256) -> StatusRow {
     head.header.previous = previous;
     StatusRow {
         debug: None,
-        chainId: [0; 32],
+        chainId: [0; 32].into(),
         current: Default::default(),
         head: Some(head),
         consensus: Default::default(),
@@ -133,8 +133,12 @@ impl Bench {
             db.kv_put_raw(DbId::Service, &key(account), &value(account, 0))
                 .unwrap();
         }
-        db.kv_put(StatusRow::DB, &psibase::status_key(), &status([0; 32]))
-            .unwrap();
+        db.kv_put(
+            StatusRow::DB,
+            &psibase::status_key(),
+            &status([0; 32].into()),
+        )
+        .unwrap();
         let base = session.write_revision(&block_id(2, 0)).unwrap();
         println!(
             "{rows} rows loaded in {:.1} s",

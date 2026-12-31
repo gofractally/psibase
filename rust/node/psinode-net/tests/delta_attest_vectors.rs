@@ -53,19 +53,19 @@ fn commit(producer: &str, through: u32, proof: &[u8]) -> DeltaCommit {
 
 fn header(delta: bool, set: bool) -> BlockHeader {
     BlockHeader {
-        previous: [1; 32],
+        previous: [1; 32].into(),
         blockNum: 300,
         time: BlockTime::from_ticks(77),
         producer: account("alice"),
         term: 3,
         commitNum: 298,
-        consensusState: [2; 32],
-        trxHash: [3; 32],
-        eventMerkleRoot: [4; 32],
+        consensusState: [2; 32].into(),
+        trxHash: [3; 32].into(),
+        eventMerkleRoot: [4; 32].into(),
         newConsensus: None,
         authCode: None,
         previousDelta: delta.then(|| StateDeltaRef {
-            id: [5; 32],
+            id: [5; 32].into(),
             size: 99,
         }),
         deltaSet: set.then(|| DeltaSetRef {
@@ -143,7 +143,7 @@ fn made() -> Value {
                 "deltaSet": set,
                 "header": hex(&packed),
                 "hashed": hex(&psibase::header_without_auth_code(&packed).unwrap()),
-                "id": hex(&BlockInfo::new(h).blockId),
+                "id": hex(&BlockInfo::new(h).blockId[..]),
             })
         })
         .collect();
@@ -161,12 +161,12 @@ fn made() -> Value {
             "leaves": psibase::transaction_tree_leaves(&b)
                 .unwrap()
                 .iter()
-                .map(|leaf| hex(leaf))
+                .map(|leaf| hex(&leaf[..]))
                 .collect::<Vec<_>>(),
             "executionRoot": psibase::execution_root(&b)
                 .unwrap()
                 .map_or(String::new(), |root| hex(root.as_bytes())),
-            "trxHash": hex(&b.header.trxHash),
+            "trxHash": hex(&b.header.trxHash[..]),
             "block": hex(&psio::to_pssz(&b)),
             "stored": hex(&psibase::to_stored_with(&b, None)),
         })
@@ -195,11 +195,11 @@ fn made() -> Value {
     };
     json!({
         "commit": {
-            "set": hex(&set_id()),
+            "set": hex(&set_id()[..]),
             "producer": "alice",
             "producerNumber": account("alice").value.to_string(),
             "through": through,
-            "hash": hex(&hash),
+            "hash": hex(&hash[..]),
             "signed": hex(&psibase::delta_commit_signed(account("alice"), through, &hash)),
             "packed": hex(&psio::to_pssz(&one)),
             "proof": hex(&one.proof),
@@ -281,7 +281,7 @@ fn attesting_a_delta_set_is_packed_as_the_vectors_say() {
     let mut hashed = set.to_vec();
     hashed.extend_from_slice(&producer.value.to_le_bytes());
     hashed.extend_from_slice(&through.to_le_bytes());
-    assert_eq!(bytes(&c["hash"]), psibase::sha256(&hashed));
+    assert_eq!(bytes(&c["hash"]), psibase::sha256(&hashed)[..]);
     let signed = bytes(&c["signed"]);
     assert_eq!(signed.len(), 60);
     assert_eq!(&signed[..16], b"psibase.dcommit\0");
@@ -343,7 +343,7 @@ fn attesting_a_delta_set_is_packed_as_the_vectors_say() {
             [left, right] => psibase::sha256(
                 &[
                     &[0x01][..],
-                    &block.header.previous,
+                    &block.header.previous[..],
                     &[1, 0, 0, 0, 0, 0, 0, 0],
                     left,
                     right,
@@ -355,7 +355,7 @@ fn attesting_a_delta_set_is_packed_as_the_vectors_say() {
         };
         assert_eq!(bytes(&case["executionRoot"]), root);
         assert_eq!(
-            psibase::sha256(&[&root[..], &block.proofHash].concat()).to_vec(),
+            psibase::sha256(&[&root[..], &block.proofHash[..]].concat()).to_vec(),
             bytes(&case["trxHash"])
         );
         assert_eq!(block.header.trxHash.to_vec(), bytes(&case["trxHash"]));

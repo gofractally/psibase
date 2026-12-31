@@ -86,10 +86,10 @@ fn key(code: &Checksum256, key: [u8; 8]) -> Claim {
 fn handed() -> (usize, usize) {
     let mark = [0xA7; 8];
     let claim = Claim {
-        verifier: [0; 32],
+        verifier: [0; 32].into(),
         rawData: mark.to_vec(),
     };
-    let action = psibase::make_verify(&[0; 32], &claim, SIGNED);
+    let action = psibase::make_verify(&[0; 32].into(), &claim, SIGNED);
     let handed = &action.rawData[32..];
     let key_at = handed
         .windows(8)

@@ -76,18 +76,18 @@ fn packed_case(name: &str) -> Vec<u8> {
 }
 
 /// The hashes the file gives the three default checker accounts.
-const K1_CODE: Checksum256 = [
+const K1_CODE: Checksum256 = Checksum256([
     0x93, 0xa4, 0x4b, 0xbb, 0x96, 0xc7, 0x51, 0x21, 0x8e, 0x4c, 0x00, 0xd4, 0x79, 0xe4, 0xc1, 0x43,
     0x58, 0x12, 0x2a, 0x38, 0x9a, 0xcc, 0xa1, 0x62, 0x05, 0xb1, 0xe4, 0xd0, 0xdc, 0x5f, 0x94, 0x76,
-];
-const R1_CODE: Checksum256 = [
+]);
+const R1_CODE: Checksum256 = Checksum256([
     0x98, 0xa7, 0x9e, 0x4e, 0xef, 0x21, 0x5b, 0x72, 0x9d, 0x0f, 0x55, 0x43, 0xa5, 0xac, 0x04, 0x39,
     0x47, 0x66, 0xdd, 0x44, 0xf1, 0xea, 0xd4, 0x1a, 0xc1, 0x72, 0x84, 0x02, 0x18, 0xec, 0x82, 0x11,
-];
-const P384_CODE: Checksum256 = [
+]);
+const P384_CODE: Checksum256 = Checksum256([
     0x19, 0x1c, 0x49, 0xb6, 0x48, 0x64, 0xb6, 0xba, 0xe3, 0x7c, 0x2a, 0x7f, 0xbb, 0x02, 0x51, 0x43,
     0x1b, 0x9f, 0x43, 0x0d, 0x6b, 0x72, 0x96, 0x97, 0xef, 0x69, 0x0b, 0x03, 0x68, 0x98, 0xe7, 0xad,
-];
+]);
 
 /// One entry as a node writes it: the account's number, least significant
 /// byte first, then the hash.
@@ -163,7 +163,7 @@ fn an_account_listed_twice_is_refused_wherever_its_entries_are() {
         Err(NotCheckers::Size { bytes: 119 })
     );
     // The hash of the LAST entry is zero (the file's is in the middle)
-    let no_code = [entry(VERIFY_K1, K1_CODE), entry(VERIFY_R1, [0; 32])].concat();
+    let no_code = [entry(VERIFY_K1, K1_CODE), entry(VERIFY_R1, [0; 32].into())].concat();
     assert_eq!(
         Checkers::of_bytes(&no_code),
         Err(NotCheckers::NoCode { account: VERIFY_R1 })
@@ -233,12 +233,12 @@ fn a_signer_takes_the_entry_of_the_default_checker_of_its_keys_type() {
     // the default: a key of the type takes the default's entry, and none
     // where the default has none.
     let other = [0x0b; 32];
-    let with_other = [entry(VERIFY_BR1, other), entry(VERIFY_R1, R1_CODE)].concat();
+    let with_other = [entry(VERIFY_BR1, other.into()), entry(VERIFY_R1, R1_CODE)].concat();
     assert_eq!(
         Checkers::of_bytes(&with_other).unwrap().for_key(&r1_key(1)),
         Ok(R1_CODE)
     );
-    let only_other = Checkers::of_bytes(&entry(VERIFY_BR1, other)).unwrap();
+    let only_other = Checkers::of_bytes(&entry(VERIFY_BR1, other.into())).unwrap();
     assert_eq!(
         only_other.for_key(&r1_key(1)),
         Err(NoChecker::NotOnThisChain { checker: VERIFY_R1 })
@@ -356,7 +356,7 @@ const fn hash_of(first: [u8; 8], rest: u8) -> Checksum256 {
         hash[i] = first[i];
         i += 1;
     }
-    hash
+    Checksum256(hash)
 }
 
 #[test]
@@ -631,7 +631,7 @@ fn a_head() -> SigningHead {
     id[..4].copy_from_slice(&387u32.to_be_bytes());
     SigningHead::of_block(
         387,
-        &id,
+        &id.into(),
         TimePointSec::from_ticks(1_800_000_000),
         claim_gas::DEFAULT_PAIR,
     )
@@ -674,7 +674,7 @@ fn a_transactions_claim_names_the_hash_its_key_was_given() {
         assert_eq!(claim.verifier, hash);
         assert_eq!(claim.rawData[..], key.public_key()[..]);
         // In the packed transaction they are the hash's bytes, in its order
-        assert!(contains(packed, &hash), "{}", hex(packed));
+        assert!(contains(packed, &hash[..]), "{}", hex(packed));
     }
     // What a claim named before: the number of the key type's checker
     // account. No byte of it is in the transaction.
@@ -925,7 +925,7 @@ fn alices_record() -> (by_hash::Query, StoredKeys) {
     let (owner, active, prior) = (k1_key(1), r1_key(2), p384_key(3));
     let key = |key: &[u8], hash: Checksum256| by_hash::AuthKey {
         key: Bytes(key.to_vec()),
-        checker: Hash(hash),
+        checker: Hash(hash.into()),
     };
     let service = by_hash::Query(vec![(
         account("alice"),
@@ -991,7 +991,7 @@ fn an_accounts_stored_keys_are_asked_by_pql_and_read_with_their_hashes() {
     assert_eq!(read, Some(alices.clone()));
     // Every hash came as its 32 bytes: they are in the answer, in order
     for hash in [OLD, R1_CODE, OLDER, K1_CODE] {
-        assert!(contains(&answer, &hash));
+        assert!(contains(&answer, &hash[..]));
     }
 
     // An account `auth-sig` has no record of: nothing, and no error
@@ -1063,22 +1063,23 @@ fn a_hash_that_is_not_32_bytes_or_names_no_code_is_refused() {
         let service = any_bytes::Query(vec![(
             alice,
             any_bytes::AccountStatus {
-                owner: key(&OLD),
-                active: key(&OLD),
-                prior_owners: vec![key(&OLD), key(checker)],
+                owner: key(&OLD[..]),
+                active: key(&OLD[..]),
+                prior_owners: vec![key(&OLD[..]), key(checker)],
             },
         )]);
         query.read(alice, &answered(&service, &query.request(alice).unwrap()))
     };
     assert_eq!(
-        read(&K1_CODE).unwrap().unwrap().prior_owners[1],
+        read(&K1_CODE[..]).unwrap().unwrap().prior_owners[1],
         stored(&k1_key(1), K1_CODE)
     );
     // A hash that begins with eight zero bytes names code, and is taken:
     // only all 32 zero bytes name none.
-    let eight_zeros_then: Checksum256 = std::array::from_fn(|i| if i < 8 { 0 } else { 0x11 });
+    let eight_zeros_then: Checksum256 =
+        Checksum256(std::array::from_fn(|i| if i < 8 { 0 } else { 0x11 }));
     assert_eq!(
-        read(&eight_zeros_then).unwrap().unwrap().prior_owners[1],
+        read(&eight_zeros_then[..]).unwrap().unwrap().prior_owners[1],
         stored(&k1_key(1), eight_zeros_then)
     );
     // 31 and 33 bytes, none, and the first eight of a hash alone: each is

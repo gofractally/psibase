@@ -655,7 +655,7 @@ pub fn run_as_count(
 // one entry per action in action order (an account as often as it sent),
 // and the transaction's id
 static mut APPLIED_SENDERS: Vec<AccountNumber> = Vec::new();
-static mut APPLIED_ID: Checksum256 = [0; 32];
+static mut APPLIED_ID: Checksum256 = Checksum256([0; 32]);
 
 pub fn take_applied() -> (Vec<AccountNumber>, Checksum256) {
     unsafe { (std::mem::take(&mut APPLIED_SENDERS), APPLIED_ID) }

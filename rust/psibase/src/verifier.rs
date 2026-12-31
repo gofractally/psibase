@@ -1062,7 +1062,7 @@ mod tests {
         let head_under = |pair: Pair| {
             crate::SigningHead::of_block(
                 77,
-                &[7; 32],
+                &[7; 32].into(),
                 crate::TimePointSec::from_ticks(1_700_000_000),
                 pair,
             )
@@ -1173,7 +1173,7 @@ mod tests {
         use crate::claim_gas::{self, Refusal, DEFAULT_PAIR};
         let head = crate::SigningHead::of_block(
             77,
-            &[7; 32],
+            &[7; 32].into(),
             crate::TimePointSec::from_ticks(1_700_000_000),
             DEFAULT_PAIR,
         );
@@ -1559,7 +1559,7 @@ mod tests {
         let head_under = |pair: Pair| {
             crate::SigningHead::of_block(
                 77,
-                &[7; 32],
+                &[7; 32].into(),
                 crate::TimePointSec::from_ticks(1_700_000_000),
                 pair,
             )
@@ -1725,13 +1725,13 @@ mod tests {
         // a K1 signature is the same each time it is made.
         let wif = crate::wif_encode(&[0x11; 32], true, crate::WifNetwork::Mainnet).unwrap();
         let key = crate::AnyPrivateKey::from_str(&wif).unwrap();
-        let keys = [key.checked_by([0x93; 32])];
+        let keys = [key.checked_by([0x93; 32].into())];
         let public = key.public_key();
         assert_eq!(verifier_for(&public), Some(VERIFY_K1));
         let head_under = |pair: Pair| {
             crate::SigningHead::of_block(
                 77,
-                &[7; 32],
+                &[7; 32].into(),
                 crate::TimePointSec::from_ticks(1_700_000_000),
                 pair,
             )
@@ -1802,7 +1802,7 @@ mod tests {
         // the proof: the key's signature of those bytes.
         let id = crate::sha256(&sent);
         assert_eq!(
-            hex(&id),
+            hex(&id[..]),
             "0c91a6fd995914476503a6763e09e83e589d538352ab5dcd19ffba8e5950a2a1"
         );
         assert_eq!(
@@ -1814,7 +1814,7 @@ mod tests {
         // signed with no block in the block's place.
         let login_id = crate::sha256(&login);
         assert_eq!(
-            hex(&login_id),
+            hex(&login_id[..]),
             "50cd63cf10e5a5769a95fb08e6642d1073a276d66d89228f8cc23327dc12821b"
         );
         assert_eq!(
@@ -1884,7 +1884,7 @@ mod tests {
         );
         let head = crate::SigningHead::of_block(
             77,
-            &[7; 32],
+            &[7; 32].into(),
             crate::TimePointSec::from_ticks(1_700_000_000),
             DEFAULT_PAIR,
         );

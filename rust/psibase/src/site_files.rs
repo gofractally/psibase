@@ -201,7 +201,7 @@ impl SitePlan {
                 let chunks = group
                     .iter()
                     .map(|(digest, data)| ChunkIn {
-                        hash: *digest,
+                        hash: (*digest).into(),
                         data: data.clone(),
                     })
                     .collect();
@@ -234,9 +234,9 @@ impl SitePlan {
         for node in &self.nodes {
             if !have.contains(&Cid::node(node.digest)) {
                 out.push(ipfs::Wrapper::pack_from(uploader).mkNode(
-                    node.digest,
+                    node.digest.into(),
                     node.depth,
-                    node.children.clone(),
+                    node.children.iter().map(|child| (*child).into()).collect(),
                 ));
             }
         }
@@ -314,7 +314,7 @@ impl SitePlan {
 /// transaction. Every road that publishes ends with these two.
 pub fn publish_actions(account: AccountNumber, id: &Cid) -> [Action; 2] {
     [
-        setcode::Wrapper::pack_from(account).setEntry(account, SITE_KIND, id.digest),
+        setcode::Wrapper::pack_from(account).setEntry(account, SITE_KIND, id.digest.into()),
         ipfs::Wrapper::pack_from(account).followEntry(account),
     ]
 }
@@ -327,7 +327,7 @@ pub fn publish_actions(account: AccountNumber, id: &Cid) -> [Action; 2] {
 /// what it held as published (`ipfs.followEntry`, last).
 pub fn remove_site_actions(account: AccountNumber) -> Vec<Action> {
     vec![
-        setcode::Wrapper::pack_from(account).setEntry(account, SITE_KIND, [0u8; 32]),
+        setcode::Wrapper::pack_from(account).setEntry(account, SITE_KIND, [0u8; 32].into()),
         ipfs::Wrapper::pack_from(account).unpin(SITE_PATH.to_string()),
         ipfs::Wrapper::pack_from(account).followEntry(account),
     ]
@@ -461,7 +461,7 @@ mod tests {
                         "a chunk has the hash given for it"
                     );
                     assert!(chunk.data.len() <= CHUNK);
-                    chunk.hash
+                    chunk.hash.into()
                 })
             })
             .collect()

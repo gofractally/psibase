@@ -4,7 +4,7 @@
 //! the same types (`libraries/psibase/common/tests/leaf_types.cpp`), so the
 //! two languages are checked against one set of vectors.
 
-use psibase::{AccountNumber, AccountNumberPsszAccessors, MethodNumber};
+use psibase::{AccountNumber, AccountNumberPsszAccessors, Checksum256, MethodNumber};
 use psio::pssz::schema_ir::{schema_for, AnyValue};
 
 fn hex(bytes: &[u8]) -> String {
@@ -460,4 +460,182 @@ fn serde_reads_and_writes_psio_s_text() {
         serde_json::from_str::<MethodNumber>(r#""setCode""#).unwrap(),
         method("setCode")
     );
+}
+
+// ── Checksum256 ─────────────────────────────────────────────────────────────
+//
+// The value and texts of C++ `leaf_types.cpp` ("Checksum256: ...").
+
+fn digest() -> [u8; 32] {
+    std::array::from_fn(|i| 0xf0u8.wrapping_add(7 * i as u8))
+}
+const DIGEST_UPPER: &str = "F0F7FE050C131A21282F363D444B525960676E757C838A91989FA6ADB4BBC2C9";
+const DIGEST_LOWER: &str = "f0f7fe050c131a21282f363d444b525960676e757c838a91989fa6adb4bbc2c9";
+
+fn numbers_of(bytes: &[u8]) -> String {
+    let numbers: Vec<String> = bytes.iter().map(u8::to_string).collect();
+    format!("[{}]", numbers.join(","))
+}
+
+#[derive(
+    Debug, PartialEq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText,
+)]
+struct WithHash {
+    number: u32,
+    id: Checksum256,
+    maybe: Option<Checksum256>,
+    list: Vec<Checksum256>,
+    note: String,
+}
+#[derive(
+    Debug, PartialEq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText,
+)]
+struct WithArray {
+    number: u32,
+    id: [u8; 32],
+    maybe: Option<[u8; 32]>,
+    list: Vec<[u8; 32]>,
+    note: String,
+}
+
+#[test]
+fn checksum256_pssz_and_key_are_its_32_bytes_as_the_arrays_are() {
+    assert_eq!(std::mem::size_of::<Checksum256>(), 32);
+    let array = digest();
+    let hash = Checksum256::from(array);
+    assert_eq!(hex(&psio::to_pssz(&array)), DIGEST_LOWER);
+    assert_eq!(hex(&psio::to_pssz(&hash)), DIGEST_LOWER);
+    assert_eq!(
+        psio::from_pssz::<Checksum256>(&unhex(DIGEST_LOWER)).unwrap(),
+        hash
+    );
+    assert_eq!(hex(&psio::to_key(&array)), DIGEST_LOWER);
+    assert_eq!(hex(&psio::to_key(&hash)), DIGEST_LOWER);
+    assert_eq!(
+        psio::to_key(&(7u16, hash, 1u8)),
+        psio::to_key(&(7u16, array, 1u8))
+    );
+
+    assert_eq!(hash, array);
+    assert_eq!(<[u8; 32]>::from(hash), array);
+    assert_eq!(*hash, array);
+    assert_eq!(hash.len(), 32);
+    assert_eq!((hash[0], hash[31]), (0xf0, 0xc9));
+    assert!(Checksum256::default() < hash);
+    assert_eq!(Checksum256::default(), [0u8; 32]);
+
+    let mut other = [0u8; 32];
+    other[0] = 0xab;
+    other[31] = 0xcd;
+    assert_eq!(
+        psio::to_pssz(&WithHash {
+            number: 7,
+            id: hash,
+            maybe: Some(other.into()),
+            list: vec![hash, other.into(), Checksum256::default()],
+            note: "note".into(),
+        }),
+        psio::to_pssz(&WithArray {
+            number: 7,
+            id: array,
+            maybe: Some(other),
+            list: vec![array, other, [0u8; 32]],
+            note: "note".into(),
+        })
+    );
+    assert_eq!(
+        psio::to_pssz(&WithHash {
+            number: 1,
+            id: hash,
+            maybe: None,
+            list: vec![],
+            note: String::new(),
+        }),
+        psio::to_pssz(&WithArray {
+            number: 1,
+            id: array,
+            maybe: None,
+            list: vec![],
+            note: String::new(),
+        })
+    );
+}
+
+#[test]
+fn checksum256_text_is_64_hex_digits_in_ijson_and_in_plain_json() {
+    let array = digest();
+    let hash = Checksum256::from(array);
+    let text = format!(r#""{DIGEST_UPPER}""#);
+
+    assert_eq!(psio::to_ijson(&hash), text);
+    assert_eq!(psio::to_ijson(&array), text);
+    assert_eq!(psio::to_json(&hash), text);
+    assert_eq!(psio::to_json(&array), numbers_of(&array));
+    assert_eq!(serde_json::to_string(&hash).unwrap(), text);
+    assert_eq!(
+        psio::to_ijson(&Checksum256::default()),
+        format!(r#""{}""#, "0".repeat(64))
+    );
+
+    for read in [text.clone(), format!(r#""{DIGEST_LOWER}""#)] {
+        assert_eq!(psio::from_ijson::<Checksum256>(&read).unwrap(), hash);
+        assert_eq!(psio::from_json::<Checksum256>(&read).unwrap(), hash);
+        assert_eq!(serde_json::from_str::<Checksum256>(&read).unwrap(), hash);
+    }
+    for bad in [
+        format!(r#""{}""#, &DIGEST_UPPER[2..]),
+        format!(r#""{DIGEST_UPPER}00""#),
+        format!(r#""{}""#, &DIGEST_UPPER[1..]),
+        format!(r#""G{}""#, &DIGEST_UPPER[1..]),
+        format!(r#""0x{DIGEST_UPPER}""#),
+        format!(r#""0x{}""#, &DIGEST_UPPER[2..]),
+        r#""""#.to_string(),
+        numbers_of(&array),
+        "null".to_string(),
+        "0".to_string(),
+    ] {
+        assert!(psio::from_ijson::<Checksum256>(&bad).is_err(), "{bad}");
+        assert!(psio::from_json::<Checksum256>(&bad).is_err(), "{bad}");
+        assert!(serde_json::from_str::<Checksum256>(&bad).is_err(), "{bad}");
+    }
+
+    let mut other = Checksum256::default();
+    other[0] = 0xab;
+    other[31] = 0xcd;
+    let value = WithHash {
+        number: 7,
+        id: hash,
+        maybe: Some(other),
+        list: vec![hash, Checksum256::default()],
+        note: "note".into(),
+    };
+    let expected = format!(
+        r#"{{"number":7,"id":"{DIGEST_UPPER}","maybe":"AB{}CD","list":["{DIGEST_UPPER}","{}"],"note":"note"}}"#,
+        "0".repeat(60),
+        "0".repeat(64)
+    );
+    assert_eq!(psio::to_json(&value), expected);
+    assert_eq!(psio::to_ijson(&value), expected);
+    assert_eq!(psio::from_json::<WithHash>(&expected).unwrap(), value);
+}
+
+#[test]
+fn checksum256_schema_is_a_custom_type_over_its_32_bytes() {
+    let (schema, root) = schema_for::<Checksum256>().unwrap();
+    let AnyValue::Custom(custom) = &schema.resolve(&root).unwrap().value else {
+        panic!("Checksum256 is not a Custom type in the schema");
+    };
+    assert_eq!(custom.id, "Checksum256");
+    let AnyValue::Custom(bytes) = &schema.resolve(&custom.r#type).unwrap().value else {
+        panic!("Checksum256's wire type is not bytes");
+    };
+    assert_eq!(bytes.id, "hex");
+    let AnyValue::Array(array) = &schema.resolve(&bytes.r#type).unwrap().value else {
+        panic!("Checksum256's bytes are not an array");
+    };
+    assert_eq!(array.len, 32);
+    let AnyValue::Int(int) = &schema.resolve(&array.r#type).unwrap().value else {
+        panic!("Checksum256's array is not of integers");
+    };
+    assert_eq!((int.bits, int.isSigned), (8, false));
 }

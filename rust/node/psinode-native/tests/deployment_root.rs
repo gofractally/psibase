@@ -103,15 +103,15 @@ fn leaf_of_any_number(account: u64, rows: &Rows) -> Option<(Vec<u8>, Vec<u8>)> {
         .entries
         .iter()
         .find(|(kind, _)| *kind == 1)
-        .map_or([0; 32], |(_, hash)| *hash);
-    let (hash, vm_type, vm_version) = code.unwrap_or(([0; 32], 0, 0));
+        .map_or([0; 32], |(_, hash)| (*hash).into());
+    let (hash, vm_type, vm_version) = code.unwrap_or(([0; 32].into(), 0, 0));
     let mut row = Vec::new();
     row.extend_from_slice(&site);
-    row.extend_from_slice(&hash);
+    row.extend_from_slice(&hash[..]);
     row.extend_from_slice(&[vm_type, vm_version]);
     for (kind, hash) in rows.entries.iter().filter(|(kind, _)| *kind != 1) {
         row.push(*kind);
-        row.extend_from_slice(hash);
+        row.extend_from_slice(&hash[..]);
     }
     let mut hashed = vec![0x40];
     hashed.extend_from_slice(&account.to_le_bytes());
@@ -133,7 +133,7 @@ fn node_key(len: u8, prefix: u64) -> Vec<u8> {
 fn link(prefix: u64, len: u8, hash: &Hash) -> Vec<u8> {
     let mut link = prefix.to_be_bytes().to_vec();
     link.push(len);
-    link.extend_from_slice(hash);
+    link.extend_from_slice(&hash[..]);
     link
 }
 
@@ -159,8 +159,8 @@ fn tree(leaves: &BTreeMap<u64, (Hash, Vec<u8>)>) -> Tree {
         let right = leaves.partition_point(|(account, _)| (account >> bit) & 1 == 0);
         let (l, r) = (node(&leaves[..right], rows), node(&leaves[right..], rows));
         let mut hashed = vec![0x41, bit];
-        hashed.extend_from_slice(&l.2);
-        hashed.extend_from_slice(&r.2);
+        hashed.extend_from_slice(&l.2[..]);
+        hashed.extend_from_slice(&r.2[..]);
         let hash = sha256(&hashed);
         let prefix = if len == 0 {
             0
@@ -211,13 +211,13 @@ fn walk(rows: &Table) -> Hash {
         } else {
             assert_eq!(row.len(), 82, "a fork's row is two links");
             let mut hashed = vec![0x41, 63 - len];
-            hashed.extend_from_slice(&visit(rows, &row[..41], seen));
-            hashed.extend_from_slice(&visit(rows, &row[41..], seen));
+            hashed.extend_from_slice(&visit(rows, &row[..41], seen)[..]);
+            hashed.extend_from_slice(&visit(rows, &row[41..], seen)[..]);
             hashed
         };
         assert_eq!(
-            hex(&sha256(&hashed)),
-            hex(&named),
+            hex(&sha256(&hashed)[..]),
+            hex(&named[..]),
             "the node {len} {prefix:016x} is not what names it"
         );
         named
@@ -276,7 +276,8 @@ fn named(account: &str) -> u64 {
 /// `a_code_row_of_no_account_is_refused_at_the_write`. A snapshot's rows
 /// are held only by the signed hash of the whole state.)
 fn forms() -> Vec<Form> {
-    let code = |fill: u8, vm_type: u8, vm_version: u8| Some(([fill; 32], vm_type, vm_version));
+    let code =
+        |fill: u8, vm_type: u8, vm_version: u8| Some(([fill; 32].into(), vm_type, vm_version));
     let form = |name, account: &'static str, code, entries: &[(u8, u8)]| Form {
         name,
         account_name: Some(account),
@@ -285,7 +286,7 @@ fn forms() -> Vec<Form> {
             code,
             entries: entries
                 .iter()
-                .map(|(kind, fill)| (*kind, [*fill; 32]))
+                .map(|(kind, fill)| (*kind, [*fill; 32].into()))
                 .collect(),
         },
     };
@@ -319,11 +320,16 @@ fn forms() -> Vec<Form> {
         form(
             "code row with no hash, and kind 1",
             "heidi",
-            Some(([0; 32], 0, 1)),
+            Some(([0; 32].into(), 0, 1)),
             &[(1, 0x52)],
         ),
         form("no row", "ivan", None, &[]),
-        form("code row with no hash", "judy", Some(([0; 32], 0, 1)), &[]),
+        form(
+            "code row with no hash",
+            "judy",
+            Some(([0; 32].into(), 0, 1)),
+            &[],
+        ),
         numbered("account 0", 0, 0x0a),
         numbered("account 1", 1, 0x01),
         numbered("account 255", 255, 0x0f),
@@ -381,13 +387,13 @@ fn made() -> Value {
                 "account": form.account.to_string(),
                 "accountName": form.account_name,
                 "codeRow": form.rows.code.map(|(hash, vm_type, vm_version)| json!({
-                    "codeHash": hex(&hash),
+                    "codeHash": hex(&hash[..]),
                     "vmType": vm_type,
                     "vmVersion": vm_version,
                 })),
                 "entries": form.rows.entries.iter().map(|(kind, hash)| json!({
                     "kind": kind,
-                    "hash": hex(hash),
+                    "hash": hex(&hash[..]),
                 })).collect::<Vec<_>>(),
                 "hasLeaf": made.is_some(),
                 "hashed": part(|leaf| leaf.0.clone()),
@@ -412,7 +418,7 @@ fn made() -> Value {
             json!({
                 "name": name,
                 "leaves": of,
-                "root": hex(&tree.root),
+                "root": hex(&tree.root[..]),
                 "rows": tree.rows.iter().map(|(key, value)| json!({
                     "key": hex(key),
                     "value": hex(value),
@@ -438,7 +444,7 @@ fn made() -> Value {
             "trees: the tree of the leaves of the cases named: the root a block header carries and",
             "every row of native table 33, in key order.",
         ],
-        "empty": hex(&sha256(&[0x42])),
+        "empty": hex(&sha256(&[0x42])[..]),
         "leaves": leaves,
         "trees": trees,
     })
@@ -509,7 +515,7 @@ fn the_vectors_are_what_the_rule_gives() {
         }
         with_leaf += 1;
         let (hashed, row) = (text(case, "hashed").unwrap(), text(case, "row").unwrap());
-        assert_eq!(text(case, "hash").unwrap(), sha256(&hashed), "{name}");
+        assert_eq!(text(case, "hash").unwrap(), sha256(&hashed)[..], "{name}");
         let mut expected = vec![0x40];
         expected.extend_from_slice(&account.to_le_bytes());
         expected.extend_from_slice(&row);
@@ -538,7 +544,11 @@ fn the_vectors_are_what_the_rule_gives() {
             .iter()
             .map(|row| (text(row, "key").unwrap(), text(row, "value").unwrap()))
             .collect();
-        assert_eq!(hex(&walk(&rows)), case["root"].as_str().unwrap(), "{name}");
+        assert_eq!(
+            hex(&walk(&rows)[..]),
+            case["root"].as_str().unwrap(),
+            "{name}"
+        );
         // Its leaves are the leaves of the cases named, and no other.
         let of = case["leaves"].as_array().unwrap();
         let mut leaf_rows = 0;
@@ -1060,8 +1070,8 @@ fn check(node: &Node, block: &SignedBlock, what: &str) -> Hash {
     let native = node.native();
     let expected = tree(&leaves(&native));
     assert_eq!(
-        block.block.header.deploymentRoot.map(|root| hex(&root)),
-        Some(hex(&expected.root)),
+        block.block.header.deploymentRoot.map(|root| hex(&root[..])),
+        Some(hex(&expected.root[..])),
         "{what}: the root in the header"
     );
     let rows: BTreeMap<String, String> = expected
@@ -1070,7 +1080,11 @@ fn check(node: &Node, block: &SignedBlock, what: &str) -> Hash {
         .map(|(key, value)| (hex(key), hex(value)))
         .collect();
     assert_eq!(table(&native), rows, "{what}: the rows of table 33");
-    assert_eq!(hex(&walk(&expected.rows)), hex(&expected.root), "{what}");
+    assert_eq!(
+        hex(&walk(&expected.rows)[..]),
+        hex(&expected.root[..]),
+        "{what}"
+    );
     expected.root
 }
 
@@ -1142,7 +1156,7 @@ fn every_form_of_code_row_and_entries_row_ends_its_block_with_the_root_of_the_ve
     let first_table = table(&node.native());
     let own = leaves(&node.native());
     assert_eq!(own.len(), 1, "the first block's one service");
-    assert_eq!(hex(&alone), hex(&own.values().next().unwrap().0));
+    assert_eq!(hex(&alone[..]), hex(&own.values().next().unwrap().0[..]));
 
     let ops = written(&forms);
     let third = node.produce(vec![script(1, &ops)]);
@@ -1168,7 +1182,7 @@ fn every_form_of_code_row_and_entries_row_ends_its_block_with_the_root_of_the_ve
         .filter_map(|(account, leaf)| Some((*account, leaf.clone()?)))
         .collect();
     with_file.extend(own.clone());
-    assert_eq!(hex(&all), hex(&tree(&with_file).root));
+    assert_eq!(hex(&all[..]), hex(&tree(&with_file).root[..]));
 
     // Block 4. A code row removed where there is a row of entries (the
     // leaf stays, without code); where there is none (the leaf goes); a
@@ -1186,8 +1200,11 @@ fn every_form_of_code_row_and_entries_row_ends_its_block_with_the_root_of_the_ve
             put_entries(account("code row and kinds 1, 2 and 7"), &[]),
             put_entries(account("kind 7 alone"), &[]),
             put_entries(account("code row and kind 7"), &[]),
-            put_entries(account("kind 1 alone"), &[(1, [0xc2; 32]), (2, [0xc3; 32])]),
-            put_entries(account("kinds 2 and 255"), &[(1, [0x21; 32])]),
+            put_entries(
+                account("kind 1 alone"),
+                &[(1, [0xc2; 32].into()), (2, [0xc3; 32].into())],
+            ),
+            put_entries(account("kinds 2 and 255"), &[(1, [0x21; 32].into())]),
         ],
     )]);
     assert_eq!(scripts(&fourth), 1, "the removals were taken");
@@ -1207,8 +1224,8 @@ fn every_form_of_code_row_and_entries_row_ends_its_block_with_the_root_of_the_ve
     // Block 5: every row as block 3 left it. The same tree.
     let fifth = node.produce(vec![script(3, &ops)]);
     assert_eq!(
-        hex(&check(&node, &fifth, "every form again")),
-        hex(&all),
+        hex(&check(&node, &fifth, "every form again")[..]),
+        hex(&all[..]),
         "the same rows have the same root"
     );
     assert_eq!(table(&node.native()), all_table);
@@ -1226,7 +1243,10 @@ fn every_form_of_code_row_and_entries_row_ends_its_block_with_the_root_of_the_ve
     }
     let sixth = node.produce(vec![script(4, &removals)]);
     assert_eq!(scripts(&sixth), 1, "the removals were taken");
-    assert_eq!(hex(&check(&node, &sixth, "every row removed")), hex(&alone));
+    assert_eq!(
+        hex(&check(&node, &sixth, "every row removed")[..]),
+        hex(&alone[..])
+    );
     assert_eq!(table(&node.native()), first_table);
     follow(&node, &sixth, "every row removed");
 
@@ -1238,18 +1258,21 @@ fn every_form_of_code_row_and_entries_row_ends_its_block_with_the_root_of_the_ve
         entries: vec![
             CodeEntry {
                 kind: 2,
-                hash: [0xc3; 32],
+                hash: [0xc3; 32].into(),
             },
             CodeEntry {
                 kind: 1,
-                hash: [0xc2; 32],
+                hash: [0xc2; 32].into(),
             },
         ],
     };
     let refused = Op::Put(entries_key(falling.account.value), psio::to_pssz(&falling));
     let seventh = node.produce(vec![script(5, &[refused])]);
     assert_eq!(scripts(&seventh), 0, "the write check refused the row");
-    assert_eq!(hex(&check(&node, &seventh, "a row refused")), hex(&alone));
+    assert_eq!(
+        hex(&check(&node, &seventh, "a row refused")[..]),
+        hex(&alone[..])
+    );
     follow(&node, &seventh, "a row refused");
 }
 
@@ -1338,9 +1361,9 @@ fn a_damaged_row_of_the_tree_stops_the_node_and_judges_no_block() {
     let [one, two, three, high] = [0x100_u64, 0x200, 0x300, 1 << 63];
     let mut rows: Vec<Op> = [(one, 0x11), (two, 0x12), (three, 0x13), (high, 0x18)]
         .iter()
-        .map(|(account, fill)| put_code(*account, [*fill; 32], 0, 1))
+        .map(|(account, fill)| put_code(*account, [*fill; 32].into(), 0, 1))
         .collect();
-    rows.push(put_entries(three, &[(1, [0x31; 32])]));
+    rows.push(put_entries(three, &[(1, [0x31; 32].into())]));
     let third = a.produce(vec![script(1, &rows)]);
     // The block that meets the damage: it changes the leaf of `one` (the
     // forks on the way to it are read), puts the row of code entries of
@@ -1350,9 +1373,9 @@ fn a_damaged_row_of_the_tree_stops_the_node_and_judges_no_block() {
         vec![script(
             n,
             &[
-                put_code(one, [fill; 32], 0, 1),
-                put_entries(two, &[(1, [fill; 32])]),
-                put_code(three, [fill; 32], 0, 1),
+                put_code(one, [fill; 32].into(), 0, 1),
+                put_entries(two, &[(1, [fill; 32].into())]),
+                put_code(three, [fill; 32].into(), 0, 1),
             ],
         )]
     };
@@ -1396,7 +1419,7 @@ fn a_damaged_row_of_the_tree_stops_the_node_and_judges_no_block() {
             account: AccountNumber::new(three),
             entries: vec![CodeEntry {
                 kind: 0,
-                hash: [0x31; 32],
+                hash: [0x31; 32].into(),
             }],
         });
         vec![
@@ -1505,7 +1528,7 @@ fn a_damaged_root_row_keeps_the_node_from_starting_as_its_own_damage() {
     let mut node = Node::new("root-row");
     node.produce(Vec::new());
     let alice = named("alice");
-    let third = node.produce(vec![script(1, &[put_code(alice, [0x11; 32], 0, 1)])]);
+    let third = node.produce(vec![script(1, &[put_code(alice, [0x11; 32].into(), 0, 1)])]);
     check(&node, &third, "two leaves");
     let key = root_row();
     let row = node.native()[&key].clone();
@@ -1534,7 +1557,7 @@ fn a_damaged_root_row_keeps_the_node_from_starting_as_its_own_damage() {
         Ok(node) => node,
         Err((error, _)) => panic!("with the row mended: {error}"),
     };
-    let fourth = node.produce(vec![script(2, &[put_code(alice, [0x12; 32], 0, 1)])]);
+    let fourth = node.produce(vec![script(2, &[put_code(alice, [0x12; 32].into(), 0, 1)])]);
     assert_eq!(scripts(&fourth), 1);
     check(&node, &fourth, "the node goes on, with the row mended");
 }
@@ -1557,7 +1580,7 @@ fn a_stored_head_without_the_root_keeps_the_node_from_starting() {
     let mut node = Node::new("stored-head");
     node.produce(Vec::new());
     let alice = named("alice");
-    let third = node.produce(vec![script(1, &[put_code(alice, [0x11; 32], 0, 1)])]);
+    let third = node.produce(vec![script(1, &[put_code(alice, [0x11; 32].into(), 0, 1)])]);
     check(&node, &third, "two leaves");
     let key = psio::to_key(&psibase::status_key());
     let row = node.native()[&key].clone();
@@ -1578,7 +1601,7 @@ fn a_stored_head_without_the_root_keeps_the_node_from_starting() {
         Ok(node) => node,
         Err((error, _)) => panic!("with the row mended: {error}"),
     };
-    let fourth = node.produce(vec![script(2, &[put_code(alice, [0x12; 32], 0, 1)])]);
+    let fourth = node.produce(vec![script(2, &[put_code(alice, [0x12; 32].into(), 0, 1)])]);
     check(&node, &fourth, "the node goes on, with the row mended");
 }
 
@@ -1619,7 +1642,7 @@ fn a_store_with_no_chain_that_holds_a_root_row_stops_the_node_at_its_first_block
     let mut source = Node::new("no-chain-source");
     let first = source.produce(Vec::new());
     let key = root_row();
-    let row = link(named("alice"), 64, &[0x5a; 32]);
+    let row = link(named("alice"), 64, &[0x5a; 32].into());
 
     // The node that is sent the first block.
     let b = Node::new("no-chain-follower");
@@ -1763,7 +1786,7 @@ fn at_third_block(name: &str) -> Node {
     node.produce(Vec::new());
     let third = node.produce(vec![script(
         1,
-        &[put_code(named("alice"), [0x11; 32], 0, 1)],
+        &[put_code(named("alice"), [0x11; 32].into(), 0, 1)],
     )]);
     assert_eq!(node.head(), id_of(&third));
     node
@@ -1779,8 +1802,8 @@ fn a_state_signature() -> StateSignature {
 
 fn a_state_checksum() -> StateChecksum {
     StateChecksum {
-        serviceRoot: [0x51; 32],
-        nativeRoot: [0x52; 32],
+        serviceRoot: [0x51; 32].into(),
+        nativeRoot: [0x52; 32].into(),
         eventsRoots: None,
         headDelta: None,
     }
@@ -1972,8 +1995,8 @@ fn an_undone_transaction_leaves_no_account_to_look_at() {
     let third = node.produce(vec![script(
         1,
         &[
-            put_code(alice, [0x11; 32], 0, 1),
-            put_entries(alice, &[(1, [0x12; 32])]),
+            put_code(alice, [0x11; 32].into(), 0, 1),
+            put_entries(alice, &[(1, [0x12; 32].into())]),
         ],
     )]);
     assert_eq!(scripts(&third), 1);
@@ -1984,8 +2007,8 @@ fn an_undone_transaction_leaves_no_account_to_look_at() {
         script(
             n,
             &[
-                put_code(bob, [0x21; 32], 0, 1),
-                put_entries(carol, &[(1, [0x31; 32]), (7, [0x37; 32])]),
+                put_code(bob, [0x21; 32].into(), 0, 1),
+                put_entries(carol, &[(1, [0x31; 32].into()), (7, [0x37; 32].into())]),
                 remove_code(alice),
                 put_entries(alice, &[]),
                 Op::Fail,
@@ -2000,13 +2023,16 @@ fn an_undone_transaction_leaves_no_account_to_look_at() {
         Work::default(),
         "the end of the block looked at nothing"
     );
-    assert_eq!(hex(&check(&node, &fourth, "one undone")), hex(&root));
+    assert_eq!(
+        hex(&check(&node, &fourth, "one undone")[..]),
+        hex(&root[..])
+    );
     assert_eq!(table(&node.native()), rows);
 
     let before = work();
     let fifth = node.produce(vec![
         undone(3),
-        script(4, &[put_code(dave, [0x41; 32], 0, 1)]),
+        script(4, &[put_code(dave, [0x41; 32].into(), 0, 1)]),
         undone(5),
     ]);
     assert_eq!(scripts(&fifth), 1, "the one between is kept");
@@ -2037,11 +2063,11 @@ fn a_row_put_back_as_it_was_writes_no_row_of_the_tree() {
     node.produce(Vec::new());
     let [alice, bob, carol, dave] = ["alice", "bob", "carol", "dave"].map(named);
     let rows = [
-        put_code(alice, [0x11; 32], 0, 1),
-        put_entries(alice, &[(1, [0x12; 32]), (2, [0x13; 32])]),
-        put_code(bob, [0x21; 32], 0, 1),
-        put_code(carol, [0x31; 32], 0, 1),
-        put_entries(dave, &[(7, [0x47; 32])]),
+        put_code(alice, [0x11; 32].into(), 0, 1),
+        put_entries(alice, &[(1, [0x12; 32].into()), (2, [0x13; 32].into())]),
+        put_code(bob, [0x21; 32].into(), 0, 1),
+        put_code(carol, [0x31; 32].into(), 0, 1),
+        put_entries(dave, &[(7, [0x47; 32].into())]),
     ];
     let third = node.produce(vec![script(1, &rows)]);
     assert_eq!(scripts(&third), 1);
@@ -2066,7 +2092,7 @@ fn a_row_put_back_as_it_was_writes_no_row_of_the_tree() {
         fourth.block.header.deploymentRoot,
         third.block.header.deploymentRoot
     );
-    assert_eq!(hex(&check(&node, &fourth, "put again")), hex(&root));
+    assert_eq!(hex(&check(&node, &fourth, "put again")[..]), hex(&root[..]));
     assert_eq!(table(&node.native()), tree_rows);
 
     let before = work();
@@ -2076,7 +2102,7 @@ fn a_row_put_back_as_it_was_writes_no_row_of_the_tree() {
             &[
                 remove_code(bob),
                 put_entries(dave, &[]),
-                put_entries(alice, &[(1, [0x12; 32])]),
+                put_entries(alice, &[(1, [0x12; 32].into())]),
             ],
         ),
         script(4, &[rows[2].clone(), rows[4].clone(), rows[1].clone()]),
@@ -2088,7 +2114,7 @@ fn a_row_put_back_as_it_was_writes_no_row_of_the_tree() {
         (3, 6, 0),
         "{did:?}"
     );
-    assert_eq!(hex(&check(&node, &fifth, "put back")), hex(&root));
+    assert_eq!(hex(&check(&node, &fifth, "put back")[..]), hex(&root[..]));
     assert_eq!(table(&node.native()), tree_rows);
 }
 
@@ -2106,11 +2132,11 @@ fn the_end_of_a_block_is_bounded_by_the_accounts_it_wrote() {
     node.produce(Vec::new());
     let deep = u64::MAX;
     let beside: Vec<u64> = (0..64).map(|bit| deep ^ (1 << bit)).collect();
-    let mut rows = vec![put_code(deep, [0xee; 32], 0, 1)];
+    let mut rows = vec![put_code(deep, [0xee; 32].into(), 0, 1)];
     rows.extend(
         beside
             .iter()
-            .map(|account| put_code(*account, [0xe0; 32], 0, 1)),
+            .map(|account| put_code(*account, [0xe0; 32].into(), 0, 1)),
     );
     let third = node.produce(vec![script(1, &rows)]);
     assert_eq!(scripts(&third), 1);
@@ -2134,7 +2160,7 @@ fn the_end_of_a_block_is_bounded_by_the_accounts_it_wrote() {
         tree_writes: 1 + 64 + 1,
     };
     let before = work();
-    let fifth = node.produce(vec![script(2, &[put_code(deep, [0xef; 32], 0, 1)])]);
+    let fifth = node.produce(vec![script(2, &[put_code(deep, [0xef; 32].into(), 0, 1)])]);
     assert_eq!(scripts(&fifth), 1);
     assert_eq!(since(before), full, "a leaf under 64 forks changed");
     check(&node, &fifth, "a leaf under 64 forks changed");
@@ -2142,9 +2168,9 @@ fn the_end_of_a_block_is_bounded_by_the_accounts_it_wrote() {
     // The same account written by three kept transactions is one account.
     let before = work();
     let sixth = node.produce(vec![
-        script(3, &[put_code(deep, [0xe1; 32], 0, 1)]),
-        script(4, &[put_code(deep, [0xe2; 32], 0, 1)]),
-        script(5, &[put_code(deep, [0xe3; 32], 0, 1)]),
+        script(3, &[put_code(deep, [0xe1; 32].into(), 0, 1)]),
+        script(4, &[put_code(deep, [0xe2; 32].into(), 0, 1)]),
+        script(5, &[put_code(deep, [0xe3; 32].into(), 0, 1)]),
     ]);
     assert_eq!(scripts(&sixth), 3);
     assert_eq!(since(before), full, "one account, written three times");
@@ -2162,7 +2188,7 @@ fn the_end_of_a_block_is_bounded_by_the_accounts_it_wrote() {
     let before = work();
     let five: Vec<Op> = [deep, beside[0], beside[21], beside[42], beside[63]]
         .iter()
-        .map(|account| put_code(*account, [0xf5; 32], 0, 1))
+        .map(|account| put_code(*account, [0xf5; 32].into(), 0, 1))
         .collect();
     let eighth = node.produce(vec![script(7, &five)]);
     assert_eq!(scripts(&eighth), 1);
@@ -2193,8 +2219,8 @@ fn a_row_put_and_removed_in_one_block_leaves_the_tree_as_it_was() {
     let third = node.produce(vec![script(
         1,
         &[
-            put_code(alice, [0xa1; 32], 0, 1),
-            put_code(bob, [0xb1; 32], 0, 1),
+            put_code(alice, [0xa1; 32].into(), 0, 1),
+            put_code(bob, [0xb1; 32].into(), 0, 1),
         ],
     )]);
     assert_eq!(scripts(&third), 1);
@@ -2203,8 +2229,8 @@ fn a_row_put_and_removed_in_one_block_leaves_the_tree_as_it_was() {
     let rows = table(&node.native());
 
     let put = [
-        put_code(carol, [0xc1; 32], 0, 1),
-        put_entries(carol, &[(1, [0xc2; 32]), (7, [0xc7; 32])]),
+        put_code(carol, [0xc1; 32].into(), 0, 1),
+        put_entries(carol, &[(1, [0xc2; 32].into()), (7, [0xc7; 32].into())]),
     ];
     let removed = [remove_code(carol), put_entries(carol, &[])];
     let both: Vec<Op> = put.iter().chain(&removed).cloned().collect();
@@ -2225,7 +2251,11 @@ fn a_row_put_and_removed_in_one_block_leaves_the_tree_as_it_was() {
             (1, 2, 0),
             "{what}: one account looked at, no row of the tree put: {did:?}"
         );
-        assert_eq!(hex(&check(&node, &block, what)), hex(&root), "{what}");
+        assert_eq!(
+            hex(&check(&node, &block, what)[..]),
+            hex(&root[..]),
+            "{what}"
+        );
         assert_eq!(table(&node.native()), rows, "{what}");
         assert!(
             !node.native().contains_key(&code_key(carol))
@@ -2260,11 +2290,11 @@ fn a_range_removal_over_rows_of_code_entries_changes_each_accounts_leaf() {
     let third = node.produce(vec![script(
         1,
         &[
-            put_entries(alice, &[(1, [0xa2; 32])]),
-            put_entries(bob, &[(2, [0xb3; 32]), (255, [0xbf; 32])]),
-            put_code(carol, [0xc1; 32], 0, 1),
-            put_entries(carol, &[(1, [0xc2; 32]), (7, [0xc7; 32])]),
-            put_code(dave, [0xd1; 32], 0, 1),
+            put_entries(alice, &[(1, [0xa2; 32].into())]),
+            put_entries(bob, &[(2, [0xb3; 32].into()), (255, [0xbf; 32].into())]),
+            put_code(carol, [0xc1; 32].into(), 0, 1),
+            put_entries(carol, &[(1, [0xc2; 32].into()), (7, [0xc7; 32].into())]),
+            put_code(dave, [0xd1; 32].into(), 0, 1),
         ],
     )]);
     assert_eq!(scripts(&third), 1);
@@ -2392,14 +2422,14 @@ fn the_accounts_of_a_block_are_taken_in_rising_order() {
         rows.iter().map(|(key, kind)| (hex(key), *kind)).collect()
     };
 
-    let third = node.produce(vec![script(1, &[put_code(low, [0x11; 32], 0, 1)])]);
+    let third = node.produce(vec![script(1, &[put_code(low, [0x11; 32].into(), 0, 1)])]);
     assert_eq!(scripts(&third), 1);
     check(&node, &third, "the lower account");
     assert_eq!(hex(&node.top_fork().0), hex(&above));
 
     let fourth = node.produce(vec![script(
         2,
-        &[put_code(high, [0x22; 32], 0, 1), remove_code(low)],
+        &[put_code(high, [0x22; 32].into(), 0, 1), remove_code(low)],
     )]);
     assert_eq!(scripts(&fourth), 1);
     check(&node, &fourth, "the higher put, then the lower removed");
@@ -2416,7 +2446,7 @@ fn the_accounts_of_a_block_are_taken_in_rising_order() {
 
     let fifth = node.produce(vec![script(
         3,
-        &[remove_code(high), put_code(low, [0x11; 32], 0, 1)],
+        &[remove_code(high), put_code(low, [0x11; 32].into(), 0, 1)],
     )]);
     assert_eq!(scripts(&fifth), 1);
     check(&node, &fifth, "the higher removed, then the lower put");
@@ -2480,26 +2510,29 @@ fn served(name: &str) -> Served {
     let writes = [
         Vec::new(),
         vec![
-            put_code(alice, [0x11; 32], 0, 1),
-            put_entries(alice, &[(1, [0x12; 32]), (2, [0x13; 32])]),
-            put_code(bob, [0x21; 32], 0, 1),
-            put_entries(carol, &[(1, [0x31; 32])]),
-            put_code(LOW, [0x41; 32], 0, 1),
+            put_code(alice, [0x11; 32].into(), 0, 1),
+            put_entries(alice, &[(1, [0x12; 32].into()), (2, [0x13; 32].into())]),
+            put_code(bob, [0x21; 32].into(), 0, 1),
+            put_entries(carol, &[(1, [0x31; 32].into())]),
+            put_code(LOW, [0x41; 32].into(), 0, 1),
         ],
         vec![
-            put_code(alice, [0x14; 32], 0, 1),
-            put_entries(bob, &[(3, [0x22; 32])]),
-            put_code(HIGH, [0x42; 32], 0, 1),
+            put_code(alice, [0x14; 32].into(), 0, 1),
+            put_entries(bob, &[(3, [0x22; 32].into())]),
+            put_code(HIGH, [0x42; 32].into(), 0, 1),
         ],
         vec![remove_code(bob), put_entries(carol, &[]), remove_code(LOW)],
         Vec::new(),
         vec![
-            put_code(HIGH, [0x43; 32], 0, 1),
-            put_code(LOW, [0x44; 32], 0, 1),
+            put_code(HIGH, [0x43; 32].into(), 0, 1),
+            put_code(LOW, [0x44; 32].into(), 0, 1),
             put_entries(bob, &[]),
-            put_code(carol, [0x32; 32], 0, 1),
+            put_code(carol, [0x32; 32].into(), 0, 1),
         ],
-        vec![remove_code(HIGH), put_entries(alice, &[(1, [0x15; 32])])],
+        vec![
+            remove_code(HIGH),
+            put_entries(alice, &[(1, [0x15; 32].into())]),
+        ],
     ];
     let mut served = Served {
         blocks: Vec::new(),
@@ -2559,8 +2592,8 @@ fn native_of(shared: &SharedDatabase) -> Table {
 fn came(native: &Table, block: &SignedBlock, producers: &Table, what: &str) {
     let expected = tree(&leaves(native));
     assert_eq!(
-        block.block.header.deploymentRoot.map(|root| hex(&root)),
-        Some(hex(&expected.root)),
+        block.block.header.deploymentRoot.map(|root| hex(&root[..])),
+        Some(hex(&expected.root[..])),
         "{what}: the root in the header is the root of the tree its rows give"
     );
     let rows: BTreeMap<String, String> = expected
@@ -2779,9 +2812,9 @@ fn a_node_that_leaves_a_fork_has_the_tree_of_the_fork_it_is_on() {
     let third = a.produce(vec![script(
         1,
         &[
-            put_code(alice, [0x11; 32], 0, 1),
-            put_code(dave, [0x41; 32], 0, 1),
-            put_entries(dave, &[(1, [0x42; 32])]),
+            put_code(alice, [0x11; 32].into(), 0, 1),
+            put_code(dave, [0x41; 32].into(), 0, 1),
+            put_entries(dave, &[(1, [0x42; 32].into())]),
         ],
     )]);
     assert_eq!(scripts(&third), 1);
@@ -2796,16 +2829,16 @@ fn a_node_that_leaves_a_fork_has_the_tree_of_the_fork_it_is_on() {
     let left = a.produce(vec![script(
         2,
         &[
-            put_code(alice, [0xa1; 32], 0, 1),
-            put_code(bob, [0xa2; 32], 0, 1),
-            put_entries(dave, &[(1, [0xa3; 32]), (2, [0xa4; 32])]),
+            put_code(alice, [0xa1; 32].into(), 0, 1),
+            put_code(bob, [0xa2; 32].into(), 0, 1),
+            put_entries(dave, &[(1, [0xa3; 32].into()), (2, [0xa4; 32].into())]),
         ],
     )]);
     let fourth = b.produce(vec![script(
         3,
         &[
-            put_code(alice, [0xb1; 32], 0, 1),
-            put_code(carol, [0xb2; 32], 0, 1),
+            put_code(alice, [0xb1; 32].into(), 0, 1),
+            put_code(carol, [0xb2; 32].into(), 0, 1),
             remove_code(dave),
             put_entries(dave, &[]),
         ],
@@ -2813,9 +2846,9 @@ fn a_node_that_leaves_a_fork_has_the_tree_of_the_fork_it_is_on() {
     let fifth = b.produce(vec![script(
         4,
         &[
-            put_code(LOW, [0xb3; 32], 0, 1),
-            put_code(HIGH, [0xb4; 32], 0, 1),
-            put_entries(alice, &[(2, [0xb5; 32])]),
+            put_code(LOW, [0xb3; 32].into(), 0, 1),
+            put_code(HIGH, [0xb4; 32].into(), 0, 1),
+            put_entries(alice, &[(2, [0xb5; 32].into())]),
         ],
     )]);
     for block in [&left, &fourth, &fifth] {
@@ -2866,9 +2899,9 @@ fn a_node_that_leaves_a_fork_has_the_tree_of_the_fork_it_is_on() {
     let sixth = b.produce(vec![script(
         5,
         &[
-            put_code(bob, [0xb6; 32], 0, 1),
+            put_code(bob, [0xb6; 32].into(), 0, 1),
             remove_code(HIGH),
-            put_code(alice, [0xb7; 32], 0, 1),
+            put_code(alice, [0xb7; 32].into(), 0, 1),
         ],
     )]);
     assert_eq!(scripts(&sixth), 1);
@@ -3097,19 +3130,25 @@ fn a_code_row_of_no_account_is_refused_at_the_write() {
     let first = node.produce(Vec::new());
     let root = check(&node, &first, "the first block");
     for (n, account) in [0_u64, 1, 255].into_iter().enumerate() {
-        let put = script(n as u32 + 1, &[put_code(account, [0x11; 32], 0, 1)]);
+        let put = script(n as u32 + 1, &[put_code(account, [0x11; 32].into(), 0, 1)]);
         let (block, failed) = node.produce_one(put);
         let failed = failed.unwrap_or_else(|| panic!("number {account}: the row was taken"));
         assert!(
             failed.contains(CODE_ROW_OF_NO_ACCOUNT),
             "number {account}: {failed}"
         );
-        assert_eq!(hex(&check(&node, &block, "a row refused")), hex(&root));
+        assert_eq!(
+            hex(&check(&node, &block, "a row refused")[..]),
+            hex(&root[..])
+        );
         assert!(!node.native().contains_key(&code_key(account)));
     }
-    let (block, failed) = node.produce_one(script(9, &[put_code(256, [0x11; 32], 0, 1)]));
+    let (block, failed) = node.produce_one(script(9, &[put_code(256, [0x11; 32].into(), 0, 1)]));
     assert_eq!(failed, None, "256 is an account");
-    assert_ne!(hex(&check(&node, &block, "the row of 256")), hex(&root));
+    assert_ne!(
+        hex(&check(&node, &block, "the row of 256")[..]),
+        hex(&root[..])
+    );
     assert!(node.native().contains_key(&node_key(64, 256)));
 }
 
@@ -3130,7 +3169,7 @@ fn a_row_of_code_entries_of_no_account_is_refused_at_the_write() {
             account: AccountNumber::new(account),
             entries: vec![CodeEntry {
                 kind: 1,
-                hash: [0x12; 32],
+                hash: [0x12; 32].into(),
             }],
         };
         script(n, &[Op::Put(entries_key(account), psio::to_pssz(&row))])
@@ -3142,12 +3181,18 @@ fn a_row_of_code_entries_of_no_account_is_refused_at_the_write() {
             failed.contains(CODE_ENTRIES_OF_NO_ACCOUNT),
             "number {account}: {failed}"
         );
-        assert_eq!(hex(&check(&node, &block, "a row refused")), hex(&root));
+        assert_eq!(
+            hex(&check(&node, &block, "a row refused")[..]),
+            hex(&root[..])
+        );
         assert!(!node.native().contains_key(&entries_key(account)));
     }
     let (block, failed) = node.produce_one(put(9, 256));
     assert_eq!(failed, None, "256 is an account");
-    assert_ne!(hex(&check(&node, &block, "the row of 256")), hex(&root));
+    assert_ne!(
+        hex(&check(&node, &block, "the row of 256")[..]),
+        hex(&root[..])
+    );
     assert!(node.native().contains_key(&node_key(64, 256)));
 }
 
@@ -3225,18 +3270,18 @@ fn a_number_that_is_no_account_has_no_leaf_whatever_rows_it_has() {
     let mut node = Node::new("no-account-tree");
     node.produce(Vec::new());
     let alice = named("alice");
-    let third = node.produce(vec![script(1, &[put_code(alice, [0x11; 32], 0, 1)])]);
+    let third = node.produce(vec![script(1, &[put_code(alice, [0x11; 32].into(), 0, 1)])]);
     check(&node, &third, "two leaves");
     let numbers = [0_u64, 1, 255];
     let code = Rows {
-        code: Some(([0x55; 32], 0, 1)),
+        code: Some(([0x55; 32].into(), 0, 1)),
         entries: Vec::new(),
     };
     for number in numbers {
         let row = CodeRow {
             codeNum: AccountNumber::new(number),
             flags: 0,
-            codeHash: [0x55; 32],
+            codeHash: [0x55; 32].into(),
             vmType: 0,
             vmVersion: 1,
         };
@@ -3247,7 +3292,7 @@ fn a_number_that_is_no_account_has_no_leaf_whatever_rows_it_has() {
         .iter()
         .map(|number| Op::Remove(entries_key(*number)))
         .collect();
-    ops.push(put_code(alice, [0x12; 32], 0, 1));
+    ops.push(put_code(alice, [0x12; 32].into(), 0, 1));
     let before = work();
     let fourth = node.produce(vec![script(2, &ops)]);
     assert_eq!(scripts(&fourth), 1);
@@ -3280,14 +3325,14 @@ fn a_number_that_is_no_account_has_no_leaf_whatever_rows_it_has() {
         let proof = Proof {
             deployment: Deployment {
                 account: number,
-                site: [0; 32],
-                code: [0x55; 32],
+                site: [0; 32].into(),
+                code: [0x55; 32].into(),
                 vm: [0, 1],
             },
             mask,
             siblings,
         };
-        assert_eq!(hex(&proof.deployment.leaf()), hex(&sha256(&hashed)));
+        assert_eq!(hex(&proof.deployment.leaf()[..]), hex(&sha256(&hashed)[..]));
         assert!(
             proof.verify(number, &would.root),
             "number {number}: the form of a proof has a place for it"
@@ -3326,10 +3371,10 @@ fn a_block_whose_header_has_no_root_is_not_taken() {
         Some(own.values().next().unwrap().0),
         "the first block has the root of the tree its writes leave"
     );
-    assert_eq!(hex(&root), hex(&own.values().next().unwrap().0));
+    assert_eq!(hex(&root[..]), hex(&own.values().next().unwrap().0[..]));
     let third = a.produce(vec![script(
         1,
-        &[put_code(named("alice"), [0x11; 32], 0, 1)],
+        &[put_code(named("alice"), [0x11; 32].into(), 0, 1)],
     )]);
     check(&a, &third, "a leaf more");
 

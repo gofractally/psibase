@@ -265,7 +265,7 @@ pub fn join(settings: &Settings, options: &DeltaSync) -> Result<Outcome, String>
     let mut older_than: Option<u32> = None;
     let mut fallbacks = 0;
     while let Some(genesis) = options.trusted_genesis {
-        match attested(settings, address, &host, &genesis, older_than)? {
+        match attested(settings, address, &host, &genesis.into(), older_than)? {
             // The revealing block is the trusted block: the set is the
             // one its header names, and the headers after the set must
             // lead to it.
@@ -327,7 +327,7 @@ pub fn join(settings: &Settings, options: &DeltaSync) -> Result<Outcome, String>
             settings,
             address,
             &host,
-            trusted,
+            trusted.into(),
             options.threshold,
             None,
             set_before,

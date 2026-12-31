@@ -95,10 +95,10 @@ fn the_headers_root_is_the_root_of_the_blocks_events(
             ),
         );
         let seen: Vec<serde_json::Value> =
-            leaves.iter().map(|leaf| serde_json::json!({ "emitter": leaf.emitter.to_string(), "hash": hex(&leaf_hash(leaf)) })).collect();
+            leaves.iter().map(|leaf| serde_json::json!({ "emitter": leaf.emitter.to_string(), "hash": hex(&leaf_hash(leaf)[..]) })).collect();
         assert_eq!(
             told["data"]["block"],
-            serde_json::json!({ "number": header.blockNum, "count": count, "root": hex(&header.eventMerkleRoot), "leaves": seen })
+            serde_json::json!({ "number": header.blockNum, "count": count, "root": hex(&header.eventMerkleRoot[..]), "leaves": seen })
         );
 
         for (n, leaf) in leaves.iter().enumerate() {
@@ -272,7 +272,7 @@ fn the_tree_takes_leaves_from_the_merkle_service_only(
     assert!(refused(0, vec![], 31).contains("1 to 30 days"));
     // A service cannot put a leaf of its own making under the root.
     let error = psibase::services::events::Wrapper::push_from(&chain, ALICE)
-        .merkleLeaf([7; 32])
+        .merkleLeaf([7; 32].into())
         .get()
         .unwrap_err();
     assert!(error.to_string().contains("wrong sender"), "{error}");
@@ -343,7 +343,7 @@ fn a_proof_is_fetched_with_no_session_on_a_gated_node(
     );
     assert_eq!(
         listed["data"]["blockEvents"],
-        serde_json::json!([{ "event": 0, "emitter": "alice", "key": hex(b"k"), "value": hex(b"v"), "hash": hex(&leaf_hash(&Leaf { emitter: ALICE, key: b"k".to_vec(), value: b"v".to_vec() })) }])
+        serde_json::json!([{ "event": 0, "emitter": "alice", "key": hex(b"k"), "value": hex(b"v"), "hash": hex(&leaf_hash(&Leaf { emitter: ALICE, key: b"k".to_vec(), value: b"v".to_vec() })[..]) }])
     );
     // It serves no page.
     assert_eq!(chain.get(Wrapper::SERVICE, "/")?.status, 404);

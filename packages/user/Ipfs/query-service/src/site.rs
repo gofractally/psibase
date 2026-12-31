@@ -137,7 +137,7 @@ struct Folder(Vec<u8>);
 
 impl Folder {
     fn open(hash: &[u8; 32]) -> Folder {
-        match store::folder_bytes(IPFS, hash) {
+        match store::folder_bytes(IPFS, &(*hash).into()) {
             Some(bytes) => Folder(bytes),
             None => read::fault(&Cid::node(*hash), "its entries"),
         }
@@ -339,9 +339,9 @@ fn folder_of(account: AccountNumber, folder: &str) -> Result<Option<[u8; 32]>, &
         else {
             return Ok(None);
         };
-        at = entry.cid.digest;
+        at = entry.cid.digest.into();
     }
-    Ok(Some(at))
+    Ok(Some(at.into()))
 }
 
 /// The answer where nothing is published (`ipfs::NOT_PUBLISHED`): 404, in

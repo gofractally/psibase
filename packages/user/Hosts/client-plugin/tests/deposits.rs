@@ -29,7 +29,13 @@ fn the_plugin_packs_what_the_service_unpacks() {
             claim.amount,
             claim.statement
         ),
-        (account("alice"), account("ipfs"), 202612, 25000, digest)
+        (
+            account("alice"),
+            account("ipfs"),
+            202612,
+            25000,
+            digest.into()
+        )
     );
     assert_eq!(
         psio::to_pssz(&hosts::action_structs::setNotice { seconds: 600 }),

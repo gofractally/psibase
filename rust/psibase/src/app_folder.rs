@@ -376,7 +376,7 @@ pub fn deploy_actions(
             }
         }
         // (VM type 0 and the chain's default version: what `ipfs.deploy` sets the code under.)
-        actions.push(setcode::Wrapper::pack_from(account).authCode(target, file.hash, 0, 0));
+        actions.push(setcode::Wrapper::pack_from(account).authCode(target, file.hash.into(), 0, 0));
     }
     let files = manifest
         .code_files()

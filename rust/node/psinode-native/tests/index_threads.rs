@@ -1947,7 +1947,10 @@ fn the_root_service_ends_every_block_and_its_root_is_the_headers() {
             root_of(count, ended),
             "{transactions} transactions"
         );
-        assert_eq!(threads.last_root, Some(root_of(count, ended)));
+        assert_eq!(
+            threads.last_root,
+            Some(root_of(count, ended)).map(Into::into)
+        );
         assert_eq!(ends(&threads), Some(ended));
         // (the end of a block is not an event: nothing failed, so no
         // block has a record; the count of requests below has none of it)
@@ -3806,7 +3809,7 @@ fn trx_hash_by_the_rule(block: &Block) -> Checksum256 {
         }
         let level = k.trailing_zeros() + 1;
         let mut bytes = vec![0x01];
-        bytes.extend_from_slice(previous);
+        bytes.extend_from_slice(&previous[..]);
         bytes.extend_from_slice(&level.to_le_bytes());
         bytes.extend_from_slice(&((a >> level) as u32).to_le_bytes());
         bytes.extend_from_slice(&tree(previous, leaves, a, a + k));
@@ -3827,8 +3830,8 @@ fn trx_hash_by_the_rule(block: &Block) -> Checksum256 {
         .zip(&block.subjectiveData)
         .map(|(transaction, subjective)| {
             let mut bytes = vec![0x00];
-            bytes.extend_from_slice(&sha256(transaction.bytes()));
-            bytes.extend_from_slice(&sha256(&list(subjective)));
+            bytes.extend_from_slice(&sha256(transaction.bytes())[..]);
+            bytes.extend_from_slice(&sha256(&list(subjective))[..]);
             sha256(&bytes)
         })
         .collect();
@@ -3843,7 +3846,7 @@ fn trx_hash_by_the_rule(block: &Block) -> Checksum256 {
     } else {
         tree(&block.header.previous, &leaves, 0, leaves.len())
     };
-    hashed.extend_from_slice(&block.proofHash);
+    hashed.extend_from_slice(&block.proofHash[..]);
     sha256(&hashed)
 }
 
@@ -4877,7 +4880,7 @@ fn index_refusal_vectors() {
     let row_of = |account: AccountNumber, flags: u64| CodeRow {
         codeNum: account,
         flags,
-        codeHash: [1; 32],
+        codeHash: [1; 32].into(),
         vmType: 0,
         vmVersion: 0,
     };

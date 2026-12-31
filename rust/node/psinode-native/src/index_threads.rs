@@ -2220,7 +2220,7 @@ impl BlockIndex {
         joined.root = self
             .shared
             .root_service
-            .map(|_| joined.root.unwrap_or([0u8; 32]));
+            .map(|_| joined.root.unwrap_or([0u8; 32].into()));
         if count != 0 && self.shared.producing {
             // Every thread's mark is at the block's last event: the bits
             // are final.

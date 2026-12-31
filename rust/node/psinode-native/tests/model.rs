@@ -64,7 +64,7 @@ fn status(previous: Checksum256, id: Checksum256) -> StatusRow {
     head.blockId = id;
     StatusRow {
         debug: None,
-        chainId: [0; 32],
+        chainId: [0; 32].into(),
         current: Default::default(),
         head: Some(head),
         consensus: Default::default(),
@@ -169,7 +169,7 @@ impl Run {
                     .expect("a stored revision");
                 (revision, self.model.revisions[&id].clone(), id)
             }
-            _ => (shared.empty_revision(), Chain::default(), [0; 32]),
+            _ => (shared.empty_revision(), Chain::default(), [0; 32].into()),
         };
         let base_native = work[DbId::Native as usize].clone();
         let mut id = [0u8; 32];
@@ -417,25 +417,25 @@ impl Run {
             // reaches the store.
             drop(outer);
             self.abandoned += 1;
-            assert!(shared.get_revision(writer, &id).unwrap().is_none());
+            assert!(shared.get_revision(writer, &id.into()).unwrap().is_none());
             return;
         }
-        let row = status(parent, id);
+        let row = status(parent, id.into());
         db.kv_put(StatusRow::DB, &psibase::status_key(), &row)
             .unwrap();
         work[DbId::Native as usize]
             .insert(psio::to_key(&psibase::status_key()), psio::to_pssz(&row));
-        let revision = outer.write_revision(&id).unwrap();
+        let revision = outer.write_revision(&id.into()).unwrap();
         assert!(std::sync::Arc::ptr_eq(&revision, &db.get_base_revision()));
         self.written += 1;
-        self.model.ever.push(id);
-        self.model.parents.insert(id, parent);
+        self.model.ever.push(id.into());
+        self.model.parents.insert(id.into(), parent);
         if self.rng.chance(65) {
             shared.set_head(writer, revision).unwrap();
             self.model.head = work.clone();
-            self.model.head_id = id;
+            self.model.head_id = id.into();
         }
-        self.model.revisions.insert(id, work);
+        self.model.revisions.insert(id.into(), work);
     }
 
     fn read_a_revision(&mut self, shared: &SharedDatabase, writer: &WriterPtr, what: &str) {

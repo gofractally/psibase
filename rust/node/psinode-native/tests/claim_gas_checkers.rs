@@ -338,7 +338,7 @@ fn verify_sys(named: Checksum256, hash: &[u8; 32], key: &[u8], proof: &[u8]) -> 
         verifier: named,
         rawData: key.to_vec(),
     };
-    psibase::make_verify(hash, &claim, proof)
+    psibase::make_verify(&(*hash).into(), &claim, proof)
 }
 
 /// The bytes a string of hexadecimal digits stands for.
@@ -1565,7 +1565,7 @@ fn measure_what_a_unit_of_the_nodes_calls_buys() {
     // (a call by verify code: no sender, no service, the callee's hash as
     // the action's data)
     let calls = rounds_of(
-        &checker(&callee),
+        &checker(&callee)[..],
         "(drop (call $call (i64.const 0) (i64.const 0) (i64.const 1) (i32.const 2048) \
          (i32.const 32) (i64.const 0) (i32.const 512) (i32.const 16)))",
     );

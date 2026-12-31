@@ -155,7 +155,7 @@ fn put_head(out: &mut Vec<u8>, block: &Block) {
     out.push(STORED_BLOCK_FORM);
     out.extend_from_slice(&le32(header.len()));
     out.extend_from_slice(&header);
-    out.extend_from_slice(&block.proofHash);
+    out.extend_from_slice(&block.proofHash[..]);
 }
 
 fn put_proofs(out: &mut Vec<u8>, block: &Block) {
@@ -511,8 +511,8 @@ mod tests {
         let mut out = Vec::new();
         let mut hash = sha256(&[seed]);
         while out.len() < n {
-            out.extend_from_slice(&hash);
-            hash = sha256(&hash);
+            out.extend_from_slice(&hash[..]);
+            hash = sha256(&hash[..]);
         }
         out.truncate(n);
         out

@@ -1988,7 +1988,7 @@ mod tests {
     #[test]
     fn the_first_block_and_an_install_store_the_same_code_for_a_module() {
         use crate::services::setcode;
-        type Stored = (AccountNumber, [u8; 32], u32);
+        type Stored = (AccountNumber, crate::Checksum256, u32);
 
         let producer: AccountNumber = "prod".parse().unwrap();
         let names = ["transact", "producers", "setcode", "verify-k1", "app"];

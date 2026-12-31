@@ -504,7 +504,7 @@ pub fn checker_of(value: &Value) -> Result<Checksum256, String> {
     if hash == [0; 32] {
         return Err(format!("its checker is {ZERO_HASH}"));
     }
-    Ok(hash)
+    Ok(hash.into())
 }
 
 /// A member's key as the query service answers it, if the member is a key: (its checker's hash, its
@@ -1415,7 +1415,7 @@ fn of(needed: u32, approvers: u32) -> String {
 fn rechecked_line(person: &Person, old: &Person) -> Line {
     let code = |who: &Who| {
         who.only_key()
-            .map(|(hash, _)| hex(hash))
+            .map(|(hash, _)| hex(&hash[..]))
             .unwrap_or_default()
     };
     Line {
@@ -1485,7 +1485,7 @@ fn set_record_sections(record: &SetRecord, now: Option<&RecordNow>) -> Vec<Secti
                 .count()
                 > 1 =>
         {
-            format!("{} (checked by code {})", who.name(), hex(hash))
+            format!("{} (checked by code {})", who.name(), hex(&hash[..]))
         }
         _ => who.name(),
     };

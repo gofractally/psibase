@@ -442,8 +442,8 @@ impl Host {
     /// The same, sent by any service of that chain (`relay`: a notice).
     fn arriving_from(&mut self, from: &str, seq: u64, service: &str, body: &[u8]) -> Record {
         let record = Record {
-            fromChain: logic::chain_id(from).unwrap(),
-            toChain: logic::chain_id(&here()).unwrap(),
+            fromChain: logic::chain_id(from).unwrap().into(),
+            toChain: logic::chain_id(&here()).unwrap().into(),
             seq,
             fromService: account(service),
             toService: account("bridge"),
@@ -488,11 +488,11 @@ impl Host {
         let chain = incoming.record.fromChain;
         let range_root = sha256(&seq.to_le_bytes());
         logic::Proven {
-            channel: channel_bytes(from),
+            channel: channel_bytes(from).into(),
             checkpoint: incoming.with_checkpoint.then(|| CheckpointClaim {
                 chain,
-                fromConsensus: [1; 32],
-                toConsensus: [1; 32],
+                fromConsensus: [1; 32].into(),
+                toConsensus: [1; 32].into(),
                 changes: 0,
                 checkpoint: 40,
                 rangeRoot: range_root,
@@ -1485,7 +1485,7 @@ impl Host {
                         Record,
                         Vec<u8>,
                     ) = psio::from_pssz(&action.data).unwrap();
-                    let from = logic::hex(&record.fromChain);
+                    let from = logic::hex(&record.fromChain[..]);
                     // The bridge's `receive` declares the endorsed channel
                     // for that chain to relay before it accepts.
                     if !self.channels.contains(&from) {
@@ -1523,7 +1523,7 @@ impl Host {
                     let at = self
                         .voids
                         .iter()
-                        .position(|row| row.channel == logic::hex(&channel) && row.seq == seq)
+                        .position(|row| row.channel == logic::hex(&channel[..]) && row.seq == seq)
                         .expect("the plugin asks a refund only of what was voided");
                     assert_eq!(
                         sha256(&body),
@@ -2773,7 +2773,7 @@ fn receiving_ones_own_transfer_is_one_transaction_into_what_the_bridge_holds_and
     assert_eq!(
         (channel, checkpoint, events, read, bytes),
         (
-            channel_bytes(&there()),
+            channel_bytes(&there()).into(),
             proof.checkpoint.clone(),
             proof.events.clone(),
             record,
@@ -3233,7 +3233,7 @@ fn a_notice_is_received_by_its_number_and_the_transfer_is_then_taken_back_once()
         [VoidRow {
             channel: channel_of(&there()),
             seq: 0,
-            body_hash: sha256(&body),
+            body_hash: sha256(&body).into(),
             refunded: false
         }]
     );
@@ -3262,7 +3262,7 @@ fn a_notice_is_received_by_its_number_and_the_transfer_is_then_taken_back_once()
     assert_eq!(host.carried_proof, [false, true, false]);
     let (channel, seq, bytes): (Checksum256, u64, Vec<u8>) =
         psio::from_pssz(&host.applied[2][0].data).unwrap();
-    assert_eq!((channel, seq, bytes), (on_there, 0, body.clone()));
+    assert_eq!((channel, seq, bytes), (on_there.into(), 0, body.clone()));
     assert_eq!(taken.text, "Given back: 10.00 cfe is held for you by the bridge. Take it into your balance under “Received, not yet in your balance”.");
     assert_eq!(
         host.deposits(),
@@ -3309,7 +3309,7 @@ fn take_back_refuses_before_anything_is_signed_what_cannot_be_taken_back() {
     host.voids.push(VoidRow {
         channel: channel_of(&there()),
         seq: 0,
-        body_hash: sha256(&body),
+        body_hash: sha256(&body).into(),
         refunded: false,
     });
     host.endorsed.clear();
@@ -3680,7 +3680,7 @@ fn a_transfer_sent_says_until_when_it_can_be_received_and_whether_that_has_passe
     host.voids.push(VoidRow {
         channel: channel_of(&there()),
         seq: 0,
-        body_hash: sha256(&body),
+        body_hash: sha256(&body).into(),
         refunded: false,
     });
     let voided = host.status(&there(), 0).unwrap();
@@ -4125,7 +4125,7 @@ fn take_back_gives_a_voided_transfer_back_into_what_the_bridge_holds_with_the_br
     host.voids.push(VoidRow {
         channel: channel_of(&there()),
         seq: 0,
-        body_hash: sha256(&body),
+        body_hash: sha256(&body).into(),
         refunded: false,
     });
     // ONE transaction: the bridge's `refund` ALONE, with the transfer's

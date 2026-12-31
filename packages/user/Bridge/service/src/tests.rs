@@ -56,12 +56,12 @@ fn memo(text: &str) -> Memo {
 /// The id a test gives chain `n`, and the id of the channel chain `on`
 /// holds for chain `of` (variant 0: the one its producers endorse).
 fn id(n: usize) -> Checksum256 {
-    [n as u8 + 1; 32]
+    [n as u8 + 1; 32].into()
 }
 fn ch(on: usize, of: usize, variant: u8) -> Checksum256 {
     let mut channel = [0u8; 32];
     channel[..4].copy_from_slice(&[0xc0, on as u8, of as u8, variant]);
-    channel
+    channel.into()
 }
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -264,7 +264,7 @@ impl Net {
     fn locked(&self, on: usize, token: u32, of: usize) -> u64 {
         let data = self.query(
             on,
-            &format!(r#"vault(token: {token}, chain: "{}")"#, hex(&id(of))),
+            &format!(r#"vault(token: {token}, chain: "{}")"#, hex(&id(of)[..])),
         );
         data["vault"].as_str().unwrap().parse().unwrap()
     }
@@ -273,7 +273,7 @@ impl Net {
             on,
             &format!(
                 r#"wrapped(homeChain: "{}", homeToken: {token})"#,
-                hex(&id(home))
+                hex(&id(home)[..])
             ),
         );
         data["wrapped"].as_u64().map(|token| token as u32)
@@ -308,7 +308,10 @@ impl Net {
     fn body(&self, from: usize, to: usize, seq: u64) -> Vec<u8> {
         let data = self.query(
             from,
-            &format!(r#"relayBody(toChain: "{}", seq: "{seq}")"#, hex(&id(to))),
+            &format!(
+                r#"relayBody(toChain: "{}", seq: "{seq}")"#,
+                hex(&id(to)[..])
+            ),
         );
         unhex(
             data["relayBody"]
@@ -638,7 +641,7 @@ fn lock_of(
 ) -> Lock {
     Lock {
         token: TokenRef {
-            home: id(home),
+            home: id(home).into(),
             token,
         },
         precision: 2,
@@ -680,7 +683,7 @@ fn return_body(
 ) -> Vec<u8> {
     payload::pack(&BridgePayload::Return(Return {
         token: TokenRef {
-            home: id(home),
+            home: id(home).into(),
             token,
         },
         amount,
@@ -695,7 +698,7 @@ fn return_body(
 fn notice_body(seq: u64, body_hash: Checksum256) -> Vec<u8> {
     payload::pack_voided(&payload::Voided {
         seq,
-        bodyHash: body_hash,
+        bodyHash: body_hash.into(),
     })
 }
 
@@ -763,7 +766,7 @@ fn there_and_back_with_the_body_from_the_sent_event(
     assert_eq!(body, lock_body(A, t, 1000, bob(), alice()));
     // (The digest is SHA-256 and no other: of a known input.)
     assert_eq!(
-        hex(&sha256(b"abc")),
+        hex(&sha256(b"abc")[..]),
         "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     );
 
@@ -1269,7 +1272,7 @@ fn a_lock_not_received_in_time_is_voided_and_refunded_from_the_vault_once(
     // notice records nothing.
     for other in [
         self::notice_body(1, record.bodyHash),
-        self::notice_body(0, [7; 32]),
+        self::notice_body(0, [7; 32].into()),
     ] {
         assert_eq!(net.receive(A, on_a, &n, &other), no(reason::NOT_THE_BODY));
     }
@@ -1598,7 +1601,7 @@ fn the_notices_bytes_are_relays_own(_chain: psibase::Chain) -> Result<(), psibas
         assert_eq!(
             hex(&relay::Voided {
                 seq,
-                bodyHash: hash
+                bodyHash: hash.into()
             }
             .body()),
             hex(&ours),

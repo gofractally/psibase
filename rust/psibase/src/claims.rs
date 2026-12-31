@@ -15,7 +15,7 @@ pub const TRANSACTION_TAG: &str = "psibase:transaction:v1";
 
 /// What stands in place of a block's id for a transaction that names no
 /// block: a sign-in, which is never put in a block. No block has this id.
-pub const NO_BLOCK_ID: Checksum256 = [0; 32];
+pub const NO_BLOCK_ID: Checksum256 = Checksum256([0; 32]);
 
 /// What a signer says in place of signing for one block under a header
 /// that names another ([`SigningHead::bytes_to_sign`]).
@@ -44,8 +44,8 @@ pub const NAMES_NO_BLOCK: &str = "the transaction names a block this chain does 
 pub fn signed_hash_preimage(block_id: &Checksum256, transaction_id: &Checksum256) -> [u8; 86] {
     let mut bytes = [0u8; 86];
     bytes[..22].copy_from_slice(TRANSACTION_TAG.as_bytes());
-    bytes[22..54].copy_from_slice(block_id);
-    bytes[54..].copy_from_slice(transaction_id);
+    bytes[22..54].copy_from_slice(&block_id[..]);
+    bytes[54..].copy_from_slice(&transaction_id[..]);
     bytes
 }
 

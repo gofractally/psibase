@@ -286,7 +286,7 @@ pub fn action_hash(service: AccountNumber, method: MethodNumber, rawData: &[u8])
     bytes.extend_from_slice(&service.value.to_le_bytes());
     bytes.extend_from_slice(&method.value.to_le_bytes());
     bytes.extend_from_slice(rawData);
-    psibase::sha256(&bytes)
+    psibase::sha256(&bytes).into()
 }
 
 /// The hashes of a proposal's actions, each once.

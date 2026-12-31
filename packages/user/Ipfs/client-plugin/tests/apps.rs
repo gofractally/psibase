@@ -337,7 +337,7 @@ impl Host {
                     );
                     for chunk in list {
                         assert_eq!(core::sha256(&chunk.data), chunk.hash);
-                        chunks.insert(chunk.hash, chunk.data);
+                        chunks.insert(chunk.hash.into(), chunk.data);
                     }
                 }
                 SET_APP_PATH | SET_APP_PATH_IF => {

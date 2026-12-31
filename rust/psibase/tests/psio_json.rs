@@ -237,7 +237,7 @@ fn a_variant_is_an_object_of_one_member() {
         producers: vec![Producer {
             name: account("prod"),
             auth: psibase::Claim {
-                verifier: [0xc5; 32],
+                verifier: [0xc5; 32].into(),
                 rawData: vec![0x30],
             },
             finality: None,

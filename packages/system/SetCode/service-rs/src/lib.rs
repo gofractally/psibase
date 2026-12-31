@@ -225,7 +225,7 @@ pub mod service {
     use psibase::services::{events, merkle};
     use psibase::*;
 
-    const NO_CODE: Checksum256 = [0u8; 32];
+    const NO_CODE: Checksum256 = Checksum256([0u8; 32]);
     // The stated size of code (doc/consensus/claims.md, section 5)
     const REMOVAL_STATES_NO_SIZE: &str = "removing code states no size";
     const STORED_WITH_ANOTHER_SIZE: &str = "the code is stored with another size than was stated";
