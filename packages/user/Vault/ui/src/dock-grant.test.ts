@@ -16,6 +16,7 @@ import { decodeGrant } from "./enter/grant";
 import { type PrivateKey, publicPem } from "./keystore-codec";
 import { rootFrom, vaultSecretOf, vaultWrapKey } from "./passkey/account-keys";
 import { openVault } from "./vault.testkit";
+import { overWire } from "./wire.testkit";
 
 const CHAIN = new Uint8Array(32).fill(7);
 const hex = bytesToHex;
@@ -115,7 +116,10 @@ const placed = async (k: ReturnType<typeof passkey>, app: string, withP: boolean
     });
     return { place, key };
 };
-const asked = (request: Record<string, unknown>, epochs: Record<string, number> = { bob: 3 }) => answer("host", "host", request as never, epochs);
+/** (The message carries bytes; what is written and compared here is their hex: wire.testkit.ts.) */
+const asked = (request: Record<string, unknown>, epochs: Record<string, number> = { bob: 3 }) => overWire((sent) => answer("host", "host", sent as never, epochs))(request);
+/** The same asked where the vault's own storage answers (no epochs are handed there). */
+const askedOwn = (request: Record<string, unknown>) => overWire((sent) => answer("host", "host", sent as never))(request);
 const apart = { code: "not-here", detail: { partition: true } };
 const grantRow = (place: ReturnType<typeof browser>, account = "bob") => place.rows.get(`grant:${hex(CHAIN)}:${account}`);
 
@@ -270,7 +274,7 @@ describe("under the dock's pages, where the browser keeps the vault's own storag
         browser().use();
         await open(k, "bob");
         const own = [];
-        for (const ask of asks("bob")) own.push(await answer("host", "host", ask as never));
+        for (const ask of asks("bob")) own.push(await askedOwn(ask));
         expect(own.length).toBe(7);
         at(T0 + 60);
         const { key } = await placed(k, "home", true);
@@ -285,7 +289,7 @@ describe("under the dock's pages, where the browser keeps the vault's own storag
         const own = browser();
         own.use();
         await open(k, "bob");
-        const sealedOwn = (await answer("host", "host", { op: "ks/seal", account: "bob", app: "chat", name: "seed", data } as never)) as { sealed: string };
+        const sealedOwn = (await askedOwn({ op: "ks/seal", account: "bob", app: "chat", name: "seed", data })) as { sealed: string };
         at(T0 + 60);
         const { key } = await placed(k, "home", true);
         chainSays = { active: key };
@@ -297,7 +301,7 @@ describe("under the dock's pages, where the browser keeps the vault's own storag
         own.use();
         await load(true);
         await open(k, "bob");
-        expect(await answer("host", "host", { op: "ks/open", account: "bob", app: "chat", name: "seed", sealed: sealedThere.sealed } as never)).toEqual({ data });
+        expect(await askedOwn({ op: "ks/open", account: "bob", app: "chat", name: "seed", sealed: sealedThere.sealed })).toEqual({ data });
     });
     it("NOT under another app's pages, and not under the dock's where its grant has no P: another app's data is not sealed or opened there (`no-key`)", async () => {
         const k = passkey(0x2a, "bob");

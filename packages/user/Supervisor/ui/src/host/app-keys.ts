@@ -25,10 +25,18 @@ import type { OwnKeyRequest } from "./vault-keys";
 
 export type AppKeyMethod = "app_decap" | "app_sign" | "app_pub" | "app_xpub";
 
-/** Which of the user's keys in the app (packages/user/Vault/ui/src/keystore.ts `KeyRefSaid`). Absent: the key under the account's key root. */
+/**
+ * Which of the user's keys in the app (packages/user/Vault/ui/src/keystore.ts `KeyRefSaid`). Absent: the key under
+ * the account's key root. `child`: the number in decimal, as a plugin's text has it; the vault's message carries the
+ * number itself.
+ */
 export type AppKeyRef = { kind: "plain"; label: string } | { kind: "child"; label: string; child: string } | { kind: "first-contact" };
 
-/** What the vault's frame is asked (packages/user/Vault/ui/src/keystore.ts, `ks/app-decap` and `ks/app-sign`), less the account: the frame that asks says whose it is. */
+/**
+ * What the door to the vault's frame is asked (packages/user/Vault/ui/src/keystore.ts, `ks/app-decap` and
+ * `ks/app-sign`), less the account: the frame that asks says whose it is. A PLUGIN'S TEXT: bytes are hex, which the
+ * door turns into the bytes the vault's message carries (../vault-door.ts).
+ */
 export type AppKeyRequest =
     | { op: "ks/app-decap"; app: string; expected?: string; key?: AppKeyRef; items: { eph: string; context: string }[] }
     | { op: "ks/app-pub"; app: string; label: string }
@@ -46,7 +54,7 @@ export type AppKeyRequest =
 /** What a plugin's call asks (`appKeyRequest`). */
 export type PluginKeyRequest = Exclude<AppKeyRequest, { op: "ks/account-keys" } | { op: "ks/roots" } | KeyAskRequest | OwnKeyRequest | SealedRunRequest>;
 
-/** The vault's frame's answer as it comes, with what it says goes with a refusal (never anything secret). */
+/** The vault's frame's answer as the door hands it on (its bytes as hex), with what it says goes with a refusal (never anything secret). */
 export type AppKeySaid = VaultSaid & { detail?: Record<string, unknown> };
 
 /** Has the vault's frame do it for `account`. Only a document can: a worker's host asks one of its frames. */

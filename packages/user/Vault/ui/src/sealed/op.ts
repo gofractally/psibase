@@ -1,6 +1,7 @@
-import { bytesToHex, hexToBytes } from "@noble/hashes/utils";
+import { bytesToHex } from "@noble/hashes/utils";
 
 import { VaultError } from "../core";
+import { type BytesField, KS_FIELDS, WireRefusal, bytesAs } from "../keystore-wire";
 import { MAX_INPUT, MAX_LIBRARIES, MAX_MODULE, MAX_RECORDS, isMethod, pack, unpack } from "./module";
 import { RECORD_OVERHEAD, openRecord, recordKey, sealRecord } from "./records";
 import { runModule } from "./runner-client";
@@ -15,26 +16,31 @@ export interface SealedRunAsked {
     args: Uint8Array;
 }
 
-const HEX = /^(?:[0-9a-f]{2})*$/;
 const refused = (message: string, detail?: Record<string, unknown>) => new VaultError("invalid-input", message, detail);
-const hex = (value: unknown, what: string): Uint8Array => {
-    if (typeof value !== "string" || !HEX.test(value)) throw refused(`${what} is not bytes in hex`);
-    return hexToBytes(value);
+/** The members of the request that are bytes (../keystore-wire.ts): the hash, each record, the arguments. */
+const FIELDS = KS_FIELDS["ks/sealed-run"].request;
+/** A member that is bytes, as bytes, in a new array of its own. Text is refused in words and never converted: no hex is read here. */
+const bytesOf = (field: BytesField, value: unknown): Uint8Array => {
+    try {
+        return bytesAs(field, value);
+    } catch (e) {
+        throw e instanceof WireRefusal ? refused(e.message) : e;
+    }
 };
 
 const isModule = (value: unknown): value is Uint8Array => value instanceof Uint8Array && value.length > 0 && value.length <= MAX_MODULE;
 
 export const sealedRunAsked = (request: { hash?: unknown; module?: unknown; libraries?: unknown; method?: unknown; records?: unknown; args?: unknown }): SealedRunAsked => {
-    const hash = hex(request.hash, "the module's hash");
-    if (hash.length !== 32) throw refused("the module's hash is 32 bytes");
+    // (32 bytes: the table says so, and the reader holds it.)
+    const hash = bytesOf(FIELDS.hash, request.hash);
     const module = request.module;
     if (module !== undefined && !isModule(module)) throw refused(`a module is 1 to ${MAX_MODULE} bytes`);
     const libraries = request.libraries ?? [];
     if (!Array.isArray(libraries) || libraries.length > MAX_LIBRARIES || !libraries.every(isModule)) throw refused(`the libraries are at most ${MAX_LIBRARIES} modules of 1 to ${MAX_MODULE} bytes`);
     if (!isMethod(request.method)) throw refused("a method is 1 to 64 of a-z, 0-9 and '_', and starts with a letter");
     if (!Array.isArray(request.records) || request.records.length > MAX_RECORDS) throw refused(`at most ${MAX_RECORDS} records a call`);
-    const records = request.records.map((record) => hex(record, "a record"));
-    const args = hex(request.args, "the arguments");
+    const records = request.records.map((record) => bytesOf(FIELDS.records.of, record));
+    const args = bytesOf(FIELDS.args, request.args);
     const opened = records.reduce((sum, record) => sum + 4 + Math.max(0, record.length - RECORD_OVERHEAD), 4 + args.length);
     if (opened > MAX_INPUT) throw refused(`the opened records and the arguments are at most ${MAX_INPUT} bytes a call`);
     return { hash, module, libraries, method: request.method, records, args };
@@ -52,7 +58,7 @@ export const moduleIsTheOneNamed = async (asked: SealedRunAsked) => {
 };
 
 /** Safety: every record is opened and sealed here under `key`; the module sees opened bytes and never the key. */
-export const sealedRun = async (key: Uint8Array, asked: SealedRunAsked): Promise<{ result: string; sealed: string[] }> => {
+export const sealedRun = async (key: Uint8Array, asked: SealedRunAsked): Promise<{ result: Uint8Array; sealed: Uint8Array[] }> => {
     const aes = await recordKey(key);
     const opened = await Promise.all(asked.records.map((record) => openRecord(aes, record)));
     let output: Uint8Array | undefined;
@@ -64,7 +70,8 @@ export const sealedRun = async (key: Uint8Array, asked: SealedRunAsked): Promise
         if (!said) throw refused("the module's answer is not records to seal and a result", { reason: "module-failed" });
         try {
             const sealed = await Promise.all(said.records.map((record) => sealRecord(aes, record)));
-            return { result: bytesToHex(said.rest), sealed: sealed.map(bytesToHex) };
+            // (`rest` is an array of its own, cut by `unpack` with a copy: what is wiped below is not it.)
+            return { result: said.rest, sealed };
         } finally {
             said.records.forEach((record) => record.fill(0));
         }

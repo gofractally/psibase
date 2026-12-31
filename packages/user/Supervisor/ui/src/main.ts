@@ -26,6 +26,7 @@ import { signedButApart, vaultSaid } from "./signed-mark";
 import { Supervisor } from "./supervisor";
 import { chainIdPromise, isEmbedded } from "./utils";
 import { vaultRequest } from "./vault-client";
+import { hostAsksInText } from "./vault-door";
 import {
     CallHandler,
     addCallHandler,
@@ -115,8 +116,9 @@ callHandlers.push({
                         if (answer.ok) vaultSaid(answer.value);
                         return answer.ok ? answer.value : undefined;
                     },
-                    // The vault's frame seals or opens an app's data (host/seal.ts decided whose), as the host-only frame has it done.
-                    seal: (op, account, app, name, data) => vaultRequest("host", "host", op === "ks/seal" ? { op, account, app, name, data } : { op, account, app, name, sealed: data }),
+                    // The vault's frame seals or opens an app's data (host/seal.ts decided whose), as the host-only frame has it done:
+                    // the page's hex is turned into the message's bytes, and the answer's bytes into hex, by the door (./vault-door.ts).
+                    seal: (op, account, app, name, data) => hostAsksInText(op === "ks/seal" ? { op, account, app, name, data } : { op, account, app, name, sealed: data }),
                     // The app's own "Log out" (host/sign-out.ts), as the host-only frame does it.
                     // (From the dock's page it is the person's: the same part for every other app entered as that account, `endSessionAs`.)
                     signOut: async (origin) => {

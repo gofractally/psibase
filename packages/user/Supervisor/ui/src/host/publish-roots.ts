@@ -30,6 +30,7 @@ import { failure } from "./failure";
 import type { AppKeySaid } from "./app-keys";
 import { DOCK_APP } from "./origin";
 import { storedChecker } from "../stored-checker";
+import { bytesExactly, isBytes } from "../../../../Vault/ui/src/keystore-wire";
 import { accountNumber, numbered, packSignedTransaction, packTransaction, sentBy } from "./transaction";
 import * as psio from "../../../../../../external/psio/js/src/index";
 
@@ -42,8 +43,6 @@ export const KEY_ROOTS = "key-roots";
  * the panel makes on any chain, and the dock's look at its start reads the frame's marks only (`marked`).
  */
 export const NO_DIRECTORY = "no-directory";
-const fromHex = (hex: string) => Uint8Array.from(hex.match(/../g) ?? [], (b) => parseInt(b, 16));
-const toHex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 
 /** One of the account's own published keys, an app each (`key-roots`' `AppKey` row): 1 a plain key, 2 an extended one. */
 /** `kind` 0: NO ROW, and the person's remove holds (the app is not let publish it again from this device until they say). */
@@ -71,22 +70,26 @@ export const packRemoveAccount = (): Uint8Array => NoArgs.encodeChecked({});
 export type RootsDoors = {
     /** The chain's id, hex. */
     chain: string;
-    /** The vault's frame beside this one, asked as Supervisor's own `host` (vault-client.ts). */
-    vault(
-        request:
-            | { op: "ks/sign"; digest: string; publicKey: string }
-            | { op: "ks/account-keys"; account: string }
-            | { op: "ks/roots"; account: string }
-            | { op: "ks/app-pub" | "ks/app-xpub"; account: string; app: string; label: string },
-    ): Promise<AppKeySaid>;
+    /**
+     * The vault's frame beside this one, asked as Supervisor's own `host` FOR THE ACCOUNT'S PUBLIC KEYS AS IT MAKES
+     * THEM NOW, to be compared with the chain's: the keys of its answer are hex, as the chain's are (../vault-door.ts
+     * turns the answer's bytes).
+     */
+    vault(request: { op: "ks/account-keys"; account: string } | { op: "ks/roots"; account: string } | { op: "ks/app-pub" | "ks/app-xpub"; account: string; app: string; label: string }): Promise<AppKeySaid>;
+    /**
+     * The vault's frame beside this one, asked as Supervisor's own `host` TO SIGN: the digest and the key are bytes
+     * and the message carries them as they are (../vault-client.ts); the `signature` of its answer is 64 bytes.
+     */
+    sign(request: { op: "ks/sign"; digest: Uint8Array; publicKey: Uint8Array }): Promise<AppKeySaid>;
     /** The account's OWN published keys, an app each (`key-roots`' `myAppKeys`, asked with the account's token). Throws where they cannot be read. */
     rows(account: string): Promise<KeyRow[]>;
     /**
-     * The key the account signs with, as the chain has it: the key (hex DER), and WHAT THE ACCOUNT'S RECORD ANSWERED
-     * BESIDE IT for the checker the chain holds with that key, as it came (gofractally/psibase#3275; a record that
-     * gave none: none here, and no other takes its place). ../stored-checker.ts makes the claim's verifier of it.
+     * The key the account signs with, as the chain has it: the key (DER, the record's bytes), and WHAT THE ACCOUNT'S
+     * RECORD ANSWERED BESIDE IT for the checker the chain holds with that key, as it came (gofractally/psibase#3275;
+     * a record that gave none: none here, and no other takes its place). ../stored-checker.ts makes the claim's
+     * verifier of it.
      */
-    activeKey(account: string): Promise<{ checker: unknown; der: string }>;
+    activeKey(account: string): Promise<{ checker: unknown; der: Uint8Array }>;
     /** The chain's head as a signer needs it (`GET /common/tapos/head`: the node's packed `SigningHead`), asked of the node now. Throws where it gave none. */
     head(): Promise<SigningHead>;
     /** Sends the signed transaction and waits for its block. Throws with the node's reason. */
@@ -149,7 +152,7 @@ const sendAlone = async (account: string, method: string, data: Uint8Array, door
     const [key, head] = await Promise.all([doors.activeKey(account), doors.head()]);
     // (The claim's checker is the one the record holds beside the key. A record that gave none: nothing is signed.)
     const checker = storedChecker(key.checker);
-    if (checker === undefined || !/^(?:[0-9a-f]{2})+$/.test(key.der)) throw new Error(failure("host", "the account's key could not be read"));
+    if (checker === undefined || !isBytes(key.der) || key.der.length === 0) throw new Error(failure("host", "the account's key could not be read"));
     // (A budget of 0 with a claim is refused by every node: where the chain's limit gives none, nothing is signed.)
     const claimBudget = signatureBudget(head.claimGasLimit, head.claimGasSetup, 1);
     if (claimBudget === null) throw new Error(failure("host", `${limitDoesNotCover(1)}: nothing was signed`));
@@ -157,13 +160,19 @@ const sendAlone = async (account: string, method: string, data: Uint8Array, door
         // (The three names this file holds itself, numbered once, here: ./transaction.ts `numbered`, `sentBy`.)
         sentBy(account, [numbered({ service: KEY_ROOTS, method, data })]),
         { expiration: head.headTime + BigInt(HASH_SIGN_AHEAD_SECONDS), flags: 0, refBlockIndex: head.refBlockIndex, claimBudget },
-        [{ verifier: checker, data: fromHex(key.der) }],
+        [{ verifier: checker, data: key.der }],
     );
     const { signedHash } = await whatAKeySigns(transaction, head);
-    const signed = await doors.vault({ op: "ks/sign", digest: toHex(signedHash), publicKey: key.der });
-    const signature = signed.ok ? (signed.value as { signature?: unknown } | undefined)?.signature : undefined;
-    if (typeof signature !== "string" || !/^[0-9a-f]{128}$/.test(signature)) return false;
-    await doors.push(packSignedTransaction(transaction, [fromHex(signature)]));
+    // (The digest and the key are held here as bytes and are handed on as bytes: no text is made of them.)
+    const signed = await doors.sign({ op: "ks/sign", digest: signedHash, publicKey: key.der });
+    let signature: Uint8Array;
+    try {
+        // (Exactly 64 bytes, read by what the value is: text, or another size, is no signature and is not made one.)
+        signature = bytesExactly(signed.ok ? (signed.value as { signature?: unknown } | null | undefined)?.signature : undefined, 64, "the signature");
+    } catch {
+        return false;
+    }
+    await doors.push(packSignedTransaction(transaction, [signature]));
     return true;
 };
 

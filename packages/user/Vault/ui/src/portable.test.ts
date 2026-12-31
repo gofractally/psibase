@@ -11,6 +11,7 @@ import { portableWrapKey, serviceSecret, settingsKey, stateKey } from "./derive"
 import { rootFrom, vaultSecretOf, vaultWrapKey } from "./passkey/account-keys";
 import { accountNumber } from "./derive";
 import { openVault } from "./vault.testkit";
+import { overWire } from "./wire.testkit";
 
 const CHAIN = new Uint8Array(32).fill(7);
 
@@ -202,8 +203,10 @@ describe("an app's data is sealed and opened in the vault, and no key is handed 
         vi.stubGlobal("window", w);
         answer = (await import("./answer")).answer;
     });
-    const seal = async (account: string, app: string, name: string, data: string, as = "host") => ((await answer(as, account, { op: "ks/seal", account, app, name, data: hex(data) } as never)) as { sealed: string }).sealed;
-    const unseal = async (account: string, app: string, name: string, sealed: string, as = "host") => text(((await answer(as, account, { op: "ks/open", account, app, name, sealed } as never)) as { data: string }).data);
+    /** (The message carries the data and the sealed block as bytes; what is written and compared here is their hex: wire.testkit.ts.) */
+    const ks = <T>(as: string, account: string, request: Record<string, unknown>) => overWire<T>((sent) => answer(as, account, sent as never))(request);
+    const seal = async (account: string, app: string, name: string, data: string, as = "host") => (await ks<{ sealed: string }>(as, account, { op: "ks/seal", account, app, name, data: hex(data) })).sealed;
+    const unseal = async (account: string, app: string, name: string, sealed: string, as = "host") => text((await ks<{ data: string }>(as, account, { op: "ks/open", account, app, name, sealed })).data);
 
     it("what is sealed opens again, says nothing of itself, and is sealed anew each time", async () => {
         browser().use();
@@ -268,6 +271,6 @@ describe("an app's data is sealed and opened in the vault, and no key is handed 
         await expect(seal("alice", "home", "../x", "light")).rejects.toThrow(/not a name/);
         await expect(seal("alice", "Not An App", "preferences", "light")).rejects.toThrow();
         const big = "00".repeat(session.MAX_SEAL + 1);
-        await expect(answer("host", "alice", { op: "ks/seal", account: "alice", app: "home", name: "preferences", data: big } as never)).rejects.toThrow(/more than is sealed at once/);
+        await expect(ks("host", "alice", { op: "ks/seal", account: "alice", app: "home", name: "preferences", data: big })).rejects.toThrow(/more than is sealed at once/);
     });
 });

@@ -18,6 +18,7 @@
 //
 // This file imports nothing of the browser: `preferencesIn` is pure, and `readPreferences` is given its doors.
 
+import { bytesOfAnySize } from "../../../../Vault/ui/src/keystore-wire";
 import { DOCK_APP } from "./origin";
 
 /** The dock's settings file's name (Home ui/src/main.ts `takeSettings`; common-lib `settingsPath`). */
@@ -46,17 +47,31 @@ export const preferencesIn = (text: string): Record<string, unknown> | undefined
 };
 
 export type PreferenceDoors = {
-    /** The file's bytes (hex) from the account's files; null: there is none; undefined: it could not be fetched. */
-    file(account: string, path: string, most: number): Promise<string | null | undefined>;
-    /** The vault's frame opens the dock's data of `account`: the bytes (hex), or undefined (locked, not the account's, changed). */
-    open(account: string, app: string, name: string, sealed: string): Promise<string | undefined>;
+    /** The file's bytes from the account's files; null: there is none; undefined: it could not be fetched. */
+    file(account: string, path: string, most: number): Promise<Uint8Array | null | undefined>;
+    /** The vault's frame opens the dock's data of `account`: the bytes, or undefined (locked, not the account's, changed). */
+    open(account: string, app: string, name: string, sealed: Uint8Array): Promise<Uint8Array | undefined>;
 };
 
-const textOfHex = (hex: string) => {
-    const bytes = new Uint8Array(hex.length / 2);
-    for (let i = 0; i < bytes.length; ++i) bytes[i] = parseInt(hex.slice(2 * i, 2 * i + 2), 16);
-    return new TextDecoder().decode(bytes);
-};
+/** The vault's frame, asked as Supervisor's own `host` (../vault-client.ts `vaultRequest`). */
+type VaultOpens = (request: { op: "ks/open"; account: string; app: string; name: string; sealed: Uint8Array }) => Promise<{ ok: boolean; value?: unknown }>;
+
+/**
+ * `PreferenceDoors.open` over the vault's frame. THE FILE'S BYTES ARE HANDED AS BYTES AND THE OPENED DATA IS READ AS
+ * BYTES, by what it is (the answer's array is of the window that heard it): this reader holds bytes, and no text is
+ * made of them on the way. A refusal, or an answer whose data is not bytes: undefined, and nothing is learnt from it.
+ */
+export const openedByVault =
+    (ask: VaultOpens): PreferenceDoors["open"] =>
+    async (account, app, name, sealed) => {
+        const said = await ask({ op: "ks/open", account, app, name, sealed });
+        if (!said.ok) return undefined;
+        try {
+            return bytesOfAnySize((said.value as { data?: unknown } | null | undefined)?.data, "the data");
+        } catch {
+            return undefined;
+        }
+    };
 
 /** `account`'s preferences as its files keep them. `{}`: it keeps none (no file yet). Undefined: not to be had now. */
 export const readPreferences = async (account: string, doors: PreferenceDoors): Promise<Record<string, unknown> | undefined> => {
@@ -64,5 +79,5 @@ export const readPreferences = async (account: string, doors: PreferenceDoors): 
     if (sealed === null) return {};
     if (sealed === undefined) return undefined;
     const opened = await doors.open(account, DOCK_APP, PREFERENCES_NAME, sealed);
-    return opened === undefined ? undefined : preferencesIn(textOfHex(opened));
+    return opened === undefined ? undefined : preferencesIn(new TextDecoder().decode(opened));
 };

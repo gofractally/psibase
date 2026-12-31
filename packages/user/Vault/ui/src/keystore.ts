@@ -46,6 +46,7 @@ import { believed } from "./enter/believed";
 import { dropPending, pendingRequest, requestForNoKey } from "./enter/request";
 import { isStatement } from "./enter/statement";
 import { type PrivateKey, idOfPrivate, idOfPublic, parsePkcs8, pemBody, signDigest } from "./keystore-codec";
+import { type BytesField, KS_FIELDS, WireRefusal, bytesAs, childOf } from "./keystore-wire";
 import { MAX_LABEL, childPublic, isLabel } from "./app-keys";
 import { readOwnLogin } from "./passkey/own-login";
 import { KeyRootError, MAX_CONTEXT, appNumber, appPublic, decodeXpub } from "./key-roots";
@@ -594,9 +595,16 @@ export const signWithKept = async (
     }
 };
 
-/** What the Supervisor's `host` service asks of the key store. */
+/**
+ * What the Supervisor's `host` service asks of the key store.
+ *
+ * BYTES TRAVEL AS BYTES: a digest, a public key, a signature, a sealed block, each is a Uint8Array in the request
+ * and in the answer, and the number of a child key is a bigint. Which members those are, and of which sizes, is the
+ * table of keystore-wire.ts (`KS_FIELDS`); they are read by its reader, which REFUSES text where bytes belong and
+ * converts nothing. Text by nature stays text: names, labels, a PEM key, the signed statement.
+ */
 export type KeyStoreOp =
-    | { op: "ks/sign"; digest: string; publicKey: string; transient?: string }
+    | { op: "ks/sign"; digest: Uint8Array; publicKey: Uint8Array; transient?: string }
     /**
      * Which accounts' keys the vault's own page placed HERE for `app`, under
      * an app's pages in a browser that keeps this origin's storage apart
@@ -631,7 +639,7 @@ export type KeyStoreOp =
     | { op: "ks/entered"; app: string; statement: string }
     /**
      * AN APP'S DATA, SEALED AND OPENED HERE (session.ts, "an app's data,
-     * sealed"): `data` in, the sealed bytes out, and back (hex both ways).
+     * sealed"): `data` in, the sealed bytes out, and back (bytes both ways).
      * The key is `app`'s own for `account` and never leaves this origin;
      * what is sealed is bound to the account, the app and `name`. WHICH APP
      * is the caller's word, and the caller is Supervisor's `host` alone
@@ -641,8 +649,8 @@ export type KeyStoreOp =
      * request that names another app is refused. Neither asks the person
      * anything: a vault that is locked answers `locked`.
      */
-    | { op: "ks/seal"; account: string; app: string; name: string; data: string }
-    | { op: "ks/open"; account: string; app: string; name: string; sealed: string }
+    | { op: "ks/seal"; account: string; app: string; name: string; data: Uint8Array }
+    | { op: "ks/open"; account: string; app: string; name: string; sealed: Uint8Array }
     /**
      * A NEW ACCOUNT ARRIVES AT `app` from the vault's own page (gofractally/
      * psibase#2390): the page signed the account's sign-in for the app with
@@ -657,7 +665,7 @@ export type KeyStoreOp =
     /**
      * THE ACCOUNT'S KEY ROOTS AND ITS KEY IN AN APP (key-roots.ts; README, "Key roots"). NOTHING HERE ANSWERS A
      * PRIVATE KEY, of a root or of an app: the answers are public keys, a KDF's output for one sealed box, and
-     * signatures. Hex throughout. WHICH APP is the caller's word and the caller is Supervisor's `host` alone
+     * signatures. Bytes throughout. WHICH APP is the caller's word and the caller is Supervisor's `host` alone
      * (answer.ts): it names the app of the plugin that asked, as it loaded it, never from what a plugin says.
      * Nobody is asked anything: a locked vault answers `locked`; one whose passkey has not been used here since
      * the vault secret came from it, `locked` with `passkey: true`.
@@ -678,8 +686,8 @@ export type KeyStoreOp =
      * another (a second passkey), `expected-public-key-mismatch`. At most 256 items a call.
      */
     | { op: "ks/roots"; account: string }
-    | { op: "ks/app-public"; account: string; app: string; roots: { enc: string; sig: string } | null }
-    | { op: "ks/app-decap"; account: string; app: string; expected?: string; key?: KeyRefSaid; items: { eph: string; context: string }[] }
+    | { op: "ks/app-public"; account: string; app: string; roots: { enc: Uint8Array; sig: Uint8Array } | null }
+    | { op: "ks/app-decap"; account: string; app: string; expected?: Uint8Array; key?: KeyRefSaid; items: { eph: Uint8Array; context: Uint8Array }[] }
     /**
      * EACH APP'S KEYS FROM ITS OWN EXTENSION OF THE MASTER (app-keys.ts; packages/user/KeyRoots/APP-KEYS-DESIGN.md).
      * As above: the caller is Supervisor's `host` alone and names the app by its own stamp; nothing answered is a
@@ -694,21 +702,21 @@ export type KeyStoreOp =
      */
     | { op: "ks/account-keys"; account: string }
     /**
-     * THE ASK (ask.ts; the design's 6C), hex throughout. `ks/key-ask`: the 49 bytes to put beside a message to `to`
+     * THE ASK (ask.ts; the design's 6C), bytes throughout. `ks/key-ask`: the 49 bytes to put beside a message to `to`
      * in `app` (`firstContact`: `to`'s row, as the host read it; `nonce`: 16 fresh random bytes of the host's).
      * `ks/key-answer`: the vault's own key in `app` under `enc`, of `kind` (1 plain, 2 extended), sealed for the one
      * who asked: to put beside the person's own reply. `ks/key-answer-open`: what `from`'s answer says, or
      * `opened: false`. Every value in and out is public; nothing of the caller's is sealed or signed.
      */
-    | { op: "ks/key-ask"; account: string; to: string; firstContact: string; app: string; nonce: string }
-    | { op: "ks/key-answer"; account: string; app: string; kind: number; ask: string }
-    | { op: "ks/key-answer-open"; account: string; from: string; firstContact: string; app: string; answer: string }
+    | { op: "ks/key-ask"; account: string; to: string; firstContact: Uint8Array; app: string; nonce: Uint8Array }
+    | { op: "ks/key-answer"; account: string; app: string; kind: number; ask: Uint8Array }
+    | { op: "ks/key-answer-open"; account: string; from: string; firstContact: Uint8Array; app: string; answer: Uint8Array }
     | { op: "ks/app-pub"; account: string; app: string; label: string }
     | { op: "ks/app-xpub"; account: string; app: string; label: string }
-    | { op: "ks/child-public"; xpub: string; child: string }
-    | { op: "ks/app-sign"; account: string; app: string; expected?: string; items: { digest: string; context: string }[] }
+    | { op: "ks/child-public"; xpub: Uint8Array; child: bigint }
+    | { op: "ks/app-sign"; account: string; app: string; expected?: Uint8Array; items: { digest: Uint8Array; context: Uint8Array }[] }
     /** Safety: the key that opens and seals is the account's in `app` for `hash` alone, so no other app and no other bytes read what a module sealed (README, "Sealed runs"). */
-    | { op: "ks/sealed-run"; account: string; app: string; hash: string; module?: Uint8Array; libraries?: Uint8Array[]; method: string; records: string[]; args: string }
+    | { op: "ks/sealed-run"; account: string; app: string; hash: Uint8Array; module?: Uint8Array; libraries?: Uint8Array[]; method: string; records: Uint8Array[]; args: Uint8Array }
     /** A key the caller holds, to be kept from now on. */
     /**
      * The app was logged out under whose pages this frame is: the grants kept there that carry the vault secret are
@@ -718,10 +726,23 @@ export type KeyStoreOp =
      */
     | { op: "ks/left"; app: string; account?: string }
     | { op: "ks/import"; privateKey: string }
-    | { op: "ks/delete"; publicKey: string };
+    | { op: "ks/delete"; publicKey: Uint8Array };
 
-/** A key of the account's in an app, as a request names it: `child` is a decimal number. */
-export type KeyRefSaid = { kind: "plain"; label: string } | { kind: "child"; label: string; child: string } | { kind: "first-contact" };
+/** A key of the account's in an app, as a request names it: `child` is a number from 1 to 2^64 - 1, a bigint. */
+export type KeyRefSaid = { kind: "plain"; label: string } | { kind: "child"; label: string; child: bigint } | { kind: "first-contact" };
+
+/** Every member the table of keystore-wire.ts names in a request is a member of that request here: a name written wrongly there does not compile. */
+type FieldsFit = {
+    [Op in keyof typeof KS_FIELDS]: Op extends KeyStoreOp["op"]
+        ? (typeof KS_FIELDS)[Op] extends { request: infer R }
+            ? keyof R extends keyof Extract<KeyStoreOp, { op: Op }>
+                ? true
+                : `${Op}: the table names a member this request does not have`
+            : true
+        : `${Op}: the table names an operation the key store does not have`;
+};
+type MustBeTrue<T extends true> = T;
+export type KeyStoreFieldsFit = MustBeTrue<FieldsFit[keyof FieldsFit]>;
 
 /** The settings key comes from the passkey, and this vault has not been opened with it since that was so. */
 const noPortable = (account: string) =>
@@ -815,13 +836,24 @@ const vaultForRoots = async (account: string, direct: boolean, epochs: Epochs): 
     return v;
 };
 
-const HEX = /^(?:[0-9a-f]{2})*$/;
-const bytesOf = (value: unknown, length: number | undefined, what: string): Uint8Array => {
-    if (typeof value !== "string" || !HEX.test(value) || (length !== undefined && value.length !== 2 * length)) throw new VaultError("invalid-input", `${what} is not ${length ?? "some"} bytes of hex`);
-    return hexToBytes(value);
+/** The table of keystore-wire.ts: which member of which request is bytes, and of which sizes. */
+const F = KS_FIELDS;
+/** What keystore-wire.ts refuses of a request (text where bytes belong, another size) is the caller's input, said as that. */
+const strictly = <T>(read: () => T): T => {
+    try {
+        return read();
+    } catch (e) {
+        throw e instanceof WireRefusal ? new VaultError("invalid-input", e.message) : e;
+    }
 };
-const contextOf = (value: unknown): Uint8Array => {
-    const context = bytesOf(value, undefined, "a context");
+/**
+ * A member that is bytes, AS BYTES: a new array of exactly its size, held to the size the table says. Text is
+ * refused in words and never converted (no hex is read at this door); so is an ArrayBuffer, and whatever else is no
+ * Uint8Array.
+ */
+const bytesOf = (field: BytesField, value: unknown): Uint8Array => strictly(() => bytesAs(field, value));
+const contextOf = (field: BytesField, value: unknown): Uint8Array => {
+    const context = bytesOf(field, value);
     if (context.length > MAX_CONTEXT) throw new VaultError("invalid-input", `a context is at most ${MAX_CONTEXT} bytes`);
     return context;
 };
@@ -842,11 +874,8 @@ const labelOf = (value: unknown): string => {
     if (!isLabel(value)) throw new VaultError("invalid-input", `a label is 1 to ${MAX_LABEL} of a-z, 0-9, '.', '_' and '-', and starts with a letter or a digit`);
     return value;
 };
-/** A child's selector: a decimal number from 1 to 2^64 - 1. */
-const selectorOf = (value: unknown): bigint => {
-    if (typeof value !== "string" || !/^[1-9][0-9]{0,19}$/.test(value) || BigInt(value) >= 1n << 64n) throw new VaultError("invalid-input", "a child is a number from 1 to 2^64 - 1, in decimal");
-    return BigInt(value);
-};
+/** A child's selector: a number from 1 to 2^64 - 1, as a bigint. Its decimal text and a plain number are refused in words. */
+const selectorOf = (value: unknown): bigint => strictly(() => childOf(value));
 const keyRefOf = (value: unknown): AppKeyRef => {
     if (value === undefined) return { kind: "root" };
     const said = (value ?? {}) as Record<string, unknown>;
@@ -874,12 +903,12 @@ export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Prom
     // (Under an app's pages: whatever is kept here and no longer stands goes now, whatever is asked.)
     if (!direct) await dropFallen(epochs);
     switch (request.op) {
-        case "ks/sign":
-            return {
-                signature: bytesToHex(
-                    await signWithKept(hexToBytes(request.publicKey), hexToBytes(request.digest), request.transient, direct ? undefined : epochs),
-                ),
-            };
+        case "ks/sign": {
+            // (Read and held to their sizes before any key is looked up.)
+            const digest = bytesOf(F["ks/sign"].request.digest, request.digest);
+            const publicKey = bytesOf(F["ks/sign"].request.publicKey, request.publicKey);
+            return { signature: await signWithKept(publicKey, digest, request.transient, direct ? undefined : epochs) };
+        }
         case "ks/held": {
             if (direct) return { partition: false, accounts: [], at: 0 };
             const held = await heldFor(String(request.app), epochs);
@@ -928,10 +957,12 @@ export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Prom
         case "ks/open": {
             const account = String(request.account);
             const app = appOf(request.app);
+            // (Read before the vault is opened. How much: session.ts `sealBytes` and `openBytes` hold it.)
+            const bytes = request.op === "ks/seal" ? bytesOf(F["ks/seal"].request.data, request.data) : bytesOf(F["ks/open"].request.sealed, request.sealed);
             const key = await appKey(account, app, direct, epochs);
             try {
-                if (request.op === "ks/seal") return { sealed: bytesToHex(await sealBytes(key, account, app, request.name, hexToBytes(String(request.data)))) };
-                return { data: bytesToHex(await openBytes(key, account, app, request.name, hexToBytes(String(request.sealed)))) };
+                if (request.op === "ks/seal") return { sealed: await sealBytes(key, account, app, request.name, bytes) };
+                return { data: await openBytes(key, account, app, request.name, bytes) };
             } catch (e) {
                 throw e instanceof VaultError ? e : new VaultError("invalid-input", e instanceof Error ? e.message : "not sealed data");
             } finally {
@@ -943,19 +974,20 @@ export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Prom
             const v = await vaultForRoots(account, direct, epochs);
             const roots = await rootsOf(account, v).finally(() => v.fill(0));
             if (!roots) throw noPortable(account);
-            return { enc: bytesToHex(roots.enc), sig: bytesToHex(roots.sig) };
+            return { enc: roots.enc, sig: roots.sig };
         }
         case "ks/app-public": {
             appOf(request.app);
             if (accountNumber(String(request.account)) === 0n) throw new VaultError("invalid-input", "the account is not named");
             // The directory's "no roots". NOTHING ELSE IS A ROOT: not the account's signing key, not a key of the caller's.
             if (request.roots === null || request.roots === undefined) throw new VaultError("no-roots", `${String(request.account)} has published no key roots: nothing can be sealed to it`, { account: String(request.account) });
+            // (Both read as bytes of their size before either is used.)
+            const fields = F["ks/app-public"].request.roots.of;
+            const enc = bytesOf(fields.enc, request.roots.enc);
+            const sig = bytesOf(fields.sig, request.roots.sig);
             try {
                 const app = appNumber(request.app);
-                return {
-                    enc: bytesToHex(appPublic(decodeXpub(bytesOf(request.roots.enc, 65, "a root")), app)),
-                    sig: bytesToHex(appPublic(decodeXpub(bytesOf(request.roots.sig, 65, "a root")), app)),
-                };
+                return { enc: appPublic(decodeXpub(enc), app), sig: appPublic(decodeXpub(sig), app) };
             } catch (e) {
                 return asVault(e);
             }
@@ -964,16 +996,18 @@ export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Prom
         case "ks/app-sign": {
             const account = String(request.account);
             const app = appOf(request.app);
-            const expected = request.expected === undefined ? undefined : bytesOf(request.expected, 33, "the expected key");
+            const expected = request.expected === undefined ? undefined : bytesOf(F[request.op].request.expected, request.expected);
             // (Read and bounded before the vault is opened.)
-            const decap = request.op === "ks/app-decap" ? itemsOf(request.items, (item) => ({ eph: bytesOf(item.eph, 33, "a one-time key"), context: contextOf(item.context) })) : undefined;
-            const sign = request.op === "ks/app-sign" ? itemsOf(request.items, (item) => ({ digest: bytesOf(item.digest, 32, "a digest"), context: contextOf(item.context) })) : undefined;
+            const box = F["ks/app-decap"].request.items.of.of;
+            const signed = F["ks/app-sign"].request.items.of.of;
+            const decap = request.op === "ks/app-decap" ? itemsOf(request.items, (item) => ({ eph: bytesOf(box.eph, item.eph), context: contextOf(box.context, item.context) })) : undefined;
+            const sign = request.op === "ks/app-sign" ? itemsOf(request.items, (item) => ({ digest: bytesOf(signed.digest, item.digest), context: contextOf(signed.context, item.context) })) : undefined;
             const key = decap ? keyRefOf(request.op === "ks/app-decap" ? request.key : undefined) : undefined;
             const v = await vaultForRoots(account, direct, epochs);
             try {
                 const out = decap ? await appDecap(account, app, v, decap, expected, key) : await appSign(account, app, v, sign!, expected);
                 if (!out) throw noPortable(account);
-                return decap ? { secrets: out.map(bytesToHex) } : { signatures: out.map(bytesToHex) };
+                return decap ? { secrets: out } : { signatures: out };
             } catch (e) {
                 return asVault(e);
             } finally {
@@ -1003,7 +1037,7 @@ export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Prom
             const v = await vaultForRoots(account, direct, epochs);
             const keys = await accountKeysOf(account, v).finally(() => v.fill(0));
             if (!keys) throw noPortable(account);
-            return { firstContact: bytesToHex(keys.firstContact) };
+            return { firstContact: keys.firstContact };
         }
         case "ks/key-ask":
         case "ks/key-answer":
@@ -1013,27 +1047,27 @@ export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Prom
             // (Read and bounded before the vault is opened.)
             const other = request.op === "ks/key-ask" ? request.to : request.op === "ks/key-answer-open" ? request.from : undefined;
             if (request.op !== "ks/key-answer" && (typeof other !== "string" || accountNumber(other) === 0n)) throw new VaultError("invalid-input", "the other account is not named");
-            const first = request.op === "ks/key-answer" ? undefined : bytesOf(request.firstContact, 65, "a first-contact key");
-            const nonce = request.op === "ks/key-ask" ? bytesOf(request.nonce, 16, "an ask's random bytes") : undefined;
-            const asked = request.op === "ks/key-answer" ? bytesOf(request.ask, 49, "an ask") : undefined;
+            const first = request.op === "ks/key-answer" ? undefined : bytesOf(F[request.op].request.firstContact, request.firstContact);
+            const nonce = request.op === "ks/key-ask" ? bytesOf(F["ks/key-ask"].request.nonce, request.nonce) : undefined;
+            const asked = request.op === "ks/key-answer" ? bytesOf(F["ks/key-answer"].request.ask, request.ask) : undefined;
             if (request.op === "ks/key-answer" && request.kind !== 1 && request.kind !== 2) throw new VaultError("invalid-input", "a key is plain (1) or extended (2)");
-            const answered = request.op === "ks/key-answer-open" ? bytesOf(request.answer, undefined, "an answer") : undefined;
-            if (answered && answered.length !== 66 && answered.length !== 98) throw new VaultError("invalid-input", "an answer is 66 or 98 bytes");
+            // (66 or 98 bytes: the table says so, and the reader holds it.)
+            const answered = request.op === "ks/key-answer-open" ? bytesOf(F["ks/key-answer-open"].request.answer, request.answer) : undefined;
             const v = await vaultForRoots(account, direct, epochs);
             try {
                 if (request.op === "ks/key-ask") {
                     const out = await keyAskOf(account, v, other as string, first!, app, nonce!);
                     if (!out) throw noPortable(account);
-                    return { ask: bytesToHex(out) };
+                    return { ask: out };
                 }
                 if (request.op === "ks/key-answer") {
                     const out = await keyAnswerOf(account, v, app, request.kind as 1 | 2, asked!);
                     if (!out) throw noPortable(account);
-                    return { answer: bytesToHex(out) };
+                    return { answer: out };
                 }
                 const out = await keyAnswerOpenedOf(account, v, other as string, first!, app, answered!);
                 if (out === undefined) throw noPortable(account);
-                return out ? { opened: true, kind: out.kind, key: bytesToHex(out.key) } : { opened: false };
+                return out ? { opened: true, kind: out.kind, key: out.key } : { opened: false };
             } catch (e) {
                 return asVault(e);
             } finally {
@@ -1050,23 +1084,27 @@ export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Prom
             try {
                 const out = request.op === "ks/app-pub" ? await appPubOf(account, app, v, label) : await appXpubOf(account, app, v, label);
                 if (!out) throw noPortable(account);
-                return { key: bytesToHex(out) };
+                return { key: out };
             } catch (e) {
                 return asVault(e);
             } finally {
                 v.fill(0);
             }
         }
-        case "ks/child-public":
+        case "ks/child-public": {
+            // (Both read before either is used.)
+            const xpub = bytesOf(F["ks/child-public"].request.xpub, request.xpub);
+            const child = selectorOf(request.child);
             try {
-                return { key: bytesToHex(childPublic(decodeXpub(bytesOf(request.xpub, 65, "an extended public key")), selectorOf(request.child))) };
+                return { key: childPublic(decodeXpub(xpub), child) };
             } catch (e) {
                 return asVault(e);
             }
+        }
         case "ks/import":
             return { publicKey: await keepGivenKey(request.privateKey) };
         case "ks/delete":
-            await forgetKey(hexToBytes(request.publicKey));
+            await forgetKey(bytesOf(F["ks/delete"].request.publicKey, request.publicKey));
             return {};
         default:
             throw new VaultError("invalid-input", "unknown operation");
