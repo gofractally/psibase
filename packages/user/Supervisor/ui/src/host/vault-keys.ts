@@ -15,7 +15,13 @@
 // And one rule more, which host.ts keeps: ONLY INSIDE A CALL THE APP'S OWN PAGE BEGAN. A key under an app's
 // sub-seed can hold value outside this network (bitcoin); nothing is signed with one because another app's page
 // called the plugin, or because a message arrived.
+//
+// BYTES: what is signed and a tweak are made bytes of the call's arguments at once (./call-bytes.ts) and cross to
+// the vault's frame as bytes; the extended key and the signatures come back as bytes and are made hex only where the
+// call is answered.
+import { bytesExactly } from "../../../../Vault/ui/src/keystore-wire";
 import { OTHER_PASSKEY, VAULT_APART, VAULT_LOCKED, type AppKeySaid } from "./app-keys";
+import { bytesOfCall, hexOfBytes } from "./call-bytes";
 import { failure } from "./failure";
 
 export type VaultKeyMethod = "vault_status" | "vault_xpub" | "vault_sign" | "vault_names" | "vault_ticket";
@@ -23,13 +29,13 @@ export const isVaultKeyMethod = (method: string): method is VaultKeyMethod => ["
 
 /** The one suite these calls use: BIP32 on secp256k1 from a BIP39 phrase (packages/user/Vault/ui/src/derive.ts). */
 const SUITE = "bip39-bip32-k1-v1";
-/** A key as the vault's frame is told it (packages/user/Vault/ui/src/answer.ts `WireRef`). */
-type KeyRef = { seed: string; suite: typeof SUITE; path: number[]; tweak?: string };
-/** What the vault's frame is asked about the app's own keys (answer.ts `OWN_OPS`). */
+/** A key as the vault's frame is told it (packages/user/Vault/ui/src/answer.ts `WireRef`): a tweak is 32 bytes. */
+type KeyRef = { seed: string; suite: typeof SUITE; path: number[]; tweak?: Uint8Array };
+/** What the vault's frame is asked about the app's own keys (answer.ts `OWN_OPS`). What is signed is 32 bytes. */
 export type OwnOp =
     | { op: "status" }
     | { op: "extended-public"; key: KeyRef }
-    | { op: "sign"; items: ({ kind: "ecdsa"; key: KeyRef; digest: string } | { kind: "schnorr"; key: KeyRef; message: string })[] }
+    | { op: "sign"; items: ({ kind: "ecdsa"; key: KeyRef; digest: Uint8Array } | { kind: "schnorr"; key: KeyRef; message: Uint8Array })[] }
     | { op: "list-imported" }
     | { op: "export-ticket" | "import-ticket"; seed: string };
 /** The request for the vault's frame, less the account: the frame that asks says whose it is. */
@@ -45,14 +51,6 @@ const TICKET_KIND = { show: 1, bringIn: 2 } as const;
 /** `vault_state`. */
 const STATE = { none: 0, locked: 1, unlocked: 2, unavailable: 3 } as const;
 
-const HEX = /^(?:[0-9a-f]{2})*$/;
-/** Bytes as a plugin's arguments carry them (hex of either case, or a list of numbers), as lowercase hex; undefined: not bytes. */
-const hexOf = (value: unknown): string | undefined => {
-    if (typeof value === "string") return HEX.test(value.toLowerCase()) ? value.toLowerCase() : undefined;
-    if (Array.isArray(value) && value.every((b) => Number.isInteger(b) && b >= 0 && b <= 255)) return (value as number[]).map((b) => b.toString(16).padStart(2, "0")).join("");
-    return undefined;
-};
-
 const NOT_A_NAME = `a seed's name is 1 to ${MAX_NAME} bytes`;
 const nameOf = (value: unknown): string | undefined => (typeof value === "string" && value.length > 0 && new TextEncoder().encode(value).length <= MAX_NAME ? value : undefined);
 
@@ -63,9 +61,9 @@ const keyRef = (said: unknown, tweaked: boolean): KeyRef | string => {
     if (name === undefined) return NOT_A_NAME;
     if (!Array.isArray(path) || path.length > MAX_VAULT_PATH || !path.every((step) => Number.isInteger(step) && step >= 0 && step <= 0xffffffff))
         return `a path is at most ${MAX_VAULT_PATH} steps, each a number below 2^32`;
-    const add = hexOf(tweak ?? "");
-    if (add === undefined || (add.length !== 0 && (!tweaked || add.length !== 64))) return "a tweak is 32 bytes, for a Schnorr signature only; otherwise empty";
-    return { seed: name, suite: SUITE, path: path as number[], ...(add ? { tweak: add } : {}) };
+    const add = bytesOfCall(tweak ?? "");
+    if (add === undefined || (add.length !== 0 && (!tweaked || add.length !== 32))) return "a tweak is 32 bytes, for a Schnorr signature only; otherwise empty";
+    return { seed: name, suite: SUITE, path: path as number[], ...(add.length ? { tweak: add } : {}) };
 };
 
 /** The request for the vault's frame, or (a string) why the arguments are not one. `app`: the broker's stamp. */
@@ -96,8 +94,8 @@ export const vaultKeyRequest = (method: VaultKeyMethod, app: string, args: unkno
                 if (item?.kind !== SIGN_KIND.ecdsa && item?.kind !== SIGN_KIND.schnorr) return "a signature is ECDSA (0) or Schnorr (1)";
                 const key = keyRef(item.key, item.kind === SIGN_KIND.schnorr);
                 if (typeof key === "string") return key;
-                const digest = hexOf(item.digest);
-                if (digest === undefined || digest.length !== 64) return "what is signed is 32 bytes";
+                const digest = bytesOfCall(item.digest);
+                if (digest === undefined || digest.length !== 32) return "what is signed is 32 bytes";
                 out.push(item.kind === SIGN_KIND.ecdsa ? { kind: "ecdsa", key, digest } : { kind: "schnorr", key, message: digest });
             }
             return own({ op: "sign", items: out });
@@ -106,6 +104,18 @@ export const vaultKeyRequest = (method: VaultKeyMethod, app: string, args: unkno
 };
 
 const notUnderstood = () => new Error(failure("host", "the vault's answer was not understood"));
+/**
+ * A byte member of the vault's answer, of exactly its size, AS THE HEX THE CALL IS ANSWERED WITH. Read by what the
+ * value is (keystore-wire.ts `bytesExactly`): text, or bytes of another size, is not what the call makes, and
+ * nothing is made of it.
+ */
+const hexAnswered = (value: unknown, size: number, what: string): string => {
+    try {
+        return hexOfBytes(bytesExactly(value, size, what));
+    } catch {
+        throw notUnderstood();
+    }
+};
 
 /**
  * What the plugin is answered from what the vault's frame said: exactly what the call makes, of exactly its size,
@@ -123,13 +133,13 @@ export const vaultKeyAnswer = (request: OwnKeyRequest, said: AppKeySaid): unknow
     if (said.ok) {
         switch (inner.op) {
             case "extended-public":
-                // The BIP32 serialization: 78 bytes.
-                if (typeof value.key === "string" && value.key.length === 156 && HEX.test(value.key)) return value.key;
-                throw notUnderstood();
+                // The BIP32 serialization: 78 bytes, answered as their hex (156 letters).
+                return hexAnswered(value.key, 78, "the extended key");
             case "sign": {
+                // One signature an item, each 64 bytes, answered as its hex (128 letters).
                 const out = value.signatures;
-                if (Array.isArray(out) && out.length === inner.items.length && out.every((o) => typeof o === "string" && o.length === 128 && HEX.test(o))) return out as string[];
-                throw notUnderstood();
+                if (!Array.isArray(out) || out.length !== inner.items.length) throw notUnderstood();
+                return out.map((signature) => hexAnswered(signature, 64, "a signature"));
             }
             case "list-imported":
                 if (Array.isArray(value.names) && value.names.every((name) => typeof name === "string")) return value.names as string[];

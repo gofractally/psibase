@@ -16,6 +16,9 @@ const HASH = createHash("sha256").update(MODULE).digest("hex");
 const RECORD = "01" + "ab".repeat(40);
 const SEALED = "01" + "cd".repeat(40);
 const ARGS = "0a0b";
+/** The bytes a hex text stands for, and the hex of bytes: a plugin's call and its answer are hex, the vault's message is bytes. */
+const b = (text: string) => Uint8Array.from(text.match(/../g) ?? [], (byte) => parseInt(byte, 16));
+const hex = (given: Uint8Array) => Array.from(given, (byte) => byte.toString(16).padStart(2, "0")).join("");
 
 const { record, field, bytes, u64 } = psio;
 const UiEventBody = record("UiEventBody", { service: u64, type: u64, data: field(bytes, { max: 2048 }) });
@@ -28,9 +31,9 @@ const siteOf = (account: string) => {
 
 type Vault = (request: SealedRunRequest, holds: Set<string>) => AppKeySaid;
 const runs: Vault = (request, holds) => {
-    if (request.module) holds.add(request.hash);
-    if (!holds.has(request.hash)) return { ok: false, code: "invalid-input", detail: { reason: "module-needed" } };
-    return { ok: true, value: { result: request.args, sealed: request.records.map(() => SEALED) } };
+    if (request.module) holds.add(hex(request.hash));
+    if (!holds.has(hex(request.hash))) return { ok: false, code: "invalid-input", detail: { reason: "module-needed" } };
+    return { ok: true, value: { result: request.args, sealed: request.records.map(() => b(SEALED)) } };
 };
 
 const made = (vault: Vault = runs, how: { user?: string; told?: string; door?: boolean; site?: Record<string, Uint8Array | Error>; fetches?: boolean } = {}) => {
@@ -99,7 +102,7 @@ describe("the host call `sealed_run`", () => {
             ["app", "args", "hash", "method", "op", "records"],
             ["app", "args", "hash", "method", "module", "op", "records"],
         ]);
-        expect(h.asked[1]).toEqual({ op: "ks/sealed-run", app: "notes", hash: HASH, module: MODULE, method: "sum", records: [RECORD], args: ARGS });
+        expect(h.asked[1]).toEqual({ op: "ks/sealed-run", app: "notes", hash: b(HASH), module: MODULE, method: "sum", records: [b(RECORD)], args: b(ARGS) });
     });
 
     it("takes the app from the broker's stamp, not from the name of the module that asked", async () => {
@@ -109,23 +112,24 @@ describe("the host call `sealed_run`", () => {
         expect(h.asked.map((request) => request.app)).toEqual(["notes", "notes"]);
     });
 
-    it("names the module to the vault by the SHA-256 of the bytes it fetched, and sends the bytes only when the vault asks for them", async () => {
+    it("names the module to the vault by the SHA-256 of the bytes it fetched, 32 bytes, and sends the module's bytes only when the vault asks for them", async () => {
         const h = made();
         await h.ask("notes", SUM);
         await h.ask("notes", SUM);
         expect(h.asked.map((request) => [request.hash, request.module !== undefined])).toEqual([
-            [HASH, false],
-            [HASH, true],
-            [HASH, false],
+            [b(HASH), false],
+            [b(HASH), true],
+            [b(HASH), false],
         ]);
         expect(h.fetched).toHaveLength(1);
     });
 
-    it("takes bytes as hex or as numbers, and an empty list of records", async () => {
+    it("takes bytes as hex (of either case) or as numbers, and an empty list of records: the vault is asked with bytes, and the call is answered in hex", async () => {
         const h = made();
         expect(await h.ask("notes", { module: "amounts", method: "put", records: [], args: [10, 11] })).toEqual({ method: "ok", value: { declined: 0, result: ARGS, sealed: [] } });
-        expect(await h.ask("notes", { module: "amounts", method: "put", records: [[1, 171]], args: "0A0B" })).toMatchObject({ value: { result: ARGS } });
-        expect(h.asked.at(-1)).toMatchObject({ records: ["01ab"], args: ARGS });
+        expect(h.asked.at(-1)).toMatchObject({ records: [], args: b(ARGS) });
+        expect(await h.ask("notes", { module: "amounts", method: "put", records: [[1, 171]], args: "0A0B" })).toEqual({ method: "ok", value: { declined: 0, result: ARGS, sealed: [SEALED] } });
+        expect(h.asked.at(-1)).toMatchObject({ records: [b("01ab")], args: b(ARGS) });
     });
 
     it("fetches the app's module again once the app's site changed", async () => {
@@ -141,7 +145,7 @@ describe("the host call `sealed_run`", () => {
         h.inner.siteChanged(10, siteOf("notes"));
         await h.ask("notes", SUM);
         expect(h.fetched).toHaveLength(2);
-        expect(h.asked.at(-1)).toMatchObject({ hash: createHash("sha256").update(next).digest("hex"), module: next });
+        expect(h.asked.at(-1)).toMatchObject({ hash: b(createHash("sha256").update(next).digest("hex")), module: next });
     });
 
     it("says a module's own refusal as an answer, with the module's code", async () => {
@@ -161,7 +165,12 @@ describe("the host call `sealed_run`", () => {
         ["a request the vault calls malformed", { code: "invalid-input" }, "host: the vault refused the request as malformed"],
         ["a vault that could not be asked", { code: "unavailable" }, "host: the vault could not be asked"],
         ["an answer that is not one", { ok: true, value: { result: "zz", sealed: [] } }, "host: the vault's answer was not understood"],
-        ["an answer whose sealed bytes are not bytes", { ok: true, value: { result: "", sealed: [7] } }, "host: the vault's answer was not understood"],
+        ["an answer whose result is the hex of bytes", { ok: true, value: { result: ARGS, sealed: [] } }, "host: the vault's answer was not understood"],
+        ["an answer whose result is a buffer, not an array of bytes", { ok: true, value: { result: b(ARGS).buffer, sealed: [] } }, "host: the vault's answer was not understood"],
+        ["an answer with no result", { ok: true, value: { sealed: [] } }, "host: the vault's answer was not understood"],
+        ["an answer whose sealed bytes are not bytes", { ok: true, value: { result: b(""), sealed: [7] } }, "host: the vault's answer was not understood"],
+        ["an answer whose sealed bytes are the hex of bytes", { ok: true, value: { result: b(ARGS), sealed: [SEALED] } }, "host: the vault's answer was not understood"],
+        ["an answer whose sealed records are no list", { ok: true, value: { result: b(ARGS), sealed: b(SEALED) } }, "host: the vault's answer was not understood"],
     ])("fails for %s, in its own words", async (_what, vaultSays, words) => {
         const h = made(() => ({ ok: false, ...vaultSays }) as AppKeySaid);
         const said = await h.ask("notes", SUM);
@@ -234,7 +243,7 @@ describe("the host call `sealed_run_shared`", () => {
         const h = made(runs, { site: { "tools/prove": MODULE } });
         expect(await h.ask("notes", PROVE, SHARED)).toEqual({ method: "ok", value: { declined: 0, result: ARGS, sealed: [SEALED] } });
         expect(h.fetched).toEqual(["tools/client/sealed/prove.wasm"]);
-        expect(h.asked[1]).toEqual({ op: "ks/sealed-run", app: "notes", hash: HASH, module: MODULE, method: "sum", records: [RECORD], args: ARGS });
+        expect(h.asked[1]).toEqual({ op: "ks/sealed-run", app: "notes", hash: b(HASH), module: MODULE, method: "sum", records: [b(RECORD)], args: b(ARGS) });
         expect(h.asked.map((request) => request.app)).toEqual(["notes", "notes"]);
     });
 
@@ -257,7 +266,7 @@ describe("the host call `sealed_run_shared`", () => {
         expect(h.fetched).toHaveLength(2);
         expect(String((await h.ask("notes", { ...PROVE, hash: OTHER_HASH }, SHARED))?.value)).toContain("is not the build that is named");
         expect(h.fetched).toHaveLength(3);
-        expect(h.asked.map((request) => request.hash)).toEqual([OTHER_HASH, OTHER_HASH, HASH, HASH]);
+        expect(h.asked.map((request) => request.hash)).toEqual([b(OTHER_HASH), b(OTHER_HASH), b(HASH), b(HASH)]);
     });
 
     it("says what is wrong with the package or the hash, and asks nobody", async () => {
@@ -275,7 +284,7 @@ describe("the host call `sealed_run_shared`", () => {
         const h = made(runs, { site: { "notes/prove": MODULE, "tools/prove": OTHER_BUILD } });
         expect(await h.ask("notes", { ...PROVE, hash: OTHER_HASH })).toMatchObject({ method: "ok" });
         expect(h.fetched).toEqual(["notes/client/sealed/prove.wasm"]);
-        expect(h.asked[0].hash).toBe(HASH);
+        expect(h.asked[0].hash).toEqual(b(HASH));
         const refuses = made(() => ({ ok: false, code: "invalid-input", detail: { reason: "not-sealed-here", index: 0 } }), { site: { "tools/prove": MODULE } });
         expect(String((await refuses.ask("notes", PROVE, SHARED))?.value)).toBe("host: sealed_run_shared: record 0 was not sealed by tools's prove for this app and account, or was changed");
         const reads = made(runs, { site: { "tools/prove": MODULE } });
@@ -292,9 +301,9 @@ describe("the libraries a sealed module calls", () => {
     const CURVE = library("range-proof", "curve.v2", 2);
     const lacks = (one: ReturnType<typeof library>, hash = sha(one.bytes)): AppKeySaid => ({ ok: false, code: "invalid-input", detail: { reason: "library-needed", package: one.package, module: one.module, hash } });
     const calling = (libraries: ReturnType<typeof library>[]): Vault => (request, holds) => {
-        if (request.module) holds.add(request.hash);
+        if (request.module) holds.add(hex(request.hash));
         for (const bytes of request.libraries ?? []) holds.add(sha(bytes));
-        if (!holds.has(request.hash)) return { ok: false, code: "invalid-input", detail: { reason: "module-needed" } };
+        if (!holds.has(hex(request.hash))) return { ok: false, code: "invalid-input", detail: { reason: "module-needed" } };
         const lacking = libraries.find((one) => !holds.has(sha(one.bytes)));
         return lacking ? lacks(lacking) : { ok: true, value: { result: request.args, sealed: [] } };
     };
@@ -304,7 +313,7 @@ describe("the libraries a sealed module calls", () => {
         const h = made(calling([PROVER, CURVE]), { site: SITE });
         expect(await h.ask("notes", SUM)).toEqual({ method: "ok", value: { declined: 0, result: ARGS, sealed: [] } });
         expect(h.fetched).toEqual(["notes/client/sealed/amounts.wasm", "tools/client/sealed/prove.wasm", "range-proof/client/sealed/curve.v2.wasm"]);
-        const request = { op: "ks/sealed-run", app: "notes", hash: HASH, method: "sum", records: [RECORD], args: ARGS };
+        const request = { op: "ks/sealed-run", app: "notes", hash: b(HASH), method: "sum", records: [b(RECORD)], args: b(ARGS) };
         expect(h.asked).toEqual([request, { ...request, module: MODULE }, { ...request, libraries: [PROVER.bytes] }, { ...request, libraries: [CURVE.bytes] }]);
         expect(await h.ask("notes", SUM)).toMatchObject({ method: "ok" });
         expect(h.asked).toHaveLength(5);

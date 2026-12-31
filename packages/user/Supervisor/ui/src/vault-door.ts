@@ -1,11 +1,11 @@
 // THE DOOR FOR ANOTHER PROTOCOL'S TEXT on its way to the vault's key store.
 //
 // A `ks/` message carries bytes as bytes and the number of a child key as a number
-// (packages/user/Vault/ui/src/keystore-wire.ts). Supervisor's own code that holds bytes hands them to `vaultRequest`
-// as they are. A request written in another protocol's text (a plugin's arguments, a page's `seal` / `unseal`, a
-// key the vault's answer is compared with as the chain gave it, in hex) is turned ONCE, here: its hex into bytes
-// and its decimal number into a number before it is sent, and the answer's bytes into hex for whoever reads the
-// answer in that protocol. Nothing else in this origin converts a member of a `ks/` message.
+// (packages/user/Vault/ui/src/keystore-wire.ts). Supervisor's own code holds bytes and hands them to `vaultRequest`
+// as they are: the host makes bytes of a plugin's call where the call arrives (host/call-bytes.ts) and reads the
+// answer's bytes as bytes. THIS DOOR SERVES A PAGE'S REQUEST AND NOTHING ELSE (a page's `seal` / `unseal`, whose
+// protocol hands its data as hex): it is turned ONCE, here, its hex into bytes before it is sent, and the answer's
+// bytes into hex for the page.
 //
 // TEXT THAT IS NOT THAT PROTOCOL'S IS REFUSED HERE AND NOTHING IS SENT: the caller is answered as the vault answers
 // a request it cannot read, `invalid-input`, with the refusal's own words, which name the member and never repeat
@@ -30,7 +30,7 @@ export const askInText = async (send: (message: Record<string, unknown>) => Prom
         return { ok: false, code: e.code, message: e.message };
     }
     const answer = await send(message);
-    return answer.ok ? { ...answer, value: fromWire(request.op, answer.value) } : answer;
+    return answer.ok ? { ...answer, value: fromWire(request, answer.value) } : answer;
 };
 
 /** The same, asked of the vault's frame as Supervisor's own `host`. */

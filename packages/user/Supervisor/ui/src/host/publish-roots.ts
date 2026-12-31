@@ -72,8 +72,8 @@ export type RootsDoors = {
     chain: string;
     /**
      * The vault's frame beside this one, asked as Supervisor's own `host` FOR THE ACCOUNT'S PUBLIC KEYS AS IT MAKES
-     * THEM NOW, to be compared with the chain's: the keys of its answer are hex, as the chain's are (../vault-door.ts
-     * turns the answer's bytes).
+     * THEM NOW, to be compared with the chain's: the keys of its answer are bytes, as the vault answered them
+     * (../vault-client.ts), and the chain's hex is made bytes where it is read.
      */
     vault(request: { op: "ks/account-keys"; account: string } | { op: "ks/roots"; account: string } | { op: "ks/app-pub" | "ks/app-xpub"; account: string; app: string; label: string }): Promise<AppKeySaid>;
     /**
@@ -141,7 +141,8 @@ export const rootsWhose = (sessionApp: string, channel: { app: string; shell?: s
  * ONE TRANSACTION OF ONE ACTION of `key-roots`, sent by `account` alone: what THE PERSON'S PRESS in the dock's panel
  * asked for, and nothing else calls this. Hash mode (signed by the vault and sent at once). False: the vault did not
  * sign (it keeps no key for the one the chain has), and nothing was sent. Throws where the chain could not be read or
- * refused the transaction.
+ * refused the transaction, and where the vault answered what is no signature (its answer was not understood, and
+ * nothing was sent).
  *
  * THE ORDER (doc/consensus/claims.md, section 8): the press came first; the chain's head is read here, once; the
  * transaction is built for it (the block its header names, 8 seconds of life from the head's time, the budget for
@@ -165,12 +166,16 @@ const sendAlone = async (account: string, method: string, data: Uint8Array, door
     const { signedHash } = await whatAKeySigns(transaction, head);
     // (The digest and the key are held here as bytes and are handed on as bytes: no text is made of them.)
     const signed = await doors.sign({ op: "ks/sign", digest: signedHash, publicKey: key.der });
+    // THE VAULT DID NOT SIGN: the caller says so, in its own words and under its own code.
+    if (!signed.ok) return false;
     let signature: Uint8Array;
     try {
         // (Exactly 64 bytes, read by what the value is: text, or another size, is no signature and is not made one.)
-        signature = bytesExactly(signed.ok ? (signed.value as { signature?: unknown } | null | undefined)?.signature : undefined, 64, "the signature");
-    } catch {
-        return false;
+        signature = bytesExactly((signed.value as { signature?: unknown } | null | undefined)?.signature, 64, "the signature");
+    } catch (e) {
+        // THE VAULT ANSWERED, AND WHAT IT ANSWERED IS NO SIGNATURE: another failure than a vault that did not sign
+        // (no passkey mends it), said as the other roads that have the vault sign say it (../supervisor.ts).
+        throw new Error(failure("host", `the vault's answer was not understood (${(e as Error).message}): nothing was sent. Load the page again.`));
     }
     await doors.push(packSignedTransaction(transaction, [signature]));
     return true;
@@ -189,7 +194,8 @@ export const packRemove = (app: string): Uint8Array | undefined => {
  * held app with no row is listed with `kind` 0. The same press on such an app LIFTS THE HOLD and sends nothing.
  * Without a press nothing is sent and nothing changes, whatever is named. The vault is
  * asked only to sign. (A key published again from the same passkey is the same key: removing makes no new one.)
- * Throws where the rows could not be read, the vault did not sign, or the chain refused.
+ * Throws where the rows could not be read, the vault did not sign (`vault-locked`), its answer was not understood, or
+ * the chain refused.
  */
 export const keyRowsAsked = async (account: string, remove: string | undefined, press: boolean, doors: RootsDoors, marked = false): Promise<KeyRow[]> => {
     if (accountNumber(account) === undefined) throw new Error(failure("host", "not an account"));

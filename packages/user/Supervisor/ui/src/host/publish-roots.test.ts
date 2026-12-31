@@ -149,10 +149,19 @@ describe("the account's own published keys, for the dock's panel (`key-rows`)", 
         // THE HEAD IS READ ONCE, after the press; and what the vault is asked to sign is the hash for the head's
         // block and this transaction's id, not the bare id.
         expect(h.asked).toEqual(["rows bob", "hold bob chat", "head", `sign ${DER} ${hex(sha256(signedPreimage(HEAD.refBlockId, sha256(transaction))))}`, "rows bob"]);
-        // A vault that does not sign, and a chain that refuses: nothing stays held.
-        for (const o of [{ signs: { ok: false, code: "locked", message: "locked" } as AppKeySaid }, { push: new Error("chain: refused") }]) {
+        // A vault that does not sign, and a chain that refuses: nothing stays held. THE VAULT THAT DID NOT SIGN is said
+        // in these words and under this code, whatever the vault's own were.
+        for (const [o, words] of [
+            [{ signs: { ok: false, code: "locked", message: "locked" } as AppKeySaid }, "vault-locked: this device's vault could not sign for the account just now: nothing was sent"],
+            [{ signs: { ok: false, code: "no-key", message: "no key is kept" } as AppKeySaid }, "vault-locked: this device's vault could not sign for the account just now: nothing was sent"],
+            [{ push: new Error("chain: refused") }, "chain: refused"],
+        ] as const) {
             const not = made({ rows: ROWS, ...o });
-            await expect(keyRowsAsked("bob", "chat", true, not.doors)).rejects.toThrow();
+            const said = await keyRowsAsked("bob", "chat", true, not.doors).then(
+                () => "done",
+                (e: Error) => e.message,
+            );
+            expect(said).toBe(words);
             expect([...not.held]).toEqual([]);
             expect(not.asked.filter((a) => a.startsWith("hold") || a.startsWith("release"))).toEqual(["hold bob chat", "release bob chat"]);
         }
@@ -160,7 +169,7 @@ describe("the account's own published keys, for the dock's panel (`key-rows`)", 
         expect([...h.held]).toEqual(["chat"]);
     });
 
-    it("THE VAULT'S SIGNATURE IS EXACTLY 64 BYTES, READ BY WHAT IT IS: its hex as text, a byte short, a byte more, a list of numbers, an ArrayBuffer and nothing are no signature (nothing is sent, nothing stays held); 64 bytes cut out of a larger buffer, and 64 bytes of another window, are one", async () => {
+    it("THE VAULT'S SIGNATURE IS EXACTLY 64 BYTES, READ BY WHAT IT IS: its hex as text, a byte short, a byte more, a list of numbers, an ArrayBuffer and nothing are no signature: THE VAULT'S ANSWER WAS NOT UNDERSTOOD, which is said so and not as a vault that could not sign (nothing is sent, nothing stays held); 64 bytes cut out of a larger buffer, and 64 bytes of another window, are one", async () => {
         const good = bytes(SIGNATURE);
         for (const signature of [SIGNATURE, good.subarray(1), Uint8Array.of(...good, 0), Array.from(good), good.buffer, undefined]) {
             const h = made({ rows: ROWS, signs: { ok: true, value: { signature } } });
@@ -168,8 +177,8 @@ describe("the account's own published keys, for the dock's panel (`key-rows`)", 
                 () => "done",
                 (e: Error) => e.message,
             );
-            // THE FAULTS: a reader that makes bytes of the text; one that holds the bytes to no size.
-            expect([said.split(":")[0], h.pushed, [...h.held]], Object.prototype.toString.call(signature)).toEqual(["vault-locked", [], []]);
+            // THE FAULTS: a reader that makes bytes of the text; one that holds the bytes to no size; an answer that is not understood said as `vault-locked`.
+            expect([said, h.pushed, [...h.held]], Object.prototype.toString.call(signature)).toEqual([expect.stringMatching(/^host: the vault's answer was not understood \(the signature [^)]+\): nothing was sent\. Load the page again\.$/), [], []]);
         }
         // (An array made in another realm, as an answer is that the page above this frame heard: `instanceof` says no of it.)
         const elsewhere = runInNewContext("new Uint8Array(64).fill(0xcd)") as Uint8Array;

@@ -20,23 +20,29 @@
 //     its own): an ask and an answer arrive in messages, so whoever writes to the person decides how many there are.
 //
 // Every value in and out is public: keys, and boxes of keys.
+//
+// BYTES: an ask and an answer in a call's arguments are made bytes at once (./call-bytes.ts), the other account's
+// key is made bytes where the chain's text is read, and the vault's frame is asked with them as they are. What it
+// answers is read as bytes; hex is made only where the call is answered.
 import { accountNamePattern, appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
+import { answeredBytes, sameBytes } from "./app-keys";
+import { bytesOfCall, hexOfBytes } from "./call-bytes";
 import { failure } from "./failure";
 import type { VaultSaid } from "./seal";
 
 export type KeyAskMethod = "key_ask" | "key_answer" | "key_answer_open";
 
 /**
- * What the door to the vault's frame is asked (packages/user/Vault/ui/src/keystore.ts), less the account: the frame
- * that asks says whose it is. A PLUGIN'S TEXT: hex throughout, which the door turns into the bytes the vault's
- * message carries (../vault-door.ts).
+ * What the vault's frame is asked (packages/user/Vault/ui/src/keystore.ts), less the account: the frame that asks
+ * says whose it is. AS THE VAULT'S MESSAGE CARRIES IT: a key, the random bytes, an ask and an answer are each a
+ * Uint8Array of its size (packages/user/Vault/ui/src/keystore-wire.ts `KS_FIELDS`).
  */
 export type KeyAskRequest =
-    | { op: "ks/key-ask"; to: string; firstContact: string; app: string; nonce: string }
-    | { op: "ks/key-answer"; app: string; kind: 1 | 2; ask: string }
-    | { op: "ks/key-answer-open"; from: string; firstContact: string; app: string; answer: string };
+    | { op: "ks/key-ask"; to: string; firstContact: Uint8Array; app: string; nonce: Uint8Array }
+    | { op: "ks/key-answer"; app: string; kind: 1 | 2; ask: Uint8Array }
+    | { op: "ks/key-answer-open"; from: string; firstContact: Uint8Array; app: string; answer: Uint8Array };
 
-/** What the plugin is answered: the ask or the answer (hex), or what an answer said (`OpenedAnswer`). */
+/** What the plugin is answered, its bytes as hex: the ask or the answer, or what an answer said (`OpenedAnswer`). */
 export type KeyAskAnswer = { ask: string; first_contact: string } | string | { opened: boolean; kind: number; key: string; first_contact: string };
 
 /** The one app whose plugin asks these (rust/psibase_broker/src/broker.rs `KEY_DIRECTORY`). */
@@ -44,18 +50,14 @@ export const KEY_DIRECTORY = "key-roots";
 /** The failure kind of `key_answer` for an app whose key the person removed and holds (rust/psibase_client_plugin/src/host.rs `KEY_HELD`). */
 export const KEY_HELD = "key-held";
 
-const HEX = /^(?:[0-9a-f]{2})*$/;
 const NAME = accountNamePattern;
-/** Bytes as a plugin's arguments carry them (hex, or a list of numbers), as lowercase hex of exactly one of `sizes` bytes. */
-const hexOf = (value: unknown, sizes: number[]): string | undefined => {
-    const hex =
-        typeof value === "string"
-            ? value.toLowerCase()
-            : Array.isArray(value) && value.every((b) => Number.isInteger(b) && b >= 0 && b <= 255)
-              ? (value as number[]).map((b) => b.toString(16).padStart(2, "0")).join("")
-              : undefined;
-    return hex !== undefined && HEX.test(hex) && sizes.includes(hex.length / 2) ? hex : undefined;
+/** The bytes of a call's argument, or of the chain's text (hex, or a list of numbers), of exactly one of `sizes`; undefined: not that. */
+const bytesOf = (value: unknown, sizes: number[]): Uint8Array | undefined => {
+    const bytes = bytesOfCall(value);
+    return bytes !== undefined && sizes.includes(bytes.length) ? bytes : undefined;
 };
+/** An ask's random bytes: its first 16, which an answer to it begins with. */
+const NONCE = 16;
 
 /** Who is named in the arguments (the other account, the app), or (a string) why they are not names. */
 export const keyAskNames = (method: KeyAskMethod, args: unknown): { other: string; app: string } | string => {
@@ -68,45 +70,47 @@ export const keyAskNames = (method: KeyAskMethod, args: unknown): { other: strin
 
 /**
  * The request for the vault's frame, or (a string) why the arguments are not one.
- * `firstContact`: the other account's published first-contact key AS THIS HOST READ IT from the chain (hex, 65
- * bytes); no argument is one. `kind`: the kind of key the app declared on this device. `nonce`: 16 fresh random
- * bytes of this host's, as hex; no argument is one. An answer is opened only if it names the ask the plugin says
+ * `firstContact`: the other account's published first-contact key AS THIS HOST READ IT from the chain (65 bytes);
+ * no argument is one. `kind`: the kind of key the app declared on this device. `nonce`: 16 fresh random bytes of
+ * this host's, as it made them; no argument is one. An answer is opened only if it names the ask the plugin says
  * this device made (its first 16 bytes).
  */
-export const keyAskRequest = (method: KeyAskMethod, args: unknown, given: { firstContact?: string; kind?: 1 | 2; nonce?: string }): KeyAskRequest | string => {
+export const keyAskRequest = (method: KeyAskMethod, args: unknown, given: { firstContact?: Uint8Array; kind?: 1 | 2; nonce?: Uint8Array }): KeyAskRequest | string => {
     const names = keyAskNames(method, args);
     if (typeof names === "string") return names;
     const { other, app } = names;
     const { ask, answer } = (args ?? {}) as Record<string, unknown>;
-    const asked = method === "key_ask" ? "" : hexOf(ask, [49]);
+    const asked = method === "key_ask" ? new Uint8Array(0) : bytesOf(ask, [49]);
     if (asked === undefined) return "an ask is 49 bytes";
     if (method === "key_answer") return given.kind === 1 || given.kind === 2 ? { op: "ks/key-answer", app, kind: given.kind, ask: asked } : "no kind of key";
-    const firstContact = hexOf(given.firstContact, [65]);
-    if (firstContact === undefined) return "a published first-contact key is 65 bytes";
+    const firstContact = given.firstContact;
+    if (!(firstContact instanceof Uint8Array) || firstContact.length !== 65) return "a published first-contact key is 65 bytes";
     if (method === "key_ask") {
-        const random = hexOf(given.nonce, [16]);
-        return random === undefined ? "no random bytes" : { op: "ks/key-ask", to: other, firstContact, app, nonce: random };
+        const random = given.nonce;
+        return !(random instanceof Uint8Array) || random.length !== NONCE ? "no random bytes" : { op: "ks/key-ask", to: other, firstContact, app, nonce: random };
     }
-    const answered = hexOf(answer, [66, 98]);
+    const answered = bytesOf(answer, [66, 98]);
     if (answered === undefined) return "an answer is 66 or 98 bytes";
-    if (!answered.startsWith(asked.slice(0, 32))) return "not an answer to that ask";
+    if (!sameBytes(answered.subarray(0, NONCE), asked.subarray(0, NONCE))) return "not an answer to that ask";
     return { op: "ks/key-answer-open", from: other, firstContact, app, answer: answered };
 };
 
 /**
- * AN ACCOUNT'S PUBLISHED FIRST-CONTACT KEY, read from the directory by this host (hex, 65 bytes); undefined: it has
- * published none, or the answer is not one. `query`: the directory's answer to a query text, as text.
+ * AN ACCOUNT'S PUBLISHED FIRST-CONTACT KEY, read from the directory by this host (65 bytes, made of the chain's hex
+ * where it is read); undefined: it has published none, or the answer is not one. `query`: the directory's answer to
+ * a query text, as text.
  */
-export const firstContactOf = async (query: (text: string) => Promise<string>, account: string): Promise<string | undefined> => {
+export const firstContactOf = async (query: (text: string) => Promise<string>, account: string): Promise<Uint8Array | undefined> => {
     if (!NAME.test(account)) return undefined;
     const said = JSON.parse(await query(`query { account(account: ${JSON.stringify(account)}) { account state firstContact } }`)) as { data?: { account?: { account?: unknown; state?: unknown; firstContact?: unknown } } };
     const row = said?.data?.account;
-    return row?.account === account && row.state === "first-contact" ? hexOf(row.firstContact, [65]) : undefined;
+    return row?.account === account && row.state === "first-contact" ? bytesOf(row.firstContact, [65]) : undefined;
 };
 
 /**
- * What the plugin is answered from what the vault's frame said: a value of exactly the size the operation makes,
- * and nothing else of the answer. A refusal THROWS the failure in this side's own words.
+ * What the plugin is answered from what the vault's frame said: bytes of exactly the size the operation makes, AS
+ * THE HEX THE CALL IS ANSWERED WITH (made here and nowhere before), and nothing else of the answer. A refusal
+ * THROWS the failure in this side's own words.
  */
 export const keyAskAnswer = (request: KeyAskRequest, said: VaultSaid): KeyAskAnswer => {
     const not = () => new Error(failure("host", "the vault's answer was not understood"));
@@ -116,20 +120,21 @@ export const keyAskAnswer = (request: KeyAskRequest, said: VaultSaid): KeyAskAns
     }
     const value = (said.value ?? {}) as Record<string, unknown>;
     if (request.op === "ks/key-ask") {
-        if (typeof value.ask === "string" && value.ask.length === 98 && HEX.test(value.ask) && value.ask.startsWith(request.nonce)) return { ask: value.ask, first_contact: request.firstContact };
+        const ask = answeredBytes(value.ask, 49);
+        if (ask && sameBytes(ask.subarray(0, NONCE), request.nonce)) return { ask: hexOfBytes(ask), first_contact: hexOfBytes(request.firstContact) };
         throw not();
     }
     if (request.op === "ks/key-answer") {
         // (An answer names the ask it answers: its first 16 bytes are the ask's.)
-        const size = request.kind === 1 ? 132 : 196;
-        if (typeof value.answer === "string" && value.answer.length === size && HEX.test(value.answer) && value.answer.startsWith(request.ask.slice(0, 32))) return value.answer;
+        const answer = answeredBytes(value.answer, request.kind === 1 ? 66 : 98);
+        if (answer && sameBytes(answer.subarray(0, NONCE), request.ask.subarray(0, NONCE))) return hexOfBytes(answer);
         throw not();
     }
     if (value.opened === false) return { opened: false, kind: 0, key: "", first_contact: "" };
-    const { kind, key } = value;
+    const { kind } = value;
     // (The kind is the answer's length, and the key is of that kind's size: the vault checked the point.)
-    if (value.opened === true && (kind === 1 || kind === 2) && kind === (request.answer.length === 132 ? 1 : 2) && typeof key === "string" && key.length === (kind === 1 ? 66 : 130) && HEX.test(key))
-        return { opened: true, kind, key, first_contact: request.firstContact };
+    const key = (kind === 1 || kind === 2) && kind === (request.answer.length === 66 ? 1 : 2) ? answeredBytes(value.key, kind === 1 ? 33 : 65) : undefined;
+    if (value.opened === true && (kind === 1 || kind === 2) && key) return { opened: true, kind, key: hexOfBytes(key), first_contact: hexOfBytes(request.firstContact) };
     throw not();
 };
 
@@ -157,9 +162,10 @@ export class AskBounds {
     private readonly made = new Map<string, KeyAskAnswer>();
     constructor(private readonly now: () => number = () => Date.now()) {}
 
+    /** (A Map's key is text: the request's bytes are written as hex for it, and that text is used for nothing else.) */
     private key(request: KeyAskRequest): string | undefined {
-        if (request.op === "ks/key-answer") return `${request.app}/${request.kind}/${request.ask}`;
-        if (request.op === "ks/key-answer-open") return `${request.from}/${request.app}/${request.firstContact}/${request.answer}`;
+        if (request.op === "ks/key-answer") return `${request.app}/${request.kind}/${hexOfBytes(request.ask)}`;
+        if (request.op === "ks/key-answer-open") return `${request.from}/${request.app}/${hexOfBytes(request.firstContact)}/${hexOfBytes(request.answer)}`;
         return undefined;
     }
 
