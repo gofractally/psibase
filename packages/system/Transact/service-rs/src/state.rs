@@ -1064,23 +1064,37 @@ fn same_authority(before: &Option<accounts::Account>, after: &Option<accounts::A
 ///    transaction asks: the account itself stands behind this, by a route
 ///    that does not say with which key. Each auth service has that one
 ///    statement of what its account may do with no key shown: `auth-sig`
-///    says no to an action that changes who controls the account, and to
+///    and `auth-multi` say no to each action of their lists of control
+///    actions (`is_control_pattern` in each), and `auth-sig` to
 ///    everything while the account is paused or frozen; `auth-delg` asks
 ///    who decides for the owner; `auth-none` says no to everything. No
-///    list of such actions is kept here. (What the question alone stops:
-///    `auth-delg`'s `setOwner`, which takes its sender's word;
-///    `auth-sig`'s `setKeys` for a primary that is not under `auth-sig`
-///    and whose auth service asks `auth-sig` (an owned account whose
-///    owner is under it), which takes its sender's word too; every
-///    action of a primary under `auth-delg` whose owner is paused or
-///    frozen; and every action of a primary under `auth-none`. A pause
-///    or a freeze of the primary itself moves its number, and `accounts`
-///    then takes the bit from its sub-accounts: the question stands
-///    behind that. The other control actions of `auth-sig` and those of
-///    `auth-multi` are refused
-///    by those services too, when they run: each looks for its sender's
-///    keys among the claims of the transaction, and a sub-account's
-///    transaction has none of the primary's.);
+///    list of such actions is kept here. WHAT THE QUESTION ALONE STOPS
+///    is every action of those lists that takes its sender's word where
+///    the primary stands: `auth-delg`'s `setOwner`; `auth-sig`'s
+///    `setKeys` for a primary that is not under `auth-sig` (a shared
+///    account, or an owned account whose owner is under `auth-sig`);
+///    `auth-multi`'s `setRecord` for a primary that is not under
+///    `auth-multi`, and its `setDefiner` for such a primary once it has
+///    a record there (`auth-multi` asks its control rule only where the
+///    record is in force); `auth-dyn`'s `set_mgmt`, which names an
+///    account's first manager on the account's own word; and
+///    `setDefiner` and `set_mgmt` for ANOTHER account, whose definer or
+///    manager the primary is. By no list, it alone stops every action of
+///    a primary under `auth-delg` whose owner is paused or frozen, and
+///    every action of a primary under `auth-none`. (A pause or a freeze
+///    of the primary itself moves its number, and `accounts` then takes
+///    the bit from its sub-accounts: the question stands behind that.)
+///    WHAT IS REFUSED WITHOUT IT TOO: the actions of `accounts` and of
+///    this service on the lists (`setAuthServ`, `setActAs`,
+///    `claimOwner`, `runAs`), by 2; `setKeys` for a primary under
+///    `auth-sig`, which the action refuses to an account under that
+///    service; and the actions by which an account changes a record that
+///    is in force for it (the seven other actions of `auth-sig`'s own on
+///    its list; `setRecord`, `setDefiner` and `inviteMembers` of
+///    `auth-multi` for a primary under it), by the service when it runs
+///    them: each looks for its sender's keys among the claims of the
+///    transaction, and a sub-account's transaction has none of the
+///    primary's;
 /// 5. BOTH rows, the sub-account's and the primary's, are what they were
 ///    before the first question, read again after BOTH questions: a
 ///    service that changes an account while it is asked has decided

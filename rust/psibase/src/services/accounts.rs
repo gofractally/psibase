@@ -620,13 +620,21 @@ mod service {
     ///
     /// Within that it is the primary in every other service (its tokens,
     /// and whatever else an app keeps for it), AND IN OTHER ACCOUNTS'
-    /// RECORDS, wherever a service takes its sender's word: the
+    /// RECORDS, wherever a service takes its sender's word and the
+    /// primary's auth service does not keep the action for control: the
     /// primary's seat in a shared account (`auth-multi`: `propose`,
     /// `approve`); its word as the recovery partner of another account,
     /// which gives that account new keys (`auth-sig`: `confirm`,
-    /// `unfreeze`, `unfreezeWith`); its place as the definer of a shared
-    /// account (`auth-multi`: `setDefiner`) or as a manager (`auth-dyn`:
-    /// `set_mgmt`). One thing the active key reaches and this does not:
+    /// `unfreeze`, `unfreezeWith`). NOT, FOR A PRIMARY UNDER `auth-sig`
+    /// OR `auth-multi`, its place as the definer of a shared account
+    /// (`auth-multi`: `setDefiner`) or as a manager (`auth-dyn`:
+    /// `set_mgmt`): both services keep both actions for control (their
+    /// lists go by service and action, and do not read whose record an
+    /// action writes), so the sub-account hands on neither place, and
+    /// neither does the primary's active key or the approvals of a
+    /// send. A primary under an auth service that keeps no such list
+    /// and says yes (`auth-any`) gives the sub-account those two places
+    /// too. One thing the active key reaches and this does not:
     /// an account the primary owns under `auth-delg`, where the
     /// primary's auth service goes by keys. `auth-delg`'s `actAs` puts
     /// the keys of the transaction to that service, and the

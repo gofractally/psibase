@@ -121,11 +121,17 @@ pub struct CallFrame {
 ///    for the account's keys, and everything while it holds the account
 ///    back, is a no. (A service that itself looks for its sender's keys
 ///    among the claims of the transaction, as `auth-sig` and `auth-multi`
-///    do in their control actions, refuses such a call in any case: the
-///    claims are those of the sub-account's transaction. An action that
-///    takes its sender's word, as `auth-delg`'s `setOwner` does, and the
-///    stop of an owner that is paused or frozen, for an account it owns,
-///    have this question alone between them and the sub-account. A
+///    do where an account changes a record that is in force for it,
+///    refuses such a call in any case: the claims are those of the
+///    sub-account's transaction. An action that takes its sender's word
+///    has this question alone between it and the sub-account:
+///    `auth-delg`'s `setOwner`; `auth-sig`'s `setKeys`, and
+///    `auth-multi`'s `setRecord` and `setDefiner`, for an account that
+///    is not under that service; `setDefiner` as an account's definer
+///    sends it; `auth-dyn`'s `set_mgmt`, which an account sends for its
+///    first manager and its manager after. `auth-sig` and `auth-multi`
+///    keep each of these for control, and answer no. So has the stop of
+///    an owner that is paused or frozen, for an account it owns. A
 ///    pause of the primary itself moves its number, which takes the bit
 ///    from its sub-accounts: `accounts::ACTS_AS_PRIMARY`.) The call has
 ///    three members, as

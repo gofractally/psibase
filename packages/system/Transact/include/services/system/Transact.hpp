@@ -159,9 +159,12 @@ namespace SystemService
       // the Rust declaration of `accounts::setActAs`): a sub-account it
       // lets act as it can do everything the primary's active key can,
       // in other accounts' records too, wherever a service takes its
-      // sender's word (the primary's seat in a shared account, its word
-      // as a recovery partner, its place as a definer or a manager). A
-      // sub-account acting as its primary can never give the primary
+      // sender's word and the primary's auth service does not keep the
+      // action for control (the primary's seat in a shared account, its
+      // word as a recovery partner; not, for a primary under auth-sig or
+      // auth-multi, its place as a definer or a manager, which both
+      // keep for control: `auth-multi::setDefiner`, `auth-dyn::set_mgmt`).
+      // A sub-account acting as its primary can never give the primary
       // code: every action to a privileged service is refused, by (2).
       // What was done as the primary stays done when the bit is cleared,
       // and the primary is told nothing: that a transaction was applied
