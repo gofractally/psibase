@@ -3,14 +3,17 @@
 //! A module hands its host one packed envelope at a time (the import
 //! `send`), and the host copies it out of the module's memory before the
 //! broker reads it. Two figures bound what a host copies:
-//!   - ONE ENVELOPE, [`MAX_ENVELOPE`]. The largest thing a module sends is
-//!     a table call's arguments (32 MiB, `table_bounds`), and an envelope
-//!     adds only its own fields (two addresses, its method's name, its
-//!     numbers, the accounts it lends), so 1 MiB over that holds every
-//!     envelope a module may send;
+//!   - ONE ENVELOPE, [`MAX_ENVELOPE`]: a table call's most and 1 MiB. The
+//!     largest thing a module sends is a table call's arguments (32 MiB:
+//!     `table_bounds`' own figure, which this one is made from), and an
+//!     envelope adds only its own fields (two addresses, its method's
+//!     name, its numbers, the accounts it lends), so 1 MiB over that holds
+//!     every envelope a module may send;
 //!   - THE ENVELOPES ONE DELIVERY LEAVES, TOGETHER, [`MAX_DELIVERY`]: two
-//!     table calls of the most. The first figure bounds each envelope and
-//!     not how many one delivery sends; this one bounds them together.
+//!     envelopes of the most, so two table calls at their most go out in
+//!     one delivery, each in its envelope. The first figure bounds each
+//!     envelope and not how many one delivery sends; this one bounds them
+//!     together.
 //!
 //! BOTH ARE ASKED BEFORE THE COPY, by lengths alone ([`refusal`]): a
 //! host's `send` asks with the length it is handed and the bytes this
@@ -35,11 +38,12 @@
 //! not come by `send`; the host hands it to the broker by its reply roads
 //! (`host_reply`, `host_applied`, `table_reply`).
 
-/// The most bytes of one packed envelope a host takes from a module:
-/// 33 MiB.
-pub const MAX_ENVELOPE: usize = 33 << 20;
-/// The most bytes of the envelopes one delivery leaves, together: 64 MiB.
-pub const MAX_DELIVERY: usize = 64 << 20;
+/// The most bytes of one packed envelope a host takes from a module: a
+/// table call's most and 1 MiB (33 MiB).
+pub const MAX_ENVELOPE: usize = crate::table_bounds::MAX_CALL + (1 << 20);
+/// The most bytes of the envelopes one delivery leaves, together: two
+/// envelopes of the most (66 MiB).
+pub const MAX_DELIVERY: usize = 2 * MAX_ENVELOPE;
 
 /// WHY A HOST'S `send` DOES NOT TAKE AN ENVELOPE OF `len` BYTES in a
 /// delivery that has left `left` bytes of envelopes so far. `None`: it is
@@ -60,30 +64,58 @@ pub fn refusal(len: usize, left: usize) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::table_bounds::MAX_CALL;
+    use psibase_client_plugin::envelope::{Envelope, HOST};
 
     fn quoted(text: &str) -> String {
         format!("\"{text}\"")
     }
 
-    /// The table call's most, which the first figure is stated by.
-    const A_TABLE_CALL: usize = 32 << 20;
+    /// THE BYTES OF THE ENVELOPE A MODULE SENDS A TABLE CALL AT ITS MOST
+    /// IN: the call's arguments are exactly [`MAX_CALL`] bytes, and the
+    /// envelope's other members are what such a call has (the host's
+    /// address, the longest of the three calls' names, numbers that are
+    /// there and as wide as they get).
+    fn a_table_call_at_its_most() -> usize {
+        psio::to_pssz(&Envelope {
+            instance: u64::MAX,
+            request: u64::MAX,
+            to: HOST.to_string(),
+            method: "table_apply".to_string(),
+            body: vec![0; MAX_CALL],
+            on_behalf_of: Some(u64::MAX),
+            ..Envelope::default()
+        })
+        .len()
+    }
 
     /// A `send` the vector file states: an envelope's length, and the bytes
     /// its delivery has left before it.
     fn cases() -> Vec<(&'static str, usize, usize)> {
+        let call = a_table_call_at_its_most();
         vec![
             ("an-envelope-of-exactly-the-most", MAX_ENVELOPE, 0),
             ("an-envelope-one-byte-over", MAX_ENVELOPE + 1, 0),
             (
                 "the-second-of-two-table-calls-of-the-most",
-                A_TABLE_CALL,
-                A_TABLE_CALL,
+                MAX_CALL,
+                MAX_CALL,
+            ),
+            (
+                "the-second-of-two-table-calls-at-their-most-each-in-its-envelope",
+                call,
+                call,
             ),
             ("a-delivery-one-byte-over", 1, MAX_DELIVERY),
             (
                 "the-second-of-two-envelopes-of-the-most",
                 MAX_ENVELOPE,
                 MAX_ENVELOPE,
+            ),
+            (
+                "the-second-of-two-envelopes-of-the-most-after-one-byte",
+                MAX_ENVELOPE,
+                MAX_ENVELOPE + 1,
             ),
             ("no-bytes-in-a-delivery-at-its-most", 0, MAX_DELIVERY),
             // (Which most is said where an envelope is over both.)
@@ -160,30 +192,72 @@ mod tests {
     #[test]
     fn the_envelopes_of_one_delivery_are_taken_up_to_the_most_together_and_the_one_that_would_pass_it_is_refused(
     ) {
-        let delivery =
-            Some("the envelopes of one delivery are together at most 67108864 bytes".to_string());
+        let delivery = Some(format!(
+            "the envelopes of one delivery are together at most {MAX_DELIVERY} bytes"
+        ));
         assert_eq!(
             (
-                MAX_DELIVERY,
-                // Two table calls of the most: both are taken.
-                refusal(A_TABLE_CALL, 0),
-                refusal(A_TABLE_CALL, A_TABLE_CALL),
-                // One byte more is not, nor the second of two envelopes of
-                // the most; an envelope of no bytes still is.
-                refusal(1, MAX_DELIVERY),
+                // The most together is two envelopes of the most.
+                MAX_DELIVERY / MAX_ENVELOPE,
+                MAX_DELIVERY % MAX_ENVELOPE,
+                // Two envelopes of the most: both are taken.
+                refusal(MAX_ENVELOPE, 0),
                 refusal(MAX_ENVELOPE, MAX_ENVELOPE),
+                // One byte more is not, whichever came first; an envelope
+                // of no bytes still is.
+                refusal(1, MAX_DELIVERY),
+                refusal(MAX_ENVELOPE, MAX_ENVELOPE + 1),
                 refusal(0, MAX_DELIVERY),
                 // (A count of bytes left that no delivery reaches.)
                 refusal(1, usize::MAX),
             ),
             (
-                67_108_864,
+                2,
+                0,
                 None,
                 None,
                 delivery.clone(),
                 delivery.clone(),
                 None,
                 delivery
+            )
+        );
+    }
+
+    /// TWO TABLE CALLS WHOSE ARGUMENTS ARE EACH EXACTLY AT THEIR MOST GO OUT
+    /// IN ONE DELIVERY. An envelope is longer than the arguments it
+    /// carries, so the most of a delivery is counted in envelopes of the
+    /// most and not in table calls: counted in table calls, the second of
+    /// two such calls would be refused for its envelope's own few bytes.
+    /// And the most of an envelope holds such a call with room: it is made
+    /// from the table call's own figure.
+    #[test]
+    fn two_table_calls_whose_arguments_are_at_their_most_are_taken_in_one_delivery_each_in_its_envelope(
+    ) {
+        let call = a_table_call_at_its_most();
+        assert_eq!(
+            (
+                // Its envelope is more than its arguments, by its own few
+                // fields; an envelope's most is a MiB over the arguments'.
+                call > MAX_CALL,
+                call - MAX_CALL < 128,
+                MAX_ENVELOPE - MAX_CALL,
+                // The first, and the second after it: both taken.
+                refusal(call, 0),
+                refusal(call, call),
+                // One byte more of envelopes together, and the second of
+                // two envelopes of the most is refused.
+                refusal(MAX_ENVELOPE, MAX_ENVELOPE + 1),
+            ),
+            (
+                true,
+                true,
+                1 << 20,
+                None,
+                None,
+                Some(format!(
+                    "the envelopes of one delivery are together at most {MAX_DELIVERY} bytes"
+                )),
             )
         );
     }

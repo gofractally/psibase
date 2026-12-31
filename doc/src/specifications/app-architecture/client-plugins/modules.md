@@ -25,13 +25,15 @@ or browser transpilation. The [legacy plugin loader](migration.md) uses componen
 A host takes what a module hands to `send` only within two mosts, which it asks by
 lengths alone before it copies anything out of the module's memory
 (`rust/psibase_broker/src/send_bounds.rs`). One packed envelope is at most 34,603,008 bytes
-(33 MiB: the largest thing a module sends is a table call's arguments, 32 MiB, and the
-envelope adds its own fields). The envelopes one delivery leaves are together at most
-67,108,864 bytes (64 MiB: two table calls of the most). An envelope over either is refused
+(33 MiB: a table call's most and 1 MiB. The largest thing a module sends is a table call's
+arguments, 32 MiB, and the envelope adds its own fields; the figure is made from the table
+call's own). The envelopes one delivery leaves are together at most 69,206,016 bytes
+(66 MiB: two envelopes of the most, so two table calls at their most go out in one delivery,
+each in its envelope). An envelope over either is refused
 whole and nothing of it is copied: the delivery fails, the broker ends the instance, each
 call the module was to answer ends in words (`instance-ended: the module stopped`), and the
 log says which most (`an envelope is at most 34603008 bytes`,
-`the envelopes of one delivery are together at most 67108864 bytes`). No module is relied
+`the envelopes of one delivery are together at most 69206016 bytes`). No module is relied
 on to hold them: a module need not be built on the library, so the broker's check is the
 check. Both hosts ask the same two figures: the terminal's `send` names the broker crate's
 function, and the browser's has its one declaration of them (`host/wasm-module.ts`), held

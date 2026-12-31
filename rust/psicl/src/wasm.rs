@@ -499,9 +499,6 @@ mod tests {
 
     /// A page of a module's memory.
     const PAGE: u32 = 65536;
-    /// A table call of the most (`table_bounds`), which two of fit in one
-    /// delivery.
-    const A_TABLE_CALL: u32 = 32 << 20;
 
     fn unsigned(mut n: u32) -> Vec<u8> {
         let mut out = Vec::new();
@@ -645,29 +642,29 @@ mod tests {
     #[test]
     fn send_takes_the_envelopes_of_one_delivery_up_to_the_most_together_and_refuses_the_one_that_would_pass_it_before_its_copy(
     ) {
-        let (call, most) = (A_TABLE_CALL, MAX_ENVELOPE as u32);
-        let (pages, taken) = (call / PAGE, call as usize);
-        let over =
-            Some("the envelopes of one delivery are together at most 67108864 bytes".to_string());
+        let most = MAX_ENVELOPE as u32;
+        // (A memory of exactly an envelope's most.)
+        let (pages, taken) = (most / PAGE, MAX_ENVELOPE);
+        let over = Some(format!(
+            "the envelopes of one delivery are together at most {MAX_DELIVERY} bytes"
+        ));
         assert_eq!(
             [
-                // Two table calls of the most (the same bytes, handed over
+                // Two envelopes of the most (the same bytes, handed over
                 // twice) are together exactly the most: both taken.
-                left_by(pages, &[(0, call), (0, call)]),
+                left_by(pages, &[(0, most), (0, most)]),
                 // One byte after them: refused, and the outbox is as it was.
-                left_by(pages, &[(0, call), (0, call), (0, 1)]),
-                // Two envelopes of the most pass it together: the second is
-                // refused.
-                left_by(most / PAGE, &[(0, most), (0, most)]),
-                // And before its copy: this second one is within an
-                // envelope's most and is not in the module's memory.
-                left_by(pages, &[(0, call), (0, call + 1)]),
+                left_by(pages, &[(0, most), (0, most), (0, 1)]),
+                // One byte before them: the second of the two is refused.
+                // And before its copy: it is within an envelope's most and
+                // is not in the module's memory, which a copy would have
+                // found.
+                left_by(pages, &[(0, 1), (0, most), (1, most)]),
             ],
             [
                 (vec![taken, taken], None),
                 (vec![taken, taken], over.clone()),
-                (vec![MAX_ENVELOPE], over.clone()),
-                (vec![taken], over),
+                (vec![1, taken], over),
             ]
         );
         assert_eq!(2 * taken, MAX_DELIVERY);

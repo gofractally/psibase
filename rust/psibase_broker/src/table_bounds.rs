@@ -59,8 +59,9 @@ use psibase_client_plugin::host::api::args;
 use psibase_client_plugin::page::key_out_of_bounds;
 
 /// The most bytes of one table call's packed arguments, all of them
-/// together: 32 MiB.
-const MAX_CALL: usize = 32 << 20;
+/// together: 32 MiB. (Seen by the crate: the most of an envelope a module
+/// sends is made from it, `send_bounds`.)
+pub(crate) const MAX_CALL: usize = 32 << 20;
 /// The most bytes of a table's name.
 const MAX_TABLE_NAME: usize = 64;
 /// The most bytes of a row: of the value a write puts, and of the value a

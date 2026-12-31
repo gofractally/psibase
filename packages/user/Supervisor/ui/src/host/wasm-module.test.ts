@@ -89,8 +89,6 @@ const MOSTS = JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../../
 };
 /** The bytes of one page of a module's memory. */
 const PAGE = 65536;
-/** A table call's arguments at their most (rust/psibase_broker/src/table_bounds.rs). */
-const A_TABLE_CALL = 32 * 1024 * 1024;
 /** Memory that holds one envelope of a byte over the most. */
 const PAGES = MAX_ENVELOPE / PAGE + 1;
 /**
@@ -149,7 +147,7 @@ describe("the mosts of what a module sends", () => {
     it("the two figures are the broker's, and each of its cases is taken or refused here in the broker's words", () => {
         expect(String(MAX_ENVELOPE)).toBe(MOSTS.maxEnvelope);
         expect(String(MAX_DELIVERY)).toBe(MOSTS.maxDelivery);
-        expect([MOSTS.cases.filter((c) => c.refused === null).length, MOSTS.cases.filter((c) => c.refused !== null).length]).toEqual([3, 4]);
+        expect([MOSTS.cases.filter((c) => c.refused === null).length, MOSTS.cases.filter((c) => c.refused !== null).length]).toEqual([5, 4]);
         for (const c of MOSTS.cases) expect(sendRefusal(Number(c.length), Number(c.left)) ?? null, c.name).toBe(c.refused);
     });
     it("`send` takes an envelope of exactly the most", async () => {
@@ -166,35 +164,36 @@ describe("the mosts of what a module sends", () => {
     it("a length is a count of bytes: the import's number read as unsigned, so the largest is refused and not copied", async () => {
         expect(await leftBy([[0, -1]])).toEqual({ each: [{ sent: [], trapped: true, copies: 0 }], log: ["trapped: an envelope is at most 34603008 bytes"] });
     });
-    it("the envelopes of one delivery are taken up to the most together: two table calls of the most are, and one byte after them is refused before its copy", async () => {
+    it("the envelopes of one delivery are taken up to the most together: two envelopes of the most are, and one byte after them is refused before its copy", async () => {
         const two: [number, number][] = [
-            [0, A_TABLE_CALL],
-            [0, A_TABLE_CALL],
+            [0, MAX_ENVELOPE],
+            [0, MAX_ENVELOPE],
         ];
-        expect(await leftBy(two)).toEqual({ each: [{ sent: [A_TABLE_CALL, A_TABLE_CALL], trapped: false, copies: 2 }], log: [] });
+        expect(await leftBy(two)).toEqual({ each: [{ sent: [MAX_ENVELOPE, MAX_ENVELOPE], trapped: false, copies: 2 }], log: [] });
         expect(await leftBy([...two, [0, 1]])).toEqual({
-            each: [{ sent: [A_TABLE_CALL, A_TABLE_CALL], trapped: true, copies: 2 }],
-            log: ["trapped: the envelopes of one delivery are together at most 67108864 bytes"],
+            each: [{ sent: [MAX_ENVELOPE, MAX_ENVELOPE], trapped: true, copies: 2 }],
+            log: [`trapped: the envelopes of one delivery are together at most ${MAX_DELIVERY} bytes`],
         });
     });
-    it("of two envelopes of the most in one delivery the second is refused before its copy", async () => {
+    it("of two envelopes of the most after one byte in one delivery the second is refused before its copy", async () => {
         expect(
             await leftBy([
+                [0, 1],
                 [0, MAX_ENVELOPE],
                 [0, MAX_ENVELOPE],
             ]),
         ).toEqual({
-            each: [{ sent: [MAX_ENVELOPE], trapped: true, copies: 1 }],
-            log: ["trapped: the envelopes of one delivery are together at most 67108864 bytes"],
+            each: [{ sent: [1, MAX_ENVELOPE], trapped: true, copies: 2 }],
+            log: [`trapped: the envelopes of one delivery are together at most ${MAX_DELIVERY} bytes`],
         });
     });
     it("the most together is of one delivery: the next one starts from nothing", async () => {
-        const whole = { sent: [A_TABLE_CALL, A_TABLE_CALL], trapped: false, copies: 2 };
+        const whole = { sent: [MAX_ENVELOPE, MAX_ENVELOPE], trapped: false, copies: 2 };
         expect(
             await leftBy(
                 [
-                    [0, A_TABLE_CALL],
-                    [0, A_TABLE_CALL],
+                    [0, MAX_ENVELOPE],
+                    [0, MAX_ENVELOPE],
                 ],
                 2,
             ),

@@ -52,12 +52,12 @@ export const contractRefusal = (contract: number): string | undefined =>
 
 /**
  * THE MOSTS OF WHAT A MODULE SENDS: the bytes of one packed envelope, and of the envelopes one delivery leaves,
- * together. rust/psibase_broker/src/send_bounds.rs states them and says why they are these. THIS IS THEIR ONE
- * DECLARATION IN TYPESCRIPT, held to the broker's by its cases (rust/psibase_broker/tests/data/send-mosts.json, which
- * wasm-module.test.ts reads).
+ * together, which is two envelopes of the most. rust/psibase_broker/src/send_bounds.rs states them and says why they
+ * are these. THIS IS THEIR ONE DECLARATION IN TYPESCRIPT, held to the broker's by its cases
+ * (rust/psibase_broker/tests/data/send-mosts.json, which wasm-module.test.ts reads).
  */
 export const MAX_ENVELOPE = 33 * 1024 * 1024;
-export const MAX_DELIVERY = 64 * 1024 * 1024;
+export const MAX_DELIVERY = 2 * MAX_ENVELOPE;
 
 /**
  * WHY `send` DOES NOT TAKE AN ENVELOPE OF `length` BYTES in a delivery that has left `left` bytes of envelopes so
