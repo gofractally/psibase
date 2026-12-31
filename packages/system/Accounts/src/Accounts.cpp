@@ -1,3 +1,14 @@
+// TODO(cpp-catch-up): this C++ form lacks what the Rust form
+// (../service-rs/src/lib.rs) has:
+// - the hold as a bit of the account's row (`Account::held` in `state`):
+//   `freeze` and `unfreeze` set and clear it, leave `authService` and
+//   `authSequence` as they are, and keep no FrozenTable;
+// - the action `decider(account)`: `accounts` while the account is held,
+//   else its auth service; `useTxSeq` answers the same;
+// - the auth interface (`checkAuthSys`, `canAuthUserSys`, `getDlgsSys`,
+//   `isAuthSys`, `isRejectSys`), by which `accounts` says no for a held
+//   account;
+// - the refusal of `accounts` as an account's auth service.
 #include <services/system/Accounts.hpp>
 #include <services/system/AccountIndex.hpp>
 
@@ -176,6 +187,7 @@ namespace SystemService
             abortMessage("account already exists");
          return false;
       }
+      // TODO(cpp-catch-up): `accounts` itself is refused as the auth service
       check(accountIndex.get(authService) != std::nullopt, "unknown auth service");
       reserveName(names, key);
 
@@ -211,6 +223,7 @@ namespace SystemService
       auto account      = accountTable.getIndex<0>().get(name);
       check(account.has_value(), "account " + name.str() + " does not exist");
 
+      // TODO(cpp-catch-up): `accounts` itself is refused as the auth service
       to<AuthInterface>(authService).canAuthUserSys(name);
 
       account->authService = authService;
@@ -239,6 +252,8 @@ namespace SystemService
       return accountRow->authService;
    }
 
+   // TODO(cpp-catch-up): the action `decider`, and the auth interface
+
    psibase::AccountNumber Accounts::useTxSeq(psibase::AccountNumber account,
                                              std::uint32_t          sequence)
    {
@@ -250,6 +265,7 @@ namespace SystemService
          abortMessage(txSequenceUsed(account, sequence, accountRow->txSequence));
       accountRow->txSequence = sequence;
       accountTable.put(*accountRow);
+      // TODO(cpp-catch-up): answers the decider
       return accountRow->authService;
    }
 
@@ -285,6 +301,7 @@ namespace SystemService
       return getAccount(name) != std::nullopt;
    }
 
+   // TODO(cpp-catch-up): sets `Account::held` and nothing else of the row
    void Accounts::freeze(std::vector<AccountNumber> accounts, std::optional<std::string> memo)
    {
       check(getSender() == service, "unauthorized");
@@ -307,6 +324,7 @@ namespace SystemService
       }
    }
 
+   // TODO(cpp-catch-up): clears `Account::held` and nothing else of the row
    void Accounts::unfreeze(std::vector<AccountNumber> accounts, std::optional<std::string> memo)
    {
       check(getSender() == service, "unauthorized");

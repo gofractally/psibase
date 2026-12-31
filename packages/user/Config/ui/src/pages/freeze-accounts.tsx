@@ -192,7 +192,7 @@ export const FreezeAccounts = () => {
         () =>
             frozenQuery.accounts.map((account) => ({
                 account: account.account,
-                detail: `restores ${account.authService}`,
+                detail: `auth ${account.authService}`,
             })),
         [frozenQuery.accounts],
     );
@@ -254,9 +254,9 @@ export const FreezeAccounts = () => {
                     <Alert variant="warning">
                         <TriangleAlert />
                         <AlertDescription variant="warning">
-                            Freezing sets the account's auth service to
-                            auth-none, so it can no longer authorize
-                            transactions.
+                            Freezing holds the account: nothing can be
+                            done as it until it is unfrozen. Its auth
+                            service and its sign-ins stay.
                         </AlertDescription>
                     </Alert>
 

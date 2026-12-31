@@ -1285,8 +1285,8 @@ could be made for on purpose ("Before it joins"). The rule, as the service has i
     chain's rules, for the account itself as for a member (below, said there for a
     member): transact puts no question to an auth service where the requester of a
     `runAs` is the account itself, or the base account of a shared account that is a
-    SUB-ACCOUNT (`packages/system/Transact/service-rs/src/lib.rs`, `runAs`), and a
-    service with the PRIVILEGE calls as any sender.
+    SUB-ACCOUNT and is not held (`packages/system/Transact/service-rs/src/lib.rs`,
+    `runAs`), and a service with the PRIVILEGE calls as any sender.
 
     WHAT WAS THERE BEFORE, RUN (gofractally/psibase#3339; test 23 as first written,
     against the module of the rule by seat; logs 100 and 101, "The runs behind", below).
@@ -9593,7 +9593,12 @@ changed or does not compile. So Hc holds, of each:
   build left, until `wasm-tests` builds the modules again. Nothing reads the schemas.
   THREE MORE SINCE: `Accounts`, `AuthDelegate` and `Transact` are packed in their Rust form,
   and their C++ form is built as that of those four is, by `wasm-tests` alone and with no
-  schema. Either form of the three can be chosen (`-DPSIBASE_FORM_Transact=cpp`).
+  schema. THE C++ FORM OF THE THREE CANNOT BE CHOSEN (`REFUSED`): it does not ask the
+  accounts service who decides for an account (`accounts::decider`), and the C++ form of
+  `Accounts` has no such action. `-DPSIBASE_FORM_Transact=cpp` stops the configure with the
+  reason, and so does a build folder that kept `cpp` for one of the three from before:
+  it is configured again with `-DPSIBASE_FORM_Accounts=rust -DPSIBASE_FORM_AuthDelegate=rust
+  -DPSIBASE_FORM_Transact=rust`, once.
 - `programs/snapshot`, A THIRD LOADER, WHICH CHECKS BY ITSELF (`psibase-create-snapshot`
   and `psibase-load-snapshot`: programs the tester runs, linked to its library; read).
   They check producers' signatures themselves. They build an auth state of their own in
