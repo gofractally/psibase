@@ -309,6 +309,69 @@ fn a_hashed_accounts_changed_key_is_said_to_the_open_query_by_the_accounts_name(
     );
 }
 
+/// A hashed account's changed key is noted and listed to an open query;
+/// THE HOST THEN HAS NO NAME FOR THE NUMBER, once (it answers the number's
+/// own text), and `call` is made under the text of the number meanwhile;
+/// the host says the name again and the list is made again from the words
+/// held (a query is opened). What that list says.
+fn listed_after(call: impl Fn(&mut Host, &[u8])) -> (Value, Value) {
+    let mut host = Host::start();
+    let number = account(NAME).value;
+    host.registry.insert(number, NAME.to_string());
+    let (a, b) = (published(0), published(1));
+    host.chain.insert(NAME.into(), a.clone());
+    key_of(&mut host, APP, NAME, APP);
+    host.chain.insert(NAME.into(), b.clone());
+    key_of(&mut host, APP, NAME, APP);
+    let changed = Prepared::new(CHANGED);
+    let query = host.watch(&changed);
+    host.item(query);
+
+    host.registry.clear();
+    call(&mut host, &b);
+    host.registry.insert(number, NAME.to_string());
+
+    let again = host.watch(&changed);
+    let said = host.item(again);
+    (
+        changed.field(&said.answer, "changedKeys"),
+        list(
+            json!([{"account": NAME, "app": "", "was": fingerprint(&a), "now": fingerprint(&b), "answer": false}]),
+        ),
+    )
+}
+
+// FAULT (the three that follow): where the host has no name for an
+// account, a call about it answers or holds "no account", a word nobody
+// read. That word takes the place of the directory's word on the noted
+// key, the next making of the list erases the note by it, and the person
+// is never shown the key that changed. The directory was not asked.
+#[test]
+fn a_note_outlives_a_key_of_under_the_numbers_text_while_the_host_has_no_name_for_it() {
+    let (listed, noted) = listed_after(|host, _| {
+        let _: Result<KeyOf, String> =
+            host.call(APP, "key_of", (NUMBER.to_string(), APP.to_string()));
+    });
+    assert_eq!(listed, noted);
+}
+
+#[test]
+fn a_note_outlives_a_review_key_under_the_numbers_text_while_the_host_has_no_name_for_it() {
+    let (listed, noted) = listed_after(|host, _| {
+        let _: Result<bool, String> =
+            host.call(APP, "review_key", (NUMBER.to_string(), APP.to_string()));
+    });
+    assert_eq!(listed, noted);
+}
+
+#[test]
+fn a_note_outlives_an_adopt_key_under_the_numbers_text_while_the_host_has_no_name_for_it() {
+    let (listed, noted) = listed_after(|host, now| {
+        let _ = press(host, "adopt_key", NUMBER, "", &fingerprint(now));
+    });
+    assert_eq!(listed, noted);
+}
+
 // FAULT: an app that became full is not said until something else
 // happens; the list reads the node while an app only makes the device
 // remember keys.

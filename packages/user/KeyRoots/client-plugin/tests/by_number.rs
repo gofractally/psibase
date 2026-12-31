@@ -558,31 +558,73 @@ fn the_answer_says_the_text_it_was_asked_under_and_seals_the_same_under_either()
 }
 
 #[test]
-fn a_number_nobody_registered_is_no_account_as_a_name_nobody_has_is() {
+fn a_name_nobody_has_is_no_account_by_the_directorys_word() {
     let mut host = Host::start();
-    // What the service says of a NAME nobody has.
+    // What the service says of a NAME nobody has: asked, and answered.
     let by_name = host.key_of(NAME).unwrap();
     assert_eq!(
         (by_name.state, by_name.key.len()),
         (key_state::NO_ACCOUNT, 0)
     );
     assert_eq!(host.asked_about(), [NAME]);
-    // THE SAME of the number's text, for which the host has no name: and the service is asked nothing.
-    let by_number = host.key_of(NUMBER).unwrap();
-    assert_eq!(
-        (by_number.state, by_number.key.len(), &by_number.account[..]),
-        (key_state::NO_ACCOUNT, 0, NUMBER)
-    );
-    assert_eq!(host.asked_about(), [NAME]);
-    // A HOST THAT CANNOT SAY what an account is called: the same, though the account is there.
-    host.account(NAME, &published(0));
-    host.names = Names::NoCall;
-    let said = host.key_of(NUMBER).unwrap();
-    assert_eq!((said.state, said.key.len()), (key_state::NO_ACCOUNT, 0));
-    assert_eq!(host.asked_about(), [NAME]);
-    // Nothing was remembered, and nothing is listed.
-    assert_eq!(host.store.len("AccountKeyByNumber"), 0);
-    assert!(host.changed_keys().keys.is_empty());
+}
+
+/// The words a call fails with where the host has no name for the account it was asked about under `text`.
+fn no_name_for(text: &str) -> String {
+    format!("the host could not say what the account {text} is called")
+}
+
+#[test]
+fn a_call_about_an_account_the_host_cannot_name_fails_in_words_and_the_directory_is_not_asked() {
+    let first = published(0);
+    // (The host has no such call; or it has no name for the number, and answers the text of it.)
+    for unnamed in [Names::NoCall, Names::Says(NUMBER)] {
+        let mut host = Host::start();
+        // The account is there, and this device has used its key (asked about by its name).
+        host.account(NAME, &first);
+        host.key_of(NAME).unwrap();
+        let asked = host.queries.len();
+        // THE HOST CANNOT SAY WHAT THE NUMBER IS CALLED, and each call about the account is made under the text of
+        // the number: the app's two, and the panel's press for the account's own key and for its key in the app.
+        host.names = unnamed;
+        let said = [
+            host.key_of(NUMBER).map(|_| ()),
+            host.review_key(NUMBER).map(|_| ()),
+            host.press("adopt_key", NUMBER, "", &fingerprint(&first))
+                .map(|_| ()),
+            host.press("adopt_key", NUMBER, APP, &fingerprint(&first))
+                .map(|_| ()),
+        ];
+        // EACH FAILS, saying that, with the text it was asked under. None answers "no account": that is the
+        // directory's word, and the directory was not asked.
+        assert_eq!(said, [(); 4].map(|_| Err(no_name_for(NUMBER))));
+        // THE DIRECTORY WAS NOT ASKED: it takes a name, and no other text is tried on it.
+        assert_eq!(host.queries.len(), asked);
+    }
+}
+
+#[test]
+fn the_vault_is_handed_no_text_of_a_number_where_the_host_has_no_name_for_the_account() {
+    // (The host has no such call; or nobody registered the number, and the host answers the text of it.)
+    for unnamed in [Names::NoCall, Names::Registry] {
+        let mut host = Host::start();
+        host.names = unnamed;
+        // AN ASK THAT CAME in a message from the account, handed over under the text of its number, for the
+        // vault's answer to ride the next message.
+        let reply: Result<Option<Vec<u8>>, String> = host.call(
+            APP,
+            "key_reply",
+            (
+                NUMBER.to_string(),
+                APP.to_string(),
+                Some(vec![7u8; 49]),
+                None::<Vec<u8>>,
+            ),
+        );
+        // THE VAULT WAS NOT ASKED: it reads an account's published key by the account's NAME, and there is none
+        // to hand it. Nothing to put, as where the vault refuses.
+        assert_eq!((reply, host.answered.clone()), (Ok(None), Vec::new()));
+    }
 }
 
 #[test]

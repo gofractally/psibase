@@ -74,10 +74,20 @@ is shown.
   With nobody signed in the call fails as `not-signed-in` before the host
   is asked.
 - A NUMBER THE HOST HAS NO NAME FOR (nobody registered it, or the host has
-  no such call) is `no-account` in `key_of` and `roots_of`, and the
-  directory is not asked. A noted key of such an account is left as it is
-  when the list is made, and is not listed: a note is erased only by what
-  the directory answered about its account.
+  no such call): the directory takes a name, so it is not asked, and NO
+  WORD IS MADE IN ITS PLACE. `key_of`, `review_key` and `adopt_key` FAIL,
+  with "the host could not say what the account `#...` is called" (the
+  text they were asked under); no table is written, and nothing is held
+  for the list of changed keys. The vault's calls are handed an account's
+  name or are not made: `key_reply` answers none for such an account. A
+  noted key of such an account is left as it is when the list is made,
+  and is not listed. A NOTE IS ERASED ONLY BY WHAT THE DIRECTORY ANSWERED
+  about its account, or by the person's own adoption.
+- `roots_of` IS ANOTHER MATTER and answers as before. It answers a list:
+  an entry asked under the text of a number the host has no name for says
+  `no-account`, the directory is not asked about it, and the other entries
+  are answered all the same. That is the entry's answer and nobody's word
+  on a key: `roots_of` notes, holds and erases nothing on the device.
 
 ## The tables on the device
 
