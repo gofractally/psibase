@@ -23,8 +23,11 @@ import { DOCK_APP } from "./origin";
 
 /** The most data sealed in one call, in bytes: the vault's own (Vault session.ts). */
 export const SEAL_CAP = 262_144;
-/** The most a sealed thing is, in bytes: the vault writes the sealed bytes as hex in a small pjson wrapping (Vault session.ts `openBytes`). */
-export const SEALED_CAP = 2 * SEAL_CAP + 256;
+/**
+ * The most a sealed thing is, in bytes: the vault writes ONE PACKED RECORD, which is 21 bytes around its ciphertext,
+ * and the ciphertext is the data with its tag of 16. The figure's home is Vault ui sealed-data.ts `MAX_SEALED`.
+ */
+export const SEALED_CAP = SEAL_CAP + 37;
 const NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const HEX = /^(?:[0-9a-f]{2})*$/;
 
