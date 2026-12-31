@@ -393,7 +393,7 @@ impl Reply {
                 self.0.push(3);
                 self.tag(*yes.value());
             }
-            Value::Integer(n) if n.value().unsigned_abs() < 1 << 53 => {
+            Value::Integer(n) if crate::a_script_says(*n.value()) => {
                 self.0.push(4);
                 self.0.extend_from_slice(&(*n.value() as f64).to_le_bytes());
             }

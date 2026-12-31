@@ -5,7 +5,7 @@
 //! that the reader, which is given names and no bytes, cannot; and the
 //! `psibase.json` the build writes.
 
-use crate::{manifest, App, Language, Made, Origin, Role};
+use crate::{manifest, shown, App, Language, Made, Origin, Role};
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -14,7 +14,7 @@ use alloc::vec::Vec;
 pub fn plan(app: &App) -> String {
     let mut out = String::new();
     let mut say = |name: &str, text: String| {
-        out.push_str(&format!("{name:<10}{text}\n"));
+        out.push_str(&format!("{name:<10}{}\n", shown(&text)));
     };
     match (&app.account, &app.name) {
         (Some(account), Some(name)) => say(
