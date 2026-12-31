@@ -135,12 +135,16 @@ psibase_service_form(Accounts DEFAULT rust CRATE accounts-service PACKAGE Accoun
     REFUSED "the C++ form has no action decider, which Transact and the auth services call to"
             "learn who decides for an account, and its freeze swaps the auth service of the"
             "account for auth-none where the Rust form sets a bit of the row of the account,"
-            "and it has no action setSubName or getSub and writes the name of the primary"
-            "into the row of a sub-account, where the Rust form keeps the own name of the"
-            "sub-account, and it has no action codeChanged, by which the Rust form of SetCode"
-            "tells it of every change of the code of an account, and it adds to authSequence"
-            "without a check where the Rust form refuses to wrap the number, and its"
-            "setAuthServ takes an auth service that has no row, which the Rust form refuses")
+            "and it has none of the actions of an auth service, by which the Rust form says no"
+            "for an account that is held, and its newAccount takes accounts itself as the auth"
+            "service of an account, which the Rust form refuses, and its setAuthServ takes an"
+            "auth service that has no row, which the Rust form refuses, and it has no action"
+            "setSubName or getSub and writes the name of the primary into the row of a"
+            "sub-account, where the Rust form keeps the own name of the sub-account, and it"
+            "makes a sub-account whose primary has no row, which the Rust form refuses, and"
+            "it adds to authSequence without a check where the Rust form refuses to wrap the"
+            "number, and it has no action codeChanged, by which the Rust form of SetCode"
+            "tells it of every change of the code of an account")
 
 psibase_service_form(AuthAny DEFAULT cpp CRATE auth-any-service PACKAGE AuthAny)
 
