@@ -243,6 +243,25 @@ fn wrote(fold: impl FnOnce(&mut Held)) {
     announce();
 }
 
+/// EVERY ROW OF ONE OF THE PLUGIN'S TABLES, page after page. Where a page
+/// ends is the host's to say: at the rows asked for, or sooner (a page has
+/// a most of bytes too). So the end of the table is the page's own word
+/// (`has_next_page`) and never how many rows a page has; the next page is
+/// asked from where this one ended.
+async fn every<R: table::Row + Clone>() -> Result<Vec<R>> {
+    let table = Table::<R>::new();
+    let mut rows = Vec::new();
+    let mut page = Page::first(pcp::page::MAX_PAGE);
+    loop {
+        let read = table.range(page).await?;
+        rows.extend(read.nodes().cloned());
+        if !read.page_info.has_next_page {
+            return Ok(rows);
+        }
+        page = Page::after(pcp::page::MAX_PAGE, read.page_info.end_cursor);
+    }
+}
+
 /// The rows, from memory; read from the host's tables the first time.
 async fn held() -> Result<Held> {
     loop {
@@ -250,32 +269,11 @@ async fn held() -> Result<Held> {
             return Ok(held);
         }
         let at = WRITES.with(Cell::get);
-        let all = Page::first(pcp::page::MAX_PAGE);
         let read = Held {
-            asked: Table::<Asked>::new()
-                .range(all.clone())
-                .await?
-                .nodes()
-                .cloned()
-                .collect(),
-            trusted: Table::<Trusted>::new()
-                .range(all.clone())
-                .await?
-                .nodes()
-                .cloned()
-                .collect(),
-            asked_entry: Table::<AskedEntry>::new()
-                .range(all.clone())
-                .await?
-                .nodes()
-                .cloned()
-                .collect(),
-            trusted_entry: Table::<TrustedEntry>::new()
-                .range(all)
-                .await?
-                .nodes()
-                .cloned()
-                .collect(),
+            asked: every::<Asked>().await?,
+            trusted: every::<Trusted>().await?,
+            asked_entry: every::<AskedEntry>().await?,
+            trusted_entry: every::<TrustedEntry>().await?,
         };
         // (A row written while this was read is in it or not: read again.)
         if WRITES.with(Cell::get) == at {
@@ -594,12 +592,11 @@ async fn add_entry_for_app(
     let hash = hex(hash);
     let removal = removes(&hash);
     let now = now_seconds();
-    let table = Table::<AskedEntry>::new();
-    let rows = table.range(Page::first(pcp::page::MAX_PAGE)).await?;
+    let rows = every::<AskedEntry>().await?;
     let mut waiting = None;
     // 1. This very request, decided since it was asked.
     for row in rows
-        .nodes()
+        .iter()
         .filter(|row| row.app == app && row.account == account && row.kind == entry_kind)
     {
         // Past, or of another hash (a newer request takes the older one's
@@ -702,12 +699,11 @@ async fn add_for_app(
     };
     let code_hash = hex(psibase::sha256(code).as_ref());
     let now = now_seconds();
-    let table = Table::<Asked>::new();
-    let rows = table.range(Page::first(pcp::page::MAX_PAGE)).await?;
+    let rows = every::<Asked>().await?;
     let mut waiting = None;
     // 1. This very request, decided since it was asked.
     for row in rows
-        .nodes()
+        .iter()
         .filter(|row| row.app == app && row.account == account)
     {
         // Past, or of other bytes or another stated size (a newer request

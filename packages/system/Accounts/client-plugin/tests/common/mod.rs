@@ -55,8 +55,12 @@ pub struct Host {
     pub choosers: Vec<PickOptions>,
     /// Every read of a file: the handle and the offset.
     pub reads: Vec<(u64, u64)>,
-    /// How often the plugin read a whole table, by the table's name.
+    /// Every page of a table the plugin read, by the table's name.
     pub ranges: Vec<String>,
+    /// THE HOST ENDS A PAGE SOONER THAN IT WAS ASKED TO: at this many rows
+    /// (a host's page has a most of bytes too, so a page of fewer rows
+    /// than asked need not be the last). None: at the rows asked for.
+    pub page_most: Option<u32>,
     /// Every notification the plugin sent that is no answer: (to, method).
     pub notified: Vec<(String, String)>,
     /// THE HOST DOES NOT ANSWER A WRITE of the tables while this is set:
@@ -121,9 +125,14 @@ impl Host {
                     "table_scan" => {
                         let a: args::table_scan = psio::from_pssz(&envelope.body).unwrap();
                         self.ranges.push(a.table.clone());
+                        let mut page = a.page;
+                        if let Some(most) = self.page_most {
+                            page.first = page.first.map(|rows| rows.min(most));
+                            page.last = page.last.map(|rows| rows.min(most));
+                        }
                         (
                             OK,
-                            psio::to_pssz(&self.store.scan(&a.table, &a.page).unwrap()),
+                            psio::to_pssz(&self.store.scan(&a.table, &page).unwrap()),
                         )
                     }
                     "table_apply" => {
