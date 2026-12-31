@@ -5,6 +5,8 @@
 // rust/psicl/src/pql.rs's tests: pql-fixture.json holds its schemas, and for
 // each text the request THAT host sends and the answer it reads, so this
 // host is held to the same bytes and the same JSON.
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { accountName, accountNumber } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
@@ -891,6 +893,49 @@ describe("a transfer's number, by the schema: its digits in a string", () => {
         for (const bad of ['{"seq":7}', '{"seq":"07"}', '{"seq":""}', '{"seq":"-1"}', '{"seq":"18446744073709551616"}']) {
             for (const format of ["ijson", "json"] as const) expect(() => numbered.jsonToPssz(bad, format), `${format}: ${bad}`).toThrow();
         }
+    });
+});
+
+// A hash of 32 bytes (`Checksum256`). THE VALUES AND THE TEXTS ARE THE SHARED FILE'S
+// (doc/consensus/vectors/checksum256-text.json; read, not copied), which the Rust test of
+// `psibase::schema_handlers()` (rust/psibase/tests/psio_leaf_types.rs,
+// `a_checksum256_is_the_text_the_vectors_say`) and the C++ test of `psibase_types()`
+// (libraries/psibase/common/tests/checksum256_text_vectors.cpp) read too: one file, three readers.
+// HASHED is the schema Rust derives for `Hashed { id: Checksum256 }`, as `psio::to_ijson` writes it.
+describe("a hash of 32 bytes, by the schema: its 64 hex digits, as the shared vectors say", () => {
+    const HASHED =
+        '{"package":{"name":"","version":"","attributes":[]},"interfaces":[],"worlds":[],"uses":[],"types":[{"name":"Hashed","type":{"value":{"Object":{"members":[{"name":"id","type":{"value":{"Type":{"type":"Checksum256"}}},"attributes":[]}],"attributes":[]}}},"attributes":[]},{"name":"Checksum256","type":{"value":{"Custom":{"type":{"value":{"Custom":{"type":{"value":{"Array":{"type":{"value":{"Type":{"type":"@2"}}},"len":32}}},"id":"hex"}}},"id":"Checksum256"}}},"attributes":[]},{"name":"@2","type":{"value":{"Int":{"bits":8,"isSigned":false}}},"attributes":[]}],"ir_version":1}';
+    const file = JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../../../../doc/consensus/vectors/checksum256-text.json"), "utf8")) as {
+        values: { name: string; bytes: number[]; text: string; reads: string[] }[];
+        refused: { name: string; text: string }[];
+    };
+    const hashed = psio.PsszSchema.fromJson(HASHED, "ijson", { handlers: leafTypes, requireHandlers: true }).type("Hashed");
+    const packed = (bytes: number[]) => `20${toHex(Uint8Array.from(bytes))}`;
+    const json = (text: string) => JSON.stringify({ id: text });
+    const formats = ["ijson", "json"] as const;
+
+    it("the file has its values and its texts that are no value", () => {
+        expect(file.values.length).toBeGreaterThanOrEqual(9);
+        expect(file.refused.length).toBeGreaterThanOrEqual(22);
+        for (const { name, bytes } of file.values) expect(bytes.length, name).toBe(32);
+        expect(file.values.some(({ reads }) => reads.length > 0)).toBe(true);
+    });
+    it("is written as the file's text and read from it, and from the same digits in either case, in both JSON formats", () => {
+        for (const { name, bytes, text, reads } of file.values) {
+            for (const format of formats) {
+                expect(hashed.psszToJson(fromHex(packed(bytes)), format), `${format}: ${name}`).toBe(json(text));
+                for (const one of [text, ...reads]) expect(toHex(hashed.jsonToPssz(json(one), format)), `${format}: ${name}: ${one}`).toBe(packed(bytes));
+            }
+        }
+    });
+    it("every text of the file that is no value is refused", () => {
+        for (const { name, text } of file.refused) {
+            for (const format of formats) expect(() => hashed.jsonToPssz(json(text), format), `${format}: ${name}`).toThrow();
+        }
+    });
+    it("the list of its 32 numbers is no hash", () => {
+        const list = JSON.stringify({ id: file.values[0].bytes });
+        for (const format of formats) expect(() => hashed.jsonToPssz(list, format), format).toThrow();
     });
 });
 
