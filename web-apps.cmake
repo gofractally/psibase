@@ -116,6 +116,7 @@ set(UI_PROJECTS
     system/VirtualServer/ui:VServer_js
     system/Accounts/ui:Accounts_js
     system/AuthDelegate/ui:AuthDelegate_js
+    system/Producers/ui:Producers_js
     user/Profiles/ui:Profiles_js
     user/Home/ui:Home_js
     user/Vault/ui:Vault_js
@@ -406,6 +407,15 @@ psibase_page_queries(AppStore_js
     SDL ${APPSTORE_DIR}/client-plugin/api/schema.graphql
     QUERIES ${APPSTORE_DIR}/ui/src/queries
     OUT ${APPSTORE_DIR}/ui/src/generated
+)
+# The Producers page: its live queries (packages/system/Producers/ui/src/queries),
+# prepared against the schema the producers' client plugin publishes.
+set(PRODUCERS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/Producers)
+psibase_page_queries(Producers_js
+    SCHEMA ${PRODUCERS_DIR}/client-plugin/api/schema.bin
+    SDL ${PRODUCERS_DIR}/client-plugin/api/schema.graphql
+    QUERIES ${PRODUCERS_DIR}/ui/src/queries
+    OUT ${PRODUCERS_DIR}/ui/src/generated
 )
 psibase_page_queries(Supervisor_js SCHEMA ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthSig/schema.bin QUERIES ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Supervisor/ui/src/queries OUT ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Supervisor/ui/src/generated)
 
