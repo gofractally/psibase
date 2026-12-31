@@ -100,10 +100,18 @@ const refOf = (wire: WireRef): KeyRef => {
     };
 };
 
+/** THE TWO KINDS OF A SIGNING ITEM: what `kind` says of an item, by which what it signs is read (a digest or a message). */
+const KINDS = ["ecdsa", "schnorr"] as const;
+/** WHY `kind` IS NO KIND OF A SIGNING ITEM; nothing where it is one. THE ONE RULE AND ITS ONE SENTENCE. */
+const kindFault = (kind: unknown): string | undefined => ((KINDS as readonly unknown[]).includes(kind) ? undefined : "an item's kind is ecdsa or schnorr");
+
 /**
  * A WALLET'S REQUEST WITH EVERY BYTE MEMBER READ: the key's, and what each item signs. `answer` does this BEFORE a
  * grant is opened or the vault's keys are made, so a request that is not well formed reaches no key. Any other
  * request holds no bytes and comes back as it is.
+ *
+ * AN ITEM'S `kind` IS ONE OF THE TWO WORDS (`KINDS`): any other, and none, is refused here as `invalid-input`, before
+ * the item's key and what it signs are read. No word is read as the other kind.
  */
 const readOf = (request: Op): Op => {
     switch (request.op) {
@@ -117,6 +125,8 @@ const readOf = (request: Op): Op => {
                 ...request,
                 items: request.items.map((item) => {
                     if (!hasMembers(item)) throw new VaultError("invalid-input", "an item names its key and what it signs");
+                    const fault = kindFault(item.kind);
+                    if (fault !== undefined) throw new VaultError("invalid-input", fault);
                     return item.kind === "ecdsa"
                         ? { kind: "ecdsa" as const, key: refOf(item.key), digest: bytesOf(ITEM.digest, item.digest) }
                         : { kind: "schnorr" as const, key: refOf(item.key), message: bytesOf(ITEM.message, item.message) };

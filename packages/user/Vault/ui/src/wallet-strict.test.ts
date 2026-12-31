@@ -4,8 +4,8 @@
 // by Supervisor's host for the app's client plugin (`ks/own`). For every member that is bytes, what is NOT that is
 // refused as `invalid-input`, in words that name the member, BEFORE a grant or the vault is opened. So is a request
 // that names no key (none, what has no members, or a key whose sub-seed's name is no text: `{}` and `[]` among them),
-// and a signing item that has no members. AND SO IS A KEY WHOSE SUB-SEED'S NAME, SUITE OR PATH IS NOT ONE, in the
-// words the rule has where a key is made (derive.ts).
+// and a signing item that has no members, or whose kind is neither of the two words. AND SO IS A KEY WHOSE SUB-SEED'S
+// NAME, SUITE OR PATH IS NOT ONE, in the words the rule has where a key is made (derive.ts).
 //
 // The browser here keeps nothing: no vault was ever made in it. So a request that got as far as the vault's keys is
 // answered `locked`, which is what each request below is answered once it is well formed; and what is refused as
@@ -127,6 +127,26 @@ describe.each(ROADS)("IN A BROWSER THAT KEEPS NOTHING, a wallet's request %s", (
         ["a number", 7],
     ])("sign, an item that is %s beside one that is well formed: refused before the vault's keys, as `invalid-input` in the reader's own words", async (_what, item) => {
         expect(await ending(ask({ op: "sign", items: [ITEM, item] }))).toBe("invalid-input: an item names its key and what it signs");
+    });
+
+    it("sign, AN ITEM'S KIND IS ONE OF THE TWO WORDS: a third word, with a key and a 32-byte message beside an item that is well formed, is refused before the vault's keys, as `invalid-input`, in one sentence that names the member; so are the word in capitals, a number and no kind; `ecdsa` with its digest and `schnorr` with its message each get as far as the vault's keys", async () => {
+        const KIND = "invalid-input: an item's kind is ecdsa or schnorr";
+        const withKind = (kind: unknown) => ending(ask({ op: "sign", items: [ITEM, { kind, key: KEY, message: B(32) }] }));
+        expect({
+            aThirdWord: await withKind("ed25519"),
+            theWordInCapitals: await withKind("SCHNORR"),
+            aNumber: await withKind(1),
+            noKind: await withKind(undefined),
+            ecdsa: await ending(ask({ op: "sign", items: [{ kind: "ecdsa", key: KEY, digest: B(32) }] })),
+            schnorr: await withKind("schnorr"),
+        }).toEqual({
+            aThirdWord: KIND,
+            theWordInCapitals: KIND,
+            aNumber: KIND,
+            noKind: KIND,
+            ecdsa: "locked: the vault is locked",
+            schnorr: "locked: the vault is locked",
+        });
     });
 
     const NAME = "a sub-seed's name is 1 to 32 bytes";
