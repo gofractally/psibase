@@ -33,6 +33,14 @@ answer) is told to no other app's plugin, no other app's plugin makes the
 device remember anything there, and no plugin has the person asked about a
 key in another app's name.
 
+IN `key_of`, `review_key` AND `key_reply` WHO MAY ASK IS SAID BEFORE
+WHETHER SOMEBODY IS SIGNED IN. With nobody signed in, a plugin that names
+another app than its own is refused in the words it is refused with when
+somebody is (`key_reply`'s are "an app hands over what came in its own
+messages: the app is the one whose plugin calls"); one that names its own
+app fails as `not-signed-in`, before the account's text is read to its
+number.
+
 THE ACCOUNT'S OWN KEY is one row for every app (`AccountKeyByNumber`): an app
 asking about its own app is answered `changed` where that key changed, and
 `review_key` asks the person about it, whichever app finds it. So that the

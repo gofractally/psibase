@@ -1179,6 +1179,40 @@ fn nobody_signed_in_is_said_before_a_text_of_the_call_is_read() {
     );
 }
 
+#[test]
+fn key_reply_says_who_may_ask_before_it_says_that_nobody_is_signed_in() {
+    let mut host = Host::start_as("");
+    // (Neither an ask nor an answer is handed over.)
+    let none = None::<Vec<u8>>;
+    // AN APP'S PLUGIN THAT NAMES ANOTHER APP, with nobody signed in.
+    let handed = (
+        "bob".to_string(),
+        "chat".to_string(),
+        none.clone(),
+        none.clone(),
+    );
+    let another: Result<Option<Vec<u8>>, String> = host.call(APP, "key_reply", handed);
+    // AND NAMING ITS OWN APP, with a text in the account's place that is no account's (with somebody signed in the
+    // call is refused for the text).
+    let handed = (
+        "Not A Name".to_string(),
+        APP.to_string(),
+        none.clone(),
+        none,
+    );
+    let own: Result<Option<Vec<u8>>, String> = host.call(APP, "key_reply", handed);
+    // THE FIRST IS TOLD THAT THE APP MUST BE ITS OWN, in the words it is told with somebody signed in: who may ask
+    // is said first. THE SECOND IS TOLD THAT NOBODY IS SIGNED IN, and nothing of the text: that is said before
+    // the account's text is read.
+    assert_eq!(
+        (another, own.map_err(|words| words.starts_with("not-signed-in"))),
+        (
+            Err("an app hands over what came in its own messages: the app is the one whose plugin calls".to_string()),
+            Err(true)
+        )
+    );
+}
+
 /// What a press of the panel came to with nobody signed in: whether it failed as `not-signed-in` (else what it
 /// answered), and the tables that were named to the host for it.
 fn pressed_by_nobody(method: &str, app: &str) -> (Result<bool, bool>, BTreeSet<String>) {
