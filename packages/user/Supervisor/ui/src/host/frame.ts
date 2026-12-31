@@ -71,7 +71,7 @@ import { type Acting, type NotConfirmed, actingOf, hostKey, readOf, stackVerdict
 import { markOf, viewOf } from "./shell";
 import { type VaultSaid, sealAnswer, sealWhose } from "./seal";
 import { askTicket, ticketWhose } from "./intro-ticket";
-import { type KeyRow, rootsWhose } from "./publish-roots";
+import { type KeyRow, keyRowsFailed, rootsWhose } from "./publish-roots";
 import { type SessionRead, readSession } from "./session-reader";
 import { browserEnv } from "./token-reader";
 import workerUrl from "./worker.ts?worker&url";
@@ -791,7 +791,8 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             const remove = typeof request.remove === "string" ? request.remove : undefined;
             const said = await legacy.keyRows(whose.account, tokenOf(page.origin, whose.account), remove, whose.press, request.marked === true).then(
                 (rows) => ({ ok: true as const, rows }),
-                (e: unknown) => ({ ok: false as const, code: "unavailable" as const, message: String((e as Error)?.message ?? e).slice(0, 200) }),
+                // (The failure's words; what a failure carries as its cause goes to the console: `keyRowsFailed`.)
+                (e: unknown) => ({ ok: false as const, code: "unavailable" as const, message: keyRowsFailed(e) }),
             );
             if (page.closed || page.user !== whose.account) return;
             return post({ kind: "key-rows", id: request.id, ...said });

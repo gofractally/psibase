@@ -15,7 +15,7 @@ import type { AppKeySaid } from "./app-keys";
 import { denied } from "./consent";
 import { fakeIndexedDb, fakeKeyRange } from "./idb-fake";
 import { MARKS_TABLE, isOtherMark, isRemovedMark, markBytes, markKey, removedMark } from "./publications";
-import { type KeyRow, type RootsDoors, keyRowsAsked, packRemove, packRemoveAccount, rootsWhose } from "./publish-roots";
+import { type KeyRow, type RootsDoors, keyRowsAsked, keyRowsFailed, packRemove, packRemoveAccount, rootsWhose } from "./publish-roots";
 import { rootsDoors } from "./publish-roots-doors";
 import { HOST_OWN_APP } from "./storage-keys";
 import { MAX_PAGE, indexedDbBackend } from "./tables";
@@ -136,6 +136,31 @@ describe("the account's own published keys, for the dock's panel (`key-rows`)", 
         { app: "chat", kind: 2 },
         { app: "notes-x", kind: 1 },
     ];
+    // (A case below listens to the console in place of it.)
+    afterEach(() => vi.restoreAllMocks());
+    // WHAT A PRESS FAILS WITH where this device's mark of the pressed row could not be read or changed BEFORE
+    // ANYTHING WAS SENT (publish-roots.ts `unkept`), whole. The dock's panel puts "Not removed: " or "Not changed: "
+    // before it and cuts the line at 200 characters.
+    const UNKEPT = "host: what this device remembers of that key could not be read or changed just now: nothing was sent. Close the other tabs of this network, load this page again, then press again.";
+    /** What a door of the marks fails with in these cases: the store's own failure, in words that are not the host's. */
+    const STORE = new Error("the tables of this test could not be read");
+    /** `door` of `h` fails with `STORE` from here on; the function answered has it work again. */
+    const failing = (h: ReturnType<typeof made>, door: "markFor" | "hold" | "release") => {
+        const real = h.doors[door] as (account: string, app: string) => Promise<never>;
+        let fails = true;
+        h.doors[door] = (account: string, app: string): Promise<never> => (fails ? Promise.reject(STORE) : real(account, app));
+        return () => void (fails = false);
+    };
+    /**
+     * ONE PRESS on the row of `app`, and what came of it: what it failed with (the rows, where it answered), whether
+     * the failure carries `STORE` itself as its cause, and HOW MANY transactions were pushed and how many signatures
+     * the vault was asked for since `h` was made.
+     */
+    const pressed = async (h: ReturnType<typeof made>, app: string) => {
+        let cause: unknown;
+        const said = await keyRowsAsked("bob", app, true, h.doors).catch((e: Error) => ((cause = e.cause), e.message));
+        return [said, cause === STORE, h.pushed.length, h.asked.filter((a) => a.startsWith("sign")).length];
+    };
 
     it("WITHOUT A PRESS NOTHING IS SENT, whatever app is named: the rows are read and the vault is not asked", async () => {
         const h = made({ rows: ROWS });
@@ -282,40 +307,83 @@ describe("the account's own published keys, for the dock's panel (`key-rows`)", 
         expect(await keyRowsAsked("bob", undefined, false, gone.doors)).toEqual([{ app: "notes-x", kind: 1 }]);
     });
 
-    it("A PRESS ON A ROW WHOSE MARK CANNOT BE READ FAILS IN THE STORE'S WORDS: nothing is written (no hold), the vault is not asked and nothing is sent, so a row that holds another passkey's key is not removed as this device's own and held; read again, its Remove does not hold", async () => {
+    it("A PRESS ON A ROW WHOSE MARK CANNOT BE READ FAILS IN THE HOST'S ONE SENTENCE, the store's failure its cause: nothing is written (no hold), the vault is not asked and nothing is sent, so a row that holds another passkey's key is not removed as this device's own and held; read again, its Remove does not hold", async () => {
         const h = made({ rows: ROWS, others: ["chat"] });
-        // The door that reads a named app's mark fails in these words (a store that cannot be read just now), then does not.
-        const WORDS = "the tables of this test could not be read";
-        const { markFor } = h.doors;
-        let unread = true;
-        h.doors.markFor = (...named) => (unread ? Promise.reject(new Error(WORDS)) : markFor(...named));
-        const marks = () => h.asked.filter((a) => a.startsWith("hold") || a.startsWith("release") || a.startsWith("sign"));
-        const failed = [await keyRowsAsked("bob", "chat", true, h.doors).then(() => "answered", (e: Error) => e.message), marks(), h.pushed.length, [...h.held], [...h.others]];
-        unread = false;
-        const read = [await keyRowsAsked("bob", "chat", true, h.doors), marks().map((a) => a.split(" ")[0]), h.pushed.length, [...h.held], [...h.others]];
+        // The door that reads a named app's mark fails (a store that cannot be read just now), then does not.
+        const mend = failing(h, "markFor");
+        const marks = () => h.asked.filter((a) => a.startsWith("hold") || a.startsWith("release"));
+        const failed = [await pressed(h, "chat"), marks(), [...h.held], [...h.others]];
+        mend();
+        const read = [await pressed(h, "chat"), marks(), [...h.held], [...h.others]];
         expect([failed, read]).toEqual([
-            [WORDS, [], 0, [], ["chat"]],
-            [[{ app: "notes-x", kind: 1 }], ["sign", "release"], 1, [], []],
+            [[UNKEPT, true, 0, 0], [], [], ["chat"]],
+            [[[{ app: "notes-x", kind: 1 }], false, 1, 1], ["release bob chat"], [], []],
         ]);
     });
 
-    it("THE PRESS ON A REMOVED APP ('Publish again') WHOSE MARK CANNOT BE READ FAILS IN THE STORE'S WORDS: the hold is not lifted and nothing is sent; read again, the same press lifts it", async () => {
-        const h = made({ rows: ROWS });
+    it("THE PRESS ON A REMOVED APP ('Publish again') WHOSE MARK CANNOT BE READ FAILS IN THAT SENTENCE: the hold is not lifted and nothing is sent; read again, the same press lifts it", async () => {
         // The person removed the app's key and it is held: no row of it on the chain, and the mark on this device.
-        await keyRowsAsked("bob", "chat", true, h.doors);
-        const WORDS = "the tables of this test could not be read";
-        const { markFor } = h.doors;
-        let unread = true;
-        h.doors.markFor = (...named) => (unread ? Promise.reject(new Error(WORDS)) : markFor(...named));
+        const h = made({ rows: [{ app: "notes-x", kind: 1 }] });
+        h.held.add("chat");
+        const mend = failing(h, "markFor");
         const lifted = () => h.asked.filter((a) => a.startsWith("release"));
-        const failed = [await keyRowsAsked("bob", "chat", true, h.doors).then(() => "answered", (e: Error) => e.message), lifted(), h.pushed.length, [...h.held]];
-        unread = false;
-        const read = [await keyRowsAsked("bob", "chat", true, h.doors), lifted(), h.pushed.length, [...h.held]];
-        // (The one transaction sent is the Remove's, before the hold.)
+        const failed = [await pressed(h, "chat"), lifted(), [...h.held]];
+        mend();
+        const read = [await pressed(h, "chat"), lifted(), [...h.held]];
         expect([failed, read]).toEqual([
-            [WORDS, [], 1, ["chat"]],
-            [[{ app: "notes-x", kind: 1 }], ["release bob chat"], 1, []],
+            [[UNKEPT, true, 0, 0], [], ["chat"]],
+            [[[{ app: "notes-x", kind: 1 }], false, 0, 0], ["release bob chat"], []],
         ]);
+    });
+
+    it("THE HOLD THAT CANNOT BE WRITTEN FAILS THE REMOVE OF THIS DEVICE'S OWN KEY IN THAT SENTENCE, BEFORE ANYTHING IS SENT: the vault is not asked to sign, nothing is pushed, nothing is held and the row is there", async () => {
+        const h = made({ rows: ROWS });
+        failing(h, "hold");
+        expect([await pressed(h, "chat"), [...h.held], await keyRowsAsked("bob", undefined, false, h.doors)]).toEqual([[UNKEPT, true, 0, 0], [], ROWS]);
+    });
+
+    it("THE HOLD THAT CANNOT BE LIFTED FAILS THE PRESS ON A REMOVED APP ('Publish again') IN THAT SENTENCE: nothing is sent and the app stays listed as removed; once the store answers, the same press lifts it", async () => {
+        const h = made({ rows: [{ app: "notes-x", kind: 1 }] });
+        h.held.add("chat");
+        const mend = failing(h, "release");
+        const failed = [await pressed(h, "chat"), await keyRowsAsked("bob", undefined, false, h.doors)];
+        mend();
+        expect([failed, await pressed(h, "chat")]).toEqual([
+            [[UNKEPT, true, 0, 0], [{ app: "notes-x", kind: 1 }, { app: "chat", kind: 0 }]],
+            [[{ app: "notes-x", kind: 1 }], false, 0, 0],
+        ]);
+    });
+
+    it("A STALE MARK OF THE ACCOUNT'S OWN ROW THAT CANNOT BE TAKEN AWAY FAILS THE PRESS IN THAT SENTENCE: nothing is sent, the row is there and stays listed", async () => {
+        // (Stale: the row holds this device's key, so the press removes nothing and takes the mark away.)
+        const h = made({ rows: ROWS, accountRow: true, others: [""], mine: true });
+        failing(h, "release");
+        expect([await pressed(h, ""), h.hasAccountRow(), await keyRowsAsked("bob", undefined, false, h.doors)]).toEqual([[UNKEPT, true, 0, 0], true, [{ app: "", kind: 3, other: true }, ...ROWS]]);
+    });
+
+    it.each([
+        ["an app's row", "chat", { others: ["chat"] }, [{ app: "notes-x", kind: 1 }]],
+        ["the account's own row", "", { accountRow: true, others: [""] }, ROWS],
+    ])("THE REMOVE OF ANOTHER PASSKEY'S KEY (%s) WAS SENT AND APPLIED, AND THE MARK CANNOT BE TAKEN AWAY: the press does not fail, the rows answered are those read after it (the row is gone), and the store's failure goes to the console", async (_which, app, world, rows) => {
+        const debug = vi.spyOn(console, "debug").mockImplementation(() => undefined);
+        const h = made({ rows: ROWS, ...world });
+        failing(h, "release");
+        // (One transaction and one signature: the Remove's. The mark stays on the device.)
+        expect([await pressed(h, app), [...h.others]]).toEqual([[rows, false, 1, 1], [app]]);
+        expect(debug.mock.calls.map((call) => call[1] === STORE)).toEqual([true]);
+    });
+
+    it("WHAT THE DOCK IS TOLD OF A PRESS THAT FAILED (`keyRowsFailed`): the failure's sentence, whole; the store's failure it carries goes to the console and is no part of what is told; a failure that carries none writes nothing there", async () => {
+        const debug = vi.spyOn(console, "debug").mockImplementation(() => undefined);
+        const h = made({ rows: ROWS });
+        failing(h, "hold");
+        const failure: unknown = await keyRowsAsked("bob", "chat", true, h.doors).catch((e: unknown) => e);
+        const told = [keyRowsFailed(failure), keyRowsFailed(new Error("chain: refused")), keyRowsFailed("words that are no Error")];
+        expect([told, debug.mock.calls.map((call) => call[1] === STORE)]).toEqual([[UNKEPT, "chain: refused", "words that are no Error"], [true]]);
+    });
+
+    it("what the dock is told of a press that failed is cut at 200 characters", () => {
+        expect(keyRowsFailed(new Error("x".repeat(250)))).toBe("x".repeat(200));
     });
 
     it("THE PRESS ON THE ACCOUNT'S OWN ROW WHILE THE LIST OF MARKS CANNOT BE READ removes nothing, sends nothing and does not fail, and the account's own row is not among the rows answered; read again, the row is listed and its Remove is sent", async () => {
