@@ -1436,9 +1436,10 @@ mod tests {
     fn a_step_is_measured_with_each_character_as_a_build_writes_it() {
         // What the reader's file (AT_THE_MOST) does not hold: such a
         // character in a member's NAME; a line break and a carriage
-        // return; U+2029 and every character that turns the reading order
-        // but U+202E; and the three next to those (U+202F, U+2065,
-        // U+206A), which are written as they are.
+        // return; and the three next to the ones the reader names
+        // (U+202F, U+2065, U+206A), which are written as they are. The
+        // file holds each of the fourteen in a text; the count below is
+        // made by hand and stands without it.
         let name = "k\u{200f}";
         let text = "\u{61c}\u{200e}\u{200f}\u{2029}\u{202a}\u{202b}\u{202c}\u{202d}\u{202f}\u{2065}\u{2066}\u{2067}\u{2068}\u{2069}\u{206a}\n\r";
         // The step as a build writes it, set down by hand in the layout of
