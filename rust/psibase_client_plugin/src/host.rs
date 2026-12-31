@@ -143,6 +143,14 @@ pub struct Update {
 ///
 /// Packed, `service` is the trailing optional: an action of the plugin's
 /// own service is the method's 8 bytes and the arguments, nothing more.
+///
+/// ANOTHER SENDER AND PROOFS ARE NEVER MEMBERS OF THIS RECORD. An action
+/// sent as somebody other than the signed-in user is handed over by a call
+/// of its own, whose arguments are the sender, the action and its proofs:
+/// a host that does not know the call answers "no such method", which is a
+/// refusal. A member is not: NO TRAILING MEMBER IS ADDED TO THIS RECORD
+/// LATER, because a host built before it would skip the member it does not
+/// know and sign the action as the signed-in person.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Action {
     pub method: MethodNumber,
@@ -151,6 +159,13 @@ pub struct Action {
     /// is the front of.
     pub service: Option<AccountNumber>,
 }
+
+/// The most actions of one transaction, stated ONCE for this crate and for
+/// whoever is built on it: what a list handed to `submit`, `tx_add` and
+/// their kin comes to at most in one transaction, and the most a sign-in
+/// service is asked about ([`crate::signin::Sending`], whose list is held
+/// to it wherever one is unpacked).
+pub const MAX_ACTIONS: usize = 64;
 
 /// AN ACTION AS NUMBERS AND BYTES, wherever one crosses a module's boundary
 /// that is not being added to a transaction: one an app stored and its

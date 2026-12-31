@@ -18,8 +18,8 @@
 //! `enum`) is one byte that says which, then that one's content.
 
 use pcp::envelope::Envelope;
-use pcp::host::{lent_out_of_bounds, Action, Stored, MAX_LENT};
-use pcp::signin::{Said, Sending};
+use pcp::host::{lent_out_of_bounds, Action, Stored, MAX_ACTIONS, MAX_LENT};
+use pcp::signin::{Said, Sending, MAX_PARENT};
 use pcp::{account, method, AccountNumber};
 use psibase_client_plugin as pcp;
 use psio::{PsszPack, PsszUnpack};
@@ -192,6 +192,64 @@ const SAID_PARENT: &str = "01 08000000 1b000000 \
      0c000000 00000080670ba701 0c000000";
 const SAID_PARENT_NOTHING: &str = "01";
 
+/// THE FAULT THIS CATCHES: a bound taken off a type, or put at another
+/// figure than its constant: a list one longer than the bound, unpacked by
+/// a host that then holds all of it. And a bound that changed the bytes of
+/// a list within it (the written-out bytes above are of lists that are).
+#[test]
+fn a_reader_is_refused_a_list_one_longer_than_its_type_allows() {
+    let sending = |count: usize| Sending {
+        id: 1,
+        app: account!("shop"),
+        origin: account!("home"),
+        sender: account!("alice"),
+        parent: AccountNumber::new(0),
+        actions: vec![set_code(); count],
+    };
+    // A transaction's 64 actions: written (the write that looks) and read.
+    let most = sending(MAX_ACTIONS);
+    let packed = psio::try_to_pssz(&most).expect("a transaction of the most actions");
+    assert_eq!(packed, psio::to_pssz(&most));
+    assert_eq!(psio::from_pssz::<Sending>(&packed).unwrap(), most);
+    // 65: the plain write packs what it is handed (a WRITER is not held by
+    // it), and no reader takes the bytes; the write that looks refuses.
+    let over = sending(MAX_ACTIONS + 1);
+    let packed = psio::to_pssz(&over);
+    let why = psio::from_pssz::<Sending>(&packed)
+        .expect_err("one action too many")
+        .to_string();
+    assert_eq!(why, "pssz: BoundedList overflow");
+    assert!(psio::try_to_pssz(&over).is_err());
+
+    // What the parent sends instead: 4 actions, and not 5.
+    let action = Action {
+        method: method!("approve"),
+        data: vec![9],
+        service: None,
+    };
+    let most = Said::Parent(vec![action.clone(); MAX_PARENT]);
+    let packed = psio::try_to_pssz(&most).expect("the most actions of a parent");
+    assert_eq!(packed, psio::to_pssz(&most));
+    assert_eq!(psio::from_pssz::<Said>(&packed).unwrap(), most);
+    let over = Said::Parent(vec![action; MAX_PARENT + 1]);
+    let packed = psio::to_pssz(&over);
+    let why = psio::from_pssz::<Said>(&packed)
+        .expect_err("one action too many")
+        .to_string();
+    assert_eq!(why, "pssz: BoundedList overflow");
+    assert!(psio::try_to_pssz(&over).is_err());
+    // The bound is the list's and nothing else's: the same five actions
+    // are a list `submit` carries.
+    let Said::Parent(five) = over else {
+        unreachable!()
+    };
+    assert_eq!(
+        psio::from_pssz::<Vec<Action>>(&psio::to_pssz(&five)).unwrap(),
+        five
+    );
+    assert_eq!(packed[1..], psio::to_pssz(&five));
+}
+
 /// The envelope as it was before `lends`: its nine members.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack)]
 struct EnvelopeBefore {
@@ -240,6 +298,34 @@ fn an_envelope_that_lends_packs_the_accounts_last_and_one_that_does_not_is_as_be
         "an envelope written without the member lends nothing"
     );
 
+    // THE FORM EVERY DELIVERED ENVELOPE HAS: the broker's `origin` is
+    // there and nothing is lent. It ends with the origin, as it did.
+    let delivered = Envelope {
+        instance: 3,
+        request: 12,
+        in_reply_to: Some(9),
+        from: "tokens".to_string(),
+        method: "ok".to_string(),
+        body: vec![0xaa, 0xbb],
+        origin: Some("shop".to_string()),
+        ..Envelope::default()
+    };
+    let before = EnvelopeBefore {
+        instance: 3,
+        request: 12,
+        in_reply_to: Some(9),
+        from: "tokens".to_string(),
+        method: "ok".to_string(),
+        body: vec![0xaa, 0xbb],
+        origin: Some("shop".to_string()),
+        ..EnvelopeBefore::default()
+    };
+    let packed = bytes(ENVELOPE_DELIVERED);
+    assert_eq!(hex(&psio::to_pssz(&delivered)), hex(&packed));
+    assert_eq!(psio::to_pssz(&before), packed);
+    assert_eq!(psio::from_pssz::<Envelope>(&packed).unwrap(), delivered);
+    assert!(packed.ends_with(b"\x01shop"));
+
     let lending = Envelope {
         lends: Some(vec![account!("team"), account!("alice+2")]),
         ..plain.clone()
@@ -271,6 +357,14 @@ fn an_envelope_that_lends_packs_the_accounts_last_and_one_that_does_not_is_as_be
 const ENVELOPE_PLAIN: &str = "28000000 0300000000000000 0900000000000000 \
      28000000 28000000 28000000 2e000000 31000000 33000000 \
      746f6b656e73 706179 aabb 0400000000000000";
+/// Nine members written; the tenth (`lends`) is none and left out. 44 bytes
+/// of fixed part, the two numbers and seven places; then the request answered, who
+/// answers, the method, the body, and the origin behind the byte that says
+/// it is there. (`to` and `on_behalf_of` are empty: nothing where they
+/// would be.)
+const ENVELOPE_DELIVERED: &str = "2c000000 0300000000000000 0c00000000000000 \
+     2c000000 34000000 3a000000 3a000000 3c000000 3e000000 3e000000 \
+     0900000000000000 746f6b656e73 6f6b aabb 01 73686f70";
 const ENVELOPE_LENDING: &str = "30000000 0300000000000000 0900000000000000 \
      30000000 30000000 30000000 36000000 39000000 3b000000 \
      43000000 44000000 \

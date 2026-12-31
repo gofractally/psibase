@@ -40,10 +40,13 @@ pub struct Envelope {
     /// 0 ([`crate::host::lent_out_of_bounds`]); Some of an empty list is
     /// refused, it is not "none".
     ///
-    /// THE SHAPE ONLY, so far: nothing in this crate writes it, and a
-    /// client refuses, in words, an envelope that has it, until the client
-    /// carries the rule it stands for. It is never delivered: the broker
-    /// builds the envelope a module is handed, and that one has none.
+    /// THE SHAPE ONLY, so far: nothing in this crate writes it. Until a
+    /// client carries the rule it stands for, a client MUST REFUSE, in
+    /// words, an envelope that has it (not built at this commit: no client
+    /// in the tree looks at the member, and one that only reads it and
+    /// passes it by lets the list drop unseen). It is never delivered: the
+    /// broker builds the envelope a module is handed, and that one has
+    /// none.
     pub lends: Option<Vec<AccountNumber>>,
 }
 

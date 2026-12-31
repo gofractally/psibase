@@ -98,8 +98,9 @@ pub use psibase_names::{account, method};
 ///   [`host::Stored`], [`signin::Sending`] and [`signin::Said`] are this
 ///   contract's names for a stored action and for a sign-in service's
 ///   last say. The step carries their SHAPES. A client that knows a shape
-///   and does not yet act on it refuses it in words: it never reads one
-///   and passes it by.
+///   and does not yet act on it MUST REFUSE it in words, and never read
+///   one and pass it by (not built at this commit: no client in the tree
+///   refuses one yet).
 ///
 /// A client of 5 runs modules of 5 and of 6 and refuses an older one
 /// whole, as it refuses any number it does not know.
