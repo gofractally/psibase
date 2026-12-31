@@ -213,8 +213,8 @@ is set to 0 by the vault process and the sign-in, held by a test; a debugger or 
   call, used and wiped. `app-pub` answers ONE PUBLIC KEY: the plain key's (33 bytes) or the extended key's (65).
 - AN APP'S SEALED DATA (`rust/psibase_vault/src/sealing.rs`; host calls `app_seal(name, bytes)`,
   `app_open(name, sealed)`): the browser vault's `session.ts`, byte for byte. Key `K(P_S, 6, app)`; AES-256-GCM;
-  bound text `psibase/vault/app-data/v1\n<chain hex>:<account>\n<app>\n<name>`; the sealed form is the pjson
-  `{"v":1,"alg":"A256GCM","nonce":"<24 hex>","data":"<hex>"}`; at most 256 KiB; names
+  bound text `psibase/vault/app-data/v1\n<chain hex>:<account>\n<app>\n<name>`; the sealed form is one packed
+  record (version, a nonce of 12 bytes, the ciphertext with its tag: Vault ui `sealed-data.ts`); at most 256 KiB; names
   `[a-z0-9][a-z0-9._-]{0,63}`. The app is the broker's stamp and never an argument; a request whose chain of
   calls is not the app's own is refused (a plugin serving another app's view opens nothing of its own for it).
   THE SHELL: psicl's own shell is the terminal's dock, and like the web dock it may ask as `home` and as no
