@@ -796,6 +796,15 @@ export class ClientHost {
      * followed, and where the making ready failed nothing is counted and no record is made.
      */
     private readying = new Set<number>();
+    /**
+     * THE APPS WHOSE LAST ANSWER TO A QUERY THIS HOST COMPILED COULD NOT BE READ (the socket's `answer`): an app is
+     * here from such an answer until one of its is read, or its plugin's instance is over (`instanceOver`, where its
+     * record is dropped too). ONE SUCH ANSWER GOES FREE: the schema is forgotten, the plugin's next subscription
+     * has it asked for anew, and that is how a service that changed its fields is read again. THE SECOND IN A ROW IS
+     * COUNTED like one the node refused (`subFailed`): the new schema did not help, and a plugin that subscribes
+     * again at once would have the node asked for the schema and the query in every turn.
+     */
+    private unread = new Set<string>();
     /** The apps whose pages were last told that a subscription of theirs is held (`saysHeld`). */
     private saidHeld = new Set<string>();
     /** How deep in `process` this host is: what `saysHeld` tells is told when the turn is over, once. */
@@ -1551,6 +1560,7 @@ export class ClientHost {
         for (const [id, whose] of [...this.passedOn]) if (whose === app) this.passedOn.delete(id);
         this.saidHeld.delete(app);
         this.failedSubs.delete(app);
+        this.unread.delete(app);
         this.failedReads.delete(app);
     }
 
@@ -3223,9 +3233,13 @@ export class ClientHost {
                             this.subs.delete(number);
                             this.socket?.unsubscribe(number);
                             this.deps.pql?.forget(sub.app);
+                            // (The first such answer goes free; the second in a row is counted: `unread`.)
+                            if (this.unread.has(sub.app)) this.subFailed(sub.app);
+                            else this.unread.add(sub.app);
                             return this.fail(sub.call, failure("refused", why));
                         }
                         answer = read;
+                        this.unread.delete(sub.app);
                     }
                     sub.answered = block;
                     sub.told = block;

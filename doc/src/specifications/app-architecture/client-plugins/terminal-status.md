@@ -99,14 +99,18 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   the socket (the app's newer subscription took its place, or the socket ended it). It
   does NOT look where it ends a subscription for a reason of its own, of which there are
   four, also not where that one was answered after the row and kept: the row and the count
-  are not ended there. Two of the four are counted on top of them, each as one more that
-  came to nothing, after which every next one of the app's is held: the node refuses one
-  (also one it had answered before), and the account names of an answer cannot be loaded.
-  Two count nothing and leave the row and the count as they were: an answer that the
-  query the host compiled cannot read, and the drop of every subscription at once where
-  what the host held of the chain is no longer true (the node's chain is another, or a
-  read is answered from far below the block the pages were shown). After these two,
-  whatever the row and the count held before is still held, also what the plugin
+  are not ended there. Two of the four are always counted on top of them, each as one more
+  that came to nothing, after which every next one of the app's is held: the node refuses
+  one (also one it had answered before), and the account names of an answer cannot be
+  loaded. An answer that the query the host compiled cannot read (the service has other
+  field definitions) goes free ONCE: the schema is forgotten and asked for anew for the
+  plugin's next subscription, which is how a service that changed its fields is read
+  again. The SECOND such answer of the app's in a row, whatever the query, with no answer
+  of the app's read in between, is counted like a refusal: a new schema did not help. The
+  fourth counts nothing: the drop of every subscription at once where what the host held
+  of the chain is no longer true (the node's chain is another, or a read is answered from
+  far below the block the pages were shown). Where nothing was counted the row and the
+  count are as they were: whatever they held before is still held, also what the plugin
   subscribes to again where it is among that; where they held nothing (a moment had
   passed it on already, or there was no row and no count) it is asked of the node at
   once. After all four the person's next moment after the wait passes on what is held. One

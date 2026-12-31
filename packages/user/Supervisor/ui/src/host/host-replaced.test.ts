@@ -24,6 +24,8 @@ import { type Channel, ClientHost, type HostDeps, KEPT_MS, type Payload, fromHex
 import { CLOSE_BETWEEN_HOSTS, CLOSE_BRANCH_SWITCHED } from "../socket-closes";
 import { CLOSE_TOKEN_ENDED } from "../token-ended";
 import * as psio from "../../../../../../external/psio/js/src/index";
+import { createPql } from "./pql";
+import fixture from "./pql-fixture.json";
 import { memorySubscribed } from "./subscribed";
 import { channelOf } from "../test/named";
 
@@ -78,11 +80,12 @@ const readBack = (reply: Uint8Array) => {
  * (`call`, `dropped`), says what it does when a call of its is answered (`plugin.heard`), and has it answer a page's
  * live query (`shows`), which is how a plugin shows a page what it was told. `compiler`: the host has a compiler of
  * queries, which makes nothing of a text (it goes to the node as it is), fails `UNREADY`, and makes a query of its
- * own of `READ_BACK`, whose answers it reads back; `compiled`: the texts it was given. `head`: the node tells of a head. `clock`: the host's clock. `ticking`: from now the clock moves on
+ * own of `READ_BACK`, whose answers it reads back; `compiled`: the texts it was given. `pql`: the host has THIS
+ * compiler instead (the one of pql.ts, where a test is of what that one asks the node). `head`: the node tells of a head. `clock`: the host's clock. `ticking`: from now the clock moves on
  * by so many ms AT EVERY READING the host makes of it (0, as it starts: it stands until the test moves it).
  * `readings`: how often the host has read the clock so far.
  */
-const made = ({ compiler = false } = {}) => {
+const made = ({ compiler = false, pql = undefined as HostDeps["pql"] | undefined } = {}) => {
     let now = 1_000_000;
     let tick = 0;
     let readings = 0;
@@ -119,6 +122,7 @@ const made = ({ compiler = false } = {}) => {
                   },
               }
             : {}),
+        ...(pql ? { pql } : {}),
         socket: {
             // A message is what the test hands over; what is sent is kept as it was given. (An event of the service
             // numbered 1 with the block event's bit, whose data is [0xb1, n], stands for the block's own event of
@@ -902,7 +906,7 @@ describe("what ends an app's record of subscriptions that came to nothing", () =
         const warned = vi.spyOn(console, "warn").mockImplementation(() => undefined);
         ends(h);
         warned.mockRestore();
-        const over =[record(h, at), record(h, at, OTHER), answersOf(h, wider[0]), answersOf(h, wider[1]), answersOf(h, same)];
+        const over = [record(h, at), record(h, at, OTHER), answersOf(h, wider[0]), answersOf(h, wider[1]), answersOf(h, same)];
         const more = h.call("subscribe", LIST);
         const again = h.call("subscribe", LIST, OTHER);
         await turns();
@@ -952,7 +956,8 @@ describe("what ends an app's record of subscriptions that came to nothing", () =
     // subscription with the floors, `dropFloors`). Each ends a subscription that is followed WITHOUT ASKING IT WHETHER
     // ITS APP'S RECORD IS OVER: also one that was answered after the record and kept, by which a head, a let-go or an
     // end at the socket would have ended the record. TWO OF THEM COUNT: one more that came to nothing, the record
-    // made anew at that moment with its count one more. TWO COUNT NOTHING: the record stands as it was. EITHER WAY
+    // made anew at that moment with its count one more. TWO COUNT NOTHING HERE: the record stands as it was (of an
+    // answer that cannot be read, the app's FIRST in a row, as this one is; the second is counted: `unread`). EITHER WAY
     // the record is there and has not been passed on, so what the plugin subscribes to again is held; and the
     // person's next moment after the record's wait passes it on (2 s from a record of count 1, 4 s from one of
     // count 2): nothing is left held that no moment lifts.
@@ -977,7 +982,7 @@ describe("what ends an app's record of subscriptions that came to nothing", () =
             4000,
         ],
         [
-            "A LATER ANSWER THE COMPILED QUERY CANNOT READ: nothing is counted, the record stands as it was",
+            "A LATER ANSWER THE COMPILED QUERY CANNOT READ, the app's first such in a row: nothing is counted, the record stands as it was",
             (h: Made) => h.answers(1, 11, OTHER_FIELDS),
             "refused: the service has other field definitions than the query was compiled for: subscribe again",
             { count: 1, short: 0, at: 0, passed: false },
@@ -1097,5 +1102,107 @@ describe("a subscribe whose query is being made ready when its plugin lets go of
         if (letsGo) h.dropped(call);
         await turns();
         expect([making, readying(h), h.compiled, h.asked(), followed(h)]).toEqual(letsGo ? [[call], [], ["{ markets }"], [], [1]] : [[call], [], ["{ markets }"], [2], [1, 2]]);
+    });
+});
+
+// AN ANSWER THE COMPILED QUERY CANNOT READ (host.ts `unread`): the service says it has other field definitions than
+// the query was compiled for. The host forgets the schema it held and fails the call; a plugin that keeps its
+// subscription up subscribes again at once, and for that one the schema is asked for anew and the query compiled
+// anew. THE FIRST SUCH ANSWER GOES FREE: that is how a service that changed its fields is read again, and it puts
+// no page of it on hold. THE SECOND IN A ROW IS COUNTED like one the node refused: the app's next subscriptions are
+// held for the person's moment after the wait. Without that the node was asked for the schema and for the query
+// in every turn, with nothing to end it. "IN A ROW" IS OF THE APP, whatever the query: the schema that heals is
+// the service's. An answer of the app's that is read ends the row.
+//
+// THE COMPILER IS THE ONE OF pql.ts, with the schemas of its fixture (pql-fixture.json): what the test counts is
+// what that one asks the node (`fetched`: how often the service's schema was asked for).
+describe("an answer the compiled query cannot read", () => {
+    const THING = "{ thing(id: 7) { id } }";
+    const BIG = "{ thing(id: 7) { id big } mine }";
+    /** The service's word that it has other field definitions than the query was compiled for (pql.ts `otherSchema`). */
+    const OTHER_DEFINITIONS = new Uint8Array([2]);
+    const UNREAD = "refused: the service has other field definitions than the query was compiled for: subscribe again";
+    /** The service's answer to `THING` as compiled for the schema it publishes after its upgrade, and what the plugin is given of it. */
+    const upgraded = fixture.cases.find((c) => c.text === THING && c.json !== null)!;
+    /**
+     * A host with the compiler of pql.ts for the fixture's service. `site.publishes`: the schema the service's site has
+     * now; `site.fetched`: how often the host asked for it. THE PLUGIN KEEPS ITS SUBSCRIPTION UP: failed, it subscribes
+     * again at once, to the next of `texts` in turn (`again`: those calls).
+     */
+    const served = (texts: string[]) => {
+        const site = { publishes: "root" as "root" | "upgraded", fetched: 0 };
+        const h: Made = made({
+            pql: createPql({
+                now: () => h.clock(),
+                schema: async () => {
+                    ++site.fetched;
+                    return fromHex(fixture[site.publishes]);
+                },
+                post: async () => {
+                    throw new Error("nothing is read in this test");
+                },
+            }),
+        });
+        const again: number[] = [];
+        h.plugin.heard = (reply) => {
+            if (reply.method === "error") again.push(h.call("subscribe", ask(texts[again.length % texts.length])));
+        };
+        return { h, site, again };
+    };
+    /** The node answers subscription `sub` (status 200) with `body`, and the host's turns that follow are over. */
+    const answered = async (h: Made, sub: number, block: number, body: Uint8Array) => {
+        h.said({ type: "result", sub, block, status: 200, body });
+        await turns();
+    };
+
+    it("ONE THAT CANNOT BE READ, THEN ONE THAT IS READ (the service was upgraded): no record is made and nothing is held; the subscribe again goes on at once, with the schema asked for anew, and is answered", async () => {
+        const { h, site, again } = served([THING]);
+        await h.page();
+        const first = h.call("subscribe", ask(THING));
+        await h.up();
+        site.publishes = "upgraded";
+        await answered(h, 1, 10, OTHER_DEFINITIONS);
+        const anew = [record(h, 0), held(h), h.asked(), site.fetched];
+        await answered(h, 2, 11, fromHex(upgraded.answer));
+        expect([anew, answersOf(h, first), answersOf(h, again[0]), record(h, 0), held(h), again.length]).toEqual([["none", [], [1, 2], 2], [UNREAD], [upgraded.json], "none", [], 1]);
+    });
+
+    it("TWO IN A ROW, PER APP (the second is of ANOTHER query of the app's): the second is counted like a refusal. The app's next subscribe is held: the node is asked no third time, and for the schema no third time. A moment after the wait has it asked for; a third in a row is counted on top (count 2, the doubled wait)", async () => {
+        const { h, site, again } = served([BIG, THING]);
+        const view = await h.page();
+        h.call("subscribe", ask(THING));
+        await h.up();
+        const at = h.clock();
+        // The service goes on answering so, whatever is compiled for it. (EIGHT ROUNDS ARE ALLOWED: a host that
+        // holds nothing ends here, red, and not never. A round answers the newest subscription, if the node was
+        // asked for one since the round before.)
+        for (let round = 1; round <= 8 && h.asked().length === round; ++round) await answered(h, round, 10, OTHER_DEFINITIONS);
+        const two = [h.asked(), site.fetched, record(h, at), held(h), answersOf(h, again[0])];
+        await h.pass(2000);
+        h.host.pageFront(view.channel);
+        await turns();
+        const moment = [h.asked(), site.fetched, held(h)];
+        await answered(h, 3, 11, OTHER_DEFINITIONS);
+        expect([two, moment, h.asked(), site.fetched, record(h, at), held(h)]).toEqual([
+            [[1, 2], 2, { count: 1, short: 0, at: 0, passed: false }, [again[1]], [UNREAD]],
+            [[1, 2, 3], 3, []],
+            [1, 2, 3],
+            3,
+            { count: 2, short: 0, at: 2000, passed: false },
+            [again[2]],
+        ]);
+    });
+
+    it("ONE THAT CANNOT BE READ, ONE THAT IS READ, ONE THAT CANNOT BE READ: the one that was read ended the row, so the last is the first of a new one. No record is made, nothing is held, and the subscribe again goes on at once", async () => {
+        const { h, site, again } = served([THING]);
+        await h.page();
+        h.call("subscribe", ask(THING));
+        await h.up();
+        site.publishes = "upgraded";
+        await answered(h, 1, 10, OTHER_DEFINITIONS);
+        await answered(h, 2, 11, fromHex(upgraded.answer));
+        // (The node answers the one that stands again, and this time it cannot be read.)
+        await answered(h, 2, 12, OTHER_DEFINITIONS);
+        expect([record(h, 0), held(h), h.asked(), site.fetched, answersOf(h, again[0]), again.length]).toEqual(["none", [], [1, 2, 3], 3, [upgraded.json, UNREAD], 2]);
     });
 });
