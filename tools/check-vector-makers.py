@@ -42,6 +42,7 @@ MAKERS = [
     ('claim_vectors.py', ['signed-transaction.json', 'claim-gas.json', 'code-hash.json',
                           'stored-code.json', 'code-window.json', 'checkers.json']),
     ('p256_checker_vectors.py', ['p256-checkers.json']),
+    ('checksum256_text_vectors.py', ['checksum256-text.json']),
 ]
 
 SECONDS = 100

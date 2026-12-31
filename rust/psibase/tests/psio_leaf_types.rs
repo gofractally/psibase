@@ -639,3 +639,123 @@ fn checksum256_schema_is_a_custom_type_over_its_32_bytes() {
     };
     assert_eq!((int.bits, int.isSigned), (8, false));
 }
+
+fn checksum256_by_schema<F: psio::json::JsonFormat>(bytes: &[u8]) -> String {
+    let (schema, root) = schema_for::<Checksum256>().unwrap();
+    psio::pssz::dynamic::pssz_to_json_with::<F>(&schema, &root, bytes, &psibase::schema_handlers())
+        .unwrap()
+        .0
+}
+
+fn checksum256_read_by_schema<F: psio::json::JsonFormat>(json: &str) -> Option<Vec<u8>> {
+    let (schema, root) = schema_for::<Checksum256>().unwrap();
+    psio::pssz::dynamic::json_to_pssz_with::<F>(
+        &schema,
+        &root,
+        json.as_bytes(),
+        &psibase::schema_handlers(),
+    )
+    .ok()
+}
+
+/// The shared vectors (`doc/consensus/vectors/checksum256-text.json`), which
+/// C++ (`libraries/psibase/common/tests/checksum256_text_vectors.cpp`) and
+/// the browser host (`packages/user/Supervisor/ui/src/host/pql.test.ts`)
+/// read too.
+#[test]
+fn a_checksum256_is_the_text_the_vectors_say() {
+    let path = format!(
+        "{}/../../doc/consensus/vectors/checksum256-text.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let file: serde_json::Value =
+        serde_json::from_str(&text).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let values = file["values"].as_array().expect("values");
+    let refused = file["refused"].as_array().expect("refused");
+    assert!(
+        values.len() >= 9 && refused.len() >= 22,
+        "the file lacks cases"
+    );
+    let quoted = |text: &str| serde_json::to_string(text).unwrap();
+
+    let mut read_in_another_case = 0;
+    for value in values {
+        let name = value["name"].as_str().unwrap();
+        let bytes: Vec<u8> = value["bytes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|byte| u8::try_from(byte.as_u64().unwrap()).unwrap())
+            .collect();
+        let hash = Checksum256::try_from(&bytes[..]).unwrap_or_else(|_| panic!("{name}: bytes"));
+        let json = quoted(value["text"].as_str().unwrap());
+
+        assert_eq!(psio::to_ijson(&hash), json, "{name}");
+        assert_eq!(psio::to_json(&hash), json, "{name}");
+        assert_eq!(psio::to_ijson(&*hash), json, "{name}");
+        assert_eq!(serde_json::to_string(&hash).unwrap(), json, "{name}");
+        assert_eq!(checksum256_by_schema::<psio::IJson>(&bytes), json, "{name}");
+        assert_eq!(checksum256_by_schema::<psio::Json>(&bytes), json, "{name}");
+
+        let reads = value["reads"].as_array().unwrap();
+        read_in_another_case += reads.len();
+        for read in std::iter::once(&value["text"]).chain(reads) {
+            let read = quoted(read.as_str().unwrap());
+            assert_eq!(
+                psio::from_ijson::<Checksum256>(&read).unwrap(),
+                hash,
+                "{name}: {read}"
+            );
+            assert_eq!(
+                psio::from_json::<Checksum256>(&read).unwrap(),
+                hash,
+                "{name}: {read}"
+            );
+            assert_eq!(
+                serde_json::from_str::<Checksum256>(&read).unwrap(),
+                hash,
+                "{name}: {read}"
+            );
+            assert_eq!(
+                psio::from_ijson::<[u8; 32]>(&read).unwrap(),
+                *hash,
+                "{name}: {read}"
+            );
+            assert_eq!(
+                checksum256_read_by_schema::<psio::IJson>(&read).as_deref(),
+                Some(&bytes[..]),
+                "{name}: {read}"
+            );
+            assert_eq!(
+                checksum256_read_by_schema::<psio::Json>(&read).as_deref(),
+                Some(&bytes[..]),
+                "{name}: {read}"
+            );
+        }
+    }
+    assert!(
+        read_in_another_case > 0,
+        "the file has no text in another case"
+    );
+
+    for case in refused {
+        let name = case["name"].as_str().unwrap();
+        let json = quoted(case["text"].as_str().unwrap());
+        assert!(psio::from_ijson::<Checksum256>(&json).is_err(), "{name}");
+        assert!(psio::from_json::<Checksum256>(&json).is_err(), "{name}");
+        assert!(
+            serde_json::from_str::<Checksum256>(&json).is_err(),
+            "{name}"
+        );
+        assert!(psio::from_ijson::<[u8; 32]>(&json).is_err(), "{name}");
+        assert!(
+            checksum256_read_by_schema::<psio::IJson>(&json).is_none(),
+            "{name}"
+        );
+        assert!(
+            checksum256_read_by_schema::<psio::Json>(&json).is_none(),
+            "{name}"
+        );
+    }
+}
