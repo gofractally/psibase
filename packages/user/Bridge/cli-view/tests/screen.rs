@@ -2406,14 +2406,19 @@ fn a_press_of_m_that_brought_no_row_says_so_where_rows_are_shown() {
     assert_eq!(played.asked(), [said("deposits", "after C99")]);
     assert_eq!(played.row_below(RECEIVED), NO_MORE_JUST_NOW);
     assert_eq!(listed(&played.screen, TAKE).len(), 100);
-    // On an ordinary terminal, 80 wide, none of the sentence is cut off:
-    // it is laid out by the screen's width.
-    played.resize(80, 400);
-    assert!(
-        words(&played.screen).contains(NO_MORE_JUST_NOW),
-        "{}",
-        played.screen
-    );
+    // On an ordinary terminal, 80 wide, and on a narrow one, 60 wide,
+    // none of the sentence is cut off: it is laid out by the screen's
+    // width. (At 80 the sentence alone, 78 letters after its two blanks,
+    // would just fit on one line: 60 is where a line not laid out is
+    // cut.)
+    for cols in [80, 60] {
+        played.resize(cols, 400);
+        assert!(
+            words(&played.screen).contains(NO_MORE_JUST_NOW),
+            "{cols} wide: {}",
+            played.screen
+        );
+    }
     played.resize(120, 400);
     // Pressed again: it goes on from where that answer stopped; the rows
     // come, the list has ended, and nothing is said of it any more.
