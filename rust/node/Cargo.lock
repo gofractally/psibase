@@ -3017,10 +3017,22 @@ dependencies = [
  "psinode-native",
  "psinode-storage",
  "psio",
+ "psitest-chain",
  "psizam",
  "sha2 0.10.9",
  "wasmtime",
  "wat",
+]
+
+[[package]]
+name = "psitest-chain"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psinode-native",
+ "psinode-storage",
+ "psio",
+ "psizam",
 ]
 
 [[package]]

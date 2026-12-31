@@ -19,6 +19,8 @@ name = "psitestr"
 path = "src/main.rs"
 
 [dependencies]
+# The chains and the host functions over them, apart from this engine.
+psitest-chain = { path = "../psitest-chain" }
 psibase = { path = "../../psibase" }
 psio = { path = "../../../external/psio/rust/psio" }
 psinode-native = { path = "../psinode-native" }

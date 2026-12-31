@@ -11,15 +11,14 @@
 //! Command line, environment, exit status and messages are the C++ tool's;
 //! `NOTES.md` lists what differs.
 
-mod chain;
 mod engine;
 mod host;
 mod logger;
 mod state;
 mod wasi;
 
-use chain::Shared;
-use state::{Fail, State};
+use psitest_chain::chain::Shared;
+use state::{Fail, State, TesterState};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -217,6 +216,7 @@ fn run(wasm: &str, args: Vec<String>, options: &RunOptions) -> Result<(), Failur
         wasm_cache: psinode_native::vm_engine::WasmCache::new(128, service_artifacts)
             .map_err(|e| Failure::Std(e.what()))?,
         watchdog_manager: Arc::new(psinode_native::watchdog::WatchdogManager::new()),
+        artifact_directory: engine::artifact_directory,
     });
 
     let interrupt = Arc::new(AtomicBool::new(false));
@@ -232,14 +232,18 @@ fn run(wasm: &str, args: Vec<String>, options: &RunOptions) -> Result<(), Failur
             .build(),
         interrupt: interrupt.clone(),
         args,
-        timing: options.timing,
         files: wasi::initial_files(),
-        sockets: Vec::new(),
-        chains: Vec::new(),
-        remove_on_failure: Vec::new(),
-        shared,
-        result_key: Vec::new(),
-        result_value: Vec::new(),
+        tester: TesterState {
+            timing: options.timing,
+            sockets: Vec::new(),
+            chains: Vec::new(),
+            remove_on_failure: Vec::new(),
+            shared,
+            result_key: Vec::new(),
+            result_value: Vec::new(),
+            write_stdout: wasi::write_stdout,
+            write_stderr: wasi::write_stderr,
+        },
     };
     let mut store = Store::new(&engine, state);
     store.limiter(|s| &mut s.limits);
@@ -303,12 +307,12 @@ fn run(wasm: &str, args: Vec<String>, options: &RunOptions) -> Result<(), Failur
     };
     // The chains go before the engine's caches (C++: `state` is destroyed
     // when `run` returns).
-    store.data_mut().sockets.clear();
-    store.data_mut().chains.clear();
+    store.data_mut().tester.sockets.clear();
+    store.data_mut().tester.chains.clear();
     // removeOnFailure: success is the start function returning, or
     // proc_exit(0).
     if !matches!(result, Ok(()) | Err(Failure::Exit(0))) {
-        state::remove_what_was_made(&store.data().remove_on_failure);
+        state::remove_what_was_made(&store.data().tester.remove_on_failure);
     }
     result
 }

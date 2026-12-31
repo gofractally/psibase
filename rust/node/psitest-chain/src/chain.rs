@@ -7,13 +7,12 @@
 //! the node's contexts (`psinode-native`): a service of a test chain runs
 //! exactly as it runs in the node.
 
-use crate::logger::{self, ChainScope};
+use crate::logger::{self, ChainScope, Level, Record, TimeStamp, Value};
 use psibase::{
     AccountNumber, BlockInfo, BlockNum, BlockTime, Checksum256, Claim, HttpReply, HttpSocketInfo,
     LocalEndpoint, ProducerMulticastSocketInfo, SignedBlock, SignedTransaction, SocketEndpoint,
     SocketInfo, SocketRow, StatusRow, TermNum, TransactionTrace,
 };
-use psinode_config::log::{Level, Record, TimeStamp, Value};
 use psinode_native::block_context::BlockContext;
 use psinode_native::db::{ConstRevisionPtr, SharedDatabase, Writer, WriterPtr};
 use psinode_native::db_mode::DbMode;
@@ -40,6 +39,9 @@ use std::time::{Duration, Instant};
 pub struct Shared {
     pub wasm_cache: WasmCache,
     pub watchdog_manager: Arc<WatchdogManager>,
+    /// Where compiled services are kept, if anywhere, for the cache an
+    /// index thread is given.
+    pub artifact_directory: fn() -> Option<std::path::PathBuf>,
 }
 
 /// `psibase::EmittedEvent` (`UiEvent.hpp`): what `takeEvents` returns a
@@ -592,11 +594,12 @@ impl TestChain {
             use psinode_native::index_threads::{IndexThreads, Spawn};
             let db = db.clone();
             let vault = vault.clone();
+            let artifact_directory = shared.artifact_directory;
             *sys.index_threads.borrow_mut() = Some(Rc::new(IndexThreads::new(Spawn::Inline(
                 Box::new(move |metered| {
                     // (made when the chain first has an index request)
-                    let artifacts = crate::engine::artifact_directory()
-                        .map(psizam::engine::ArtifactCache::in_directory);
+                    let artifacts =
+                        artifact_directory().map(psizam::engine::ArtifactCache::in_directory);
                     let cache = if metered {
                         WasmCache::metered(128, artifacts)?
                     } else {
