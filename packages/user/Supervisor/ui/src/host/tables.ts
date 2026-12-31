@@ -4,9 +4,9 @@
 // order of the keys' bytes; the host knows nothing of what a row means.
 //
 // Keys, rows and cursors remain bytes throughout: nothing here is hex text
-// and nothing is JSON. (A plugin's call still arrives as JSON with hex text;
-// the host turns it where it hands the call over, table-json.ts, and nowhere
-// else.) The rules are rust/psibase_client_plugin/src/{store,page}.rs.
+// and nothing is JSON. (A plugin's call arrives as one packed record with
+// bytes in it, and is answered one: table-wire.ts reads and writes them.)
+// The rules are rust/psibase_client_plugin/src/{store,page}.rs.
 //
 // WHERE A TABLE IS KEPT is the host's choice per table:
 //   - by default in IndexedDB, per user and app (`indexedDbBackend`);
