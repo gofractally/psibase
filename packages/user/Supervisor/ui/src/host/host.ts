@@ -3404,13 +3404,20 @@ export class ClientHost {
             if (this.retryAfter(app) > 0) return;
             failed.passed = true;
         }
-        // (Those held NOW, each if it still is when its turn comes: a plugin that is answered may let go of another in the same turn.)
+        // WHAT THIS MOMENT PASSES ON IS NO LONGER HELD FROM HERE, all of it, before the first is asked for. The first
+        // that is sent may take the place of one that was answered after the record and kept, which is then asked
+        // whether the record is over (`ended`, `recordEnds`): nothing this moment passes on stands in its way, so the
+        // record ends alike where one call was held and where several were.
         // (Each is not answered yet, and nothing of the app is followed until it is: `passedOn`, `saysHeld`.)
-        for (const [id, held] of [...this.held])
-            if (held.app === app && this.held.delete(id)) {
+        const passing: [number, () => void][] = [];
+        for (const [id, held] of this.held)
+            if (held.app === app) {
+                this.held.delete(id);
                 this.passedOn.set(id, app);
-                held.pass();
+                passing.push([id, held.pass]);
             }
+        // (Each if it is still waited for when its turn comes: a plugin that is answered may let go of another in the same turn.)
+        for (const [id, pass] of passing) if (this.passedOn.has(id)) pass();
         this.saysHeld();
     }
 

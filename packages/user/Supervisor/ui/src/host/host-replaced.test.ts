@@ -503,7 +503,7 @@ describe("what ends an app's record of subscriptions that came to nothing", () =
     it.each([
         { way: "a moment after the wait passes that call on", wait: 999, frees: (h: Made, view: Channel, _call: number) => h.host.pageFront(view), passed: true },
         { way: "its plugin lets go of that call", wait: 0, frees: (h: Made, _view: Channel, call: number) => h.dropped(call), passed: false },
-    ])("WHILE A CALL OF THE APP'S IS HELD THE RECORD STAYS, also where one was answered after it and kept: a head ends nothing. Once $way, that by itself ends nothing, and the next head ends the record", async ({ wait, frees, passed }) => {
+    ])("WHILE A CALL OF THE APP'S IS HELD THE RECORD STAYS, also where one was answered after it and kept: a head ends nothing. Once $way, the record is still there in that turn, and the next head ends it. (THE HOST HAS A COMPILER HERE, which stands between a passing on and the sending: the call that was passed on is at the node only in a later turn. With none it is sent in the moment's own turn and takes the kept one's place, and THAT ends the record: A PASSING ON ENDS THE RECORD, below)", async ({ wait, frees, passed }) => {
         const h = made({ compiler: true });
         const view = await h.page();
         // The list is answered and let go of at once: the same query asked again is held (the record: count 1, row 1).
@@ -679,9 +679,10 @@ describe("what ends an app's record of subscriptions that came to nothing", () =
      * The plugin follows the head (`heads`; subscription 1). Its list (2) is answered and let go of at once: THE
      * RECORD, count 1 and a row of 1, made at `at`. `holds`: it asks the list again at once, which is held (`same`).
      * 1 ms later it asks a WIDER query (`wider`; subscription `sub`), which is answered and stands for `stands` ms.
+     * `view`: the app's page.
      */
     const rowThenWider = async (h: Made, stands: number, holds = false) => {
-        await h.page();
+        const view = await h.page();
         const heads = h.call("subscribe", { request: { content_type: "application/x-psibase-head", body: "" } });
         const first = h.call("subscribe", LIST);
         await h.up();
@@ -695,7 +696,7 @@ describe("what ends an app's record of subscriptions that came to nothing", () =
         const sub = h.asked().at(-1)!;
         h.answers(sub, 10, "the list and my orders");
         await h.pass(stands);
-        return { heads, at, same, wider, sub };
+        return { view, heads, at, same, wider, sub };
     };
 
     it.each([
@@ -771,6 +772,57 @@ describe("what ends an app's record of subscriptions that came to nothing", () =
             [],
             [],
         ]);
+    });
+
+    // A PERSON'S MOMENT THAT PASSES A HELD CALL ON IS THE ASKING AGAIN THE RECORD WAITS FOR. With no compiler in the
+    // way the call is sent in the moment's own turn; where it takes the place of one that was answered after the
+    // record and kept, that one ends at the socket with nothing of the app's held, and the record is over. WHAT A
+    // MOMENT PASSES ON IS NOT HELD ANY MORE, all of it, before the first of it is sent: one call held or two, alike.
+    it.each([
+        ["ONE call of the app's is held", false],
+        ["TWO calls of the app's are held", true],
+    ] as const)(
+        "A PASSING ON ENDS THE RECORD (%s): a moment after the wait passes on what is held, the first of it takes the place of one that was answered after the record and kept, and the record is none. The list, answered and let go of at once again, makes a NEW record of count 1: a moment 1999 ms later passes nothing on, and one 1 ms after that does (the first wait, not the doubled one)",
+        async (_calls, two) => {
+            const h = made();
+            const { view, at, same, wider } = await rowThenWider(h, KEPT_MS, true);
+            const second = two ? h.call("subscribe", LIST) : 0;
+            // (The wait is 2 s from the record: 1001 ms of it are over.)
+            await h.pass(999);
+            h.host.pageFront(view.channel);
+            const moment = [record(h, at), answersOf(h, wider), h.asked(), held(h)];
+            // The one that stands now (the last that was passed on) is answered, and let go of at once.
+            h.answers(h.asked().at(-1)!, 11, "the list");
+            h.dropped(two ? second : same);
+            const anew = record(h, at);
+            const again = h.call("subscribe", LIST);
+            await h.pass(1999);
+            h.host.pageFront(view.channel);
+            const inside = [held(h), h.asked().length];
+            await h.pass(1);
+            h.host.pageFront(view.channel);
+            const sent = two ? [2, 4, 3, 5] : [2, 4, 3];
+            expect([moment, anew, inside, held(h), h.asked().length]).toEqual([
+                ["none", ["the list and my orders", REPLACED], sent, []],
+                { count: 1, short: 1, at: 2000, passed: false },
+                [[again], sent.length],
+                [],
+                sent.length + 1,
+            ]);
+        },
+    );
+
+    it("ONE OF TWO HELD CALLS THAT ITS PLUGIN LETS GO OF IN THE MOMENT'S OWN TURN IS NOT PASSED ON: on hearing that the kept one was replaced (by the first that was passed on) the plugin lets go of the second, and the node is not asked for it. The first stands, and is answered", async () => {
+        const h = made();
+        const { view, same, wider } = await rowThenWider(h, KEPT_MS, true);
+        const second = h.call("subscribe", LIST);
+        h.plugin.heard = (reply) => {
+            if (reply.id === wider && reply.method === "error") h.dropped(second);
+        };
+        await h.pass(999);
+        h.host.pageFront(view.channel);
+        h.answers(3, 11, "the list, again");
+        expect([h.asked(), held(h), answersOf(h, same), answersOf(h, second)]).toEqual([[2, 4, 3], [], ["the list, again"], []]);
     });
 
     it("THE NODE NO LONGER KEEPS THE BLOCKS SINCE ITS ANSWER, another of the socket's ends: one that was answered after the record and kept ends the record then too, its call is failed in the socket's words, and the row's query asked again is asked of the node at once", async () => {
