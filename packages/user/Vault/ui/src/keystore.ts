@@ -282,11 +282,18 @@ export const keepAccountKey = async (account: string, secret: PrivateKey, epoch?
  * `changeRecord`): what goes is what is the account's AT THE REMOVAL (`keptFor`), and a record that is not the
  * account's any more, or names it no more, is left as it is. No sealing is compared: a sign-out removes what is the
  * account's at that moment, whichever record that is.
+ *
+ * EACH KEY RECORD IS TRIED WHATEVER BECAME OF THE OTHERS, its look and its removal: one that the store fails at stays,
+ * the rest of the account's go, and this fails with the first failure once all were tried. WHERE THE LISTING OF THE
+ * RECORDS ITSELF FAILS, NONE IS TRIED, and this fails with that failure.
  */
 export const forgetAccountKey = async (account: string): Promise<void> => {
-    for (const id of await store.idsWith("key:")) {
+    const failures: unknown[] = [];
+    const forget = async (id: string) => {
         if (keptFor(await store.getRecord<Kept>(id), account)) await store.changeRecord<Kept>(id, (now) => (keptFor(now, account) ? { remove: true } : undefined));
-    }
+    };
+    for (const id of await store.idsWith("key:")) await forget(id).catch((e: unknown) => void failures.push(e));
+    if (failures.length) throw failures[0];
 };
 
 /**

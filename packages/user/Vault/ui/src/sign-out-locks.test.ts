@@ -476,6 +476,87 @@ describe("A STEP OF THE SIGN-OUT THAT FAILS DOES NOT LEAVE THE OTHERS UNDONE (ke
     }
 });
 
+describe("WITHIN A STEP, EACH RECORD OF THE ACCOUNT'S IS TRIED WHATEVER BECAME OF THE OTHERS: each key record kept for it (keystore.ts `forgetAccountKey`) and each grant kept for it (enter/kept.ts `dropGrant`). One that the store fails at stays, the rest go, and the sign-out fails with the first failure once all were tried", () => {
+    /**
+     * A FRAME IN STORAGE OF ITS OWN THAT KEEPS TWO KEY RECORDS OF THE ACCOUNT'S: its own signing key (it signed in there
+     * with its passkey) and a key file's key that was brought in for it (`pk/keep-brought`). `out` is told to it WHILE
+     * THE STORE FAILS where the records `fails` names are taken out: the first and the second AS THE STORE LISTS THEM,
+     * which is the order they are tried in. What it ended with (the store's failure by which record it was at, not by
+     * the record's id), and which of the two are left.
+     */
+    const signedOutOfTwoKeys = async (out: (told: Place) => Promise<unknown>, fails: readonly ("first" | "second")[]) => {
+        const frame = await open("frame");
+        await signIn(frame, PASSKEY);
+        await at(frame).ops.passkeyOp({ op: "pk/keep-brought", account: ACCOUNT, privateKey: exportedKeyPem(new Uint8Array(32).fill(9)) });
+        const listed = await at(frame).store.idsWith("key:");
+        expect(listed.length, "the two key records").toBe(2);
+        const where = fails.map((which) => ({ op: "delete", id: listed[which === "first" ? 0 : 1] }) as const);
+        failing = [...where];
+        const ended = await ending(out(frame));
+        failing = [];
+        const nth = where.map(storeFailed).indexOf(ended);
+        return {
+            ended: nth < 0 ? ended : `the store's failure at the ${fails[nth]}`,
+            left: [...rows(frame).keys()].filter((id) => id.startsWith("key:")).map((id) => (id === listed[0] ? "first" : id === listed[1] ? "second" : "another")),
+        };
+    };
+    /** Where the store fails as a grant for this chain is taken out, and one for the other chain. */
+    const THIS_CHAINS = { op: "delete", id: `grant:${bytesToHex(CHAIN)}:` } as const;
+    const OTHER_CHAINS = { op: "delete", id: `grant:${bytesToHex(OTHER_CHAIN)}:` } as const;
+    /**
+     * A FRAME IN STORAGE OF ITS OWN THAT KEEPS A GRANT OF THE ACCOUNT'S FOR EACH OF TWO CHAINS (the host was moved to a
+     * new chain, and what the browser kept for the old one is still in it), this chain's listed first. Neither carries
+     * a vault secret: nothing but the account's own sign-out takes them. `out` is told to it WHILE THE STORE FAILS at
+     * `where`. What it ended with, and which of the two are left.
+     */
+    const signedOutOfTwoChains = async (out: (told: Place) => Promise<unknown>, where: readonly Failing[]) => {
+        const frame = await open("frame");
+        await signIn(frame, PASSKEY);
+        for (const chainId of [CHAIN, OTHER_CHAIN]) {
+            await at(frame).grants.keepGrant({
+                chainId,
+                account: ACCOUNT,
+                app: "notes",
+                epoch: frame.epoch.presentEpoch(ACCOUNT),
+                time: 0,
+                partitionSecret: new Uint8Array(32).fill(1),
+                signingKey: signingKey(PASSKEY),
+                serviceSecret: new Uint8Array(32).fill(2),
+                settingsKey: new Uint8Array(32).fill(3),
+                imported: {},
+                erasable: {},
+            });
+        }
+        const left = () => [...rows(frame).keys()].filter((id) => id.startsWith("grant:")).map((id) => (id.startsWith(THIS_CHAINS.id) ? "this chain's" : "the other chain's"));
+        expect(left(), "before the sign-out, as they are listed").toEqual(["this chain's", "the other chain's"]);
+        failing = [...where];
+        const ended = await ending(out(frame));
+        failing = [];
+        return { ended, left: left() };
+    };
+
+    for (const [name, out] of SIGN_OUTS) {
+        it(`${name}, TWO KEY RECORDS ARE THE ACCOUNT'S AND THE STORE FAILS AT THE FIRST: the second is gone all the same, and the sign-out fails with that failure`, async () => {
+            expect(await signedOutOfTwoKeys(out, ["first"])).toEqual({ ended: "the store's failure at the first", left: ["first"] });
+        });
+
+        it(`${name}, AND THE STORE FAILS AT BOTH KEY RECORDS: both stay, and the sign-out fails with the failure that came first`, async () => {
+            expect(await signedOutOfTwoKeys(out, ["first", "second"])).toEqual({ ended: "the store's failure at the first", left: ["first", "second"] });
+        });
+
+        it(`${name}, THE ACCOUNT HAS A GRANT FOR EACH OF TWO CHAINS AND THE STORE FAILS AT THE FIRST: the second is gone all the same, and the sign-out fails with that failure`, async () => {
+            expect(await signedOutOfTwoChains(out, [THIS_CHAINS])).toEqual({ ended: storeFailed(THIS_CHAINS), left: ["this chain's"] });
+        });
+    }
+
+    // (ON THE SIGN-IN PAGE'S SIGN-OUT ALONE: on the dock's, told to a worker under an app's pages, the grants that no
+    // longer stand are dropped before the road is taken, and the store's failure at the first of them is the request's
+    // first whatever comes after it. That is held where the store fails at the account's own grant, below.)
+    it(`${SIGN_OUTS[1][0]}, AND THE STORE FAILS AT BOTH GRANTS: both stay, and the sign-out fails with the failure that came first`, async () => {
+        expect(await signedOutOfTwoChains(SIGN_OUTS[1][1], [THIS_CHAINS, OTHER_CHAINS])).toEqual({ ended: storeFailed(THIS_CHAINS), left: ["this chain's", "the other chain's"] });
+    });
+});
+
 describe("THE SIGN-IN PAGE'S SIGN-OUT GOES ON AFTER A STEP THAT FAILS (passkey/ops.ts `pk/forget-account`): the account's epoch is raised before the three; after them the waiting key request is dropped and the node asked to end the host's session, each whatever became of what came before it; the sign-out fails once all were tried, with the first failure as they are handed on: the three's, then the request's, then the epoch's sentence (it is handed on last, though the raise is made first)", () => {
     const KEY = { op: "delete", id: "key:" } as const;
     const REQUEST = { op: "delete", id: "signer-key" } as const;
