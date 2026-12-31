@@ -195,7 +195,8 @@ const SAID_PARENT_NOTHING: &str = "01";
 /// THE FAULT THIS CATCHES: a bound taken off a type, or put at another
 /// figure than its constant: a list one longer than the bound, unpacked by
 /// a host that then holds all of it. And a bound that changed the bytes of
-/// a list within it (the written-out bytes above are of lists that are).
+/// a list within it (the written-out bytes above and below are of lists
+/// that are).
 #[test]
 fn a_reader_is_refused_a_list_one_longer_than_its_type_allows() {
     let sending = |count: usize| Sending {
@@ -248,6 +249,32 @@ fn a_reader_is_refused_a_list_one_longer_than_its_type_allows() {
         five
     );
     assert_eq!(packed[1..], psio::to_pssz(&five));
+
+    // What one request lends: 8 accounts, and not 9. An envelope is what
+    // every module and every client unpacks first.
+    let lending = |count: usize| Envelope {
+        instance: 3,
+        request: 9,
+        to: "tokens".to_string(),
+        method: "pay".to_string(),
+        lends: Some(
+            (1..=count as u64)
+                .map(|n| AccountNumber::new(account!("alice").value + n))
+                .collect(),
+        ),
+        ..Envelope::default()
+    };
+    let most = lending(MAX_LENT);
+    assert_eq!(lent_out_of_bounds(most.lends.as_deref().unwrap()), None);
+    let packed = psio::try_to_pssz(&most).expect("an envelope that lends the most");
+    assert_eq!(packed, psio::to_pssz(&most));
+    assert_eq!(psio::from_pssz::<Envelope>(&packed).unwrap(), most);
+    let over = lending(MAX_LENT + 1);
+    let why = psio::from_pssz::<Envelope>(&psio::to_pssz(&over))
+        .expect_err("one account too many")
+        .to_string();
+    assert_eq!(why, "pssz: BoundedList overflow");
+    assert!(psio::try_to_pssz(&over).is_err());
 }
 
 /// The envelope as it was before `lends`: its nine members.
