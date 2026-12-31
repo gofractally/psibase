@@ -467,10 +467,10 @@ const MOST_SHOWN: usize = 1000;
 /// WHAT psicl PRINTS AS A BLANK of another process's words: a control
 /// character, and what ends a line or turns the direction of text without
 /// being one: the separators of lines and of paragraphs (U+2028, U+2029),
-/// the two marks of a direction (U+200E, U+200F), the embeddings and
-/// overrides (U+202A to U+202E) and the isolates (U+2066 to U+2069). A
-/// terminal that honours one of them shows words on another line, or in
-/// another order, than they were written in.
+/// the three marks of a direction (U+200E, U+200F, U+061C), the embeddings
+/// and overrides (U+202A to U+202E) and the isolates (U+2066 to U+2069).
+/// A terminal that honours one of them shows words on another line, or
+/// in another order, than they were written in.
 fn printed_as_a_blank(c: char) -> bool {
     c.is_control()
         || matches!(
@@ -479,6 +479,7 @@ fn printed_as_a_blank(c: char) -> bool {
                 | '\u{2029}'
                 | '\u{200e}'
                 | '\u{200f}'
+                | '\u{061c}'
                 | '\u{202a}'..='\u{202e}'
                 | '\u{2066}'..='\u{2069}'
         )
@@ -5167,18 +5168,18 @@ pub(crate) mod tests {
 
     /// WHAT ENDS A LINE OR TURNS TEXT WITHOUT BEING A CONTROL CHARACTER IS
     /// A BLANK TOO, each on its own: the separators of lines and of
-    /// paragraphs, the two marks of a direction, the embeddings and
+    /// paragraphs, the three marks of a direction, the embeddings and
     /// overrides, the isolates. What stands beside them in the table of
     /// characters is printed as it is.
     /// FAULTS CAUGHT: one of them printed; a neighbour made a blank.
     #[test]
     fn what_ends_a_line_or_turns_text_is_a_blank_in_another_processs_words() {
         let blanks = [
-            '\u{2028}', '\u{2029}', '\u{200e}', '\u{200f}', '\u{202a}', '\u{202b}', '\u{202c}',
-            '\u{202d}', '\u{202e}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}',
+            '\u{2028}', '\u{2029}', '\u{200e}', '\u{200f}', '\u{061c}', '\u{202a}', '\u{202b}',
+            '\u{202c}', '\u{202d}', '\u{202e}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}',
         ];
         let beside = [
-            '\u{200d}', '\u{2010}', '\u{2027}', '\u{202f}', '\u{2065}', '\u{206a}',
+            '\u{200d}', '\u{2010}', '\u{061b}', '\u{2027}', '\u{202f}', '\u{2065}', '\u{206a}',
         ];
         let each = |written: &[char]| -> Vec<String> {
             written
@@ -5189,7 +5190,7 @@ pub(crate) mod tests {
         assert_eq!(
             (each(&blanks), each(&beside)),
             (
-                vec!["a z".to_string(); 13],
+                vec!["a z".to_string(); 14],
                 beside.iter().map(|c| format!("a{c}z")).collect()
             )
         );
