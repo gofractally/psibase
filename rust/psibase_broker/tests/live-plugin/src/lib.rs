@@ -1,13 +1,14 @@
 //! A board: one text and the block it was written in, read by a live query.
-//! Exported with `contract: 4` (it carries streams); with the feature
+//! Exported with `contract: 6` (it carries streams); with the feature
 //! `no-streams`, without a contract (the same module, for the refusal a
 //! host gives a module that does not say it answers more than once).
 
 use psibase_client_plugin::{
     self as pcp, host, interface, live,
     live::Live,
+    page::{ScanPage, MAX_KEY},
     store::{Store, Write},
-    Page, Result, Signal,
+    Result, Signal,
 };
 use std::cell::{Cell, RefCell};
 
@@ -63,7 +64,7 @@ interface! {
         /// given: a call that takes bytes and answers with bytes.
         fn turned(image: Vec<u8>, name: String) -> Turned;
         // ---- the host's tables, as a plugin writes and reads them
-        // (`host::proxy().table_apply`, `table_get`, `table_range`) ----
+        // (`host::proxy().table_apply`, `table_get`, `table_scan`) ----
         /// Writes ONE row of `size` bytes, none of them text and marked
         /// with `run`, under a key that is no text, reads it back, and
         /// says whether what came back is what was written. Only that
@@ -71,9 +72,22 @@ interface! {
         fn table_probe(size: u32, run: u32) -> bool;
         /// Writes four rows, has a batch refused by its check, and says
         /// whether the host's pages of two rows, forward and backward and
-        /// continued by the cursors they hand out, equal the library's own
-        /// store's (`store::Store`) of the same rows.
+        /// continued from the keys of their ends until a page has no rows,
+        /// equal the library's own store's (`store::Store`) of the same
+        /// rows.
         fn table_pages() -> bool;
+        /// Writes three rows, one of them under the key of no bytes, and
+        /// says what the host answers three scans of two rows: from the
+        /// start, after the key of no bytes, and after the last key (a
+        /// page of no rows). Each as the keys of its rows in hex (`-`: the
+        /// key of no bytes), whether rows lie after it and before it, and
+        /// its two ends (`none` where the page has no rows).
+        fn table_scans() -> Vec<String>;
+        /// Asks the host for the row under a key one byte longer than a
+        /// key may be, by the host call itself (the library's `Table`
+        /// refuses such a key before it sends), and says the words it is
+        /// answered: the refusal's, or `answered`.
+        fn table_refused() -> String;
         // ---- sending in the background, as a plugin does it
         // (packages/user/Supervisor/BACKGROUND-SEND.md) ----
         /// Whether the host says the person's switch is on (`host::background`).
@@ -257,25 +271,88 @@ impl ApiHandler for Board {
         }
         for forward in [true, false] {
             let mut page = if forward {
-                Page::first(2)
+                ScanPage::first(2)
             } else {
-                Page::last(2)
+                ScanPage::last(2)
             };
-            for _ in 0..3 {
-                let wanted = expected.range(TABLE, &page)?;
-                let received = proxy.table_range(TABLE.to_string(), page).await?;
+            let mut pages = 0;
+            loop {
+                let wanted = expected.scan(TABLE, &page)?;
+                let received = proxy.table_scan(TABLE.to_string(), page).await?;
                 if received != wanted {
                     return Ok(false);
                 }
+                pages += 1;
+                // A page of no rows has no ends: nobody pages on from it.
                 let info = received.page_info;
-                page = if forward {
-                    Page::after(2, info.end_cursor)
-                } else {
-                    Page::before(2, info.start_cursor)
+                page = match (forward, info.end_cursor, info.start_cursor) {
+                    (true, Some(end), _) => ScanPage {
+                        after: Some(end),
+                        ..ScanPage::first(2)
+                    },
+                    (false, _, Some(start)) => ScanPage {
+                        before: Some(start),
+                        ..ScanPage::last(2)
+                    },
+                    _ => break,
                 };
+            }
+            // Four rows by twos: two pages of rows, and the one of none.
+            if pages != 3 {
+                return Ok(false);
             }
         }
         Ok(true)
+    }
+    async fn table_scans(&self) -> Result<Vec<String>> {
+        const TABLE: &str = "ProbeScans";
+        let write = |key: Vec<u8>, value: Vec<u8>| Write {
+            table: TABLE.to_string(),
+            key,
+            value: Some(value),
+            ..Write::default()
+        };
+        let proxy = host::proxy();
+        let rows = vec![
+            write(vec![], vec![1]),
+            write(vec![0], vec![2]),
+            write(vec![0xff, 0], vec![3]),
+        ];
+        if !proxy.table_apply(rows).await? {
+            return Err(pcp::Error::new("the rows were not written"));
+        }
+        let key = |key: &[u8]| match key {
+            [] => "-".to_string(),
+            key => hex(key),
+        };
+        let end = |end: &Option<Vec<u8>>| end.as_deref().map_or("none".to_string(), key);
+        let after = |bound: Vec<u8>| ScanPage {
+            after: Some(bound),
+            ..ScanPage::first(2)
+        };
+        let mut said = Vec::new();
+        for page in [ScanPage::first(2), after(vec![]), after(vec![0xff, 0])] {
+            let got = proxy.table_scan(TABLE.to_string(), page).await?;
+            let keys: Vec<String> = got.edges.iter().map(|edge| key(&edge.cursor)).collect();
+            said.push(format!(
+                "rows {} after {} before {} ends {} {}",
+                keys.join(","),
+                got.page_info.has_next_page,
+                got.page_info.has_previous_page,
+                end(&got.page_info.start_cursor),
+                end(&got.page_info.end_cursor)
+            ));
+        }
+        Ok(said)
+    }
+    async fn table_refused(&self) -> Result<String> {
+        let key = vec![0xab; MAX_KEY + 1];
+        Ok(
+            match host::proxy().table_get("ProbeOver".to_string(), key).await {
+                Ok(_) => "answered".to_string(),
+                Err(refused) => refused.message().to_string(),
+            },
+        )
     }
     async fn may(&self) -> Result<bool> {
         host::background().await
@@ -370,7 +447,7 @@ impl ApiHandler for Board {
 
 #[cfg(not(feature = "no-streams"))]
 pcp::export! {
-    contract: 4,
+    contract: 6,
     interfaces: [api::Tag],
     tables: [],
     dispatch: |m: pcp::Incoming| async move { api_dispatch(&Board, &m.method, &m.body).await },

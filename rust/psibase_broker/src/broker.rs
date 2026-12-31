@@ -99,8 +99,9 @@ use std::collections::{HashMap, VecDeque};
 /// How long a module may take to answer another.
 pub const REQUEST_TIMEOUT_MS: u64 = 120_000;
 
-/// The most actions of one transaction.
-pub const MAX_ACTIONS: usize = 64;
+/// The most actions of one transaction: the plugin library's figure,
+/// stated there once.
+pub use psibase_client_plugin::host::MAX_ACTIONS;
 
 /// How long the fuel app's plugin has to say what it adds to a transaction
 /// before the transaction goes on without it.
@@ -292,6 +293,34 @@ pub const PRESENT: &str = "present";
 /// longer wanted: its `id` is that call's. A subscription is ended by it.
 pub const CANCELLED: &str = "cancelled";
 pub const DISMISS: &str = "dismiss";
+
+/// Why a request or a notification whose envelope lends accounts
+/// (`Envelope::lends`) is refused: the rule the member stands for is not
+/// carried here. An envelope that has it is delivered to nobody; read and
+/// passed by, the list would drop unseen and the plugin asked would act
+/// without what the asker meant to lend.
+pub const LENDS_NOT_BUILT: &str =
+    "a request that lends accounts is refused: this client does not carry what is lent";
+
+/// The call by which a client asks the plugin of a sign-in service its
+/// last say over a transaction (the plugin library's `signin`). The
+/// client alone asks it: a module's request or notification by this name
+/// is delivered to nobody, whoever it is for.
+pub const LAST_SAY: &str = "last_say";
+/// Why a module's [`LAST_SAY`] is refused.
+pub const LAST_SAY_IS_THE_CLIENTS: &str =
+    "last_say: only the client asks a sign-in service its last say, and this client does not ask it";
+
+/// The host calls by which an app's stored actions are shown by the apps
+/// that own them (the plugin library's `host::show`, `host::shown`). No
+/// host is handed either: a plugin is answered what a host without the
+/// call answers (`Error::unknown_method`).
+pub const SHOW: &str = "show";
+pub const SHOWN: &str = "shown";
+/// The name of what a client asks its host before it asks a sign-in
+/// service its last say: who signs for an account. No module asks it: one
+/// that does is answered as for [`SHOW`], and no host is handed it.
+pub const WHO_SIGNS: &str = "who_signs";
 
 /// The host call (a notification) by which a broker that cannot load a
 /// plugin itself ([`Broker::set_host_loads`]) asks its host to add the fuel
@@ -1927,6 +1956,16 @@ impl Broker {
         instance: u64,
         envelope: Envelope,
     ) {
+        // AN ENVELOPE THAT LENDS IS DELIVERED TO NOBODY, whoever it is for:
+        // every envelope a module is handed is built here afresh and lends
+        // nothing, so one that was only read would lose its list unseen.
+        if envelope.lends.is_some() {
+            return self.refuse(sender, instance, &envelope, LENDS_NOT_BUILT);
+        }
+        // AND SO IS A MODULE'S `last_say`: the client alone asks it.
+        if envelope.method == LAST_SAY {
+            return self.refuse(sender, instance, &envelope, LAST_SAY_IS_THE_CLIENTS);
+        }
         // On whose behalf: a view's requests are its own app's; a plugin's
         // are whoever's the request it is serving was.
         let origin = match kind {
@@ -2113,15 +2152,26 @@ impl Broker {
                 }
                 return;
             }
+            // SHOWING STORED ACTIONS IS NOT CARRIED HERE, AND WHO SIGNS IS
+            // NO MODULE'S TO ASK. A module that asks either is answered
+            // what a host without the call answers, in the plugin library's
+            // words for it, and no host is handed it: so every host answers
+            // the same.
+            // (A notification is under no number, and nobody is answered:
+            // `fail` does nothing for a number that is not an open call.)
+            if matches!(call.method.as_str(), SHOW | SHOWN | WHO_SIGNS) {
+                self.counters.refused += 1;
+                let why = psibase_client_plugin::Error::unknown_method(&call.method);
+                self.fail(call.id, why.message());
+                return;
+            }
             // A TABLE CALL IS READ HERE, ONCE, FOR EVERY HOST, and held to
             // the mosts of table_bounds.rs. One that is over a most, or
             // that does not read as the call, is refused to the module in
             // words; no host is handed it, so nothing of it is written.
             if let Some(why) = crate::table_bounds::refusal(&call.method, &call.body) {
                 self.counters.refused += 1;
-                if !call.notification {
-                    self.fail(call.id, &failure(kind::HOST, why));
-                }
+                self.fail(call.id, &failure(kind::HOST, why));
                 return;
             }
             self.host_calls.push(call);
@@ -2272,6 +2322,9 @@ impl Broker {
             body: envelope.body,
             on_behalf_of: None,
             origin: Some(origin),
+            // Never delivered: a request that lends is refused where it
+            // comes in (`LENDS_NOT_BUILT`).
+            lends: None,
         };
         self.hand(&to, delivered);
     }
@@ -2396,6 +2449,7 @@ impl Broker {
                         body,
                         on_behalf_of: None,
                         origin: Some(pending.origin.clone()),
+                        lends: None,
                     });
                 }
             }
@@ -3336,6 +3390,7 @@ impl Broker {
             body: psio::to_pssz(&()),
             on_behalf_of: None,
             origin: Some(fuel.clone()),
+            lends: None,
         };
         self.hand(&fuel, envelope);
         None
@@ -8970,6 +9025,219 @@ mod tests {
                     "host: table_get: unreadable arguments".to_string()
                 ),
                 3,
+            )
+        );
+    }
+
+    /// AN ENVELOPE THAT LENDS REACHES NOBODY. Of two requests a plugin
+    /// sends another app's plugin, alike but for the list, the one that
+    /// lends nothing is delivered (and what is delivered lends nothing)
+    /// and the one that lends is answered the words; so is a host call
+    /// that lends, which no host is handed; a notification that lends is
+    /// answered nothing. Each of the three is counted.
+    #[test]
+    fn a_request_that_lends_is_refused_in_words_and_reaches_neither_a_plugin_nor_a_host() {
+        let mut broker = Broker::new("alice", "c");
+        let (tokens, shop) = (Fake::default(), Fake::default());
+        broker.add_plugin("tokens", Box::new(tokens.clone()));
+        broker.add_plugin("shop", Box::new(shop.clone()));
+        broker.pump();
+        let before = (broker.counters.refused, shop.seen().len());
+        let lends = Some(vec![account("alice")]);
+        tokens.send_next(request("shop", "price", 5));
+        tokens.send_next(Envelope {
+            lends: lends.clone(),
+            ..request("shop", "price", 6)
+        });
+        tokens.send_next(Envelope {
+            lends: lends.clone(),
+            ..host_request("table_get", 7, a_get(), 0)
+        });
+        tokens.send_next(Envelope {
+            lends,
+            ..host_request("sleep", 0, vec![], 0)
+        });
+        let calls = poke(&mut broker, "tokens");
+        let words =
+            "a request that lends accounts is refused: this client does not carry what is lent";
+        assert_eq!(
+            (
+                shop.seen()[before.1..]
+                    .iter()
+                    .map(|e| (e.method.as_str(), e.lends.clone()))
+                    .collect::<Vec<_>>(),
+                said(&tokens, 6),
+                said(&tokens, 7),
+                calls.len(),
+                broker.counters.refused - before.0,
+            ),
+            (
+                vec![("price", None)],
+                (ERROR.to_string(), words.to_string()),
+                (ERROR.to_string(), words.to_string()),
+                0,
+                3,
+            )
+        );
+    }
+
+    /// A MODULE'S REQUEST NAMED `last_say` IS DELIVERED TO NOBODY: the
+    /// client alone asks a sign-in service its last say. A plugin that
+    /// asks another app's plugin by that name is answered the words and
+    /// the plugin it named is handed nothing, where the same request by
+    /// another name is delivered.
+    #[test]
+    fn a_modules_request_named_last_say_is_answered_the_words_and_the_plugin_it_names_is_handed_nothing(
+    ) {
+        let mut broker = Broker::new("alice", "c");
+        let (tokens, signer) = (Fake::default(), Fake::default());
+        broker.add_plugin("tokens", Box::new(tokens.clone()));
+        broker.add_plugin("auth-sig", Box::new(signer.clone()));
+        broker.pump();
+        let before = (broker.counters.refused, signer.seen().len());
+        tokens.send_next(request("auth-sig", "last_say", 5));
+        tokens.send_next(request("auth-sig", "keys", 6));
+        poke(&mut broker, "tokens");
+        assert_eq!(
+            (
+                signer.seen()[before.1..]
+                    .iter()
+                    .map(|e| e.method.clone())
+                    .collect::<Vec<_>>(),
+                said(&tokens, 5),
+                broker.counters.refused - before.0,
+            ),
+            (
+                vec!["keys".to_string()],
+                (
+                    ERROR.to_string(),
+                    "last_say: only the client asks a sign-in service its last say, and this client does not ask it"
+                        .to_string()
+                ),
+                1,
+            )
+        );
+    }
+
+    /// AND SO IS A NOTIFICATION BY THAT NAME: an app's own view, whose
+    /// notifications its plugin is handed, is not handed this one. It is
+    /// counted and the log says why; nobody is answered.
+    #[test]
+    fn a_modules_notification_named_last_say_is_delivered_to_nobody() {
+        let mut broker = Broker::new("alice", "c");
+        let (view, signer) = (Fake::default(), Fake::default());
+        broker.add_plugin("auth-sig", Box::new(signer.clone()));
+        broker.pump();
+        let before = (broker.counters.refused, signer.seen().len());
+        view.send_next(request("auth-sig", "last_say", 0));
+        view.send_next(request("auth-sig", "changed", 0));
+        broker.add_view("auth-sig", Box::new(view.clone()));
+        broker.pump();
+        assert_eq!(
+            (
+                signer.seen()[before.1..]
+                    .iter()
+                    .map(|e| e.method.clone())
+                    .collect::<Vec<_>>(),
+                broker
+                    .log
+                    .iter()
+                    .filter(|line| line.contains("refused"))
+                    .cloned()
+                    .collect::<Vec<_>>(),
+                broker.counters.refused - before.0,
+            ),
+            (
+                vec!["changed".to_string()],
+                vec![
+                    "auth-sig/view: last_say to auth-sig refused: last_say: only the client asks a sign-in service its last say, and this client does not ask it"
+                        .to_string()
+                ],
+                1,
+            )
+        );
+    }
+
+    /// SHOWING STORED ACTIONS: a plugin that asks the host to show, or
+    /// what it is to show, is answered what a host without the call
+    /// answers, in the plugin library's words for it (so the plugin reads
+    /// it as "this host has no such call"), and no host is handed either
+    /// call. A notification by the name is answered nothing. Each is
+    /// counted.
+    #[test]
+    fn show_and_shown_are_answered_as_by_a_host_without_them_and_no_host_is_handed_either() {
+        let mut broker = Broker::new("alice", "c");
+        let tokens = Fake::default();
+        broker.add_plugin("tokens", Box::new(tokens.clone()));
+        broker.pump();
+        let before = broker.counters.refused;
+        let shown: Vec<psibase_client_plugin::host::Stored> = Vec::new();
+        tokens.send_next(host_request("show", 5, psio::to_pssz(&(shown,)), 0));
+        tokens.send_next(host_request("shown", 6, psio::to_pssz(&()), 0));
+        tokens.send_next(host_request("show", 0, vec![], 0));
+        tokens.send_next(host_request("table_get", 7, a_get(), 0));
+        let calls = poke(&mut broker, "tokens");
+        let unknown = |method: &str| {
+            let (kind, words) = said(&tokens, if method == "show" { 5 } else { 6 });
+            (
+                kind,
+                words.clone(),
+                psibase_client_plugin::Error::new(words).is_unknown_method(),
+            )
+        };
+        assert_eq!(
+            (
+                calls
+                    .iter()
+                    .map(|call| call.method.as_str())
+                    .collect::<Vec<_>>(),
+                unknown("show"),
+                unknown("shown"),
+                broker.counters.refused - before,
+            ),
+            (
+                vec!["table_get"],
+                (ERROR.to_string(), "no such method: show".to_string(), true),
+                (ERROR.to_string(), "no such method: shown".to_string(), true),
+                3,
+            )
+        );
+    }
+
+    /// WHO SIGNS is the name of what a client itself asks its host for the
+    /// last say. A plugin's host call by the name is answered what a host
+    /// without the call answers, in the plugin library's words for it, and
+    /// no host is handed it; a notification by the name is answered
+    /// nothing. Each is counted.
+    #[test]
+    fn a_modules_who_signs_is_answered_as_by_a_host_without_it_and_no_host_is_handed_it() {
+        let mut broker = Broker::new("alice", "c");
+        let tokens = Fake::default();
+        broker.add_plugin("tokens", Box::new(tokens.clone()));
+        broker.pump();
+        let before = broker.counters.refused;
+        tokens.send_next(host_request("who_signs", 5, vec![7], 0));
+        tokens.send_next(host_request("who_signs", 0, vec![7], 0));
+        tokens.send_next(host_request("table_get", 7, a_get(), 0));
+        let calls = poke(&mut broker, "tokens");
+        let (kind, words) = said(&tokens, 5);
+        assert_eq!(
+            (
+                calls
+                    .iter()
+                    .map(|call| call.method.as_str())
+                    .collect::<Vec<_>>(),
+                kind,
+                psibase_client_plugin::Error::new(words.clone()).is_unknown_method(),
+                words,
+                broker.counters.refused - before,
+            ),
+            (
+                vec!["table_get"],
+                ERROR.to_string(),
+                true,
+                "no such method: who_signs".to_string(),
+                2,
             )
         );
     }
