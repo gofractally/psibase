@@ -55,10 +55,20 @@ namespace SystemService
       // of names that has no row of its own, or another name than its
       // primary's row holds, still ends the page (`NameIndex::row`).
       //
-      // Where a name cannot be made, an account asked for BY NAME or by
-      // number is not found (`lookup`, `accountNames`), and a list that
-      // holds the row answers the number written out, which is no name
-      // and reads as none (`#...`, and `+N` after it for a sub-account).
+      // WHAT IS ANSWERED THEN. An auth service whose name cannot be made
+      // (it has no row, or it is a sub-account as below) is answered as
+      // its number written out, wherever its account is answered. A
+      // sub-account whose primary has no row:
+      //
+      // - in a list or page that holds its row, is answered as its number
+      //   written out (`AccountNumber::str`). That is `#...+N` where the
+      //   primary's number is made from a hash, which reads as no name,
+      //   and `<primary>+N` where it is not, which reads as a name and is
+      //   none: nobody registered it;
+      // - asked for, is NOT FOUND, by whatever text: not by the text a
+      //   list answered for it, and not by its `#` text (`lookup`,
+      //   `accountNames`). The lists do not end for such a row; they do
+      //   not make it an account that can be asked for.
 
       // The row of an account's primary account, which holds the name the
       // account's number is written with: the row itself for a primary
@@ -179,7 +189,7 @@ namespace SystemService
          // where its name is `input` as it is written: a sub-account is
          // found by `<primary>+N`, with its primary's name as it was
          // registered. A sub-account whose primary has no row has no
-         // name, and is not found.
+         // such name, and is not found: by its `#` text neither.
          auto primary = primaryOf(rows, *row);
          if (!primary)
             return std::nullopt;

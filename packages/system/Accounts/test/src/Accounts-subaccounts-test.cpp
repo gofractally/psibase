@@ -617,8 +617,10 @@ TEST_CASE("http-server: a signed-in sub-account of a long name is told the name 
 //
 // An account is answered with its auth service as the number written out
 // where that service has no name. A sub-account whose primary has no row
-// has no name: it is found by no text and named by no list of names, and a
-// page or list that holds its row answers its number written out.
+// has no registered name: it is found by no text, its `#` text neither,
+// and named by no list of names, and a page or list that holds its row
+// answers its number written out. For `qsubx+2` that text reads as a name
+// (its primary's number is no hash), and asked for by it nothing is found.
 //
 // Fails where one such row ends an answer (`missing account`, `invalid
 // account name index`: the request is then not answered, for whoever asks
