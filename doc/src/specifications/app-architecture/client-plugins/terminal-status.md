@@ -165,8 +165,12 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   (7) A view's own call is no moment; in the browser host a page's own call of its plugin
   is one, for that host cannot see a press.
   (8) A moment moves no socket (a socket closed for the sign-in is moved when a
-  subscription is given to it, and when one to the chain's head is made); a moment in the
-  browser host also has its event socket ask again where the node had no place for it.
+  subscription is given to it, and when one to the chain's head is made; where a sign-in
+  of the account's that its connection waited for could not be made, such a subscription
+  begins no further one, and what it asks for is told, until a moment in any app that
+  comes not sooner than a wait of 2 s, doubling with each that could not be made, at most
+  a minute); a moment in the browser host also has its event socket ask again where the
+  node had no place for it.
   (9) The bar says a hold only while the event socket's word is "live", so nothing is said
   of one before there is a socket; the browser host tells the app's pages "not live" then
   too.

@@ -1188,6 +1188,17 @@ struct Failed {
     same: Option<HashSet<Asks>>,
 }
 
+/// UNDER THIS NAME, WHICH NO APP CAN HAVE, THE RECORD OF WHAT CAME TO
+/// NOTHING ([`Failed`]) IS THE EVENT SOCKET'S OWN: the sign-ins of the
+/// account's that its connection waited for and that could not be made,
+/// one after another (`renewal`: `renewed`). ONE RECORD, ONE WAIT, ONE
+/// MOMENT, as for an app's subscriptions: while it stands a subscription
+/// begins no sign-in for the socket; a moment of any view that comes not
+/// sooner than the wait ends that ([`Driver::moment`]); and the wait grows
+/// with each further one that could not be made. It leaves where the
+/// socket is told to connect.
+const THE_SOCKETS_SIGN_IN: &str = "(the event socket's sign-in)";
+
 /// How often an answer of too early a block is asked for again, and how
 /// long apart: about 10 s in all. Then the answer is given as it is.
 /// FOR A SUBSCRIPTION "too early" is below the floor ([`Driver::floor`]:
@@ -1674,6 +1685,8 @@ pub struct Driver {
     subs: HashMap<u32, Sub>,
     next_sub: u32,
     /// By app: its subscriptions that came to nothing, one after another.
+    /// And, under a name no app has, the event socket's sign-ins that
+    /// could not be made ([`THE_SOCKETS_SIGN_IN`]).
     failed_subs: HashMap<String, Failed>,
     /// THE SUBSCRIPTIONS THAT ARE HELD ([`Driver::held_now`]), by the
     /// number of the plugin's call, which stays open: the call as it was
@@ -4804,8 +4817,10 @@ impl Driver {
     //     view opened or brought to the front, or a command's call
     //     ([`Driver::moment`]); a view's own call is none. There a page's
     //     own call of its plugin is one: that host cannot see a press.
-    //   - A moment moves no socket; there it also has the event socket
-    //     ask again where the node had no place for it.
+    //   - A moment moves no socket: after the wait it ends the stop that
+    //     a sign-in which could not be made left at it, and begins
+    //     nothing ([`THE_SOCKETS_SIGN_IN`]). There it also has the event
+    //     socket ask again where the node had no place for it.
     //   - The hold is said on a terminal's bar, for the app in front, and
     //     only while the socket's word is "live": nothing is said of a
     //     hold before there is a socket ([`Driver::said_to`]). There each
@@ -4957,7 +4972,9 @@ impl Driver {
     /// ready; its answer could not be read with what its query was
     /// compiled with; nobody is signed in; the network no longer takes the
     /// sign-in it went with): counted, and from now EVERY subscription of
-    /// the app's is held ([`Driver::held_now`]), whatever it asks.
+    /// the app's is held ([`Driver::held_now`]), whatever it asks. (Under
+    /// [`THE_SOCKETS_SIGN_IN`], what came to nothing is a sign-in for the
+    /// event socket, and what is held back is the next one.)
     fn sub_failed(&mut self, app: &str) {
         let before = self.failed_subs.get(app);
         let failed = Failed {
@@ -5123,8 +5140,16 @@ impl Driver {
     /// since one of its came to nothing ([`Driver::pass_on`]): a moment of
     /// THAT app, not sooner than the wait, passes them on. A moment of
     /// another app's view does nothing for them; but see
-    /// [`Driver::moment_for`], for an app that has no view here.
+    /// [`Driver::moment_for`], for an app that has no view here. AND THE
+    /// EVENT SOCKET'S NEXT SIGN-IN, after one for it that could not be
+    /// made ([`THE_SOCKETS_SIGN_IN`]): a moment of ANY app's, not sooner
+    /// than that record's own wait. FIRST, so that a subscription this
+    /// moment passes on goes the whole road. (Nothing is held under that
+    /// name: the moment begins no sign-in and no connection. And the
+    /// record is on [`Driver::moment_for`]'s list too, as what has no
+    /// view here: passed on there once more, which changes nothing.)
     pub fn moment(&mut self, app: &str) {
+        self.pass_on(THE_SOCKETS_SIGN_IN);
         for one in self.moment_for(app) {
             self.pass_on(&one);
         }

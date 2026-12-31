@@ -32,8 +32,11 @@
 //!   sign-in screen ([`Driver::sign_in_ended`]).
 //! - THE SIGN-IN COULD NOT BE MADE for another reason (the node was not
 //!   reached, the account's keys could not be read): the plugin is told
-//!   `not-signed-in`, nothing is kept and no screen comes up; the next
-//!   refused request tries again.
+//!   `not-signed-in` and no screen comes up; the next refused read or
+//!   transaction tries again. AN EVENT SOCKET WHOSE CONNECTION WAITED FOR
+//!   IT RESTS, AND A SUBSCRIPTION BEGINS NO SIGN-IN FOR IT until a moment
+//!   of the person's that comes after a wait
+//!   ([`Driver::stopped_for_the_socket`]).
 //! - NOBODY IS SIGNED IN, or the session names no key: there is no sign-in
 //!   of the home's to renew. As before: `not-signed-in`. And where nobody
 //!   is signed in, A SUCCESS THAT CAME WITH THE SIGN IS HANDED ON: the
@@ -77,11 +80,21 @@
 //! without another token IT RESTS: the subscriptions its connection left
 //! unanswered are told as a read is, the screen says "not live". What
 //! moves it then: the session comes to hold another token, or a plugin
-//! subscribes, which goes the road again without a connection. One step
-//! is its own: a connection is not made once more with a token that has no
-//! verdict yet; the close is the verdict. A GUEST'S CONNECTION (nobody is
-//! signed in) gets one new guest's token the same way and under the same
-//! bound, and nobody is led anywhere.
+//! subscribes, which goes the road again without a connection. Two steps
+//! are its own. A connection is not made once more with a token that has
+//! no verdict yet; the close is the verdict. And WHERE A SIGN-IN OF THE
+//! ACCOUNT'S THAT THE CONNECTION WAITED FOR COULD NOT BE MADE, A
+//! SUBSCRIPTION BEGINS NO FURTHER ONE
+//! ([`Driver::stopped_for_the_socket`]): its road ends where it would
+//! come to a sign-in, and what was asked for is told, until a moment of
+//! the person's that comes not sooner than the wait (that of an app's
+//! held subscriptions: 2 s, doubling with each that could not be made, a
+//! minute at most). The next subscription after that moment goes the
+//! whole road again, and so does one that moment passes on. A
+//! GUEST'S CONNECTION (nobody is signed in) gets one new guest's token
+//! the same way and under the same bound, and nobody is led anywhere;
+//! a guest's token that could not be had is asked for again at the next
+//! subscription (no key signs for one).
 //!
 //! A TRANSACTION THE NODE DID NOT TRY FOR WANT OF A SESSION
 //! ([`crate::node::PushAnswer::NoSession`]) goes the road of a refused
@@ -993,7 +1006,10 @@ impl Driver {
     /// The road is gone again, WITHOUT A CONNECTION,
     /// and only a road that ends in another token connects. Under the stop,
     /// and with the key still locked, that is told at once and nothing is
-    /// signed; where the last sign-in could not be made, one is tried.
+    /// signed. And so it is WHERE A SIGN-IN OF THE ACCOUNT'S THAT THE
+    /// CONNECTION WAITED FOR COULD NOT BE MADE: no subscription begins
+    /// another, until a moment of the person's after the wait
+    /// ([`Driver::stopped_for_the_socket`]); after that one is tried.
     pub(super) fn asked_while_closed(&mut self) {
         if let Some(closed) = self.renewal.closed.clone() {
             self.not_taken(Sent::Hello, Some(closed), false)
@@ -1148,6 +1164,13 @@ impl Driver {
     /// 8. Otherwise the sign-in is made ([`Driver::renew`]); the read
     ///    waits for it, by its number, and its answer comes as a message
     ///    that carries the number ([`Driver::renewed`]).
+    ///
+    /// ONE END, BETWEEN STEPS 5 AND 6, IS THE SOCKET'S CONNECTION'S ALONE:
+    /// a sign-in of the account's that it waited for could not be made,
+    /// and no moment of the person's came after the wait since
+    /// ([`Driver::stopped_for_the_socket`]). NO SIGN-IN IS BEGUN: what the
+    /// closed connection left unanswered is told, at once, and nobody is
+    /// led anywhere.
     fn not_taken(&mut self, sent: Sent, carried: Option<String>, with_the_files: bool) {
         if self.look_at_session() {
             return self.tell_not_taken(sent);
@@ -1184,6 +1207,12 @@ impl Driver {
                     // A sign-in ended, and this driver's loop has not read
                     // its answer yet: this waits for that answer too.
                     (None, Some(unread)) => return self.waits(unread, sent),
+                    // The connection waited for a sign-in that could not
+                    // be made, and no moment came after the wait: none is
+                    // begun.
+                    (None, None) if refused.hello && self.stopped_for_the_socket() => {
+                        return self.tell_not_taken(sent)
+                    }
                     (None, None) if refused.hello && self.user.is_empty() => by = Some(By::AGuest),
                     (None, None) => match self.way(&carried) {
                         Ok(way) => by = Some(way),
@@ -1196,6 +1225,31 @@ impl Driver {
                 },
             }
         }
+    }
+
+    /// Whether A SIGN-IN OF THE ACCOUNT'S THAT THIS DRIVER'S EVENT SOCKET
+    /// WAITED FOR COULD NOT BE MADE, AND NO MOMENT OF THE PERSON'S CAME
+    /// AFTER THE WAIT SINCE. Then a subscription begins no sign-in for the
+    /// socket ([`Driver::not_taken`]).
+    ///
+    /// IT IS KEPT AS AN APP'S SUBSCRIPTIONS THAT CAME TO NOTHING ARE, in
+    /// the same record under a name of its own
+    /// ([`super::THE_SOCKETS_SIGN_IN`]), and by the same three steps: one
+    /// that could not be made is counted ([`Driver::sub_failed`], in
+    /// [`Driver::renewed`]); while the record is not passed on, this says
+    /// yes ([`Driver::held_now`]); and a moment of any view that comes
+    /// not sooner than the wait passes it on ([`Driver::pass_on`], first
+    /// in [`Driver::moment`]). So the wait is that one's: 2 s after one,
+    /// doubling with each further one that could not be made, a minute at
+    /// most. NO CLOCK ENDS IT, and the moment begins nothing.
+    ///
+    /// THE SOCKET'S ALONE, AND AN ACCOUNT'S ALONE: a read or a transaction
+    /// refused for the sign-in goes its road as before, and so does a
+    /// guest's connection. THE RECORD LEAVES where the socket is told to
+    /// connect ([`Driver::send_again`]): the session came to hold another
+    /// token, and the next that cannot be made is the first again.
+    fn stopped_for_the_socket(&self) -> bool {
+        self.held_now(super::THE_SOCKETS_SIGN_IN, &Default::default())
     }
 
     /// HOW THIS DRIVER WOULD MAKE THE SIGN-IN for what the node refused
@@ -1234,7 +1288,12 @@ impl Driver {
     ///   ([`super::KEY_WAS_REPLACED`]), which leads the terminals to the
     ///   sign-in ([`Driver::done`]);
     /// - not made: each plugin is told that the network no longer takes
-    ///   the sign-in. Nothing is kept: the next refused read tries again.
+    ///   the sign-in. The next refused read tries again. Where this
+    ///   driver's event socket waited for it, and somebody is signed in,
+    ///   it is counted for the socket
+    ///   ([`Driver::stopped_for_the_socket`]): a subscription begins no
+    ///   further sign-in for it until a moment of the person's after the
+    ///   wait.
     pub(super) fn renewed(&mut self, number: u64, outcome: Renewed) {
         let (waiting, left) = std::mem::take(&mut self.renewal.waiting)
             .into_iter()
@@ -1264,6 +1323,11 @@ impl Driver {
                     self.user
                 ));
                 for (_, sent) in waiting {
+                    // (Not a guest's connection: no key signs for a
+                    // guest's token, and its road is as it was.)
+                    if matches!(sent, Sent::Hello) && !self.user.is_empty() {
+                        self.sub_failed(super::THE_SOCKETS_SIGN_IN);
+                    }
                     self.tell_not_taken(sent);
                 }
             }
@@ -1309,10 +1373,13 @@ impl Driver {
             }
             // Only a socket that is closed is told to connect: whatever saw
             // the other token first told it, and its connection may have
-            // had the node's answer since.
+            // had the node's answer since. (And what was counted of
+            // sign-ins for it that could not be made leaves:
+            // [`Driver::stopped_for_the_socket`].)
             Sent::Hello => {
                 if self.renewal.closed.take().is_some() {
                     self.renewal.hello = Some(how);
+                    self.failed_subs.remove(super::THE_SOCKETS_SIGN_IN);
                     let _ = self.events_socket().send(events::Command::Connect);
                 }
             }
@@ -6567,32 +6634,68 @@ mod tests {
         );
     }
 
-    /// A RENEWAL THAT COULD NOT BE MADE LEAVES THE SOCKET CLOSED, AND THE
-    /// NEXT SUBSCRIPTION TRIES AGAIN. The node answers the renewal's
-    /// sign-in with a failure of its own (503). Shop's plugin is told that
-    /// the network no longer takes the sign-in, and the socket rests: no
-    /// terminal is led anywhere, the token is as it was, and NO CLOCK
-    /// MAKES A SIGN-IN. Bank's subscription, asked for after, makes one
-    /// again, and is told the same when that fails too. The node got one
-    /// connection. THE FAULT: a socket that signs in by itself for as long
-    /// as the node fails; one that never tries again.
+    /// How many sign-ins were begun at the holder of the driver's token,
+    /// as the holder counts them: one that is begun is counted before
+    /// anything of it reaches the node.
+    fn begun(driver: &Driver) -> u64 {
+        driver.node.token.renewal(|_, shared| shared.sign_ins)
+    }
+
+    /// The driver's clock is `ms` further on; then A MOMENT of the
+    /// person's in shop's view; then shop's plugin follows the chain's
+    /// head, as its request `number`. How many sign-ins were begun by
+    /// then ([`begun`]).
+    fn a_moment_then_the_head(driver: &mut Driver, plugin: &Fake, ms: u64, number: u64) -> u64 {
+        driver.ahead_ms += ms;
+        driver.moment("shop");
+        follows_the_head(driver, plugin, "shop", number);
+        begun(driver)
+    }
+
+    /// A RENEWAL THAT COULD NOT BE MADE LEAVES THE SOCKET CLOSED, AND NO
+    /// SUBSCRIPTION BEGINS ANOTHER BEFORE A MOMENT THAT COMES AFTER THE
+    /// WAIT. The node answers the renewal's sign-in with a failure of its
+    /// own (503). Shop's plugin is told that the network no longer takes
+    /// the sign-in, and the socket rests: no terminal is led anywhere, the
+    /// token is as it was, and NO CLOCK MAKES A SIGN-IN. A moment at once,
+    /// inside the wait, and a subscription to the chain's head: no sign-in
+    /// is begun. Bank's subscription, asked for after, is told the same,
+    /// and none is begun for it. Two seconds on, a moment: the next
+    /// subscription to the head begins one, and that fails too. THE WAIT
+    /// IS LONGER THEN: a moment two seconds on lifts nothing, and one two
+    /// seconds after that does. The node got one connection. THE FAULT: a
+    /// sign-in begun by each subscription a plugin makes; a moment inside
+    /// the wait that ends the stop; a wait that does not grow; a socket
+    /// that never tries again; a subscription left with no word under the
+    /// stop.
     #[tokio::test]
-    async fn a_renewal_that_could_not_be_made_leaves_the_socket_closed_until_the_next_subscription()
-    {
+    async fn a_renewal_that_could_not_be_made_leaves_the_socket_closed_until_a_moment_after_the_wait(
+    ) {
         let takes = Takes::of(&[]);
         let (mut driver, plugin, _home, played, node) =
             a_session_before_its_socket("h-not-made", false, SignIn::Fails, &takes).await;
         subscribes(&mut driver, &plugin, "shop", 1);
         let shops = told(&mut driver, &plugin, 1, 1, &played, &node, (1, 0)).await;
         let first = (shops, rests(&driver), count(&played.lines, LOGIN_LINE));
+        let inside = a_moment_then_the_head(&mut driver, &plugin, 0, 2);
         let bank = banks_plugin(&mut driver);
         subscribes(&mut driver, &bank, "bank", 1);
-        let banks = told(&mut driver, &bank, 1, 1, &played, &node, (2, 0)).await;
+        let banks = told(&mut driver, &bank, 1, 1, &played, &node, (1, 0)).await;
+        let under = (banks, begun(&driver));
+        let second = a_moment_then_the_head(&mut driver, &plugin, 2000, 3);
+        let failed = until(&mut driver, &played, &node, (2, 1), rests).await;
+        let grown = a_moment_then_the_head(&mut driver, &plugin, 2000, 4);
+        let third = a_moment_then_the_head(&mut driver, &plugin, 2000, 5);
+        let failed_again = until(&mut driver, &played, &node, (3, 1), rests).await;
         let ended = vec![Err(NOT_TAKEN.to_string())];
         assert_eq!(
             (
                 first,
-                banks,
+                inside,
+                under,
+                (second, failed),
+                grown,
+                (third, failed_again),
                 count(&played.lines, LOGIN_LINE),
                 led_to(&driver),
                 hellos(&node),
@@ -6600,11 +6703,156 @@ mod tests {
             ),
             (
                 (ended.clone(), true, 1),
-                ended,
+                1,
+                (ended, 1),
+                (2, true),
                 2,
+                (3, true),
+                3,
                 (false, false, false),
                 named(&[OLD]),
                 Some(OLD)
+            )
+        );
+    }
+
+    /// THE STOP IS THE RESTING SOCKET'S: WHERE THE SOCKET CONNECTS IT IS
+    /// OVER. The renewal's sign-in could not be made, and the socket
+    /// rests. Another terminal of the home renews the sign-in: the look
+    /// takes its token, the socket connects with it and lives. Then that
+    /// token's time is over and the node closes the connection: this
+    /// process signs in for it, with no moment of the person's in
+    /// between. THE FAULT: the stop kept across a connection, so that the
+    /// node's close of a later one is told with no sign-in tried.
+    #[tokio::test]
+    async fn the_stop_a_sign_in_that_could_not_be_made_left_is_over_where_the_socket_connects() {
+        let takes = Takes::of(&["another-terminals"]);
+        let (mut driver, plugin, home, played, node) =
+            a_session_before_its_socket("h-not-made-live", false, SignIn::Fails, &takes).await;
+        subscribes(&mut driver, &plugin, "shop", 1);
+        let shops = told(&mut driver, &plugin, 1, 1, &played, &node, (1, 0)).await;
+        // Another terminal's renewal, which the node takes.
+        the_home_says(&home, "another-terminals", 4);
+        let over = driver.look_at_session();
+        let live = until(&mut driver, &played, &node, (1, 2), lives).await;
+        // That token's time is over.
+        takes.now(&[]);
+        node.says(closes_4401());
+        let rested = until(&mut driver, &played, &node, (2, 2), rests).await;
+        assert_eq!(
+            (
+                (shops, over, live),
+                rested,
+                count(&played.lines, LOGIN_LINE),
+                hellos(&node)
+            ),
+            (
+                (vec![Err(NOT_TAKEN.to_string())], false, true),
+                true,
+                2,
+                named(&[OLD, "another-terminals"])
+            )
+        );
+    }
+
+    /// THE NODE ANSWERS A SIGN-IN IT HELD BACK ([`SignIn::Held`]) with a
+    /// failure of its own, which says nothing of the key; the driver runs
+    /// until that sign-in is over. (Where the node came to hold none,
+    /// nothing.)
+    async fn the_sign_in_fails(driver: &mut Driver, held: Option<(HeldBack, Option<String>)>) {
+        if let Some((held, _)) = held {
+            held.answered(the_node_is_stopping()).await
+        }
+        the_sign_in_is_over(driver).await;
+    }
+
+    /// A SIGN-IN THAT IS MADE ENDS THE COUNT. The first sign-in for the
+    /// closed connection could not be made. Two seconds on, a moment, and
+    /// a subscription to the chain's head begins the second, which the
+    /// node gives: the socket connects with its token and lives. Then that
+    /// token's time is over, the node closes the connection, and the
+    /// sign-in made for it could not be made either. THAT ONE IS THE FIRST
+    /// AGAIN: a moment two seconds on, and the next subscription to the
+    /// head begins one. THE FAULT: the count kept across a sign-in that
+    /// was made, so that the wait after the next one that cannot be made
+    /// is the doubled one.
+    #[tokio::test]
+    async fn a_sign_in_that_is_made_ends_the_count_of_those_that_could_not_be_made() {
+        let takes = Takes::of(&[GIVEN]);
+        let (mut driver, plugin, _home, mut played, node) =
+            a_session_before_its_socket("h-made-ends", false, SignIn::Held, &takes).await;
+        subscribes(&mut driver, &plugin, "shop", 1);
+        let first = the_read_held_back(&mut driver, &mut played).await;
+        the_sign_in_fails(&mut driver, first).await;
+        let shops = told(&mut driver, &plugin, 1, 1, &played, &node, (1, 0)).await;
+        // After the wait: the second, which the node gives.
+        let second = a_moment_then_the_head(&mut driver, &plugin, 2000, 2);
+        let sign_in = the_read_held_back(&mut driver, &mut played).await;
+        the_sign_in_is_given(sign_in).await;
+        let live = until(&mut driver, &played, &node, (2, 2), lives).await;
+        // That token's time is over; the third cannot be made.
+        takes.now(&[]);
+        node.says(closes_4401());
+        let third = the_read_held_back(&mut driver, &mut played).await;
+        the_sign_in_fails(&mut driver, third).await;
+        let rested = (begun(&driver), rests(&driver));
+        // The first wait again.
+        let fourth = a_moment_then_the_head(&mut driver, &plugin, 2000, 3);
+        // (The node holds that one too: it is answered, so that nothing
+        // of the test's is left waiting at its end.)
+        if fourth == 4 {
+            let last = the_read_held_back(&mut driver, &mut played).await;
+            the_sign_in_fails(&mut driver, last).await;
+        }
+        assert_eq!(
+            (
+                shops,
+                (second, live),
+                rested,
+                fourth,
+                count(&played.lines, LOGIN_LINE),
+                hellos(&node)
+            ),
+            (
+                vec![Err(NOT_TAKEN.to_string())],
+                (2, true),
+                (3, true),
+                4,
+                4,
+                named(&[OLD, "alices-renewed-1"])
+            )
+        );
+    }
+
+    /// THE MOMENT THAT ENDS THE STOP IS THE ONE THAT PASSES ON. The
+    /// renewal's sign-in could not be made: shop's subscription was told,
+    /// and its next one is held. Two seconds on, ONE moment in shop's
+    /// view: the held subscription is passed on, and a sign-in is begun
+    /// for the socket in that moment. THE FAULT: the stop looked at only
+    /// after the app's held calls were passed on, so that the one this
+    /// moment passed on is told once more that the network no longer
+    /// takes the sign-in, and nothing is begun for it.
+    #[tokio::test]
+    async fn the_moment_that_ends_the_stop_has_what_it_passes_on_go_the_whole_road() {
+        let takes = Takes::of(&[]);
+        let (mut driver, plugin, _home, played, node) =
+            a_session_before_its_socket("h-not-made-passed", false, SignIn::Fails, &takes).await;
+        subscribes(&mut driver, &plugin, "shop", 1);
+        let shops = told(&mut driver, &plugin, 1, 1, &played, &node, (1, 0)).await;
+        subscribes(&mut driver, &plugin, "shop", 2);
+        let held = (driver.held.len(), begun(&driver));
+        driver.ahead_ms += 2000;
+        driver.moment("shop");
+        let passed = (driver.held.len(), begun(&driver));
+        let again = told(&mut driver, &plugin, 2, 1, &played, &node, (2, 0)).await;
+        assert_eq!(
+            (shops, held, passed, again, count(&played.lines, LOGIN_LINE)),
+            (
+                vec![Err(NOT_TAKEN.to_string())],
+                (1, 1),
+                (0, 2),
+                vec![Err(NOT_TAKEN.to_string())],
+                2
             )
         );
     }
