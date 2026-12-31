@@ -2268,13 +2268,7 @@ psibase_package(
         SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Explorer/site-settings/_spa /_spa
     DEPENDS ${Explorer_js_DEP} ClientPlugins
     DEPENDS wasm
-    # THE LIST HEAD HAD, not the four packages Explorer needs since its page moved onto its
-    # client plugin (Accounts Host HttpServer Ipfs). With the four alone the packages of a
-    # default chain are installed in another order, and t-psibase-tests and t-Transact-test
-    # fail: their chains come up with no billing in force (gofractally/psibase#3646). Which
-    # package leans on this list for its place in the order is not found yet. The list is
-    # cut to the four in the change that states that dependency where it belongs.
-    PACKAGE_DEPENDS "Accounts(^${PSIBASE_VERSION}.0)" "AuthDelegate(^${PSIBASE_VERSION}.0)" "AuthDyn(^${PSIBASE_VERSION}.0)" "AuthSig(^${PSIBASE_VERSION}.0)" "Branding(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Packages(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Producers(^${PSIBASE_VERSION}.0)" "Registry(^${PSIBASE_VERSION}.0)" "SetCode(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Tokens(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "VirtualServer(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "Accounts(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)"
 )
 
 psibase_package(
