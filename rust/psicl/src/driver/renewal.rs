@@ -800,7 +800,8 @@ impl Driver {
     /// the plugin is told `why` ([`Driver::done`]). Where the call is a
     /// SUBSCRIPTION (the request was for its service's door), that is a
     /// subscription that came to nothing: ITS QUERY COULD NOT BE MADE
-    /// READY, as the browser host has it. Counted ([`Driver::sub_failed`]),
+    /// READY, in the rule's words (what that is in the browser host is
+    /// said above [`Driver::kept_long`]). Counted ([`Driver::sub_failed`]),
     /// so the app's next ones are held for a moment of the person's in it:
     /// a plugin that subscribes again at once does not have the door asked
     /// for in every turn. ONLY WHERE ITS ASKER STILL WAITS FOR THE CALL: one

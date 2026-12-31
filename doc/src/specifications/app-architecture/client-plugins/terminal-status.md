@@ -149,8 +149,11 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   (3) No step loads account names for a subscription's answer; the browser host counts one
   whose account names could not be loaded as one that came to nothing.
   (4) A query that "could not be made ready" is one for which the request for its
-  service's door ended with no answer while its plugin still waited for it, and text the
-  schema held lacks goes on as text; in the browser host it is text its compiler refuses.
+  service's door ended with no answer while its plugin still waited for it, and a question
+  about its service's schema (which is read, not subscribed to) is failed and counts
+  nothing; in the browser host a schema that could not be asked for fails nothing (the
+  query goes on as text), and the one query its compile step fails, and counts, is a
+  question about that schema. In both, text the schema held lacks goes on as text.
   (5) A guest's subscription is failed at once and counted only where the client holds a
   token of the node's; in the browser host whenever nobody is signed in.
   (6) Where a plugin's instance ends and a new one is started (its module changed), the
@@ -177,22 +180,17 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   head BEFORE it sends the query (on a timer too), and sends it once.
   (13) Answers are handed to a plugin as they come; past 200 with no turn in between, the
   browser host hands each further one over 50 ms later.
-  THE TERMINAL'S EVENT SOCKET KEEPS ONE SUBSCRIPTION FOR A SERVICE: a newer one replaces
-  the older, whose call is failed in the words `replaced by a newer subscription` and
-  counts nothing. So in the terminal a subscription comes to nothing BESIDE one of its
-  service that stands only where it was never sent: the request for its door failed.
-  WHAT ENDS the row and the count in the terminal host (`Driver::ends_the_record`): only a
-  subscription of the app's whose FIRST answer came after the app's last one that came to
-  nothing (strictly later by the host's clock) and that was kept for a second since that
-  answer, and only while no call of the app's is held that its plugin still waits for. The
-  host looks when the chain's head moves and when the plugin lets go of that subscription.
-  One that was first answered before the failure ends nothing, however long it stood and
-  whatever the node answers it again; let go of when it was kept for a second (counted
-  from its first answer), it changes nothing and is no short-lived one.
-  So the wait is a floor there: a held subscription is asked for at a moment that comes
-  after the wait and at nothing else, whatever the chain's head does; and one its plugin
-  makes later, after a pause of its own and before such a moment, is held like the first
-  unless the record has ended as said here.
+  (14) Whether a subscription ends the row and the count (`Driver::ends_the_record`: the
+  subscription said above, and no other) it asks when the chain's head moves, of every one
+  it follows, before any plugin hears of that head, and when one is let go of; one that
+  ends at its socket leaves unasked. The browser host asks in the three ways said above.
+  (15) Each question of a let-go (whether it ends them, whether it was kept, when the
+  row's entry is made) reads the clock; in the browser host one reading judges all three.
+  BOTH EVENT SOCKETS KEEP ONE SUBSCRIPTION FOR A SERVICE: a newer one takes the older
+  one's place, and the older one's call is failed in the words `replaced by a newer
+  subscription` and counts nothing. So in the terminal a subscription comes to nothing
+  BESIDE one of its service that stands only where it was never sent: the request for its
+  door failed.
   A COMMAND IN A VIEW'S PLACE (`psicl <app> <command>`, `psicl call`, a line of `psicl
   session`: `reflect::Plugin::call`) has no bar to say "not live" on. Where it waits for
   its plugin, a subscription of any app's is held whose plugin still waits for it, and

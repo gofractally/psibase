@@ -4704,10 +4704,11 @@ impl Driver {
 
     // -----------------------------------------------------------------
     // A subscription that came to nothing: THE BROWSER HOST'S RULE
-    // (packages/user/Supervisor/ui/src/host/host.ts: `letGo`, `subFailed`,
-    // `retryAfter`, `due`, `passOn`, `moment`, `momentFor`, `quiet`): what
-    // is counted, the row, which of the app's next ones are held, the
-    // wait, and that only a moment after the wait passes a held one on.
+    // (packages/user/Supervisor/ui/src/host/host.ts: `letGo`, `recordEnds`,
+    // `subFailed`, `retryAfter`, `due`, `passOn`, `moment`, `momentFor`,
+    // `quiet`): what is counted, the row, what ends the two, which of the
+    // app's next ones are held, the wait, and that only a moment after
+    // the wait passes a held one on.
     //
     // NOTHING HERE IS SCHEDULED: no timer passes a HELD subscription on.
     // TWO CLOCKS OF THIS HOST STILL ASK THE NODE FOR A SUBSCRIPTION, and a
@@ -4720,11 +4721,23 @@ impl Driver {
     //
     // WHERE THIS HOST DIFFERS FROM THE BROWSER HOST (each as it is here,
     // and there):
-    //   - The record ends only by a subscription FIRST answered after the
-    //     app's last failure and kept since, and by none while a call of
-    //     the app's is held ([`Driver::ends_the_record`]); there by any
-    //     subscription kept for a second since its LAST answer, at a head
-    //     or at its let-go.
+    //   - WHAT ENDS THE RECORD IS THE SAME in both: a subscription FIRST
+    //     answered after the app's last failure (strictly later) and
+    //     kept since ([`KEPT_MS`]), and none while a call of the app's
+    //     is held that is still waited for
+    //     ([`Driver::ends_the_record`]; there `recordEnds`). WHERE EACH
+    //     LOOKS differs. Here: when the chain's head moves, at every
+    //     subscription on the list before any plugin hears of that
+    //     head, and when its plugin lets go of one. There: at each
+    //     head, at each one still followed when its turn comes (a
+    //     plugin that hears of the head may let go of another, or
+    //     subscribe anew, in the same turn); at a let-go; AND WHEN ONE
+    //     ENDS AT THE SOCKET (`ended`). Here one that ends at the socket
+    //     leaves the list unasked ([`Driver::socket_event`]). In
+    //     neither is such a one counted as short-lived.
+    //   - Each question of a let-go reads the clock ([`Driver::let_go`]:
+    //     whether it ends the record, whether it was kept, when the
+    //     row's entry is made); there ONE reading judges all three.
     //   - An answer that cannot be read with what its query was compiled
     //     with is counted ([`Driver::socket_event`]); there the call is
     //     failed and nothing is counted.
@@ -4735,8 +4748,13 @@ impl Driver {
     //     one whose names could not be loaded is counted.
     //   - "Could not be made ready" is a request for the service's door
     //     that ended with no answer, where its asker still waits
-    //     (`renewal`: `not_answered`), and text the schema held lacks
-    //     goes on as text; there it is text the compiler refuses.
+    //     (`renewal`: `not_answered`); a question about the schema,
+    //     which is read and not subscribed to, is failed and counts
+    //     nothing ([`Driver::plugin_call`]). There a schema that could
+    //     not be asked for fails nothing (the query goes on as text),
+    //     and the one query the compile step fails, and counts, is a
+    //     question about the schema. (In both, text the schema held
+    //     lacks goes on as text.)
     //   - A guest's is failed and counted only where the client holds a
     //     token of the node's ([`Driver::plugin_call`]: `subscribe`);
     //     there whenever nobody is signed in.
