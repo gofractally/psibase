@@ -109,6 +109,17 @@
 //!                                      not exactly that record, or an `id` that is an open host
 //!                                      call but no `submit`, fail that call's module in words,
 //!                                      and the outcome's `error` says why
+//!   table_reply(id, failed, body, now) -> out  the answer to the table call (`table_get`,
+//!                                      `table_range`, `table_apply`) numbered `id`, and the only
+//!                                      way one is given: `body` (ptr from `alloc(len)`, len; this
+//!                                      module keeps it) is ONE PACKED RECORD. failed 0: the
+//!                                      result, a row or none (`Option<Vec<u8>>`), whether a group
+//!                                      was applied (`bool`), or a page (`Rows`, table_wire.rs).
+//!                                      failed 1: the packed text of why the call failed. Bytes
+//!                                      that are not exactly that record, or an `id` that is an
+//!                                      open host call but no table call, fail that call's module
+//!                                      in words, and the outcome's `error` says why. `host_reply`
+//!                                      for a table call is refused the same way
 //!   tick(now, paused_ms) -> out        time passed: requests whose time is up fail
 //! out: a u64, (ptr << 32) | len, of JSON text valid until the next call:
 //!   { "error": string|null,            the call itself could not be made (bad arguments, ...)
@@ -127,8 +138,17 @@
 //! is a view, or the app's plugin serving a request its own view sent it.
 //!
 //! `hostCalls` is what the host must do (query, subscribe, submit, ask,
-//! sleep, the table calls). For every call but `submit`, `json` is the
-//! arguments by name and `packed` is null.
+//! sleep, the table calls). For every call but `submit` and the table
+//! calls, `json` is the arguments by name and `packed` is null.
+//!
+//! A TABLE CALL IS HANDED OUT PACKED, AND AS NOTHING ELSE. For `table_get`,
+//! `table_range` and `table_apply`, `json` is the empty text and `packed`
+//! says where ONE PACKED RECORD is in this module's memory, valid until the
+//! next call (table_wire.rs says whose form each is): a key, a row and a
+//! cursor are BYTES in it, and none is hex text. `packed` is null where the
+//! call cannot be handed on (a `table_range` whose bytes are no page, or
+//! whose cursor is not one an answer handed out): the host refuses it. Its
+//! answer comes back by `table_reply`, packed, and by no other way.
 //!
 //! A TRANSACTION IS HANDED OUT PACKED, AND AS NOTHING ELSE. For the host
 //! call `submit`, `json` is the empty text and `packed` says where ONE
@@ -151,20 +171,22 @@
 //! (`method` "ok" with the result as JSON, or "error" with the text) or an
 //! event (`inReplyTo` null; `method` its name; `json` its arguments).
 //! Envelopes between modules are packed (pssz) and pass through untouched.
-//! What the host itself reads or writes is JSON, with three exceptions that
+//! What the host itself reads or writes is JSON, with these exceptions that
 //! are packed records, each with vectors every host is held to
-//! (`tests/data/packed-submits.json` here, and the plugin library's
-//! `tests/data/packed-actions.json`): a transaction handed out, a
-//! transaction's result, and the list of an app's verify services.
+//! (`tests/data/packed-submits.json` and `tests/data/packed-tables.json`
+//! here, and the plugin library's `tests/data/packed-actions.json`): a
+//! transaction handed out, a transaction's result, the list of an app's
+//! verify services, and a table call with its answer.
 //!
 //! A plugin another plugin addresses must have been added before: loading
 //! is the host's and is not synchronous in a browser. One that was not is
 //! answered "no client plugin"; the host may add it and the caller retry.
 
-use crate::broker::{Broker, HostCall, ModuleIo, Outside, SUBMIT, SUBMIT_BY_APPLIED};
+use crate::broker::{not_a_result, Broker, HostCall, ModuleIo, Outside, SUBMIT, SUBMIT_BY_APPLIED};
 use crate::live::{LiveCalls, LiveOut};
 use crate::reflect::{quoted, Reflect};
-use psibase_client_plugin::envelope::{view_address, Envelope, ERROR, NEXT};
+use crate::table_wire::{self, Answer};
+use psibase_client_plugin::envelope::{view_address, Envelope, ERROR, NEXT, OK};
 use psibase_client_plugin::host;
 use psio::JsonText;
 use std::cell::RefCell;
@@ -186,7 +208,7 @@ thread_local! {
     static OUT: RefCell<Vec<u8>> = RefCell::new(Vec::new());
     /// The bytes of the live answers of the outcome given last (`LiveItemOut`),
     /// of the byte values of its replies (`BesideOut`), and of the records
-    /// of its transactions (`HostCallOut::packed`).
+    /// of its transactions and its table calls (`HostCallOut::packed`).
     static ANSWERS: RefCell<Vec<Vec<u8>>> = RefCell::new(Vec::new());
     /// The byte values given for the call made next (`beside`).
     static BESIDE: RefCell<Vec<Vec<u8>>> = RefCell::new(Vec::new());
@@ -246,14 +268,35 @@ struct HostCallOut {
     /// The module asks for its app's own view, directly (`Asker::OwnView` of `HostCall::asker`).
     own: bool,
     method: String,
-    /// The call's arguments by name; the empty text for `submit`, which is
-    /// handed out packed and as nothing else.
+    /// The call's arguments by name; the empty text for `submit` and for a
+    /// table call, which are handed out packed and as nothing else.
     json: String,
     notification: bool,
-    /// `submit` only: where its one packed record is (`SubmitCall` in
-    /// broker.rs), in this module's memory until the next call. Null for
-    /// every other call. All a host decides a transaction by is in it.
+    /// Where the call's one packed record is, in this module's memory until
+    /// the next call. `submit`: `SubmitCall` (broker.rs); all a host decides
+    /// a transaction by is in it. A table call: the record table_wire.rs
+    /// names, or null where the call cannot be handed on. Null for every
+    /// other call.
     packed: Option<BytesAt>,
+}
+
+/// Why `host_reply` is refused for a table call: said to the plugin that
+/// asked, and in the outcome's `error` to the host.
+const TABLE_BY_TABLE_REPLY: &str =
+    "a table call is answered by one packed record (table_reply), not as another host call is";
+
+/// Keeps `record` where the host reads it until the next call, and says
+/// where that is.
+fn kept(record: Vec<u8>) -> BytesAt {
+    ANSWERS.with(|kept| {
+        let mut kept = kept.borrow_mut();
+        kept.push(record);
+        let record = kept.last().unwrap();
+        BytesAt {
+            ptr: record.as_ptr() as u32,
+            len: record.len() as u32,
+        }
+    })
 }
 
 #[derive(Default, JsonText)]
@@ -338,20 +381,22 @@ impl State {
         if !call.notification {
             self.host_calls.insert(call.id, call.method.clone());
         }
-        if call.method == SUBMIT {
+        if call.method == SUBMIT || table_wire::is_table(&call.method) {
             // A TRANSACTION IS HANDED OUT PACKED: the broker's own record
             // (`SubmitCall`), byte for byte, kept where the host reads it
             // until the next call. It is not read here, and nothing of it
             // is written as JSON.
-            let packed = ANSWERS.with(|kept| {
-                let mut kept = kept.borrow_mut();
-                kept.push(call.body);
-                let record = kept.last().unwrap();
-                BytesAt {
-                    ptr: record.as_ptr() as u32,
-                    len: record.len() as u32,
-                }
-            });
+            //
+            // SO IS A TABLE CALL: the record a host reads it by
+            // (table_wire.rs), in which a key, a row and a cursor are
+            // bytes. One that cannot be handed on has no record, and the
+            // host refuses it: the refusal is then counted against the
+            // plugin there, as every refusal of a host call is.
+            let record = if call.method == SUBMIT {
+                Some(call.body)
+            } else {
+                table_wire::call(&call.method, call.body)
+            };
             return HostCallOut {
                 id: call.id,
                 from: call.from,
@@ -362,7 +407,7 @@ impl State {
                 method: call.method,
                 json: String::new(),
                 notification: call.notification,
-                packed: Some(packed),
+                packed: record.map(kept),
             };
         }
         let json = if call.method == crate::broker::LOAD_FUEL
@@ -993,6 +1038,23 @@ pub unsafe extern "C" fn host_reply(
         let Some(asked) = state.host_calls.get(&id).cloned() else {
             return state.settle(now, Outcome::default());
         };
+        if table_wire::is_table(&asked) {
+            // A TABLE CALL'S ANSWER IS NOT GIVEN HERE (`table_reply`): no
+            // JSON is read as a row or a page, and none as the words of a
+            // failure. The plugin that asked is failed in words, nothing
+            // the host passed is handed on, and the host is told.
+            state.host_calls.remove(&id);
+            state
+                .broker
+                .host_fail(id, &not_a_result(TABLE_BY_TABLE_REPLY));
+            return state.settle(
+                now,
+                Outcome {
+                    error: Some(TABLE_BY_TABLE_REPLY.to_string()),
+                    ..Outcome::default()
+                },
+            );
+        }
         if method != psibase_client_plugin::envelope::NEXT || asked == SUBMIT {
             state.host_calls.remove(&id);
         }
@@ -1075,6 +1137,59 @@ pub unsafe extern "C" fn host_applied(
         state.presenting.remove(&id);
         state.broker.set_now(now);
         let error = state.broker.host_applied(id, applied).err();
+        state.settle(
+            now,
+            Outcome {
+                error,
+                ..Outcome::default()
+            },
+        )
+    })
+}
+
+/// THE ANSWER TO A TABLE CALL: to the host call `table_get`, `table_range`
+/// or `table_apply` numbered `id`. `body` (from `alloc`, this module's from
+/// here on) is one packed record: the result, or with `failed` the packed
+/// text of why the call failed. What is taken and how the plugin is handed
+/// it is `table_wire::answer`'s: bytes that are not exactly the record of
+/// that call, or an `id` that is an open host call but no table call, fail
+/// that call's module in words, and the outcome's `error` says why. An `id`
+/// that is no open host call is nothing, as for `host_reply`.
+#[no_mangle]
+pub unsafe extern "C" fn table_reply(
+    id: u64,
+    failed: u32,
+    body: *mut u8,
+    body_len: usize,
+    now: u64,
+) -> u64 {
+    let body = taken(body, body_len);
+    with(|state| {
+        let Some(asked) = state.host_calls.remove(&id) else {
+            return state.settle(now, Outcome::default());
+        };
+        state.broker.set_now(now);
+        // (A `present` answered here is failed below, as every call that is
+        // no table call is: its view was not shown, and the presentation
+        // is over before its plugin hears so, as for an error by
+        // `host_reply`.)
+        if let Some((app, request)) = state.presenting.remove(&id) {
+            state.broker.presentation_undecided(&app, &request);
+        }
+        let error = match table_wire::answer(&asked, failed != 0, body) {
+            Answer::Result(body) => {
+                state.broker.host_reply(id, OK, body);
+                None
+            }
+            Answer::Failed(words) => {
+                state.broker.host_fail(id, &words);
+                None
+            }
+            Answer::NotAnAnswer(why) => {
+                state.broker.host_fail(id, &not_a_result(&why));
+                Some(why)
+            }
+        };
         state.settle(
             now,
             Outcome {

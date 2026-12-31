@@ -10,9 +10,10 @@ import type { Beside } from "./beside";
 import type { PluginModule } from "./wasm-module";
 
 /**
- * Something the host must do for a plugin. `json` is the arguments by name, for every call but `submit`: A
- * TRANSACTION IS HANDED OUT PACKED AND AS NOTHING ELSE (`packed`), and of such a call the members here are for the
- * host's routing and its words. Nothing is signed by them.
+ * Something the host must do for a plugin. `json` is the arguments by name, for every call but `submit` and the
+ * table calls: A TRANSACTION IS HANDED OUT PACKED AND AS NOTHING ELSE (`packed`), and of such a call the members here
+ * are for the host's routing and its words. Nothing is signed by them. A TABLE CALL (`table_get`, `table_range`,
+ * `table_apply`) IS HANDED OUT PACKED AND AS NOTHING ELSE too, and is answered packed (`Broker.tableReply`).
  */
 export type HostCall = {
     id: number;
@@ -35,15 +36,18 @@ export type HostCall = {
      */
     own: boolean;
     method: string;
-    /** The empty text for `submit`. */
+    /** The empty text for `submit` and for a table call. */
     json: string;
     /** Nothing is to be answered. */
     notification: boolean;
     /**
-     * `submit` only: ONE PACKED RECORD, the broker's `SubmitCall` (rust/psibase_broker/src/broker.rs), copied out of
-     * the broker's memory as it is. All a host decides a transaction by is in it and nowhere beside it: whether the
-     * user is asked, under whose standing permission it goes, who joined, the words of a `submit_under`, the
-     * transaction itself. Nothing here reads it (./transaction.ts `callOf` does). None for every other call.
+     * ONE PACKED RECORD, copied out of the broker's memory as it is. Nothing here reads it.
+     * `submit`: the broker's `SubmitCall` (rust/psibase_broker/src/broker.rs). All a host decides a transaction by is
+     * in it and nowhere beside it: whether the user is asked, under whose standing permission it goes, who joined,
+     * the words of a `submit_under`, the transaction itself (./transaction.ts `callOf` reads it).
+     * A table call: the call's record, in which a key, a row and a cursor are bytes (./table-wire.ts reads it); none
+     * where the broker could not hand the call on, which this host then refuses.
+     * None for every other call.
      */
     packed?: Uint8Array | null;
 };
@@ -114,8 +118,17 @@ type Exports = {
     host_reply(id: bigint, method: number, methodLen: number, json: number, jsonLen: number, now: bigint): bigint;
     /** The result of the transaction of the host call `id`: one packed `Applied`, from `alloc`: the broker's from here on. */
     host_applied(id: bigint, applied: number, appliedLen: number, now: bigint): bigint;
+    /** The answer to the table call `id`: one packed record, from `alloc`: the broker's from here on. `failed` 1: the packed words of why. */
+    table_reply(id: bigint, failed: number, body: number, bodyLen: number, now: bigint): bigint;
     tick(now: bigint, pausedMs: bigint): bigint;
 };
+
+/**
+ * WHY A HOST DOES NOT START ON A BROKER THAT HAS NO `table_reply`: such a broker hands a plugin's table calls out as
+ * JSON with hex text, which nothing here reads, so every table call of every plugin would be refused one by one.
+ * The broker and this host are built together; one without the other is said at the start.
+ */
+export const BROKER_WITHOUT_TABLES = "this supervisor.wasm does not hand a plugin's table calls out packed: it is not the one this host is built with";
 
 export class Broker {
     private encoder = new TextEncoder();
@@ -160,6 +173,7 @@ export class Broker {
             },
         });
         const exports = (made.exports = instance.exports as unknown as Exports);
+        if (typeof exports.table_reply !== "function") throw new Error(BROKER_WITHOUT_TABLES);
         const broker = new Broker(exports, members);
         const [u, ul] = broker.put(user);
         const [c, cl] = broker.put(chain);
@@ -188,8 +202,8 @@ export class Broker {
             const beside = message.beside as unknown as BesideAt | null | undefined;
             if (beside) message.beside = { marker: beside.marker, bytes: beside.bytes.map((b) => memory.slice(b.ptr >>> 0, (b.ptr >>> 0) + (b.len >>> 0))) };
         }
-        // A TRANSACTION'S ONE PACKED RECORD IS BYTES, the same way: copied out once, here, before the broker is called
-        // again, and handed on as a `Uint8Array` of its own.
+        // A TRANSACTION'S ONE PACKED RECORD IS BYTES, the same way, AND SO IS A TABLE CALL'S: copied out once, here,
+        // before the broker is called again, and handed on as a `Uint8Array` of its own.
         for (const call of outcome.hostCalls) {
             const at = call.packed as unknown as BytesAt | null | undefined;
             call.packed = at ? memory.slice(at.ptr >>> 0, (at.ptr >>> 0) + (at.len >>> 0)) : null;
@@ -337,6 +351,18 @@ export class Broker {
     hostApplied(id: number, applied: Uint8Array, now: number): Outcome {
         const [a, al] = this.put(applied);
         return this.outcome(this.exports.host_applied(BigInt(id), a, al, BigInt(Math.floor(now))));
+    }
+
+    /**
+     * THE ANSWER TO THE TABLE CALL `id` (`table_get`, `table_range`, `table_apply`), and the only way one is given:
+     * `body` is one packed record (./table-wire.ts `tableWire`), copied into the broker's memory as it is. Not
+     * `failed`: the call's result. `failed`: the packed words of why. Bytes that are not exactly that record, or an
+     * `id` that is a host call but no table call, fail that call's plugin, and the outcome's `error` says why; so
+     * does `hostReply` for a table call.
+     */
+    tableReply(id: number, failed: boolean, body: Uint8Array, now: number): Outcome {
+        const [b, bl] = this.put(body);
+        return this.outcome(this.exports.table_reply(BigInt(id), failed ? 1 : 0, b, bl, BigInt(Math.floor(now))));
     }
 
     /** Time passed: requests whose time is up fail. */

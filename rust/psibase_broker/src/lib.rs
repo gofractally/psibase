@@ -11,6 +11,8 @@
 //!   its query and its answers as bytes.
 //! - `wasm` (only when built for wasm32): the same two behind a small C
 //!   interface, as `supervisor.wasm`, for a host that is not Rust.
+//! - `table_wire` (with `wasm`, and under test): a plugin's table calls and
+//!   their answers as that host is handed them and hands them back, packed.
 //!
 //! `psicl` links this natively. A browser's supervisor instantiates the
 //! wasm build: the same policy code on every host.
@@ -18,6 +20,8 @@
 pub mod broker;
 pub mod live;
 pub mod reflect;
+#[cfg(any(target_arch = "wasm32", test))]
+mod table_wire;
 
 /// One line in a client plugin's tests that holds its page's types to the
 /// plugin's interface:

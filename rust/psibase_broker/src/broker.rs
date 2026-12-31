@@ -256,7 +256,7 @@ pub struct Verifiers {
 /// `T`, and the `T` it reads as packs again to the very same bytes. So
 /// each answer has one form: bytes that are another record's, or that say
 /// the same value in another form, are nobody's answer. The words say why.
-fn strict<T>(bytes: &[u8]) -> std::result::Result<T, String>
+pub(crate) fn strict<T>(bytes: &[u8]) -> std::result::Result<T, String>
 where
     T: psio::pssz::PsszPack<psio::pssz::Pssz> + psio::pssz::PsszUnpack<psio::pssz::Pssz>,
 {
@@ -269,7 +269,7 @@ where
 
 /// The words a module is failed with when its host answered a host call
 /// with what is no result of it.
-fn not_a_result(why: &str) -> String {
+pub(crate) fn not_a_result(why: &str) -> String {
     format!("the host answered what is not a result: {why}")
 }
 

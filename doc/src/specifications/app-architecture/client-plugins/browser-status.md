@@ -155,11 +155,26 @@ key, and a row of no bytes is a row. A page holds at most 100 rows. A `table_app
 its checks and makes its writes in one IndexedDB transaction, and is applied whole or not
 at all.
 
-A plugin's `table_get`, `table_range` and `table_apply` reach the host as JSON in which a
-key, a row and a cursor are hex text. `host/table-json.ts` turns that text into bytes for
-the store and the store's bytes into text for the answer: hex of either case is read, lower
-case is answered, and what is not hex is refused before the store is called. A cursor that
-is null or the empty text is no cursor.
+A plugin's `table_get`, `table_range` and `table_apply` reach the host packed, and are
+answered packed. The broker hands each call out as one packed record and takes one packed
+record for its answer (`table_reply` in `rust/psibase_broker/src/wasm.rs`); `host/table-wire.ts`
+reads the one and writes the other. A key, a row and a cursor are bytes in those records:
+nothing of a table call is JSON, and nothing of it is hex text. The broker takes no JSON
+answer for a table call, and the host does not start on a `supervisor.wasm` that has no
+`table_reply`.
+
+A `table_get` and a `table_apply` are handed on as the plugin packed them. A plugin holds a
+cursor as text, so the broker turns the cursors of a `table_range` into their keys' bytes
+for the host, and the cursors of the answered page back into text
+(`rust/psibase_broker/src/table_wire.rs`). A cursor of no text is no cursor, and for the host
+a cursor of no bytes is none. A call the host cannot read is refused before the store is
+called, with `<method>: unreadable arguments`: bytes that are not the call's record, and a
+`table_range` whose cursor is not one an answer handed out, for which the broker hands the
+host no record. The records are declared in Rust, and
+`rust/psibase_broker/tests/data/packed-tables.json` holds both sides to the same bytes: the
+broker's test writes it and `host/table-wire.test.ts` reads it. The terminal's host reads
+the plugin's own records and its tables are the plugin library's store
+(`rust/psicl/src/driver.rs`).
 
 A stated limit follows from those two rules. Through a plugin's call, the cursor of the row
 at the key of no bytes is the empty text, which is no cursor: a page that ends at that row
