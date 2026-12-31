@@ -1832,3 +1832,207 @@ fn the_scan_vectors_every_side_reads_are_these_bytes() {
     assert!(now.contains(&format!("\"body\": \"{}\"", hex(&bytes(TABLE_SCAN_ARGS)))));
     data_file::held_to(PATH, &now);
 }
+
+/// The host's interface as a host that is not Rust holds it (the broker's
+/// `host_schema`: every method's argument list and its result), and the
+/// two records whose places are 2 bytes wide by their own names too.
+fn host_schema() -> psio::pssz::schema_ir::Schema {
+    let mut builder = psio::pssz::schema_ir::SchemaBuilder::new();
+    builder
+        .insert_interface::<broker::api::Tag>()
+        .expect("the host's interface");
+    builder
+        .insert_argument_lists::<broker::api::Tag>()
+        .expect("the host's interface");
+    builder
+        .insert_named::<ScanPage>("ScanPage")
+        .expect("the scan");
+    builder
+        .insert_named::<ScanPageInfo>("ScanPageInfo")
+        .expect("where a page stands");
+    builder.finish()
+}
+
+/// A key or a row in the schema's JSON: hex digits in text, null for none.
+fn text_or_null(bytes: &Option<Vec<u8>>, digits: fn(&[u8]) -> String) -> String {
+    bytes
+        .as_ref()
+        .map_or("null".to_string(), |b| quoted(&digits(b)))
+}
+
+/// Hex in upper case: as psio's schema-driven JSON writes bytes.
+fn upper(bytes: &[u8]) -> String {
+    hex(bytes).to_uppercase()
+}
+
+/// A scan's answer as the JSON a host's page hands back.
+fn connection_json(page: &ScanConnection, digits: fn(&[u8]) -> String) -> String {
+    let edges: Vec<String> = page
+        .edges
+        .iter()
+        .map(|edge| {
+            format!(
+                "{{\"node\":{},\"cursor\":{}}}",
+                quoted(&digits(&edge.node)),
+                quoted(&digits(&edge.cursor))
+            )
+        })
+        .collect();
+    format!(
+        "{{\"edges\":[{}],\"pageInfo\":{{\"hasNextPage\":{},\"hasPreviousPage\":{},\"startCursor\":{},\"endCursor\":{}}},\"block\":{}}}",
+        edges.join(","),
+        page.page_info.has_next_page,
+        page.page_info.has_previous_page,
+        text_or_null(&page.page_info.start_cursor, digits),
+        text_or_null(&page.page_info.end_cursor, digits),
+        page.block
+    )
+}
+
+/// THE FAULT THIS CATCHES: THE SECOND WRITER OF A SCAN'S RECORDS. A host
+/// that is not Rust (the broker built as a wasm for a browser) does not
+/// pack with the derive: it reads a host call's arguments into JSON BY THE
+/// SCHEMA, and packs the answer from JSON by the schema (psio's
+/// schema-driven conversion, in the JSON whose bytes are hex text). A
+/// schema that said another bound than the type, or none, would write
+/// places of another width than the derive's 2 bytes; one with other
+/// member names would not take the JSON the page hands back.
+///
+/// WHAT THE PAGE SEES is held here too: no bound and no end are `null`,
+/// the EMPTY key is the empty text, and a key is hex digits, which psio
+/// WRITES IN UPPER CASE and reads in either.
+#[test]
+fn a_scans_records_packed_by_schema_are_the_bytes_the_derive_writes() {
+    use psio::pssz_dynamic::json::{json_to_pssz, pssz_to_json};
+    use psio::IJson;
+    let schema = host_schema();
+    let arguments = schema.get("host.table_scan").expect("the scan's arguments");
+    let result = schema
+        .interfaces
+        .iter()
+        .flat_map(|interface| &interface.funcs)
+        .find(|func| func.name == "table_scan")
+        .and_then(|func| func.result.as_ref())
+        .expect("the scan's result");
+    let number = |n: Option<u32>| n.map_or("null".to_string(), |n| n.to_string());
+
+    // THE ARGUMENTS, every case of the file: read by the schema into the
+    // JSON a host is handed, and packed from that JSON by the schema to
+    // the derive's bytes.
+    let mut refused = 0;
+    for (name, page, _) in pages() {
+        let derived = psio::to_pssz(&broker::api::args::table_scan {
+            table: "Kept".to_string(),
+            page: page.clone(),
+        });
+        let read = pssz_to_json::<IJson>(&schema, arguments, &derived);
+        if page.out_of_bounds().is_some() {
+            // The schema carries a key's most: its reader refuses too.
+            let why = read.expect_err(name).to_string();
+            assert!(why.contains("bound exceeded"), "{name}: {why}");
+            refused += 1;
+            continue;
+        }
+        let (json, _) = read.expect(name);
+        let expected = format!(
+            "{{\"table\":\"Kept\",\"page\":{{\"first\":{},\"after\":{},\"last\":{},\"before\":{}}}}}",
+            number(page.first),
+            text_or_null(&page.after, upper),
+            number(page.last),
+            text_or_null(&page.before, upper)
+        );
+        assert_eq!(json, expected, "{name}");
+        let packed = json_to_pssz::<IJson>(&schema, arguments, json.as_bytes()).expect(name);
+        assert_eq!(hex(&packed), hex(&derived), "{name}");
+    }
+    assert_eq!(refused, 2, "the two cases of a key one byte too long");
+
+    // THE ANSWER, every case of the file: packed by the schema from the
+    // JSON a page hands back (hex in lower case here, as a page may write
+    // it) to the derive's bytes, and read by the schema as the same JSON
+    // with the hex in upper case.
+    for (name, page) in connections() {
+        let json = connection_json(&page, hex);
+        let packed = json_to_pssz::<IJson>(&schema, result, json.as_bytes()).expect(name);
+        assert_eq!(hex(&packed), hex(&psio::to_pssz(&page)), "{name}");
+        let (read, _) = pssz_to_json::<IJson>(&schema, result, &packed).expect(name);
+        assert_eq!(read, connection_json(&page, upper), "{name}");
+    }
+
+    // THE BYTES WRITTEN OUT IN THIS FILE, each from JSON by the schema:
+    // the call whole, the answer whole, and the two records of 2-byte
+    // places alone.
+    let by_schema = |root: &psio::pssz::schema_ir::AnyType, json: &str| {
+        hex(&json_to_pssz::<IJson>(&schema, root, json.as_bytes()).expect(json))
+    };
+    assert_eq!(
+        by_schema(
+            arguments,
+            r#"{"table":"Kept","page":{"first":2,"after":"00000007","last":null,"before":null}}"#
+        ),
+        hex(&bytes(TABLE_SCAN_ARGS))
+    );
+    assert_eq!(
+        by_schema(result, &connection_json(&two_rows(), hex)),
+        hex(&bytes(SCAN_CONNECTION))
+    );
+    assert_eq!(
+        by_schema(result, &connection_json(&ScanConnection::default(), hex)),
+        hex(&bytes(SCAN_CONNECTION_NO_ROWS))
+    );
+    let scan = schema.get("ScanPage").expect("the scan by its name");
+    for (json, written_out) in [
+        (
+            r#"{"first":2,"after":"00000007","last":null,"before":null}"#,
+            SCAN_PAGE_AFTER,
+        ),
+        (
+            r#"{"first":null,"after":null,"last":3,"before":"ff"}"#,
+            SCAN_PAGE_BEFORE,
+        ),
+        (
+            r#"{"first":2,"after":null,"last":null,"before":null}"#,
+            SCAN_PAGE_FIRST,
+        ),
+        (
+            r#"{"first":2,"after":"","last":null,"before":null}"#,
+            SCAN_PAGE_AFTER_LEAST,
+        ),
+    ] {
+        assert_eq!(by_schema(scan, json), hex(&bytes(written_out)), "{json}");
+    }
+    let standing = schema
+        .get("ScanPageInfo")
+        .expect("the standing by its name");
+    for (json, written_out) in [
+        (
+            r#"{"hasNextPage":true,"hasPreviousPage":false,"startCursor":"00000008","endCursor":"00000009"}"#,
+            SCAN_PAGE_INFO,
+        ),
+        (
+            r#"{"hasNextPage":false,"hasPreviousPage":false,"startCursor":null,"endCursor":null}"#,
+            SCAN_PAGE_INFO_NO_ROWS,
+        ),
+        (
+            r#"{"hasNextPage":true,"hasPreviousPage":false,"startCursor":"","endCursor":""}"#,
+            SCAN_PAGE_INFO_LEAST,
+        ),
+    ] {
+        assert_eq!(
+            by_schema(standing, json),
+            hex(&bytes(written_out)),
+            "{json}"
+        );
+    }
+
+    // The writer by schema holds a key's most as the reader does: an end
+    // one byte over is not packed.
+    let mut long = two_rows();
+    long.page_info.end_cursor = Some(vec![b'k'; MAX_KEY]);
+    assert!(json_to_pssz::<IJson>(&schema, result, connection_json(&long, hex).as_bytes()).is_ok());
+    long.page_info.end_cursor = Some(vec![b'k'; MAX_KEY + 1]);
+    let why = json_to_pssz::<IJson>(&schema, result, connection_json(&long, hex).as_bytes())
+        .expect_err("an end one byte too long")
+        .to_string();
+    assert!(why.contains("exceeds its bound"), "{why}");
+}
