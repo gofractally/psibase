@@ -104,7 +104,10 @@ WHAT A BOOT OR A TEST INSTALLS BY NAME
 stays    rust/psibase/src/main.rs:1551: `psibase boot` with no package named takes DevDefault
 stays    rust/psibase/src/tester.rs:183, :235 and the test_case macro: TestDefault
 c++      libraries/psibase/tester/src/DefaultTestChain.cpp:381-385 names Nft, Tokens,
-         Credentials, Explorer; tester/include/psibase/tester.hpp:17 includes VirtualServer.hpp
+         Credentials, Explorer, and VirtualServer itself since Explorer's cut (it had it
+         through Explorer): Transact's tests and the service-count tests, on the default
+         chain, rely on billing; tester/include/psibase/tester.hpp:17 includes
+         VirtualServer.hpp
 no tie   the node's Rust tests boot from the stored modules (tools/check-stored-modules.py
          --list, 18 rows): none is of the four
 stays    rust/node/psinode-difftest/fixtures/single/meta.json:23-26: a recording, as it was

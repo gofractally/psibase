@@ -492,10 +492,12 @@ void TestChain::install(const PackagedService& package, bool installUI)
 
 std::vector<std::string> DefaultTestChain::defaultPackages()
 {
+   // VirtualServer: no other package of this list names it, and tests on
+   // the default chain rely on billing being in force.
    return {"Accounts",  "AuthAny",  "AuthDelegate", "AuthNone",   "AuthSig",
            "CommonApi", "CpuLimit", "Credentials",  "Events",     "Explorer",
            "Nft",       "Packages", "Producers",    "HttpServer", "Sites",
-           "SetCode",   "StagedTx", "Tokens",       "Transact"};
+           "SetCode",   "StagedTx", "Tokens",       "Transact",   "VirtualServer"};
 }
 
 // A DefaultTestChain is a TEST NODE's chain: its vault is unlocked as
