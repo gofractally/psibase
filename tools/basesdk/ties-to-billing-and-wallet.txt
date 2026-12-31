@@ -24,7 +24,7 @@ stays    packages/system/VirtualServer/Cargo.toml:18 VirtualServer names Tokens
 stays    TestDefault names Tokens and Nft, and VirtualServer itself since the cut (it had
          it through Minimal): tests of Tokens and of Relay on this set use `vserver`
 stays    :2266-2267 DevDefault, :2290-2291 ProdDefault, :2307-2308 PrivDefault name all four
-stays    Explorer :1896, Config :1955-1958, TestUsers :1988, and by their manifests AppStore,
+stays    Explorer :1896, TestUsers :1988, and by their manifests AppStore,
          Bridge, Credentials, Hosts, MultiAuth: each names one or more; none is in the closure
 With the four cuts Minimal's closure is 37 packages (40 less VirtualServer, Tokens, Nft). No
 package of the closure names AppStore. (`check-tree.py --sets Minimal` prints the 37.)
@@ -38,7 +38,7 @@ cut      packages/system/AuthSig/plugin (wit/impl.wit, Cargo.toml, src/lib.rs) i
          `virtual-server:plugin/imports` for `billing.fuel-new-account`, the last step of
          `create-account-with`. What a person loses ON A CHAIN THAT BILLS: an account made
          that way is not given fuel by its maker in the same transaction. Without: nothing
-stays    the plugins of Config and Explorer import `virtual-server:plugin`, `tokens:plugin`
+stays    the plugin of Explorer imports `virtual-server:plugin`, `tokens:plugin`
 no tie   no crate of the closure depends on a crate of the four folders (the two imports
          are interface files: no lock file changes with the cuts)
 

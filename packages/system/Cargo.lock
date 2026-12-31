@@ -3202,21 +3202,6 @@ dependencies = [
  "psibase-system-workspace-hack",
  "r-staged-tx",
  "staged-tx",
- "staged-tx-plugin",
-]
-
-[[package]]
-name = "staged-tx-plugin"
-version = "0.29.0"
-dependencies = [
- "psibase",
- "psibase-system-workspace-hack",
- "psio",
- "serde",
- "serde_json",
- "staged-tx",
- "staged-tx-pkg",
- "wit-bindgen-rt",
 ]
 
 [[package]]

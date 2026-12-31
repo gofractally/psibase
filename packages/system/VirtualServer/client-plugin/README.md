@@ -106,7 +106,8 @@ service's schema and code, so it goes with the next service upgrade, not
 with this change (the demo chain's billing service was not replaced). Still
 reading or writing them until then, each to be converted or deleted with
 them: the legacy plugin's `fill_gas_tank`/`resize_and_fill_gas_tank`
-(`../plugin`, used by Config's bootstrap and the deprecated Homepage), the
+(`../plugin`, which the Config app's bootstrap and the deprecated Homepage
+called; both have left the tree), the
 Explorer's and the deprecated Homepage's pages. The legacy plugin's
 `auto_fill_gas_tank` adds nothing now and stays only because the legacy
 Transact plugin's `finish_tx` calls it: remove both together.

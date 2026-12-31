@@ -59,8 +59,8 @@ export const BootSuccess = ({ installed = [] }: { installed?: string[] }) => {
                                     className="mt-1 break-words text-xs"
                                     data-testid="boot-installed-names"
                                 >
-                                    {installed.join(", ")}. More apps can
-                                    be installed in Home, under Config.
+                                    {installed.join(", ")}. More packages
+                                    are installed with psibase install.
                                 </p>
                             </details>
                         </div>

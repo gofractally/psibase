@@ -153,7 +153,6 @@ exclude = [
     "Sites/plugin",
     "Packages/plugin",
     "Permissions/plugin",
-    "Config/plugin",
 ]
 
 [workspace.package]
