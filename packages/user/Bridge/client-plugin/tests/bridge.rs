@@ -288,6 +288,10 @@ struct Host {
     /// The most tokens one `deposits` asks about (the service's
     /// `MAX_SCAN`).
     scan_most: usize,
+    /// Tokens a page of `deposits` names on TWO rows: a service that
+    /// reads the wrapped tokens and those opened to deposits as two
+    /// lists, with a token in both, answers so.
+    twice: Vec<u32>,
     vaults: BTreeMap<(u32, String), u64>,
     /// The `sent` events, the oldest first.
     sent_events: Vec<SentEvent>,
@@ -399,6 +403,7 @@ impl Host {
             endorsed: vec![there(), third()],
             deposits: BTreeMap::new(),
             scan_most: 400,
+            twice: Vec::new(),
             vaults: BTreeMap::new(),
             sent_events: Vec::new(),
             voids: Vec::new(),
@@ -782,10 +787,14 @@ impl Host {
                         more = true;
                         break;
                     }
-                    rows.push(format!(
+                    let row = format!(
                         r#"{{"token":{token},"amount":"{units}","wrapped":{}}}"#,
                         self.wrapped.iter().any(|row| row.2 == *token)
-                    ));
+                    );
+                    if self.twice.contains(token) {
+                        rows.push(row.clone());
+                    }
+                    rows.push(row);
                 }
                 end = Some(*token);
             }
@@ -5133,6 +5142,17 @@ fn the_wallet_is_asked_once_for_each_token_of_an_answer_however_many_rows_name_i
     }
     host.wallet_asked();
     assert_eq!(host.deposits().len(), 5);
+    assert_eq!(host.wallet_asked(), [7, 8, 12, 40, 41]);
+    // A page of deposits that names a token on two rows: six rows, and
+    // still one call for each of the five tokens.
+    host.twice = vec![12];
+    assert_eq!(
+        host.deposits()
+            .iter()
+            .map(|deposit| deposit.token)
+            .collect::<Vec<_>>(),
+        [7, 8, 12, 12, 40, 41]
+    );
     assert_eq!(host.wallet_asked(), [7, 8, 12, 40, 41]);
 }
 
