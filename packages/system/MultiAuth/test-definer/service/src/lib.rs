@@ -14,6 +14,9 @@
 //!   ITS ACTION: armed by a test (`sendInCheck`), its auth check sends
 //!   one proposal of `auth-multi` as this service, from inside the check
 //!   of whatever transaction comes next. What `auth-multi` must refuse.
+//! - A SERVICE THAT ASKS WHAT RUNS IN IT (`transact::callFrame`): in an
+//!   action (`frame`), after an action it called in turn (`relay`), and
+//!   inside its auth check (`watchCheck`).
 #![allow(non_snake_case)]
 
 /// The types a test names when it sets what this service answers.
@@ -77,6 +80,24 @@ pub mod tables {
         pub id: u64,
     }
 
+    /// What `transact::callFrame` answered this service inside its auth
+    /// checks, from when a test asked for that (`watchCheck`).
+    #[table(name = "CheckFrameTable", index = 4)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct CheckFrame {
+        #[primary_key]
+        pub id: u8,
+        pub seen: Vec<psibase::services::transact::CallFrame>,
+    }
+
     /// A matter some other auth service holds open, and who agreed.
     #[table(name = "MatterTable", index = 1)]
     #[derive(
@@ -96,10 +117,24 @@ pub mod tables {
     }
 }
 
+/// What `relay` answers.
+#[derive(
+    Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde,
+)]
+pub struct Relayed {
+    /// What the action returned.
+    pub returned: Vec<u8>,
+    /// What `transact::callFrame` answered this service once the action
+    /// had returned.
+    pub after: psibase::services::transact::CallFrame,
+}
+
 #[psibase::service(name = "t-definer", tables = "tables")]
 pub mod service {
     use crate::tables::*;
+    use crate::Relayed;
     use auth_multi::MemberSet;
+    use psibase::services::transact::CallFrame;
     use psibase::*;
 
     /// Sets what this service answers for `account`. Anybody may: a test
@@ -141,8 +176,73 @@ pub mod service {
                 table.erase(&row.id);
                 auth_multi::Wrapper::call().sendPreApproved(row.id);
             }
+            let watched = CheckFrameTable::read_write();
+            if let Some(mut row) = watched.get_index_pk().get(&0) {
+                row.seen
+                    .push(psibase::services::transact::Wrapper::call().callFrame());
+                watched.put(&row).unwrap();
+            }
         }
         true
+    }
+
+    /// From here on `checkAuthSys` keeps what `transact::callFrame`
+    /// answers it, each time it is asked while a transaction runs.
+    /// Anybody may: a test service.
+    #[action]
+    fn watchCheck() {
+        CheckFrameTable::read_write()
+            .put(&CheckFrame {
+                id: 0,
+                seen: Vec::new(),
+            })
+            .unwrap();
+    }
+
+    /// What `checkAuthSys` kept since `watchCheck`, in the order it was
+    /// asked.
+    #[action]
+    fn seenInCheck() -> Vec<CallFrame> {
+        let row = CheckFrameTable::read().get_index_pk().get(&0);
+        row.map_or(Vec::new(), |row| row.seen)
+    }
+
+    /// What `transact::callFrame` answers this service about the action
+    /// running in it: this one.
+    #[action]
+    fn frame() -> CallFrame {
+        psibase::services::transact::Wrapper::call().callFrame()
+    }
+
+    /// Calls `action` AS THIS SERVICE, whoever it names as its sender:
+    /// directly, or with `through` by `transact::runAs`. The service may
+    /// be called meanwhile, so the action may be one of its own. Answers
+    /// what the action returned and what `transact::callFrame` says of
+    /// this action once that has returned.
+    #[action]
+    fn relay(action: Action, through: bool) -> Relayed {
+        let action = Action {
+            sender: get_service(),
+            ..action
+        };
+        let returned = {
+            let _reentry = psibase::recurse();
+            if through {
+                psibase::services::transact::Wrapper::call().runAs(action, Vec::new())
+            } else {
+                call_or_abort(
+                    action.sender,
+                    action.service,
+                    action.method,
+                    &action.rawData,
+                    0,
+                )
+            }
+        };
+        Relayed {
+            returned,
+            after: psibase::services::transact::Wrapper::call().callFrame(),
+        }
     }
 
     /// Arms `checkAuthSys` with the proposal `id`. Anybody may: a test

@@ -48,6 +48,32 @@ pub struct Gateway {
     pub signedIn: Option<AccountNumber>,
 }
 
+/// What [callFrame](crate::services::transact::Actions::callFrame) answers
+/// the service that asks it, about the action now running in that
+/// service.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct CallFrame {
+    /// The action is one of the transaction's own actions: `transact`
+    /// called it from the transaction's list, after the check of its
+    /// sender.
+    pub top: bool,
+    /// The action is the one an owner's entry runs
+    /// ([asOwner](crate::services::transact::Actions::asOwner)), for
+    /// this account, which is its sender.
+    pub owner: Option<AccountNumber>,
+}
+
 /// Authenticate actions
 ///
 /// [transact](crate::services::transact::Actions)
@@ -239,7 +265,7 @@ pub mod auth_interface {
 #[crate::service(name = "transact", dispatch = false, psibase_mod = "crate")]
 #[allow(non_snake_case, unused_variables)]
 mod service {
-    use super::{AuthTarget, CallbackType, Gateway};
+    use super::{AuthTarget, CallFrame, CallbackType, Gateway};
     use crate::{AccountNumber, Action, Checksum256, Transaction};
 
     /// Only called once, immediately after the boot transaction.
@@ -408,6 +434,47 @@ mod service {
         action: crate::Action,
         allowedActions: Vec<crate::services::transact::ServiceMethod>,
     ) -> Vec<u8> {
+        unimplemented!()
+    }
+
+    /// Runs `action` by the word of its sender's owner, and returns
+    /// what it returns.
+    ///
+    /// For an account that has a key as its owner
+    /// (`accounts::ownerOf`). The sender's auth service is not asked
+    /// about this action, whatever it would answer: the transaction
+    /// carries the owner's claim instead, with the same 32 bytes of its
+    /// checker's code hash and the same bytes of the key, so the owner's
+    /// key has signed the transaction (`accounts::ownerAuth`). The owner
+    /// of an account so replaces an auth service that refuses:
+    /// `asOwner(accounts::setAuthServ(..))`.
+    ///
+    /// Refused unless all of these hold:
+    /// * it is one of the transaction's own actions, called by nobody
+    /// * `action.sender` is the sender of `asOwner`
+    /// * that account has an owner, whose claim the transaction carries
+    /// * that account is not held (`accounts::freeze`)
+    ///
+    /// The service `action` is sent to learns that it runs for the
+    /// owner from [callFrame](Self::callFrame). What that service calls
+    /// in turn runs as any call does.
+    #[action]
+    fn asOwner(action: Action) -> Vec<u8> {
+        unimplemented!()
+    }
+
+    /// Tells the service that asks about the action now running in it
+    /// ([CallFrame]): whether it is one of the transaction's own
+    /// actions (`top`), or the action an owner's entry runs and for
+    /// which account (`owner`). Neither for a call made by a service,
+    /// and neither for an action run through [runAs](Self::runAs), also
+    /// one run under an owner's entry.
+    ///
+    /// The answer is by the service that asks, not by the call: a
+    /// service that lets itself be called again while such an action
+    /// runs in it is answered the same in the deeper call.
+    #[action]
+    fn callFrame() -> CallFrame {
         unimplemented!()
     }
 

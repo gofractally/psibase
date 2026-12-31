@@ -366,6 +366,34 @@ other account's:
 - An open connection between two nodes (`x-peers`): the token is looked at once, when the
   connection is made.
 
+## The owner's entry
+
+An account may have an owner, which the accounts service keeps
+([accounts](accounts.md#an-accounts-owner)). `asOwner(action)` runs `action` by the word of
+the owner of its sender, and returns what it returns.
+
+- It is an action of the account, and `action` is sent as the same account.
+- Transact does not ask the account's auth service about it. It asks the accounts service
+  (`accounts::ownerAuth`) with the transaction's claims, which refuses unless the account is
+  not held, has an owner, and the owner's claim is among them: the same 32 bytes of the hash
+  of its checker's code, and the same key.
+- It is refused wherever a service calls it: through `runAs`, inside another `asOwner`, and
+  from a service's own code. Only an action that a transaction lists is an owner's entry.
+- Every other action of the same transaction is checked as ever: an owner's entry lets
+  nothing else through.
+- A sub-account has no owner and so no owner's entry. The owner of its base account acts
+  for it through the base account: `asOwner` of the base account's `runAs`.
+
+`callFrame()` tells the service that asks what runs in it: with `top`, an action that the
+transaction lists; with `owner`, the action of an owner's entry, and of which account.
+Neither for a call that a service makes, and neither for an action run through `runAs`. The
+answer is by the service that asks and not by the call: a service that lets itself be called
+again while its action runs is answered the same in that call, so such a service must not
+take the answer for its caller's.
+
+The Rust build of this service has both. The C++ build does not yet
+(`doc/consensus/cpp-follows.md`).
+
 ## The billing service
 
 A chain needs no billing service, and starts with none. Transact names no billing service in

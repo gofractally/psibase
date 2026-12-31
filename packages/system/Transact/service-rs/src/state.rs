@@ -651,6 +651,36 @@ pub fn run_as_count(
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct Frame {
+    pub service: AccountNumber,
+    pub owner: Option<AccountNumber>,
+}
+
+static mut FRAME: Option<Frame> = None;
+
+pub fn frame() -> Option<Frame> {
+    unsafe { FRAME }
+}
+
+pub fn set_frame(frame: Option<Frame>) -> Option<Frame> {
+    unsafe { std::mem::replace(&mut FRAME, frame) }
+}
+
+// SAFETY OF THE OWNER'S ENTRY: the owner's claim is checked for the actions
+// a transaction lists and for no call. This is set only where such an
+// action is `asOwner`, right before it is called, and `asOwner` takes it
+// as it begins: a call of `asOwner` from anywhere else finds it unset.
+static mut OWNER_ENTRY: bool = false;
+
+pub fn take_owner_entry() -> bool {
+    unsafe { std::mem::take(&mut OWNER_ENTRY) }
+}
+
+fn is_owner_entry(act: &Action) -> bool {
+    act.service == TRANSACT && act.method == MethodNumber::from("asOwner")
+}
+
 // The senders of the top-level actions of the transaction being processed,
 // one entry per action in action order (an account as often as it sent),
 // and the transaction's id
@@ -905,6 +935,10 @@ pub fn check_auth(
     known_auth_service: Option<AccountNumber>,
     gateway: Option<&Gateway>,
 ) {
+    if is_owner_entry(act) {
+        accounts().ownerAuth(act.sender, claims.to_vec());
+        return;
+    }
     let auth_service = known_auth_service.unwrap_or_else(|| accounts().decider(act.sender));
     let mut flags = 0;
     if first && !read_only {
@@ -1097,6 +1131,11 @@ pub fn process_transaction(
             );
         }
 
+        set_frame(Some(Frame {
+            service: named.service,
+            owner: None,
+        }));
+        unsafe { OWNER_ENTRY = is_owner_entry(&named) }
         let result = call_or_abort(
             named.sender,
             named.service,
@@ -1104,6 +1143,7 @@ pub fn process_transaction(
             act.rawData().bytes(),
             0,
         );
+        set_frame(None);
         if !result.is_empty() {
             results.resize(index + 1, Vec::new());
             results[index] = result;

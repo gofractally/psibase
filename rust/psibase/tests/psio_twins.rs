@@ -1322,22 +1322,28 @@ fn view_names<W: psibase::ToServiceSchema>() -> std::collections::BTreeMap<Strin
 /// mirrors. The differences that remain are listed here, each with its
 /// reason; anything else fails.
 #[test]
-// Waits for the C++ declaration of accounts to have decider and the five
-// actions of the auth interface (the Rust service has them first: the
-// TODO(cpp-catch-up) block at the top of Accounts.cpp), for the C++
+// Waits for the C++ declaration of accounts to have decider, the five
+// actions of the auth interface and the four of an account's owner, and
+// for the C++ declaration of transact to have asOwner and callFrame (the
+// Rust services have them first: the TODO(cpp-catch-up) blocks at the top
+// of Accounts.cpp and Transact.cpp), for the C++
 // declaration of setcode to have authEntry and setEntry
 // (gofractally/psibase#3374) and holdCode and releaseCode (gofractally/psibase#3275),
 // and for the C++ declaration of producers to have nameRelease, propose,
 // setCard, takeKey, vote and withdraw (gofractally/psibase#2484: the Rust
 // service has them first).
 // Remove this mark when the test passes: a pass is red.
-#[should_panic(expected = "differences: 16\n\
+#[should_panic(expected = "differences: 22\n\
     accounts::canAuthUserSys: in the view, not in C++\n\
     accounts::checkAuthSys: in the view, not in C++\n\
+    accounts::claimOwner: in the view, not in C++\n\
     accounts::decider: in the view, not in C++\n\
     accounts::getDlgsSys: in the view, not in C++\n\
     accounts::isAuthSys: in the view, not in C++\n\
     accounts::isRejectSys: in the view, not in C++\n\
+    accounts::newOwned: in the view, not in C++\n\
+    accounts::ownerAuth: in the view, not in C++\n\
+    accounts::ownerOf: in the view, not in C++\n\
     producers::nameRelease: in the view, not in C++\n\
     producers::propose: in the view, not in C++\n\
     producers::setCard: in the view, not in C++\n\
@@ -1347,7 +1353,9 @@ fn view_names<W: psibase::ToServiceSchema>() -> std::collections::BTreeMap<Strin
     setcode::authEntry: in the view, not in C++\n\
     setcode::holdCode: in the view, not in C++\n\
     setcode::releaseCode: in the view, not in C++\n\
-    setcode::setEntry: in the view, not in C++")]
+    setcode::setEntry: in the view, not in C++\n\
+    transact::asOwner: in the view, not in C++\n\
+    transact::callFrame: in the view, not in C++")]
 fn rust_views_name_parameters_as_the_implementation_does() {
     use psibase::services::*;
     let path = concat!(
