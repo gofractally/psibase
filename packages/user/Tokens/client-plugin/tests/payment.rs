@@ -32,6 +32,25 @@ fn sent() -> Vec<Envelope> {
 /// kept apart by account: the plugin's own check is what is tested).
 type Store = std::collections::BTreeMap<(String, Vec<u8>), Vec<u8>>;
 
+/// What a host answers `table_scan`: the page asked for, of the rows it
+/// keeps under that table, read as every table's page is read
+/// (`psibase_client_plugin::store::Store::scan`).
+fn scanned<'a>(
+    rows: impl Iterator<Item = (&'a (String, Vec<u8>), &'a Vec<u8>)>,
+    body: &[u8],
+) -> Vec<u8> {
+    let asked = psio::from_pssz::<args::table_scan>(body).unwrap();
+    let mut store = psibase_client_plugin::store::Store::default();
+    for ((table, key), value) in rows {
+        store
+            .tables
+            .entry(table.clone())
+            .or_default()
+            .insert(key.clone(), value.clone());
+    }
+    psio::to_pssz(&store.scan(&asked.table, &asked.page).unwrap())
+}
+
 /// Signs `user` in and answers the plugin's first questions.
 fn enter(user: &str, store: &mut Store) {
     broker::login(plugin, user, "tokens", "c0ffee");
@@ -43,12 +62,10 @@ fn enter(user: &str, store: &mut Store) {
         }
         for e in out {
             match e.method.as_str() {
-                "table_range" => broker::reply(
-                    plugin,
-                    e.request,
-                    OK,
-                    psio::to_pssz(&Connection::<Vec<u8>>::default()),
-                ),
+                // (As before: no row is answered while signing in.)
+                "table_scan" => {
+                    broker::reply(plugin, e.request, OK, scanned(std::iter::empty(), &e.body))
+                }
                 "subscribe" => subscription = Some(e.request),
                 _ => {}
             }
@@ -127,20 +144,8 @@ fn host_serves(store: &mut Store) -> Vec<Envelope> {
                         psio::to_pssz(&store.get(&(get.table, get.key)).cloned()),
                     );
                 }
-                "table_range" => {
-                    let range = psio::from_pssz::<args::table_range>(&e.body).unwrap();
-                    let mut rows = Connection::<Vec<u8>>::default();
-                    for (n, ((_, _), value)) in store
-                        .iter()
-                        .filter(|((table, _), _)| *table == range.table)
-                        .enumerate()
-                    {
-                        rows.edges.push(psibase_client_plugin::page::Edge {
-                            node: value.clone(),
-                            cursor: n.to_string(),
-                        });
-                    }
-                    broker::reply(plugin, e.request, OK, psio::to_pssz(&rows));
+                "table_scan" => {
+                    broker::reply(plugin, e.request, OK, scanned(store.iter(), &e.body));
                 }
                 "table_apply" => {
                     // All, or (a condition fails) none: as a host does.

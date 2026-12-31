@@ -775,7 +775,7 @@ set_tests_properties(Home-ui-tests PROPERTIES TIMEOUT 600)
 set(PAGE_UNIT_TESTS_PACKAGES ${CMAKE_CURRENT_SOURCE_DIR}/../packages)
 include(${CMAKE_CURRENT_SOURCE_DIR}/page-unit-tests.cmake)
 
-# A page's live query through the `supervisor.wasm` this build ships and a real client plugin of contract 4
+# A page's live query through the `supervisor.wasm` this build ships and a real client plugin of contract 6
 # (packages/user/Supervisor/ui/src/host/live-wasm.test.ts). That test skips itself where its modules are not
 # built, and no build of the tree makes its plugin (rust/psibase_broker/tests/live-plugin, a workspace of its
 # own): the two set-up entries build it, with streams and without, and the test is given the three files

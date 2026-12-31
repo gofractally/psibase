@@ -1588,11 +1588,11 @@ impl Host {
                             let a: args::table_get = psio::from_pssz(&envelope.body).unwrap();
                             (OK, psio::to_pssz(&self.store.get(&a.table, &a.key)))
                         }
-                        "table_range" => {
-                            let a: args::table_range = psio::from_pssz(&envelope.body).unwrap();
+                        "table_scan" => {
+                            let a: args::table_scan = psio::from_pssz(&envelope.body).unwrap();
                             (
                                 OK,
-                                psio::to_pssz(&self.store.range(&a.table, &a.page).unwrap()),
+                                psio::to_pssz(&self.store.scan(&a.table, &a.page).unwrap()),
                             )
                         }
                         "table_apply" => {

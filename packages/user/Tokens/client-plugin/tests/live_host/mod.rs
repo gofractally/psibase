@@ -7,7 +7,6 @@ use psibase_client_plugin::envelope::{Envelope, CANCEL, ERROR, HOST, NEXT, OK};
 use psibase_client_plugin::host::{self, api::args};
 use psibase_client_plugin::live::Live;
 use psibase_client_plugin::rt::{self, testing as broker};
-use psibase_client_plugin::Connection;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use tokens_client_plugin::__dispatcher as plugin;
@@ -45,6 +44,25 @@ pub const SNAPSHOT: &str = r#"{"data":{
 /// A token's totals as the node answers them, after 3 and after 4 transfers.
 pub const STATS_3: &str = r#""tokenStats":{"transfers":"3","volume":"70000","custodyMoves":"0","custodyVolume":"0","holders":2,"issued":"10000000","retired":"0","day":20000},"token":{"precision":4}"#;
 pub const STATS_4: &str = r#""tokenStats":{"transfers":"4","volume":"95000","custodyMoves":"0","custodyVolume":"0","holders":2,"issued":"10000000","retired":"0","day":20000},"token":{"precision":4}"#;
+
+/// What a host answers `table_scan`: the page asked for, of the rows it
+/// keeps under that table, read as every table's page is read
+/// (`psibase_client_plugin::store::Store::scan`).
+fn scanned<'a>(
+    rows: impl Iterator<Item = (&'a (String, Vec<u8>), &'a Vec<u8>)>,
+    body: &[u8],
+) -> Vec<u8> {
+    let asked = psio::from_pssz::<args::table_scan>(body).unwrap();
+    let mut store = psibase_client_plugin::store::Store::default();
+    for ((table, key), value) in rows {
+        store
+            .tables
+            .entry(table.clone())
+            .or_default()
+            .insert(key.clone(), value.clone());
+    }
+    psio::to_pssz(&store.scan(&asked.table, &asked.page).unwrap())
+}
 
 thread_local! {
     /// What the plugin sent and no helper has taken yet.
@@ -287,23 +305,9 @@ fn file(sent: Vec<Envelope>) {
                     broker::reply(plugin, e.request, OK, psio::to_pssz(&row));
                     continue;
                 }
-                "table_range" => {
-                    let range = psio::from_pssz::<args::table_range>(&e.body).unwrap();
-                    let mut rows = Connection::<Vec<u8>>::default();
-                    STORE.with(|s| {
-                        for (n, (_, value)) in s
-                            .borrow()
-                            .iter()
-                            .filter(|((table, _), _)| *table == range.table)
-                            .enumerate()
-                        {
-                            rows.edges.push(psibase_client_plugin::page::Edge {
-                                node: value.clone(),
-                                cursor: n.to_string(),
-                            });
-                        }
-                    });
-                    broker::reply(plugin, e.request, OK, psio::to_pssz(&rows));
+                "table_scan" => {
+                    let page = STORE.with(|s| scanned(s.borrow().iter(), &e.body));
+                    broker::reply(plugin, e.request, OK, page);
                     continue;
                 }
                 "table_apply" => {

@@ -427,11 +427,11 @@ impl<'a> Host<'a> {
                         }
                     }
                     // The plugin's persistent tables, kept here.
-                    "table_range" => {
-                        let asked = psio::from_pssz::<args::table_range>(&envelope.body).unwrap();
+                    "table_scan" => {
+                        let asked = psio::from_pssz::<args::table_scan>(&envelope.body).unwrap();
                         let result = self
                             .tables
-                            .range(&asked.table, &asked.page)
+                            .scan(&asked.table, &asked.page)
                             .map(|rows| psio::to_pssz(&rows))
                             .map_err(|e| e.to_string());
                         self.answer(to, result);
