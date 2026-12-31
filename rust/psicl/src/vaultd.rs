@@ -397,22 +397,30 @@ fn is_a_turning_away(refusal: &str) -> bool {
 const MOST_SHOWN: usize = 1000;
 
 /// ANOTHER PROCESS'S WORDS, AS psicl PRINTS THEM: at most [`MOST_SHOWN`]
-/// characters (where there were more, the last one printed is `…`), and
-/// no control character (a blank stands for each). A refusal is words
-/// that whoever answers at the home's socket wrote, and psicl prints a
-/// refusal on a terminal. THE ONE PLACE this is done is where an answer
-/// comes off a socket ([`Answer::off_the_socket`]).
+/// characters, and no control character (a blank stands for each). A
+/// refusal is words that whoever answers at the home's socket wrote, and
+/// psicl prints a refusal on a terminal. THE ONE PLACE this is done is
+/// where an answer comes off a socket ([`Answer::off_the_socket`]).
+///
+/// WHERE THERE WERE MORE, THE BEGINNING AND THE END ARE KEPT: the first
+/// half of the most, `…` for what was cut, and from the end what is left
+/// of the most. A refusal is the chain of an error (`serve`): its first
+/// words say what was refused, and its last are the cause.
 fn shown(words: &str) -> String {
-    let mut shown: String = words
-        .chars()
-        .take(MOST_SHOWN)
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    if words.chars().nth(MOST_SHOWN).is_some() {
-        shown.pop();
-        shown.push('…');
+    let blanked = |c: char| if c.is_control() { ' ' } else { c };
+    let all = words.chars().count();
+    if all <= MOST_SHOWN {
+        return words.chars().map(blanked).collect();
     }
-    shown
+    let first = MOST_SHOWN / 2;
+    let last = MOST_SHOWN - first - 1;
+    words
+        .chars()
+        .take(first)
+        .chain(std::iter::once('…'))
+        .chain(words.chars().skip(all - last))
+        .map(blanked)
+        .collect()
 }
 
 impl Answer {
@@ -4857,15 +4865,39 @@ pub(crate) mod tests {
     }
     /// A refusal as no vault process of psicl's writes one (an escape
     /// sequence, a control character of the upper set, a line's end, and
-    /// more characters than psicl prints of another process's words), and
-    /// WHAT psicl PRINTS OF IT: a blank where each of the four control
-    /// characters was, and a thousand characters, the last of them `…`.
-    /// (The thousand is written out here: it is the most this test holds.)
+    /// more characters than psicl prints of another process's words: the
+    /// nine first, a thousand `x`, and the cause, eleven), and WHAT psicl
+    /// PRINTS OF IT: a blank where each of the four control characters
+    /// was, and a thousand characters: the first five hundred, `…`, and
+    /// the last 499, which end with the cause. (The figures are written
+    /// out here: they are the most this test holds.)
     fn unfit_to_print() -> (String, String) {
         (
-            format!("\u{1b}[2J\u{9b}no\r\n{}", "x".repeat(1000)),
-            format!(" [2J no  {}…", "x".repeat(990)),
+            format!("\u{1b}[2J\u{9b}no\r\n{}: THE CAUSE", "x".repeat(1000)),
+            format!(
+                " [2J no  {}…{}: THE CAUSE",
+                "x".repeat(491),
+                "x".repeat(488)
+            ),
         )
+    }
+
+    /// WHAT IS CUT OFF ANOTHER PROCESS'S WORDS IS THEIR MIDDLE. Words of
+    /// the most characters are printed whole; of one more, the first half
+    /// of the most, `…`, and the rest of the most from the end.
+    /// FAULTS CAUGHT: the end cut off, which is where a refusal's cause is;
+    /// words of exactly the most cut.
+    #[test]
+    fn what_is_cut_off_another_processs_long_words_is_their_middle() {
+        let most = "m".repeat(1000);
+        let over = format!("{}b{}", "a".repeat(500), "c".repeat(500));
+        assert_eq!(
+            [super::shown(&most), super::shown(&over)],
+            [
+                most.clone(),
+                format!("{}…{}", "a".repeat(500), "c".repeat(499))
+            ]
+        );
     }
     /// A played process that takes the stop off its socket, so that the
     /// stop WAS written, and then turns it away as `serve` does: the
