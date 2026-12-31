@@ -6,6 +6,10 @@ export default defineConfig({
         alias: [
             { find: /^@\//, replacement: `${path.resolve(__dirname, "src")}/` },
             {
+                find: /^@generated\//,
+                replacement: `${path.resolve(__dirname, "generated")}/`,
+            },
+            {
                 find: /^@shared\//,
                 replacement: `${path.resolve(__dirname, "../../../shared-ui")}/`,
             },

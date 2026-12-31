@@ -1,14 +1,14 @@
 import type { PqlTypedQuery } from "psio/pql-runtime";
 
-import { type BlockData, blockQuery } from "@/generated/block.pql";
-import { type BlocksData, blocksQuery } from "@/generated/blocks.pql";
+import { type BlockData, blockQuery } from "@generated/block.pql";
+import { type BlocksData, blocksQuery } from "@generated/blocks.pql";
 import {
     type ConsensusChangesData,
     consensusChangesQuery,
-} from "@/generated/consensusChanges.pql";
-import { merkleEventBlocksQuery } from "@/generated/merkleEventBlocks.pql";
-import { type RecentData, recentQuery } from "@/generated/recent.pql";
-import { timeGapsQuery } from "@/generated/timeGaps.pql";
+} from "@generated/consensusChanges.pql";
+import { merkleEventBlocksQuery } from "@generated/merkleEventBlocks.pql";
+import { type RecentData, recentQuery } from "@generated/recent.pql";
+import { timeGapsQuery } from "@generated/timeGaps.pql";
 
 import type {
     BlockRecord,

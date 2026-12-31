@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { blockQuery } from "../generated/block.pql";
-import { blocksQuery } from "../generated/blocks.pql";
-import { consensusChangesQuery } from "../generated/consensusChanges.pql";
-import { merkleEventBlocksQuery } from "../generated/merkleEventBlocks.pql";
-import { recentQuery } from "../generated/recent.pql";
-import { timeGapsQuery } from "../generated/timeGaps.pql";
+import { blockQuery } from "@generated/block.pql";
+import { blocksQuery } from "@generated/blocks.pql";
+import { consensusChangesQuery } from "@generated/consensusChanges.pql";
+import { merkleEventBlocksQuery } from "@generated/merkleEventBlocks.pql";
+import { recentQuery } from "@generated/recent.pql";
+import { timeGapsQuery } from "@generated/timeGaps.pql";
+
 import { fixture, hex, idOf, playedPlugin } from "../test/played";
 import {
     UPDATED,
