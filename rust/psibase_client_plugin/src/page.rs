@@ -481,6 +481,11 @@ pub fn key_of(cursor: &str) -> Result<Vec<u8>> {
 /// windowing selects the rows, and each key is made its text again. So
 /// text cannot name a row under the empty key here either, and a bound
 /// over a key's length is refused as a table's is.
+///
+/// A MAP MAY HOLD A KEY NO CURSOR CAN BE ([`MAX_KEY`]: nothing holds a map
+/// that is no table to it). A page that would hand such a row out is
+/// refused in the key's words ([`key_out_of_bounds`]): its cursor would be
+/// one the next page is refused with.
 pub fn page_of<V, T>(
     map: &BTreeMap<Vec<u8>, V>,
     page: &Page,
@@ -513,7 +518,9 @@ pub fn page_of<V, T>(
 /// EITHER SIDE (both flags false), though rows may: a scan between two
 /// bounds that leave no room is not a place in the list to page on from.
 /// A scan with no size, with both, or with a bound over a key's length
-/// ([`key_out_of_bounds`]) is refused in words.
+/// ([`key_out_of_bounds`]) is refused in words; and so is one that SELECTS
+/// a row whose own key is over that length: a row is handed out with its
+/// key as its cursor, and that one could not be paged on from.
 pub(crate) struct Window<'a, V> {
     pub rows: Vec<(&'a Vec<u8>, &'a V)>,
     pub has_next_page: bool,
@@ -551,6 +558,9 @@ pub(crate) fn window<'a, V>(
         more = rows.len() > size;
         rows.truncate(size);
         rows.reverse();
+    }
+    if let Some(words) = rows.iter().find_map(|(key, _)| key_out_of_bounds(key)) {
+        return Err(Error::new(words));
     }
     Ok(Window {
         rows,
@@ -675,6 +685,36 @@ mod tests {
             assert_eq!(refused.to_string(), "not a cursor", "{text:?}");
         }
         assert!(page_of(&m, &Page::default(), |_, v| *v).is_err());
+    }
+
+    /// THE FAULT THIS CATCHES: a row handed out under a cursor that the
+    /// same function refuses when the next page is asked from it.
+    #[test]
+    fn a_page_that_would_hand_out_a_key_over_the_most_is_refused() {
+        let words = "a table's key is at most 1024 bytes";
+        // A key of the most bytes is handed out, and paged on from.
+        let mut m: BTreeMap<Vec<u8>, u8> = map(3);
+        m.insert(vec![9; MAX_KEY], 9);
+        let all = page_of(&m, &Page::first(10), |_, v| *v).unwrap();
+        assert_eq!(all.nodes().copied().collect::<Vec<_>>(), [0, 1, 2, 9]);
+        let on = page_of(&m, &Page::after(10, &all.page_info.end_cursor), |_, v| *v).unwrap();
+        assert!(on.edges.is_empty() && !on.page_info.has_next_page);
+        // One byte more: the page that would hand the row out is refused,
+        // by text and by keys, forward and backward.
+        m.insert(vec![9; MAX_KEY + 1], 10);
+        for page in [Page::first(10), Page::last(1), Page::after(10, "02")] {
+            let refused = page_of(&m, &page, |_, v| *v).expect_err("the long key's row");
+            assert_eq!(refused.to_string(), words, "{page:?}");
+        }
+        for page in [ScanPage::first(10), ScanPage::last(1)] {
+            let refused = window(&m, &page).err().expect("the long key's row");
+            assert_eq!(refused.to_string(), words, "{page:?}");
+        }
+        // A page that does not reach the row is answered, and says truly
+        // that rows lie after it.
+        let before = page_of(&m, &Page::first(4), |_, v| *v).unwrap();
+        assert_eq!(before.nodes().copied().collect::<Vec<_>>(), [0, 1, 2, 9]);
+        assert!(before.page_info.has_next_page);
     }
 
     #[test]

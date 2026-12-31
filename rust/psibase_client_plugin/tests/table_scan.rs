@@ -995,6 +995,25 @@ fn an_answer_of_too_many_rows_or_of_rows_that_are_not_the_tables_is_refused() {
     }
 }
 
+/// THE FAULT THIS CATCHES: a store that came to hold a row under a key
+/// over the most (its rows are a public member, and a host loads them from
+/// a file that anything may have written) handing that row out, under a
+/// cursor no reader takes.
+#[test]
+fn a_store_does_not_hand_out_a_row_whose_key_is_over_the_most() {
+    let mut store = store(&[b"a", b"b"]);
+    let rows = store.tables.get_mut("t").expect("the table");
+    rows.insert(vec![b'k'; MAX_KEY + 1], vec![1]);
+    for page in [ScanPage::first(10), ScanPage::last(1)] {
+        let refused = store.scan("t", &page).expect_err("the long key's row");
+        assert_eq!(refused.to_string(), KEY_TOO_LONG, "{page:?}");
+    }
+    // A page that does not reach the row is answered.
+    let two = store.scan("t", &ScanPage::first(2)).unwrap();
+    assert_eq!(keys(&two), [b"a".to_vec(), b"b".to_vec()]);
+    assert!(two.page_info.has_next_page);
+}
+
 /// THE FAULT THIS CATCHES: an answer of more rows than any page holds,
 /// unpacked whole by a module (or by a host that reads one) before
 /// anything looks at how many rows were asked for.
