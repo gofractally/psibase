@@ -20,7 +20,12 @@
 //   sub-account without its primary's row, at `newAccount` and at `init`;
 // - the checked addition to `authSequence` (gofractally/psibase#3612): the
 //   Rust form refuses a move of a number that is at its end (`auth
-//   sequence exhausted`), where `++` here wraps it to 0;
+//   sequence exhausted`), where `++` here wraps it to 0. One addition is
+//   not refused there: where a primary takes back the bit by which a
+//   sub-account acts as it (the two items below), the bit of a
+//   sub-account whose number is at its end is cleared and the number is
+//   left, and the sub-account is not told: a primary is never locked by
+//   a sub-account's row;
 // - the action `codeChanged(account)`, by which `setcode` says that the
 //   code an account runs changed: the account's `authSequence` moves by
 //   one and bit 1 of `state` (the sub-account acts as its primary) is
@@ -28,9 +33,13 @@
 // - the action `setActAs(child, enabled, expectedAuth, expectedSeq)`
 //   (gofractally/psibase#3612), by which a primary account lets one of
 //   its sub-accounts act as it, or no more: it sets and clears bit 1 of
-//   `state`, with the number, for the account whose auth service and
-//   `authSequence` the primary names, and to set it asks the
-//   sub-account's auth service (`canActAsSys`). Nothing sets the bit here;
+//   `state`, with the number. It SETS it for the account whose auth
+//   service and `authSequence` the primary names (`stale subaccount
+//   authority` for another), and asks the sub-account's auth service
+//   (`canActAsSys`). To CLEAR it the two that are named are not compared
+//   with the row: the bit is taken back from whatever account the
+//   sub-account is now, since its auth service moves its number when it
+//   likes. Nothing sets the bit here;
 // - the end of that bit with the primary that gave it
 //   (gofractally/psibase#3612): wherever a PRIMARY account's own
 //   `authSequence` moves (`setAuthServ`, `incAuthSeq`, `signOut`,

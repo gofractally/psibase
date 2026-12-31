@@ -50,9 +50,10 @@ pub const HELD: u8 = 1;
 /// by its auth service, a change of its code, its `signOut`) clears the
 /// bit of every sub-account of that primary that has it, in the same
 /// action, and moves each such sub-account's own `authSequence` by one,
-/// as `setActAs` with `false` does. So after new keys, another auth
-/// service or a recovery of the primary, nobody acts as it by a word it
-/// gave before.
+/// as `setActAs` with `false` does (a sub-account's number at its end
+/// is left, and the bit goes all the same). So after new keys, another
+/// auth service or a recovery of the primary, nobody acts as it by a
+/// word it gave before.
 pub const ACTS_AS_PRIMARY: u8 = 2;
 
 impl Account {
@@ -239,8 +240,10 @@ mod service {
     /// acts as it does so no more, and the number of each such
     /// sub-account moves by one too
     /// ([`ACTS_AS_PRIMARY`](super::ACTS_AS_PRIMARY)): at most 255 rows
-    /// more are read and written. The same abort where one of those
-    /// numbers is at its end.
+    /// more are read and written. No abort where one of THOSE numbers
+    /// is at its end: that sub-account loses the bit and keeps its
+    /// number, since a primary is never locked by a sub-account's row
+    /// (`setActAs`).
     #[action]
     fn incAuthSeq(name: AccountNumber) {
         unimplemented!()
@@ -358,8 +361,8 @@ mod service {
     /// ([`ACTS_AS_PRIMARY`](super::ACTS_AS_PRIMARY)). The sender is the
     /// sub-account's primary account. `expectedAuth` and `expectedSeq`
     /// are the auth service and the `authSequence` of the sub-account's
-    /// row as the sender read them: the bit is set, or cleared, for that
-    /// account and no other.
+    /// row as the sender read them: the bit is SET for that account and
+    /// no other.
     ///
     /// Where the bit is as asked already, nothing is written. Otherwise
     /// the bit and the sub-account's `authSequence`, which moves by one,
@@ -368,7 +371,24 @@ mod service {
     /// To set it, neither account is held, and the sub-account's auth
     /// service says that it takes this (`canActAsSys` of the auth
     /// interface answers `true`; a service that does not have the action
-    /// fails the call). To clear it needs neither.
+    /// fails the call).
+    ///
+    /// TO CLEAR IT NEEDS NONE OF THE THREE, AND IS NEVER REFUSED TO THE
+    /// PRIMARY for a sub-account that is there. `expectedAuth` and
+    /// `expectedSeq` are not looked at: who decides for a sub-account
+    /// moves its number when it likes (`incAuthSeq`), and a number that
+    /// had to be named would let a sub-account keep the bit for as long
+    /// as its number never stood still between the primary's reading
+    /// and its action. And A PRIMARY IS NEVER LOCKED BY A SUB-ACCOUNT'S
+    /// ROW: where the sub-account's number is at its end the bit is
+    /// cleared and the number is left (nobody is told of a number), here
+    /// and at every move of the primary's own number. Refused there, the
+    /// primary could not take the bit back, nor change its keys, its
+    /// auth service or its code, nor sign out. Nothing signed for the
+    /// sub-account's last number is made good by it: whether an action
+    /// is run as the primary is read from the bit, which is gone. One
+    /// sub-account's bit is taken back by this action; every
+    /// sub-account's at once by the primary's `signOut`.
     ///
     /// The bit lasts while the sender is the account it is now: every
     /// move of the PRIMARY's own `authSequence` (another auth service,
@@ -431,12 +451,11 @@ mod service {
     ///
     /// Aborts, in this order: `expected subaccount`; `only primary may
     /// manage subaccount`; `unknown primary account`; `unknown
-    /// subaccount`; `stale subaccount authority` (the row has another
-    /// auth service or another number than the sender named); to set
-    /// the bit, `delegation unavailable` (one of the two accounts is
-    /// held) and `parent authority unsupported` (the auth service
-    /// answered `false`); and, to set it or to clear it, `auth sequence
-    /// exhausted`.
+    /// subaccount`; and, to set the bit only: `stale subaccount
+    /// authority` (the row has another auth service or another number
+    /// than the sender named), `delegation unavailable` (one of the two
+    /// accounts is held), `parent authority unsupported` (the auth
+    /// service answered `false`) and `auth sequence exhausted`.
     #[action]
     fn setActAs(
         child: AccountNumber,

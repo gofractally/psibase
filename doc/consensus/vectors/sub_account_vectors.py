@@ -123,7 +123,10 @@ def shown_name(primary_name, sub, label):
 # ---------------------------------------------------------------------------------------------
 
 # The number is 64 bits and only ever grows, by one at a time. At its end the move that would
-# add to it is refused whole: it is never wrapped to 0.
+# add to it is refused whole: it is never wrapped to 0. But for one: where a primary account
+# takes back the bit by which a sub-account acts as it (its setActAs with false, and every
+# move of its own number), the bit of a sub-account whose number is at its end is cleared and
+# the number is left. A primary is never locked by a sub-account's row.
 END = (1 << 64) - 1
 EXHAUSTED = "auth sequence exhausted"
 ONLY_SETCODE = "only setcode may report code changes"
@@ -228,6 +231,9 @@ def moved(auth_sequence, state, move):
     if not moves:
         return ("moved", auth_sequence, after, 0)
     if auth_sequence == END:
+        if move == "actAsItself":
+            # The bit is taken back and the number is left: nobody is told of a number
+            return ("moved", END, after, 0)
         return ("refused", EXHAUSTED)
     return ("moved", auth_sequence + 1, after, 1)
 
@@ -239,8 +245,10 @@ def moved(auth_sequence, state, move):
 # sub-account's number, by one, in one write, and the sub-account is told. A sub-account that
 # has not the bit is not written. A move that leaves the primary's number leaves its
 # sub-accounts, and so does a move of a sub-account's own number: the other sub-accounts are
-# not its to end. A number at its end refuses the move whole, the primary's and that of a
-# sub-account that has the bit alike.
+# not its to end. The PRIMARY's own number at its end refuses the move whole. That of a
+# sub-account that has the bit does not: its bit is cleared, its number is left, it is not
+# told, and the primary's move is taken (the primary could else not change its keys, its auth
+# service or its code while one sub-account that acts as it had that number).
 def family_moved(rows, who, move):
     """What a move of one account comes to for it, its primary and the primary's other
     sub-accounts. `rows`: the low byte of each account's number (0: the primary) to its
@@ -256,8 +264,9 @@ def family_moved(rows, who, move):
         for low, (auth_sequence, state) in rows.items():
             if low and state & ACTS_AS_PRIMARY:
                 if auth_sequence == END:
-                    return ("refused", EXHAUSTED)
-                after[low] = (auth_sequence + 1, state & ~ACTS_AS_PRIMARY, 1)
+                    after[low] = (END, state & ~ACTS_AS_PRIMARY, 0)
+                else:
+                    after[low] = (auth_sequence + 1, state & ~ACTS_AS_PRIMARY, 1)
     return ("moved", after)
 
 
@@ -267,12 +276,18 @@ def family_moved(rows, who, move):
 
 # accounts.setActAs(child, enabled, expectedAuth, expectedSeq) sets bit 1 of the `state` of a
 # sub-account's row, or clears it. Its primary account sends it, and names the auth service
-# and the `authSequence` of the sub-account's row as it read them: the bit is set, or cleared,
-# for that account and no other. Where the bit is as asked already nothing is written, and
-# nobody is asked. To set it, neither account is held, and the sub-account's auth service is
-# asked whether it takes it (`canActAsSys(child, parent)`): only its `true` is a yes, and a
-# service that fails the call fails the action. To clear it needs neither. The bit and the
-# number, which moves by one, are written together.
+# and the `authSequence` of the sub-account's row as it read them: the bit is SET for that
+# account and no other. Where the bit is as asked already nothing is written, and nobody is
+# asked. To set it, neither account is held, and the sub-account's auth service is asked
+# whether it takes it (`canActAsSys(child, parent)`): only its `true` is a yes, and a service
+# that fails the call fails the action. The bit and the number, which moves by one, are
+# written together.
+#
+# TO CLEAR IT NEEDS NONE OF THAT, and what the primary names is not looked at: who decides for
+# a sub-account moves its number when it likes, and a sub-account whose number never stands
+# still between the primary's reading and its action would keep the bit for good. Nor does
+# the sub-account's number at its end stand in the way: the bit is cleared and the number is
+# left (to SET the bit there is refused, as every other addition to a number is).
 ONLY_PRIMARY = "only primary may manage subaccount"
 UNKNOWN_PRIMARY = "unknown primary account"
 UNKNOWN_SUB = "unknown subaccount"
@@ -310,21 +325,24 @@ def set_act_as(sender, child, enabled, named, auth_sequence, state, primary_stat
     if child == A_SUB_NO_ROW:
         return ("refused", UNKNOWN_SUB)
     assert child == A_SUB
-    if named != THE_ROWS:
+    if enabled and named != THE_ROWS:
         return ("refused", STALE)
     if bool(state & ACTS_AS_PRIMARY) == bool(enabled):
         return ("moved", auth_sequence, state, 0)
-    if enabled:
-        if (state | primary_state) & HELD:
-            return ("refused", NOT_AVAILABLE)
-        if policy in (NO_SUCH_ACTION, TAKES_HAVING_MOVED):
-            return ("fails",)
-        if policy == TAKES_NOT:
-            return ("refused", NOT_SUPPORTED)
-        assert policy == TAKES
+    if not enabled:
+        if auth_sequence == END:
+            return ("moved", END, state & ~ACTS_AS_PRIMARY, 0)
+        return ("moved", auth_sequence + 1, state & ~ACTS_AS_PRIMARY, 1)
+    if (state | primary_state) & HELD:
+        return ("refused", NOT_AVAILABLE)
+    if policy in (NO_SUCH_ACTION, TAKES_HAVING_MOVED):
+        return ("fails",)
+    if policy == TAKES_NOT:
+        return ("refused", NOT_SUPPORTED)
+    assert policy == TAKES
     if auth_sequence == END:
         return ("refused", EXHAUSTED)
-    return ("moved", auth_sequence + 1, state ^ ACTS_AS_PRIMARY, 1)
+    return ("moved", auth_sequence + 1, state | ACTS_AS_PRIMARY, 1)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -720,10 +738,13 @@ MOVES = [
     ("H06", 7, ACTS_AS_PRIMARY | HELD, "actAsItself"),
     ("H07", 7, HELD, "actAsPrimary"),
     ("H08", 7, ACTS_AS_PRIMARY | HELD, "actAsPrimary"),
-    # ... and at the end of the number
+    # ... and at the end of the number: not set; taken back all the same, and the number left
+    # (E11); and left where it is as asked
     ("E10", END, 0, "actAsPrimary"),
     ("E11", END, ACTS_AS_PRIMARY, "actAsItself"),
     ("E12", END, ACTS_AS_PRIMARY, "actAsPrimary"),
+    # (a held account's bit, at the end of its number, is taken back as well)
+    ("E13", END, ACTS_AS_PRIMARY | HELD, "actAsItself"),
 ]
 
 # (case, the low byte of the account that moves (0: the primary), the move, and the rows
@@ -749,17 +770,26 @@ FAMILY_MOVES = [
     # No sub-account has the bit, and none is written; a primary that has no sub-account
     ("V11", 0, "setAuthServ", {0: (7, 0), 1: (3, 0), 2: (4, HELD)}),
     ("V12", 0, "signOut", {0: (7, 0)}),
-    # At the end of a number the move is refused whole: the primary's, and that of a
-    # sub-account that has the bit (the bit of the other stays, as the primary's number does)
+    # At the end of the PRIMARY's number the move is refused whole (the bit of its sub-account
+    # stays, as the primary's number does)
     ("V13", 0, "setAuthServ", {0: (END, 0), 1: (3, ACTS_AS_PRIMARY)}),
+    # A PRIMARY IS NEVER LOCKED BY A SUB-ACCOUNT'S ROW: the number of a sub-account that has
+    # the bit, at its end, does not refuse the primary's move. Its bit is cleared, its number
+    # is left and it is not told; the other sub-account loses the bit with its number
     ("V14", 0, "incAuthSeq", {0: (7, 0), 1: (3, ACTS_AS_PRIMARY), 2: (END, ACTS_AS_PRIMARY)}),
-    # ... and not that of a sub-account that has not the bit: it is not written
+    # ... and a sub-account that has not the bit is not written, whatever its number
     ("V15", 0, "incAuthSeq", {0: (7, 0), 1: (END, 0), 2: (3, ACTS_AS_PRIMARY)}),
     # A sub-account's own move ends nothing of the others: one that keeps its bit, one that
     # loses it, and the primary's taking of one sub-account's bit
     ("V16", 1, "signOut", TWO),
     ("V17", 1, "setAuthServ", TWO),
     ("V18", 1, "actAsItself", TWO),
+    # V14 again by the primary's other moves: every sub-account that has the bit at the end
+    # of its number, the last by number and a held one among them
+    ("V19", 0, "setAuthServ", {0: (7, 0), 1: (END, ACTS_AS_PRIMARY),
+                               255: (END, ACTS_AS_PRIMARY | HELD)}),
+    ("V20", 0, "signOut", {0: (7, 0), 2: (END, ACTS_AS_PRIMARY)}),
+    ("V21", 0, "firstCode", {0: (7, 0), 2: (END, ACTS_AS_PRIMARY), 3: (4, ACTS_AS_PRIMARY)}),
 ]
 
 # (case, who sends, the account named, whether it is to act as its primary, the auth service
@@ -776,8 +806,9 @@ ACTS = [
     ("B06", BY_PRIMARY, A_PRIMARY, 1, THE_ROWS, 0, 0, TAKES),
     ("B07", BY_PRIMARY, A_SUB_NO_ROW, 1, THE_ROWS, 0, 0, TAKES),
     ("B08", BY_PRIMARY, A_SUB_NO_PRIMARY, 1, THE_ROWS, 0, 0, TAKES),
-    # The account the primary named is the one the row is of: to set, to clear, and where
-    # the bit is as asked already
+    # The account the primary named is the one the row is of, TO SET the bit (B09, B10), and
+    # where it is set already (B12). TO CLEAR IT needs no name that fits: the bit is taken
+    # back from whatever account the sub-account is now (B11)
     ("B09", BY_PRIMARY, A_SUB, 1, OTHER_AUTH, 0, 0, TAKES),
     ("B10", BY_PRIMARY, A_SUB, 1, OTHER_NUMBER, 0, 0, TAKES),
     ("B11", BY_PRIMARY, A_SUB, 0, OTHER_NUMBER, ACTS_AS_PRIMARY, 0, TAKES),
@@ -793,6 +824,13 @@ ACTS = [
     # ... after everything else, and not where the bit is as asked already
     ("B19", BY_PRIMARY, A_SUB, 1, THE_ROWS, ACTS_AS_PRIMARY, 0, TAKES_NOT),
     ("B20", BY_PRIMARY, A_SUB, 1, THE_ROWS, HELD, HELD, TAKES_NOT),
+    # To clear it, with another auth service named; of a held sub-account of a held primary,
+    # with another number named; and where it is clear already, which writes nothing
+    ("B21", BY_PRIMARY, A_SUB, 0, OTHER_AUTH, ACTS_AS_PRIMARY, 0, TAKES),
+    ("B22", BY_PRIMARY, A_SUB, 0, OTHER_NUMBER, ACTS_AS_PRIMARY | HELD, HELD, TAKES_NOT),
+    ("B23", BY_PRIMARY, A_SUB, 0, OTHER_NUMBER, 0, 0, TAKES),
+    # ... and nobody but the primary clears it by naming something else
+    ("B24", BY_ANOTHER, A_SUB, 0, OTHER_NUMBER, ACTS_AS_PRIMARY, 0, TAKES),
 ]
 
 # A sub-account from its making on: (case, the steps). A step is a move of the sub-account
@@ -981,7 +1019,10 @@ NOTE = [
     "what becomes of bit 0. Where the number moves, the row is written once and the account "
     "is told once (the event of `accounts` that says an account's number moved, for that "
     "account alone); where it does not, the account is not told. A move that has `refused` "
-    "is refused for every row, with those words.",
+    "is refused for every row, with those words. A number at its end (18446744073709551615) "
+    "refuses every move that would add to it, but for the one by which the primary takes the "
+    "bit back (\"actAsItself\"): bit 1 is cleared, the number is left and the account is "
+    "not told (E11, E13).",
     "A case of `moves` is one move of an account whose row has `authSequence` and `state` "
     "before it, on a chain of its own; the number is written in decimal. After a move that "
     "is taken the row has `after.authSequence` and `after.state`, and the account was told "
@@ -995,6 +1036,9 @@ NOTE = [
     "that adds one to the PRIMARY's own number takes bit 1 of `state` from every sub-account "
     "of that primary that has it, in the same action: the sub-account's number moves by one "
     "with it, and the sub-account is told. A sub-account that has not the bit is not written. "
+    "A sub-account that has the bit and whose number is at its end loses the bit, keeps its "
+    "number and is not told, and the primary's move is taken (V14, V19 to V21): a primary is "
+    "never locked by a sub-account's row. "
     "After a move that is taken, `after` has every row again, with `told`: how often the "
     "account was told that its number moved. The accounts are told in this order: the account "
     "that moved, then the sub-accounts in the order of their numbers. After a move that is "
@@ -1007,7 +1051,8 @@ NOTE = [
     "it and `child` the account it names; `enabled` is 1 to have the account act as its "
     "primary and 0 to have it act as itself; `named` says whether `expectedAuth` and "
     "`expectedSeq` are the auth service and the `authSequence` of the sub-account's row, or "
-    "which of the two is another. Before the call the sub-account's row has the "
+    "which of the two is another (they are held to the row only where `enabled` is 1: to "
+    "clear the bit looks at neither). Before the call the sub-account's row has the "
     "`authSequence` 7 and the byte `state`, and its primary's row the byte `primaryState` (1: "
     "held). `authService` is what the sub-account's auth service does when the accounts "
     "service asks it whether it takes it (canActAsSys). After a call that is taken the "

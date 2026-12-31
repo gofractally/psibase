@@ -453,10 +453,12 @@ pub mod service {
         end_acting_as(&account_table, name);
     }
 
-    // THE ONE ADDITION TO `authSequence`: by one, and checked. A number
-    // at its end is not wrapped to 0, which would make every statement
-    // ever signed for the account's first numbers good again: the action
-    // is refused, and with it the whole change it was part of.
+    // THE ADDITION TO `authSequence`: by one, and checked. A number at its
+    // end is not wrapped to 0, which would make every statement ever
+    // signed for the account's first numbers good again: the action is
+    // refused, and with it the whole change it was part of. (One other
+    // place adds to a number, and leaves it at its end where this refuses:
+    // `stop_acting`, by which a primary takes its name back.)
     fn advance_auth_seq(row: &mut Account) {
         let Some(next) = row.authSequence.checked_add(1) else {
             abort_message(SEQ_EXHAUSTED)
@@ -477,17 +479,16 @@ pub mod service {
     // by its auth service, other code, `signOut`), the primary is another
     // account than the one that said so, and every sub-account of it that
     // has bit 1 loses the bit here, in the same action, as `setActAs` with
-    // `false` takes it: the bit and the sub-account's number in one write,
-    // by one, and the sub-account is told. A sub-account that has not the
-    // bit is read and not written. So whoever comes to control the primary
-    // by new keys, by another auth service or by a recovery finds nobody
-    // acting as it by an older word, and gives the bit again if it wants.
+    // `false` takes it (`stop_acting`): the bit and the sub-account's
+    // number in one write, by one, and the sub-account is told. A
+    // sub-account that has not the bit is read and not written. So whoever
+    // comes to control the primary by new keys, by another auth service or
+    // by a recovery finds nobody acting as it by an older word, and gives
+    // the bit again if it wants.
     //
     // Called after the primary's own row is written, by every write that
     // moves a number; a sub-account's own move ends nothing of its
-    // siblings and is not looked at further. A sub-account's number at
-    // its end refuses the primary's move whole, as every addition to a
-    // number is refused there.
+    // siblings and is not looked at further.
     //
     // THE COST: the sub-accounts' rows lie behind their primary's in the
     // order of the keys (the low byte of the number, 1 to 255), so they
@@ -508,10 +509,38 @@ pub mod service {
             .filter(|row| row.state & ACTS_AS_PRIMARY != 0)
             .collect();
         for mut row in acting {
-            row.state &= !ACTS_AS_PRIMARY;
-            advance_auth_seq(&mut row);
+            let moved = stop_acting(&mut row);
             rows.put(&row).unwrap();
-            auth_seq_moved(row.accountNum);
+            if moved {
+                auth_seq_moved(row.accountNum);
+            }
+        }
+    }
+
+    // THE BIT IS TAKEN BACK, WHATEVER THE SUB-ACCOUNT'S NUMBER IS: bit 1
+    // of the row is cleared and the number moves by one, but for a number
+    // at its end, which is left where it is. Answers whether the number
+    // moved (the row is written either way, and the account is told only
+    // of a number that moved).
+    //
+    // Everywhere else a number at its end refuses the action
+    // (`advance_auth_seq`). Not here: this is done for the PRIMARY, at its
+    // own move (`end_acting_as`) and at its `setActAs` with `false`, and A
+    // PRIMARY IS NEVER LOCKED BY A SUB-ACCOUNT'S ROW. Refused, a primary
+    // could not change its keys, its auth service or its code, nor sign
+    // out, nor take the bit back, for as long as one sub-account that acts
+    // as it had that number. Nothing is made good by leaving the number:
+    // what was signed for the sub-account at its last number was signed
+    // for it already, and whether its action is run as the primary is
+    // read from the bit (`transact`), which is gone.
+    fn stop_acting(row: &mut Account) -> bool {
+        row.state &= !ACTS_AS_PRIMARY;
+        match row.authSequence.checked_add(1) {
+            Some(next) => {
+                row.authSequence = next;
+                true
+            }
+            None => false,
         }
     }
 
@@ -751,11 +780,11 @@ pub mod service {
     // what the primary may do. Only the primary sets it, and clears it.
     //
     // The checks, in order: the account is a sub-account; the sender is
-    // its primary; both have a row; the sub-account's auth service and
-    // its `authSequence` are the ones the primary names (it says what it
-    // looked at: another auth service, or another number, is another
-    // account than the one it means). Then, where the bit is as asked
-    // already, nothing is written.
+    // its primary; both have a row; and, TO SET IT, the sub-account's
+    // auth service and its `authSequence` are the ones the primary names
+    // (it says what it looked at: another auth service, or another
+    // number, is another account than the one it means). Then, where the
+    // bit is as asked already, nothing is written.
     //
     // TO SET IT, besides: neither account is held; and the sub-account's
     // auth service says that it takes this (`canActAsSys`: only its
@@ -765,13 +794,21 @@ pub mod service {
     // sub-account, not for the primary. (This service is not entered
     // while it asks, so neither row can change under the question.)
     //
-    // To clear it needs neither: the primary takes its name back from a
-    // sub-account that is held, and from one whose auth service says
-    // nothing any more.
+    // TO CLEAR IT NEEDS NONE OF THAT, and the two the primary names are
+    // not looked at: the primary takes its name back from a sub-account
+    // that is held, from one whose auth service says nothing any more,
+    // and from one whose number it cannot know. Who decides for a
+    // sub-account moves its number when it likes (`incAuthSeq`), so a
+    // number that had to be named would let a sub-account keep the bit
+    // for as long as its number never stands still between the primary's
+    // reading and its action. To take the bit back from whatever account
+    // the sub-account is now is always what the primary means.
     //
     // The bit and the number move in one write, by one, and the
     // sub-account is told: what was signed for it before was signed for
-    // the other account it then was.
+    // the other account it then was. To clear the bit of a sub-account
+    // whose number is at its end leaves the number (`stop_acting`); to
+    // set it there is refused, as every other addition to a number is.
     //
     // The bit lasts while the primary is the account that gave it: a move
     // of the primary's own number takes it from every sub-account that
@@ -797,25 +834,28 @@ pub mod service {
             abort_message(UNKNOWN_SUB)
         };
         check(
-            row.authService == expectedAuth && row.authSequence == expectedSeq,
+            !enabled || (row.authService == expectedAuth && row.authSequence == expectedSeq),
             STALE_AUTHORITY,
         );
         if (row.state & ACTS_AS_PRIMARY != 0) == enabled {
             return;
         }
-        if enabled {
+        let moved = if enabled {
             check((owner.state | row.state) & HELD == 0, NOT_AVAILABLE);
             check(
                 AuthWrapper::call_to(row.authService).canActAsSys(child, primary),
                 NOT_SUPPORTED,
             );
             row.state |= ACTS_AS_PRIMARY;
+            advance_auth_seq(&mut row);
+            true
         } else {
-            row.state &= !ACTS_AS_PRIMARY;
-        }
-        advance_auth_seq(&mut row);
+            stop_acting(&mut row)
+        };
         rows.put(&row).unwrap();
-        auth_seq_moved(child);
+        if moved {
+            auth_seq_moved(child);
+        }
     }
 
     // THE CODE AN ACCOUNT RUNS CHANGED, says `setcode`, which alone

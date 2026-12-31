@@ -2785,7 +2785,7 @@ fn an_accounts_auth_sequence_moves_as_the_vectors_say() {
             "S12", "S13", "S14", "S15", "S16", "S17", "S18", "S19", "S20", "S21", "S22", "S23",
             "S24", "S25", "S26", "A01", "A02", "H01", "H02", "H03", "H04", "H05", "E01", "E02",
             "E03", "E04", "E05", "E06", "E07", "E08", "E09", "H06", "H07", "H08", "E10", "E11",
-            "E12"
+            "E12", "E13"
         ],
         "the cases this test is known to run"
     );
@@ -3067,7 +3067,7 @@ fn an_accounts_auth_sequence_moves_as_the_vectors_say() {
         );
         taken += 1;
     }
-    assert_eq!((taken, refused), (36, 13));
+    assert_eq!((taken, refused), (38, 12));
 }
 
 /// EVERY CASE OF THE VECTOR FILE'S `familyMoves`
@@ -3100,7 +3100,7 @@ fn a_move_of_a_primarys_number_ends_what_its_sub_accounts_did_as_it_as_the_vecto
             .collect::<Vec<_>>(),
         [
             "V01", "V02", "V03", "V04", "V05", "V06", "V07", "V08", "V09", "V10", "V11", "V12",
-            "V13", "V14", "V15", "V16", "V17", "V18"
+            "V13", "V14", "V15", "V16", "V17", "V18", "V19", "V20", "V21"
         ],
         "the cases this test is known to run"
     );
@@ -3152,7 +3152,7 @@ fn a_move_of_a_primarys_number_ends_what_its_sub_accounts_did_as_it_as_the_vecto
             .collect()
     };
 
-    let (mut taken, mut refused, mut ended) = (0, 0, 0);
+    let (mut taken, mut refused, mut ended, mut left) = (0, 0, 0, 0);
     for case in cases {
         let id = text(case, "case");
         let step = text(case, "move");
@@ -3301,20 +3301,25 @@ fn a_move_of_a_primarys_number_ends_what_its_sub_accounts_did_as_it_as_the_vecto
                 "{id}: the row of +{low}"
             );
             // (a sub-account loses the bit by the move of its primary
-            // only with its number, and is told of it)
+            // only with its number, and is told of it; but for one whose
+            // number is at its end, which loses the bit, keeps the number
+            // and is told nothing)
             if member(low) != subject {
                 let (_, was, had_state, _) = before[at];
+                let lost = usize::from(had_state != state);
+                let at_end = was == u64::MAX && lost == 1;
                 assert_eq!(
-                    (auth_sequence - was, usize::from(had_state != state)),
-                    (times as u64, times),
+                    (auth_sequence - was, lost),
+                    (times as u64, times + usize::from(at_end)),
                     "{id}: +{low}"
                 );
-                ended += times;
+                ended += lost;
+                left += usize::from(at_end);
             }
         }
         taken += 1;
     }
-    assert_eq!((taken, refused, ended), (15, 3, 12));
+    assert_eq!((taken, refused, ended, left), (19, 2, 19, 5));
 }
 
 /// THE CASES OF THE VECTOR FILE'S `links`: a sub-account from its making
@@ -4904,7 +4909,7 @@ fn a_sub_account_is_let_act_as_its_primary_as_the_vectors_say() {
             .collect::<Vec<_>>(),
         [
             "B01", "B02", "B03", "B04", "B05", "B06", "B07", "B08", "B09", "B10", "B11", "B12",
-            "B13", "B14", "B15", "B16", "B17", "B18", "B19", "B20"
+            "B13", "B14", "B15", "B16", "B17", "B18", "B19", "B20", "B21", "B22", "B23", "B24"
         ],
         "the cases this test is known to run"
     );
@@ -5018,16 +5023,18 @@ fn a_sub_account_is_let_act_as_its_primary_as_the_vectors_say() {
             );
         }
 
+        // (another number: the one before the row's and the one after
+        // it where the call is refused, which leaves the row for the
+        // second call; and where it is taken the one before it, which is
+        // what a primary names that read the row before its number moved)
+        let is_refused = case.get("refused").is_some();
         let (named, numbers): (AccountNumber, Vec<u64>) = match text(case, "named").as_str() {
             "the row's" => (auth, vec![7]),
             "another auth service" => (account("bob"), vec![7]),
-            "another number" => (auth, vec![6, 8]),
+            "another number" if is_refused => (auth, vec![6, 8]),
+            "another number" => (auth, vec![6]),
             other => panic!("{id}: what is named, this test does not know: {other}"),
         };
-        assert!(
-            numbers.len() == 1 || case.get("refused").is_some(),
-            "{id}: called once where it is taken"
-        );
         for number in numbers {
             let answer = acc_as(
                 &mut chain,
@@ -5077,7 +5084,102 @@ fn a_sub_account_is_let_act_as_its_primary_as_the_vectors_say() {
             taken += 1;
         }
     }
-    assert_eq!((taken, refused, failed), (4, 14, 2));
+    assert_eq!((taken, refused, failed), (8, 14, 2));
+}
+
+/// THE PRIMARY TAKES ITS NAME BACK FROM A SUB-ACCOUNT WHOSE NUMBER NEVER
+/// STANDS STILL (the cases B10 and B11 of the vector file, with a real
+/// mover). Who decides for a sub-account moves its number when it likes:
+/// `incAuthSeq`, which an account's auth service may send. The
+/// sub-account's auth service here does so whenever it is told to (the
+/// stand-in `restless`: its action `tick` has `accounts` add one to the
+/// sub-account's number), and it is told to between every reading of the
+/// row by the primary and the primary's action, as a service does that
+/// moves the number in every block. So the number the primary names is
+/// never the row's.
+///
+/// TO GIVE the bit is then refused (`stale subaccount authority`): the
+/// primary gives it to the account it looked at and to no other. TO TAKE
+/// IT BACK goes through: what the primary names is not looked at. Were it
+/// held to the row there too, this sub-account would keep the bit for as
+/// long as its auth service liked, and with it the primary's name.
+#[test]
+fn a_primary_takes_the_bit_back_from_a_sub_account_whose_number_never_stands_still() {
+    let (alice, child, restless) = (account("alice"), account("alice+2"), account("restless"));
+    let moves = psio::to_pssz(&(child,));
+    let mut chain = entries_chain(
+        "acts-restless",
+        vec![(
+            "restless",
+            0,
+            policy("tick", 1, Some(("accounts", "incAuthSeq", &moves))),
+        )],
+    );
+    let nothing: Result<Vec<u8>, String> = Ok(Vec::new());
+    assert_eq!(new_sub_account(&mut chain, child), Ok(psio::to_pssz(&true)));
+    assert_eq!(
+        acc_as(
+            &mut chain,
+            child,
+            "setAuthServ",
+            psio::to_pssz(&(restless,))
+        ),
+        nothing
+    );
+    // The primary reads the row; the sub-account's auth service moves the
+    // number; the primary's action then names what it read
+    let raced = |chain: &mut Chain, enabled: bool| -> (Account, Result<Vec<u8>, String>) {
+        let read = account_row(chain, child).unwrap();
+        assert_eq!(read.authService, restless);
+        assert_eq!(
+            chain.call("bob", "restless", "tick", Vec::new()),
+            Ok(vec![1])
+        );
+        assert_eq!(auth_seq_moved(chain), [child], "the tick moved the number");
+        let at_the_action = account_row(chain, child).unwrap();
+        assert_eq!(
+            (at_the_action.authSequence, at_the_action.state),
+            (read.authSequence + 1, read.state)
+        );
+        let args = psio::to_pssz(&(child, enabled, read.authService, read.authSequence));
+        (at_the_action, acc_as(chain, alice, "setActAs", args))
+    };
+    let whole = |row: &Account| psio::to_pssz(row);
+
+    // While the number stands still the primary gives the bit
+    let quiet = account_row(&mut chain, child).unwrap();
+    assert_eq!(quiet.state, 0);
+    assert_eq!(
+        acc_as(
+            &mut chain,
+            alice,
+            "setActAs",
+            psio::to_pssz(&(child, true, restless, quiet.authSequence))
+        ),
+        nothing
+    );
+    let given = account_row(&mut chain, child).unwrap();
+    assert_eq!(
+        (given.authSequence, given.state),
+        (quiet.authSequence + 1, 2)
+    );
+
+    // TAKEN BACK, though the number the primary names is the row's no more
+    let (before, answer) = raced(&mut chain, false);
+    assert_eq!(answer, nothing);
+    assert_eq!(auth_seq_moved(&chain), [child]);
+    let taken = account_row(&mut chain, child).unwrap();
+    let mut expected = before.clone();
+    (expected.authSequence, expected.state) = (before.authSequence + 1, 0);
+    assert!(whole(&taken) == whole(&expected), "the bit and one number");
+
+    // NOT GIVEN where the number the primary names is the row's no more
+    let (before, answer) = raced(&mut chain, true);
+    refused_by("accounts", answer, "stale subaccount authority");
+    assert_eq!(auth_seq_moved(&chain), []);
+    let after = account_row(&mut chain, child).unwrap();
+    assert!(whole(&after) == whole(&before), "a refused call wrote");
+    assert_eq!(after.state, 0);
 }
 
 /// THE PRIMARY'S NAME IS GIVEN TO THE ACCOUNT THE SUB-ACCOUNT IS, AND GOES
