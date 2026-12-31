@@ -313,7 +313,7 @@ describe("the device's marks of published keys (`hold`, `release`, `held`, `othe
         const meanwhile = [await h.added("shop"), [...h.vault], [...h.waited], [...h.unadded]];
         await opens();
         expect([words, asked, meanwhile, await h.added("shop")]).toEqual([
-            ["failed", expect.stringMatching(/the plugins' tables could not be opened/)],
+            ["failed", expect.stringMatching(/what the apps saved on this device could not be opened/)],
             words,
             [[], [], [], [unreadLine(words[1])]],
             [PUBLISH_APP_KEY_METHOD],

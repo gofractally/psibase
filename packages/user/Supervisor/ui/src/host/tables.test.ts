@@ -473,7 +473,8 @@ describe("IndexedDB binary tables", () => {
 
     // AN OPEN THAT IS HELD UP: the database is at an older version, and another connection to it has not closed yet. A
     // browser says `blocked` to such an open and goes on waiting; it ends the open only when that connection closes.
-    // THE WORDS SAY WHAT IS KNOWN THEN (not closed YET: whether it will close is not) AND WHAT A PERSON CAN DO.
+    // THE WORDS SAY WHAT IS KNOWN THEN (still open elsewhere in this browser: where is not known, nor whether it will
+    // close) AND WHAT A PERSON CAN DO, both steps in their order. They name the thing as a person knows it.
     // On the tests' fake of IndexedDB (idb-fake.ts `holdUp`, `connections`).
     it("an open that is held up fails in words that say what is known and what to do, at once, for its call and for one that comes while it is held up, with no second open; the connection that arrives later is closed, and the next call opens the database anew", async () => {
         const { backend, fake } = device();
@@ -504,7 +505,7 @@ describe("IndexedDB binary tables", () => {
         await turns();
         const arrived = [fake.version(HOST_TABLES_DB), fake.connections(HOST_TABLES_DB), opens.mock.calls.length];
         const after = await t.put([[bytes(1), bytes(2)]]).then(() => t.get(bytes(1))).catch((e: Error) => e.message);
-        const words = "the plugins' tables could not be opened: they are open in another tab that has not closed them yet (close the other tabs, or try again)";
+        const words = "what the apps saved on this device could not be opened: it is still open elsewhere in this browser, usually in another tab (close the other tabs, then try again)";
         expect([heldUp, arrived, after, opens.mock.calls.length, fake.connections(HOST_TABLES_DB)]).toEqual([
             [[words, words], 1, 1, 1], [2, 0, 1], bytes(2), 2, 1,
         ]);
