@@ -360,28 +360,33 @@ export const signedOutHere = async (account: string): Promise<void> => {
 };
 
 /**
- * THE DOCK'S SIGN-OUT AS `account`, AS THE FRAME'S PAGE DOES IT ITSELF where its worker failed (frame.ts): what the
- * worker's `ks/left` takes away from this place's storage for that sign-out. The account is signed out of this place
- * (`signedOutHere`); AND THE DOCK'S GRANTS KEPT HERE THAT CARRY A VAULT SECRET GO, WHOEVER'S (enter/kept.ts
- * `dropSecretGrants`: records of the same kind as the account's own grant, deleted unopened), where this is not the
- * vault's own storage, which keeps no grant. The account's own first: Supervisor goes on with its sign-out at the
- * page's answer, and that may take the page away before both are done.
+ * THE DOCK'S SIGN-OUT AS `account`: what it takes away from this place's storage, and what it asks of the node. THE
+ * ONE ROAD OF BOTH WHO DO IT: the frame's worker (`ks/left` for the dock, with the account), and the frame's page
+ * itself where its worker failed (frame.ts). The account is signed out of this place (`signedOutHere`); AND THE
+ * DOCK'S GRANTS KEPT HERE THAT CARRY A VAULT SECRET GO, WHOEVER'S (enter/kept.ts `dropSecretGrants`: records of the
+ * same kind as the account's own grant, deleted unopened). NOT WHERE THIS IS THE VAULT'S OWN STORAGE, which keeps no
+ * grant: no grant is looked at there for what it carries. The account's own first: Supervisor goes on with its
+ * sign-out at the answer, and that may take the page away before both are done.
  *
- * EACH IS TRIED WHATEVER BECAME OF THE OTHER, and it fails with the first failure once both were tried.
+ * EACH IS TRIED WHATEVER BECAME OF THE OTHER, and it fails with the first failure once both were tried. Else it
+ * answers HOW MANY GRANTS WENT FOR THE VAULT SECRET THEY CARRY: the account's own grant went with its sign-out,
+ * before them, and is not counted.
  *
- * AND THE NODE IS ASKED TO END WHAT IS IN TRANSIT AT THIS HOST, as the worker's `ks/left` asks it (`endInTransit`):
- * asked first and not waited for, so this ends once the store's two parts have, whatever the node answers and
- * whether it answers.
+ * AND THE NODE IS ASKED TO END WHAT IS IN TRANSIT AT THIS HOST, as at the sign-in page's sign-out (transit.ts
+ * `endInTransit`, the one request both make): a signed sign-in that waits with the node for an app is handed to no
+ * arriving frame once the node has answered it (`ks/arrived`; gofractally/psibase#3641). Every app's and every
+ * account's: the node cannot tell whose a value is. ASKED BEFORE ANYTHING IS TAKEN AWAY, AND NOT WAITED FOR: a store
+ * that fails leaves the node asked, this ends once the store's two parts have, and it ends the same whatever the
+ * node answers and whether it answers.
  */
-export const leftDockHere = async (account: string): Promise<void> => {
+export const leftDockHere = async (account: string): Promise<number> => {
     void endInTransit();
     const failures: unknown[] = [];
-    const tried = (step: () => Promise<unknown>) => step().catch((e: unknown) => void failures.push(e));
+    const tried = <T>(step: () => Promise<T>) => step().catch((e: unknown) => void failures.push(e));
     await tried(() => signedOutHere(account));
-    await tried(async () => {
-        if (!(await store.seesOwnPage())) await dropSecretGrants(DOCK_APP);
-    });
+    const dropped = await tried(async () => ((await store.seesOwnPage()) ? 0 : dropSecretGrants(DOCK_APP)));
     if (failures.length) throw failures[0];
+    return dropped ?? 0;
 };
 
 /**
@@ -1073,24 +1078,22 @@ export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Prom
             // The app's own "Log out" under its pages: what is kept there that carries the vault secret goes (enter/kept.ts).
             const app = appOf(request.app);
             dropRunner();
-            const dropped = direct ? 0 : await dropSecretGrants(app);
             // THE PERSON SIGNED OUT OF THE DOCK as `account`: nobody gets back in as it from this browser without its
-            // passkey. Its signing key kept here goes, and every grant kept here for it, and its vault here is locked
-            // (`signedOutHere`). Another account's are not touched, and another app's "Log out" forgets nothing: it
-            // leaves that app, not the person.
-            if (request.account === undefined || app !== DOCK_APP) return { dropped };
+            // passkey. Its signing key kept here goes, and every grant kept here for it, and its vault here is
+            // locked; the dock's grants that carry the vault secret go as at its Log out that names nobody; and the
+            // node is asked to end what is in transit at this host, before any of that (`leftDockHere`, THE ONE ROAD
+            // OF THIS SIGN-OUT: the frame's page takes it too, where this worker failed). Another account's key and
+            // vault are not touched, and another app's "Log out" forgets nothing: it leaves that app, not the person.
+            // (Under an app's pages, what no longer stands went before this, as before every request: `dropFallen`
+            // above. A store that fails there ends the request before this road is taken.)
             // (AN ACCOUNT'S NAME, by the one shared rule for one: shared-ui account-form.ts. Not an app's, which was
             // asked here: an account's name may begin with a digit, and such an account's key was never forgotten.)
-            if (!isAccountName(request.account)) throw new VaultError("invalid-input", "the account is not an account's name");
-            // AND WHAT IS IN TRANSIT AT THIS HOST ENDS, as at the sign-in page's sign-out (transit.ts `endInTransit`,
-            // the one request both make): a signed sign-in that waits with the node for an app is handed to no
-            // arriving frame once the node has answered it (`ks/arrived`; gofractally/psibase#3641). Every app's and
-            // every account's: the node cannot tell whose a value is. ASKED NOW AND NOT WAITED FOR: the answer to
-            // this sign-out waits for this place's store and for nothing on the network, and it is the same
-            // whatever the node answers.
-            void endInTransit();
-            await signedOutHere(request.account);
-            return { dropped, forgot: request.account };
+            const account = request.account;
+            if (app === DOCK_APP && account !== undefined && isAccountName(account)) return { dropped: await leftDockHere(account), forgot: account };
+            const dropped = direct ? 0 : await dropSecretGrants(app);
+            if (account === undefined || app !== DOCK_APP) return { dropped };
+            // (The dock's Log out that names what is no account's name: done as one that names nobody, and refused.)
+            throw new VaultError("invalid-input", "the account is not an account's name");
         }
         case "ks/entered": {
             if (direct) return { believed: false, partition: false };

@@ -102,6 +102,8 @@ let transit: Map<string, string>;
 let silent: boolean;
 /** Of each request to end the host's session: whether the browser was asked to let it outlive the document that made it (`keepalive`). */
 let outlives: boolean[];
+/** Run as the node is asked to end the host's session, before it answers: a test reads there what the storage holds at that moment. */
+let atEndSession: () => void;
 
 /** Everything that follows runs in `place`: its window and its databases are the ones found. */
 const at = (place: Place): Place => {
@@ -141,11 +143,13 @@ beforeEach(() => {
     transit = new Map();
     silent = false;
     outlives = [];
+    atEndSession = () => undefined;
     failing = [];
     jar = fakeJar();
     vi.stubGlobal("document", jar.document());
     vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
         asked.push(`${init?.method ?? "GET"} ${url}`);
+        if (url === "/common/end-session" && init?.method === "POST") atEndSession();
         if (offline) throw new TypeError("Failed to fetch");
         if (url === "/common/chainid") return new Response(JSON.stringify(bytesToHex(node)));
         if (url === "/common/end-session" && init?.method === "POST") {
@@ -274,6 +278,17 @@ const SIGN_OUTS = [
 ] as const;
 /** What each of the two asks of the node for itself, once: to end the host's session, which ends what is in transit at the host (transit.ts `endInTransit`). */
 const ENDS_SESSION = ["POST /common/end-session"];
+/** The dock's sign-out as the frame's page does it itself where its worker failed (frame.ts): the account's epoch is raised, then the passkey operations' script takes the road the worker takes (keystore.ts `leftDockHere`). */
+const dockSignOutByPage = (told: Place) => {
+    at(told);
+    told.epoch.raiseEpoch(ACCOUNT);
+    return told.keystore.leftDockHere(ACCOUNT);
+};
+/** The dock's sign-out on each of its two roads, with what it is answered where nothing fails and `dropped` grants went for the vault secret they carry. */
+const DOCK_ROADS = [
+    ["the worker's (`ks/left`)", dockSignOut, (dropped: number): unknown => ({ dropped, forgot: ACCOUNT })],
+    ["the page's own, its worker having failed (`leftDockHere`)", dockSignOutByPage, (dropped: number): unknown => dropped],
+] as const;
 
 describe("STORAGE SHARED (the vault's frames see the vault's own storage): the frame that is told of a sign-out LOCKS THE ACCOUNT'S VAULT, at once", () => {
     /**
@@ -545,18 +560,6 @@ describe("EITHER SIGN-OUT ENDS WHAT IS IN TRANSIT AT THE VAULT'S HOST (transit.t
         });
     }
 
-    /** The dock's sign-out as the frame's page does it itself where its worker failed (frame.ts): the account's epoch is raised, then the passkey operations' script takes away what the worker would (keystore.ts `leftDockHere`). */
-    const dockSignOutByPage = (told: Place) => {
-        at(told);
-        told.epoch.raiseEpoch(ACCOUNT);
-        return told.keystore.leftDockHere(ACCOUNT);
-    };
-    /** The dock's sign-out on each of its two roads, with what it is answered where nothing fails. */
-    const DOCK_ROADS = [
-        ["the worker's (`ks/left`)", dockSignOut, { dropped: 0, forgot: ACCOUNT }],
-        ["the page's own, its worker having failed (`leftDockHere`)", dockSignOutByPage, undefined],
-    ] as const;
-
     for (const [road, out, said] of DOCK_ROADS) {
         it(`THE DOCK'S SIGN-OUT DOES NOT WAIT FOR THE NODE, on ${road}: the node takes the request and does not answer it, and the sign-out is answered all the same, as where the node answers. The request is made to outlive the frame that made it`, async () => {
             const own = await open("own");
@@ -566,7 +569,87 @@ describe("EITHER SIGN-OUT ENDS WHAT IS IN TRANSIT AT THE VAULT'S HOST (transit.t
             asked = [];
             let ended: unknown = "not answered";
             void out(told).then((answer) => (ended = answer));
-            await vi.waitFor(() => expect({ ended, asked, outlives }).toEqual({ ended: said, asked: ENDS_SESSION, outlives: [true] }));
+            await vi.waitFor(() => expect({ ended, asked, outlives }).toEqual({ ended: said(0), asked: ENDS_SESSION, outlives: [true] }));
+        });
+    }
+});
+
+describe("THE DOCK'S SIGN-OUT AS AN ACCOUNT IS ONE ROAD (keystore.ts `leftDockHere`), whether the frame's worker takes it (`ks/left`) or the frame's page itself, its worker having failed: the node is asked before anything is taken away, the account's own and the dock's grants that carry a vault secret are each tried whatever became of the other, and no grant is looked at for what it carries where the storage is the vault's own", () => {
+    const KEY = { op: "delete", id: "key:" } as const;
+    /** Where the store fails as another account's grant is taken out: `bob`'s, by the id a grant is kept under (enter/kept.ts). */
+    const BOBS_GRANT = { op: "delete", id: `grant:${bytesToHex(CHAIN)}:bob` } as const;
+    /**
+     * A GRANT FOR THE DOCK, kept in `place` for `account` by the code a frame of the vault's keeps one with (enter/
+     * kept.ts), at the account's present epoch and made now, so that it stands; `secret`: it carries a vault secret
+     * (made up here).
+     */
+    const dockGrant = (place: Place, account: string, secret: boolean) =>
+        at(place).grants.keepGrant({
+            chainId: CHAIN,
+            account,
+            app: DOCK_APP,
+            epoch: place.epoch.presentEpoch(account),
+            time: Math.floor(Date.now() / 1000),
+            partitionSecret: new Uint8Array(32).fill(1),
+            signingKey: signingKey(PASSKEY, account),
+            serviceSecret: new Uint8Array(32).fill(2),
+            settingsKey: new Uint8Array(32).fill(3),
+            ...(secret ? { portable: new Uint8Array(32).fill(4) } : {}),
+            imported: {},
+            erasable: {},
+        });
+    /** What `place`'s storage holds: how many signing keys, and the accounts whose grants. */
+    const holds = (place: Place) => {
+        const ids = [...rows(place).keys()];
+        return {
+            keys: ids.filter((id) => id.startsWith("key:")).length,
+            grants: ids
+                .filter((id) => id.startsWith("grant:"))
+                .map((id) => id.slice(id.lastIndexOf(":") + 1))
+                .sort(),
+        };
+    };
+    /**
+     * A FRAME OF THE VAULT'S UNDER THE DOCK'S PAGES, in storage of its own (`apart`) or in the vault's own. Its storage
+     * keeps the account's signing key (it signed in there with its passkey) and three grants for the dock: THE
+     * ACCOUNT'S OWN and BOB'S, which each carry a vault secret, and CAROL'S, which carries none. The dock's sign-out as
+     * the account is told to it by `out` WHILE THE STORE FAILS at `where`. What the sign-out ended with (its answer, or
+     * the failure's words), what the storage holds after it, what was asked of the node, and WHAT THE STORAGE HELD AS
+     * THE NODE WAS ASKED.
+     */
+    const leftDock = async (out: (told: Place) => Promise<unknown>, apart: boolean, where: readonly Failing[] = []) => {
+        const frame = apart ? await open("frame") : await open("frame", (await open("own")).kept);
+        await signIn(frame, PASSKEY);
+        await dockGrant(frame, ACCOUNT, true);
+        await dockGrant(frame, "bob", true);
+        await dockGrant(frame, "carol", false);
+        expect(holds(frame), "before the sign-out").toEqual({ keys: 1, grants: [ACCOUNT, "bob", "carol"] });
+        let asThe: unknown = "the node was not asked";
+        atEndSession = () => (asThe = { keys: holds(frame).keys, bobs: holds(frame).grants.includes("bob") });
+        failing = [...where];
+        asked = [];
+        const ended = await out(frame).catch((e: unknown) => (e instanceof Error ? e.message : String(e)));
+        failing = [];
+        return { ended, ...holds(frame), asked, nodeWasAskedWith: asThe };
+    };
+    /** What the storage held of the account's key and of Bob's grant where the node was asked before anything was taken away. */
+    const NOTHING_TAKEN_YET = { keys: 1, bobs: true };
+
+    for (const [road, out, said] of DOCK_ROADS) {
+        it(`IN STORAGE KEPT APART, on ${road}: the node is asked while the account's key and another account's grant are still here; then the key is gone, the account's own grant is gone, AND SO IS ANOTHER ACCOUNT'S GRANT THAT CARRIES A VAULT SECRET, which is the one grant counted; a grant that carries none stays`, async () => {
+            expect(await leftDock(out, true)).toEqual({ ended: said(1), keys: 0, grants: ["carol"], asked: ENDS_SESSION, nodeWasAskedWith: NOTHING_TAKEN_YET });
+        });
+
+        it(`IN THE VAULT'S OWN STORAGE, on ${road}: no grant is looked at for what it carries. The account's key and its own grant are gone, ANOTHER ACCOUNT'S GRANT THAT CARRIES A VAULT SECRET IS THERE AFTERWARDS, and none is counted`, async () => {
+            expect(await leftDock(out, false)).toEqual({ ended: said(0), keys: 0, grants: ["bob", "carol"], asked: ENDS_SESSION, nodeWasAskedWith: NOTHING_TAKEN_YET });
+        });
+
+        it(`IN STORAGE KEPT APART, THE STORE FAILS WHERE ANOTHER ACCOUNT'S GRANT IS TAKEN OUT, on ${road}: the node is asked and the account's key and its own grant are gone all the same, and the sign-out fails with that failure`, async () => {
+            expect(await leftDock(out, true, [BOBS_GRANT])).toEqual({ ended: storeFailed(BOBS_GRANT), keys: 0, grants: ["bob", "carol"], asked: ENDS_SESSION, nodeWasAskedWith: NOTHING_TAKEN_YET });
+        });
+
+        it(`IN STORAGE KEPT APART, THE STORE FAILS WHERE THE ACCOUNT'S KEY IS TAKEN OUT, on ${road}: the node is asked and another account's grant that carries a vault secret is gone all the same, and the sign-out fails with that failure`, async () => {
+            expect(await leftDock(out, true, [KEY])).toEqual({ ended: storeFailed(KEY), keys: 1, grants: ["carol"], asked: ENDS_SESSION, nodeWasAskedWith: NOTHING_TAKEN_YET });
         });
     }
 });

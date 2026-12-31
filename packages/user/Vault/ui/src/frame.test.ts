@@ -773,7 +773,7 @@ describe("NO REQUEST IS LEFT WITHOUT AN ANSWER where the worker fails or the pas
             let ended = false;
             vi.doMock("/passkey-ops.js", async () => {
                 await import("./passkey/ops-entry");
-                const left = (globalThis as unknown as { vaultPasskeyOps: { leftDockHere: (account: string) => Promise<void> } }).vaultPasskeyOps;
+                const left = (globalThis as unknown as { vaultPasskeyOps: { leftDockHere: (account: string) => Promise<number> } }).vaultPasskeyOps;
                 const own = left.leftDockHere;
                 left.leftDockHere = (account) => own(account).finally(() => void (ended = true));
                 return {};
