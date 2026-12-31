@@ -253,7 +253,12 @@ impl Module {
 }
 
 /// What psicl says of a vault module that is not its own: both numbers,
-/// and what to do.
+/// and what to do. "Is not run" in these words: nothing is asked of it,
+/// its `alloc` and `call` are not run. WHAT DOES RUN OF A MODULE BEFORE IT
+/// IS REFUSED ([`Wasm::of`]): its start function, if it has one, as it is
+/// instantiated, and `form`, by which it says its number. A module has no
+/// import (one that has is refused before it is instantiated), so that
+/// code can only compute.
 fn other_module(path: &std::path::Path, said: Option<u32>) -> String {
     let said = said.map_or("none".to_string(), |form| form.to_string());
     format!(
@@ -1664,8 +1669,10 @@ impl VaultClient {
             }
         }
         // WHY, where it is the module: the process says it to nobody (nothing of a terminal is its output), so
-        // the module is looked at here as the process looks at it, and what refuses it is said. Nothing is
-        // asked of a module loaded for this.
+        // the module is looked at here as the process looks at it, and what refuses it is said. WHAT RUNS OF
+        // THE MODULE IN THIS LOOK is what runs of it in the process before it is refused (`Wasm::of`): its
+        // start function, if it has one, and `form`. A module has no import, so that code can only compute.
+        // Its `alloc` and `call` are not run: nothing is asked of a module loaded for this.
         if let Err(why) = Wasm::load() {
             bail!("the vault process did not start: {why:#}");
         }
@@ -3762,8 +3769,10 @@ pub(crate) mod tests {
     /// THE VAULT'S MODULE AS THE BUILD MAKES IT IS THIS psicl's, AND IS RUN: its export `form` answers
     /// `psibase_vault::FORM`, the one constant the module and psicl are both built with, and it is loaded.
     /// (What comes of a module that says another number, or none, is shown on the program itself:
-    /// `tests/vault_module.rs`.) Run where `PSICL_VAULT_WASM` names the module; without it the test says so
-    /// and shows nothing.
+    /// `tests/vault_module.rs`.) WHERE `PSICL_VAULT_WASM` IS NOT SET THIS TEST DOES NOT RUN: it says so and
+    /// shows nothing, as its two neighbours do. The build's test entry for the terminal sets it (ctest
+    /// `rs-test-terminal`, rust/CMakeLists.txt: the module the build's `rust` step made), so there this test
+    /// also turns red on a module the build left stale, where that module is not of this psicl's number.
     /// FAULT CAUGHT (planted, seen to fail here, then removed): the module's export answering another number
     /// than the constant.
     #[test]
