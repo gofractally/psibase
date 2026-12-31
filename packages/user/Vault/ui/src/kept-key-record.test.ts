@@ -261,6 +261,31 @@ describe("A RECORD THAT SAYS ITSELF THAT IT IS NO KEY is removed as it is read, 
         rows.set(id, { id, ...(await sealedAs(await originKey(), V1, id, textForm(keyOf("k1")))) });
         expect({ said: await signed("k1", { bob: 3 }), kept: rows.has(id) }).toEqual({ said: { answered: { signature: signatureOf("k1") } }, kept: false });
     });
+
+    /** `other` is done, whole, WHILE THE NEXT RECORD IS BEING OPENED: the browser's opening waits for it, and then answers as it does. */
+    const whileOpening = (other: () => Promise<unknown>) => {
+        const open = crypto.subtle.decrypt.bind(crypto.subtle);
+        vi.spyOn(crypto.subtle, "decrypt").mockImplementationOnce(async (...handed) => {
+            await other();
+            return open(...handed);
+        });
+    };
+
+    it("REMOVED ONLY WHERE IT IS STILL THE ONE THAT DID NOT OPEN: the same key is kept under the id (`keepGivenKey`) while the record in the form the label `v1` names is being opened. This `ks/sign` is answered as where no key is kept, by the record it read; the record that was kept meanwhile is the very row afterwards, and the next `ks/sign` signs", async () => {
+        rows.set(id, { id, ...(await sealedAs(await originKey(), V1, id, textForm(keyOf("k1")))) });
+        let written: unknown;
+        whileOpening(async () => {
+            await keystore.keepGivenKey(pemOf(keyOf("k1")));
+            written = rows.get(id);
+        });
+        expect({ said: await signed("k1"), same: written !== undefined && rows.get(id) === written, after: await signed("k1") }).toEqual({ said: NO_KEY, same: true, after: { answered: { signature: signatureOf("k1") } } });
+    });
+
+    it("AND WHERE NOTHING IS UNDER THE ID ANY MORE (the record was removed while it was being opened): answered as where no key is kept, and nothing is thrown", async () => {
+        rows.set(id, { id, ...(await sealedAs(await originKey(), V1, id, textForm(keyOf("k1")))) });
+        whileOpening(() => store.deleteRecord(id));
+        expect({ said: await signed("k1"), kept: rows.has(id) }).toEqual({ said: NO_KEY, kept: false });
+    });
 });
 
 describe("A RECORD THAT OPENS AND READS, OF A CURVE THIS BUILD DOES NOT KNOW (the number 3), STAYS IN THE STORE, and each reader answers as where no key is kept", () => {

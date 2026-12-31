@@ -108,6 +108,8 @@ const recordId = (publicId: string) => `key:${publicId}`;
 // as a number and the secret, 32 bytes. The secret is bytes from the key to the sealing and back: at no moment is it
 // text. THE LABEL THE SEALING IS BOUND TO NAMES THIS FORM (`bound`), and there is one form: what was sealed under
 // another label does not open (`opened`).
+// WHEN THE RECORD'S FORM NEXT CHANGES, the form's number is a plain member of the record, read before `decrypt`, and a
+// record of another form stays and is answered `no-key`.
 const KeptKey = record("KeptKey", { curve: u8, secret: fixedBytes(32) }, { fixed: true });
 /** A curve as the record writes it: the numbers a carried key has for them (enter/transport.ts). */
 const CURVE_NUMBER: Record<Curve, number> = { k1: 1, r1: 2 };
@@ -192,7 +194,11 @@ const originKey = async (): Promise<CryptoKey> => {
  * - THE RECORD SAYS ITSELF THAT IT IS NO KEY (the browser refuses to open it, or the format's reader refuses its plain
  *   data). IT IS REMOVED AT THAT MOMENT: a record that can never be read would otherwise stand in the way of every
  *   signature for its key, and what brings the key back is what brings back one that was never kept (the account's
- *   passkey, the key file).
+ *   passkey, the key file). REMOVED ONLY WHERE IT IS STILL THE ONE THAT DID NOT OPEN: the opening waits for the
+ *   browser, so the removal reads the record under the id again, in its own transaction (store.ts `changeRecord`),
+ *   and takes it out where its sealing is the one that was read (`sameNonce`). One that was written under the id
+ *   meanwhile is another record and stays. THE CALL IS ANSWERED BY THE RECORD IT READ all the same (nothing): the
+ *   opening reads no record a second time, and the next call finds the one that is there.
  * - THE RECORD OPENS AND READS, AND NAMES A CURVE THIS BUILD DOES NOT KNOW: IT STAYS IN THE STORE. A record that
  *   another build of the vault wrote is not this build's to remove.
  *
@@ -202,7 +208,7 @@ const originKey = async (): Promise<CryptoKey> => {
 const opened = async (kept: Kept): Promise<PrivateKey | undefined> => {
     const key = kept.key ?? (await originKey());
     const held = await unseal(key, kept);
-    if (held === "not-a-key") await store.deleteRecord(kept.id);
+    if (held === "not-a-key") await store.changeRecord<Kept>(kept.id, (now) => (now && sameNonce(now.iv, kept.iv) ? { remove: true } : undefined));
     return typeof held === "string" ? undefined : held;
 };
 
