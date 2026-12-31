@@ -761,13 +761,17 @@ await step('eraseHostKept(), as "Erase what this browser kept" calls it, while a
     await hostKeptPage(other);
     const rowsBefore = await other.evaluate(
         ([tables, version, rows]) =>
-            new Promise((resolve) => {
+            new Promise((resolve, reject) => {
                 // (THE STEP IS A COPY of the host's, src/host/storage-keys.ts `upgradeHostTables` (the store made where it lacks, emptied below version 2): it runs inside the page, where only text and values reach.)
                 const open = indexedDB.open(tables, version);
                 open.onupgradeneeded = (event) => (!open.result.objectStoreNames.contains(rows) ? open.result.createObjectStore(rows) : event.oldVersion < 2 ? open.transaction.objectStore(rows).clear() : undefined);
+                // (AN OPEN THAT IS REFUSED OR HELD UP ENDS THE STEP IN WORDS: with neither of these two the step waited without a word.)
+                open.onerror = () => reject(new Error(`the tables' database could not be opened for the count of its rows: ${open.error?.name}: ${open.error?.message}`));
+                open.onblocked = () => reject(new Error("the open of the tables' database for the count of its rows is held up: another connection to it, at an older version, has not closed"));
                 open.onsuccess = () => {
                     const count = open.result.transaction(rows).objectStore(rows).count();
                     count.onsuccess = () => (open.result.close(), resolve(count.result));
+                    count.onerror = () => (open.result.close(), reject(new Error(`the rows of the tables' database could not be counted: ${count.error?.name}: ${count.error?.message}`)));
                 };
             }),
         [HOST_TABLES_DB, HOST_TABLES_VERSION, HOST_TABLES_ROWS],

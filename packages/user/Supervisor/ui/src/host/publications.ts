@@ -141,7 +141,21 @@ export const markBytes = (mark: Mark) => {
     const at = BigInt(mark.at);
     return PublicationMark.encodeChecked(mark.what === "same" ? { type: "same", value: { kind: mark.kind, at } } : { type: mark.what, value: at });
 };
-/** The mark in what the table kept; undefined: nothing was kept, or what was kept is no mark. */
+/**
+ * The mark in what the table kept; undefined: nothing was kept, or what was kept is no mark.
+ * A RECORD THAT IS THERE AND DOES NOT DECODE IS NO MARK, the same as no record: decided here, for every reader of a
+ * mark. Only the host writes these rows, so such a record is one a later build wrote in a form this build does not
+ * know (a kind of mark it has not, or a known kind with more in it: `rejectUnknown`), read by a tab that still
+ * runs this build; or damage.
+ * WHAT FOLLOWS WHERE THAT RECORD IS A REMOVAL OF A FORM THIS BUILD DOES NOT KNOW: this build does not hold the
+ * app's key back. `app_publish` queues the app's row and it rides the app's next transaction, the dock's panel does
+ * not list the app as removed, and the mark this build then writes for the app takes the record's place.
+ * THE OTHER CHOICE, such a record taken as a mark that could not be read (`markAt`), would keep the removal: and
+ * it would leave the record in the way of the app's row, and of every transaction of the app's page that has one
+ * queued (each would be given nothing), until something wrote over the record.
+ * So a build that changes how a removal is kept must go on writing it in a form the builds before it read as one,
+ * for as long as one of them may still run.
+ */
 const readMark = (kept: Uint8Array | null): Mark | undefined => {
     if (!kept) return undefined;
     try {
@@ -234,10 +248,24 @@ const WRITTEN: ReadonlyMap<bigint, string> = new Map([
 /** What was added to one transaction: the actions, and which rows they are for. */
 export type Suffix = { actions: Action[]; /** The account's older key roots ride (`set`). */ roots?: boolean; account: boolean; app?: string; /** The app whose page's transaction carries them. */ carrier: string };
 const NOTHING: Suffix = { actions: [], account: false, carrier: "" };
+/**
+ * A READ OF ONE OF THE DEVICE'S MARKS FAILED: the store's failure, with the store's words as its message. Made where
+ * a mark is read (`markAt`) and nowhere else, so that whoever catches a failure can tell this one from any other,
+ * wherever in a call it came.
+ */
+class MarkUnread extends Error {}
 
 export class Publications<Page = unknown> {
     /** An app's row that is to ride that app's next transaction, and of which kind. */
     private readonly pending = new Map<string, PublishKind>();
+    /**
+     * THE APPS WHOSE WISH IS KEPT (`pending`) THOUGH IT HAS NOT MET ITS MARK: `app_publish` could not read a mark
+     * and failed (`asked`), with no wish of the app's queued before it. Whoever reads the app's mark next has the
+     * wish meet it: `suffix` at the app's next transaction, or `asked` when the plugin asks again.
+     * NEVER AN APP WHOSE WISH WAS QUEUED BEFORE THE ASK FAILED: that wish has met its mark, and `asked` says what it
+     * would lose if it were taken for one that has not.
+     */
+    private readonly unmet = new Set<string>();
     /** The kind each app last asked to have published on this device, whatever became of it: the kind an ask is answered with (./key-ask.ts). */
     private readonly declared = new Map<string, PublishKind>();
     /**
@@ -291,12 +319,22 @@ export class Publications<Page = unknown> {
         return this.setMarkAt(markKey(app), mark);
     }
     /**
-     * REJECTS WHERE THE READ FAILS, in the store's words: A MARK THAT COULD NOT BE READ IS NOT "NO MARK" (the row may
-     * be one the person removed). So `asked` fails as its call's failure and queues nothing, and `suffix`, which reads
-     * its marks at its start, adds nothing and says nothing.
+     * REJECTS WHERE THE READ FAILS (the store did not answer the read), in the store's words: A MARK WHOSE READ
+     * FAILED IS NOT "NO MARK" (the row may be one the person removed). So `asked` fails as its call's failure,
+     * keeping the wish (a wish queued before stays as it was; with none queued, this one is kept for the next read
+     * of the app's mark: `unmet`), and `suffix` adds nothing and says nothing, whichever of its reads of a mark it
+     * was. THE FAILURE IS KNOWN AS A MARK'S READ (`MarkUnread`): every read of a mark for a publication is made here.
+     * THAT IS SAID OF A READ THAT FAILS, AND OF NO OTHER MARK THAT COULD NOT BE MADE OUT: a record that the store
+     * answered and that does not decode IS no mark (`readMark`, which says what follows).
      */
     private async markAt(key: Uint8Array): Promise<Mark | undefined> {
-        return markOf(await this.deps.tables.get(HOST_OWN_APP, MARKS_TABLE, key), this.deps.now());
+        let kept: Uint8Array | null;
+        try {
+            kept = await this.deps.tables.get(HOST_OWN_APP, MARKS_TABLE, key);
+        } catch (e) {
+            throw new MarkUnread(String((e as Error)?.message ?? e));
+        }
+        return markOf(kept, this.deps.now());
     }
     private async setMarkAt(key: Uint8Array, mark: Mark | undefined): Promise<void> {
         try {
@@ -414,7 +452,7 @@ export class Publications<Page = unknown> {
         if (app === KEY_ROOTS_APP || accountNumber(app) === undefined) return "untold";
         let mark: Mark | undefined;
         try {
-            mark = markOf(await this.deps.tables.get(HOST_OWN_APP, MARKS_TABLE, markKey(app)), this.deps.now());
+            mark = await this.mark(app);
         } catch {
             return "untold";
         }
@@ -427,12 +465,47 @@ export class Publications<Page = unknown> {
     /**
      * `app_publish(kind)` of `app`'s own plugin: queues the app's row and answers what is true NOW. Never sends.
      * (The broker decided who may ask and that `kind` is one of the two.)
-     * REJECTS, in the store's words, where the device's mark for the app could not be read: nothing is queued then.
+     * REJECTS, in the store's words, where a mark of the device's could not be read: the app's own, read first, or
+     * one the call reads later (the account's, or the app's again, before what the directory holds is marked).
+     * WHERE NO WISH OF THE APP'S WAS QUEUED BEFORE THAT ASK, THE
+     * WISH IS KEPT THEN (`unmet`), whichever read it was: the app's plugin asks once, at its start, and with the wish
+     * dropped its row rode no transaction until its next start. Nothing is published by keeping it: `suffix` reads
+     * the app's mark at the start of every transaction that has a queued row, and adds no row where a mark is there
+     * or where it cannot be read. The wish
+     * MEETS ITS MARK where that read is made, and is then what a wish is that `asked` met with that mark: dropped
+     * where the person removed the key, where the row holds another passkey's key and where it holds this device's
+     * own; queued and not added where two transactions running were refused with it, while that mark lasts; and
+     * with no mark, queued for the app's next transaction, before which the directory and the vault are asked.
+     * A WISH THAT WAS QUEUED BEFORE THE FAILED ASK STAYS WHAT IT WAS: queued, of the kind it was queued with, and not
+     * in `unmet`. It has met its mark, and a read that failed says nothing new of it. Taken for a kept wish, it would
+     * be dropped where a queued one is left: by a transaction that reads the person's removal (its row would then
+     * not ride once the person lets the app publish again), and by the plugin's next ask that reads no mark, which
+     * goes on as a first ask does: answered NO_VAULT with nothing queued where the vault does not say its keys, and
+     * PENDING with nothing queued while its row rides a transaction, which may yet not apply.
+     * (A wish that is itself a kept one, asked again and failing again, is kept again.)
      */
     async asked(app: string, kind: PublishKind): Promise<PublishAnswer> {
         if (accountNumber(app) !== undefined) this.declared.set(app, kind);
         if (!this.deps.user || !this.deps.appKeys || app === KEY_ROOTS_APP || accountNumber(app) === undefined) return NO_VAULT;
+        // (Asked BEFORE the call: `answered` drops a kept wish where it reads the app's mark, and may fail after that.)
+        const queued = this.pending.has(app) && !this.unmet.has(app);
+        try {
+            return await this.answered(app, kind);
+        } catch (e) {
+            if (e instanceof MarkUnread && !queued) {
+                this.pending.set(app, kind);
+                this.unmet.add(app);
+            }
+            throw e;
+        }
+    }
+    /** What `asked` answers. Rejects as `asked` does, and keeps nothing for it: that is `asked`'s. */
+    private async answered(app: string, kind: PublishKind): Promise<PublishAnswer> {
         const mark = await this.mark(app);
+        // (READ: a wish KEPT before this (`unmet`) meets its mark here, as any wish does in what follows: it is dropped,
+        // and this ask goes on as a first ask does. A wish that was queued before an ask failed is not in `unmet`:
+        // it stays queued through this line.)
+        if (this.unmet.delete(app)) this.pending.delete(app);
         if (mark?.what === "same") return mark.kind === kind ? PUBLISHED : OTHER_KIND;
         if (mark?.what === "other") return OTHER_PASSKEY;
         // THE PERSON REMOVED IT: nothing is queued, and what was queued before is dropped.
@@ -464,11 +537,18 @@ export class Publications<Page = unknown> {
      * A PUBLICATION THAT WAS DUE AND DOES NOT RIDE IS SAID (`waits`, once for a reason), never passed over in
      * silence; and it is due again with the next transaction.
      *
-     * THE ONE CASE IN WHICH A TRANSACTION ADDS NOTHING WITHOUT A WORD: one of the device's marks, read at the start,
-     * COULD NOT BE READ. Whether a publication was due is not known then (the rows may be published long since, or
-     * the app's key one the person removed), so neither "one waits" nor "one rides" is said, and what was said
-     * before stays said. The store's words go to the log. (A mark that is read again later in the call and fails
-     * THEN is a failure like any other: said `failed`.)
+     * WHERE NOTHING IS ADDED AND NOTHING IS SAID, THOUGH A ROW MAY HAVE BEEN DUE:
+     * - ONE OF THE DEVICE'S MARKS COULD NOT BE READ, at the start of the call or where one is read again later in
+     *   it (`MarkUnread`). Whether a publication was due is not known then (the rows may be published long since,
+     *   or the app's key one the person removed), so neither "one waits" nor "one rides" is said, and what was said
+     *   before stays said. The store's words go to the log. That silence is chosen.
+     * - THE VAULT SAID ITS KEYS, AND WHAT A ROW NEEDS IS NOT AMONG THEM: the app's key of the kind asked for, the
+     *   account's first-contact key, or the older roots (for those see `noRootsUntil`). A key of another length
+     *   than its kind has is no key (./app-keys.ts `ownKeysOf`: its member is then absent, with nothing said of
+     *   why). No action is made for that row, and the call returns with nothing said of it. Older than the first
+     *   case, and no choice made for it: "never passed over in silence", above, does not hold there.
+     * (A row left off BY RULE is not said either: where a publication is refused (`allowed`), on the one
+     * transaction after a chain's refusal, while a mark holds the row, and while it rides another transaction.)
      */
     async suffix(app: string, count: number, allowed: boolean, page?: Page): Promise<Suffix> {
         try {
@@ -476,24 +556,27 @@ export class Publications<Page = unknown> {
             // (A network with no key directory: nothing is read, no vault is asked, nothing is added.)
             if (this.noDirectory) return NOTHING;
             const kind = this.pending.get(app);
-            const marks = await Promise.all([
+            // (THE ONE TRANSACTION AFTER A CHAIN'S REFUSAL IS THIS ONE, whether or not its marks can be read: asked
+            // before any is read, so that a transaction given nothing for an unread mark uses the skip up too, and
+            // the row is carried again by the one after. Asked of all three, so that one transaction is the one
+            // that follows for each.)
+            const [accountSkipped, appSkipped, rootsSkipped] = [this.skipped(accountFailedKey(app)), this.skipped(markKey(app)), this.skipped(rootsFailedKey(app))];
+            // (One of them that cannot be read: `MarkUnread`, caught below.)
+            const [accountKnown, accountFailed, appMark, rootsKnown, rootsFailed] = await Promise.all([
                 this.mark(ACCOUNT_MARK),
                 this.markAt(accountFailedKey(app)),
                 kind === undefined ? undefined : this.mark(app),
                 this.markAt(ROOTS_MARK_KEY),
                 this.markAt(rootsFailedKey(app)),
-            ]).catch((e: unknown) => {
-                // (ONE OF THEM COULD NOT BE READ: nothing is added, and NOTHING IS SAID; the store's words go to the log.)
-                this.deps.log?.(`publication: nothing added (a mark could not be read: ${String((e as Error)?.message ?? e)})`);
-                return undefined;
-            });
-            if (!marks) return NOTHING;
-            const [accountKnown, accountFailed, appMark, rootsKnown, rootsFailed] = marks;
+            ]);
+            // (A KEPT WISH (`unmet`: no wish was queued when its ask failed) MEETS ITS MARK HERE, as `asked` says:
+            // dropped at any mark but `failed`; at `failed` and at none it stays queued, and `wantKey` below decides
+            // as for any. A WISH THAT WAS QUEUED BEFORE AN ASK FAILED IS NOT IN `unmet` AND IS NOT DROPPED HERE,
+            // whatever the mark: it is not added while the mark is there, and rides once the person lifts a removal.)
+            if (this.unmet.delete(app) && appMark !== undefined && appMark.what !== "failed") this.pending.delete(app);
             // (Not for a row that rides another transaction of this moment; not on the one transaction after a
-            // chain's refusal of one that carried it; not for the account's row where THIS app's transactions were
-            // refused twice running with it, within the day.)
-            // (Asked of both, so that one transaction is the one that follows for both.)
-            const [accountSkipped, appSkipped, rootsSkipped] = [this.skipped(accountFailedKey(app)), this.skipped(markKey(app)), this.skipped(rootsFailedKey(app))];
+            // chain's refusal of one that carried it (`skipped`, asked above); not for the account's row where THIS
+            // app's transactions were refused twice running with it, within the day.)
             // THE OLDER ROOTS: wanted while this device does not know them published (`same`), or another passkey's
             // (`other`), or refused twice running with this app's transactions; and while the vault has not said
             // that it makes none.
@@ -550,7 +633,11 @@ export class Publications<Page = unknown> {
             this.say("", app, page);
             return { actions: riding, ...(roots2 ? { roots: true } : {}), account: account2, ...(key2 ? { app } : {}), carrier: app };
         } catch (e) {
-            this.deps.log?.(`publication: nothing added (${String((e as Error)?.message ?? e)})`);
+            const words = String((e as Error)?.message ?? e);
+            // (A MARK COULD NOT BE READ, wherever in the call: nothing is added, and NOTHING IS SAID; the store's
+            // words go to the log.)
+            if (e instanceof MarkUnread) return this.deps.log?.(`publication: nothing added (a mark could not be read: ${words})`), NOTHING;
+            this.deps.log?.(`publication: nothing added (${words})`);
             this.say(WAITS.failed, app, page);
             return NOTHING;
         }

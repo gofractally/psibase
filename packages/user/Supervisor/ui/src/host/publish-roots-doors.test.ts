@@ -12,11 +12,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { recordRequest } from "../auth-record";
 import type { AppKeyRequest, AppKeySaid } from "./app-keys";
 import { fakeIndexedDb, fakeKeyRange } from "./idb-fake";
-import { ACCOUNT_MARK, MARKS_TABLE, OTHER_PASSKEY, PENDING, Publications, REMOVED, ROOTS_MARK_KEY, accountFailedKey, markBytes, markKey, removedMark, rootsFailedKey } from "./publications";
+import { ACCOUNT_MARK, MARKS_TABLE, MAX_ACTIONS, OTHER_PASSKEY, PENDING, PUBLISHED, type PublishKind, Publications, REMOVED, ROOTS_MARK_KEY, accountFailedKey, markBytes, markKey, removedMark, rootsFailedKey } from "./publications";
 import { rootsDoors } from "./publish-roots-doors";
 import { HOST_OWN_APP, HOST_TABLES_DB, HOST_TABLES_ROWS } from "./storage-keys";
 import { MAX_PAGE, type TableStore, createTableStore, indexedDbBackend } from "./tables";
-import { KEY_PLAIN, PUBLISH_APP_KEY_METHOD } from "./transaction";
+import { KEY_EXTENDED, KEY_PLAIN, PUBLISH_APP_KEY_METHOD, accountNumber, packPublishAppKey } from "./transaction";
 
 type Key = { checker: string; key: string };
 const CASES = (JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../../../system/AuthSig/test/vectors/record-pql.json"), "utf8")) as { cases: { account: string; answer: string; record: { owner: Key; active: Key } | null }[] }).cases;
@@ -235,8 +235,10 @@ describe("the device's marks of published keys (`hold`, `release`, `held`, `othe
 
     // A FAILED READ OF A MARK IS NOT "NO MARK" (publications.ts `markAt`). While the device's marks cannot be read, the
     // host cannot tell an app whose key the person removed from one that was never published: `app_publish` fails as
-    // the store's own failure and queues nothing, and a transaction goes as it was, with no row added AND WITH NOTHING
-    // SAID: whether a publication was due is not known then. The store's words go to the log.
+    // the store's own failure, and a transaction goes as it was, with no row added AND WITH NOTHING SAID: whether a
+    // publication was due is not known then. The store's words go to the log. THE APP'S WISH IS KEPT all the same,
+    // and meets its mark where that is next read (publications.ts `asked`, `unmet`); a wish that was queued before
+    // the ask failed stays what it was.
     /**
      * The host's publications for alice over `tables`. The vault says its keys and roots. THE DIRECTORY HOLDS THIS
      * VAULT'S KEY for the account and its older roots, and NO ROW FOR AN APP: an app that asks is queued, and its row
@@ -244,17 +246,20 @@ describe("the device's marks of published keys (`hold`, `release`, `held`, `othe
      * did not ride ("<why> <app>"; why "": one rides now). `unadded`: the log's lines of a transaction that was given
      * nothing for a failure's sake. `added`: the methods a transaction of `app`'s page is given to carry.
      * `world`: what a test changes. `firstContact`: the key the directory holds for the account. `other`: the words
-     * in which the host's own telling of a key that is not this device's fails, where it is to fail.
+     * in which the host's own telling of a key that is not this device's fails, where it is to fail. `key`: the key
+     * the directory holds for an app, of the plain kind, where it is to hold one. `locked`: the vault does not say
+     * its keys (its word: `locked`), for as long as that is set.
      */
     const hostOver = (tables: Pick<TableStore, "get" | "apply">) => {
         const vault: string[] = [];
         const waited: string[] = [];
         const unadded: string[] = [];
-        const world: { firstContact: string; other?: string } = { firstContact: FIRST };
+        const world: { firstContact: string; other?: string; key?: string; locked?: boolean } = { firstContact: FIRST };
         const publications = new Publications({
             user: "alice",
             appKeys: async (request: AppKeyRequest): Promise<AppKeySaid> => {
                 vault.push(request.op);
+                if (world.locked) return { ok: false, code: "locked" };
                 return request.op === "ks/account-keys" ? { ok: true, value: { firstContact: bytesOf(FIRST) } }
                     : request.op === "ks/app-pub" ? { ok: true, value: { key: bytesOf(PLAIN) } }
                     : request.op === "ks/app-xpub" ? { ok: true, value: { key: bytesOf(EXTENDED) } }
@@ -264,7 +269,7 @@ describe("the device's marks of published keys (`hold`, `release`, `held`, `othe
             query: async (_service, query) =>
                 JSON.stringify(query.includes("roots(account:")
                     ? { data: { roots: { account: "alice", state: "roots", roots: { encRoot: ENC, sigRoot: SIG } } } }
-                    : { data: { keysOf: [{ account: "alice", state: "first-contact", kind: 0, key: "", firstContact: world.firstContact }] } }),
+                    : { data: { keysOf: [{ account: "alice", state: "first-contact", kind: world.key === undefined ? 0 : KEY_PLAIN, key: world.key ?? "", firstContact: world.firstContact }] } }),
             tables,
             now: () => 1_000_000,
             other: () => {
@@ -280,13 +285,13 @@ describe("the device's marks of published keys (`hold`, `release`, `held`, `othe
     /** How a call ended: its answer, or its failure's words. */
     const ended = (call: Promise<unknown>) => call.then((answer) => ["answered", answer], (e: Error) => ["failed", e.message]);
 
-    it("WHILE THE TABLES' OPEN IS HELD UP, `app_publish` fails as the store's own failure and queues nothing, nobody is asked, and a transaction carries no row and nothing is said of it (the store's words are logged); once the store opens, a removal holds as before", async () => {
+    /**
+     * A device whose HOST'S OPEN OF THE TABLES IS HELD UP: a database as version 1 had it, and a connection to it
+     * that has not closed. `h`: the host's publications over it. `words`: the store's own words for it (a read of
+     * the app's mark through another store of the device). `opens`: the other connection closes, and the store opens.
+     */
+    const heldUp = async () => {
         const d = device();
-        /** Turns of the microtask queue, which is all the fake answers on: no clock. */
-        const turns = async () => {
-            for (let i = 0; i < 100; ++i) await Promise.resolve();
-        };
-        // A database as version 1 had it, and a connection to it that has not closed: the host's open is held up.
         const old = await new Promise<IDBDatabase>((resolve, reject) => {
             const open = d.fake.idb.open(HOST_TABLES_DB, 1);
             open.onupgradeneeded = () => open.result.createObjectStore(HOST_TABLES_ROWS);
@@ -295,28 +300,93 @@ describe("the device's marks of published keys (`hold`, `release`, `held`, `othe
         });
         const letGo = d.fake.holdUp(HOST_TABLES_DB);
         const h = hostOver(d.store("alice"));
-        // (The store's own words for it: a read of the app's mark through another store of the device.)
         const words = await ended(d.store("alice").get(HOST_OWN_APP, MARKS_TABLE, markKey("shop")));
-        const heldUp = [await ended(h.publications.asked("shop", KEY_PLAIN)), await h.added("shop"), [...h.vault], [...h.waited], [...h.unadded]];
-        // The other connection closes, and the store opens. NOTHING WAS QUEUED MEANWHILE: the app's next transaction
-        // carries no row of its.
-        old.close();
-        letGo();
-        await turns();
-        const opened = await h.added("shop");
-        // THE PERSON'S REMOVE, as the door writes it, holds as before. Lifted, the app's ask queues its row, and it rides.
-        await d.doors.hold("alice", "shop");
-        const removed = [await h.publications.asked("shop", KEY_PLAIN), await h.added("shop")];
-        await d.doors.release("alice", "shop");
-        const lifted = [await h.publications.asked("shop", KEY_PLAIN), await h.added("shop")];
-        expect([words, heldUp, opened, removed, lifted]).toEqual([
-            ["failed", expect.stringMatching(/the plugins' tables could not be opened/)],
-            [words, [], [], [], [unreadLine(words[1])]],
-            [],
-            [REMOVED, []],
-            [PENDING, [PUBLISH_APP_KEY_METHOD]],
+        const opens = async () => {
+            old.close();
+            letGo();
+            // (Turns of the microtask queue, which is all the fake answers on: no clock.)
+            for (let i = 0; i < 100; ++i) await Promise.resolve();
+        };
+        return { d, h, words, opens };
+    };
+
+    it("WHILE THE TABLES' OPEN IS HELD UP, `app_publish` fails as the store's own failure and nobody is asked; a transaction then carries no row and nothing is said of it (the store's words are logged). THE WISH IS KEPT: once the store opens, the app's row rides its next transaction, with no second ask", async () => {
+        const { h, words, opens } = await heldUp();
+        const asked = await ended(h.publications.asked("shop", KEY_PLAIN));
+        const meanwhile = [await h.added("shop"), [...h.vault], [...h.waited], [...h.unadded]];
+        await opens();
+        expect([words, asked, meanwhile, await h.added("shop")]).toEqual([
+            ["failed", expect.stringMatching(/what the apps saved on this device could not be opened/)],
+            words,
+            [[], [], [], [unreadLine(words[1])]],
+            [PUBLISH_APP_KEY_METHOD],
         ]);
     });
+
+    it("THE KEPT WISH MEETS ITS MARK AT THE APP'S NEXT TRANSACTION, read then. The person removed the key once the store opened: no row rides, then and after, nor once the hold is lifted, as for an app whose ask was answered `removed`; asked again, the row is queued and rides", async () => {
+        const { d, h, words, opens } = await heldUp();
+        const asked = await ended(h.publications.asked("shop", KEY_PLAIN));
+        await opens();
+        await d.doors.hold("alice", "shop");
+        const removed = [await h.added("shop"), await h.added("shop")];
+        await d.doors.release("alice", "shop");
+        const lifted = [await h.added("shop"), await h.publications.asked("shop", KEY_PLAIN), await h.added("shop")];
+        expect([asked, removed, lifted]).toEqual([words, [[], []], [[], PENDING, [PUBLISH_APP_KEY_METHOD]]]);
+    });
+
+    // WHAT A KEPT WISH IS ONCE IT MEETS ITS MARK: what a wish is that `app_publish` met with that mark. Met at the
+    // app's next transaction or at its plugin's next ask, whichever reads the mark first. DROPPED where the person
+    // removed the key, where the row holds another passkey's key, and where it holds this device's own: once such a
+    // mark is gone, nothing rides until the app asks again. KEPT QUEUED, and not added, where two transactions
+    // running were refused with it: once that mark is gone, the row rides.
+    // (THE LAST MEMBER: its plugin's next ask does at that mark the same with a wish kept as with none. At a removal
+    // an ask drops whatever was queued, and after two refusals it queues what is asked for: those two rows hold no
+    // rule of a kept wish, and stand under a title of their own.)
+    const KINDS: [string, Uint8Array, number, boolean, boolean][] = [
+        ["removed by the person", removedMark(1_000_000), REMOVED, false, true],
+        ["another passkey's key", markBytes({ what: "other", at: 1_000_000 }), OTHER_PASSKEY, false, false],
+        ["this device's own key, published", markBytes({ what: "same", kind: KEY_PLAIN, at: 1_000_000 }), PUBLISHED, false, false],
+        ["refused twice running, not yet due again", markBytes({ what: "failed", at: 1_000_000 }), PENDING, true, true],
+    ];
+    /** What reads the app's mark while it is there, in their order: a transaction of the app's, or its plugin's ask. */
+    type Reads = ("transaction" | "ask")[];
+    type Met = [string, Reads, Uint8Array, number, boolean];
+    /**
+     * An ask that fails while the app's mark `kept` is there and cannot be read. Then the mark is read (`reads`): a
+     * transaction carries no row, and an ask answers `answer`. Then the mark is gone, and the app's row rides its
+     * next transaction or (`stays` false) does not.
+     */
+    const met = async (reads: Reads, kept: Uint8Array, answer: number, stays: boolean) => {
+        const d = device();
+        const store = d.store("alice");
+        const WORDS = "the tables of this test could not be read";
+        let unread = true;
+        const h = hostOver({ get: (...read) => (unread ? Promise.reject(new Error(WORDS)) : store.get(...read)), apply: (...write) => store.apply(...write) });
+        const row = (value: Uint8Array | null) => store.apply(HOST_OWN_APP, [{ table: MARKS_TABLE, key: markKey("shop"), value, check: false, expect: null }]);
+        // The mark is there, and cannot be read: the ask fails. Then it can.
+        await row(kept);
+        const asked = await ended(h.publications.asked("shop", KEY_PLAIN));
+        unread = false;
+        const there: unknown[] = [];
+        for (const read of reads) there.push(read === "ask" ? await h.publications.asked("shop", KEY_PLAIN) : await h.added("shop"));
+        await row(null);
+        expect([asked, there, await h.added("shop")]).toEqual([["failed", WORDS], reads.map((read) => (read === "ask" ? answer : [])), stays ? [PUBLISH_APP_KEY_METHOD] : []]);
+    };
+    it.each(KINDS.map(([mark, kept, answer, stays]): Met => [mark, ["transaction", "transaction"], kept, answer, stays]))(
+        "A WISH KEPT WHILE THE APP'S MARK COULD NOT BE READ, and the mark says: %s. Met by the app's next transaction: no row rides while the mark is there, and once it is gone what a wish met with that mark does",
+        (_mark, ...row) => met(...row),
+    );
+    // MET BY ITS PLUGIN'S NEXT ASK, the wish is dropped by that ask where the mark says another passkey's key or this
+    // device's own. NO TRANSACTION COMES BETWEEN THE ASK AND THE MARK'S GOING: one would read the mark too and drop
+    // the wish itself, and what the ask left of the wish would not show.
+    it.each(KINDS.filter(([, , , , alike]) => !alike).map(([mark, kept, answer, stays]): Met => [mark, ["ask"], kept, answer, stays]))(
+        "A WISH KEPT WHILE THE APP'S MARK COULD NOT BE READ, and the mark says: %s. Met by its plugin's next ask, WHICH DROPS IT: the ask is answered as one at that mark is, and once the mark is gone no row rides, though no transaction read the mark",
+        (_mark, ...row) => met(...row),
+    );
+    it.each(KINDS.filter(([, , , , alike]) => alike).map(([mark, kept, answer, stays]): Met => [mark, ["ask", "transaction"], kept, answer, stays]))(
+        "AN ASK THAT FAILED WHILE THE APP'S MARK COULD NOT BE READ, and the mark says: %s. THEN ITS PLUGIN'S NEXT ASK READS THE MARK AND DOES WHAT AN ASK DOES AT THAT MARK, WISH KEPT OR NOT: removed, it is answered so and no row rides, then or once the hold is lifted; refused twice, it is answered PENDING, and the row is not added while the mark lasts and rides once it is gone",
+        (_mark, ...row) => met(...row),
+    );
 
     it("A MARK THAT IS THERE AND CANNOT BE READ: the row of an app the person removed after it was queued does not ride and nothing is said of it, `app_publish` fails in the store's words, and nobody is asked, ALSO WHERE ONLY THE APP'S MARK CANNOT BE READ; read again, the removal holds; and a refusal of the chain's is still taken while the marks cannot be read", async () => {
         const d = device();
@@ -357,29 +427,209 @@ describe("the device's marks of published keys (`hold`, `release`, `held`, `othe
         ]);
     });
 
-    it("THE SILENCE IS OF THAT ONE CASE: another failure of a transaction's publication is said (`failed`), once; with that said, a transaction whose marks cannot be read says nothing, and the next one that carries a row says that one rides", async () => {
+    // A WISH THAT WAS ALREADY QUEUED WHEN AN ASK FAILED IS NOT A KEPT ONE (publications.ts `asked`). It met its mark
+    // when it was queued, and the failed ask changes nothing of it: it stays queued, of the kind it was queued with,
+    // and what drops a kept wish where its mark is next read does not drop it.
+    /**
+     * `hostOver` a device's store whose reads of the marks `marks.unread` names fail in `words`. `askFails`: the app's
+     * plugin asks for `kind` WHILE NO MARK CAN BE READ, and how that call ended; after it every mark can be read.
+     */
+    const overUnread = () => {
+        const d = device();
+        const store = d.store("alice");
+        const words = "the tables of this test could not be read";
+        const marks: { unread: (key: Uint8Array) => boolean } = { unread: () => false };
+        const h = hostOver({ get: (...read) => (marks.unread(read[2]) ? Promise.reject(new Error(words)) : store.get(...read)), apply: (...write) => store.apply(...write) });
+        const askFails = async (kind: PublishKind = KEY_PLAIN) => {
+            marks.unread = () => true;
+            const how = await ended(h.publications.asked("shop", kind));
+            marks.unread = () => false;
+            return how;
+        };
+        return { d, h, words, marks, askFails };
+    };
+
+    it("A WISH QUEUED BEFORE THE PERSON'S REMOVE, AND AN ASK THAT FAILS WHILE THE KEY IS HELD: the wish stays queued. A transaction that reads the removal carries no row; ONCE THE PERSON LETS THE APP PUBLISH AGAIN, ITS NEXT TRANSACTION CARRIES THE ROW, with no ask between", async () => {
+        const { d, h, words, askFails } = overUnread();
+        const queued = await h.publications.asked("shop", KEY_PLAIN);
+        await d.doors.hold("alice", "shop");
+        const failed = await askFails();
+        const held = await h.added("shop");
+        // ("Publish again": the hold is lifted, and that press queues nothing.)
+        await d.doors.release("alice", "shop");
+        expect([queued, failed, held, await h.added("shop")]).toEqual([PENDING, ["failed", words], [], [PUBLISH_APP_KEY_METHOD]]);
+    });
+
+    it("A WISH QUEUED BEFORE AN ASK FAILED, AND A VAULT THAT THEN DOES NOT SAY ITS KEYS: the next ask is answered PENDING from the list, with no vault asked, and the wish is still queued: the app's next transaction, with the vault saying its keys again, carries the row", async () => {
+        const { h, words, askFails } = overUnread();
+        const queued = await h.publications.asked("shop", KEY_PLAIN);
+        const failed = await askFails();
+        h.world.locked = true;
+        h.vault.length = 0;
+        const asked = [await h.publications.asked("shop", KEY_PLAIN), [...h.vault]];
+        h.world.locked = false;
+        expect([queued, failed, asked, await h.added("shop")]).toEqual([PENDING, ["failed", words], [PENDING, []], [PUBLISH_APP_KEY_METHOD]]);
+    });
+
+    it("A ROW THAT RIDES A TRANSACTION, AND AN ASK THAT FAILS MEANWHILE: the wish stays queued. The next ask is answered PENDING; THAT TRANSACTION DOES NOT APPLY, AND THE APP'S NEXT TRANSACTION CARRIES THE ROW AGAIN", async () => {
+        const { h, words, askFails } = overUnread();
+        const queued = await h.publications.asked("shop", KEY_PLAIN);
+        const carried = await h.publications.suffix("shop", 1, true);
+        const failed = await askFails();
+        const asked = await h.publications.asked("shop", KEY_PLAIN);
+        // (No refusal of the chain's: nothing is left off the transaction that follows.)
+        await h.publications.failed(carried, "host: not sent");
+        expect([queued, carried.actions.map((action) => action.method), failed, asked, await h.added("shop")]).toEqual([PENDING, [PUBLISH_APP_KEY_METHOD], ["failed", words], PENDING, [PUBLISH_APP_KEY_METHOD]]);
+    });
+
+    it("A WISH QUEUED OF ONE KIND, AND AN ASK FOR THE OTHER KIND THAT FAILS: the app's next transaction carries THE KEY OF THE KIND THAT WAS QUEUED, as that kind", async () => {
+        const { h, words, askFails } = overUnread();
+        const queued = await h.publications.asked("shop", KEY_PLAIN);
+        const failed = await askFails(KEY_EXTENDED);
+        // (The action's own bytes: the app, the kind and the key, as the host packs them.)
+        const carried = (await h.publications.suffix("shop", 1, true)).actions.map((action) => hexOf(action.data));
+        expect([queued, failed, carried]).toEqual([PENDING, ["failed", words], [hexOf(packPublishAppKey(accountNumber("shop")!, KEY_PLAIN, bytesOf(PLAIN)))]]);
+    });
+
+    it("A KEPT WISH IS NOT A QUEUED ONE: asked again while the app's own mark can be read and the account's, read after it, cannot, THE ASK FAILS AND THE WISH IS KEPT AGAIN: the app's row rides its next transaction, with no third ask", async () => {
+        const { h, words, marks, askFails } = overUnread();
+        // No mark can be read: the ask fails, and the wish is kept (none was queued).
+        const first = await askFails();
+        // The app's mark is read (there is none), and the wish meets it. The account's, read later in the call, fails.
+        marks.unread = (key) => String(key) === String(markKey(ACCOUNT_MARK));
+        const second = await ended(h.publications.asked("shop", KEY_PLAIN));
+        marks.unread = () => false;
+        expect([first, second, await h.added("shop")]).toEqual([["failed", words], ["failed", words], [PUBLISH_APP_KEY_METHOD]]);
+    });
+
+    it("THE SILENCE IS OF AN UNREAD MARK, NOT OF EVERY FAILURE: with another reason said before it (no room), a transaction whose marks cannot be read says nothing, neither `failed` nor that one waits or rides; another failure of a transaction's publication is said (`failed`), once; and the next transaction that carries a row says that one rides", async () => {
         const d = device();
         const store = d.store("alice");
         const WORDS = "the tables of this test could not be read";
         let unread = false;
         const h = hostOver({ get: (...read) => (unread ? Promise.reject(new Error(WORDS)) : store.get(...read)), apply: (...write) => store.apply(...write) });
-        // A FAILURE THAT IS NO MARK'S READ: the directory holds for the account a key this vault does not make, and
-        // the host's own telling of that fails. (A vault that does not answer is not such a failure: it is said in
-        // the vault's own word.)
+        // A REASON THAT IS NOT `failed`, SAID FIRST: a transaction that has no room for another action.
+        const full = [(await h.publications.suffix("shop", MAX_ACTIONS, true)).actions, [...h.waited]];
+        // THEN THE MARKS CANNOT BE READ: nothing is said, neither that one waits nor that one rides. (A reason is
+        // said once and not again while it stands: said as `failed` here, it would be another than the one said
+        // before, and would be said. After `failed` it could not be told from silence.)
+        unread = true;
+        const silent = [await h.added("shop"), [...h.waited], [...h.unadded]];
+        // A FAILURE THAT IS NO MARK'S READ IS SAID, once: the directory holds for the account a key this vault does
+        // not make, and the host's own telling of that fails. (A vault that does not answer is not such a failure:
+        // it is said in the vault's own word.)
+        unread = false;
         h.world.firstContact = hexOf(another(FIRST));
         h.world.other = "the host could not tell it";
-        const failed = [await h.added("shop"), [...h.waited], [...h.unadded], await h.added("shop"), [...h.waited]];
-        // THEN THE MARKS CANNOT BE READ: nothing is said, neither that one waits nor that one rides.
-        unread = true;
-        const silent = [await h.added("shop"), [...h.waited]];
-        // READ AGAIN, the app asks and its row rides. THAT is said, once: what was said before had been left as it was.
-        unread = false;
+        const failed = [await h.added("shop"), [...h.waited], h.unadded.slice(1), await h.added("shop"), [...h.waited]];
+        // The app asks and its row rides. THAT is said, once.
         const rides = [await h.publications.asked("shop", KEY_PLAIN), await h.added("shop"), [...h.waited], await h.added("shop"), [...h.waited]];
-        expect([failed, silent, rides]).toEqual([
-            [[], ["failed shop"], ["publication: nothing added (the host could not tell it)"], [], ["failed shop"]],
-            [[], ["failed shop"]],
-            [PENDING, [PUBLISH_APP_KEY_METHOD], ["failed shop", " shop"], [], ["failed shop", " shop"]],
+        expect([full, silent, failed, rides]).toEqual([
+            [[], ["no-room shop"]],
+            [[], ["no-room shop"], [unreadLine(WORDS)]],
+            [[], ["no-room shop", "failed shop"], ["publication: nothing added (the host could not tell it)"], [], ["no-room shop", "failed shop"]],
+            [PENDING, [PUBLISH_APP_KEY_METHOD], ["no-room shop", "failed shop", " shop"], [], ["no-room shop", "failed shop", " shop"]],
         ]);
+    });
+
+    // `app_publish` READS A MARK LATER IN ITS CALL TOO, once the directory has answered: the account's, and then the
+    // app's again, each before what the directory holds is marked. A READ THAT FAILS THERE KEEPS THE WISH as one that
+    // fails at the start does, and the wish meets its mark at the next asking.
+    const ONE_UNREAD = "one read of the tables of this test failed";
+    /**
+     * `hostOver` a device's store, of which ONE READ FAILS in `ONE_UNREAD`: the `nth` read of the mark kept under
+     * `key` (the key's text). `written`: every row the host wrote, as "<the key's text> <the mark's bytes>".
+     */
+    const oneUnread = (key: string, nth: number) => {
+        const store = device().store("alice");
+        const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
+        const written: string[] = [];
+        let reads = 0;
+        const h = hostOver({
+            get: (...read) => (text(read[2]) === key && ++reads === nth ? Promise.reject(new Error(ONE_UNREAD)) : store.get(...read)),
+            apply: (...write) => (written.push(...write[1].map((row) => `${text(row.key)} ${row.value ? hexOf(row.value) : "none"}`)), store.apply(...write)),
+        });
+        return { ...h, written };
+    };
+    // (The marks the host writes here: the row holds this device's key. The account's, the app's, the older roots'.)
+    const ACCOUNT_SAME = `row: ${hexOf(markBytes({ what: "same", kind: 0, at: 1_000_000 }))}`;
+    const APP_SAME = `row:shop ${hexOf(markBytes({ what: "same", kind: KEY_PLAIN, at: 1_000_000 }))}`;
+    const ROOTS_SAME = `older-roots ${hexOf(markBytes({ what: "same", kind: 0, at: 1_000_000 }))}`;
+    type Later = [string, string, string | undefined, string, number, boolean, string[], unknown, string[]];
+    /**
+     * An ask whose `nth` read of the mark under `unread` fails, the directory holding `key` for the app (none: no
+     * row): how it ended, and the marks written before that (`marked`). Then the app's next transaction or (`asks`)
+     * its plugin's next ask: what it carried or answered (`answer`), and the marks it wrote (`then`).
+     */
+    const later = async (key: string | undefined, unread: string, nth: number, asks: boolean, marked: string[], answer: unknown, then: string[]) => {
+        const h = oneUnread(unread, nth);
+        h.world.key = key;
+        const failed = [await ended(h.publications.asked("shop", KEY_PLAIN)), [...h.written]];
+        h.written.length = 0;
+        const next = [asks ? await h.publications.asked("shop", KEY_PLAIN) : await h.added("shop"), [...h.written]];
+        expect([failed, next]).toEqual([[["failed", ONE_UNREAD], marked], [answer, then]]);
+    };
+    it.each([
+        // THE ACCOUNT'S MARK, the first the call reads after the app's: nothing was marked before it. The directory
+        // has no row for the app: the kept wish's row rides.
+        ["the account's, before anything is marked", "the app's next transaction", undefined, "row:", 1, false, [], [PUBLISH_APP_KEY_METHOD], [ACCOUNT_SAME, ROOTS_SAME]],
+        // THE APP'S MARK, READ AGAIN (its first read, at the start, found none): the account's was marked before it.
+        // The directory holds this device's key for the app: the kept wish's row is marked as that, and none rides.
+        ["the app's, read again once the account's is marked", "the app's next transaction", PLAIN, "row:shop", 2, false, [ACCOUNT_SAME], [], [ACCOUNT_SAME, APP_SAME, ROOTS_SAME]],
+    ] as Later[])(
+        "`app_publish` WHOSE LATER READ OF A MARK FAILS (%s) fails in the store's words AND KEEPS THE WISH: %s has it meet its mark, and the app's row is marked or rides ONCE",
+        (_road, _by, ...row) => later(...row),
+    );
+    // ITS PLUGIN'S NEXT ASK, on the same two roads. An ask queues or marks the app's row with no wish kept too, so
+    // these rows do not show that the wish was kept. What they hold: THE KEPT WISH IS NOT ANSWERED FROM THE LIST
+    // (PENDING, with nothing read). It meets its mark at that ask, which goes on to the directory as a first ask does.
+    it.each([
+        ["the account's, before anything is marked", "its plugin's next ask", undefined, "row:", 1, true, [], PENDING, [ACCOUNT_SAME]],
+        ["the app's, read again once the account's is marked", "its plugin's next ask", PLAIN, "row:shop", 2, true, [ACCOUNT_SAME], PUBLISHED, [ACCOUNT_SAME, APP_SAME]],
+    ] as Later[])(
+        "`app_publish` WHOSE LATER READ OF A MARK FAILS (%s) fails in the store's words; %s IS ANSWERED AS A FIRST ASK IS, NOT FROM THE LIST: what the directory holds is read and marked, and the answer is PENDING where it has no row for the app and PUBLISHED where it holds this device's key",
+        (_road, _by, ...row) => later(...row),
+    );
+
+    it("`app_publish` THAT FAILS LATER IN ITS CALL FOR ANOTHER REASON THAN A MARK'S READ keeps no wish, as before: the app's next transaction carries no row of its", async () => {
+        const d = device();
+        const h = hostOver(d.store("alice"));
+        // (The directory holds for the account a key this vault does not make, and the host's own telling of that fails.)
+        h.world.firstContact = hexOf(another(FIRST));
+        h.world.other = "the host could not tell it";
+        expect([await ended(h.publications.asked("shop", KEY_PLAIN)), await h.added("shop")]).toEqual([["failed", "the host could not tell it"], []]);
+    });
+
+    // A MARK IS READ AGAIN LATER IN A TRANSACTION'S CALL: the account's, once the directory has answered, before
+    // what the directory holds is marked. A read that fails THERE is the same case as one that fails at the start.
+    it.each([
+        ["this vault's own key", FIRST],
+        ["a key this vault does not make", hexOf(another(FIRST))],
+    ])("A MARK THAT IS READ AT THE START AND CANNOT BE READ LATER IN THE CALL (the directory holds %s for the account): nothing is added and NOTHING IS SAID, and the store's words are logged as a mark's", async (_holds, firstContact) => {
+        const d = device();
+        const store = d.store("alice");
+        const WORDS = "the tables of this test could not be read";
+        // (The account's mark: read at the start, and its SECOND read fails.)
+        let reads = 0;
+        const h = hostOver({ get: (...read) => (String(read[2]) === String(markKey(ACCOUNT_MARK)) && ++reads === 2 ? Promise.reject(new Error(WORDS)) : store.get(...read)), apply: (...write) => store.apply(...write) });
+        h.world.firstContact = firstContact;
+        expect([await h.added("shop"), reads, h.waited, h.unadded]).toEqual([[], 2, [], [unreadLine(WORDS)]]);
+    });
+
+    it("THE ONE TRANSACTION AFTER A CHAIN'S REFUSAL GOES WITHOUT THE ROW ALSO WHERE ITS MARKS CANNOT BE READ: that one is the transaction that follows, and the row is carried again by the one after it", async () => {
+        const d = device();
+        const store = d.store("alice");
+        let unread = false;
+        const h = hostOver({ get: (...read) => (unread ? Promise.reject(new Error("the tables of this test could not be read")) : store.get(...read)), apply: (...write) => store.apply(...write) });
+        // The app's row is queued and rides, and THE CHAIN REFUSES THAT TRANSACTION.
+        const queued = await h.publications.asked("shop", KEY_PLAIN);
+        const carried = await h.publications.suffix("shop", 1, true);
+        await h.publications.failed(carried, "chain: the transaction was refused");
+        // The transaction that follows: no mark can be read, and it is given nothing. THE ONE AFTER: read, and the row rides.
+        unread = true;
+        const follows = await h.added("shop");
+        unread = false;
+        expect([queued, carried.actions.map((action) => action.method), follows, await h.added("shop")]).toEqual([PENDING, [PUBLISH_APP_KEY_METHOD], [], [PUBLISH_APP_KEY_METHOD]]);
     });
 
     it("a list is ONE PAGE over the keys of apps' marks: no other row of the table is read for it, and of more marks than a page has, the most a page has and one row more; A NAMED APP'S MARK IS READ BY ITS KEY, one row, past the page as inside it", async () => {

@@ -329,15 +329,24 @@ export const indexedDbBackend = (chain: string, user: string, idb: IDBFactory = 
             // are answered by this same refusal: an open of their own would
             // only wait behind this one, without a word). SO A CALL IS
             // REFUSED THAT A MOMENT'S WAIT WOULD HAVE ANSWERED, where the
-            // other connection is on its way to closing: the words say what
-            // is known (not closed YET), and what a person can do. THE
-            // CONNECTION THAT ARRIVES when the other one closes IS CLOSED
-            // AT ONCE (below): nobody waits for it any more. The step has
-            // run by then, and THE NEXT TABLE CALL OPENS THE DATABASE ANEW.
+            // other connection is on its way to closing. THE WORDS MAY BE
+            // READ BY A PERSON (a table call's failure is handed on in its
+            // words), so they name what the tables are to a person, and
+            // say what is known and no more: still open ELSEWHERE IN THIS
+            // BROWSER. That is usually another tab; a frame or a worker of
+            // this same tab that still runs the older host holds a
+            // connection too, and `blocked` does not say which. And what a
+            // person can do, BOTH STEPS IN THEIR ORDER: closing the other
+            // tabs answers no call, and nothing tells the page that the
+            // open went through.
+            // THE CONNECTION THAT ARRIVES when the other one closes IS
+            // CLOSED AT ONCE (below): nobody waits for it any more. The
+            // step has run by then, and THE NEXT TABLE CALL OPENS THE
+            // DATABASE ANEW.
             let refused = false;
             request.onblocked = () => {
                 refused = true;
-                reject(new Error("the plugins' tables could not be opened: they are open in another tab that has not closed them yet (close the other tabs, or try again)"));
+                reject(new Error("what the apps saved on this device could not be opened: it is still open elsewhere in this browser, usually in another tab (close the other tabs, then try again)"));
             };
             request.onsuccess = () => {
                 const made = request.result;
