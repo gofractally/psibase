@@ -113,6 +113,23 @@
 //! sentence stands in place of the build's, and the dependency stays
 //! where the build writes it.
 //!
+//! `[[install]]`: an install step, an action the app's account sends each
+//! time the app is installed, after its code is set. The table is written
+//! once for each step, at most [`MOST_STEPS`] times, and the steps are
+//! done in the order written. `method` names the action. `service` is the
+//! account it is sent to, the app's own where the key is left out.
+//! `arguments` is a table of the action's arguments by name, where it has
+//! any: a text, a whole number, yes or no, and lists and tables of those,
+//! at most [`MOST_NESTING`] one inside another. A number with a fraction
+//! and a date are refused there: such an argument is said as a text. A
+//! step is at most [`MOST_STEP_BYTES`] bytes as `psibase.json` says it.
+//! The sender is the app's account in every step and no key names
+//! another, so an app with no account has no step. A step is done again
+//! at the next install: it is written so that doing it twice changes
+//! nothing. The reader takes `service` and `method` as texts that are not
+//! empty; that one names an account and the other a method is held where
+//! `psibase.json` is read for a deploy, by the chain's own rules.
+//!
 //! A key or table that is not known is refused, never passed over.
 //! Nothing here is about tests: an app has tests when its folder has the
 //! file `tests/web.ts`, and a `tests` table or key is refused like any
@@ -159,7 +176,7 @@ use alloc::vec::Vec;
 use core::fmt;
 use core::ops::Range;
 use files::Files;
-use toml_edit::{ImDocument, Item, TableLike};
+use toml_edit::{ImDocument, Item, TableLike, Value};
 
 /// The description's file name, in the project's folder.
 pub const DESCRIPTION: &str = "app.toml";
@@ -428,6 +445,38 @@ pub struct Dependency {
     pub by_build: bool,
 }
 
+/// The most install steps an app has.
+pub const MOST_STEPS: usize = 16;
+
+/// The most bytes one install step comes to, as `psibase.json` says it.
+pub const MOST_STEP_BYTES: usize = 4096;
+
+/// The most lists and tables, one inside another, among the arguments of
+/// an install step.
+pub const MOST_NESTING: usize = 8;
+
+/// An install step: an action the app's account sends each time the app
+/// is installed. One `[[install]]` table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Step {
+    /// The account the action is sent to.
+    pub service: String,
+    pub method: String,
+    /// The action's arguments by name, in the order written.
+    pub arguments: Vec<(String, Argument)>,
+}
+
+/// A value among a step's arguments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Argument {
+    Text(String),
+    Whole(i64),
+    Bool(bool),
+    List(Vec<Argument>),
+    /// Members by name, in the order written.
+    Table(Vec<(String, Argument)>),
+}
+
 /// An app as its description and its project's files say it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct App {
@@ -452,6 +501,8 @@ pub struct App {
     pub dependencies: Vec<Dependency>,
     /// Which of [`CARRIED`] the project has.
     pub carried: Vec<String>,
+    /// Its install steps, in the order written.
+    pub install: Vec<Step>,
 }
 
 impl App {
@@ -610,6 +661,15 @@ struct Built {
 /// A table's key as it was read: the value, and its line.
 type Written<T> = Option<(T, Option<usize>)>;
 
+/// An install step as it was read: the service where it names one, the
+/// method, the arguments, and its line.
+type WrittenStep = (
+    Option<String>,
+    String,
+    Vec<(String, Argument)>,
+    Option<usize>,
+);
+
 struct Reader<'a> {
     files: &'a Files<'a>,
     /// None: there is no text to ask for.
@@ -629,7 +689,8 @@ const LIBRARY_INSTEAD: &str = "Write the handle of the library's archive, as `ps
 
 /// The tables and keys of a description, as a fault names them.
 const SAYS: &str = "account, name, [service], [query], [index.N], [validate], [nodelocal], \
-                    [plugin], [cli], [pages], [module.NAME], [lib.NAME], [dependencies]";
+                    [plugin], [cli], [pages], [module.NAME], [lib.NAME], [dependencies], \
+                    [[install]]";
 
 impl Reader<'_> {
     fn read(mut self) -> Result<App, Fault> {
@@ -644,6 +705,7 @@ impl Reader<'_> {
         let mut tables = Vec::new();
         let mut pages = None;
         let mut written = Vec::new();
+        let mut steps = Vec::new();
         for (name, item) in root.iter() {
             let line = self.line_of(root, name);
             match name {
@@ -714,6 +776,7 @@ impl Reader<'_> {
                     }
                 }
                 "dependencies" => written = self.dependencies(item, line)?,
+                "install" => steps = self.install(item, line)?,
                 other => {
                     // (what is often looked for here, and where it is)
                     let besides = match other {
@@ -783,6 +846,7 @@ impl Reader<'_> {
                 .filter(|name| self.files.exists(name))
                 .map(|name| name.to_string())
                 .collect(),
+            install: Vec::new(),
         };
         if app.account.is_none() && !app.code().is_empty() {
             return fault(None, "an app with code says which account it runs as: write account = \"...\" at the top");
@@ -807,6 +871,21 @@ impl Reader<'_> {
                     by_build: false,
                 }),
             }
+        }
+        for (service, method, arguments, line) in steps {
+            let Some(account) = &app.account else {
+                return fault(line, "an install step is sent by the app's account, and this app has none: write account = \"...\" at the top");
+            };
+            let step = Step {
+                service: service.unwrap_or_else(|| account.clone()),
+                method,
+                arguments,
+            };
+            let bytes = manifest::step_bytes(&step);
+            if bytes > MOST_STEP_BYTES {
+                return fault(line, format!("this install step comes to {bytes} bytes as psibase.json says it, and a step is at most {MOST_STEP_BYTES}"));
+            }
+            app.install.push(step);
         }
         Ok(app)
     }
@@ -1377,6 +1456,127 @@ impl Reader<'_> {
         }
         Ok(out)
     }
+
+    // ---- the install steps -------------------------------------------------
+
+    /// Each step as written: the service where it names one, the method,
+    /// the arguments, and its line.
+    fn install(&self, item: &Item, line: Option<usize>) -> Result<Vec<WrittenStep>, Fault> {
+        let Some(tables) = item.as_array_of_tables() else {
+            return fault(line, "an install step is a table of its own: write [[install]] on a line, once for each step, and its keys under it (method = \"init\")");
+        };
+        let mut out = Vec::new();
+        for table in tables.iter() {
+            let line = self.line(table.span()).or(line);
+            if out.len() == MOST_STEPS {
+                return fault(
+                    line,
+                    format!("an app has at most {MOST_STEPS} install steps, and this is one more"),
+                );
+            }
+            let mut service = None;
+            let mut method = None;
+            let mut arguments = Vec::new();
+            for (key, value) in table.iter() {
+                let line = self.line_of(table, key).or(line);
+                match key {
+                    "method" => method = Some(string(value, line, "[[install]] method")?),
+                    "service" => service = Some(string(value, line, "[[install]] service")?),
+                    "arguments" => {
+                        let Some(members) = value.as_table_like() else {
+                            return fault(line, "[[install]] arguments is a table of the action's arguments by name: arguments = { name = \"value\" }");
+                        };
+                        arguments = self.members(members, line, 0)?;
+                    }
+                    "sender" => return fault(line, "[[install]] has no key `sender`: an install step is sent by the app's account and by no other. Take the line out"),
+                    other => return fault(line, format!("[[install]] has no key `{other}`. A step's keys are: method, service, arguments")),
+                }
+            }
+            let Some(method) = method else {
+                return fault(
+                    line,
+                    "[[install]] names the action it sends: method = \"init\"",
+                );
+            };
+            out.push((service, method, arguments, line));
+        }
+        Ok(out)
+    }
+
+    /// The members of a table among a step's arguments, in the order
+    /// written. `inside`: how many lists and tables the table is inside.
+    fn members(
+        &self,
+        table: &dyn TableLike,
+        line: Option<usize>,
+        inside: usize,
+    ) -> Result<Vec<(String, Argument)>, Fault> {
+        let mut out = Vec::new();
+        for (name, item) in table.iter() {
+            let line = self.line_of(table, name).or(line);
+            let argument = match item {
+                Item::Value(value) => self.argument(name, value, line, inside)?,
+                Item::Table(members) => {
+                    may_nest(name, line, inside)?;
+                    Argument::Table(self.members(members, line, inside + 1)?)
+                }
+                Item::ArrayOfTables(tables) => {
+                    may_nest(name, line, inside + 1)?;
+                    Argument::List(
+                        tables
+                            .iter()
+                            .map(|members| {
+                                Ok(Argument::Table(self.members(members, line, inside + 2)?))
+                            })
+                            .collect::<Result<_, Fault>>()?,
+                    )
+                }
+                Item::None => continue,
+            };
+            out.push((name.to_string(), argument));
+        }
+        Ok(out)
+    }
+
+    fn argument(
+        &self,
+        name: &str,
+        value: &Value,
+        line: Option<usize>,
+        inside: usize,
+    ) -> Result<Argument, Fault> {
+        let line = self.line(value.span()).or(line);
+        Ok(match value {
+            Value::String(text) => Argument::Text(text.value().clone()),
+            Value::Integer(whole) => Argument::Whole(*whole.value()),
+            Value::Boolean(yes) => Argument::Bool(*yes.value()),
+            Value::Array(values) => {
+                may_nest(name, line, inside)?;
+                Argument::List(
+                    values
+                        .iter()
+                        .map(|value| self.argument(name, value, line, inside + 1))
+                        .collect::<Result<_, Fault>>()?,
+                )
+            }
+            Value::InlineTable(members) => {
+                may_nest(name, line, inside)?;
+                Argument::Table(self.members(members, line, inside + 1)?)
+            }
+            Value::Float(_) | Value::Datetime(_) => {
+                return fault(line, format!("[[install]] arguments: `{name}` holds a number with a fraction or a date, which a step does not say as such: write it as a text in quotes"));
+            }
+        })
+    }
+}
+
+/// A list or table of the argument `name` that is inside `inside` others
+/// is refused where that is deeper than a step's arguments go.
+fn may_nest(name: &str, line: Option<usize>, inside: usize) -> Result<(), Fault> {
+    if inside >= MOST_NESTING {
+        return fault(line, format!("[[install]] arguments: `{name}` holds lists and tables more than {MOST_NESTING} deep"));
+    }
+    Ok(())
 }
 
 /// What the build writes for every app, so that no app repeats it: the
