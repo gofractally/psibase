@@ -1456,16 +1456,36 @@ pub(crate) fn set_aside(home: &Home, name: &str) -> Result<String> {
     Ok(aside)
 }
 
+/// Whether `name` is ONE PLAIN FILE NAME: not empty, and as a path one
+/// member that is the whole of it (so no `/`, no `..`, no `.`, no root).
+fn one_plain_file_name(name: &str) -> bool {
+    let mut members = std::path::Path::new(name).components();
+    matches!(
+        (members.next(), members.next()),
+        (Some(std::path::Component::Normal(member)), None) if member == std::ffi::OsStr::new(name)
+    )
+}
+
+/// WHETHER `aside` NAMES A FILE THE KEY `name` IS PUT ASIDE AS: one plain
+/// file name, and exactly `<name>.aside-<digits>`. ONE RULE, ASKED IN
+/// BOTH PLACES: by the process before it deletes such a file
+/// ([`discard_aside`]), and by the client before it makes a path of the
+/// name a process answered ([`VaultClient::put_aside`]).
+fn put_aside_as(name: &str, aside: &str) -> bool {
+    one_plain_file_name(aside)
+        && aside
+            .strip_prefix(name)
+            .and_then(|rest| rest.strip_prefix(".aside-"))
+            .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// Deletes the file the key `name` was put aside as: ONE file, in
-/// `keys/`, whose name is exactly `<name>.aside-<digits>` and which is a
-/// file itself (not a link, not a directory). Never a key of the vault
-/// (`<name>.key`), never anything outside `keys/`.
+/// `keys/`, whose name is exactly `<name>.aside-<digits>`
+/// ([`put_aside_as`]) and which is a file itself (not a link, not a
+/// directory). Never a key of the vault (`<name>.key`), never anything
+/// outside `keys/`.
 pub(crate) fn discard_aside(home: &Home, name: &str, aside: &str) -> Result<()> {
-    let digits = aside
-        .strip_prefix(key_name(name)?)
-        .and_then(|rest| rest.strip_prefix(".aside-"))
-        .unwrap_or_default();
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+    if !put_aside_as(key_name(name)?, aside) {
         bail!("`{aside}` is not a file the key `{name}` was put aside as: nothing is deleted");
     }
     let path = home.path(format!("keys/{aside}"));
@@ -1981,6 +2001,30 @@ fn asked_over(stream: &mut (impl Read + Write), ask: &Ask) -> Result<(Answer, bo
     }
 }
 
+/// A vault process answered the putting aside of the key `key` and named,
+/// for the key's file, what no file of a key put aside is named
+/// ([`VaultClient::put_aside`]). The failure is psicl's own sentence:
+/// nothing of the answered name is in it, and it names no path, since
+/// psicl made none. Of the key's file it says what psicl knows: that it
+/// is where it was or where the process put it, and not which of the two;
+/// and it names the command that lists the keys the vault has.
+#[derive(Debug)]
+pub struct NoAsideName {
+    key: String,
+}
+
+impl std::fmt::Display for NoAsideName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the vault process answered that the key `{}` is put aside, and the file name it gave is not the name of a file put aside in the keys' folder: the key's file is where it was or where that process put it, and psicl does not know which (`psicl key list` names the keys the vault has)",
+            self.key
+        )
+    }
+}
+
+impl std::error::Error for NoAsideName {}
+
 /// The channel to the vault process. Every call is one request and its
 /// answer; nothing of a key but its public half and signatures comes back
 /// (and, to `export`, the key the user asked to take out).
@@ -2197,11 +2241,23 @@ impl VaultClient {
     /// Takes a key out of the vault's list (its file is kept, renamed).
     /// Where the file is now: in the home's `keys`, under the name the
     /// process answered. THAT NAME IS ANOTHER PROCESS'S WORDS, and a
-    /// sign-out prints where the key is: it is taken as psicl prints such
-    /// words ([`shown`]).
+    /// sign-out prints the path made of it. It is bounded as psicl prints
+    /// such words ([`shown`]), AND TAKEN ONLY WHERE IT NAMES A FILE THIS
+    /// KEY IS PUT ASIDE AS, by the rule the process itself keeps
+    /// ([`put_aside_as`]): psicl names a person only a file in the home's
+    /// `keys` folder. Of any other answer no path is made and nothing is
+    /// printed, and the hand-over fails in psicl's own words
+    /// ([`NoAsideName`]).
     pub fn put_aside(&self, name: &str) -> Result<PathBuf> {
         let answer = self.ask(Self::named("put_aside", name))?;
-        Ok(self.home.path("keys").join(shown(&answer.text)))
+        let aside = shown(&answer.text);
+        if !put_aside_as(name, &aside) {
+            return Err(NoAsideName {
+                key: name.to_string(),
+            }
+            .into());
+        }
+        Ok(self.home.path("keys").join(aside))
     }
     /// Whether a passphrase opens a key. Nothing is unlocked by asking.
     pub fn opens(&self, name: &str, passphrase: &str) -> bool {
@@ -5069,23 +5125,46 @@ pub(crate) mod tests {
     /// away file by file when the test ends, whatever the test did.
     struct Played(crate::config::Home);
     impl Played {
-        fn with(
-            tag: &str,
-            turn: impl FnOnce(&mut std::os::unix::net::UnixStream) + Send + 'static,
-        ) -> Played {
+        /// The home, made, and what listens on its socket.
+        fn listening(tag: &str) -> (Played, std::os::unix::net::UnixListener) {
             // (A short path: a socket's name is at most about a hundred bytes.)
             let dir = made(std::path::PathBuf::from(format!(
                 "/tmp/psicl-vs-{tag}-{}",
                 std::process::id()
             )));
-            let home = crate::config::Home(dir);
+            let played = Played(crate::config::Home(dir));
             let listener =
-                std::os::unix::net::UnixListener::bind(super::socket_path(&home)).unwrap();
+                std::os::unix::net::UnixListener::bind(super::socket_path(&played.0)).unwrap();
+            (played, listener)
+        }
+        fn with(
+            tag: &str,
+            turn: impl FnOnce(&mut std::os::unix::net::UnixStream) + Send + 'static,
+        ) -> Played {
+            let (played, listener) = Played::listening(tag);
             std::thread::spawn(move || {
                 let (mut stream, _) = listener.accept().unwrap();
                 turn(&mut stream);
             });
-            Played(home)
+            played
+        }
+        /// One of psicl's own number that takes a connection for each of
+        /// `answers`, in their order: it reads one request off it and
+        /// answers it so.
+        fn answering(tag: &str, answers: Vec<super::Answer>) -> Played {
+            let (played, listener) = Played::listening(tag);
+            std::thread::spawn(move || {
+                for answer in answers {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    let _ = super::read_frame(&mut stream);
+                    let answer = psio::to_pssz(&super::Answer {
+                        version: Some(super::VERSION),
+                        ..answer
+                    });
+                    let _ = super::write_frame(&mut stream, &answer);
+                }
+            });
+            played
         }
         /// What `stop` comes to against the played process.
         fn told_to_stop(&self) -> super::Stopped {
@@ -5498,14 +5577,7 @@ pub(crate) mod tests {
     /// A played process of psicl's own number that takes one request off
     /// its socket and answers it with `answer`.
     fn answers(tag: &str, answer: super::Answer) -> Played {
-        let answer = psio::to_pssz(&super::Answer {
-            version: Some(super::VERSION),
-            ..answer
-        });
-        Played::with(tag, move |stream| {
-            let _ = super::read_frame(stream);
-            let _ = super::write_frame(stream, &answer);
-        })
+        Played::answering(tag, vec![answer])
     }
     /// Text of more than one line as no vault process of psicl's writes
     /// it (a line, then what [`unfit_to_print`] begins with, a thousand
@@ -5610,25 +5682,134 @@ pub(crate) mod tests {
         );
     }
 
-    /// THE NAME OF A FILE PUT ASIDE IS ANOTHER PROCESS'S WORDS, and a
-    /// sign-out prints the path it makes: the name is taken as psicl
-    /// prints such words, and joined so to the home's `keys`.
-    /// FAULT CAUGHT: the name joined to the path as it came.
+    /// What psicl says where a vault process answered the putting aside
+    /// of the key `key` and named what no file put aside is named.
+    fn no_aside_name(key: &str) -> String {
+        format!("the vault process answered that the key `{key}` is put aside, and the file name it gave is not the name of a file put aside in the keys' folder: the key's file is where it was or where that process put it, and psicl does not know which (`psicl key list` names the keys the vault has)")
+    }
+
+    /// THE NAME A VAULT PROCESS ANSWERS FOR A FILE PUT ASIDE IS TAKEN ONLY
+    /// WHERE IT NAMES SUCH A FILE OF THAT KEY (one plain file name,
+    /// `<key>.aside-<digits>`): psicl names a person only a file in the
+    /// home's `keys` folder. A played process answers the putting aside
+    /// of alice's key with such a name, which is joined to that folder,
+    /// and with nine that are none: `../x`, `/x`, `a/b`, `..`, `.`, the
+    /// empty text, a plain name of another shape, text unfit to print,
+    /// and such a name with more digits than psicl prints of another
+    /// process's words. Last, a key whose own name is no plain file name
+    /// is answered with that name and the rest of the shape. Of each of
+    /// the ten the hand-over fails in the same words of psicl's own, with
+    /// nothing of the answer in them, and no path is made. (`HOME`
+    /// stands for the played process's home, which is another for each
+    /// answer.)
+    /// FAULTS CAUGHT: whatever is answered joined to the folder (the
+    /// ten); such a name not taken (the first); the shape not asked (the
+    /// plain name of another shape, the text unfit to print, the long
+    /// one); what is no plain file name taken for a key whose name is
+    /// none (the last); the name asked of as it came, and not as psicl
+    /// prints it (the long one).
     #[test]
-    fn the_name_of_a_file_put_aside_is_taken_as_psicl_prints_it() {
-        let (written, printed) = unfit_to_print();
-        let played = answers(
-            "aside",
-            super::Answer {
-                text: written,
-                ..super::Answer::default()
-            },
-        );
-        assert_eq!(
+    fn the_name_of_a_file_put_aside_is_taken_only_where_it_names_such_a_file() {
+        type Came = std::result::Result<String, String>;
+        let came = |(at, (key, named)): (usize, &(&str, String))| -> Came {
+            let played = answers(
+                &format!("aside-{at}"),
+                super::Answer {
+                    text: named.clone(),
+                    ..super::Answer::default()
+                },
+            );
+            let home = played.0 .0.display().to_string();
             super::VaultClient::new(&played.0)
-                .put_aside("alice")
-                .unwrap(),
-            played.0.path("keys").join(printed)
+                .put_aside(key)
+                .map(|aside| aside.display().to_string().replace(&home, "HOME"))
+                .map_err(|error| format!("{error:#}"))
+        };
+        let answered = [
+            ("alice", "alice.aside-7".to_string()),
+            ("alice", "../x".to_string()),
+            ("alice", "/x".to_string()),
+            ("alice", "a/b".to_string()),
+            ("alice", "..".to_string()),
+            ("alice", ".".to_string()),
+            ("alice", String::new()),
+            ("alice", "x".to_string()),
+            ("alice", unfit_to_print().0),
+            ("alice", format!("alice.aside-{}", "7".repeat(1200))),
+            ("../alice", "../alice.aside-7".to_string()),
+        ];
+        let mut held = vec![Ok("HOME/keys/alice.aside-7".to_string())];
+        held.resize(10, Err(no_aside_name("alice")));
+        held.push(Err(no_aside_name("../alice")));
+        assert_eq!(
+            answered.iter().enumerate().map(came).collect::<Vec<_>>(),
+            held
+        );
+    }
+
+    /// A store of a test's own for what psicl keeps for a key: one text in
+    /// this program's memory, and no file.
+    #[derive(Default)]
+    struct InMemory(std::sync::Mutex<Option<String>>);
+    impl crate::keep::Store for InMemory {
+        fn put(&self, _: &str, secret: &str) -> anyhow::Result<()> {
+            *self.0.lock().unwrap() = Some(secret.to_string());
+            Ok(())
+        }
+        fn get(&self, _: &str) -> anyhow::Result<Option<String>> {
+            Ok(self.0.lock().unwrap().clone())
+        }
+        fn remove(&self, _: &str) -> anyhow::Result<bool> {
+            Ok(self.0.lock().unwrap().take().is_some())
+        }
+        fn place(&self) -> String {
+            "a test's memory".to_string()
+        }
+        fn by_hand(&self, _: &str) -> String {
+            String::new()
+        }
+    }
+
+    /// A SIGN-OUT SAYS OF A KEY THAT WAS NOT PUT ASIDE WHAT psicl KNOWS OF
+    /// IT (`crate::keep::sign_out`, with the client and a played process
+    /// that answers that the kept passphrase opens the key, and then the
+    /// putting aside). Where the process refused, the key is said to be
+    /// in the vault still. Where it answered and named what no file put
+    /// aside is named, it may have put the key aside: the failure's own
+    /// sentence is said, and not that the key is still in the vault.
+    /// FAULT CAUGHT: that failure said as a refusal is.
+    #[test]
+    fn a_sign_out_says_of_a_key_that_was_not_put_aside_what_psicl_knows_of_it() {
+        let said = |tag: &str, aside: super::Answer| {
+            let opens = super::Answer {
+                flag: true,
+                ..super::Answer::default()
+            };
+            let played = Played::answering(tag, vec![opens, aside]);
+            let keep = crate::keep::Keep::with(
+                Some(Box::new(InMemory::default())),
+                played.0.path("passphrases"),
+            );
+            keep.keep("alice", "made-for-alice").unwrap();
+            crate::keep::sign_out(&keep, &super::VaultClient::new(&played.0), "alice")
+        };
+        let refused = super::Answer {
+            error: Some("THE PROCESS'S WORDS".to_string()),
+            ..super::Answer::default()
+        };
+        let unnamed = super::Answer {
+            text: "../x".to_string(),
+            ..super::Answer::default()
+        };
+        assert_eq!(
+            [
+                said("signout-refused", refused),
+                said("signout-unnamed", unnamed)
+            ],
+            [
+                ["the key `alice` could not be put aside (THE PROCESS'S WORDS): it is still in this terminal's vault (`psicl key list`)".to_string()],
+                [no_aside_name("alice")],
+            ]
         );
     }
 
