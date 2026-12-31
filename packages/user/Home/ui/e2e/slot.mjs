@@ -623,7 +623,7 @@ await each(`A PAGE WITH A SLOW PICTURE (answered after ${SLOW_MS} ms) is uncover
 /**
  * The tables' database of the supervisor's host (Supervisor host/storage-keys.ts `HOST_TABLES_DB`), and its one store.
  * Its version (`HOST_TABLES_VERSION`): every open below asks for it and, where the browser calls for an upgrade, does
- * what the host does (`upgradeHostTables`: from nothing the store is made, from version 1 it is emptied).
+ * what the host does (`upgradeHostTables`: the store is made where it lacks; below version 2 it is emptied).
  */
 const TABLES = "psibase-client-plugin-tables";
 const TABLES_VERSION = 2;
@@ -648,7 +648,7 @@ const keptIn = (f) =>
                 ? 0
                 : await new Promise((resolve, reject) => {
                       const open = indexedDB.open(tables, version);
-                      open.onupgradeneeded = (event) => (event.oldVersion < 1 ? open.result.createObjectStore("rows") : open.transaction.objectStore("rows").clear());
+                      open.onupgradeneeded = (event) => (!open.result.objectStoreNames.contains("rows") ? open.result.createObjectStore("rows") : event.oldVersion < 2 ? open.transaction.objectStore("rows").clear() : undefined);
                       open.onerror = () => reject(open.error);
                       open.onsuccess = () => {
                           const db = open.result;
@@ -671,8 +671,8 @@ const putIn = (f) =>
             const chain = await fetch("/common/chainid", { credentials: "same-origin" }).then((r) => r.json());
             await new Promise((resolve, reject) => {
                 const open = indexedDB.open(tables, version);
-                // (Never made: made as the host makes it, Supervisor host/storage-keys.ts `upgradeHostTables`.)
-                open.onupgradeneeded = (event) => (event.oldVersion < 1 ? open.result.createObjectStore("rows") : open.transaction.objectStore("rows").clear());
+                // (The host's step, Supervisor host/storage-keys.ts `upgradeHostTables`: the store made where it lacks, emptied below version 2.)
+                open.onupgradeneeded = (event) => (!open.result.objectStoreNames.contains("rows") ? open.result.createObjectStore("rows") : event.oldVersion < 2 ? open.transaction.objectStore("rows").clear() : undefined);
                 open.onerror = () => reject(open.error);
                 open.onsuccess = () => {
                     const db = open.result;
@@ -697,7 +697,7 @@ const holdTables = (f) =>
         ([tables, version]) =>
             new Promise((resolve, reject) => {
                 const open = indexedDB.open(tables, version);
-                open.onupgradeneeded = (event) => (event.oldVersion < 1 ? open.result.createObjectStore("rows") : open.transaction.objectStore("rows").clear());
+                open.onupgradeneeded = (event) => (!open.result.objectStoreNames.contains("rows") ? open.result.createObjectStore("rows") : event.oldVersion < 2 ? open.transaction.objectStore("rows").clear() : undefined);
                 open.onerror = () => reject(open.error);
                 open.onsuccess = () => {
                     const db = open.result;
