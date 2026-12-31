@@ -9,6 +9,7 @@ import { TestPlugin } from "@/test/test-plugin";
 import { sha256 } from "@noble/hashes/sha256";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { runInNewContext } from "node:vm";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { transactionBytes } from "@psibase/common-lib";
@@ -67,7 +68,8 @@ vi.mock("./utils", () => ({
 const hexBytes = (digits: string) => Uint8Array.from(digits.match(/../g) ?? [], (b) => parseInt(b, 16));
 const hex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 const KEY = hexBytes("3036301006072a8648ce3d020106052b8104000a0322000279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798");
-const SIGNATURE = Uint8Array.of(7, 7);
+// (A signature is 64 bytes, and the vault's frame answers it as bytes: the host takes no other.)
+const SIGNATURE = new Uint8Array(64).fill(7);
 /** The hash the account's record holds beside its key, which the check's reading of the key hashes has too. */
 const KEY_CHECKER = new Uint8Array(32).fill(0x5a);
 
@@ -166,7 +168,7 @@ describe.skipIf(!makerBuilt)("Supervisor.hostSubmit: the host makes the transact
         vi.clearAllMocks();
         localStorage.clear();
         vault.request.mockReset();
-        vault.request.mockImplementation(async () => (events.push("vault"), { ok: true, value: { signature: hex(SIGNATURE) } }));
+        vault.request.mockImplementation(async () => (events.push("vault"), { ok: true, value: { signature: SIGNATURE } }));
         // (The supervisor asks which services a plugin's names map to: answered here, "no map", so that nothing
         // leaves this process.)
         vi.stubGlobal("fetch", async () => new Response(NO_MAP, { status: 200, headers: { "Content-Type": "application/json" } }));
@@ -190,8 +192,29 @@ describe.skipIf(!makerBuilt)("Supervisor.hostSubmit: the host makes the transact
         // (The node's reply here names another id, `TRX`: nothing is read out of it for the transaction's.)
         expect(await supervisor.hostSubmit(ORIGIN, "alice", tx(actions))).toEqual({ block: 61, floor: 61, answers: undefined, id: idOf(packed) });
         expect(pushed).toEqual([packSignedTransaction(packed, [SIGNATURE])]);
-        expect(vault.request.mock.calls).toEqual([["host", "host", { op: "ks/sign", digest: hex(signsFor(packed)), publicKey: hex(KEY) }]]);
+        // (THE DIGEST AND THE KEY ARE HANDED TO THE VAULT'S FRAME AS BYTES: their hex in their place is another request.)
+        expect(vault.request.mock.calls).toEqual([["host", "host", { op: "ks/sign", digest: signsFor(packed), publicKey: KEY }]]);
         expect(transact()).toEqual([]);
+    });
+
+    it("THE VAULT'S SIGNATURE IS EXACTLY 64 BYTES, READ BY WHAT IT IS: its hex as text, a byte short, a byte more, a list of numbers and an ArrayBuffer are not understood, in one sentence, and nothing is pushed; 64 bytes cut out of a larger buffer, and 64 bytes of another window, are pushed as they are", async () => {
+        for (const signature of [hex(SIGNATURE), SIGNATURE.subarray(1), Uint8Array.of(...SIGNATURE, 7), Array.from(SIGNATURE), SIGNATURE.buffer]) {
+            const { supervisor, pushed } = supervisorOf("alice");
+            vault.request.mockImplementation(async () => ({ ok: true, value: { signature } }));
+            // THE FAULTS: a reader that makes bytes of the text; one that holds the bytes to no size.
+            expect((await failure(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")])))).message, Object.prototype.toString.call(signature)).toMatch(/^host: the vault's answer was not understood \(the signature is [^)]+\): nothing was sent\. Load the page again\.$/);
+            expect(pushed).toEqual([]);
+        }
+        // (An array made in another realm, as an answer is that the page above this frame heard: `instanceof` says no of it.)
+        const elsewhere = runInNewContext("new Uint8Array(64).fill(7)") as Uint8Array;
+        expect(elsewhere instanceof Uint8Array).toBe(false);
+        for (const signature of [Uint8Array.of(9, ...SIGNATURE, 9).subarray(1, 65), elsewhere]) {
+            const { supervisor, pushed } = supervisorOf("alice");
+            vault.request.mockImplementation(async () => ({ ok: true, value: { signature } }));
+            await supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]));
+            // THE FAULT: a reader that asks `instanceof`.
+            expect(pushed.map((signed) => signedOf(signed).proofs.map(hex))).toEqual([[hex(SIGNATURE)]]);
+        }
     });
 
     it("THE ORDER: how the account signs is read; the check answers; then the head is read, once; then the vault is asked, once; then the one push", async () => {
@@ -418,7 +441,7 @@ describe.skipIf(!makerBuilt)("Supervisor.hostSubmit: the host makes the transact
         const { supervisor, pushed, state } = supervisorOf("alice");
         vault.request.mockImplementation(async () => {
             state.user = "bob";
-            return { ok: true, value: { signature: hex(SIGNATURE) } };
+            return { ok: true, value: { signature: SIGNATURE } };
         });
         expect((await failure(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")])))).message).toBe("not-signed-in: this app is no longer entered as alice");
         expect([vault.request.mock.calls.length, pushed.length]).toEqual([1, 0]);
@@ -503,7 +526,7 @@ describe.skipIf(!makerBuilt)("Supervisor.hostSubmit: the host makes the transact
             expect(debugged.mock.calls.filter((call) => String(call[0]).includes("signed elsewhere; it is signed again")).length).toBe(1);
             expect(pushed.map((signed) => Number(taposOf(signedOf(signed).transaction).expiration))).toEqual([HEAD_SECONDS, HEAD_SECONDS + 31]);
             expect(pushed[1]).toEqual(packSignedTransaction(expected("alice", [action("tokens")], HEAD_SECONDS + 31, [OWN_CLAIM]), [SIGNATURE]));
-            expect(vault.request.mock.calls.map((call) => (call[2] as { digest: string }).digest)).toEqual(pushed.map((signed) => hex(signsFor(signedOf(signed).transaction))));
+            expect(vault.request.mock.calls.map((call) => (call[2] as { digest: Uint8Array }).digest)).toEqual(pushed.map((signed) => signsFor(signedOf(signed).transaction)));
         });
 
         it("where the chain's last could not be read, the next is above the last the refusal names", async () => {

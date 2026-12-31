@@ -514,8 +514,8 @@ describe("THE SIGN-IN PAGE'S SIGN-OUT IS UNDER WAY IN A FRAME THAT SHARES THE VA
     const signs = () =>
         inPlace(own, async () => {
             const key = signingKey();
-            return own.keystore.keyStoreOp({ op: "ks/sign", digest: DIGEST, publicKey: bytesToHex(publicSpki(key)) }, own.epoch.epochs()).then(
-                (said) => signedBy(key, hexToBytes(DIGEST), hexToBytes((said as { signature: string }).signature)),
+            return own.keystore.keyStoreOp({ op: "ks/sign", digest: hexToBytes(DIGEST), publicKey: publicSpki(key) }, own.epoch.epochs()).then(
+                (said) => signedBy(key, hexToBytes(DIGEST), (said as { signature: Uint8Array }).signature),
                 (e: unknown) => String((e as { code?: unknown }).code),
             );
         });

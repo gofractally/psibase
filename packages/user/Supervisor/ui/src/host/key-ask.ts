@@ -26,7 +26,11 @@ import type { VaultSaid } from "./seal";
 
 export type KeyAskMethod = "key_ask" | "key_answer" | "key_answer_open";
 
-/** What the vault's frame is asked (packages/user/Vault/ui/src/keystore.ts), less the account: the frame that asks says whose it is. Hex throughout. */
+/**
+ * What the door to the vault's frame is asked (packages/user/Vault/ui/src/keystore.ts), less the account: the frame
+ * that asks says whose it is. A PLUGIN'S TEXT: hex throughout, which the door turns into the bytes the vault's
+ * message carries (../vault-door.ts).
+ */
 export type KeyAskRequest =
     | { op: "ks/key-ask"; to: string; firstContact: string; app: string; nonce: string }
     | { op: "ks/key-answer"; app: string; kind: 1 | 2; ask: string }

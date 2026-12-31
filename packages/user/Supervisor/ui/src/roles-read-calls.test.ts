@@ -228,7 +228,8 @@ describe("a call of the frame's own that only asks a plugin (the dock's `roles-r
     beforeEach(() => {
         vi.clearAllMocks();
         vault.request.mockReset();
-        vault.request.mockResolvedValue({ ok: true, value: { signature: "0707" } });
+        // (A signature as the vault's frame answers one: 64 bytes.)
+        vault.request.mockResolvedValue({ ok: true, value: { signature: new Uint8Array(64).fill(7) } });
     });
     afterEach(() => vi.restoreAllMocks());
 

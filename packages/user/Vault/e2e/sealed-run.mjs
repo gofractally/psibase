@@ -74,11 +74,18 @@ window.openVault = async () => {
 };
 window.ask = (request, service = "host") => new Promise((resolve) => {
     const id = crypto.randomUUID();
-    waiting.set(id, resolve);
+    // THE MESSAGE CARRIES BYTES AS BYTES (a Uint8Array). The walk writes them as text, a module's as base64 and the
+    // rest as hex: they are turned here, and every Uint8Array of the answer is handed back to the walk as hex.
+    const asHex = (value) => value instanceof Uint8Array ? Array.from(value, (b) => b.toString(16).padStart(2, "0")).join("") : Array.isArray(value) ? value.map(asHex) : value && typeof value === "object" ? Object.fromEntries(Object.entries(value).map(([name, member]) => [name, asHex(member)])) : value;
+    waiting.set(id, (reply) => resolve(asHex(reply)));
     setTimeout(() => waiting.delete(id) && resolve({ ok: false, code: "unavailable", message: "the vault did not answer" }), 30000);
     const bytes = (text) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
+    const ofHex = (text) => Uint8Array.from(text.match(/../g) ?? [], (b) => parseInt(b, 16));
     if (typeof request.module === "string") request.module = bytes(request.module);
     if (request.libraries) request.libraries = request.libraries.map(bytes);
+    if (typeof request.hash === "string") request.hash = ofHex(request.hash);
+    if (Array.isArray(request.records)) request.records = request.records.map(ofHex);
+    if (typeof request.args === "string") request.args = ofHex(request.args);
     document.getElementById("vault").contentWindow.postMessage({ type: "vault-request", id, service, account: "host", request }, VAULT);
 });
 </script>`;

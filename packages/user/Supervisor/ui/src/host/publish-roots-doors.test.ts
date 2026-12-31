@@ -34,13 +34,14 @@ const withAnswer = (answer: string, status = 200) => {
         "c0ffee",
         async () => "a-token",
         async () => ({ ok: false, code: "invalid-input", message: "not asked here" }),
+        async () => ({ ok: false, code: "invalid-input", message: "not asked here" }),
     );
     return { doors, asked };
 };
-/** What the door handed on, with the checker's bytes as hex. */
+/** What the door handed on, with the checker's bytes as hex, and THE KEY'S BYTES as hex (a key handed on as text does not come out as the record's). */
 const handed = async (w: ReturnType<typeof withAnswer>, account: string) => {
     const { checker, der } = await w.doors.activeKey(account);
-    return { checker: checker instanceof Uint8Array ? hexOf(checker) : checker, der };
+    return { checker: checker instanceof Uint8Array ? hexOf(checker) : checker, der: hexOf(der) };
 };
 
 describe("the key an account signs with, as its record has it (`activeKey`)", () => {
