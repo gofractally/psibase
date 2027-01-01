@@ -3,7 +3,6 @@ mod tests {
     use crate::*;
     use constants::app_status;
     use constants::MAX_NAME_SIZE;
-    use psibase::services::http_server;
     use psibase::{account, ChainEmptyResult, Push};
     use serde_json::{json, Value};
     use service::AppMetadata;
