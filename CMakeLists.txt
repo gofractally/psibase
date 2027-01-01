@@ -1247,12 +1247,6 @@ cargo_psibase_package(
 )
 
 cargo_psibase_package(
-    OUTPUT ${SERVICE_DIR}/Credentials.psi
-    PATH packages/system/Credentials
-    TARGET_DIR ${SYSTEM_WORKSPACE_TARGET}
-)
-
-cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Profiles.psi
     PATH packages/user/Profiles
     TARGET_DIR ${USER_WORKSPACE_TARGET}
@@ -2564,7 +2558,7 @@ psibase_package(
     # Roles, MultiAuth (shared accounts, gofractally/psibase#2536):
     # a development chain has them from its boot, as the roles demo does.
     # VerifyP384 and VerifyP384Listing: as in ProdDefault.
-    PACKAGE_DEPENDS Accounts Aes AuthAny AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliSvc ClientData CommonApi CpuLimit Credentials Db Merkle Relay
+    PACKAGE_DEPENDS Accounts Aes AuthAny AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliSvc ClientData CommonApi CpuLimit Db Merkle Relay
                     Docs Events Explorer Host HostLoginPrompt HttpServer Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
                     Sites SetCode StagedTx Supervisor Vault Tokens Transact Home AppStore Roles MultiAuth
                     VerifyP384 VerifyP384Listing
@@ -2588,7 +2582,7 @@ psibase_package(
     # module. Everything it declares (VerifyP384 Ipfs AppStore) is in this
     # set already.
     # AuthAny is NOT here and must not be: an account on it is anybody's.
-    PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliSvc ClientData CommonApi CpuLimit Credentials Db
+    PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliSvc ClientData CommonApi CpuLimit Db
                     Docs Events Explorer Host HostLoginPrompt HttpServer Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
                     Sites SetCode StagedTx Supervisor Vault Tokens Transact Home AppStore Roles MultiAuth
                     VerifyP384 VerifyP384Listing
@@ -2605,7 +2599,7 @@ psibase_package(
     # SingleProd, which is not part of the base system. Without it this set
     # is ProdDefault less Roles, MultiAuth and the P-384 key type; a private
     # network adds its own setup package to it.
-    PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliSvc ClientData CommonApi CpuLimit Credentials Db
+    PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliSvc ClientData CommonApi CpuLimit Db
                     Docs Events Explorer Host HostLoginPrompt HttpServer Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
                     Sites SetCode StagedTx Supervisor Vault Tokens Transact Home AppStore
 )
@@ -2768,7 +2762,7 @@ endfunction()
 # XFiles and XNotify are in no set: the owner of a node installs either by
 # its name (`psibase install --local`), and a name is found in this index.
 write_package_index(package-index ${SERVICE_DIR} 1
-    Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthSig AuthSigService Base64 BaseNames Branding BrotliSvc ClientData CommonApi CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
+    Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthSig AuthSigService Base64 BaseNames Branding BrotliSvc ClientData CommonApi CpuLimit Db DevDefault ProdDefault PrivDefault
     Docs DynLd Events EventsService KeyRoots Explorer Host HostLoginPrompt Ipfs Kdf Kvtests Merkle MultiAuth Nft Nop Minimal Packages Permissions Producers Profiles Hosts Relay RelayTest TestDefault HttpServer Registry Roles
     Sites SetCode StagedTx Supervisor TestUsers Tokens TestIssuers TestDefiner AppStore Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyP384 VerifyP384Listing VerifyR1 Home Vault
     XAdmin XCommonApi XDb XDefault XEvents XFiles XIndex XIntro XHttp XIpfs XKeys XNotify XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
@@ -2793,7 +2787,6 @@ install(
           ${SERVICE_DIR}/BrotliSvc.psi
           ${SERVICE_DIR}/ClientData.psi
           ${SERVICE_DIR}/CommonApi.psi
-          ${SERVICE_DIR}/Credentials.psi
           ${SERVICE_DIR}/DevDefault.psi
           ${SERVICE_DIR}/ProdDefault.psi
           ${SERVICE_DIR}/PrivDefault.psi

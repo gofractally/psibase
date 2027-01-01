@@ -181,7 +181,8 @@ can reach such a key. A key that no service stored with a `codeHash` (a credenti
 is checked by the code its checker's account holds when the key is used: that follows the
 chain's own authority over those accounts, not this rule (`claims-build.md`, 3.3; the
 service `auth-recover`, which kept such keys too, is retired: its package has left the
-tree). In both cases an account counts as a standard checker only where it carries the
+tree, and so has that of `credentials`, gofractally/psibase#3760). In both cases an
+account counts as a standard checker only where it carries the
 flag `isVerify`, which the chain's authority alone sets: a name is not enough, because
 anybody can make an account that a chain does not have.
 
@@ -696,9 +697,9 @@ admission. Verify code reading its transaction is therefore not part of this set
 | the node's checks and the count; the first block; state deltas; headers | built | not yet |
 | `setcode`: the two actions, the holders' sizes, `init`, the staged hold given back | built | not yet |
 | the binding of code ids, native table 31: GONE (`claims-build.md`, H.4) | taken out: the node keeps no such table | nothing owed: that node never kept it |
-| a transaction's claim checked by the code it names, by the whole 32-byte hash: the node (`claims-build.md`, H.3; by id it was 3.2). Of the services in the rows below, `auth-sig`, `auth-multi`, `credentials`, `producers` (`claims-build.md`, 5.5) and the checkers `verify-k1`, `verify-r1`, `verify-bls` and `verify-384` are built by the whole hash | built | not yet: the library written in C++ has the claim of 32 bytes, and the node program's half is owed (`cpp-follows.md`) |
-| the same in the services (`claims-build.md`, 3.3): the library, `verify-k1`, `verify-r1`, `verify-bls`, `auth-sig`, `setcode`'s hold of code, `producers`' use of a checker's answer, `credentials`' `get_active` | built | not yet |
-| the same in `credentials`' `checkAuthSys` and in the checkers `verify-384`, `verify-fn5`, `verify-mld`, each of which has a Rust build only (`claims-build.md`, 3.3). (`auth-recover` stood in this row; it is retired, and its package has left the tree) | changed and compiled, not run: their tests need the tester (those of `verify-384` that sign a transaction name the checker by the hash of its code, through the tester library's `Chain::key_claim`; not run either) | no C++ build (the C++ test of `credentials`: not yet) |
+| a transaction's claim checked by the code it names, by the whole 32-byte hash: the node (`claims-build.md`, H.3; by id it was 3.2). Of the services in the rows below, `auth-sig`, `auth-multi`, `producers` (`claims-build.md`, 5.5) and the checkers `verify-k1`, `verify-r1`, `verify-bls` and `verify-384` are built by the whole hash | built | not yet: the library written in C++ has the claim of 32 bytes, and the node program's half is owed (`cpp-follows.md`) |
+| the same in the services (`claims-build.md`, 3.3): the library, `verify-k1`, `verify-r1`, `verify-bls`, `auth-sig`, `setcode`'s hold of code, `producers`' use of a checker's answer. (`credentials`' `get_active` stood in this row; its package has left the tree, gofractally/psibase#3760) | built | not yet |
+| the same in the checkers `verify-384`, `verify-fn5`, `verify-mld`, each of which has a Rust build only (`claims-build.md`, 3.3). (`auth-recover` stood in this row; it is retired, and its package has left the tree. `credentials`' `checkAuthSys` stood in it too; its package has left the tree, gofractally/psibase#3760) | changed and compiled, not run: their tests need the tester (those of `verify-384` that sign a transaction name the checker by the hash of its code, through the tester library's `Chain::key_claim`; not run either) | no C++ build |
 | the same in `auth-multi`, for a member that is a key (a Rust build only; `claims-build.md`, 3.3) | built, and run in the node's tests: in a transaction of the account's own one key is one member, as before; a proposal's approvals are counted by seat, each the act of one member account, and no claim is read for them; from a walk of who stands behind whom (`transact::runAs`, the staged-transaction service) at most one seat is counted. The service's own tests need the tester: changed and compiled, not run. What no test shows is said above, under "How a shared account counts keys" | no C++ build |
 | a checker's answer `true` in `verify-br1` (a C++ build only) and in the C++ builds of `verify-k1`, `verify-r1`, `verify-bls`; the C++ callers by account that take `true` only; the C++ service library's `checkerAccepts` (`claims-build.md`, 3.3 and 3.5) | no Rust build of `verify-br1`; the rest built | written, not built or run |
 | the same in the relay and its checker `verify-rly` (with step 5) and in the node-local services that check a signature themselves (`claims-build.md`, 3.3) | not yet | not yet |
@@ -1347,12 +1348,13 @@ It is not consensus: no node keeps it. A sign-in reads it for `L` and `setup` on
   signers have moved (`claims-build.md`, 3.4, which says what holds each and that none
   was run against a node here). (Built and run in Rust: the
   node's check of a claim by the code its hash names, `verify-k1`, `verify-r1`,
-  `verify-bls`, `auth-sig`, the hold of code in `setcode`, `credentials`' `get_active`,
+  `verify-bls`, `auth-sig`, the hold of code in `setcode`,
   and `auth-multi`: a member that is a key, the direct path with one key one member as
   before, and a proposal's approvals counted by seat. Changed and compiled, not run:
-  `credentials`' `checkAuthSys`, the three checkers that have a Rust build only, and
+  the three checkers that have a Rust build only, and
   `auth-multi`'s own tests, which need the tester; `auth-recover` stood here and is
-  retired. `claims-build.md`, 3.1 to 3.3.);
+  retired, and `credentials` stood here and has left the tree (gofractally/psibase#3760).
+  `claims-build.md`, 3.1 to 3.3.);
 - stored code in the C++ node and the C++ services; the callers of `setCode` listed at the
   end of section 5.
 

@@ -94,7 +94,7 @@ fn the_kit_is_held_to_the_trees_cmake_lists() {
         ),
     ));
     assert_eq!(kit.services, services);
-    assert_eq!(kit.services.len(), 34);
+    assert_eq!(kit.services.len(), 33);
 
     // PSIO: where, at which commit, and its header folders
     let pins = text_of("cmake/PsibaseDependencies.cmake");
@@ -257,13 +257,13 @@ fn the_kit_is_held_to_the_trees_cmake_lists() {
 
     // the folders a source is compiled with, in the tree's order
     let folders = kit.header_folders(Path::new("/tree"), Path::new("/boost"));
-    assert_eq!(folders.len(), 34 + 2 + 2 + 1);
+    assert_eq!(folders.len(), 33 + 2 + 2 + 1);
     assert_eq!(
         folders[0],
         Path::new("/tree/packages/system/Accounts/include")
     );
     assert_eq!(
-        folders[34..],
+        folders[33..],
         [
             "/tree/libraries/psibase/common/include",
             "/tree/libraries/psibase/wasm32-psibase",

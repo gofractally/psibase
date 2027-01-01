@@ -614,7 +614,7 @@ LISTED = together(
         doc/consensus/vectors/README.md  codeId=1
     ''', why=LEFT),
     listed(SET, 'none', STAYS, '''
-        rust/node/psinode-native/tests/system_services.rs  8 bytes or 16 hex beside code=5  code id=1
+        rust/node/psinode-native/tests/system_services.rs  8 bytes or 16 hex beside code=4  code id=1
     ''', why=STAGED_AND_BEGINS),
     listed(SET, 'none', STAYS, '''
         rust/node/psinode-native/tests/state_deltas.rs  8 bytes or 16 hex beside code=1

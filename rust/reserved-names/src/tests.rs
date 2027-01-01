@@ -243,6 +243,14 @@ fn names_of_services_the_smallest_set_left_out_are_reserved() {
     assert!(missing.is_empty(), "not reserved: {missing:?}");
 }
 
+/// Keep with rust/psibase/src/services/credentials.rs: while that wrapper
+/// names the account `credential`, the names file holds the name.
+#[test]
+fn the_name_a_kept_wrapper_names_is_reserved() {
+    let missing = not_reserved_by_the_names_file(&["credential", "credentia1", "credent1al"]);
+    assert!(missing.is_empty(), "not reserved: {missing:?}");
+}
+
 /// Those of `names` that the tool does not reserve when its only seeds are
 /// the names file of this tree, as the build gives it to the tool.
 fn not_reserved_by_the_names_file<'a>(names: &[&'a str]) -> Vec<&'a str> {
