@@ -5205,6 +5205,13 @@ namespace
    }
 }  // namespace
 
+namespace
+{
+   // The billing stand-in of the cases further down (it is defined there,
+   // with its text): a new account, `biller`, with its code
+   AccountNumber addStandIn(DefaultTestChain& t);
+}  // namespace
+
 TEST_CASE("push_transaction at `block`: the reply carries the proof that the transaction is in "
           "that block")
 {
@@ -5213,7 +5220,15 @@ TEST_CASE("push_transaction at `block`: the reply carries the proof that the tra
    // different lengths in one tree
    const int        count = GENERATE(1, 2, 3, 5, 9);
    DefaultTestChain t;
-   const auto       trxs = accountMakers(t, count);
+   // A BILLING SERVICE IS NAMED HERE, the stand-in. A transaction has
+   // subjective data only where a billing service started it (the answer
+   // of the clock that its end is told of, as the block records it), and
+   // the default chain names none: without this the proof below would
+   // hold no subjective bytes to change. The stand-in says yes to the
+   // queue, so what is pushed below is handed to the block.
+   const auto biller = addStandIn(t);
+   REQUIRE(t.from(Transact::service).to<Transact>().setBillingService(biller).succeeded());
+   const auto trxs = accountMakers(t, count);
    // One block for all of them: left to itself the tester ends the open
    // block at every request, which would give each transaction its own
    t.setAutoBlockStart(false);
@@ -5272,8 +5287,12 @@ TEST_CASE("push_transaction at `block`: the reply carries the proof that the tra
       CHECK(!changed([](InclusionProof& p) { p.header[p.header.size() / 2] ^= 1; }));
       if (!proof.siblings.empty())
          CHECK(!changed([](InclusionProof& p) { p.siblings[p.siblings.size() / 2] ^= 1; }));
-      if (!proof.subjective.empty() && !proof.subjective[0].empty())
-         CHECK(!changed([](InclusionProof& p) { p.subjective[0][0] ^= 1; }));
+      // THE SUBJECTIVE DATA IS UNDER THE PROOF. There is some, because a
+      // billing service is named (the top of the case); a proof with none
+      // would leave the next line nothing to change.
+      REQUIRE(!proof.subjective.empty());
+      REQUIRE(!proof.subjective[0].empty());
+      CHECK(!changed([](InclusionProof& p) { p.subjective[0][0] ^= 1; }));
       CHECK(!changed([](InclusionProof& p) { p.subjective.push_back({}); }));
       auto otherId = id;
       otherId[0] ^= 1;
@@ -7480,13 +7499,19 @@ TEST_CASE("Transact applied: a failed transaction and a trial run tell nobody")
    CHECK(takeApplied(t).size() == 2);
 }
 
-// THE BILLING SERVICE OF THE CASES BELOW IS A STAND-IN of 183 bytes, given
-// as its bytes (its text is beside them). It takes every call and answers
-// each with one byte, 0, which for `startTransaction` is a record of limits
-// that names none and for `canPushTransaction` is no. Called
-// `endTransaction` it stores one row of 100 bytes, the same row each time.
-// A case gives the bytes to an account of its own (`addStandIn`) and has
-// the account `transact` name it.
+// THE BILLING SERVICE OF THE CASES BELOW IS A STAND-IN of 212 bytes, given
+// as its bytes (its text is beside them; their sha256 is
+// ebf61d1176bedb1cc39698bdda36a55f51f5e13888f3730c5423005b0dfd4561). It
+// takes every call. To the queue's `canPushTransaction` it answers one
+// byte, 1: yes, so while it is named the queue hands out what waits, and
+// a `next` that hands out nothing says something of the queue. To every
+// other call it answers one byte, 0, which for `startTransaction` is a
+// record of limits that names none. Called `endTransaction` it stores one
+// row of 100 bytes, the same row each time. A case gives the bytes to an
+// account of its own (`addStandIn`) and has the account `transact` name
+// it. (That the answer to the queue is yes is held by the case
+// "push_transaction at `block`: the reply carries the proof ...", whose
+// transactions wait in the queue while a stand-in is named.)
 namespace
 {
    // (module
@@ -7495,6 +7520,7 @@ namespace
    //   (import "env" "setRetval" (func $setRetval (param i32 i32)))
    //   (memory (export "memory") 1)
    //   (data (i32.const 16) "stored")
+   //   (data (i32.const 32) "\01")
    //   (func (export "psibase_alloc") (param i32) (result i32)
    //     (i32.const 1024))
    //   (func (export "called")
@@ -7504,7 +7530,12 @@ namespace
    //     (if (i64.eq (local.get $method) (i64.const 751193765800050688))
    //       (then (drop (call $kvPut (i32.const 0) (i32.const 16)
    //         (i32.const 6) (i32.const 256) (i32.const 100) (i32.const 0)))))
-   //     (call $setRetval (i32.const 900) (i32.const 1))))
+   //     ;; 326819000312659968 is the method `canPushTransaction`: the answer
+   //     ;; to it is the byte at 32, which is 1; to any other call the byte
+   //     ;; at 900, which is 0
+   //     (if (i64.eq (local.get $method) (i64.const 326819000312659968))
+   //       (then (call $setRetval (i32.const 32) (i32.const 1)))
+   //       (else (call $setRetval (i32.const 900) (i32.const 1))))))
    // clang-format off
    const unsigned char storesInItsEnd[] = {
        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x1d, 0x04, 0x60,
@@ -7516,22 +7547,25 @@ namespace
        0x02, 0x02, 0x03, 0x05, 0x03, 0x01, 0x00, 0x01, 0x07, 0x23, 0x03, 0x06,
        0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, 0x02, 0x00, 0x0d, 0x70, 0x73, 0x69,
        0x62, 0x61, 0x73, 0x65, 0x5f, 0x61, 0x6c, 0x6c, 0x6f, 0x63, 0x00, 0x02,
-       0x06, 0x63, 0x61, 0x6c, 0x6c, 0x65, 0x64, 0x00, 0x03, 0x0a, 0x32, 0x02,
-       0x05, 0x00, 0x41, 0x80, 0x08, 0x0b, 0x2a, 0x00, 0x20, 0x02, 0x42, 0x80,
+       0x06, 0x63, 0x61, 0x6c, 0x6c, 0x65, 0x64, 0x00, 0x03, 0x0a, 0x49, 0x02,
+       0x05, 0x00, 0x41, 0x80, 0x08, 0x0b, 0x41, 0x00, 0x20, 0x02, 0x42, 0x80,
        0x80, 0x80, 0x80, 0x80, 0xd8, 0xb1, 0xb6, 0x0a, 0x51, 0x04, 0x40, 0x41,
        0x00, 0x41, 0x10, 0x41, 0x06, 0x41, 0x80, 0x02, 0x41, 0xe4, 0x00, 0x41,
-       0x00, 0x10, 0x00, 0x1a, 0x0b, 0x41, 0x84, 0x07, 0x41, 0x01, 0x10, 0x01,
-       0x0b, 0x0b, 0x0c, 0x01, 0x00, 0x41, 0x10, 0x0b, 0x06, 0x73, 0x74, 0x6f,
-       0x72, 0x65, 0x64};
+       0x00, 0x10, 0x00, 0x1a, 0x0b, 0x20, 0x02, 0x42, 0x80, 0x80, 0xf0, 0x9b,
+       0xe3, 0x84, 0xc6, 0xc4, 0x04, 0x51, 0x04, 0x40, 0x41, 0x20, 0x41, 0x01,
+       0x10, 0x01, 0x05, 0x41, 0x84, 0x07, 0x41, 0x01, 0x10, 0x01, 0x0b, 0x0b,
+       0x0b, 0x12, 0x02, 0x00, 0x41, 0x10, 0x0b, 0x06, 0x73, 0x74, 0x6f, 0x72,
+       0x65, 0x64, 0x00, 0x41, 0x20, 0x0b, 0x01, 0x01};
    // clang-format on
-   static_assert(sizeof(storesInItsEnd) == 183);
+   static_assert(sizeof(storesInItsEnd) == 212);
 
    // A new account, `biller`, with the stand-in's code. Nobody has named
    // it yet.
    AccountNumber addStandIn(DefaultTestChain& t)
    {
-      // (the stand-in's bytes name the method by its number)
+      // (the stand-in's bytes name the two methods by their numbers)
       REQUIRE(MethodNumber{"endTransaction"}.value == 751193765800050688ull);
+      REQUIRE(MethodNumber{"canPushTransaction"}.value == 326819000312659968ull);
       auto       biller = t.addAccount("biller");
       const auto stated = notCompressed(storesInItsEnd);
       REQUIRE(t.from(biller)
@@ -9112,6 +9146,8 @@ TEST_CASE(
       {
       }
       CHECK(!billingSetEntry());
+      // (The stand-in says yes to the queue: nothing is handed out because
+      // nothing waits, by the table above or as an ordinary row.)
       CHECK(!t.pushNextTransaction());
       CHECK(Result<void>(awaitTrace(t, reply)).failed("signature invalid"));
       CHECK(!billingSetEntry());
@@ -9129,6 +9165,7 @@ TEST_CASE(
       {
       }
       CHECK(!billingSetEntry());
+      // (As above: the stand-in says yes, and nothing waits.)
       CHECK(!t.pushNextTransaction());
       CHECK(billingRow(t) == biller);
    }
@@ -9204,7 +9241,8 @@ TEST_CASE(
    // ITS ROW IN THE QUEUE IS GONE, AND ITS ENTRY WITH IT
    CHECK(!billingSetEntry());
    // Nothing is handed out, and the billing service is the one that was
-   // named
+   // named. (It says yes to the queue: nothing is handed out because the
+   // row is gone, not because the queue was told to wait.)
    CHECK(!t.pushNextTransaction());
    CHECK(billingRow(t) == biller);
 }
