@@ -303,6 +303,9 @@ window.addEventListener("message", (event: MessageEvent) => {
     // THE PERSON SIGNED OUT OF THE DOCK as an account (keystore.ts `ks/left` with `account`; the check above held it
     // to the app at the top): every copy of that account's keys kept anywhere in this browser stops standing
     // (enter/epoch.ts), before the worker is told, so that what it drops here is judged by the new number too.
+    // (SO WHERE THE BROWSER KEEPS THE RAISE: what it answers is not looked at here. Where the browser took no new
+    // write, the worker is handed the epochs as they were, and the account's own grant and key kept in this place go
+    // by the sign-out's own road all the same: keystore.ts `signedOutHere`.)
     // TAKEN FROM `host` ALONE, the service of Supervisor's own plugins, as the worker's door takes what begins `ks/`
     // (answer.ts): in another service's name it is no sign-out to this page either, on the worker's road or its own.
     const signedOut = message.service === "host" && leftDockAs(message.request) ? String(message.request.account) : undefined;

@@ -418,8 +418,11 @@ export const signedOutHere = async (account: string): Promise<void> => {
  *
  * ONE THING STANDS BEFORE THIS ROAD WHERE THE WORKER TAKES IT, AND NOT WHERE THE PAGE DOES: under an app's pages the
  * worker drops, before any request, every grant kept here that no longer stands (`keyStoreOp`; enter/kept.ts
- * `dropFallen`), and the account's own is among them, its epoch being raised by then. A store that fails there does
- * not keep the worker from this road: the request fails with that failure, the first, once this road ended.
+ * `dropFallen`). THE ACCOUNT'S OWN IS AMONG THEM WHERE THE BROWSER KEPT THE RAISE OF ITS EPOCH: the frame's page raises
+ * it before the worker is told and does not look at what the raise answers (frame.ts), so where the browser took no
+ * new write the worker is handed the epochs as they were, the grant stands to it as it did, and it goes by this
+ * road's own drop (`signedOutHere`). A store that fails there does not keep the worker from this road: the request
+ * fails with that failure, the first, once this road ended.
  *
  * NOTHING IS ASKED OF THE NODE HERE. What this sign-out asks of it (to end what is in transit at this host: transit.ts
  * `endInTransit`; gofractally/psibase#3641) the frame's page asks as the request comes, before its worker is told and
@@ -1158,9 +1161,11 @@ export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Prom
     const direct = await store.seesOwnPage();
     // (Under an app's pages: whatever is kept here and no longer stands goes now, whatever is asked.)
     // A STORE THAT FAILS THERE ENDS THE REQUEST, BUT FOR ONE: THE DOCK'S SIGN-OUT AS AN ACCOUNT (enter/dock.ts
-    // `leftDockAs`, the rule the frame's page raises the account's epoch by before this worker is told: frame.ts). The
-    // account's own grant is then among what no longer stands, and the store may fail right at it. That sign-out
-    // takes its road all the same (`ks/left`, below), and fails with this failure, the first, once its road ended.
+    // `leftDockAs`, the rule the frame's page raises the account's epoch by before this worker is told: frame.ts).
+    // WHERE THE BROWSER KEPT THAT RAISE the account's own grant is then among what no longer stands, and the store may
+    // fail right at it; where it did not, that grant stands here as it did and goes by the sign-out's own road
+    // (`signedOutHere`). That sign-out takes its road all the same (`ks/left`, below), and fails with this failure,
+    // the first, once its road ended.
     const failures: unknown[] = [];
     if (!direct)
         await dropFallen(epochs).catch((e: unknown) => {
@@ -1192,9 +1197,9 @@ export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Prom
             // it leaves that app, not the person. THE NODE IS ASKED NOTHING HERE: the frame's page asked it to end
             // what is in transit at this host before this worker was told (frame.ts).
             // (Under an app's pages, what no longer stands goes before this, as before every request: `dropFallen`
-            // above, the account's own grant among it. A STORE THAT FAILS THERE DOES NOT KEEP THIS SIGN-OUT FROM ITS
-            // ROAD: each part of it is tried all the same, and the request then fails with the first failure of
-            // them all, that one. The node is asked by then.)
+            // above, the account's own grant among it where the browser kept the raise of its epoch. A STORE THAT
+            // FAILS THERE DOES NOT KEEP THIS SIGN-OUT FROM ITS ROAD: each part of it is tried all the same, and the
+            // request then fails with the first failure of them all, that one. The node is asked by then.)
             // (WHETHER IT IS THAT SIGN-OUT: the dock's, with AN ACCOUNT'S NAME by the one shared rule for one
             // (`leftDockAs`; shared-ui account-form.ts). Not an app's name, which was asked here: an account's name
             // may begin with a digit, and such an account's key was never forgotten.)
