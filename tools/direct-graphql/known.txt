@@ -37,7 +37,6 @@ packages/user/Supervisor/ui/src/plugin/service-context.ts 2
 packages/user/Supervisor/ui/src/sign-in/main.ts 1
 packages/user/Supervisor/ui/src/sign-in/owner-tx.ts 1
 packages/user/Supervisor/ui/src/supervisor.ts 1
-packages/user/Supervisor/ui/src/utils.ts 2
 # packages/user/Vault (a page)
 packages/user/Vault/ui/src/cli-login/chain-record.ts 1
 

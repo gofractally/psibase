@@ -255,7 +255,10 @@ service itself what an account given by a hashed number is called (the one place
 `packages/user/Home/ui/src/main.ts`; the accounts client plugin asks its host): 40, 39 and 5, 84
 in all, in 45 files. And again when the sign-in page stopped asking the accounts service in text
 whether a name is an account (the one place of `packages/user/Supervisor/ui/src/sign-in/device.ts`;
-it posts a prepared query to the service's `/pql`): 39, 39 and 5 now, 83 in all, in 44 files.
+it posts a prepared query to the service's `/pql`): 39, 39 and 5, 83 in all, in 44 files; and again
+when the legacy frame stopped asking the branding service in text for the network's name (the
+address and the helper's call in `packages/user/Supervisor/ui/src/utils.ts`; a prepared query to
+the service's `/pql`): 37, 39 and 5 now, 81 in all, in 43 files.
 
 **`--base FILE`**, an older list. A line that is not in the base, or is higher than in the base,
 fails. To hold a change to the list it started from:

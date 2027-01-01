@@ -11,6 +11,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { askChainId } from "./host/chain-id";
 import { dropHeld, heldNotes, noteSending, notesOf, setFold } from "./host/signed-log";
 import { fetchChainId } from "./sign-in/passkey";
+import { heldName } from "./test/held-name";
 
 // (What the legacy frame's module loads beside its question is not this test's.)
 vi.mock("./component-loading", () => ({ loadBasic: async () => ({ exports: "the parser" }) }));
@@ -36,7 +37,8 @@ beforeEach(() => {
     for (const [name] of heldNotes()) dropHeld(name);
     setFold(undefined);
     vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
-        if (!String(input).endsWith("/common/chainid")) return { ok: true, status: 200, json: async () => ({ data: { networkName: "psibase" } }) };
+        // (Anything else is the legacy frame's question for the network's name as it loads: answered as the branding service answers it, test/held-name.ts.)
+        if (!String(input).endsWith("/common/chainid")) return { ok: true, status: 200, arrayBuffer: async () => heldName.unset.answer().buffer };
         asked.push(init?.cache);
         return { ok: node.ok, status: node.status, json: async () => node.id };
     });

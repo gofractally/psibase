@@ -46,6 +46,7 @@ const tool = path.join(here, ".tmp/pql-tool");
 const SETS = [
     { schema: "packages/system/AuthSig/schema.bin", folder: "", stamp: "queries.stamp" },
     { schema: "packages/system/Accounts/schema.bin", folder: "accounts", stamp: "queries-accounts.stamp" },
+    { schema: "packages/user/Branding/schema.bin", folder: "branding", stamp: "queries-branding.stamp" },
 ].map(({ schema, folder, stamp }) => ({
     schema: path.join(root, schema),
     queries: path.join(here, "src/queries", folder),
