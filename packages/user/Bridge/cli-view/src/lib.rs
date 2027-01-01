@@ -236,11 +236,12 @@ struct Ui {
     /// A TRANSFER JUST SENT, the same way, on the screen of what is on
     /// its way: by the chain it went to and its number.
     wanted_sent: Option<WantedSent>,
-    /// THE TRANSFER JUST SENT IS NOT AMONG THOSE LISTED: its number.
-    /// The read that began after the send did not show it. The screen
-    /// of what is on its way says so under its heading, for as long as
-    /// that screen is shown ([`enter`] ends it).
-    not_listed: Option<u64>,
+    /// THE TRANSFER JUST SENT IS NOT AMONG THOSE LISTED: its number and
+    /// the network it went to, as the person typed it. The read that
+    /// began after the send did not show it. The screen of what is on
+    /// its way says so under its heading, for as long as that screen is
+    /// shown ([`enter`] ends it).
+    not_listed: Option<(u64, String)>,
     /// The other chains this device knows, as they are shown.
     chains: Vec<api::ChainSeen>,
     holdings: Held,
@@ -263,10 +264,12 @@ struct Wanted {
 /// A transfer just sent, by what names it: the chain it went to and its
 /// number there, as the plugin's receipt gives them. (Not its link: two
 /// transfers alike, to two networks, with like numbers have one link.)
-/// `asked`: as [`Wanted`]'s.
+/// `network`: that network as the person typed it after the @, which is
+/// how "Sent …" names it. `asked`: as [`Wanted`]'s.
 struct WantedSent {
     chain: String,
     seq: u64,
+    network: String,
     asked: bool,
 }
 
@@ -278,10 +281,12 @@ const KEPT_NOT_LISTED: &str = "Kept. It is not among the transfers listed here."
 /// Its twin on the screen of what is on its way, where the read that
 /// began after a send does not show the transfer sent. The newest are
 /// listed first, so a transfer this device kept is there; one it could
-/// not keep is not (the plugin's receipt says so too). By its number,
-/// which "Sent …" names too.
-fn sent_not_listed(seq: u64) -> String {
-    format!("Number {seq} is not among the transfers listed here.")
+/// not keep is not (the plugin's receipt says so too). BY ITS NUMBER AND
+/// ITS NETWORK, as "Sent …" names them: a number counts the transfers
+/// to one network, and a row listed here may show the same number, of
+/// another network's transfer.
+fn sent_not_listed(seq: u64, network: &str) -> String {
+    format!("Number {seq} to {network} is not among the transfers listed here.")
 }
 
 /// What is here for anybody, as the screen holds it: the wrapped tokens
@@ -860,8 +865,8 @@ fn redraw() {
                     lines.push(Line::styled("On its way", head));
                     said(&mut lines);
                     // (And that the transfer just sent is not among those listed.)
-                    if let Some(seq) = ui.not_listed {
-                        note(&mut lines, &sent_not_listed(seq), Style::new().fg(Color::Green));
+                    if let Some((seq, network)) = &ui.not_listed {
+                        note(&mut lines, &sent_not_listed(*seq, network), Style::new().fg(Color::Green));
                     }
                     // (Where older ones follow: the line of a list that goes on, as on the first screen.)
                     if ui.more_sent.is_some() {
@@ -870,11 +875,24 @@ fn redraw() {
                         lines.push(Line::styled(if ui.loaded { "  Nothing you sent from this device is on its way." } else { "  …" }, dim));
                     }
                     for (i, row) in ui.sent.iter().enumerate() {
+                        let what = format!("{} {} {} to {}   number {}", mark(i == *selected), row.amount, row.token_name, row.receiver, row.seq);
+                        // A NUMBER IS SHOWN WITH ITS NETWORK: it counts the transfers to one network, so two rows may show
+                        // the same number. On the row, by the address this device reaches that network at (what the person
+                        // typed after the @ to send there): "number 3 to example.org". Where it knows none, or the row
+                        // would be wider than the screen, on a line under the row, as the other lists name theirs.
+                        let address = ui.chains.iter().find(|seen| seen.chain == row.to_chain).map(|seen| seen.provider.as_str()).filter(|address| !address.is_empty());
+                        let whole = address.map(|address| format!("{what} to {address}")).filter(|whole| whole.chars().count() <= area.width as usize);
                         hits.push((lines.len(), format!("row:{i}")));
-                        lines.push(Line::styled(
-                            format!("{} {} {} to {}   number {}", mark(i == *selected), row.amount, row.token_name, row.receiver, row.seq),
-                            row_style(i == *selected),
-                        ));
+                        match whole {
+                            Some(whole) => lines.push(Line::styled(whole, row_style(i == *selected))),
+                            None => {
+                                lines.push(Line::styled(what, row_style(i == *selected)));
+                                for line in wrapped(&format!("To: {}", chain_of_ui(ui, &row.to_chain)), width.saturating_sub(2)) {
+                                    hits.push((lines.len(), format!("row:{i}")));
+                                    lines.push(Line::styled(format!("    {line}"), dim));
+                                }
+                            }
+                        }
                     }
                     if let Some(row) = ui.sent.get(*selected) {
                         lines.push(Line::from(""));
@@ -1198,7 +1216,7 @@ async fn load() -> Result<()> {
                         None if !wanted.asked => ui.wanted_sent = Some(wanted),
                         // (Said on that screen only, and for as long as
                         // it is shown: a screen entered ends it.)
-                        None => ui.not_listed = Some(wanted.seq),
+                        None => ui.not_listed = Some((wanted.seq, wanted.network)),
                     }
                 }
             });
@@ -1539,6 +1557,7 @@ impl ViewHandler for View {
                                     ui.wanted_sent = receipt.seq.map(|seq| WantedSent {
                                         chain: receipt.to_chain.clone(),
                                         seq,
+                                        network: network.clone(),
                                         asked: false,
                                     });
                                     ui.gone = None;
@@ -1662,6 +1681,12 @@ impl ViewHandler for View {
                     if let Some(row) = moved(code, selected, rows, gone) {
                         with(|ui| ui.mode = Mode::Sent(row));
                     } else if let Some(screen) = screen_of(code) {
+                        // (What the view said is of the screen that is
+                        // left, as on the menu: "Sent …, as number N."
+                        // does not stay over the first row of this
+                        // screen opened again, marked, with that
+                        // transfer's details under it.)
+                        say(Ok(String::new()));
                         enter(screen);
                     }
                 }
@@ -1771,6 +1796,7 @@ impl ViewHandler for View {
                         {
                             with(|ui| ui.mode = Mode::Waiting(row));
                         } else if let Some(screen) = screen_of(code) {
+                            say(Ok(String::new()));
                             enter(screen);
                         }
                     }
@@ -1933,6 +1959,7 @@ impl ViewHandler for View {
                     if let Some(row) = moved(code, selected, rows, gone) {
                         with(|ui| ui.mode = Mode::Holdings(row));
                     } else if let Some(screen) = screen_of(code) {
+                        say(Ok(String::new()));
                         enter(screen);
                     }
                 }

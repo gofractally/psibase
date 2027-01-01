@@ -1180,8 +1180,8 @@ fn a_second_send_marks_the_second_transfer_not_the_first() {
 /// THE TRANSFER SENT IS NOT AMONG THOSE LISTED (this device could not
 /// keep it: the newest are listed first, so one it kept is there):
 /// nothing is marked. Not the first row, whose link would stand under
-/// "Sent …". "Sent …" names its number, and the screen says that this
-/// number is not among those listed.
+/// "Sent …". "Sent …" names its number and its network, and the screen
+/// says that this number to that network is not among those listed.
 #[test]
 fn a_send_whose_transfer_is_not_among_those_listed_marks_nothing() {
     let mut played = Played {
@@ -1190,7 +1190,7 @@ fn a_send_whose_transfer_is_not_among_those_listed_marks_nothing() {
         ..Default::default()
     }
     .open_at(120, 60);
-    const NOT_LISTED: &str = "Number 20 is not among the transfers listed here.";
+    const NOT_LISTED: &str = "Number 20 to chain-b.example is not among the transfers listed here.";
     form_filled(&mut played);
     played.key("Enter");
     assert!(played.screen.starts_with("On its way"), "{}", played.screen);
@@ -1352,9 +1352,14 @@ fn a_send_to_a_second_network_marks_its_own_transfer_not_the_others_with_the_lik
     assert_eq!(played.sent[0].link, played.sent[1].link);
     // THE MARK IS ON THE ONE THAT WAS SENT, the newest and so the first
     // row, and the details under the list are its own: its network.
+    // EACH ROW NAMES ITS NETWORK beside its number: but for that the
+    // two would read alike.
     assert_eq!(
         sent_rows(&played.screen),
-        ["▸ 10.00 cfe to bob number 0", "10.00 cfe to bob number 0"],
+        [
+            "▸ 10.00 cfe to bob number 0 to new.example",
+            "10.00 cfe to bob number 0 to chain-b.example"
+        ],
         "{}",
         played.screen
     );
@@ -1368,6 +1373,190 @@ fn a_send_to_a_second_network_marks_its_own_transfer_not_the_others_with_the_lik
         played.asked(),
         [said("take_back", &format!("{}|0", third()))]
     );
+}
+
+/// Another network as the plugin lists it: its id, the name it has
+/// confirmed here, and the address this device reaches it at.
+fn network(chain: String, name: &str, provider: &str) -> api::ChainSeen {
+    api::ChainSeen {
+        chain,
+        name: name.to_string(),
+        name_time: 1_797_000_000,
+        provider: provider.to_string(),
+        ..Default::default()
+    }
+}
+
+/// A NUMBER IS SAID AND SHOWN WITH ITS NETWORK. Numbers count the
+/// transfers to one network, so a transfer that is not listed can have
+/// the number of one that is, of another network. The sentence names
+/// the network of the transfer it means, and each row names its own.
+#[test]
+fn a_number_not_listed_is_said_with_its_network_over_a_like_number_of_another() {
+    // Three went to chain-b.example: its numbers 2, 1 and 0. Nothing was
+    // sent to new.example, which this device knows; and it cannot keep
+    // what it sends now.
+    let mut played = Played {
+        sent: sent_of(3),
+        kept: vec!["new.example".to_string()],
+        chains: vec![
+            network(there(), "Beta", "chain-b.example"),
+            network(third(), "NewNet", "new.example"),
+        ],
+        not_kept: true,
+        announce: true,
+        ..Default::default()
+    }
+    .open_at(120, 60);
+    played.key("s");
+    played.keys("cfe");
+    played.key("Tab");
+    played.keys("10");
+    played.key("Tab");
+    played.keys("bob@new.example");
+    played.key("Enter");
+    // It is number 0 of new.example, and it is not listed. Number 0 of
+    // chain-b.example is: its row says whose number that is.
+    assert!(played.screen.starts_with("On its way"), "{}", played.screen);
+    assert_eq!(
+        played.green,
+        "Sent 10 cfe to bob@new.example, as number 0. It is on its way. Finish it on the bridge's page: https://home.chain-a.example/@bridge/ Number 0 to new.example is not among the transfers listed here."
+    );
+    assert_eq!(
+        sent_rows(&played.screen),
+        [
+            "10.00 cfe to bob number 2 to chain-b.example",
+            "10.00 cfe to bob number 1 to chain-b.example",
+            "10.00 cfe to bob number 0 to chain-b.example"
+        ],
+        "{}",
+        played.screen
+    );
+    assert_eq!(marked(&played.screen), Vec::<String>::new());
+    assert_eq!(link_shown(&played.screen), "");
+}
+
+/// WHERE THIS DEVICE KNOWS NO ADDRESS of a transfer's network, or the
+/// row with the address would be wider than the screen, the network
+/// stands on a line under the row, as the other lists name theirs.
+#[test]
+fn a_sent_row_names_its_network_under_it_where_it_has_no_address_or_no_room() {
+    const LONG: &str = "a-network-with-a-long-name.example.org:8443";
+    let mut played = Played {
+        sent: vec![
+            api::Progress {
+                to_chain: third(),
+                ..progress(0, state::SENT)
+            },
+            progress(0, state::SENT),
+        ],
+        chains: vec![
+            network(there(), "Beta", LONG),
+            network(third(), "NewNet", ""),
+        ],
+        ..Default::default()
+    }
+    .open_at(60, 40);
+    played.key("o");
+    let lines: Vec<String> = played.screen.lines().map(words).collect();
+    let rows: Vec<usize> = (0..lines.len())
+        .filter(|at| lines[*at].contains("10.00 cfe to bob number 0"))
+        .collect();
+    assert_eq!(
+        rows.iter()
+            .map(|at| lines[*at].as_str())
+            .collect::<Vec<_>>(),
+        ["▸ 10.00 cfe to bob number 0", "10.00 cfe to bob number 0"],
+        "{}",
+        played.screen
+    );
+    // No address is known of the first one's network: under its row,
+    // what is known of it.
+    assert_eq!(
+        lines[rows[0] + 1..rows[1]].join(" "),
+        "To: calls itself NewNet, as of 2026-12-11 · address not known",
+        "{}",
+        played.screen
+    );
+    // The second one's address does not fit its row on sixty columns:
+    // under it too, laid out by the screen's width. (An empty line
+    // follows the list.)
+    let under: Vec<&str> = lines[rows[1] + 1..]
+        .iter()
+        .map(String::as_str)
+        .take_while(|line| !line.is_empty())
+        .collect();
+    assert_eq!(
+        under.join(" "),
+        format!("To: calls itself Beta, as of 2026-12-11 · {LONG}"),
+        "{}",
+        played.screen
+    );
+    // On a wider screen it stands on the row.
+    played.resize(120, 40);
+    assert_eq!(
+        sent_rows(&played.screen),
+        [
+            "▸ 10.00 cfe to bob number 0".to_string(),
+            format!("10.00 cfe to bob number 0 to {LONG}")
+        ],
+        "{}",
+        played.screen
+    );
+}
+
+/// A SCREEN'S KEY PRESSED ON A LIST SCREEN ends what the view said, as
+/// the menu's keys do. After a send, `o` opens the screen of what is on
+/// its way again with its first row marked: "Sent …, as number N." does
+/// not stay over that row, with another transfer's details and link.
+#[test]
+fn a_screens_key_pressed_on_a_list_screen_ends_what_the_view_said() {
+    let mut played = Played {
+        sent: sent_of(3),
+        deposits: deposits_of(3),
+        holdings: holdings(),
+        not_kept: true,
+        ..Default::default()
+    }
+    .open_at(120, 60);
+    // (It opened on what was received: `s` is a screen's key there.)
+    form_filled(&mut played);
+    played.key("Enter");
+    assert!(
+        played
+            .green
+            .starts_with("Sent 10 cfe to bob@chain-b.example, as number 3."),
+        "{}",
+        played.green
+    );
+    assert_eq!(sent_marked(&played.screen), Vec::<u64>::new());
+    // ON THE SCREEN OF WHAT IS ON ITS WAY, `o`: the same screen, entered
+    // again. Its first row is marked, with its details, and nothing is
+    // said of the transfer that was sent.
+    played.key("o");
+    assert!(played.screen.starts_with("On its way"), "{}", played.screen);
+    assert_eq!(sent_marked(&played.screen), [2]);
+    assert_eq!(link_shown(&played.screen), link_of(&here(), 2));
+    assert_eq!(played.green, "", "{}", played.screen);
+    // ON THE FIRST SCREEN: what a take said does not go along.
+    played.key("w");
+    played.key("Enter");
+    assert_eq!(played.green, "10.00 #12 is in your balance.");
+    played.key("o");
+    assert!(played.screen.starts_with("On its way"), "{}", played.screen);
+    assert_eq!(played.green, "", "{}", played.screen);
+    // ON THE TOKENS' SCREEN: a take that is answered after the person
+    // went there is said there, and a screen's key ends it.
+    played.key("w");
+    played.hold = Some("take");
+    played.key("Enter");
+    played.key("h");
+    played.let_go();
+    assert!(played.screen.starts_with(TOKENS), "{}", played.screen);
+    assert_eq!(played.green, "10.00 #12 is in your balance.");
+    played.key("o");
+    assert!(played.screen.starts_with("On its way"), "{}", played.screen);
+    assert_eq!(played.green, "", "{}", played.screen);
 }
 
 /// A SEND WHOSE NUMBER COULD NOT BE READ YET names no transfer: none is
