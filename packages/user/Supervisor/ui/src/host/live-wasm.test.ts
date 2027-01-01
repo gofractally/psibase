@@ -1096,6 +1096,39 @@ describe.skipIf(!built)("a show of stored actions through the real supervisor.wa
         expect([answers(sends), handed(sends)]).toEqual([[["error", "host: submit: this call may only read: it shows a stored action, and nothing is done from it"]], []]);
     });
 
+    /** What a plugin is told of its host call `name` inside a call that shows: one form, whatever the name. */
+    const onlyShows = (name: string) => `host: ${name}: this call may only read: it shows a stored action, and nothing is done from it`;
+    /**
+     * The board starts A TASK OF ITS OWN, WHICH NAMES NO REQUEST IT SERVES, and the task opens a transaction (the
+     * board's `tries_apart` with the host call `tx_open`, which the broker answers itself where it lets it through).
+     * `after` says when the task makes the call. Entered under `ticket`; without one, as any call of the board's page.
+     * Where the task asks for a pause, the host answers it. What the page is answered; every host call handed out on
+     * the way, by name; and, where the call answered before the task was told, what the board kept (its `apart`).
+     */
+    const apart = (broker: Broker, after: string, now: number, ticket?: bigint) => {
+        const args = JSON.stringify({ call: "tx_open", after });
+        const asked = ticket === undefined ? broker.call("board", "tries_apart", args, now) : broker.callTicket("board", "tries_apart", args, undefined, ticket, now);
+        const pause = asked.hostCalls.find((call) => call.method === "sleep");
+        const woke = pause && broker.hostReply(pause.id, "ok", "null", now);
+        return {
+            said: [...answers(asked), ...(woke ? answers(woke, asked.request) : [])],
+            handed: [asked, woke].flatMap((out) => out?.hostCalls.map((call) => call.method) ?? []),
+            kept: after.startsWith("reply") ? answers(broker.call("board", "apart", JSON.stringify({ count: 1 }), now)) : null,
+        };
+    };
+    for (const [after, when, pauses, first] of [
+        ["", "in the entry that delivers the call", false, false],
+        ["sleep", "at the host's answer to a pause it asked for first", true, false],
+        ["reply", "once the call is answered, in the same entry", false, true],
+        ["reply, then sleep", "at the host's answer to a pause, when the call is over", true, true],
+    ] as const)
+        it(`A TASK OF THE PLUGIN'S OWN THAT A CALL THAT SHOWS STARTED, which names no request it serves, makes a host call ${when}: it is refused in the words of a call that shows; the same task, started by a call of the page under no ticket, has its call answered`, async () => {
+            const [shows, plain] = [await taken(), await taken()];
+            /** What comes of it where the task is told `words`. */
+            const told = (words: string) => ({ said: [["ok", first ? "started" : words]], handed: pauses ? ["sleep"] : [], kept: first ? [["ok", [words]]] : null });
+            expect([apart(shows.broker, after, shows.now, 1n), apart(plain.broker, after, plain.now)]).toEqual([told(onlyShows("tx_open")), told("answered")]);
+        });
+
     it("the call that shows carries byte values beside its JSON as a call with byte values does: the bytes given come back turned, as bytes", async () => {
         const { broker, now } = await taken();
         const marker = "0123456789ABCDEF0123456789ABCDEF";
@@ -1286,6 +1319,29 @@ describe.skipIf(!built)("a call the dock marked as a read, through the real supe
         expect([await h.marked("tx_open"), await h.pressed("tx_open")]).toEqual([[refused("tx_open"), []], "answered"]);
         h.host.end();
     });
+
+    // A TASK OF THE PLUGIN'S OWN, WHICH NAMES NO REQUEST IT SERVES (the board's `tries_apart`: the task opens a
+    // transaction, the host call `tx_open`; `after` says when). What the call the dock marked started is held as that
+    // call is, whenever the task acts: also once the call is answered, and at the answer to a pause this host gave it.
+    for (const [after, when, first] of [
+        ["", "in the entry that delivers the call", false],
+        ["sleep", "at the host's answer to a pause it asked for first", false],
+        ["reply", "once the call is answered, in the same entry", true],
+        ["reply, then sleep", "at the host's answer to a pause, when the call is over", true],
+    ] as const)
+        it(`A TASK OF THE PLUGIN'S OWN THAT A CALL THE DOCK MARKED STARTED, which names no request it serves, makes a host call ${when}: it is refused in the mark's words; the same task, started by a call with a press of the person behind it, has its call answered`, async () => {
+            /** The call that starts the task, marked or with a press: what it is answered and, where it answered before the task was told, what the board kept (its `apart`). */
+            const ran = async (reads?: true) => {
+                const h = await docked();
+                const said = await h.call("tries_apart", { call: "tx_open", after }, reads);
+                const told = first ? [said, await h.call("apart", { count: 1 })] : [said];
+                h.host.end();
+                return told;
+            };
+            /** What comes of it where the task is told `words`. */
+            const told = (words: string) => (first ? ["started", [words]] : [words]);
+            expect([await ran(true), await ran()]).toEqual([told(refused("tx_open")), told("answered")]);
+        });
 
     it("THE SIX CALLS OF THE PERSON'S OWN FILES, which this host does not have: inside a call the dock marked each is answered the mark's words and this host is handed none; with a press behind the call each is handed to this host and answered, as ever, that there is no such method", async () => {
         const h = await docked();

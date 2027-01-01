@@ -21,6 +21,9 @@ thread_local! {
     /// What became of each transaction the board sent of its own accord (`arm`), in order.
     static SENT: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     static SENT_MORE: Signal = Signal::new();
+    /// What each task of the board's own that `tries_apart` started was told of its host call, in order.
+    static APART: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    static APART_MORE: Signal = Signal::new();
 }
 
 /// The board's one action, by the number the chain calls it by: made here,
@@ -75,6 +78,21 @@ fn told<T>(answer: Result<T>) -> String {
     match answer {
         Ok(_) => "answered".to_string(),
         Err(refused) => refused.to_string(),
+    }
+}
+
+/// What the first `count` tasks that `tries_apart` started were told, in
+/// order. It waits for the thing itself, so a test waits on no clock.
+async fn told_apart(count: u32) -> Vec<String> {
+    let more = APART_MORE.with(|more| more.clone());
+    loop {
+        // (Taken before the look, as in `sent`.)
+        let next = more.wait();
+        let told = APART.with(|apart| apart.borrow().clone());
+        if told.len() >= count as usize {
+            return told;
+        }
+        next.await;
     }
 }
 
@@ -200,6 +218,24 @@ interface! {
         /// only by name, with a body of no bytes, and says `answered`, or
         /// the words it is refused in.
         fn tries(call: String) -> String;
+        /// Starts A TASK OF THE BOARD'S OWN, which names no request it
+        /// serves, and has IT make the host call named `call` as `tries`
+        /// makes it. `after` says when the task makes the call, and what
+        /// this call answers:
+        /// `` (no text): in the entry that delivers this call; this call
+        /// answers what the task was told.
+        /// `sleep`: at the host's answer to a pause the task asks for
+        /// first (`host::sleep`); this call answers what the task was told.
+        /// `reply`: once this call has answered `started`, in the same
+        /// entry; what the task was told is kept for `apart`.
+        /// `reply, then sleep`: this call answers `started`; the task asks
+        /// for a pause and makes the call at the host's answer to it, when
+        /// this call is over; what it was told is kept for `apart`.
+        /// Any other text is refused, and no task is started.
+        fn tries_apart(call: String, after: String) -> String;
+        /// What each task that `tries_apart` started was told, in order.
+        /// Answered when there are `count` of them.
+        fn apart(count: u32) -> Vec<String>;
         /// Makes each of the six calls of the person's own files, with
         /// arguments a host can read, and says of each, in the order
         /// `pick_files`, `file_info`, `read_file`, `save_file`,
@@ -544,6 +580,39 @@ impl ApiHandler for Board {
     }
     async fn tries(&self, call: String) -> Result<String> {
         Ok(tried(&call).await)
+    }
+    async fn tries_apart(&self, call: String, after: String) -> Result<String> {
+        let (answers_first, pauses) = match after.as_str() {
+            "" => (false, false),
+            "sleep" => (false, true),
+            "reply" => (true, false),
+            "reply, then sleep" => (true, true),
+            other => {
+                return Err(pcp::Error::new(format!(
+                    "tries_apart: no such form: {other}"
+                )))
+            }
+        };
+        let before = APART.with(|apart| apart.borrow().len()) as u32;
+        // A task of the board's own: the library gives it no request to name.
+        pcp::rt::spawn(async move {
+            if pauses {
+                // (What the pause came to is not the point: the call after it is.)
+                let _ = host::sleep(1).await;
+            }
+            let said = tried(&call).await;
+            APART.with(|apart| apart.borrow_mut().push(said));
+            APART_MORE.with(|more| more.notify_all());
+            Ok(())
+        });
+        if answers_first {
+            return Ok("started".to_string());
+        }
+        let told = told_apart(before + 1).await;
+        Ok(told.into_iter().nth(before as usize).unwrap_or_default())
+    }
+    async fn apart(&self, count: u32) -> Result<Vec<String>> {
+        Ok(told_apart(count).await)
     }
     async fn files(&self) -> Result<Vec<String>> {
         let options = host::PickOptions {
