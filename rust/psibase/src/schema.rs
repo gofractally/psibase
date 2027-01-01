@@ -7,8 +7,7 @@
 //! manifest, `GET …/schema`) and PSSZ (the argument of
 //! `packages::setSchema` and the stored row).
 
-use crate::services::transact::ServiceMethod;
-use crate::{AccountNumber, Action, DbId, MethodNumber};
+use crate::{AccountNumber, Action, DbId, MethodNumber, ServiceMethod};
 use psio::pssz::dynamic::{self, CustomHandlers, JsonContext};
 use psio::pssz::schema_ir::{AnyType, FunctionType, SchemaBuilder};
 use psio::pssz::PsszError;
