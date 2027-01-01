@@ -56,6 +56,7 @@ import {
 } from "./handover-request";
 import { arrivedFrom } from "./arrived-from";
 import { nodeOwnAnswers, readDestination, resolveAppOrigin, siblingOrigin, signedOutAt, takeRecorded, takeServed } from "./destination";
+import { sessionAccepted } from "./session-probe";
 import { NOT_AN_APP_PRESS, notAnAppWords, refusedName } from "./node-own";
 import { logInLink, logInWords } from "./login-link";
 import { enterParams, enteringAgain, fromEnteringPage, lastStep, owesLogin, readReturn, refusedReturn, requestOnReturn, returnsTo, vaultPageAddress, viaEnteringPage } from "./enter";
@@ -1055,23 +1056,6 @@ const postSession = async (session: Pick<GuestSession, "token" | "exp">, visitor
     });
     // (This page is being replaced: nothing after this is to run.)
     await new Promise<never>(() => undefined);
-};
-
-/** Whether the node still honours this session. */
-const sessionAccepted = async (session: GuestSession): Promise<boolean> => {
-    try {
-        const res = await fetch(`${siblingOrigin("branding")}/graphql`, {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/graphql",
-                Authorization: `Bearer ${session.token}`,
-            },
-            body: "{ __typename }",
-        });
-        return res.status !== 401;
-    } catch {
-        return true;
-    }
 };
 
 // ------------------------------------------------------------ return leg

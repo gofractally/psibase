@@ -17,6 +17,8 @@
 //!   [`broker`], and so on every host, before any host is handed it.
 //! - [`send_bounds`]: the mosts of what a module sends, which every host's
 //!   `send` asks before it copies an envelope out of the module's memory.
+//! - [`show`]: a chain of requests that only reads, and the one table of
+//!   the host calls it is refused by [`broker`], and so on every host.
 //!
 //! `psicl` links this natively. A browser's supervisor instantiates the
 //! wasm build: the same policy code on every host.
@@ -25,6 +27,7 @@ pub mod broker;
 pub mod live;
 pub mod reflect;
 pub mod send_bounds;
+pub mod show;
 mod table_bounds;
 #[cfg(any(target_arch = "wasm32", test))]
 mod table_wire;

@@ -1,0 +1,15 @@
+# The transaction sequence of one account: the sequence of the last sequenced transaction that was applied with the
+# account as the sender of its first action; no account where the name is no account's. It is what a sign-in page
+# asks after the node refused a transaction for its sequence (src/sign-in/owner-tx.ts, `chainSequence`). Prepared when
+# the page is built against the schema the accounts service publishes, packages/system/Accounts/schema.bin, and asked
+# at that service's POST /pql.
+#
+# THE TEXT IS THE `prepared.query` OF THE TWO CASES OF A TRANSACTION SEQUENCE IN
+# packages/system/Accounts/test/vectors/accounts-pql.json: the requests and the answers of that file are this query's
+# (src/sign-in/chain-sequence.test.ts), so a member added or removed here is one that file no longer holds this
+# reader to.
+query ($name: String!) {
+    getAccount(accountName: $name) {
+        txSequence
+    }
+}

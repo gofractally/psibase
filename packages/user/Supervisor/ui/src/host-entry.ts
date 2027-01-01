@@ -43,9 +43,9 @@ import { isDockSignedRequest } from "./host/signed-dock";
 import { ownRows } from "./host/signed-reader";
 import { endSession, endSessionAs, signOutOf } from "./host/sign-out";
 import { frameDoors } from "./host/sign-out-frame";
+import { frameIdentity } from "./host/identity-frame";
 import { DOCK_APP, ofThisNetwork, serviceFromOrigin, underDock } from "./host/origin";
 import type { PressedRow } from "./host/publish-roots";
-import { browserEnv, readIdentity } from "./host/token-reader";
 import { signedButApart, takesUp, vaultSaid } from "./signed-mark";
 
 /** The network's chain id, as `/common/chainid` answers: asked of the node itself, once, as this script starts (host/chain-id.ts). */
@@ -142,17 +142,9 @@ const keyRows = async (account: string, token: () => Promise<string | undefined>
 
 const host = createClientPluginHost(
     {
-        identity: async (origin, expected) => {
-            const app = serviceFromOrigin(origin);
-            // `expected`: who frame.ts started the asking host for. The reader answers that user's token or nothing.
-            if (app && expected) {
-                const read = await readIdentity(app, expected, await chainId, browserEnv());
-                if (read.ok) return read.identity;
-                // No secret is in a reason (token-reader.ts).
-                console.debug(`client host: the token is read the legacy way (${read.why})`);
-            }
-            return (await legacySupervisor()).hostIdentity(origin);
-        },
+        // The direct reader first, by the page's own app; the legacy key store, loaded for it, only where that reader has
+        // no answer. (The rule is the same for both frames: host/identity-frame.ts.)
+        identity: (origin, expected) => frameIdentity(origin, expected, chainId, async (of) => (await legacySupervisor()).hostIdentity(of)),
         submit: async (origin, user, transaction, told, checked) => {
             // WHILE A ROLE IS IN USE the dock unwinds the send and nothing is signed here (host/roles-submit.ts).
             // Asked only for an app the dock shows, after the door passed the transaction: by the dock's ONE frame,
