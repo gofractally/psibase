@@ -316,29 +316,36 @@ runs it in a separate process (`psicl vault serve`, started when a key is
 first needed, found beside the binary or by `$PSICL_VAULT_WASM`) that owns
 the key files and listens on `~/.psicl/vault.sock` (0600; the peer's user
 is checked, and that its program is this psicl, which stops only a casual
-script). The process stays, like an agent, until `psicl vault stop`. A
-home has one: the process holds a lock on `~/.psicl/vault.process.lock`
-(0600) from its start as long as it lives, and one that is started while
-another holds it (one that runs, is starting, or is ending) says so in
-one line and ends. Where nothing answers at the socket although a process
-holds the lock, that process has to be ended before a new one of this
-psicl can serve. `psicl vault stop`, `vault lock` and
-`vault status` say it of such a home (nothing answers at the socket, the
-lock is held): what may hold the lock (a vault process that is starting
-or ending, one that runs without its socket, another program), to do it
-again in a moment, and where it says the same, to end the process that
-holds the file. `stop` and `lock` end with status 1 there, and `lock`
-does not say that the vault is locked; `reset` stops first, so it fails
-the same way and drops nothing. Where nothing answers and the lock could
-not be looked at (its file cannot be opened, for another reason than
-that there is none, or the lock is refused for another reason than that
-it is held), the four say that in one sentence, with the failure in the
-system's words, and that whether a vault process holds a key open is not
-known: `stop`, `lock` and `reset` end with status 1 and `status` prints
-it; nothing is said to be locked and nothing is dropped. With the lock
-free, or no lock's file, they say that no vault process runs; a vault
-process of a psicl made before there was a lock holds none, so one whose
-socket's file is gone is not seen by them.
+script). The process stays, like an agent, until `psicl vault stop`,
+which waits for the process's answer as long as every request does
+(30 s): where none has come by then it ends with status 1 and says that
+whether the process ended is not known. A home has one: the process
+holds a lock on `~/.psicl/vault.process.lock` (0600) from its start as
+long as it lives, and one that is started while another holds it (one
+that runs, is starting, or is ending) says so in one line and ends.
+Where nothing answers at the socket although a process holds the lock,
+that process has to be ended before a new one of this psicl can serve.
+`psicl vault stop`, `vault lock` and `vault status` say it of such a
+home (nothing answers at the socket, the lock is held): what may hold
+the lock (a vault process that is starting or ending, one that runs
+without its socket, another program), to do it again in a moment, and
+where it says the same, to end the process that holds the file. `stop`
+and `lock` end with status 1 there, and `lock` does not say that the
+vault is locked; `status` prints the line and ends with status 0;
+`reset` stops first, so it fails the same way and drops nothing. A
+process that answered a `vault stop` holds the lock until it has ended:
+for that moment a `vault` command that follows the stop can read the
+same of its home, and done again once that process is gone it finds
+none. Where nothing answers and the lock could not be looked at (its
+file cannot be opened, for another reason than that there is none, or
+the lock is refused for another reason than that it is held), the four
+say that in one sentence, with the failure in the system's words, and
+that whether a vault process holds a key open is not known: `stop`,
+`lock` and `reset` end with status 1 and `status` prints it; nothing is
+said to be locked and nothing is dropped. With the lock free, or no
+lock's file, they say that no vault process runs; a vault process of a
+psicl made before there was a lock holds none, so one whose socket's
+file is gone is not seen by them.
 
 The process runs the module only if it is this psicl's. The module answers
 which vault it is (its export `form`: `psibase_vault::FORM`, written in that
