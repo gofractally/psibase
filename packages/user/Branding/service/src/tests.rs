@@ -429,7 +429,8 @@ mod tests {
     // ---- what is sent to this service's queries, held in two files -------
     //
     // `../../schema.bin` is the schema this service publishes at
-    // `GET /pql-schema`: what a reader's queries are prepared against.
+    // `GET /pql-schema`: what a page's or a plugin's queries are prepared
+    // against.
     //
     // `../tests/vectors/branding-pql.json` has one case for each text that
     // anything in the tree sends to this service's queries, and for each
@@ -687,9 +688,9 @@ mod tests {
     }
 
     /// THE SCHEMA FILE IS THE SCHEMA THIS SERVICE PUBLISHES, byte for
-    /// byte: what `GET /pql-schema` answers, which a reader's queries are
-    /// prepared against when the reader is built. The answer can be read
-    /// by a page of another of the network's origins (the supervisor
+    /// byte: what `GET /pql-schema` answers, which a page's or a plugin's
+    /// queries are prepared against when it is built. The answer can be
+    /// read by a page of another of the network's origins (the supervisor
     /// asks from its own). And what the service says of its fields, which
     /// is not in those bytes, is in the schema's text the package carries.
     ///
@@ -734,8 +735,8 @@ mod tests {
         assert!(
             file == reply.body,
             "the service publishes a schema of {} bytes ({}) and the file has {} ({}): \
-             a run with PSIO_WRITE_FIXTURES=1 writes the file, and every reader is then \
-             prepared again",
+             a run with PSIO_WRITE_FIXTURES=1 writes the file, and every page and plugin \
+             prepared against it is then prepared again",
             reply.body.len(),
             hex(&reply.body),
             file.len(),
