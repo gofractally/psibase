@@ -55,7 +55,7 @@ import { type AskedFrom, type Carried, accountControl, knownWho, welcomeShown, a
 import { askWaits } from "./ask-waits";
 import { type Goes, type Known, blockAsker, carrying as carryingFor, whatGoes } from "./what-goes";
 import { type Entered, type Relay, proposedWords,  roleWordFor, sendHold, roleLeftWords, confirmDown, saysUnread, cantConfirmWords, readThrough, askTillAnswered, oneAnswer, rolesAsked, rolesDrawn, ROLES_AGAIN, ROLE_KEY, stackOnStart, stackFor, notEnteredWords, type RoleNote, roleNoteOf, roleNoteAfter, sendAfterConfirm, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, roleRowLabel, rowsListed, MORE_WORDS, enteredFrom, mustApprove, approvalOf, keysAfterApproval, relayAnswerAsked, type ApprovalSheet } from "./roles-core";
-import { type Action, type Role, type Standing, connectRoles, connectRolesSend, makeAccountWays, makeWaysAsker, menuOffers, roles, tellRole } from "./roles-hooks";
+import { type Action, type Role, type Standing, connectAuths, connectRoles, connectRolesSend, makeAccountWays, makeWaysAsker, menuOffers, roles, tellRole } from "./roles-hooks";
 import { accountWayRows } from "./account-ways";
 import { ACCOUNT_ROW, KIND_ROOTS, KeyRowsChanged, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, pressedRow, startCarrier } from "./carry";
 import { PROFILE_APP, dockMayAsk, mayAskApps, throughHome } from "./asks";
@@ -684,6 +684,8 @@ const tell = (app: string, message: object) => frames.get(app)?.contentWindow?.p
 let carry: Carrier | undefined;
 // (The hooks of roles ask the registry's own client plugin, as its view, through the one supervisor: the dock's hooks.)
 connectRoles((of) => hooks.rolesOf(of), () => knownWho(answered, who));
+// (And whom an account's signing is done by, of the accounts app's own client plugin, the same way.)
+connectAuths((accounts) => hooks.authServices(accounts));
 connectRolesSend((action, payload) => (carry && who ? carry.roles(action, who, payload) : Promise.reject(new Error("no supervisor yet"))));
 
 // ---------------------------------------------------------------------
@@ -2094,8 +2096,8 @@ const addRow = mountAddField(
     {
         // (A name the list can hold, and that the chain's rule lets an account have: nothing is asked about another.)
         isAccount: (text) => isApp(text) && mayBeAccount(text, accountNumber),
-        // WHERE THE ACCOUNT STANDS, the dock's own question of the chain through its own host (roles-hooks.ts
-        // `standingOf`). ONE ASKING FOR A PRESS: where the chain cannot be asked the line says so, and the person's
+        // WHERE THE ACCOUNT STANDS, the dock's own question of the chain (roles-hooks.ts `standingOf`: the accounts
+        // app's plugin, then the owners' service through the dock's own host). ONE ASKING FOR A PRESS: where the chain cannot be asked the line says so, and the person's
         // next press is the "again"; no clock is set for it. A press joins an asking about the same account that is
         // still in the air (`standingFlights`: the same question, still open); A KEPT ANSWER IS NEVER USED IN ITS
         // PLACE. What is answered is kept where `show` keeps it (`standings`), and WHAT WAITS FOR THAT ACCOUNT'S
@@ -5758,9 +5760,9 @@ const start = (account_: string | null) => {
         parted: () => apart !== undefined,
         // THE DOCK'S OWN QUESTIONS go to any app the store lists (the store itself), to the
         // dock's own plugin, to an auth service on the stack in use (listened to for a change of members,
-        // `hearMembers`), and to four of the network's own, listed or not. WHICH, AND WHY EACH, is asks.ts
+        // `hearMembers`), and to five of the network's own, listed or not. WHICH, AND WHY EACH, is asks.ts
         // `dockMayAsk`: the rule is there, with its test; here it is handed what this page knows of the app.
-        // (The Hosts registry among the four was found on a live chain, where Hosts was installed and not listed:
+        // (The Hosts registry among the five was found on a live chain, where Hosts was installed and not listed:
         // the question about a host is put only after the registry is read, `askHost`.)
         asks: (app) => apart === undefined && dockMayAsk(app, { listed: isListed(app), dock: app === DOCK_APP, onStack: rolePath.length > 0 && roleAuth.includes(app) }),
         device: onDevice,
