@@ -177,9 +177,6 @@ packages/psibase_tests/src/MockCpuLimit.cpp
 #     packages/user/Supervisor/ui/e2e/client-host-chain.mjs
 #     packages/user/Home/ui/e2e/chain-tool.mjs (the fuel that Home's walks give: arrive.mjs,
 #       home.mjs and settings.mjs beside it)
-#   It names the account as the billing service to the script that opens sign-up
-#   (tools/signup/open-signup.sh, which asks the chain itself where --billing is left out):
-#     rust/node/psibrowser/dev/dummy-signup.sh
 #   They click its page, "Resources", or expect the dock to read its fuel:
 #     rust/psicl/tests/wallet_test.py
 #     packages/user/Home/ui/e2e/home.mjs
