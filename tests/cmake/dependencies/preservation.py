@@ -44,11 +44,13 @@ def worktree(repo):
     return {k: v for k, v in snapshot(repo).items() if not k.startswith(".git/")}
 
 def configure(name, project_dir, build, repo=None, expected=0, override=None,
-              advanced=None, says=(), args=(), extra_env=None, metadata_may_change=False):
+              advanced=None, says=(), args=(), extra_env=None, metadata_may_change=False,
+              not_says=(), override_in_cache=False):
     """advanced=(repo, old, new): the clean checkout must be moved from old to
     new. Otherwise a given repo must be byte-identical afterwards, .git
     included; metadata_may_change (a refusal after a successful fetch) limits
-    that to HEAD, refs and working files."""
+    that to HEAD, refs and working files. override_in_cache: no override is
+    passed, and the build folder's cache holds one from an earlier configure."""
     watched = None if advanced else repo
     before = snapshot(watched) if watched else None
     before_refs = git(watched, "for-each-ref") if watched and metadata_may_change else None
@@ -73,6 +75,8 @@ def configure(name, project_dir, build, repo=None, expected=0, override=None,
     flat = " ".join(result.stdout.split())
     for text in says:
         assert " ".join(text.split()) in flat, f"{name}: missing {text!r} in\n{result.stdout}"
+    for text in not_says:
+        assert " ".join(text.split()) not in flat, f"{name}: has {text!r} in\n{result.stdout}"
     provenance = build / "psibase-dependencies/ucc-source.txt"
     if advanced:
         moved, old, new = advanced
@@ -84,10 +88,11 @@ def configure(name, project_dir, build, repo=None, expected=0, override=None,
     else:
         assert "psibase: advanced" not in result.stdout, result.stdout
     if expected == 0:
-        mode = ("explicit-override" if override else "advanced-existing" if advanced
+        overridden = override or override_in_cache
+        mode = ("explicit-override" if overridden else "advanced-existing" if advanced
                 else "verified-existing" if repo else "fetched")
         assert f"mode={mode}\n" in provenance.read_text()
-        if not override:
+        if not overridden:
             assert "FETCHCONTENT_SOURCE_DIR_UCC:PATH=\n" in (build / "CMakeCache.txt").read_text()
     steps.append({"name": name, "argv": argv, "exit_code": result.returncode,
                   "expected": expected,
@@ -139,7 +144,32 @@ with tempfile.TemporaryDirectory(prefix="psibase-dependency-preservation-") as s
     configure("clean-unpushed-head-rejected", proj, root / "build-local-head", repo, expected=1,
               says=["the checkout is on the local branch 'fixture'"])
     (repo / "tracked.txt").write_text("dirty on unpublished HEAD\n")
-    configure("explicit-dev-override", proj, root / "build-override", repo, override=repo)
+    # An override is developer input and is not verified. It is never silent:
+    # every configure says where the checkout stands against the declared
+    # commit, also a later configure that passes no override and finds the
+    # one the build folder's cache kept.
+    not_followed = "THIS BUILD DOES NOT FOLLOW THE DECLARED COMMIT"
+    drop = "cmake -UFETCHCONTENT_SOURCE_DIR_UCC"
+    configure("explicit-dev-override", proj, root / "build-override", repo, override=repo,
+              says=[f"at {unpublished}. The declared commit is {base}.", not_followed, drop])
+    configure("override-kept-by-the-cache", proj, root / "build-override", repo,
+              override_in_cache=True,
+              says=[f"at {unpublished}. The declared commit is {base}.", not_followed, drop])
+    project(proj, repo, unpublished, repo)
+    configure("override-dirty-at-the-declared-commit", proj, root / "build-override", repo,
+              override_in_cache=True, not_says=[not_followed],
+              says=[f"Its HEAD is the declared commit {unpublished}, but it has uncommitted changes",
+                    "what is built is not that commit", drop])
+    (repo / "tracked.txt").write_text("base\n")
+    configure("override-clean-at-the-declared-commit", proj, root / "build-override", repo,
+              override_in_cache=True, not_says=[not_followed, "what is built is not that commit", drop],
+              says=[f"clean at the declared commit {unpublished}"])
+    plain = root / "override-not-git"
+    plain.mkdir()
+    (plain / "work.txt").write_text("a copy with no history\n")
+    configure("override-not-a-checkout", proj, root / "build-override-plain", plain, override=plain,
+              says=["which is not a Git checkout", not_followed, "cmake -UFETCHCONTENT_SOURCE_DIR_UCC"])
+    project(proj, repo, base, repo)
 
     (repo / "tracked.txt").write_text("base\n")
     git(repo, "switch", "--detach", base)

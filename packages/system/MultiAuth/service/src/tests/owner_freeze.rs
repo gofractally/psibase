@@ -1097,7 +1097,11 @@ fn the_accounts_service_itself_runs_an_action_as_a_frozen_account(
 /// `who` signs in at the node's door with `keys`: the transaction of a
 /// sign-in, which names no block, with the claim and the proof of each
 /// key. The token, or what the door said.
-fn signs_in(chain: &Chain, who: AccountNumber, keys: &[&SigningKey]) -> Result<String, String> {
+pub(super) fn signs_in(
+    chain: &Chain,
+    who: AccountNumber,
+    keys: &[&SigningKey],
+) -> Result<String, String> {
     static MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let nonce = 1000 + MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let now = std::time::SystemTime::now()
