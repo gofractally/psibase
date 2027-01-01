@@ -40,6 +40,9 @@
 #include <psio/json.hpp>
 #include <psio/json_value.hpp>
 #include <span>
+#include <cstdlib>
+#include <fcntl.h>
+#include <unistd.h>
 
 using namespace psibase;
 using namespace SystemService;
@@ -10093,4 +10096,250 @@ TEST_CASE("r-transact's snapshotInfo is the same JSON over HTTP as at its own te
    const auto billing = doors.nodeText("{ billingService }");
    std::printf("billingService, POST /graphql over HTTP, the body: %s\n", billing.c_str());
    CHECK(who_bills::billingIn(billing) == "\"" + VirtualServer::service.str() + "\"");
+}
+
+// TWO FILES HELD TO WHAT THE RUNNING QUERY SERVICE ANSWERS
+// (gofractally/psibase#3695), so that every reader is held to one file and
+// not to its own reading:
+//   ../schema.bin                  the schema a reader's queries are
+//                                  prepared against at build time
+//   vectors/transact-pql.json      the packed request and answer of the
+//                                  read of who bills, in the two texts it
+//                                  is sent in, with nobody named and with
+//                                  a service named
+// A run with PSIO_WRITE_FIXTURES=1 in its environment writes from the
+// service and FAILS (a run that writes compares nothing); every other run
+// compares and writes nothing. Nobody computes these bytes by hand.
+//
+// WRITE CASE BY CASE. A case that writes ends in FAIL, and a FAIL ends the
+// whole run here, not its case alone. Name each of the two cases that
+// write alone, one after the other, with the variable: the schema file's,
+// then the vector's. Then run the whole test without the variable: that
+// run is the judge.
+#ifndef TRANSACT_TEST_DIR
+#error "TRANSACT_TEST_DIR: the directory of this test's CMakeLists.txt, in the source tree"
+#endif
+
+namespace who_bills_files
+{
+   // One read of vectors/transact-pql.json.
+   struct FileCase
+   {
+      std::string name;
+      std::string query;
+      // The service Transact names when the text is asked; nothing: it
+      // names none, and the answer is null
+      std::optional<AccountNumber> billing;
+      // The compiled query as it is POSTed to `/pql`, and the whole body of
+      // the reply: lower-case hex. Written by a run with
+      // PSIO_WRITE_FIXTURES=1, never by hand. Nothing: the case has not
+      // been written yet, and the test fails for it.
+      std::optional<std::string> request;
+      std::optional<std::string> answer;
+   };
+   PSIO_REFLECT(FileCase, name, query, billing, request, answer)
+
+   struct File
+   {
+      std::string              about;
+      std::vector<std::string> rule;
+      std::vector<FileCase>    cases;
+   };
+   PSIO_REFLECT(File, about, rule, cases)
+
+   const std::string vectorPath = std::string{TRANSACT_TEST_DIR} + "/vectors/transact-pql.json";
+   const std::string schemaPath = std::string{TRANSACT_TEST_DIR} + "/../schema.bin";
+
+   bool writing()
+   {
+      const char* asked = std::getenv("PSIO_WRITE_FIXTURES");
+      return asked && std::string_view{asked} == "1";
+   }
+
+   std::optional<std::vector<char>> readFile(const std::string& path)
+   {
+      int fd = ::open(path.c_str(), O_RDONLY);
+      if (fd < 0)
+         return std::nullopt;
+      std::vector<char> out;
+      char              buffer[4096];
+      for (;;)
+      {
+         auto count = ::read(fd, buffer, sizeof(buffer));
+         REQUIRE(count >= 0);
+         if (count == 0)
+            break;
+         out.insert(out.end(), buffer, buffer + count);
+      }
+      ::close(fd);
+      return out;
+   }
+
+   void writeFile(const std::string& path, std::span<const char> bytes)
+   {
+      int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+      INFO("cannot write " << path);
+      REQUIRE(fd >= 0);
+      while (!bytes.empty())
+      {
+         auto count = ::write(fd, bytes.data(), bytes.size());
+         REQUIRE(count > 0);
+         bytes = bytes.subspan(static_cast<std::size_t>(count));
+      }
+      ::close(fd);
+   }
+
+   std::string hex(std::span<const char> bytes)
+   {
+      static constexpr char digits[] = "0123456789abcdef";
+      std::string           out;
+      for (auto c : bytes)
+      {
+         auto byte = static_cast<unsigned char>(c);
+         out.push_back(digits[byte >> 4]);
+         out.push_back(digits[byte & 0xf]);
+      }
+      return out;
+   }
+
+   // `data` of a GraphQL response, written again by one writer
+   std::string dataOf(const std::string& response)
+   {
+      INFO(response);
+      const auto parsed = psio::from_ijson<psio::json_value>(
+          std::span<const char>{response.data(), response.size()});
+      CHECK(parsed.find("errors") == nullptr);
+      const auto* data = parsed.find("data");
+      REQUIRE(data != nullptr);
+      return psio::to_ijson(*data);
+   }
+}  // namespace who_bills_files
+
+// THE SCHEMA FILE. A reader's queries are prepared against it at build
+// time. Fails when the file is not, byte for byte, what the service
+// publishes at `GET /pql-schema`: a member added, renamed or retyped in the
+// query object without the file. A run with PSIO_WRITE_FIXTURES=1 writes
+// the file and fails.
+TEST_CASE("r-transact's schema file is the schema the query service publishes")
+{
+   using namespace who_bills_files;
+   namespace pql = psio::graphql::pql;
+   DefaultTestChain t;
+   auto             reply = t.get(Transact::service, "/pql-schema");
+   REQUIRE(reply.status == HttpStatus::ok);
+   REQUIRE(pql::read_schema(reply.body).has_value());
+
+   if (writing())
+   {
+      writeFile(schemaPath, reply.body);
+      FAIL("PSIO_WRITE_FIXTURES=1: wrote " << schemaPath << "; run again without it to compare");
+   }
+   auto file = readFile(schemaPath);
+   INFO(schemaPath << " is made by a run of this test with PSIO_WRITE_FIXTURES=1");
+   REQUIRE(file.has_value());
+   CHECK(hex(*file) == hex(reply.body));
+}
+
+// THE VECTOR FILE. Its four cases are the read of who bills in the two
+// texts it is sent in, each asked while Transact names no billing service
+// and while it names one. The chain is one of the smallest package set
+// (`Minimal`), which installs no billing package; the service named is the
+// account `biller`, the stand-in of the case "r-transact answers which
+// service bills: none, the one transact named, none again", named by the
+// account `transact` with `setBillingService`.
+//
+// Each text is compiled against the published schema, exactly as it stands
+// in the file, and POSTed; the request's and the answer's bytes are the
+// file's. The same text is sent to `/graphql` as a page posts it, where the
+// node compiles it and asks `/pql`: its `data` is the JSON the pql answer
+// stands for. Fails when a compiled query or an answer changes by one byte
+// (the field moved in the root, an account written in another form, none
+// answered otherwise than by null), when an answer does not say what
+// Transact's row says, when the text at `/graphql` is answered with other
+// data than the compiled query, when a text or the service of a case is
+// not the one written here, or when the file has no bytes for a case. A
+// run with PSIO_WRITE_FIXTURES=1 writes the bytes into the file and fails.
+TEST_CASE("r-transact answers the reads of transact-pql.json byte for byte")
+{
+   using namespace who_bills_files;
+   namespace pql = psio::graphql::pql;
+
+   auto bytes = readFile(vectorPath);
+   INFO(vectorPath);
+   REQUIRE(bytes.has_value());
+   auto file = psio::from_ijson<File>(*bytes);
+
+   const std::vector<std::string> smallest{"Minimal"};
+   DefaultTestChain               t{smallest};
+   who_bills::Doors               doors{t};
+   const AccountNumber            nobody{};
+   auto                           biller = t.addAccount("biller");
+   const auto                     stated = notCompressed(storesInItsEnd);
+   REQUIRE(t.from(biller)
+               .to<SetCode>()
+               .setCode(biller, 0, 0, stated.inflatedSize, stated.code)
+               .succeeded());
+   auto set = [&](AccountNumber service)
+   { return t.from(Transact::service).to<Transact>().setBillingService(service); };
+
+   // The texts and the service of each case are written by hand, here and
+   // in the file: the two texts with nobody named, then with `biller`.
+   const std::string_view texts[] = {"query { billingService }", "{ billingService }"};
+   REQUIRE(file.cases.size() == 4);
+   for (std::size_t i = 0; i < 4; ++i)
+   {
+      INFO(file.cases[i].name);
+      REQUIRE(file.cases[i].query == texts[i % 2]);
+      REQUIRE(file.cases[i].billing == (i < 2 ? std::optional<AccountNumber>{} : std::optional{biller}));
+   }
+
+   const auto schema = doors.published();
+   for (auto& c : file.cases)
+   {
+      INFO(c.name);
+      // Transact's row is as the case says, read from the chain itself
+      if (billingRow(t) != c.billing)
+         REQUIRE(set(c.billing.value_or(nobody)).succeeded());
+      REQUIRE(billingRow(t) == c.billing);
+      const std::string said = c.billing ? "\"" + c.billing->str() + "\"" : std::string{"null"};
+
+      pql::compiled_query compiled;
+      const auto          request = doors.compile(schema, c.query, compiled);
+      const auto          answer  = doors.post(request);
+      // 0: data and field errors (1: refused, 2: compiled for other fields)
+      REQUIRE(!answer.empty());
+      REQUIRE(answer[0] == 0);
+
+      // The answer says what the row says (whatever the bytes of the file
+      // are, and before any are written into it) ...
+      const auto json = doors.read(schema, compiled, answer);
+      CHECK(who_bills::billingIn(json) == said);
+      // ... and the same text at `/graphql` is answered with that JSON
+      const auto text = doors.nodeText(c.query);
+      CHECK(who_bills::billingIn(text) == said);
+      CHECK(dataOf(text) == dataOf(json));
+
+      if (writing())
+      {
+         c.request = hex(request);
+         c.answer  = hex(answer);
+      }
+      else
+      {
+         INFO("the file has no bytes for this case: they are made by a run of this test with "
+              "PSIO_WRITE_FIXTURES=1");
+         REQUIRE(c.request.has_value());
+         REQUIRE(c.answer.has_value());
+         CHECK(hex(request) == *c.request);
+         CHECK(hex(answer) == *c.answer);
+      }
+   }
+
+   if (writing())
+   {
+      auto laidOut = psio::format_json(psio::to_ijson(file), psio::json_layout{.indent = 1});
+      laidOut += '\n';
+      writeFile(vectorPath, laidOut);
+      FAIL("PSIO_WRITE_FIXTURES=1: wrote " << vectorPath << "; run again without it to compare");
+   }
 }
