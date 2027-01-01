@@ -56,6 +56,24 @@
 //   owner is set, and the service holds that code (`SetCode::holdCode`);
 //   `claimOwner` is refused while the sender is held. A sub-account
 //   takes no owner, by either action.
+// - a change of owner: the actions `changeOwner`, `acceptOwner`,
+//   `cancelRequest` and `settle`, and the reads `recoveryOf` and
+//   `requestsOf`. The owner's row keeps the count of the requests ever
+//   made for the account and the one that is pending (`requests`,
+//   `pending`: one at most). A request is due seven days on, is settled
+//   only from that time and only once the key it names has signed for
+//   it, and `settle` writes the owner and `ownerSequence` and nothing
+//   else of the account. A hold stops a request's clock (`heldAt`:
+//   `freeze` marks it, `unfreeze` moves `due` out by the hold's length).
+//   Each step is told: the history events `requestMade`,
+//   `requestAccepted` and `requestEnded`, the UI events of bits 5 to 7,
+//   and `ownerChanged` with cause 2. `changeOwner` and `cancelRequest`
+//   are taken only as the action of the sender's own owner's entry, and
+//   `acceptOwner` only as an action of a transaction itself or the
+//   action of an owner's entry: by what `Transact::callFrame` answers,
+//   asked in the service's outermost running action alone (the Rust
+//   library's `psibase_service::call_frame`; a form that lets itself be
+//   entered again must answer a deeper call with neither).
 #include <services/system/Accounts.hpp>
 #include <services/system/AccountIndex.hpp>
 

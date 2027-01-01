@@ -16,7 +16,12 @@
 //!   of whatever transaction comes next. What `auth-multi` must refuse.
 //! - A SERVICE THAT ASKS WHAT RUNS IN IT (`transact::callFrame`): in an
 //!   action (`frame`), after an action it called in turn (`relay`), and
-//!   inside its auth check (`watchCheck`).
+//!   inside its auth check (`watchCheck`); and that asks as a service
+//!   does, by the library's question (`frameOfCall`).
+//! - AN ACCOUNT'S OWN CODE, RUN WHERE THE ACCOUNT IS ASKED WHETHER IT
+//!   TAKES AN ACCOUNT AS ITS AUTH SERVICE: armed by a test
+//!   (`sendInUserCheck`), `canAuthUserSys` first sends one action as this
+//!   service.
 #![allow(non_snake_case)]
 
 /// The types a test names when it sets what this service answers.
@@ -96,6 +101,25 @@ pub mod tables {
         #[primary_key]
         pub id: u8,
         pub seen: Vec<psibase::services::transact::CallFrame>,
+    }
+
+    /// The action `canAuthUserSys` sends next (`sendInUserCheck`).
+    #[table(name = "InUserCheckTable", index = 5)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct InUserCheck {
+        #[primary_key]
+        pub id: u8,
+        pub service: AccountNumber,
+        pub method: MethodNumber,
+        pub data: Vec<u8>,
     }
 
     /// A matter some other auth service holds open, and who agreed.
@@ -214,6 +238,15 @@ pub mod service {
         psibase::services::transact::Wrapper::call().callFrame()
     }
 
+    /// What runs in this call of the service, as the service library
+    /// answers (`psibase_service::call_frame`): what `frame` answers
+    /// where this action is the outermost of the service that runs, and
+    /// neither where the service was called while an action of it runs.
+    #[action]
+    fn frameOfCall() -> CallFrame {
+        psibase_service::call_frame()
+    }
+
     /// Calls `action` AS THIS SERVICE, whoever it names as its sender:
     /// directly, or with `through` by `transact::runAs`. The service may
     /// be called meanwhile, so the action may be one of its own. Answers
@@ -252,9 +285,31 @@ pub mod service {
         InCheckTable::read_write().put(&InCheck { id }).unwrap();
     }
 
+    /// Arms `canAuthUserSys` with `action`, which it sends as this
+    /// service the next time it is asked. Anybody may: a test service.
+    #[action]
+    fn sendInUserCheck(action: Action) {
+        InUserCheckTable::read_write()
+            .put(&InUserCheck {
+                id: 0,
+                service: action.service,
+                method: action.method,
+                data: action.rawData,
+            })
+            .unwrap();
+    }
+
+    /// Yes, for anybody. Armed (`sendInUserCheck`): first sends that
+    /// action as this service, once.
     #[action]
     #[allow(unused_variables)]
-    fn canAuthUserSys(user: AccountNumber) {}
+    fn canAuthUserSys(user: AccountNumber) {
+        let table = InUserCheckTable::read_write();
+        if let Some(armed) = table.get_index_pk().get(&0) {
+            table.erase(&0u8);
+            call_or_abort(get_service(), armed.service, armed.method, &armed.data, 0);
+        }
+    }
 
     /// Sets what `roleInfo` says waits for anybody at `role`.
     #[action]
