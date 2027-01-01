@@ -954,9 +954,13 @@ async fn watch_list() -> Result<Vec<u32>> {
 /// client that shows one notice at a time shows this one, the last, and
 /// none of those before it; so it names what it counts and leans on no
 /// notice said before. (The count is of one update's events, which is not
-/// always a whole block's: the words name no block.)
+/// always a whole block's: the words name no block.) ONE IS SAID AS ONE:
+/// "1 more transfer: the history has it".
 fn more_notices(n: usize) -> String {
-    format!("{n} more transfers: the history has them")
+    match n {
+        1 => "1 more transfer: the history has it".to_string(),
+        n => format!("{n} more transfers: the history has them"),
+    }
 }
 
 /// One subscription, from its query's answer to its end. Returns why it

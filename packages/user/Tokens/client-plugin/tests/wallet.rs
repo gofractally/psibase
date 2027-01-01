@@ -7222,14 +7222,14 @@ fn the_notices_of_a_block_are_said_up_to_the_most_and_one_more_counts_the_rest()
     });
 
     // One more: the most are said, and one more notice says that one was
-    // not. The step's own events follow: here the one event for the
-    // balances, which are one more than the most too.
+    // not, as of one: "transfer", "it". The step's own events follow: here
+    // the one event for the balances, which are one more than the most too.
     fresh(|| {
         let subscription = start();
         answer_with(subscription, 40, &wallet_of_tokens(MOST + 1));
         let out = block(subscription, 41, payments(most + 1, &|k| k as u32));
         let mut said: Vec<String> = (1..=most).map(|k| told(k, k as u32)).collect();
-        said.push("1 more transfers: the history has them".to_string());
+        said.push("1 more transfer: the history has it".to_string());
         assert_eq!(notices_said(&out), said);
         assert_eq!(
             after(&out, MOST as usize + 1),
@@ -7239,7 +7239,8 @@ fn the_notices_of_a_block_are_said_up_to_the_most_and_one_more_counts_the_rest()
 
     // Far more: ten payments in each of one token more than the most.
     // The same number of notices as for one more, the first of the block
-    // in their order, and the count of the rest.
+    // in their order, and the count of the rest, as of many: "transfers",
+    // "them".
     let subscription = start();
     answer_with(subscription, 40, &wallet_of_tokens(MOST + 1));
     let tokens = most + 1;

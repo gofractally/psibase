@@ -4617,7 +4617,8 @@ its rows. What a view shows less of, it leaves out of the pages it reads:
 | View | What it reads | What it keeps of a page |
 |---|---|---|
 | A row's Details (one address) | `history(user, tokenId, ...)` | The entries whose `from` or `to` is that address |
-| Activity, without fuel use | `history(user, ...)` | Everything but what the billing service did by itself with the user's fuel: a movement out of `{the service that bills, user, 31}` that did not go to the user's own balance, and one into it out of the billing service's own balance. Which account bills is asked in the same query (`billingService`); where it names none, nothing is left out |
+| The wallet's Activity (the client plugin's `history` and `activity`) | `history(user, ...)` | Everything: what the billing service did with the user's fuel is a row as any other. Which account bills is asked in the same query (`billingService`), and a movement of fuel is worded by it; where it names none, no row is fuel |
+| The older plugin's `history` (`plugin`, `queries.history`): the history without fuel use | `history(user, ...)` | Everything but what the billing service did by itself with the user's fuel: a movement out of `{the service that bills, user, 31}` that did not go to the user's own balance, and one into it out of the billing service's own balance. Which account bills is asked in the same query (`billingService`); where it names none, nothing is left out |
 | The first fuel | `history(user, tokenId, first: 100)` | The first entry into `{the asking app, user, 31}`; the wallet answers the app of the service that bills, and no other |
 
 Such a view can show fewer rows than the page has, or none, and goes on from `endCursor`.
@@ -8608,10 +8609,11 @@ taking from an address of the user's. Where the movement has a memo the text is 
 
 At most 64 notices (`events::MAX_OF_A_KIND`) are sent for one message of a block's events, in the
 order the events have. Where the events gave more, one more `notice` follows them and counts
-those that were not sent: "586 more transfers: the history has them". That one is written to be
-read by itself, because a client may keep only the newest notice (the terminal's frame does), and
-it names no block, because the count is of one message's events and a block's events may come in
-several. Every notice is of a transfer the user is a party of, and `history` lists each of those.
+those that were not sent: "586 more transfers: the history has them", or for one "1 more
+transfer: the history has it". That one is written to be read by itself, because a client may
+keep only the newest notice (the terminal's frame does), and it names no block, because the
+count is of one message's events and a block's events may come in several. Every notice is of a
+transfer the user is a party of, and `history` lists each of those.
 
 - Fields: `text` the sentence.
 - A view should: nothing; the host shows it on its frame when the wallet is in the background. It
@@ -12321,9 +12323,10 @@ above; where a chapter says "not established", the point is listed here.
     is one of the pair. There is no account-wide switch: an account's own balance is never
     linked, and a row opened without the bit never becomes linked. A pair with no chain is
     answered an empty page, which does not say that the two never transferred.
-25. **`history` has no filter.** One address's movements (a row's Details) and the
-    Activity without fuel use are kept by the view from the pages it reads; such a view
-    can show fewer rows per page. Nothing is added per transfer for them.
+25. **`history` has no filter.** One address's movements (a row's Details) are kept by the
+    view from the pages it reads, and so is the history without fuel use that the older
+    plugin's `history` answers; such a page can show fewer rows than were read. The
+    wallet's own Activity leaves nothing out. Nothing is added per transfer for them.
 
 ### 7.2 The query service
 

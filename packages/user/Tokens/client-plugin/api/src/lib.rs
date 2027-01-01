@@ -4122,7 +4122,8 @@ pub mod events {
             /// sends them in several messages), in the order they have.
             /// Where the events gave more, one more `notice` follows them
             /// and counts those that were not said: "586 more transfers:
-            /// the history has them". That one is written to be read by
+            /// the history has them", or for one "1 more transfer: the
+            /// history has it". That one is written to be read by
             /// itself: a client that keeps only the newest notice shows
             /// it without those before it. Every notice is of a transfer
             /// the user is a party of, and `history` lists each of those.
