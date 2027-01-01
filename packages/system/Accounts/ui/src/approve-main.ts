@@ -10,4 +10,9 @@ import { hooks } from "#hooks";
 
 import { mountApprove } from "./approve";
 
-mountApprove(document.getElementById("page")!, hooks, window.location.search);
+import { childApproval } from "./child-approval";
+
+const page = document.getElementById("page")!;
+const id = new URLSearchParams(window.location.search).get("request") ?? "";
+if (/^child-[a-f0-9]{32}$/.test(id)) void childApproval(page, id);
+else mountApprove(page, hooks, window.location.search);
