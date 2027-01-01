@@ -96,10 +96,15 @@ export interface PeerRouter {
 type Reply = { ok: true; value?: unknown } | { ok: false; code: string; message: string };
 /**
  * WHAT A PAGE IS TOLD WHERE THE NODE ANSWERS "frozen" (intro-wire.ts `STATUS`): the owner of the dock's account froze
- * it, and a frozen account sends nothing, neither a blob nor a call's request nor the question whether somebody is
- * here. The code and the words, written here once for every road that says them.
+ * it, and a frozen account sends nothing: neither a blob, nor a call's request, nor the question whether somebody is
+ * here, NOR THIS DOCK'S OWN ANSWER "here" to somebody else's question (`arrived`, below: the node does not take that
+ * send either, and no page asked for it, so none is told). So a frozen account never answers "here": whoever asks is
+ * answered by nobody, and its own dock says "not here" when the question's time is out, as of an account that is
+ * away, though what is sent TO a frozen account is delivered. The code and the words, written here once for every
+ * road that says them. `account` is the dock's own, the one that is frozen (who was signed in when the page asked),
+ * never the account the page named.
  */
-const FROZEN = { code: "frozen", message: "this account is frozen by its owner: it sends nothing" } as const;
+const frozen = (account: string) => ["frozen", `${account} is frozen by its owner: it sends nothing`] as const;
 const hexOf = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 
 export const peerRouter = (deps: {
@@ -471,7 +476,7 @@ export const peerRouter = (deps: {
                                         } else if (status === "no-instance") failed("no-instance", `${to} has no such instance here now`);
                                         else if (status === "too-large") failed("too-large", "the node takes no blob that large");
                                         else if (status === "rate") failed("rate", "too many, too fast: try again in a moment");
-                                        else if (status === "frozen") failed(FROZEN.code, FROZEN.message);
+                                        else if (status === "frozen") failed(...frozen(me));
                                         else failed("unavailable", "the node did not take it");
                                     },
                                     (why: Error) => (unreachable(at) ? failed("unreachable", "that account's provider is another node, which this dock cannot reach yet") : failed("unavailable", why.message)),
@@ -503,7 +508,7 @@ export const peerRouter = (deps: {
                             if ((status === "rate" || status === "frozen") && asking.delete(key)) {
                                 stop();
                                 if (status === "rate") no("rate", "too many, too fast: try again in a moment");
-                                else no(FROZEN.code, FROZEN.message);
+                                else no(...frozen(me));
                             }
                         },
                         () => {

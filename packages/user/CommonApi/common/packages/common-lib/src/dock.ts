@@ -894,8 +894,10 @@ export const takeDockPreferences = (said: unknown) => {
 // answer to something the account's app just sent: handed to the app. From anybody else: a few are let through
 // per sender (a request), the rest dropped, and the sender is told nothing either way. `isPresent` is answered
 // only by the dock of an account that has the asker in its contacts; for everybody else it is `false`, as for an
-// account that is away. The blob should be sealed by the app for the account it is for: the node passes it on
-// and could read what is not.
+// account that is away. An asker whose own account is frozen by its owner asks nobody: the node passes its
+// question on to no one, and `isPresent` rejects (`frozen`) where the dock hears the node say so before it has
+// answered `false`. The blob should be sealed by the app for the account it is for: the node passes it on and
+// could read what is not.
 
 /** The most bytes of one blob (the node's `maxIntroBlob`). */
 export const PEER_MAX_BYTES = 4096;
@@ -977,7 +979,10 @@ export interface Peer {
     /**
      * Whether `account` is here for THIS app now. Answered `true` only by the dock of an account that has the
      * dock's account in ITS contacts; `false` for everybody else, for an account that is away, and when no answer
-     * came in a few seconds. Says nothing of any other app.
+     * came in a few seconds. Says nothing of any other app. REJECTS with a `PeerError` where the question itself is
+     * refused. By this library or by the dock: `not-in-dock`, `signed-out`, `bad-arguments`, `unavailable` (one
+     * reason: this page has not said `present()`). By the node, where the dock hears so within those few seconds:
+     * `rate` (too many, too fast), `frozen` (the dock's own account is frozen by its owner).
      */
     isPresent(account: string): Promise<boolean>;
     /**

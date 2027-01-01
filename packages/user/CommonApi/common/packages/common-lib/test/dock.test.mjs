@@ -246,7 +246,7 @@ test("peer: the schema's refusals and the calls' come as their own codes", async
 
 // FAULT: "frozen" left out of `PEER_CODES` (src/dock.ts): the page is told "unavailable" both times, with the same words.
 test("peer: an account its owner froze: the dock's refusal comes as the code `frozen` with the dock's words, for a send and for the question whether somebody is here", async () => {
-    const words = "this account is frozen by its owner: it sends nothing";
+    const words = "alice is frozen by its owner: it sends nothing";
     const { peer, said, settle } = peerPage();
     const told = (promise) => promise.then(() => "not refused", (e) => ({ isPeerError: e instanceof PeerError, code: e.code, message: e.message }));
     const sent = told(peer.send("bob", new Uint8Array(1)));
