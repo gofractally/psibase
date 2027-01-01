@@ -278,9 +278,11 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   than a run arrives whole and in order. Where a run that a terminal's own turn carried
   brought anything, the next step waits for nothing either (`App::carried` in
   `rust/psicl/src/tui.rs`): every terminal then has a turn and acts on what that run
-  brought, also a terminal whose turn was before. That is one step: after turns that
-  carried nothing the step waits as before. Past 200 with no turn in between, the browser
-  host hands each further one over 50 ms later.
+  brought, also a terminal whose turn was before. So too after a pass of a broker process
+  in which a terminal's session ended (`serve_on` in `rust/psicl/src/brokerd.rs`): the
+  terminals that stay have a turn for what its leaving brought. That is one step: after
+  turns that carried nothing the step waits as before. Past 200 with no turn in between,
+  the browser host hands each further one over 50 ms later.
   (14) It asks in the same three ways whether a subscription ends the row and the count
   (`Driver::ends_the_record`), but at a head it asks every one it follows before any
   plugin hears of that head; the browser host asks each when its turn comes, after the

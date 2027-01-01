@@ -708,6 +708,16 @@ async fn serve_on(
     // read at the next turn with a terminal attached ([`session_said`]):
     // with none, nobody is to be told what it says.
     let mut session_written = false;
+    // A TERMINAL'S SESSION ENDED IN THE PASS BEFORE, and the terminal was
+    // taken out where the frames are made, after every terminal's turn:
+    // what its leaving brought for the terminals that stay (its views
+    // ended, its questions were refused, what was queued for it ended
+    // for every terminal, and one burst was carried) lies for them, and
+    // that burst left nothing for the driver's next step to carry. The
+    // next step has no time to wait, and every terminal that stays has
+    // its turn. ONE SUCH STEP: the mark is cleared where those turns
+    // begin.
+    let mut ended = false;
 
     enum Event {
         Tick,
@@ -728,12 +738,14 @@ async fn serve_on(
         // whose turn was before that one's, and after the step every
         // terminal has its turn. ONE SUCH STEP: each turn says it anew,
         // and after turns that carried nothing the step waits again.
-        // With none: until the grace is over, which ends this process.
-        // The loop has NO CLOCK OF ITS OWN: while nothing happens it
-        // does not turn.
+        // AND NO TIME after a pass in which a terminal's session ended
+        // (`ended`). With none: until the grace is over, which ends this
+        // process. The loop has NO CLOCK OF ITS OWN: while nothing
+        // happens it does not turn.
         let due = seats
             .values()
             .any(|seat| seat.app.presentation_queued(&driver) || seat.app.carried());
+        let due = due || ended;
         let limit = match seats.is_empty() {
             false if due => Duration::ZERO,
             false => crate::driver::NO_LIMIT,
@@ -953,7 +965,9 @@ async fn serve_on(
         session_said(&mut driver, &mut seats, &mut session_written);
         // Each terminal acts on what came up for it: one's key may have
         // changed what another shows (a plugin's event goes to every
-        // terminal's view of the app).
+        // terminal's view of the app). (And what the end of a terminal's
+        // session brought in the pass before: these are the turns for it.)
+        ended = false;
         for number in seats.keys().copied().collect::<Vec<_>>() {
             if let Some(seat) = seats.get_mut(&number) {
                 seat.app.after(&mut driver).await;
@@ -1019,6 +1033,7 @@ async fn serve_on(
                     session_over = true;
                 }
                 seat.app.leave(&mut driver);
+                ended = true;
                 // THIS PROCESS ENDS NOW, at the next turn and with no
                 // grace: its session is over and no terminal is attached
                 // any more. What this terminal was told is written first.
@@ -2964,6 +2979,95 @@ mod tests {
                 "the loop turns after a turn that carried something"
             );
             drop((read, write, second));
+        };
+        tokio::task::LocalSet::new().run_until(outside).await;
+    }
+
+    /// WHAT THE END OF A TERMINAL'S SESSION BRINGS FOR A TERMINAL THAT
+    /// STAYS IS ACTED ON WITH NOTHING WAITED FOR, AND THEN THE LOOP RESTS.
+    /// Two terminals are attached to one broker process. An app's view on
+    /// terminal 2, played, asks its plugin for something the plugin
+    /// keeps open. THE PERSON AT TERMINAL 2 LEAVES BY THE KEY FOR IT (`q`
+    /// at the home screen): its session is over, and the loop takes the
+    /// terminal out where it makes the frames, after every terminal's
+    /// turn. Its views end there, what they asked is let go of, and the
+    /// plugin, told that nobody waits for that asking any more, says a
+    /// notice to the app's views. Terminal 1 had its turn before, and the
+    /// burst the leaving carried left nothing to carry. SEEN: terminal 1
+    /// shows the notice on its screen, with nothing sent to it; and
+    /// after it the loop's task is woken by nothing. (The loop of a
+    /// broker process, on a unix socket of this test's own. The driver
+    /// looks at its modules on no clock here; the bound is for the fault
+    /// alone.)
+    ///
+    /// FAULTS CAUGHT: the loop giving the driver's step its whole time
+    /// after a pass in which a terminal's session ended (terminal 1 shows
+    /// the notice only when something else comes); that pass marked for
+    /// good (the loop never rests again).
+    #[tokio::test]
+    async fn what_the_end_of_a_terminals_session_brings_for_one_that_stays_is_acted_on_with_nothing_waited_for(
+    ) {
+        use crate::driver::tests::{at_rest, checks_its_modules_on_no_clock, Acting, Polled};
+        use psibase_client_plugin::envelope::{Envelope, CANCEL, LOGIN, VIEWS};
+        const ASKS: &str = "asks";
+        /// A view that asks once, when it is started.
+        struct Watches;
+        impl psibase_broker::ModuleIo for Watches {
+            fn deliver(&mut self, envelope: &Envelope) -> anyhow::Result<Vec<Envelope>> {
+                if envelope.in_reply_to.is_some() || envelope.method != LOGIN {
+                    return Ok(vec![]);
+                }
+                Ok(vec![Envelope {
+                    instance: envelope.instance,
+                    request: 1,
+                    to: ASKS.to_string(),
+                    method: "watch".to_string(),
+                    ..Envelope::default()
+                }])
+            }
+        }
+        let (mut driver, listener, _home, socket) = a_process_of_alice("le");
+        checks_its_modules_on_no_clock(&mut driver);
+        // THE PLUGIN keeps the view's asking open, and says a notice when
+        // the host tells it that nobody waits for it any more.
+        let plugin = Acting::of(move |instance, heard| {
+            if heard.in_reply_to.is_some() || heard.method != CANCEL {
+                return vec![];
+            }
+            vec![Envelope {
+                instance,
+                to: VIEWS.to_string(),
+                method: "notice".to_string(),
+                body: psio::to_pssz(&("left".to_string(),)),
+                ..Envelope::default()
+            }]
+        });
+        assert!(driver.broker.add_plugin(ASKS, Box::new(plugin)));
+        driver.open_view(2, ASKS, Box::new(Watches));
+        let (process, polls) = Polled::of(serve_on(
+            driver,
+            listener,
+            Vec::new(),
+            "psibase.test".to_string(),
+            Duration::from_secs(600),
+        ));
+        let outside = async {
+            let _process = tokio::task::spawn_local(process);
+            let (mut read, write) = a_terminal_attaches(&socket).await;
+            let (leaves, mut keys) = a_terminal_attaches(&socket).await;
+            // THE PERSON AT TERMINAL 2 LEAVES; nothing is sent by terminal 1.
+            presses(&mut keys, "q").await;
+            let told = shown(&mut read, "asks: left").await;
+            assert!(
+                told.is_ok(),
+                "terminal 1 was not shown what terminal 2's end brought for it: {told:?}"
+            );
+            // AND THE LOOP RESTS: the step with no time to wait was one.
+            assert!(
+                at_rest(&polls).await,
+                "the loop turns after a pass in which a terminal's session ended"
+            );
+            drop((read, write, leaves, keys));
         };
         tokio::task::LocalSet::new().run_until(outside).await;
     }
