@@ -42,6 +42,10 @@ set(PSIBASE_RETIRED_PACKAGES
     WebCrypto
     WsAuth
     Www
+    # The billing app's two packages, and the network settings app
+    VirtualServer
+    TestStorage
+    Config
 )
 
 if(NOT DEFINED SERVICE_DIR OR SERVICE_DIR STREQUAL "")
