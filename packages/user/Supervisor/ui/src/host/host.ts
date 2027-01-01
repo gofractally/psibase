@@ -1264,7 +1264,7 @@ export class ClientHost {
         if (!mine) this.lives.set(channel, (mine = new Map()));
         mine.set(id, undefined);
         this.momentOn(channel);
-        /** Whether the page still wants it: not stopped, and not gone, while its plugin was started. */
+        /** Whether the page still wants it: not stopped, not gone, and the host not over (`end` answered it), while its plugin was started. */
         const wanted = () => this.lives.get(channel) === mine && mine!.has(id) && mine!.get(id) === undefined;
         const fail = (message: string) => {
             if (!wanted()) return;
@@ -1274,7 +1274,6 @@ export class ClientHost {
         void this.pluginFor(channel).then(
             (there) => {
                 if (!wanted()) return;
-                if (this.ended) return fail(SESSION_ENDED);
                 const apart = this.apart.get(channel);
                 if (apart !== undefined) return fail(apart);
                 if (!there) return fail(`${channel.app} has no client plugin`);
@@ -1355,7 +1354,7 @@ export class ClientHost {
         }
     }
 
-    /** The host is over (another account): what was open is answered so. */
+    /** The host is over (another account): what was open is answered so, and a live query that still waited for its plugin. */
     end() {
         this.ended = true;
         this.socket?.stop();
@@ -1367,6 +1366,9 @@ export class ClientHost {
         for (const { channel, id, live } of this.open.values())
             channel.send(live ? { kind: "live-end", id, message: SESSION_ENDED } : { kind: "reply", id, ok: false, source: "host", code: "session-ended", message: SESSION_ENDED });
         this.open.clear();
+        // A LIVE QUERY WHOSE PLUGIN IS STILL BEING STARTED is in no plugin's hands and was not among those: it is
+        // answered here, once. When the start comes back it is wanted no more (`live`: its table is empty by then).
+        for (const [channel, mine] of this.lives) for (const [id, request] of mine) if (request === undefined) channel.send({ kind: "live-end", id, message: SESSION_ENDED });
         this.callOver();
         for (const wake of this.wakes.values()) this.deps.clearTimeout(wake.timer);
         this.wakes.clear();

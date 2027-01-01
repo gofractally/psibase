@@ -28,25 +28,28 @@ const made = () => {
     /** What the stand-in answers the next `live` with, in place of opening it. */
     let refuse: string | undefined;
     let last = 40;
+    const live = (app: string, query: Uint8Array) => {
+        if (refuse !== undefined) return none({ error: refuse });
+        const request = ++last;
+        asked.live.push({ app, query, request });
+        return none({ request });
+    };
     const broker = {
-        live: (app: string, query: Uint8Array) => {
-            if (refuse !== undefined) return none({ error: refuse });
-            const request = ++last;
-            asked.live.push({ app, query, request });
-            return none({ request });
-        },
+        live,
+        // (On a channel that shows one stored action a live query is opened under its ticket.)
+        liveTicket: live,
         cancel: (app: string, request: number) => (asked.cancelled.push({ app, request }), none()),
         call: (app: string, method: string) => (asked.calls.push(`${app}.${method}`), none({ request: ++last })),
         listen: () => undefined,
     };
-    const inner = host as unknown as { broker: unknown; plugins: Map<string, Promise<boolean>>; channels: Set<Channel>; process(outcome: Outcome): void; open: Map<number, unknown> };
+    const inner = host as unknown as { broker: unknown; plugins: Map<string, Promise<boolean>>; channels: Set<Channel>; shows: Set<Channel>; process(outcome: Outcome): void; open: Map<number, unknown> };
     inner.broker = broker;
-    /** A page of `app`, attached, whose app's plugin is started (of `there`: whether it has one). */
-    const page = (app: string, there: boolean | Promise<boolean> = true) => {
+    /** A page of `app`, attached, whose app's plugin is started (of `there`: whether it has one). With `ticket`: a channel that shows one stored action of `app`, attached, in the page's place. */
+    const page = (app: string, there: boolean | Promise<boolean> = true, ticket?: bigint) => {
         const got: Payload[] = [];
-        const channel: Channel = channelOf({ app, send: (payload) => void got.push(payload) });
+        const channel: Channel = channelOf({ app, send: (payload) => void got.push(payload), ...(ticket === undefined ? {} : { ticket, session: 7 }) });
         inner.plugins.set(app, Promise.resolve(there));
-        inner.channels.add(channel);
+        (ticket === undefined ? inner.channels : inner.shows).add(channel);
         return { channel, got };
     };
     /** The broker says: an answer of the live query `request`, or its end. */
@@ -218,6 +221,22 @@ describe("a page's live query (host.ts `live`)", () => {
         await turns();
         h.host.end();
         expect(board.got).toEqual([{ kind: "live-end", id: 4, message: "the session ended" }]);
+    });
+
+    it("WHOSE PLUGIN IS STILL BEING STARTED WHEN THE HOST IS OVER is told ended then, once (one the page had stopped is not); when the start comes back nothing more is said of it and the broker is asked nothing; a channel that shows one stored action is told as a page is", async () => {
+        for (const ticket of [undefined, 9n]) {
+            const h = made();
+            let start!: (there: boolean) => void;
+            const board = h.page("board", new Promise<boolean>((r) => (start = r)), ticket);
+            h.host.live(board.channel, 1, BYTES);
+            h.host.live(board.channel, 2, BYTES);
+            h.host.liveStop(board.channel, 1);
+            h.host.end();
+            expect(board.got, `ticket ${ticket}`).toEqual([{ kind: "live-end", id: 2, message: "the session ended" }]);
+            start(true);
+            await turns();
+            expect([board.got.length, h.asked.live], `ticket ${ticket}`).toEqual([1, []]);
+        }
     });
 });
 
