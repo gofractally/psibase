@@ -1,0 +1,511 @@
+#!/usr/bin/env python3
+"""The direct-GraphQL check: what the source tree still holds of direct GraphQL use, held to a list.
+
+    check-direct-graphql.py <tree> [--known FILE] [--base FILE] [--write-known FILE] [--places]
+
+THE RULE IT KEEPS: queries go through client plugins. A page does not fetch `/graphql` itself, and a
+plugin does not send GraphQL text. What the tree still holds of either is listed
+(tools/direct-graphql/known.txt), and the list only shrinks.
+
+Reads SOURCE TEXT ONLY, never a built file: the tracked files of <tree> where <tree> is the top of a git
+checkout, every file under it where it is not. It counts, a file at a time, in three groups:
+
+  pages     page sources that spell the address `/graphql`, or call a helper that sends a GraphQL request
+  plugins   plugin sources that call the old plugin library's sender, make a body as GraphQL text, or
+            spell the address `/graphql`
+  doors     a host's door for a plugin's read: where a read that went through a client plugin still
+            ends at `/graphql`
+
+and holds the counts to the list: a file has exactly the count its line says (more fails; fewer fails
+too, until the list is lowered); a file without a line has none; the list's totals are within CEILING
+below, and within --base FILE (an older list) when one is given. It prints the table and the totals,
+and exits 0 when the rule holds, 1 when it does not, 2 on an argument or a list it cannot read.
+--write-known FILE writes the list the tree would hold to (nothing is judged then). --places prints
+every counted line. Exactly what is and is not counted, and what the check cannot see, is in
+tools/direct-graphql/README.md.
+
+Python 3, standard library only (run it with -I).
+"""
+import os
+import re
+import subprocess
+import sys
+
+PAGES, PLUGINS, DOORS = "pages", "plugins", "doors"
+GROUPS = [PAGES, PLUGINS, DOORS]
+TITLE = {
+    PAGES: "pages that ask /graphql themselves",
+    PLUGINS: "plugins that send GraphQL text",
+    DOORS: "a host's door for a plugin's read",
+}
+# What a group is, as the list says it under the group's heading.
+SAID = {
+    PAGES: [
+        "A page source that spells the address `/graphql`, or calls a helper that sends a GraphQL",
+        "request for it. The count of a file is the two together.",
+    ],
+    PLUGINS: [
+        "A plugin source that sends GraphQL text itself: a call of the old plugin library's sender,",
+        "a body made as GraphQL text, or the address `/graphql`. A client plugin that reads through",
+        "its host is not one of these; one that posts to `/graphql` itself is.",
+    ],
+    DOORS: [
+        "NOT a page that went round its client plugin. Here a read that DID go through a client",
+        "plugin is sent on by the host, and still ends at `/graphql` where the service publishes no",
+        "PQL schema. These stay until the services behind them publish one.",
+    ],
+}
+
+# THE CEILING ("only shrink"): the totals of the first list, a group at a time. The list may not total
+# more than this in any group. Changing these numbers is a change to the check, and is reviewed as one.
+CEILING = {PAGES: 42, PLUGINS: 47, DOORS: 5}
+
+# ----------------------------------------------------------------------------------------------------
+# Which files are read, and as what
+
+PAGE_ENDINGS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
+PAGE_ROOTS = ("packages/", "examples/", "package-templates/")
+
+# Never read: what is built, fetched or kept from before.
+LEFT_OUT_FOLDERS = {
+    "node_modules", "dist", "build", "target", "external", "archived", "vendor", "vendored", "third_party",
+    "generated", "pkg",
+}
+# Never read: tests and what they are fed.
+TEST_FOLDERS = {"test", "tests", "e2e", "__tests__", "fixtures", "__fixtures__", "mocks", "__mocks__"}
+TEST_NAME = re.compile(r"(\.(test|spec)\.[a-z]+$)|(^tests?\.rs$)|(_tests?\.rs$)")
+LEFT_OUT_NAME = re.compile(r"(\.d\.ts$)|(\.min\.js$)|(^\.pnp\.)|(^bindings\.rs$)")
+
+# A host's door for a plugin's read. The page host's, by file: every other file of that page is a page
+# source. The terminal client's host and the broker, by folder.
+DOOR_PAGE_FILES = {
+    "packages/user/Supervisor/ui/src/host/deps.ts",
+    "packages/user/Supervisor/ui/src/host/events.ts",
+    "packages/user/Supervisor/ui/src/host/pql.ts",
+}
+DOOR_RUST_FOLDERS = ("rust/psicl/", "rust/psibase_broker/")
+
+# The kinds of source, in the order the table and the list show them.
+KINDS = ["a page", "an old plugin", "the old plugin library", "a client plugin", "the client plugin library", "a host"]
+
+OLD_LIBRARY = "rust/psibase_plugin/"
+CLIENT_LIBRARY = "rust/psibase_client_plugin/"
+# A client plugin is a folder named `client-plugin` (its terminal view: `cli-view`), and this one.
+CLIENT_FOLDERS = {"client-plugin", "cli-view"}
+CLIENT_OTHER = ("packages/local/XFiles/client/",)
+
+
+def kind_of(path):
+    """(group, what kind of source) of a file by its path from the top of the tree; None: not read."""
+    parts = path.split("/")
+    folders, name = parts[:-1], parts[-1]
+    if any(f in LEFT_OUT_FOLDERS or f in TEST_FOLDERS for f in folders):
+        return None
+    if TEST_NAME.search(name) or LEFT_OUT_NAME.search(name):
+        return None
+    if name.endswith(".rs"):
+        if path.startswith(DOOR_RUST_FOLDERS):
+            return DOORS, "a host"
+        if path.startswith(OLD_LIBRARY):
+            return PLUGINS, "the old plugin library"
+        if path.startswith(CLIENT_LIBRARY):
+            return PLUGINS, "the client plugin library"
+        if any(f in CLIENT_FOLDERS for f in folders) or path.startswith(CLIENT_OTHER):
+            return PLUGINS, "a client plugin"
+        if "plugin" in folders:
+            return PLUGINS, "an old plugin"
+        return None
+    if name.endswith(PAGE_ENDINGS) and path.startswith(PAGE_ROOTS):
+        if path in DOOR_PAGE_FILES:
+            return DOORS, "a host"
+        return PAGES, "a page"
+    return None
+
+
+def owner_of(path):
+    """The folder a file is listed under."""
+    parts = path.split("/")
+    deep = 3 if parts[0] == "packages" and parts[1:2] and parts[1] in ("local", "system", "user") else 2
+    return "/".join(parts[:min(deep, len(parts) - 1)]) or "."
+
+
+def files_of(tree):
+    """(paths from the top of the tree, how they were found)."""
+    if os.path.exists(os.path.join(tree, ".git")):
+        found = subprocess.run(["git", "-C", tree, "ls-files", "-z"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if found.returncode != 0:
+            raise OSError("git ls-files failed in %s: %s" % (tree, found.stderr.decode("utf-8", "replace").strip()))
+        return [p for p in found.stdout.decode("utf-8", "replace").split("\0") if p], "the tracked files"
+    paths = []
+    for folder, folders, names in os.walk(tree):
+        # (A folder with a CMakeCache.txt is a build folder; a hidden folder is a tool's own.)
+        folders[:] = sorted(
+            f for f in folders
+            if not f.startswith(".") and not os.path.exists(os.path.join(folder, f, "CMakeCache.txt")))
+        for name in sorted(names):
+            paths.append(os.path.relpath(os.path.join(folder, name), tree).replace(os.sep, "/"))
+    return paths, "every file under it (not the top of a git checkout)"
+
+
+# ----------------------------------------------------------------------------------------------------
+# The code of a file: its text without the lines that are only comment, and without a Rust test module
+
+
+def cut_comment(line, quotes):
+    """The line up to a `//` that is not inside a string."""
+    quote, i = None, 0
+    while i < len(line):
+        c = line[i]
+        if quote:
+            if c == "\\":
+                i += 2
+                continue
+            if c == quote:
+                quote = None
+        elif c in quotes:
+            quote = c
+        elif c == "/" and line[i + 1:i + 2] == "/":
+            return line[:i]
+        i += 1
+    return line
+
+
+TEST_MODULE = re.compile(r"^(\s*)#\[cfg\(test\)\]\s*((pub(\([^)]*\))?\s+)?mod\s+\w+\s*\{)?\s*$")
+MODULE_OPENS = re.compile(r"^\s*(pub(\([^)]*\))?\s+)?mod\s+\w+\s*\{\s*$")
+ATTRIBUTE = re.compile(r"^\s*#\[.*\]\s*$")
+
+
+def code_of(text, rust):
+    """The lines of `text`, each as the code it holds ("" for a line that holds none)."""
+    lines = text.split("\n")
+    out = []
+    in_comment = False
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if in_comment or line.lstrip().startswith("/*"):
+            # A `/* */` that begins its line, or runs on from one that did: what follows its end is code.
+            ends = line.find("*/", 0 if in_comment else line.index("/*") + 2)
+            in_comment = ends < 0
+            line = "" if in_comment else " " * (ends + 2) + line[ends + 2:]
+        if not line.strip():
+            out.append("")
+        elif rust and TEST_MODULE.match(line):
+            # `#[cfg(test)]` over a `mod name {`: not read, to the `}` that closes it (at the same depth).
+            found = TEST_MODULE.match(line)
+            opens = i if found.group(2) else i + 1
+            while not found.group(2) and opens < len(lines) and (not lines[opens].strip() or ATTRIBUTE.match(lines[opens])):
+                opens += 1
+            if found.group(2) or (opens < len(lines) and MODULE_OPENS.match(lines[opens])):
+                closes = opens + 1
+                while closes < len(lines) and lines[closes].rstrip() != found.group(1) + "}":
+                    closes += 1
+                out.extend([""] * (min(closes, len(lines) - 1) - i + 1))
+                i = closes + 1
+                continue
+            out.append("")
+        else:
+            out.append(cut_comment(line, '"' if rust else "\"'`"))
+        i += 1
+    return out
+
+
+# ----------------------------------------------------------------------------------------------------
+# What is counted
+
+# The address: `/graphql` as the END of a string (`"/graphql"`, `${origin}/graphql` in a template). The
+# content type `application/graphql` is not one.
+ADDRESS = re.compile(r"(?<!application)/graphql([\"'`])")
+# A string that is only compared with an address asks nothing; nor does the address of a module.
+ASKED_BEFORE = (
+    "endsWith(", "startsWith(", "includes(", "ends_with(", "starts_with(", "contains(", "==", "!=",
+    "from", "import", "import(", "require(",
+)
+ASKED_AFTER = ("==", "!=", "=>")
+
+
+def addresses(line):
+    """How many times the line spells the address of a request."""
+    count = 0
+    for found in ADDRESS.finditer(line):
+        opened = line.rfind(found.group(1), 0, found.start())
+        before = line[:opened if opened >= 0 else found.start()].rstrip()
+        after = line[found.end():].lstrip()
+        if before.endswith(ASKED_BEFORE) or after.startswith(ASKED_AFTER):
+            continue
+        count += 1
+    return count
+
+
+# THE HELPERS WHOSE CALLS ARE COUNTED in page sources: each sends a GraphQL request for its caller.
+# (name, where its calls are counted, where it is). Where: ANY, every page source; ("from", ending), a
+# source that imports the name from a module whose address ends so; ("in", file), that file alone.
+ANY = ("any",)
+PAGE_HELPERS = [
+    ("postGraphQL", ANY, "packages/user/CommonApi/common/packages/common-lib/src/rpc.ts"),
+    ("postGraphQLGetJson", ANY, "packages/user/CommonApi/common/packages/common-lib/src/rpc.ts"),
+    ("queryOwnService", ANY, "packages/user/CommonApi/common/packages/common-lib/src/supervisor.ts"),
+    ("useGraphQLQuery", ANY, "packages/user/CommonApi/common/resources/useGraphQLQuery.mjs"),
+    ("useGraphQLPagedQuery", ANY, "packages/user/CommonApi/common/resources/useGraphQLQuery.mjs"),
+    ("graphql", ("from", "lib/graphql"), "packages/shared-ui/lib/graphql.ts"),
+    ("graphqlAuth", ANY, "packages/shared-ui/lib/graphql/graphql-auth.ts"),
+    ("askPicture", ANY, "packages/shared-ui/lib/pictures.ts"),
+    ("adminGraphql", ANY, "packages/local/XAdmin/ui/src/lib/admin-graphql.ts"),
+    ("adminPostGraphQL", ANY, "packages/local/XAdmin/ui/src/lib/admin-fetch.ts"),
+    ("graphql", ("in", "packages/user/CommonApi/common/default-pages/page.js"), "the same file"),
+    ("asked", ("in", "packages/user/Home/ui/src/roles-hooks.ts"), "the same file"),
+]
+# A name after one of these is being declared, not called.
+DECLARES = re.compile(r"(function|public|private|protected|static|async|get|set|declare)\s+$")
+TYPE_ARGUMENTS = r"(?:<[^<>()]*(?:<[^<>()]*>[^<>()]*)*>)?"
+
+
+def imports(text, name, ending):
+    """Whether the source imports `name` from a module whose address ends with `ending`."""
+    found = re.compile(
+        r"import\s+(?:type\s+)?\{([^}]*)\}\s*from\s*[\"']([^\"']*)[\"']", re.S)
+    return any(
+        module.endswith(ending) and re.search(r"(?<![\w$])%s(?![\w$])" % re.escape(name), names)
+        for names, module in found.findall(text))
+
+
+def page_places(path, lines):
+    """[(line number, what)] of a page source."""
+    places = [(n + 1, "the address") for n, line in enumerate(lines) for _ in range(addresses(line))]
+    text = "\n".join(lines)
+    for name, where, _ in PAGE_HELPERS:
+        if where[0] == "in" and where[1] != path:
+            continue
+        if where[0] == "from" and not imports(text, name, where[1]):
+            continue
+        # (A name that is one word of many is found only where it stands alone: not as another's member.)
+        alone = r"(?<![\w$])" if where == ANY else r"(?<![\w$.])"
+        for found in re.finditer(alone + re.escape(name) + r"\s*" + TYPE_ARGUMENTS + r"\s*\(", text):
+            if DECLARES.search(text[:found.start()]):
+                continue
+            places.append((text.count("\n", 0, found.start()) + 1, "a call of %s" % name))
+    return sorted(places)
+
+
+OLD_SENDER = re.compile(r"(?<![\w])post_graphql_get_json\s*\(")
+TEXT_BODY = "BodyTypes::Graphql("
+
+
+def plugin_places(path, lines):
+    """[(line number, what)] of a plugin source."""
+    places = []
+    for n, line in enumerate(lines):
+        for found in OLD_SENDER.finditer(line):
+            if not re.search(r"\bfn\s+$", line[:found.start()]):
+                places.append((n + 1, "a call of post_graphql_get_json"))
+        if "=>" not in line:
+            places += [(n + 1, "a body made as GraphQL text")] * line.count(TEXT_BODY)
+        places += [(n + 1, "the address")] * addresses(line)
+    return places
+
+
+def door_places(path, lines):
+    """[(line number, what)] of a host's source."""
+    return [(n + 1, "the address") for n, line in enumerate(lines) for _ in range(addresses(line))]
+
+
+PLACES = {PAGES: page_places, PLUGINS: plugin_places, DOORS: door_places}
+
+
+def survey(tree):
+    """({path: [(line number, what)]} of the files that hold something, how the files were found)."""
+    paths, how = files_of(tree)
+    found = {}
+    for path in paths:
+        kind = kind_of(path)
+        file = os.path.join(tree, path)
+        if kind is None or not os.path.isfile(file):
+            continue
+        with open(file, encoding="utf-8", errors="replace") as f:
+            text = f.read()
+        places = PLACES[kind[0]](path, code_of(text, path.endswith(".rs")))
+        if places:
+            found[path] = places
+    return found, how
+
+
+# ----------------------------------------------------------------------------------------------------
+# The list and the result rule
+
+
+def read_known(path):
+    """{path: count} of a list; ValueError for a line that is not `path count`, or a path twice."""
+    known = {}
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            name, _, count = line.rpartition(" ")
+            name = name.strip()
+            if not name or not count.isdigit() or int(count) < 1 or name in known:
+                raise ValueError("%s: not `path count` with a count of 1 or more, or a path twice: %s" % (path, line))
+            known[name] = int(count)
+    return known
+
+
+def totals(counts):
+    """{group: total} of {path: count}; a path that is not read by the check is in no group."""
+    out = {group: 0 for group in GROUPS}
+    for path, count in counts.items():
+        kind = kind_of(path)
+        if kind:
+            out[kind[0]] += count
+    return out
+
+
+def judge(found, known, ceiling=None, base=None):
+    """What breaks the result rule, as sentences; none when it holds.
+
+    found: {path: [(line, what)]}. known, base: {path: count} (base None: not checked against a base).
+    ceiling: {group: total} the list must be within."""
+    broken = []
+
+    def lines_of(path):
+        return ", ".join("%d %s" % place for place in found[path])
+
+    for path in sorted(set(found) | set(known)):
+        has, listed = len(found.get(path, [])), known.get(path, 0)
+        if path in known and kind_of(path) is None:
+            broken.append("%s is on the list, and the check does not read such a file: delete its line" % path)
+        elif not listed:
+            broken.append("%s is not on the list and holds %d: a file that is not listed has none (line %s)" % (path, has, lines_of(path)))
+        elif has > listed:
+            broken.append("%s holds %d and its line says %d: more than the list says (line %s)" % (path, has, listed, lines_of(path)))
+        elif has < listed:
+            broken.append("%s holds %d and its line says %d: fewer than the list says, so lower the list (%s)" % (
+                path, has, listed, "its line becomes `%s %d`" % (path, has) if has else "delete its line"))
+    if ceiling is not None:
+        for group, total in totals(known).items():
+            if total > ceiling.get(group, 0):
+                broken.append("the list totals %d of %s: more than the check's CEILING of %d, and the list only shrinks" % (
+                    total, TITLE[group], ceiling.get(group, 0)))
+    if base is not None:
+        for path, count in sorted(known.items()):
+            if path not in base:
+                broken.append("%s was added to the list: it is not in the base's list, and the list only shrinks" % path)
+            elif count > base[path]:
+                broken.append("%s went from %d to %d on the list: higher than in the base's list, and the list only shrinks" % (path, base[path], count))
+    return broken
+
+
+def grouped(found):
+    """[(group, [(kind of source, owner folder, [paths])])] in the order the table and the list show."""
+    out = []
+    for group in GROUPS:
+        sections = {}
+        for path in sorted(found):
+            kind = kind_of(path)
+            if kind and kind[0] == group:
+                sections.setdefault((KINDS.index(kind[1]), owner_of(path)), []).append(path)
+        out.append((group, [(KINDS[kind], owner, paths) for (kind, owner), paths in sorted(sections.items())]))
+    return out
+
+
+def table(found, how):
+    lines = ["direct GraphQL use, read from %s" % how, ""]
+    width = max([len(p) for p in found] + [40]) + 2
+    sums = {}
+    for group, sections in grouped(found):
+        lines.append("%-*s %s" % (width, "== %s ==" % TITLE[group], "address  calls  count" if group == PAGES else "               count"))
+        address = calls = 0
+        for kind, owner, paths in sections:
+            lines.append("  %s (%s)" % (owner, kind))
+            for path in paths:
+                a = sum(1 for _, what in found[path] if what == "the address")
+                n = len(found[path])
+                address, calls = address + a, calls + n - a
+                shown = "%7d %6d %6d" % (a, n - a, n) if group == PAGES else "%20d" % n
+                lines.append("%-*s %s" % (width, "    " + path[len(owner) + 1:], shown))
+        sums[group] = (address, calls)
+        total = address + calls
+        lines.append("%-*s %s" % (width, "  total", "%7d %6d %6d" % (address, calls, total) if group == PAGES else "%20d" % total))
+        lines.append("")
+    pages, plugins, doors = (sum(sums[g]) for g in GROUPS)
+    lines.append("TOTAL %d: %s %d (the address %d, calls of helpers %d); %s %d; %s %d" % (
+        pages + plugins + doors, TITLE[PAGES], pages, sums[PAGES][0], sums[PAGES][1], TITLE[PLUGINS], plugins, TITLE[DOORS], doors))
+    return lines
+
+
+def written(found):
+    """The list the tree holds to, as the text of a file."""
+    lines = [
+        "# The direct GraphQL use the tree still holds: a line a file, `path count`.",
+        "# Kept by tools/check-direct-graphql.py; what is counted is in tools/direct-graphql/README.md.",
+        "# A file has exactly the count its line says, and a file without a line has none.",
+        "# The list only shrinks: when a place goes, lower its line, and delete a line that reaches none.",
+    ]
+    for group, sections in grouped(found):
+        lines += ["", "# == %s ==" % TITLE[group]] + ["# " + said for said in SAID[group]]
+        for kind, owner, paths in sections:
+            lines.append("# %s (%s)" % (owner, kind))
+            lines += ["%s %d" % (path, len(found[path])) for path in paths]
+    return "\n".join(lines) + "\n"
+
+
+def main(argv):
+    args, options = [], {}
+    it = iter(argv)
+    for a in it:
+        if a in ("--known", "--base", "--write-known"):
+            options[a] = next(it, None)
+            if options[a] is None:
+                return usage()
+        elif a == "--places":
+            options[a] = True
+        elif a.startswith("-"):
+            return usage()
+        else:
+            args.append(a)
+    if len(args) != 1:
+        return usage()
+    tree = args[0]
+    if not os.path.isdir(tree):
+        print("no source tree at %s" % tree, file=sys.stderr)
+        return 2
+    try:
+        found, how = survey(tree)
+    except OSError as e:
+        print(str(e), file=sys.stderr)
+        return 2
+    lines = table(found, how)
+    if "--places" in options:
+        lines += [""] + ["%s:%d: %s" % (path, line, what) for path in sorted(found) for line, what in found[path]]
+
+    if "--write-known" in options:
+        # The first list, for a person to review. Nothing is judged: a list is being made.
+        try:
+            with open(options["--write-known"], "w", encoding="utf-8") as f:
+                f.write(written(found))
+        except OSError as e:
+            print(str(e), file=sys.stderr)
+            return 2
+        print("\n".join(lines + ["", "the list was written to %s: nothing was judged" % options["--write-known"]]))
+        return 0
+
+    list_file = options.get("--known") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "direct-graphql", "known.txt")
+    try:
+        known = read_known(list_file)
+        base = read_known(options["--base"]) if "--base" in options else None
+    except (OSError, ValueError) as e:
+        print(str(e), file=sys.stderr)
+        return 2
+    broken = judge(found, known, CEILING, base)
+    lines += ["", "only shrink: within the check's CEILING; " + ("within the base given" if base is not None else "NOT CHECKED AGAINST A BASE (no --base)")]
+    lines += ["", "RESULT: " + ("the result rule holds" if not broken else "%d thing(s) break the result rule:" % len(broken))] + ["  " + b for b in broken]
+    print("\n".join(lines))
+    return 1 if broken else 0
+
+
+def usage():
+    print(__doc__.strip().split("\n\n")[0] + "\n\n" + __doc__.strip().split("\n\n")[1], file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

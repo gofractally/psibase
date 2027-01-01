@@ -1,0 +1,428 @@
+#!/usr/bin/env python3
+"""The direct-GraphQL check's own tests: the check run on small source trees made here.
+
+    python3 -I tools/direct-graphql/test_check.py
+
+Each test makes its tree and its list in a folder of its own (tempfile.mkdtemp) and removes that folder
+when it ends. Nothing of the real tree is read: what the real tree holds is the check's own run
+(ctest `direct-graphql-check`).
+"""
+import contextlib
+import importlib.util
+import io
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.abspath(__file__))
+spec = importlib.util.spec_from_file_location("check_direct_graphql", os.path.join(os.path.dirname(HERE), "check-direct-graphql.py"))
+check = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(check)
+
+PAGE = "packages/user/Shop/ui/src/main.ts"
+CALLER = "packages/user/Shop/ui/src/rows.ts"
+PLUGIN = "packages/user/Shop/plugin/src/lib.rs"
+CLIENT = "packages/user/Shop/client-plugin/src/lib.rs"
+DOOR = "rust/psicl/src/node.rs"
+
+# A page that asks /graphql itself: the address, once.
+PAGE_TEXT = """import { siblingUrl } from "@psibase/common-lib";
+
+export const names = async (query: string) => {
+    const reply = await fetch(siblingUrl(null, "shop", "/graphql"), {
+        method: "POST",
+        headers: { "Content-Type": "application/graphql" },
+        body: query,
+    });
+    return reply.json();
+};
+"""
+ONE_MORE_FETCH = """
+export const prices = async () => (await fetch(`${origin}/graphql`, { method: "POST", body: "{ prices }" })).json();
+"""
+# A page that asks through a helper: one call.
+CALLER_TEXT = """import { graphql } from "@shared/lib/graphql";
+
+export const rows = () => graphql<{ rows: string[] }>("{ rows }", { service: "shop" });
+"""
+# An old plugin that sends GraphQL text: two calls (its `use` line, its comment and its tests are none).
+PLUGIN_TEXT = """use crate::bindings::host::http::api::post_graphql_get_json;
+
+fn rows() -> Result<String, Error> {
+    post_graphql_get_json("query { rows }")
+}
+
+fn row(id: u32) -> Result<String, Error> {
+    // post_graphql_get_json("query { old }") was asked here before.
+    Server::post_graphql_get_json(&format!("query {{ row(id: {id}) }}"))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn asks() {
+        super::post_graphql_get_json("query { rows }").unwrap();
+    }
+}
+"""
+ONE_CALL_LESS = """use crate::bindings::host::http::api::post_graphql_get_json;
+
+fn rows() -> Result<String, Error> {
+    post_graphql_get_json("query { rows }")
+}
+"""
+# A client plugin that reads through the host: nothing of it is counted.
+CLIENT_TEXT = """use psibase_client_plugin::host;
+
+pub async fn rows() -> Result<String> {
+    host::query("{ rows }").await
+}
+"""
+# A host's door for a plugin's read: the address, once.
+DOOR_TEXT = """async fn send_query(&self, service: &str, content_type: &str, body: Vec<u8>) -> Result<Stamped> {
+    self.client.post(self.url(service, "/graphql")?).header("Content-Type", content_type).body(body)
+}
+"""
+KNOWN = "# what the tree holds\n%s 1\n%s 1\n%s 2\n%s 1\n" % (PAGE, CALLER, PLUGIN, DOOR)
+TOTAL = "TOTAL 5: pages that ask /graphql themselves 2 (the address 1, calls of helpers 1); plugins that send GraphQL text 2; a host's door for a plugin's read 1"
+
+
+class Check(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.mkdtemp()
+        self.tree = os.path.join(self.folder, "tree")
+        self.known = os.path.join(self.folder, "known.txt")
+        for path, text in ((PAGE, PAGE_TEXT), (CALLER, CALLER_TEXT), (PLUGIN, PLUGIN_TEXT), (CLIENT, CLIENT_TEXT), (DOOR, DOOR_TEXT)):
+            self.put(path, text)
+        self.listed(KNOWN)
+
+    def tearDown(self):
+        shutil.rmtree(self.folder)
+
+    def put(self, path, text):
+        file = os.path.join(self.tree, path)
+        os.makedirs(os.path.dirname(file), exist_ok=True)
+        with open(file, "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def listed(self, text, file=None):
+        with open(file or self.known, "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def run_check(self, *more, known=True):
+        """(exit status, everything printed) of the check on the tree."""
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
+            status = check.main([self.tree] + (["--known", self.known] if known else []) + list(more))
+        return status, said.getvalue()
+
+    def holds(self):
+        status, said = self.run_check()
+        self.assertEqual(status, 0, said)
+        self.assertIn("RESULT: the result rule holds", said)
+        return said
+
+    def broken(self, *sentences, more=()):
+        status, said = self.run_check(*more)
+        self.assertEqual(status, 1, said)
+        for sentence in sentences:
+            self.assertIn(sentence, said)
+        return said
+
+    # -- the result rule
+
+    def test_a_tree_that_holds_what_its_list_says_passes(self):
+        said = self.holds()
+        self.assertIn(TOTAL, said)
+        self.assertIn("NOT CHECKED AGAINST A BASE", said)
+
+    def test_a_new_page_fetch_fails(self):
+        self.put("packages/user/Shop/ui/src/prices.ts", ONE_MORE_FETCH)
+        self.broken("1 thing(s) break", "packages/user/Shop/ui/src/prices.ts is not on the list and holds 1: a file that is not listed has none (line 2 the address)")
+
+    def test_one_more_fetch_in_a_listed_page_fails(self):
+        self.put(PAGE, PAGE_TEXT + ONE_MORE_FETCH)
+        self.broken("1 thing(s) break", PAGE + " holds 2 and its line says 1: more than the list says (line 4 the address, 12 the address)")
+
+    def test_a_new_plugin_send_fails(self):
+        self.put("packages/user/Cart/plugin/src/lib.rs", "fn total() -> Result<String, Error> {\n    server::post_graphql_get_json(\"{ total }\")\n}\n")
+        self.put(PLUGIN, PLUGIN_TEXT.replace("fn rows()", "fn more() -> Result<String, Error> {\n    post_graphql_get_json(\"{ more }\")\n}\n\nfn rows()"))
+        self.broken(
+            "2 thing(s) break",
+            "packages/user/Cart/plugin/src/lib.rs is not on the list and holds 1: a file that is not listed has none (line 2 a call of post_graphql_get_json)",
+            PLUGIN + " holds 3 and its line says 2: more than the list says")
+
+    def test_a_plugin_that_makes_the_body_or_spells_the_address_sends_too(self):
+        self.put("packages/user/Cart/plugin/src/lib.rs", (
+            "fn a() { do_post(sender, \"graphql\".to_string(), BodyTypes::Graphql(text)) }\n"
+            "fn b() { home::ask(Request { target: \"/graphql\".to_string(), body }) }\n"
+            "fn c(body: BodyTypes) -> &str { match body { BodyTypes::Graphql(_) => \"application/graphql\", _ => \"\" } }\n"))
+        self.broken("packages/user/Cart/plugin/src/lib.rs is not on the list and holds 2: a file that is not listed has none (line 1 a body made as GraphQL text, 2 the address)")
+
+    def test_a_removed_place_fails_until_the_list_is_lowered(self):
+        self.put(PAGE, "export const names = () => [];\n")
+        self.put(PLUGIN, ONE_CALL_LESS)
+        self.broken(
+            "2 thing(s) break",
+            PAGE + " holds 0 and its line says 1: fewer than the list says, so lower the list (delete its line)",
+            PLUGIN + " holds 1 and its line says 2: fewer than the list says, so lower the list (its line becomes `%s 1`)" % PLUGIN)
+        # The list lowered as the sentences say: it holds.
+        self.listed("%s 1\n%s 1\n%s 1\n" % (CALLER, PLUGIN, DOOR))
+        said = self.holds()
+        self.assertIn("TOTAL 3: pages that ask /graphql themselves 1 (the address 0, calls of helpers 1); plugins that send GraphQL text 1;", said)
+
+    def test_a_file_that_is_gone_fails_until_its_line_is_deleted(self):
+        os.remove(os.path.join(self.tree, CALLER))
+        self.broken(CALLER + " holds 0 and its line says 1: fewer than the list says, so lower the list (delete its line)")
+
+    def test_a_line_for_a_file_the_check_does_not_read_fails(self):
+        self.listed(KNOWN + "doc/queries.md 1\n")
+        self.broken("doc/queries.md is on the list, and the check does not read such a file: delete its line")
+
+    # -- what is not counted
+
+    def test_a_comment_and_a_test_file_are_not_counted(self):
+        self.put(PAGE, (
+            "// const reply = await fetch(siblingUrl(null, \"shop\", \"/graphql\"));\n"
+            "/**\n * Asks `fetch(\"/proxy/shop/graphql\")` no more.\n */\n"
+            "/* fetch(\"/graphql\") */\n"
+            "const kept = 1; // as fetch(\"/graphql\") was\n") + PAGE_TEXT)
+        self.put(CALLER, "// graphql(\"{ rows }\") asks through the helper.\n" + CALLER_TEXT)
+        self.put(PLUGIN, "/// `post_graphql_get_json(text)` posts to \"/graphql\".\n" + PLUGIN_TEXT)
+        for test_file in ("ui/src/main.test.ts", "ui/src/main.spec.tsx", "ui/e2e/walk.mjs", "ui/test/asks.ts", "ui/src/__tests__/asks.ts", "ui/fixtures/answer.js"):
+            self.put("packages/user/Shop/" + test_file, ONE_MORE_FETCH)
+        for test_file in ("plugin/tests/logic.rs", "plugin/src/tests.rs", "plugin/src/ask_tests.rs"):
+            self.put("packages/user/Shop/" + test_file, "fn asks() { post_graphql_get_json(\"{ rows }\"); }\n")
+        self.assertIn(TOTAL, self.holds())
+
+    def test_code_after_the_end_of_a_comment_is_read(self):
+        self.put(PAGE, "/* the shop's */ const a = fetch(\"/graphql\");\n/* one\n   fetch(\"/graphql\")\n two */ const b = fetch(\"/graphql\");\n" + PAGE_TEXT)
+        self.broken(PAGE + " holds 3 and its line says 1: more than the list says (line 1 the address, 4 the address, 8 the address)")
+
+    def test_two_slashes_inside_a_string_do_not_begin_a_comment(self):
+        self.put(PAGE, "const site = \"https://shop.example/graphql\"; // the shop's\n" + PAGE_TEXT)
+        self.broken(PAGE + " holds 2 and its line says 1: more than the list says (line 1 the address, 5 the address)")
+
+    def test_what_is_built_or_fetched_is_not_read(self):
+        for left_out in ("ui/node_modules/lib/index.js", "ui/dist/assets/main.js", "ui/src/env.d.ts", "archived/ui/src/main.ts", "plugin/target/debug/lib.rs"):
+            self.put("packages/user/Shop/" + left_out, ONE_MORE_FETCH + "fn a() { post_graphql_get_json(\"{ a }\"); }\n")
+        self.put("external/lib/plugin/src/lib.rs", "fn a() { post_graphql_get_json(\"{ a }\"); }\n")
+        # Neither a page nor a plugin nor a host: a service that answers the address, a tool that asks it.
+        self.put("packages/user/Shop/query-service/src/lib.rs", "fn serve() { route(\"/graphql\") }\n")
+        self.put("tools/shop-demo/ask.mjs", ONE_MORE_FETCH)
+        self.put("doc/queries.md", "`fetch(\"/graphql\")`\n")
+        self.assertIn(TOTAL, self.holds())
+
+    def test_a_build_folder_inside_the_tree_is_not_entered(self):
+        self.put("made/CMakeCache.txt", "CMAKE_BUILD_TYPE:STRING=Release\n")
+        self.put("made/packages/user/Shop/ui/src/main.ts", PAGE_TEXT)
+        self.assertIn(TOTAL, self.holds())
+        os.remove(os.path.join(self.tree, "made", "CMakeCache.txt"))
+        self.broken("made/packages/user/Shop/ui/src/main.ts is on the list", more=["--known", self.also("made/packages/user/Shop/ui/src/main.ts 1\n")])
+
+    def also(self, lines):
+        file = os.path.join(self.folder, "longer.txt")
+        self.listed(KNOWN + lines, file)
+        return file
+
+    def test_a_string_that_is_not_the_address_of_a_request_is_not_counted(self):
+        self.put("packages/user/Shop/ui/src/kinds.ts", (
+            "import { type GraphQLUrlOptions } from \"../lib/graphql\";\n"
+            "const isQuery = (path: string) => path.endsWith(\"/graphql\") || path === \"/graphql\";\n"
+            "const type = { \"Content-Type\": \"application/graphql\" };\n"
+            "const label = \"x-peers /graphql, peers\";\n"
+            "const other = import(\"./lib/graphql\");\n"))
+        self.put("packages/user/Shop/plugin/src/kinds.rs", (
+            "fn is_query(path: &str) -> bool { path.ends_with(\"/graphql\") || path == \"/graphql\" }\n"
+            "fn door(path: &str) -> u8 { match path { \"/graphql\" => 1, _ => 0 } }\n"
+            "pub const GRAPHQL: &str = \"application/graphql\";\n"))
+        self.assertIn(TOTAL, self.holds())
+
+    def test_a_rust_test_module_is_not_read_and_what_follows_it_is(self):
+        self.put(PLUGIN, PLUGIN_TEXT + "\nfn after() -> Result<String, Error> {\n    post_graphql_get_json(\"{ after }\")\n}\n")
+        self.broken(PLUGIN + " holds 3 and its line says 2: more than the list says (line 4 a call of post_graphql_get_json, 9 a call of post_graphql_get_json, 21 a call of post_graphql_get_json)")
+
+    # -- the helpers
+
+    def test_the_callers_of_a_helper_are_counted(self):
+        self.put("packages/user/Shop/ui/src/asks.ts", (
+            "import { postGraphQLGetJson } from \"@psibase/common-lib\";\n"
+            "import { adminGraphql } from \"@/lib/admin-graphql\";\n"
+            "import { shopAddress } from \"./addresses\";\n"
+            "export const a = () => postGraphQLGetJson<{ data: { a: string } }>(shopAddress, \"{ a }\");\n"
+            "export const b = () => adminGraphql<{\n    b: { c: string } | null;\n}>(\"{ b { c } }\");\n"
+            "export const c = (s: Supervisor) => s.queryOwnService(\"{ c }\");\n"
+            "export const d = () => keysOnChain(block, adminGraphql);\n"))
+        self.broken(
+            "1 thing(s) break",
+            "packages/user/Shop/ui/src/asks.ts is not on the list and holds 3: a file that is not listed has none "
+            "(line 4 a call of postGraphQLGetJson, 5 a call of adminGraphql, 8 a call of queryOwnService)")
+
+    def test_a_helper_being_declared_is_not_a_call_of_it(self):
+        self.put("packages/user/Shop/ui/src/lib.ts", (
+            "export async function postGraphQL(url: string, text: string) {\n    return send(url, text);\n}\n"
+            "export async function postGraphQLGetJson<T>(url: string, text: string): Promise<T> {\n"
+            "    return (await postGraphQL(url, text)).json();\n}\n"
+            "class Supervisor {\n    public queryOwnService(query: string) {}\n}\n"))
+        self.broken("packages/user/Shop/ui/src/lib.ts is not on the list and holds 1: a file that is not listed has none (line 5 a call of postGraphQL)")
+
+    def test_a_helper_of_a_common_name_is_counted_where_it_is_imported_and_nowhere_else(self):
+        # Not the helper: a function of the file's own, a member of another thing, a word in a string.
+        self.put("packages/user/Shop/ui/src/own.ts", (
+            "const graphql = (text: string) => text.trim();\n"
+            "export const a = graphql(\"{ a }\");\n"
+            "export const b = plugin.authorized.graphql(\"{ b }\");\n"
+            "export const c = call(\"graphql\");\n"))
+        self.assertIn(TOTAL, self.holds())
+        self.put("packages/user/Shop/ui/src/own.ts", (
+            "import {\n    type GraphQLUrlOptions,\n    graphql,\n} from \"../../../shared-ui/lib/graphql\";\n"
+            "export const a = graphql(\"{ a }\");\n"
+            "export const b = plugin.authorized.graphql(\"{ b }\");\n"))
+        self.broken("packages/user/Shop/ui/src/own.ts is not on the list and holds 1: a file that is not listed has none (line 5 a call of graphql)")
+
+    def test_a_helper_of_one_file_is_counted_in_that_file_alone(self):
+        asks = "const asked = async (service, query) => send(service, query);\nexport const a = () => asked(\"shop\", \"{ a }\");\n"
+        self.put("packages/user/Shop/ui/src/roles-hooks.ts", asks)
+        self.assertIn(TOTAL, self.holds())
+        self.put("packages/user/Home/ui/src/roles-hooks.ts", asks)
+        self.broken("packages/user/Home/ui/src/roles-hooks.ts is not on the list and holds 1: a file that is not listed has none (line 2 a call of asked)")
+
+    def test_a_helper_the_check_does_not_know_fails_where_it_spells_the_address(self):
+        # It posts to /graphql for its callers: a new place in its own file, whatever it is called.
+        self.put("packages/shared-ui/lib/chain-ask.ts", (
+            "export const chainAsk = async (service: string, text: string) =>\n"
+            "    (await fetch(`${siblingUrl(null, service)}/graphql`, { method: \"POST\", body: text })).json();\n"))
+        self.put("packages/user/Shop/ui/src/uses.ts", "import { chainAsk } from \"@shared/lib/chain-ask\";\nexport const a = () => chainAsk(\"shop\", \"{ a }\");\n")
+        said = self.broken("1 thing(s) break", "packages/shared-ui/lib/chain-ask.ts is not on the list and holds 1: a file that is not listed has none (line 2 the address)")
+        self.assertNotIn("uses.ts", said)
+
+    def test_a_helper_that_is_handed_its_address_fails_at_the_caller_that_spells_it(self):
+        self.put("packages/shared-ui/lib/send-text.ts", (
+            "export const sendText = async (address: string, text: string) =>\n"
+            "    (await fetch(address, { method: \"POST\", headers: { \"Content-Type\": \"application/graphql\" }, body: text })).json();\n"))
+        self.put("packages/user/Shop/ui/src/uses.ts", "export const a = () => sendText(siblingUrl(null, \"shop\", \"/graphql\"), \"{ a }\");\n")
+        said = self.broken("1 thing(s) break", "packages/user/Shop/ui/src/uses.ts is not on the list and holds 1: a file that is not listed has none (line 1 the address)")
+        self.assertNotIn("send-text.ts", said)
+
+    # -- the groups
+
+    def test_a_client_plugin_that_reads_through_the_host_has_none_and_one_that_posts_fails(self):
+        self.assertNotIn("client-plugin", self.holds())
+        self.put(CLIENT, CLIENT_TEXT + (
+            "\npub async fn other(host_name: &str) -> Result<Vec<u8>> {\n"
+            "    host::outside(host_name, host::OutsideRequest {\n"
+            "        method: \"POST\".to_string(),\n"
+            "        path: \"/graphql\".to_string(),\n"
+            "        content_type: \"application/graphql\".to_string(),\n"
+            "        body: b\"query { chainId }\".to_vec(),\n"
+            "    }).await\n}\n"))
+        said = self.broken(CLIENT + " is not on the list and holds 1: a file that is not listed has none (line 10 the address)")
+        self.assertIn("  packages/user/Shop (a client plugin)\n    client-plugin/src/lib.rs", said)
+
+    def test_a_host_door_is_a_group_of_its_own(self):
+        said = self.holds()
+        pages, plugins, doors = (said.index("== %s ==" % check.TITLE[group]) for group in check.GROUPS)
+        self.assertTrue(pages < said.index("ui/src/main.ts") < plugins < said.index("plugin/src/lib.rs") < doors < said.index("src/node.rs"), said)
+        # The page host's door is known by its file; the file beside it is a page source.
+        self.put("packages/user/Supervisor/ui/src/host/deps.ts", "const res = await fetch(env.sibling(app, to?.path ?? \"/graphql\"), init);\n")
+        self.put("packages/user/Supervisor/ui/src/host/frame.ts", "const answer = await fetch(siblingUrl(null, service, \"/graphql\"), init);\n")
+        self.put("rust/psicl/src/driver.rs", "fn target() -> &'static str {\n    \"/graphql\"\n}\n")
+        self.listed(KNOWN + "packages/user/Supervisor/ui/src/host/deps.ts 1\npackages/user/Supervisor/ui/src/host/frame.ts 1\n")
+        said = self.broken("1 thing(s) break", "rust/psicl/src/driver.rs is not on the list and holds 1: a file that is not listed has none (line 2 the address)")
+        self.assertIn("TOTAL 8: pages that ask /graphql themselves 3 (the address 2, calls of helpers 1); plugins that send GraphQL text 2; a host's door for a plugin's read 3", said)
+        self.assertEqual(check.kind_of("packages/user/Supervisor/ui/src/host/deps.ts"), (check.DOORS, "a host"))
+        self.assertEqual(check.kind_of("packages/user/Supervisor/ui/src/host/frame.ts"), (check.PAGES, "a page"))
+
+    # -- only shrink
+
+    def test_a_base_refuses_a_new_line_and_a_raised_one(self):
+        older = os.path.join(self.folder, "older.txt")
+        self.listed("%s 1\n%s 1\n%s 1\n" % (PAGE, PLUGIN, DOOR), older)
+        said = self.broken(
+            "2 thing(s) break",
+            CALLER + " was added to the list: it is not in the base's list, and the list only shrinks",
+            PLUGIN + " went from 1 to 2 on the list: higher than in the base's list, and the list only shrinks",
+            more=["--base", older])
+        self.assertIn("within the base given", said)
+
+    def test_a_base_passes_the_same_list_and_a_shorter_one(self):
+        older = os.path.join(self.folder, "older.txt")
+        self.listed(KNOWN.replace("%s 2" % PLUGIN, "%s 5" % PLUGIN) + "packages/user/Cart/ui/src/main.ts 3\n", older)
+        status, said = self.run_check("--base", older)
+        self.assertEqual(status, 0, said)
+        self.assertIn("only shrink: within the check's CEILING; within the base given", said)
+
+    def test_a_list_over_the_ceiling_fails(self):
+        found = {PAGE: [(4, "the address")], CALLER: [(3, "a call of graphql")]}
+        known = {PAGE: 1, CALLER: 1}
+        self.assertEqual(check.judge(found, known, {check.PAGES: 2, check.PLUGINS: 0, check.DOORS: 0}), [])
+        self.assertEqual(
+            check.judge(found, known, {check.PAGES: 1, check.PLUGINS: 0, check.DOORS: 0}),
+            ["the list totals 2 of pages that ask /graphql themselves: more than the check's CEILING of 1, and the list only shrinks"])
+
+    # -- the list and the arguments
+
+    def test_the_list_it_writes_is_the_list_the_tree_holds_to(self):
+        template = "package-templates/basic-01/{{project-name | upper_camel_case}}/plugin/src/lib.rs"
+        self.put(template, "fn a() -> Result<String, Error> {\n    CommonServer::post_graphql_get_json(\"{ a }\")\n}\n")
+        made = os.path.join(self.folder, "made.txt")
+        status, said = self.run_check("--write-known", made, known=False)
+        self.assertEqual(status, 0, said)
+        self.assertIn("nothing was judged", said)
+        with open(made, encoding="utf-8") as f:
+            text = f.read()
+        self.assertEqual([line for line in text.split("\n") if line and not line.startswith("#")], [
+            "%s 1" % PAGE, "%s 1" % CALLER, "%s 1" % template, "%s 2" % PLUGIN, "%s 1" % DOOR])
+        for group in check.GROUPS:
+            self.assertIn("# == %s ==" % check.TITLE[group], text)
+        self.assertIn("# NOT a page that went round its client plugin.", text)
+        status, said = self.run_check("--known", made, known=False)
+        self.assertEqual(status, 0, said)
+        self.assertIn("RESULT: the result rule holds", said)
+
+    def test_what_it_cannot_read_is_2(self):
+        def status(*arguments):
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                return check.main(list(arguments))
+        self.assertEqual(status(self.tree, "--known", self.known), 0)
+        self.assertEqual(status(), 2)
+        self.assertEqual(status(self.tree, self.tree), 2)
+        self.assertEqual(status(self.tree, "--known"), 2)
+        self.assertEqual(status(self.tree, "--known", self.known, "--other"), 2)
+        self.assertEqual(status(os.path.join(self.folder, "no-tree"), "--known", self.known), 2)
+        self.assertEqual(status(self.tree, "--known", os.path.join(self.folder, "no-list.txt")), 2)
+        self.assertEqual(status(self.tree, "--known", self.known, "--base", os.path.join(self.folder, "no-list.txt")), 2)
+        for not_a_list in (PAGE + "\n", PAGE + " 0\n", PAGE + " one\n", PAGE + " 1\n" + PAGE + " 1\n"):
+            self.listed(not_a_list)
+            self.assertEqual(status(self.tree, "--known", self.known), 2, not_a_list)
+
+    def test_the_counted_lines_are_printed_when_asked(self):
+        status, said = self.run_check("--places")
+        self.assertEqual(status, 0, said)
+        for place in (PAGE + ":4: the address", CALLER + ":3: a call of graphql", PLUGIN + ":4: a call of post_graphql_get_json", PLUGIN + ":9: a call of post_graphql_get_json", DOOR + ":2: the address"):
+            self.assertIn(place, said)
+
+    # -- a git checkout
+
+    def test_in_a_git_checkout_only_tracked_files_are_read(self):
+        if not shutil.which("git"):
+            self.skipTest("git is not installed")
+
+        def git(*arguments):
+            done = subprocess.run(["git", "-C", self.tree] + list(arguments), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            self.assertEqual(done.returncode, 0, done.stderr.decode("utf-8", "replace"))
+
+        git("init", "-q")
+        git("add", "--", "packages", "rust")
+        self.put("packages/user/Shop/ui/src/prices.ts", ONE_MORE_FETCH)
+        self.assertIn("read from the tracked files", self.holds())
+        git("add", "--", "packages/user/Shop/ui/src/prices.ts")
+        self.broken("packages/user/Shop/ui/src/prices.ts is not on the list and holds 1")
+
+
+if __name__ == "__main__":
+    unittest.main()

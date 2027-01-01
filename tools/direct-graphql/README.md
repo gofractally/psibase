@@ -1,0 +1,172 @@
+# The direct-GraphQL check
+
+## The rule
+
+Queries go through client plugins. A page does not fetch `/graphql` itself, and a plugin does not send
+GraphQL text. What the tree still holds of either is listed, and the list only shrinks.
+
+The check keeps that rule for what exists: it counts the places, holds them to the list
+[`known.txt`](known.txt), and fails on a place the list does not have.
+
+```sh
+python3 -I tools/check-direct-graphql.py <tree> [--known FILE] [--base FILE] [--write-known FILE] [--places]
+```
+
+`<tree>` is the top of the source tree. It exits 0 when the rule holds, 1 when it does not, 2 on an
+argument or a list it cannot read. It prints a table (a line a file, in three groups) and the totals;
+`--places` adds every counted line as `path:line: what`. The tests of a build run it as
+`direct-graphql-check`, and its own tests as `direct-graphql-unit`.
+
+## What is read
+
+Source text only, never a built file. Where `<tree>` is the top of a git checkout, the tracked files;
+where it is not, every file under it except hidden folders and a folder that holds a `CMakeCache.txt`.
+
+A file is read by its path from the top of the tree:
+
+| Read as | Files |
+| --- | --- |
+| a page source | `.ts` `.tsx` `.js` `.jsx` `.mjs` `.cjs` under `packages/`, `examples/` and `package-templates/` |
+| an old plugin | `.rs` under a folder named `plugin` |
+| the old plugin library | `.rs` under `rust/psibase_plugin/` |
+| a client plugin | `.rs` under a folder named `client-plugin` or `cli-view`, and under `packages/local/XFiles/client/` |
+| the client plugin library | `.rs` under `rust/psibase_client_plugin/` |
+| a host | `.rs` under `rust/psicl/` and `rust/psibase_broker/`; of the page host, the three files `deps.ts`, `events.ts` and `pql.ts` of `packages/user/Supervisor/ui/src/host/` |
+
+Never read:
+
+- Tests: a folder named `test`, `tests`, `e2e`, `__tests__`, `fixtures`, `__fixtures__`, `mocks` or
+  `__mocks__`; a file named `*.test.*`, `*.spec.*`, `tests.rs`, `test.rs`, `*_test.rs` or `*_tests.rs`;
+  in a Rust file, a `mod` under `#[cfg(test)]`, to the `}` that closes it.
+- What is built, fetched or kept from before: a folder named `node_modules`, `dist`, `build`, `target`,
+  `external`, `archived`, `vendor`, `vendored`, `third_party`, `generated` or `pkg`; a file named
+  `*.d.ts`, `*.min.js`, `.pnp.*` or `bindings.rs`.
+- A line that is only comment (`//`, and a `/* */` that begins its line), and the end of a line from a
+  `//` that is outside a string.
+- Everything else: services and query services (they answer `/graphql`), the node, command-line tools
+  and their drivers, documents.
+
+## What is counted
+
+### Pages that ask `/graphql` themselves
+
+In a page source, two things, and a file's count is the two together:
+
+1. **The address.** `/graphql` as the end of a string: `"/graphql"`, `'/proxy/shop/graphql'`,
+   `` `${origin}/graphql` ``. That is where a request is aimed at it, whether `fetch` stands on that
+   line, some lines on, or inside a helper the address is handed to.
+2. **A call of a helper** that sends a GraphQL request for its caller. The helpers are below.
+
+Not counted: the content type `application/graphql`; a string that is only compared with the address
+(`path.endsWith("/graphql")`, `=== "/graphql"`); the address of a module (`from "@shared/lib/graphql"`);
+a helper being declared; a page's prepared query posted to `/pql`.
+
+A request made through a helper that is handed its address shows twice in its file, once for the
+address and once for the call (`chain-endpoints.ts`, `service-context.ts` and `utils.ts` on the first
+list). Both go when the request goes.
+
+#### The helpers whose calls are counted
+
+| Helper | Where it is | What it does | Its calls are counted in |
+| --- | --- | --- | --- |
+| `postGraphQL` | `common-lib/src/rpc.ts` | posts text as `application/graphql` to the address it is handed | every page source |
+| `postGraphQLGetJson` | `common-lib/src/rpc.ts` | `postGraphQL`, and reads the answer's JSON | every page source |
+| `queryOwnService` | `common-lib/src/supervisor.ts` | asks the page's own service through the supervisor, which names `/graphql` as the target | every page source |
+| `useGraphQLQuery`, `useGraphQLPagedQuery` | `CommonApi/common/resources/useGraphQLQuery.mjs` | hooks over `postGraphQLGetJson` | every page source |
+| `graphql` | `shared-ui/lib/graphql.ts` | posts `{ query }` to `<host>/graphql` | a source that imports it from a module whose address ends `lib/graphql` |
+| `graphqlAuth` | `shared-ui/lib/graphql/graphql-auth.ts` | hands the text to an old plugin's `graphql` function, which sends it | every page source |
+| `askPicture` | `shared-ui/lib/pictures.ts` | posts its caller's query to a service's `/graphql` | every page source |
+| `adminGraphql` | `XAdmin/ui/src/lib/admin-graphql.ts` | `graphql`, with the admin pages' own fetch | every page source |
+| `adminPostGraphQL` | `XAdmin/ui/src/lib/admin-fetch.ts` | posts text as `application/graphql` to the address it is handed | every page source |
+| `graphql` | `CommonApi/common/default-pages/page.js` | the default page's own: posts to `/proxy/<service>/graphql` | that file alone |
+| `asked` | `Home/ui/src/roles-hooks.ts` | that file's own: posts its caller's query through the page's host | that file alone |
+
+A call is the helper's name, then its type arguments if any, then `(`.
+
+**A helper the check does not know fails all the same.** A new helper that posts to `/graphql` spells
+the address, so it is a new place in its own file, and a file that is not on the list has none. A new
+helper that is handed its address spells none, and each caller that spells the address fails instead.
+A helper found later that was in the tree already is added to `PAGE_HELPERS` in the check, with its
+callers on the list and the ceiling raised by as many: a change to the check, reviewed as one.
+
+### Plugins that send GraphQL text
+
+In a plugin source:
+
+1. A call of `post_graphql_get_json`, the old plugin library's sender (however it is reached:
+   `server::`, `Server::`, `CommonServer::`, `host::server::`, or by a `use`). The `use` line and the
+   function's own declaration are not calls.
+2. A body made as GraphQL text: `BodyTypes::Graphql(` outside a `match` arm.
+3. The address, as in a page source.
+
+A client plugin reads through its host (`host::query`, `host::read`, `host::read_at`,
+`host::subscribe`): that is the read the rule asks for, and it is not counted. A client plugin that
+posts to `/graphql` itself is counted, and a new one fails. The first list has two, each a post to
+another network's node.
+
+### A host's door for a plugin's read
+
+A read that did go through a client plugin is sent on by the host. Where the service publishes a PQL
+schema the host compiles the text and posts to `/pql`; where it publishes none, the text still goes to
+`/graphql`. That last step is the door: the address in a host's source. It is a group of its own so
+that nobody takes it for a page that went round its client plugin. These places stay until the
+services behind them publish a PQL schema, and the list only shrinks here too.
+
+## The result rule
+
+- A file has exactly the count its line says. More fails. Fewer fails too, with the words `lower the
+  list`: a place that was removed cannot come back under an old count.
+- A file without a line has none.
+- A line for a file the check does not read fails.
+
+When a place goes, lower its line in the same change, and delete a line that reaches none. The check
+says what the line becomes.
+
+## Only shrink
+
+- **The ceiling.** `CEILING` in the check holds the totals of the first list, a group at a time. The
+  list may not total more in any group. Raising a number is a change to the check.
+- **`--base FILE`**, an older list. A line that is not in the base, or is higher than in the base,
+  fails. To hold a change to the list it started from:
+
+  ```sh
+  git show <base>:tools/direct-graphql/known.txt > older.txt
+  python3 -I tools/check-direct-graphql.py . --base older.txt
+  ```
+
+`--write-known FILE` writes the list the tree would hold to, with its headings; nothing is judged then.
+The first list was written so.
+
+## What it cannot see
+
+The check reads lines of text. It does not follow a value or a call.
+
+- **A query built or sent by another crate's helper.** A plugin that calls a function of another crate,
+  which calls the sender, is counted where the sender's call is written and nowhere else.
+- **A helper under another name.** One imported `as` another name, or handed on as a value: the place
+  that hands it on is not a call, and what is done with it further on is not seen.
+- **The callers of a function of one file**, but for the two in the table. A function that spells the
+  address once and is called many times in its file is one place.
+- **An address that is not the end of one string**: put together from parts, read from a setting, or
+  taken from a value made elsewhere. The place that spells it is counted once, however many requests
+  use it.
+- **A new helper that is handed its address**, in its own file. Its callers are seen where they spell
+  the address.
+- **A host's own reads.** A host that asks for itself through its own door adds no address: the door's
+  one address is what is counted.
+- **Where a client plugin's read ends.** Which services still answer at `/graphql` is not in the
+  sources of the hosts.
+- **Comments and strings it cannot tell.** A comment that begins after code and runs over several
+  lines is read as code from its second line. So is the text of a string that runs over several lines.
+- **Test code it cannot tell.** A test outside a `#[cfg(test)]` module, or a test module in a file
+  whose name does not say so, is read as product.
+- **Other languages.** A script inside an `.html` file, and a plugin that is not Rust.
+
+## Its tests
+
+`test_check.py` runs the check on small source trees it makes in a folder of its own and removes when
+each test ends.
+
+```sh
+python3 -I tools/direct-graphql/test_check.py
+```
