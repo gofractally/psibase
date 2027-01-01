@@ -239,8 +239,11 @@ const beforeSending = async <T>(door: () => Promise<T>): Promise<T> => {
  */
 const unlifted = (e: unknown) => console.debug("client host: a published key was removed, and this device's mark of it could not be taken away:", e);
 /**
- * THE PRESSED ROW IS NOT IN THE STATE ITS PRESS SAYS IT SHOWED: NOTHING
- * IS DONE (no mark written, nothing sent, the vault not asked), and the press fails in this one sentence. The person
+ * THE PRESSED ROW IS NOT IN THE STATE ITS PRESS SAYS IT SHOWED: NOTHING IS SENT, NOTHING IS SIGNED AND NO HOLD IS
+ * WRITTEN, and the press fails in this one sentence. (What `keyRowsAsked` does before it throws this: it reads the
+ * chain's rows and this device's mark of the app; where that mark says the row holds another passkey's key it asks
+ * the vault for the key it makes, which is no signature, and reads the chain's row for the key in it; and where the
+ * press showed the row as another passkey's key, a mark it finds stale by that it takes away.) The person
  * reads it as it is: it has no kind word before it, and the dock's panel puts none there (the dock knows this
  * failure by the answer's code, `keyRowsFailed`, never by these words).
  */
@@ -292,16 +295,22 @@ export const keyRowsFailed = (e: unknown): { code: "changed" | "not-known" | "ho
  * WHAT TAKES A HOLD AWAY: that press ("Publish again"); and the taking back of a hold that the very press wrote,
  * where its Remove failed with nothing left for the node. Nothing else here does: a hold that stood before the
  * press stays, and so does the hold of a Remove whose outcome is not known.
- * Without a press nothing is sent and nothing changes, whatever is named. The vault is
- * asked only to sign. (A key published again from the same passkey is the same key: removing makes no new one.)
+ * Without a press nothing is sent and nothing changes, whatever is named. THE VAULT SIGNS FOR A REMOVE AND FOR
+ * NOTHING ELSE; where a mark says a row holds another passkey's key it is asked for the key it makes, to tell whose
+ * key the row holds. (A key published again from the same passkey is the same key: removing makes no new one.)
  *
  * THE PRESS IS DONE ONLY WHILE THE APP'S ROW IS IN THE STATE IT SHOWED (`row.shown`): the list the person pressed in
  * can be older than the chain (another device published the row again, or removed it), and the same button would
  * then do the other thing. A row shown with a key (`shown` not 0) is removed only while the chain has a row for the
  * app; a hold is lifted (`shown` 0) only while the chain has no row and this device holds. IN EVERY OTHER STATE
- * nothing is done and it throws `ListChanged`. That is
- * settled by ONE look at the rows, and at the app's mark, BEFORE a hold is written, anything is signed or anything
- * is sent; and what is then done goes by that same look.
+ * it throws `ListChanged`, and NOTHING IS SENT, NOTHING IS SIGNED AND NO HOLD IS WRITTEN.
+ * WHAT IS READ FOR THAT, all of it before a hold is written, anything is signed or anything is sent: the chain's
+ * rows, once, for whether the app has a row; then this device's mark of the app, by its own key, with a row and
+ * with none alike; and, where the mark says the row holds another passkey's key, WHOSE KEY THE ROW HOLDS: the vault
+ * is asked for the key it makes (it signs nothing for that), and the chain's row is read a second time, for the key
+ * in it. What is then done goes by what these said: the rows are not read again before the send.
+ * ONE THING IS CHANGED BEFORE A REFUSAL: at the press on a row shown as another passkey's key, a mark found stale
+ * is taken away (below).
  * A PRESS THAT SAYS NOTHING OF WHAT ITS ROW SHOWED is not done either, whatever the state is: before anything is
  * read it fails in a sentence of its own, a plain failure (the list did not change: it is no `ListChanged`).
  * WHOSE KEY THE ROW WAS SHOWN AS HOLDING (`row.other`) IS COMPARED AS WELL. A row shown as another passkey's key is
@@ -372,9 +381,10 @@ export const keyRowsAsked = async (account: string, row: PressedRow | undefined,
         const remove = pressed.app;
         const data = packRemove(remove);
         if (!data) throw new Error(failure("host", "not an app"));
-        // THE ONE LOOK AT THE ROWS that says whether the row is in the state the press showed, and that the press
-        // then goes by. A ROW WAS SHOWN (`shown` not 0) AND THERE IS NONE, or NONE WAS SHOWN AND THERE IS ONE: the
-        // list changed, and nothing is read further, written or sent.
+        // THE LOOK AT THE ROWS that says whether the app has a row, and that the press then goes by (the rows are
+        // not read again before the send; whose key a row holds is another read of the chain, `mine` below).
+        // A ROW WAS SHOWN (`shown` not 0) AND THERE IS NONE, or NONE WAS SHOWN AND THERE IS ONE: the list changed,
+        // and nothing is read further, written or sent.
         const there = (await doors.rows(account)).some((listed) => listed.app === remove);
         if (there !== (pressed.shown !== 0)) throw new ListChanged();
         if (there) {

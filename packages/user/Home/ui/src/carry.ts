@@ -299,7 +299,7 @@ export interface Carrier {
      * device's where it was (`other`, the row's own). The caller says `true` only for a press the browser says
      * the person made. No page's request for this is carried (`CARRIED`). Rejects where it could not be read or done;
      * with `KeyRowsUnanswered` where the wait ended with no answer: whether it was done is not known then; with
-     * `KeyRowsChanged` where the answer's code says that the list changed: nothing was done; with `KeyRowsNotKnown`
+     * `KeyRowsChanged` where the answer's code says that the list changed: nothing was sent; with `KeyRowsNotKnown`
      * where it says that a Remove left for the node and its outcome is not known; and with `KeyRowsHoldStands` where
      * it says that a Remove failed and the frame's hold for it could not be taken back.
      */
@@ -476,7 +476,7 @@ export class KeyRowsUnanswered extends Error {
 const CHANGED = "changed";
 /**
  * A PRESS ON A PUBLISHED KEY WAS ANSWERED UNDER THE CODE `changed`: the row is in another state than the panel showed
- * when it was pressed, and NOTHING WAS DONE. A failure of a kind of its own, known by the answer's code and never by
+ * when it was pressed, and NOTHING WAS SENT. A failure of a kind of its own, known by the answer's code and never by
  * its words; its words are the frame's own sentence, which the panel shows as it is.
  */
 export class KeyRowsChanged extends Error {}

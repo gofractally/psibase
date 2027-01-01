@@ -743,13 +743,17 @@ publications. It is in memory only: nothing is lost with it, because each entry 
 - A PRESS IN THE PANEL CARRIES WHAT ITS ROW SHOWED (gofractally/psibase#3670). The list a panel shows can be
   older than the chain by the time it is pressed (another device published the row again, or removed it), and
   the same button would then do the other thing. So the dock's request says the kind the pressed row showed
-  (`shown`: 0, removed and held; any other, a row with a key), and the Supervisor's frame compares it with ONE
-  look at the chain's rows, and at this device's mark where there is no row, BEFORE it writes a mark, asks the
-  vault or sends anything; what it then does goes by that same look. A row shown with a key is removed only
-  while the chain has a row for the app; a hold is lifted only while there is no row and the hold is there.
-  In every other state NOTHING IS DONE and the
-  press fails in one sentence, "The list changed; look again.", told to the dock under a code of its own
-  (`changed`). Home shows that sentence as it is, with no words of its own before it, and reads the list once
+  (`shown`: 0, removed and held; any other, a row with a key), and the Supervisor's frame compares it with the
+  chain's rows, read once for whether the app has a row, and with this device's mark of the app, read whether
+  there is a row or none, BEFORE it writes a hold, has the vault sign or sends anything; what it then does
+  goes by what these said. A row shown with a key is removed only while the chain has a row for the app; a
+  hold is lifted only while there is no row and the hold is there. In every other state the press fails in
+  one sentence, "The list changed; look again.", told to the dock under a code of its own (`changed`), and
+  NOTHING IS SENT, NOTHING IS SIGNED AND NO HOLD IS WRITTEN. (What the frame does do before that sentence,
+  where the mark says the row holds another passkey's key: it asks the vault for the key it makes, which is
+  no signature, and reads the chain's row a second time for the key in it; and where the press showed the row
+  as another passkey's key, a mark it finds stale by that it takes away, as said below.) Home shows that
+  sentence as it is, with no words of its own before it, and reads the list once
   more. (The line Home shows under the rows for a press that failed goes at the next press and when the rows
   are read again; that one look of Home's own leaves it.) The account's own row is not compared: its one
   button removes a key that is not this device's or removes nothing. The older roots' row has no button.

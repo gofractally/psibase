@@ -374,8 +374,8 @@ describe("the account's own published keys, for the dock's panel (`key-rows`)", 
         const h = made({ rows: ROWS, ...world });
         failing(h, "release");
         const failed: unknown = await keyRowsAsked("bob", on("chat", 2), true, h.doors).catch((e: unknown) => e);
-        // (THE CODE, AND THE STATE LEFT: no transaction was taken by the chain, this device holds the app, and its row is listed as any published row.)
-        expect([keyRowsFailed(failed), debug.mock.calls.map((call) => call[1] === STORE), h.pushed.length, [...h.held], await keyRowsAsked("bob", undefined, false, h.doors)]).toEqual([{ code: "hold-stands", message: words }, [true], 0, ["chat"], ROWS]);
+        // (THE CODE, AND THE STATE LEFT: the vault was asked to sign once, no transaction was taken by the chain, this device holds the app, and its row is listed as any published row.)
+        expect([keyRowsFailed(failed), debug.mock.calls.map((call) => call[1] === STORE), h.asked.filter((a) => a.startsWith("sign")).length, h.pushed.length, [...h.held], await keyRowsAsked("bob", undefined, false, h.doors)]).toEqual([{ code: "hold-stands", message: words }, [true], 1, 0, ["chat"], ROWS]);
     });
 
     it("THE HOLD THAT CANNOT BE LIFTED FAILS THE PRESS ON A REMOVED APP ('Publish again') IN THAT SENTENCE: nothing is sent and the app stays listed as removed; once the store answers, the same press lifts it", async () => {
@@ -555,8 +555,8 @@ describe("the account's own published keys, for the dock's panel (`key-rows`)", 
 
 // THE LIST A PANEL SHOWS CAN BE OLDER THAN THE CHAIN (another device published the row again, or removed it), and the
 // same button would then do the other thing. So a press says what its row showed (`shown`: the row's own kind), and
-// it is done only while the app's row is in that state. In every other state NOTHING IS DONE, and the press fails in
-// one sentence that the dock is told under a code of its own.
+// it is done only while the app's row is in that state. In every other state the press fails in one sentence that the
+// dock is told under a code of its own, and NOTHING IS SENT, NOTHING IS SIGNED AND NO HOLD IS WRITTEN.
 describe("a press on an app's row is done only while the row is as the press says it showed (`shown`)", () => {
     const ROWS: KeyRow[] = [
         { app: "chat", kind: 2 },
@@ -682,7 +682,7 @@ describe("a press on an app's row is done only while the row is as the press say
     it.each([
         ["the row holds this device's key", true as const],
         ["whose key it is cannot be told", "untold" as const],
-    ])("SHOWN AS THIS DEVICE'S OWN, AND A MARK SAYS ANOTHER PASSKEY'S WHILE %s: nothing found says the row is another's, so the Remove removes and holds, as the row showed", async (_which, mine) => {
+    ])("SHOWN AS THIS DEVICE'S OWN, THE MARK SAYS ANOTHER PASSKEY'S, AND %s: the mark alone does not make the row a wrong key's (the chain and the vault do not say it holds another passkey's key), so the Remove removes and holds, as the row showed", async (_which, mine) => {
         const h = made({ rows: ROWS, others: ["chat"], mine });
         expect([await press(h, on("chat", 2)), h.pushed.length, [...h.held]]).toEqual([[...GONE, { app: "chat", kind: 0 }], 1, ["chat"]]);
     });
