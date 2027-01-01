@@ -63,3 +63,17 @@ export const logoPath = (version = "", ask?: Ask): Promise<string | undefined> =
 
 /** (For tests: what was asked is forgotten.) */
 export const forgetPictures = () => asked.clear();
+
+/**
+ * THE ADDRESS OF AN ACCOUNT'S PICTURE THAT WAS HANDED IN AS DATA: `picture`,
+ * its path on the profiles service's site, and `pictureBlock`, the block in
+ * which the picture was last seen to change (0, or not given: not seen to
+ * change), as Profiles' client plugin answers them. Through this page's own
+ * host (`proxyUrl`). NOTHING IS ASKED HERE.
+ *
+ * The path stays the same when the picture changes, so a block that is not 0
+ * is put in the address: a picture that changed is at another address, and
+ * the browser asks for it again. While the block is 0 the address is the
+ * plain one.
+ */
+export const pictureAddress = (picture: string, pictureBlock?: number): string => proxyUrl("profiles", picture) + (pictureBlock ? `?v=${pictureBlock}` : "");
