@@ -202,6 +202,12 @@ export const holdSecret = (id: unknown): Uint8Array | undefined => {
  * error has done neither, and the answer is false as well: nothing is thrown. False too for a name that is no
  * account's.
  *
+ * THE EPOCH IS RAISED, FOR THAT ANSWER, WHERE THE NUMBER READ BACK IS THE ONE WRITTEN HERE OR ABOVE IT, AND ODD. An
+ * odd number above it is another raise's. AN EVEN NUMBER IS NO RAISE'S, HOWEVER HIGH: it is what `presentEpoch` writes
+ * where it read none, and it says of what began where the account had none that no raise came since
+ * (`madeWhereNone`; passkey/ops.ts `signedOutSince`). Another document leaves one over this raise's where its asking
+ * read none before the raise wrote, and writes after it at a later second of the clock. The answer is false then.
+ *
  * THE EPOCH IT LEAVES IS ODD AND ABOVE THE ONE IT FOUND: one more than an even epoch, two more than an odd one. WHERE
  * THE ACCOUNT HAS NONE, one more than the clock's number (`fromTheClock`): so a raise made after the epoch's cookie
  * went leaves an epoch above the ones the account had here before, as `presentEpoch` does there.
@@ -212,5 +218,6 @@ export const raiseEpoch = (account: string): boolean => {
     const found = epochs()[account] ?? fromTheClock();
     const next = found + (madeWhereNone(found) ? 1 : 2);
     tryWrite(epochCookie(account, next));
-    return (epochs()[account] ?? 0) >= next && holdCookies().length === 0;
+    const left = epochs()[account] ?? 0;
+    return left >= next && !madeWhereNone(left) && holdCookies().length === 0;
 };

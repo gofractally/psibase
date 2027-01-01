@@ -270,4 +270,9 @@ describe("A NUMBER IS WRITTEN OVER A RAISE'S BETWEEN THE RAISE'S WRITE AND ITS R
             seven: { ran: true, raised: "9", answered: false, text: "7" },
         });
     });
+
+    it("THE CLOCK'S NUMBER OF A LATER SECOND, where the asking read none: it is above the raise's and EVEN, as where no raise came (`madeWhereNone`), and the raise answers that it is NOT done", () => {
+        const ended = raisedWith(FIRST_EPOCH + 2);
+        expect({ ...ended, asWhereNoRaiseCame: madeWhereNone(epochs().alice) }).toEqual({ ran: true, raised: String(RAISED_FIRST), answered: false, text: String(FIRST_EPOCH + 2), asWhereNoRaiseCame: true });
+    });
 });
