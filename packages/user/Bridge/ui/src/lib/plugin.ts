@@ -47,6 +47,8 @@ export type SendReceipt = {
     text: string;
     /** The token that was sent, by its own label ("bridge.open-gold"): never the text typed for it. */
     token_name: string;
+    /** The chain it was sent to, by its id in hex: with `seq` it names the transfer, as a row of `sent` does. */
+    to_chain: string;
 };
 
 /**

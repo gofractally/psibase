@@ -332,6 +332,7 @@ export class FakePlugin implements BridgePlugin {
                     link: linkOf(HERE, seq),
                     text: `${a.amount} cfe is locked here. ${a.receiver} receives ${a.amount} cfe on chain bbbbbbbb…, which can be sent back at any time. It is on its way, as number ${seq}, and can be received there for ${a.days} days. Keep the link: it is what the transfer is received with.`,
                     token_name: sentAs.token_name,
+                    to_chain: String(a.to_chain).toLowerCase(),
                 });
             }
             case "take_back":
