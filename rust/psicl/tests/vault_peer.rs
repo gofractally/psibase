@@ -183,6 +183,40 @@ impl Served {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
+
+    /// A `psicl vault serve` OF `home` THAT IS TO END BY ITSELF (another
+    /// holds the home, or answers there): started by the built psicl and
+    /// not waited for here. What it prints and what it says are kept, to
+    /// be read once it has ended ([`Served::output`]).
+    fn to_end_by_itself(home: Home) -> Served {
+        let process = psicl(&home.0)
+            .args(["vault", "serve"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        Served { process, home }
+    }
+
+    /// How that process ended, with what it printed and what it said.
+    /// THE WAIT HAS [`Served::ended`]'s LAST MOMENT: a process that serves
+    /// where it had to end is a failure after it, and is ended with the
+    /// test as every process here is; it is not waited for without end.
+    fn output(&mut self) -> std::process::Output {
+        let status = self.ended();
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        if let Some(mut printed) = self.process.stdout.take() {
+            printed.read_to_end(&mut stdout).unwrap();
+        }
+        if let Some(mut said) = self.process.stderr.take() {
+            said.read_to_end(&mut stderr).unwrap();
+        }
+        std::process::Output {
+            status,
+            stdout,
+            stderr,
+        }
+    }
 }
 impl Drop for Served {
     fn drop(&mut self) {
@@ -323,27 +357,30 @@ const NOT_GIVEN: &str = "psicl: another vault process of this home holds the hom
 /// loads one.)
 /// FAULTS CAUGHT: the line left out (a person who runs `psicl vault serve`
 /// in a terminal, as psicl's last words say to, is told nothing); the
-/// file at the socket's path removed though another holds the home.
+/// file at the socket's path removed though another holds the home; the
+/// lock not honoured (the process then serves: a failure after the
+/// wait's last moment, and the process is ended with the test).
 #[test]
 fn a_vault_process_that_is_not_given_its_homes_lock_says_so_and_ends() {
-    let home = Home::made(PathBuf::from(format!(
+    let made = Home::made(PathBuf::from(format!(
         "/tmp/psicl-vp-held-{}",
         std::process::id()
     )));
+    let home = made.0.clone();
     let lock = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(home.0.join("vault.process.lock"))
+        .open(home.join("vault.process.lock"))
         .unwrap();
     lock.try_lock().unwrap();
-    std::fs::write(home.0.join("vault.sock"), "as it is").unwrap();
-    let second = psicl(&home.0).args(["vault", "serve"]).output().unwrap();
+    std::fs::write(home.join("vault.sock"), "as it is").unwrap();
+    let mut second = Served::to_end_by_itself(made);
     assert_eq!(
         (
-            ended(&second),
-            std::fs::read_to_string(home.0.join("vault.sock")).ok(),
-            home.0.join("vault.pid").exists()
+            ended(&second.output()),
+            std::fs::read_to_string(home.join("vault.sock")).ok(),
+            home.join("vault.pid").exists()
         ),
         (
             (Some(0), String::new(), NOT_GIVEN.to_string()),
@@ -358,17 +395,21 @@ fn a_vault_process_that_is_not_given_its_homes_lock_says_so_and_ends() {
 /// that is started ends with status 0 AND NO WORDS: the line above is not
 /// true of that home, and something answers there. This test listens at
 /// the socket's path itself and holds no lock.
-/// FAULT CAUGHT: the line said of a home whose lock nobody holds.
+/// FAULTS CAUGHT: the line said of a home whose lock nobody holds; the
+/// look left out (the process then removes this test's socket and serves:
+/// a failure after the wait's last moment, and the process is ended with
+/// the test).
 #[test]
 fn a_vault_process_that_finds_another_answering_with_no_lock_ends_with_no_words() {
-    let home = Home::made(PathBuf::from(format!(
+    let made = Home::made(PathBuf::from(format!(
         "/tmp/psicl-vp-answers-{}",
         std::process::id()
     )));
-    let _answers = UnixListener::bind(home.0.join("vault.sock")).unwrap();
-    let second = psicl(&home.0).args(["vault", "serve"]).output().unwrap();
+    let home = made.0.clone();
+    let _answers = UnixListener::bind(home.join("vault.sock")).unwrap();
+    let mut second = Served::to_end_by_itself(made);
     assert_eq!(
-        (ended(&second), home.0.join("vault.sock").exists()),
+        (ended(&second.output()), home.join("vault.sock").exists()),
         ((Some(0), String::new(), String::new()), true)
     );
 }
