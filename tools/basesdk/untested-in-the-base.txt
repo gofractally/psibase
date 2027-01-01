@@ -103,8 +103,8 @@ why:   "Steal resources" of packages/system/Credentials/service/cpp/test/
        VirtualServer, which is not of the base; its second credential, made with the
        package Invite (createInvite), left before. Owed where the billing service lives,
        and for the second credential where the invite service lives too. The service the
-       theft is run with is still built, and no test here uses it:
-       packages/psibase_tests/src/CredResThief.cpp.
+       theft was run with, `cred-thief` of the tree's tests, had no other user and is not
+       in the tree (tools/basesdk/removed-paths.txt).
 
 path:  rust/node/psinode/src/delta_join.rs
        rust/node/psinode-native/src/state_delta_set.rs

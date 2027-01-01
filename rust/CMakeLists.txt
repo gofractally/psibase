@@ -879,9 +879,7 @@ endif()
 # plugin's, terminal view's or pure crate's own, and a change that broke one was seen only by a hand run.
 #   add_user_workspace_tests(<test name> <crate>...)  crates of the workspace packages/user, in one invocation
 #   add_client_plugin_tests(<Name> <crate>...)        the same, named <Name>-client-tests
-#   add_own_workspace_client_plugin_tests(<Name> <folder under packages/>)
-#                                                     <Name>-client-tests, a crate that is its own workspace
-# The first two build into the cargo target folder the entries above already use for this workspace
+# Both build into the cargo target folder the entries above already use for this workspace
 # (auth-delg-client-tests) and hold its lock, so the workspace's dependencies are built ONCE for all of them
 # and ctest never runs two cargo processes in that folder. A run after the build is seconds; the build is the cost.
 # (--no-fail-fast: one crate's red test does not keep the crates after it from running.)
@@ -901,16 +899,6 @@ function(add_user_workspace_tests name)
 endfunction()
 function(add_client_plugin_tests name)
     add_user_workspace_tests(${name}-client-tests ${ARGN})
-endfunction()
-function(add_own_workspace_client_plugin_tests name folder)
-    add_test(
-        NAME ${name}-client-tests
-        COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/${folder}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/client-plugin-tests-${name} --target ${RUST_HOST_TRIPLE}
-    )
-    set_tests_properties(${name}-client-tests PROPERTIES TIMEOUT 1800)
-    if(NPROC)
-        set_tests_properties(${name}-client-tests PROPERTIES PROCESSORS ${NPROC})
-    endif()
 endfunction()
 
 # The client plugins' own tests, each with a played host.
