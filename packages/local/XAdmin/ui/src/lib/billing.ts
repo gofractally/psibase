@@ -13,8 +13,9 @@
 // name) IS NEVER TAKEN FOR "NOBODY BILLS": it is an error, which names the
 // route.
 //
-// THE CLICK THAT OPENS SIGN-UP ASKS AFRESH (`whoBillsNow`): it pays into what
-// the chain names at that moment, not into what the tab read when it was drawn.
+// THE CLICK THAT OPENS SIGN-UP ASKS AFRESH (`whoBillsNow`), and acts only
+// where the answer is the one the tab was drawn from
+// (src/lib/open-signup.ts, `openSignupAtClick`).
 import type { QueryClient } from "@tanstack/react-query";
 import { z } from "zod";
 
@@ -41,12 +42,13 @@ export interface WhoBillsQuery {
 }
 
 /**
- * WHO BILLS, ASKED NOW: what the click that opens sign-up acts on
- * (src/configuration/signup-settings.tsx). A request goes out at this call
+ * WHO BILLS, ASKED NOW: what the click that opens sign-up holds against
+ * the answer its tab was drawn from (src/lib/open-signup.ts,
+ * `openSignupAtClick`). A request goes out at this call
  * (one of this query that is on its way already is waited for instead),
  * whatever answer `client` holds for the query and however fresh it takes
  * that answer to be, and the answer that comes replaces the held one, so the
- * tab shows what the click acted on. It is asked once: a request that fails,
+ * tab shows what the click found. It is asked once: a request that fails,
  * or an answer that does not say, is the click's error, and the held answer
  * is not acted on in its place.
  */

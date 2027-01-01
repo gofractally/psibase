@@ -18,9 +18,7 @@ import {
     billingServiceQuery,
     useBillingService,
 } from "../hooks/use-server-specs";
-import { wasCancelled } from "../lib/admin-login";
-import { whoBillsNow } from "../lib/billing";
-import { openSignup } from "../lib/open-signup";
+import { openSignupAtClick } from "../lib/open-signup";
 import { insteadOfBootstrap } from "../lib/producer-standing";
 import {
     type SignupConfig,
@@ -257,35 +255,30 @@ export const SignupSettingsContent = ({
                                     }
                                     data-testid="signup-open-chain"
                                     onClick={() => {
-                                        // WHO BILLS IS ASKED AT THIS CLICK (src/lib/billing.ts, `whoBillsNow`), through the
-                                        // page's one query of it: what is paid goes by that answer, which also takes the
-                                        // place of the one this tab was drawn from (`bills`).
-                                        let billing: string | null = null;
+                                        // THE CLICK ACTS ONLY ON THE ANSWER THIS TAB WAS DRAWN FROM (`bills`): who bills is
+                                        // asked afresh, and where it is another answer nothing is sent
+                                        // (src/lib/open-signup.ts, `openSignupAtClick`).
+                                        let done = "";
                                         void run(
                                             async () => {
-                                                billing = await whoBillsNow(client, billingServiceQuery);
-                                                await openSignup(billing, {
-                                                    producer:
-                                                        nodeConfig!.producer,
-                                                    fuel,
-                                                    balance,
-                                                    passkeys:
-                                                        navigator.credentials,
-                                                    development:
-                                                        contents!.development,
-                                                    progress: setSaid,
-                                                }).catch((e) => {
-                                                    if (wasCancelled(e))
-                                                        throw new Error(
-                                                            "The passkey was not touched: nothing more was sent.",
-                                                        );
-                                                    throw e;
-                                                });
+                                                done = await openSignupAtClick(
+                                                    client,
+                                                    billingServiceQuery,
+                                                    bills,
+                                                    {
+                                                        producer:
+                                                            nodeConfig!.producer,
+                                                        fuel,
+                                                        balance,
+                                                        passkeys:
+                                                            navigator.credentials,
+                                                        development:
+                                                            contents!.development,
+                                                        progress: setSaid,
+                                                    },
+                                                );
                                             },
-                                            () =>
-                                                billing === null
-                                                    ? "The sign-up account is made."
-                                                    : "The sign-up account is made and paid.",
+                                            () => done,
                                         );
                                     }}
                                 >

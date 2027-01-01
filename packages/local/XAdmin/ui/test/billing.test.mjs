@@ -3,7 +3,8 @@
 // holds. Where Transact names none the network has no billing service: the
 // Node Specs tab says so in one sentence, and the sign-up account is made
 // with no fuel payment. The click that opens sign-up asks who bills afresh,
-// whatever answer the tab holds.
+// whatever answer the tab holds; what the click then sends, and where it
+// sends nothing, is held in test/open-signup.test.mjs.
 //
 // The node is stood in for here: each stand-in writes what it was asked,
 // and of which service, into a list.
@@ -11,7 +12,6 @@
 // yarn test (from packages/local/XAdmin/ui)
 import { QueryClient } from "@tanstack/react-query";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { NO_BILLING_SERVICE, nodeSpecs, signupPayments, whoBills, whoBillsNow } from "../src/lib/billing.ts";
@@ -135,12 +135,4 @@ test("the click that opens sign-up asks who bills afresh, whatever answer the ta
     await assert.rejects(whoBillsNow(client, query), /transact did not answer/);
     assert.equal(asks, 4);
     client.clear();
-
-    // The tab's click goes through it with the page's one query and hands the opening what came; the hook reads
-    // through the same query; the opening asks the chain nothing about who bills.
-    const source = (file) => readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
-    const tab = source("src/configuration/signup-settings.tsx");
-    assert.match(tab, /billing = await whoBillsNow\(client, billingServiceQuery\);\s+await openSignup\(billing, \{/);
-    assert.match(source("src/hooks/use-server-specs.ts"), /useQuery<string \| null>\(\{ \.\.\.billingServiceQuery, enabled: chainReady \}\)/);
-    assert.doesNotMatch(source("src/lib/open-signup.ts"), /adminGraphql|whoBills\(/);
 });

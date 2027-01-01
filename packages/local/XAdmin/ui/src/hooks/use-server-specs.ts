@@ -11,8 +11,8 @@ import { useChainReady } from "./use-statuses";
  * THE PAGE'S ONE QUERY OF WHO BILLS: the key its answer is held under, and
  * how it is asked (of Transact: src/lib/billing.ts). The hook below reads
  * through it, and so does the click that opens sign-up, which asks afresh
- * (`whoBillsNow`, src/configuration/signup-settings.tsx): the two hold their
- * answer under the one key.
+ * (src/lib/open-signup.ts, `openSignupAtClick`): the two hold their answer
+ * under the one key.
  */
 export const billingServiceQuery: WhoBillsQuery = {
     queryKey: [...queryKeys.billingService],
