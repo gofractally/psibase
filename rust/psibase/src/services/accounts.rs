@@ -230,6 +230,93 @@ pub enum NewAccountMode {
     RequireNew,
 }
 
+/// `cause` of `ownerChanged`: the owner before asked for this one
+/// (`changeOwner`), and the request was settled (`settle`).
+pub const OWNER_CHANGED: u8 = 2;
+
+/// The terms an account's owner is changed and recovered under, as
+/// `recoveryOf` answers them. The delays are in seconds. Every account has
+/// the terms [`Recovery::of`] gives.
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct Recovery {
+    pub account: AccountNumber,
+    /// The account that may recover this one, if it has named one.
+    pub partner: Option<AccountNumber>,
+    /// From a request of the owner (`changeOwner`) to its due time.
+    pub changeDelay: u32,
+    /// From a partner's notice to its due time.
+    pub noticeDelay: u32,
+    /// The same for an account under its owner's freeze.
+    pub frozenNoticeDelay: u32,
+}
+
+impl Recovery {
+    /// The terms of an account that has set none: no partner, and 7, 30
+    /// and 90 days.
+    pub fn of(account: AccountNumber) -> Self {
+        const DAY: u32 = 24 * 60 * 60;
+        Recovery {
+            account,
+            partner: None,
+            changeDelay: 7 * DAY,
+            noticeDelay: 30 * DAY,
+            frozenNoticeDelay: 90 * DAY,
+        }
+    }
+}
+
+/// `kind` of a [`Request`]: the account's owner asks for another owner
+/// (`changeOwner`).
+pub const REQUEST_OWNER_CHANGE: u8 = 0;
+
+/// A change asked for an account that is not in force yet, as `requestsOf`
+/// answers it. Nothing of the account changes by a request, and nothing
+/// changes when its due time passes: `settle`, which anyone sends from
+/// that time on, is what puts it in force.
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct Request {
+    pub account: AccountNumber,
+    /// Counted from 1 for each account, and never used again.
+    pub id: u32,
+    /// [`REQUEST_OWNER_CHANGE`].
+    pub kind: u8,
+    pub newOwner: Owner,
+    /// The block time from which `settle` takes the request.
+    pub due: crate::TimePointSec,
+    /// The key `newOwner` names has signed for it: the transaction that
+    /// made the request, or one with `acceptOwner` for it.
+    pub accepted: bool,
+    /// Set while the account is held: the block time at which it was
+    /// held. No request is settled then, and at the release `due` moves
+    /// out by the time the hold lasted.
+    pub heldAt: Option<crate::TimePointSec>,
+}
+
+/// `how` of `requestEnded`: the request was settled and is in force.
+pub const REQUEST_SETTLED: u8 = 0;
+/// `how` of `requestEnded`: the account's owner cancelled the request.
+pub const REQUEST_CANCELLED: u8 = 1;
+
 #[crate::service(name = "accounts", dispatch = false, psibase_mod = "crate")]
 #[allow(non_snake_case, unused_variables)]
 mod service {
@@ -315,6 +402,90 @@ mod service {
     /// for `asOwner`, where it asks no auth service.
     #[action]
     fn ownerAuth(account: AccountNumber, claims: Vec<Claim>) {
+        unimplemented!()
+    }
+
+    /// The owner of the sender asks that the key `newOwner` becomes the
+    /// account's owner. Sent through `transact::asOwner` and refused on
+    /// any other send: the account's auth service cannot ask for it.
+    ///
+    /// Makes a [`Request`](super::Request) and answers its id. It is due
+    /// after the account's `changeDelay` ([`Recovery`](super::Recovery)),
+    /// counted from this block's time. It is accepted at once if the new
+    /// key signs this transaction too; otherwise the new key accepts it
+    /// with `acceptOwner`. The owner stays who it is, with everything it
+    /// may do, until the request is settled (`settle`).
+    ///
+    /// `newOwner` is held to what `claimOwner` holds a key to, but for
+    /// its signature: it names the code that a verifier allowed for its
+    /// type of key holds now, and `accounts` holds that code from here
+    /// on.
+    ///
+    /// Aborts where the account has a change of owner pending: the owner
+    /// cancels that one first (`cancelRequest`).
+    #[action]
+    fn changeOwner(newOwner: Owner) -> u32 {
+        unimplemented!()
+    }
+
+    /// The key that the request `id` of `target` names as the new owner
+    /// accepts it: the key signs this transaction, which anyone sends.
+    /// Taken only as an action the transaction itself names, plainly or
+    /// through `transact::asOwner`: a call from a service accepts
+    /// nothing, so a key accepts only by a transaction that says so.
+    ///
+    /// Emits `requestAccepted`. A request that is accepted already is
+    /// left as it is.
+    #[action]
+    fn acceptOwner(target: AccountNumber, id: u32) {
+        unimplemented!()
+    }
+
+    /// The owner of the sender cancels the account's request `id`: it
+    /// is removed (`requestEnded` with `REQUEST_CANCELLED`). Sent through
+    /// `transact::asOwner` and refused on any other send.
+    #[action]
+    fn cancelRequest(id: u32) {
+        unimplemented!()
+    }
+
+    /// Puts the request `id` of `target` in force. Anyone sends it, from
+    /// the request's due time on; nothing of the account changes before.
+    /// Aborts before that time, for a request its new owner's key has
+    /// not accepted, and while the account is held.
+    ///
+    /// The key becomes the account's owner and the owner before is none
+    /// any more: `ownerSequence` moves by one (`ownerChanged` with
+    /// `OWNER_CHANGED`), and the request is removed (`requestEnded` with
+    /// `REQUEST_SETTLED`).
+    ///
+    /// NOTHING ELSE OF THE ACCOUNT CHANGES. Its auth service and the
+    /// record there, the code it runs, its `authSequence` and so every
+    /// sign-in and staged acceptance made before, and the leave of its
+    /// sub-accounts to act as it
+    /// ([`ACTS_AS_PRIMARY`](super::ACTS_AS_PRIMARY)) are as they were:
+    /// whoever sent as the account before still does. The new owner ends
+    /// that itself, with `signOut` or by taking the account back
+    /// (`setAuthServ`), each through `transact::asOwner`. To leave no
+    /// gap it puts them in the transaction that settles, AFTER `settle`:
+    /// an owner's entry is judged when its turn comes, and the first
+    /// action of a transaction before any of it runs, so `settle` goes
+    /// first.
+    #[action]
+    fn settle(target: AccountNumber, id: u32) {
+        unimplemented!()
+    }
+
+    /// The terms `account` is changed and recovered under.
+    #[action]
+    fn recoveryOf(account: AccountNumber) -> Recovery {
+        unimplemented!()
+    }
+
+    /// The requests of `account` that are neither settled nor
+    /// cancelled, in the order of their ids.
+    #[action]
+    fn requestsOf(account: AccountNumber) -> Vec<Request> {
         unimplemented!()
     }
 
@@ -428,6 +599,10 @@ mod service {
     /// changes: the auth service and `authSequence` stay, so sign-ins
     /// made before go on reading. The sender must be `accounts`.
     ///
+    /// The time to a request's due time does not run while its account
+    /// is held: each [`Request`](super::Request) of the account is
+    /// marked with this block's time (`heldAt`).
+    ///
     /// Aborts if an account does not exist.
     #[action]
     fn freeze(accounts: Vec<AccountNumber>, memo: Option<String>) {
@@ -435,7 +610,9 @@ mod service {
     }
 
     /// Releases each account that is held: clears `HELD` and emits
-    /// `unfroze`. The sender must be `accounts`.
+    /// `unfroze`. The sender must be `accounts`. The due time of each
+    /// [`Request`](super::Request) of the account moves out by the time
+    /// the hold lasted.
     #[action]
     fn unfreeze(accounts: Vec<AccountNumber>, memo: Option<String>) {
         unimplemented!()
@@ -725,11 +902,28 @@ mod service {
 
     /// The owner of `account` changed: `owner` is its owner from here
     /// on and `ownerSequence` the number of this change. `cause`:
-    /// `OWNER_CREATED` or `OWNER_CLAIMED`. The service says the same to
-    /// the account alone in a UI event of the same members
-    /// (`OwnerChanged`, bit 4).
+    /// `OWNER_CREATED`, `OWNER_CLAIMED` or `OWNER_CHANGED`. The service
+    /// says the same to the account alone in a UI event of the same
+    /// members (`OwnerChanged`, bit 4).
     #[event(history)]
     fn ownerChanged(account: AccountNumber, ownerSequence: u64, owner: Option<Owner>, cause: u8) {}
+
+    /// A request was made for `account`: `kind` as in
+    /// [`Request`](super::Request), due at `due`. Each of the three
+    /// events of a request is also said to the account alone in a UI
+    /// event of the same members (`RequestMade`, bit 5;
+    /// `RequestAccepted`, bit 6; `RequestEnded`, bit 7).
+    #[event(history)]
+    fn requestMade(account: AccountNumber, id: u32, kind: u8, due: crate::TimePointSec) {}
+
+    /// The key the request names as the new owner accepted it.
+    #[event(history)]
+    fn requestAccepted(account: AccountNumber, id: u32) {}
+
+    /// The request is no more. `how`: `REQUEST_SETTLED` or
+    /// `REQUEST_CANCELLED`.
+    #[event(history)]
+    fn requestEnded(account: AccountNumber, id: u32, how: u8) {}
 }
 
 #[test]

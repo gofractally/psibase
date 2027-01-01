@@ -7,10 +7,7 @@ mod types;
 use crate::trust::*;
 use ::registry::action_structs::*;
 use bindings::registry::plugin::types::AppMetadata;
-use exports::registry::plugin::authorized::Guest as Authorized;
 use exports::registry::plugin::developer::Guest as Developer;
-use host::http::api as Server;
-use host::types::types::Error;
 
 use transact::plugin::api as Transact;
 
@@ -64,12 +61,6 @@ impl Developer for RegistryPlugin {
             &psio::to_pssz(&unpublish {}),
         )
         .unwrap();
-    }
-}
-
-impl Authorized for RegistryPlugin {
-    fn graphql(query: String) -> Result<String, Error> {
-        Server::post_graphql_get_json(&query)
     }
 }
 

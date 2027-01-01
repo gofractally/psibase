@@ -2258,7 +2258,7 @@ pub(crate) mod tests {
             When::Open => {}
             When::InThePause => {
                 over.extend(at.the_next_end().await);
-                drop(pause.map(|end| end.send(())));
+                let _ = pause.map(|end| end.send(()));
             }
             When::BeforeTheDriversWord => {
                 at.node.token.set(Some("the-next".to_string()));

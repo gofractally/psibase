@@ -175,7 +175,9 @@ describe("a sign-out ends what a passkey unlocked before it, in every place, and
         const refused = { answered: own.epoch.raiseEpoch(ACCOUNT), number: jar.value(EPOCH), secrets: holds().length };
         jar.refuses = "nothing";
         const kept = { answered: own.epoch.raiseEpoch(ACCOUNT), number: jar.value(EPOCH), secrets: holds().length };
-        expect({ refused, kept }).toEqual({ refused: { answered: false, number: String(number + 1), secrets: 1 }, kept: { answered: true, number: String(number + 2), secrets: 0 } });
+        // (The first raise finds the even number the epoch was begun at and leaves one more; the second finds that
+        // odd number and leaves two more: enter/epoch.ts `raiseEpoch`.)
+        expect({ refused, kept }).toEqual({ refused: { answered: false, number: String(number + 1), secrets: 1 }, kept: { answered: true, number: String(number + 3), secrets: 0 } });
     });
 
     it("A RAISE TAKES OUT EVERY COOKIE NAMED AS A HOLD'S SECRET, WHATEVER IS WRITTEN IN IT OR AFTER THE NAME'S BEGINNING (somebody at the machine, with the browser's own tools): a hold's cookie written to a short value, and a cookie of that beginning with a short id, are each out after it; and in a browser that takes no cookie out the raise answers for each that it did NOT do what a sign-out says", async () => {

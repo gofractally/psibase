@@ -75,6 +75,13 @@ pub mod tables {
         pub account: AccountNumber,
         pub ownerSequence: u64,
         pub owner: psibase::services::accounts::Owner,
+        pub requests: u32,
+        // AT MOST ONE: `changeOwner` is the only action that adds a
+        // request, and it refuses while one is here. The row is read
+        // each time an owner's entry is checked (`ownerAuth`), so how
+        // long this is must stay a rule of this service and never be
+        // for a sender to choose.
+        pub pending: Vec<psibase::services::accounts::Request>,
     }
     impl OwnerRecord {
         #[primary_key]
@@ -87,7 +94,7 @@ pub mod tables {
 /// The UI events (`Accounts.hpp`, `AuthSeqMoved`).
 pub mod ui {
     use psibase::services::accounts::Owner;
-    use psibase::AccountNumber;
+    use psibase::{AccountNumber, TimePointSec};
 
     #[psibase::ui_events]
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,15 +109,37 @@ pub mod ui {
         AuthSeqMoved { account: AccountNumber },
         /// `account`'s owner CHANGED: `owner` is its owner from here on
         /// and `ownerSequence` the number of this change. `cause`:
-        /// `OWNER_CREATED` or `OWNER_CLAIMED`. Emitted once by the write
-        /// of the owner, to the account alone; the history event
-        /// `ownerChanged` records the same members.
+        /// `OWNER_CREATED`, `OWNER_CLAIMED` or `OWNER_CHANGED`. Emitted
+        /// once by the write of the owner, to the account alone; the
+        /// history event `ownerChanged` records the same members.
         #[bit(4)]
         OwnerChanged {
             account: AccountNumber,
             ownerSequence: u64,
             owner: Option<Owner>,
             cause: u8,
+        },
+        /// A request was MADE for `account`, due at `due`. To the
+        /// account alone, as the two below; the history events
+        /// `requestMade`, `requestAccepted` and `requestEnded` record
+        /// the same members.
+        #[bit(5)]
+        RequestMade {
+            account: AccountNumber,
+            id: u32,
+            kind: u8,
+            due: TimePointSec,
+        },
+        /// The key the request names as the new owner ACCEPTED it.
+        #[bit(6)]
+        RequestAccepted { account: AccountNumber, id: u32 },
+        /// The request is NO MORE. `how`: `REQUEST_SETTLED` or
+        /// `REQUEST_CANCELLED`.
+        #[bit(7)]
+        RequestEnded {
+            account: AccountNumber,
+            id: u32,
+            how: u8,
         },
     }
 }
@@ -124,7 +153,8 @@ pub mod ui {
 pub mod service {
     use crate::tables::*;
     use psibase::services::accounts::{
-        NewAccountMode, Owner, Ownership, ACTS_AS_PRIMARY, HELD, OWNER_CLAIMED, OWNER_CREATED,
+        NewAccountMode, Owner, Ownership, Recovery, Request, ACTS_AS_PRIMARY, HELD, OWNER_CHANGED,
+        OWNER_CLAIMED, OWNER_CREATED, REQUEST_CANCELLED, REQUEST_OWNER_CHANGE, REQUEST_SETTLED,
     };
     use psibase::services::transact::auth_interface::AuthWrapper;
     use psibase::services::transact::ServiceMethod;
@@ -515,13 +545,23 @@ pub mod service {
             ));
         }
         let Owner::Key(key) = &owner;
-        let claims = psibase::services::transact::Wrapper::call()
-            .getTransaction()
-            .claims;
         check(
-            claims.contains(key),
+            transaction_claims().contains(key),
             "the owner's key is not among the claims of the transaction: a key becomes an owner in a transaction it signs",
         );
+        keep_checker_of(key);
+        let record = OwnerRecord {
+            account,
+            ownerSequence: 1,
+            owner,
+            requests: 0,
+            pending: Vec::new(),
+        };
+        OwnerTable::read_write().put(&record).unwrap();
+        owner_changed(&record, cause);
+    }
+
+    fn keep_checker_of(key: &Claim) {
         let Some(code) = allowed_verifiers(&key.rawData)
             .iter()
             .filter_map(|verifier| checker_code(*verifier))
@@ -530,13 +570,10 @@ pub mod service {
             abort_message(NOT_A_CHECKER)
         };
         hold_checker_code(&code);
-        let record = OwnerRecord {
-            account,
-            ownerSequence: 1,
-            owner,
-        };
-        OwnerTable::read_write().put(&record).unwrap();
-        let owner = Some(record.owner);
+    }
+
+    fn owner_changed(record: &OwnerRecord, cause: u8) {
+        let (account, owner) = (record.account, Some(record.owner.clone()));
         Wrapper::emit()
             .history()
             .ownerChanged(account, record.ownerSequence, owner.clone(), cause);
@@ -547,6 +584,12 @@ pub mod service {
             cause,
         }
         .emit(&[account]);
+    }
+
+    fn transaction_claims() -> Vec<Claim> {
+        psibase::services::transact::Wrapper::call()
+            .getTransaction()
+            .claims
     }
 
     #[action]
@@ -592,6 +635,167 @@ pub mod service {
                 account
             ));
         }
+    }
+
+    fn current_time() -> TimePointSec {
+        let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
+        let row = kv_get_bytes(&native, &psio::to_key(&status_key())).unwrap();
+        let status = psio::PsszView::<StatusRow>::trusted(&row);
+        psibase::seconds_of(status.current().time().get())
+    }
+
+    fn later(time: TimePointSec, by: i64) -> TimePointSec {
+        TimePointSec::from_ticks(time.ticks() + by)
+    }
+
+    fn request_of(account: AccountNumber, id: u32) -> (OwnerRecord, usize) {
+        let found = owner_record(account).and_then(|record| {
+            let at = record.pending.iter().position(|request| request.id == id)?;
+            Some((record, at))
+        });
+        found.unwrap_or_else(|| abort_message(&format!("{} has no request {}", account, id)))
+    }
+
+    fn as_its_owner(action: &str) -> AccountNumber {
+        let account = get_sender();
+        if psibase_service::call_frame().owner != Some(account) {
+            abort_message(&format!(
+                "{} is done by the owner of {}: it is sent through transact::asOwner",
+                action, account
+            ));
+        }
+        account
+    }
+
+    fn request_ended(account: AccountNumber, id: u32, how: u8) {
+        Wrapper::emit().history().requestEnded(account, id, how);
+        crate::ui::AccountsUi::RequestEnded { account, id, how }.emit(&[account]);
+    }
+
+    #[action]
+    fn changeOwner(newOwner: Owner) -> u32 {
+        let account = as_its_owner("changeOwner");
+        let mut record = owner_record(account).unwrap();
+        if let Some(pending) = record.pending.first() {
+            abort_message(&format!(
+                "{} has a change of owner pending (request {}): its owner cancels that one first",
+                account, pending.id
+            ));
+        }
+        let Owner::Key(key) = &newOwner;
+        keep_checker_of(key);
+        let accepted = transaction_claims().contains(key);
+
+        record.requests += 1;
+        let (id, kind) = (record.requests, REQUEST_OWNER_CHANGE);
+        let delay = Recovery::of(account).changeDelay;
+        let due = later(current_time(), i64::from(delay));
+        record.pending.push(Request {
+            account,
+            id,
+            kind,
+            newOwner,
+            due,
+            accepted,
+            heldAt: None,
+        });
+        OwnerTable::read_write().put(&record).unwrap();
+        Wrapper::emit()
+            .history()
+            .requestMade(account, id, kind, due);
+        crate::ui::AccountsUi::RequestMade {
+            account,
+            id,
+            kind,
+            due,
+        }
+        .emit(&[account]);
+        id
+    }
+
+    #[action]
+    fn acceptOwner(target: AccountNumber, id: u32) {
+        let frame = psibase_service::call_frame();
+        check(
+            frame.top || frame.owner.is_some(),
+            "acceptOwner is an action of a transaction itself: no service accepts for a key",
+        );
+        let (mut record, at) = request_of(target, id);
+        let request = &mut record.pending[at];
+        let Owner::Key(key) = &request.newOwner;
+        check(
+            transaction_claims().contains(key),
+            "the key that request names is not among the claims of the transaction: a key accepts in a transaction it signs",
+        );
+        if request.accepted {
+            return;
+        }
+        request.accepted = true;
+        OwnerTable::read_write().put(&record).unwrap();
+        Wrapper::emit().history().requestAccepted(target, id);
+        crate::ui::AccountsUi::RequestAccepted {
+            account: target,
+            id,
+        }
+        .emit(&[target]);
+    }
+
+    #[action]
+    fn cancelRequest(id: u32) {
+        let account = as_its_owner("cancelRequest");
+        let (mut record, at) = request_of(account, id);
+        record.pending.remove(at);
+        OwnerTable::read_write().put(&record).unwrap();
+        request_ended(account, id, REQUEST_CANCELLED);
+    }
+
+    #[action]
+    fn settle(target: AccountNumber, id: u32) {
+        let (mut record, at) = request_of(target, id);
+        not_while_held(target);
+        let request = record.pending.remove(at);
+        if current_time().ticks() < request.due.ticks() {
+            abort_message(&format!("request {} of {} is not due yet", id, target));
+        }
+        if !request.accepted {
+            abort_message(&format!(
+                "the key that request {} of {} names has not accepted it (acceptOwner)",
+                id, target
+            ));
+        }
+        record.owner = request.newOwner;
+        record.ownerSequence += 1;
+        OwnerTable::read_write().put(&record).unwrap();
+        owner_changed(&record, OWNER_CHANGED);
+        request_ended(target, id, REQUEST_SETTLED);
+    }
+
+    #[action]
+    fn recoveryOf(account: AccountNumber) -> Recovery {
+        Recovery::of(account)
+    }
+
+    #[action]
+    fn requestsOf(account: AccountNumber) -> Vec<Request> {
+        owner_record(account).map_or(Vec::new(), |record| record.pending)
+    }
+
+    // Called at a hold and at its release, for an account whose `HELD`
+    // bit the caller has just changed. No request is made while its
+    // account is held, so each of them is marked at the hold and each
+    // mark is taken at the release.
+    fn stop_or_resume_requests(account: AccountNumber) {
+        let Some(mut record) = owner_record(account) else {
+            return;
+        };
+        let now = current_time();
+        for request in &mut record.pending {
+            match request.heldAt.take() {
+                Some(since) => request.due = later(request.due, now.ticks() - since.ticks()),
+                None => request.heldAt = Some(now),
+            }
+        }
+        OwnerTable::read_write().put(&record).unwrap();
     }
 
     fn assign_auth(name: AccountNumber, auth_service: AccountNumber) {
@@ -835,6 +1039,7 @@ pub mod service {
             if row.state & HELD == 0 {
                 row.state |= HELD;
                 rows.put(&row).unwrap();
+                stop_or_resume_requests(account);
                 Wrapper::emit().history().froze(account, memo.clone());
             }
         }
@@ -849,6 +1054,7 @@ pub mod service {
                 if row.state & HELD != 0 {
                     row.state &= !HELD;
                     rows.put(&row).unwrap();
+                    stop_or_resume_requests(account);
                     Wrapper::emit().history().unfroze(account, memo.clone());
                 }
             }
@@ -1092,4 +1298,13 @@ pub mod service {
 
     #[event(history)]
     fn ownerChanged(account: AccountNumber, ownerSequence: u64, owner: Option<Owner>, cause: u8) {}
+
+    #[event(history)]
+    fn requestMade(account: AccountNumber, id: u32, kind: u8, due: TimePointSec) {}
+
+    #[event(history)]
+    fn requestAccepted(account: AccountNumber, id: u32) {}
+
+    #[event(history)]
+    fn requestEnded(account: AccountNumber, id: u32, how: u8) {}
 }

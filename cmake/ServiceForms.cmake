@@ -150,7 +150,10 @@ psibase_service_form(Accounts DEFAULT rust CRATE accounts-service PACKAGE Accoun
             "sub-accounts, where the Rust form takes it from each that has it, and it keeps"
             "no owner of an account: it has no action newOwned, claimOwner, ownerOf or"
             "ownerAuth, and its table 2 is the table it keeps a hold in, where the Rust"
-            "form has the owners")
+            "form has the owners, and it has no action changeOwner, acceptOwner,"
+            "cancelRequest or settle, by which the owner of an account hands the account to"
+            "another key after a wait, and neither read of such a request (recoveryOf,"
+            "requestsOf)")
 
 psibase_service_form(AuthAny DEFAULT cpp CRATE auth-any-service PACKAGE AuthAny)
 

@@ -17,13 +17,12 @@ mod packed_claim;
 use transact::plugin::hook_handlers::*;
 
 use host::client::api as Client;
-use host::http::api as Server;
 use host::types::types::{self as HostTypes, Claim, PluginRef};
 
 use exports::transact::plugin::types::Action;
 use exports::transact::plugin::{
-    api::Guest as Api, authorized::Guest as Authorized, hooks::Guest as Hooks,
-    network::Guest as Network, supervisor::Guest as Supervisor,
+    api::Guest as Api, hooks::Guest as Hooks, network::Guest as Network,
+    supervisor::Guest as Supervisor,
 };
 
 use crate::trust::*;
@@ -326,12 +325,6 @@ impl Supervisor for TransactPlugin {
             rawData: packed_args.into(),
         });
         Ok(())
-    }
-}
-
-impl Authorized for TransactPlugin {
-    fn graphql(query: String) -> Result<String, HostTypes::Error> {
-        Server::post_graphql_get_json(&query)
     }
 }
 
