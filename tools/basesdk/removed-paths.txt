@@ -155,6 +155,50 @@ packages/psibase_tests/src/MockCpuLimit.cpp
 # runs where the service is installed. The header of what x-signup asks of a billing
 # service (packages/local/XSignup/include/services/local/XSignupAsksBilling.hpp) stays
 # and names no account: what it states is asked of the account `transact` names.
+#
+# NOT RUNNABLE ON A CHAIN THIS TREE BOOTS, until each is changed: walks and demos run by
+# hand that boot a chain from this build, or take one that is booted, and then pay into
+# what `vserver` holds, call it, or open its page. No chain of this tree has the account.
+# None has a ctest entry, and none was run to see where it stops. Each is left as it is.
+#   They pay fuel to the account, or call it:
+#     tools/psicl-demo/demo-chain.sh
+#     tools/tokens-demo/fuel.sh
+#     tools/apps-demo/fuel.sh
+#     packages/user/Ipfs/live/fuel.sh
+#     packages/user/Relay/live/fuel.sh
+#     tools/landing/roles-demo-setup.sh
+#     tools/roles-demo/roles-demo.sh
+#     rust/node/psinode/live/bank_bench.py
+#     rust/node/psinode/live/tps_bench.py
+#     packages/user/Ipfs/live/live.py
+#     packages/user/Ipfs/live/preload-demo.py
+#     packages/local/XSignup/e2e/signup-via-invite.mjs
+#     packages/user/Supervisor/ui/e2e/client-host-chain.mjs
+#     packages/user/Home/ui/e2e/chain-tool.mjs (the fuel that Home's walks give: arrive.mjs,
+#       home.mjs and settings.mjs beside it)
+#   It names the account as the billing service to the script that opens sign-up
+#   (tools/signup/open-signup.sh, which asks the chain itself where --billing is left out):
+#     rust/node/psibrowser/dev/dummy-signup.sh
+#   They click its page, "Resources", or expect the dock to read its fuel:
+#     rust/psicl/tests/wallet_test.py
+#     packages/user/Home/ui/e2e/home.mjs
+#     packages/user/Home/ui/e2e/figures.mjs
+#     packages/user/Home/ui/e2e/live.mjs
+#   They name the account in what they send or expect:
+#     packages/system/MultiAuth/ui/e2e/shared-account.mjs
+#     packages/user/Supervisor/ui/e2e/client-host.mjs
+#   They give an account fuel through one of the four fuel.sh above:
+#     packages/user/Bridge/live/two-chains.sh (and packages/user/Bridge/live/open-closed.sh,
+#       which boots with it; its own call of open-signup.sh names no billing service)
+#     packages/user/Bridge/live/demo.sh
+#     packages/user/Relay/live/two-chains.sh
+#     packages/user/Relay/live/names.sh
+#     tools/tokens-demo/fund.sh
+#     rust/psicl/tests/two_networks_test.py
+#     packages/user/Ipfs/ui/e2e/files.mjs
+#     packages/user/Ipfs/ui/e2e/link.mjs
+#     packages/user/Home/ui/e2e/roles.mjs
+#     packages/user/Home/ui/e2e/roles-x.mjs
 
 ## own repository: the apps outside the smallest boot
 # Eleven apps, each with its service, plugins and pages. None is among the 40 packages of
