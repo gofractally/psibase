@@ -33,7 +33,9 @@
 // second does not happen in them. AN APPROVAL THAT IS NOT GIVEN hands nothing over: the device's prompt is left or
 // fails, the screen that asks for a passkey's password is left by its Cancel (which the page tells from a prompt that
 // was left: there a passkey was used, and no password given), or the screen that asks for the secret key is left by
-// its Back; and a second press while one approval is under way sets nothing off. NOR ONE THAT THE OPENING OF THE VAULT
+// its Back; and a second press while one approval is under way sets nothing off. AN APPROVAL IS UNDER WAY FROM THE
+// PRESS THAT BEGINS IT, before the page compares the code (so a second press with no turn between the two finds it
+// under way), UNTIL IT ENDS: once a code was refused, the next press is taken. NOR ONE THAT THE OPENING OF THE VAULT
 // ENDS: the account's epoch was raised from elsewhere while the device asked (a sign-out made where the vault's own
 // storage is not reached); this browser keeps no cookie of the vault's. AFTER A HAND-OVER the text to paste is shown
 // for the approved account's name and for no other; five minutes on the approval is forgotten, and what sent it and
@@ -790,6 +792,27 @@ describe("THE PASSKEY MAKES BOTH KEYS THE CHAIN NAMES FOR THE ACCOUNT, for the n
             presses();
         };
         await approve();
+        expect({ posted: posted.length, asked }).toEqual({ posted: 1, asked: 1 });
+    });
+
+    it("THE FIRST SCREEN'S BUTTON IS PRESSED TWICE WITH NO TURN BETWEEN THE TWO PRESSES (the second comes while the page compares the code for the first): the second press sets nothing off: the device is asked once, and one form is posted", { timeout: 60_000 }, async () => {
+        await vaultOfPasskey();
+        chain = keysOf(rootOfPasskey(PASSKEY.answers));
+        await opened();
+        presses();
+        presses();
+        await vi.waitFor(() => expect(screen(), `the page is on "${screen()}" and says "${text("notice")}"`).toBe("send"), WAIT);
+        expect({ posted: posted.length, asked }).toEqual({ posted: 1, asked: 1 });
+    });
+
+    it("A CODE THAT IS NOT THE TERMINAL'S FOR ALICE IS TYPED AND REFUSED, THEN THE TERMINAL'S: the approval that was refused is over, and the next press is taken: the device is asked once, and one form is posted", { timeout: 60_000 }, async () => {
+        await vaultOfPasskey();
+        chain = keysOf(rootOfPasskey(PASSKEY.answers));
+        await opened();
+        presses("button", { code: terminal.codeForBob });
+        await vi.waitFor(() => expect(screen() === "start" && up("notice"), `the page is on "${screen()}"`).toBe(true), WAIT);
+        presses();
+        await vi.waitFor(() => expect(screen(), `the page is on "${screen()}" and says "${text("notice")}"`).toBe("send"), WAIT);
         expect({ posted: posted.length, asked }).toEqual({ posted: 1, asked: 1 });
     });
 });
