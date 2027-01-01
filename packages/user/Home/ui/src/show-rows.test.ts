@@ -3,7 +3,8 @@ import path from "path";
 import { describe, expect, it } from "vitest";
 
 import { fromHex } from "../../../../../external/psio/js/src/index";
-import { accountNumber } from "../../../../shared-ui/lib/account-codec.ts";
+import { accountName, accountNumber } from "../../../../shared-ui/lib/account-codec.ts";
+import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 import { showOf } from "../../../../shared-ui/lib/show-record.ts";
 import { ASK_AGAIN_MS, type AskedOf, networksOwnKnown } from "./arrive";
 import { gridList } from "./grid";
@@ -247,7 +248,7 @@ describe("WHAT A ROW IS, AND ITS ONE LINE: Home's fixed sentences, and never a w
         ]);
     });
 
-    it("a frame's title, read out and not drawn, is Home's: whose own page it is", () => {
+    it("a frame's `title`, the frame's name and not drawn, is Home's: whose own page it is", () => {
         expect(framesOf(showCame(noRows(), show([row(1, "accounts")]), now(T))).map((frame) => frame.title)).toEqual(["@accounts's own page: what this action does"]);
     });
 });
@@ -893,6 +894,13 @@ describe("THE BOUNDS: the rows of one record, and the height of a row's frame", 
         const owners = SAMPLE_CASTS.flatMap((cast) => [cast.first, cast.second, cast.quiet, cast.other, cast.unchecked]);
         const read = rowsRead({ items: owners.map((name, i) => ({ ticket: BigInt(i + 1), app: accountNumber(name), says: true })) });
         expect([owners.length, read?.map((one) => one.app)]).toEqual([10, owners]);
+    });
+
+    it("AN OWNER WHOSE NAME'S CODE DOES NOT FIT ITS NUMBER is an account Home cannot name, as things are: the name is one an app's account can have, and its number spells no such name back (nobody is asked for it)", () => {
+        const long = "community-workshop-desk2";
+        const number = accountNumber(long);
+        const read = rowsRead({ items: [{ ticket: 1n, app: number, says: true }] });
+        expect([appNamePattern.test(long), accountName(number) === long, read?.map((one) => one.app)]).toEqual([true, false, [""]]);
     });
 
     it("a frame is as tall as its page says, up to a whole pixel, and never less than the least", () => {

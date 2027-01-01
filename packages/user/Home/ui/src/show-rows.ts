@@ -76,7 +76,7 @@ export const ROW_WORDS = {
     noName: "This action belongs to an account Home cannot name. Nothing says what it does.",
     /** Under the label of an open row whose page never came up, or left. */
     failed: (app: string): string => `@${app} could not show this here.`,
-    /** The frame's title: read out, not drawn. */
+    /** The frame's `title`: the frame's name, not drawn. */
     title: (app: string): string => `@${app}'s own page: what this action does`,
 } as const;
 
@@ -96,7 +96,9 @@ export type RowRead = { ticket: bigint; app: string; says: boolean };
 
 /**
  * THE ROWS OF A RECORD, in its order. An owner is named through the tree's one codec, and only a name an app's
- * account can have is one (as everywhere an app is framed): any other number spells none.
+ * account can have is one (as everywhere an app is framed): any other number spells none. AN ACCOUNT WHOSE NAME'S
+ * CODE DOES NOT FIT ITS NUMBER HAS A NUMBER THAT SPELLS NONE TOO: it is an account's all the same, not yet asked of
+ * the accounts service, and its row says that Home cannot name the account.
  * UNDEFINED: THE RECORD IS NOT THE BROKER'S AND IS DROPPED WHOLE: it holds more rows than `MOST_ROWS`, or a number
  * that is no ticket (the record's own rule, `ticketOf`: a ticket is from 1 on), or one ticket twice (a ticket is the
  * broker's own and never used twice; a row is known by it).

@@ -90,7 +90,7 @@ export const mountShowRows = (deps: ShowRowsDeps) => {
         // (An owner Home cannot name has no app's picture: a blank one.)
         const inside = [row.app ? deps.mark(row.app) : el("span", { class: "mark plain", "aria-hidden": "true" }), el("span", { class: "show-words" })];
         const line = row.at ? el("button", { class: "show-line", type: "button" }, ...inside, el("span", { class: "show-turn", "aria-hidden": "true" }, "›")) : el("div", { class: "show-line" }, ...inside);
-        // (The sentence's place is a status region: what comes to stand in it is read out when it appears.)
+        // (The sentence's place is a status region, in the document from the row's first drawing and empty until there is a sentence.)
         return el("div", { class: "show-row", "data-ticket": row.ticket.toString(), "data-key": key }, line, el("div", { class: "show-wait", "aria-hidden": "true" }, el("i")), el("p", { class: "show-under", role: "status" }));
     };
 
@@ -140,12 +140,17 @@ export const mountShowRows = (deps: ShowRowsDeps) => {
                 const [line, bar, under] = [...at.children] as HTMLElement[];
                 (line.children[1] as HTMLElement).textContent = row.line;
                 if (row.at) line.setAttribute("aria-expanded", String(row.at !== "closed"));
-                // (The bar has no words: a row whose page Home waits for is marked busy for whoever does not see it.)
+                // (The bar has no words: a row whose page Home waits for carries `aria-busy`, and stops carrying it
+                // before the words of a sentence are written under its line.)
                 if (row.at === "waiting") at.setAttribute("aria-busy", "true");
                 else at.removeAttribute("aria-busy");
                 bar.hidden = row.at !== "waiting";
-                under.hidden = !row.under;
-                under.textContent = row.under ?? "";
+                // (The sentence's place is there before its words: never hidden, with nothing in it while there is
+                // no sentence, and written only when the words are other words, so that a draw that changes nothing
+                // of the sentence changes nothing of the region. These lines set the element and its attributes;
+                // what a screen reader says of them is not held by them.)
+                const words = row.under ?? "";
+                if (under.textContent !== words) under.textContent = words;
             });
             while (list.children.length > picture.length) list.lastElementChild?.remove();
         }

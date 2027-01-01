@@ -5,9 +5,11 @@
 // document and no more; that nothing of a frame is drawn before its page said hello; that the rows scroll and the
 // page that asked keeps its half; that the rows are moved to a row once, when its page is first shown under the
 // page in front, and stay where the person scrolled them otherwise; that a row whose kind changes under the person's
-// eyes is a button exactly while it opens, with what is read out of its turn right; that a row is marked busy while
-// its page is waited for, and that the sentence under a line stands in a status region; a phone's width, light and
-// dark.
+// eyes is a button exactly while it opens, and carries `aria-expanded` only then; that a row carries `aria-busy`
+// while its page is waited for, and stops carrying it before a sentence's words are written; that the place of the
+// sentence under a line has the role "status" and is in the document before its words are, not hidden, with
+// nothing in it and taking no room, and that the words come into that same element and are written once; a phone's
+// width, light and dark. WHAT A SCREEN READER SAYS IS NOT HELD HERE: the checks read attributes and elements.
 //
 //   node e2e/show-rows-mock.mjs <chromium|webkit> [the page: mock-dist/index.html] [a folder for pictures | none]
 //
@@ -143,7 +145,8 @@ const now = (page) =>
             return {
                 ticket: row.dataset.ticket,
                 busy: row.getAttribute("aria-busy"),
-                region: under.getAttribute("role"),
+                // (The sentence's place itself: its role, whether it is hidden, and the room it takes.)
+                region: { role: under.getAttribute("role"), shut: under.hidden || getComputedStyle(under).display === "none" || getComputedStyle(under).visibility === "hidden", tall: under.getBoundingClientRect().height },
                 words: line.querySelector(".show-words").textContent,
                 button: line.tagName === "BUTTON",
                 open: line.getAttribute("aria-expanded"),
@@ -553,7 +556,8 @@ const loading =
         check(!!row?.bar && row.bar.top >= row.line.bottom - NEAR && row.bar.bottom <= row.box.bottom + NEAR && row.bar.height <= 4, "a thin bar is on the row, under its line", row?.bar);
         if (still) check(!!row?.bar && row.bar.runs.length === 0, "with reduced motion the bar stands still", row?.bar?.runs);
         else check(JSON.stringify(row?.bar?.runs) === JSON.stringify(["show-wait running"]), "the bar moves", row?.bar?.runs);
-        check(row?.under === null, "no sentence stands under its line");
+        check(row?.under === null && row.region.tall === 0, "nothing stands under its line: the place of a sentence is empty and takes no room", { under: row?.under, region: row?.region });
+        check(row?.region.shut === false, "and that place is in the document all the same, and is not hidden", row?.region);
         check(row?.busy === "true", "the bar has no words: the row is marked busy while its page is waited for", row?.busy);
 
         // ---- its hello, with the word of its load, as said by a document of another origin ----
@@ -582,12 +586,34 @@ const loading =
 const waitsOut =
     (cast) =>
     async ({ page, check, press, row, picture }) => {
+        // (The place of the sentence while the page is waited for: this same element is looked at once the words are there.)
+        const place = await page.$(`${ROW(1)} > .show-under`);
+        if (!place) throw new Error("the waiting row has no place for a sentence");
+        // (What is done to the row's `aria-busy` and inside the sentence's place from here on, in the order it is done.)
+        const order = await place.evaluateHandle((node) => {
+            const done = [];
+            const seen = new MutationObserver((all) => done.push(...all.map((one) => (one.type === "attributes" ? `aria-busy was ${one.oldValue}` : "words"))));
+            seen.observe(node.parentElement, { attributes: true, attributeFilter: ["aria-busy"], attributeOldValue: true });
+            seen.observe(node, { childList: true, characterData: true, subtree: true });
+            return done;
+        });
         if (!(await press(WAIT))) return;
         const failed = await now(page);
         await picture("1-could-not-show");
         check(failed.rows[0]?.under === WORDS.failed(cast.first) && failed.rows[0].bar === null && failed.frames === 0, "Home's wait runs out: the row says under its line that its owner could not show this, and no frame is kept", { under: failed.rows[0]?.under, bar: failed.rows[0]?.bar, frames: failed.frames });
-        check(failed.rows[0]?.region === "status", "the sentence stands in a status region: it is read out when it appears", failed.rows[0]?.region);
+        check(failed.rows[0]?.region.role === "status", "the sentence stands in a status region", failed.rows[0]?.region);
+        const same = await place.evaluate((node) => ({ inPage: node.isConnected, words: node.textContent }));
+        check(same.inPage && same.words === WORDS.failed(cast.first), "its words came into the place that was there, empty, before them: the same element, not a new one", same);
+        const did = await order.jsonValue();
+        check(JSON.stringify(did) === JSON.stringify(["aria-busy was true", "words"]), "the row stopped being marked busy before the words were written into that place", did);
         check(failed.rows[0]?.button === true && failed.rows[0].open === "true" && failed.rows.length === 1, "the row is still a button, and still open; there is no other");
+
+        // ---- the window is made another size: the rows are drawn again, and nothing of the sentence changes ----
+        const said = await place.evaluateHandle((node) => node.firstChild);
+        await page.setViewportSize({ width: 390, height: 800 });
+        const again = await until(page, () => document.body.dataset.width === "narrow");
+        const kept = await place.evaluate((node, was) => ({ texts: node.childNodes.length, same: node.firstChild === was, words: node.textContent }), said);
+        check(again && kept.texts === 1 && kept.same && kept.words === WORDS.failed(cast.first), "the window is made another size and the rows are drawn again: the sentence is not written again, its words are the text that was there", kept);
         if (!(await row(1, "the row that failed"))) return;
         const shut = await now(page);
         check(shut.rows[0]?.open === "false" && shut.rows[0].under === null && shut.frames === 0, "the row pressed: closed, and the sentence is gone", { opens: opens(shut), under: shut.rows[0]?.under });

@@ -222,6 +222,8 @@ button.show-line:focus-visible { outline: 2px solid var(--acc); outline-offset: 
 @keyframes show-wait { from { transform: translateX(0); } to { transform: translateX(233.4%); } }
 @media (prefers-reduced-motion: reduce) { .show-wait i { animation: none; } .show-turn { transition: none; } }
 .show-under { margin: 0; padding: 0 14px 12px 46px; color: var(--dim); overflow-wrap: anywhere; }
+/* The sentence's place is in the document at every turn of a row (show-rows-mount.ts). Empty, it takes no room; it is not taken out of what is read, so neither `display: none` nor `visibility: hidden`. */
+.show-under:empty { padding: 0; }
 .show-page { box-sizing: content-box; margin: 0 14px 12px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--bg); }
 .show-row[data-at="waiting"] > .show-page { height: 0 !important; margin: 0; border: 0; visibility: hidden; }
 #shows .show-page iframe { display: block; }

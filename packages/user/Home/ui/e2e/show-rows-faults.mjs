@@ -21,6 +21,7 @@ const LINE = ".show-line { display: flex; align-items: center; gap: 10px; width:
 const MOVES = "animation: show-wait 1.1s ease-in-out infinite alternate;";
 const REDUCED = "@media (prefers-reduced-motion: reduce) { .show-wait i { animation: none; } .show-turn { transition: none; } }";
 const WAITING = `.show-row[data-at="waiting"] > .show-page { height: 0 !important; margin: 0; border: 0; visibility: hidden; }`;
+const EMPTY = ".show-under:empty { padding: 0; }";
 /** The mount's lines. */
 const MARK = "const inside = [row.app ? deps.mark(row.app) : ";
 const BUTTON = "const line = row.at ? el(";
@@ -30,7 +31,8 @@ const UNDER_LINE = "        row?.append(holder);\n";
 const TAKEN = "            one.holder.remove();\n";
 const TOLD = "            deps.gone(one.frame, one.made);\n";
 const BAR = `bar.hidden = row.at !== "waiting";`;
-const SENTENCE = "under.hidden = !row.under;";
+const NO_WORDS = `const words = row.under ?? "";`;
+const WRITTEN = "if (under.textContent !== words) under.textContent = words;";
 const HIDDEN = "        on.hidden = ![...on.children].some((list) => !(list as HTMLElement).hidden);\n";
 const MEASURED = "        deps.tall(on.hidden ? 0 : on.offsetHeight);\n";
 const HEIGHT = "        if (what.tall !== undefined) one.holder.style.height = `${what.tall}px`;\n";
@@ -98,6 +100,7 @@ const FAULTS = [
     { name: "style: a page that has not said hello is drawn in its frame", file: DOCK, find: WAITING, put: "" },
     { name: "style: the bar's keyframes are misspelt: it does not move", file: DOCK, find: MOVES, put: MOVES.replace("show-wait 1.1s", "show-waits 1.1s") },
     { name: "style: reduced motion is not honoured: the bar moves all the same", file: DOCK, find: REDUCED, put: "" },
+    { name: "style: the place of a sentence takes room while it is empty", file: DOCK, find: EMPTY, put: "" },
     // ---- the mount ----
     { name: "mount: every row's line is a button with a turn", file: MOUNT, find: BUTTON, put: "const line = row.ticket ? el(" },
     { name: "mount: an owner Home cannot name is given an app's picture", file: MOUNT, find: MARK, put: "const inside = [row.ticket ? deps.mark(row.app) : " },
@@ -117,7 +120,10 @@ const FAULTS = [
     { name: "mount: a frame that is no row's any more stays in the document", file: MOUNT, find: TAKEN, put: "" },
     { name: "mount: what is around the rows is never told that a frame is gone", file: MOUNT, find: TOLD, put: "" },
     { name: "mount: no bar is drawn while a page is waited for", file: MOUNT, find: BAR, put: "bar.hidden = true;" },
-    { name: "mount: the place of a sentence is drawn under every line", file: MOUNT, find: SENTENCE, put: "under.hidden = false;" },
+    { name: "mount: the place of a sentence is hidden while it is empty", file: MOUNT, find: WRITTEN, put: `under.hidden = !words;\n                ${WRITTEN}` },
+    { name: "mount: the words of a sentence come in a new element, not in the place that was there", file: MOUNT, find: WRITTEN, put: "if (under.textContent !== words) under.replaceWith(Object.assign(under.cloneNode(false), { textContent: words }));" },
+    { name: "mount: a sentence is written again at every draw", file: MOUNT, find: WRITTEN, put: "under.textContent = words;" },
+    { name: "mount: a sentence stays under its line when there is none to say", file: MOUNT, find: WRITTEN, put: "if (words && under.textContent !== words) under.textContent = words;" },
     { name: "mount: the rows' place is never hidden", file: MOUNT, find: HIDDEN, put: "        on.hidden = false;\n" },
     { name: "mount: how tall the rows are is never said", file: MOUNT, find: MEASURED, put: "" },
     { name: "mount: an opened row is not brought into sight", file: MOUNT, find: IN_SIGHT, put: "" },
@@ -130,7 +136,14 @@ const FAULTS = [
     { name: "mount: a row whose kind changes keeps its element: a button stays one, and what is none stays none", file: MOUNT, find: ELEMENT, put: "const key = `${row.ticket}:${row.app}`;" },
     { name: "mount: a row whose page is waited for is not marked busy", file: MOUNT, find: BUSY, put: `if (row.at === "busy") at.setAttribute("aria-busy", "true");` },
     { name: "mount: a row stays marked busy once its page is shown", file: MOUNT, find: BUSY_OVER, put: `else at.removeAttribute("aria-busied");` },
-    { name: "mount: the sentence under a line stands in no region that is read out", file: MOUNT, find: REGION, put: `el("p", { class: "show-under" })` },
+    { name: "mount: the sentence under a line stands in an element with no role", file: MOUNT, find: REGION, put: `el("p", { class: "show-under" })` },
+    { name: "mount: a space stands in the place of a sentence while there is none", file: MOUNT, find: NO_WORDS, put: `const words = row.under ?? " ";` },
+    {
+        name: "mount: the words of a sentence are written while the row is still marked busy",
+        file: MOUNT,
+        find: BUSY_OVER,
+        put: `else {\n                    const early = row.under ?? "";\n                    if (under.textContent !== early) under.textContent = early;\n                    at.removeAttribute("aria-busy");\n                }`,
+    },
     // ---- the rule ----
     { name: "rule: a row's place counts from nought", file: RULE, find: PLACE, put: "place: (i: number, n: number): string => `Action ${i - 1} of ${n}`," },
     { name: "rule: a list of several is open at its first row from the start", file: RULE, find: BY_ITSELF, put: BY_ITSELF.replace("rows.length === 1", "rows.length >= 1") },
