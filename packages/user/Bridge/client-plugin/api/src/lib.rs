@@ -92,6 +92,12 @@ pub struct SendReceipt {
     /// THE TOKEN THAT WAS SENT, as it is shown: its own label
     /// ("bridge.open-gold"), never the text that was typed for it.
     pub token_name: String,
+    /// THE CHAIN IT WAS SENT TO, by its id in hex. With `seq` it names
+    /// the transfer: a row of `sent` has the same two ([`Progress`]),
+    /// and `take_back` is asked with them. The link does not name it:
+    /// two transfers alike, to two chains, with like numbers have one
+    /// link.
+    pub to_chain: String,
 }
 
 /// THE TRANSFER AS IT WOULD BE SENT (`preview`), and which token the

@@ -2145,6 +2145,12 @@ fn a_token_never_sent_before_is_opened_deposited_and_sent_in_one_transaction_and
         ),
         (state::SENT, "", receipt.link.as_str(), true)
     );
+    // THE RECEIPT NAMES THE TRANSFER AS ITS ROW DOES: by the chain it
+    // went to and its number there.
+    assert_eq!(
+        (receipt.to_chain.as_str(), receipt.seq),
+        (row.to_chain.as_str(), Some(row.seq))
+    );
 }
 
 #[test]
@@ -2305,6 +2311,7 @@ fn a_send_whose_number_cannot_be_read_yet_says_so() {
     // Applied, and the service's event of it is not in the history yet.
     let receipt = host.send("cfe", "10", &there(), "bob", 7).unwrap();
     assert_eq!(receipt.seq, None);
+    assert_eq!(receipt.to_chain, there());
     assert!(receipt.link.is_empty());
     assert!(receipt.text.ends_with("which can be sent back at any time. It is on its way; its number could not be read yet."), "{}", receipt.text);
     assert_eq!(host.applied.len(), 1);

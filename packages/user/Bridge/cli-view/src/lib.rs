@@ -227,7 +227,7 @@ struct Ui {
     /// link was kept is in.
     wanted: Option<Wanted>,
     /// A TRANSFER JUST SENT, the same way, on the screen of what is on
-    /// its way: by its link, which names it.
+    /// its way: by the chain it went to and its number.
     wanted_sent: Option<WantedSent>,
     /// The other chains this device knows, as they are shown.
     chains: Vec<api::ChainSeen>,
@@ -248,10 +248,13 @@ struct Wanted {
     asked: bool,
 }
 
-/// A transfer just sent, by what names it: its link. `asked`: as
-/// [`Wanted`]'s.
+/// A transfer just sent, by what names it: the chain it went to and its
+/// number there, as the plugin's receipt gives them. (Not its link: two
+/// transfers alike, to two networks, with like numbers have one link.)
+/// `asked`: as [`Wanted`]'s.
 struct WantedSent {
-    link: String,
+    chain: String,
+    seq: u64,
     asked: bool,
 }
 
@@ -1131,7 +1134,11 @@ async fn load() -> Result<()> {
                 // and it is wanted until the first read that began after
                 // the send is in.
                 if let Some(wanted) = ui.wanted_sent.take() {
-                    match ui.sent.iter().position(|row| row.link == wanted.link) {
+                    let shown = ui
+                        .sent
+                        .iter()
+                        .position(|row| row.seq == wanted.seq && row.to_chain == wanted.chain);
+                    match shown {
                         Some(place) if matches!(ui.mode, Mode::Sent(NO_ROW)) => {
                             ui.mode = Mode::Sent(place)
                         }
@@ -1442,10 +1449,13 @@ impl ViewHandler for View {
                             // (Where the form was left while the call
                             // was out, no screen opens, also not over
                             // another form opened since: it is said.)
+                            // (Without a number the receipt names no
+                            // transfer: none is wanted, none is marked.)
                             if entered() == form {
                                 with(|ui| {
-                                    ui.wanted_sent = Some(WantedSent {
-                                        link: receipt.link.clone(),
+                                    ui.wanted_sent = receipt.seq.map(|seq| WantedSent {
+                                        chain: receipt.to_chain.clone(),
+                                        seq,
                                         asked: false,
                                     })
                                 });

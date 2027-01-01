@@ -1194,6 +1194,8 @@ impl ApiHandler for Bridge {
             id,
             block,
             seq: found.as_ref().map(|(seq, _)| *seq),
+            // (With the number: what names the transfer, as its row.)
+            to_chain: to_chain.clone(),
             ..SendReceipt::default()
         };
         match found {

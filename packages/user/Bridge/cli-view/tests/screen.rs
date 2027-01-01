@@ -105,6 +105,9 @@ struct Played {
     /// The label of the token the plugin read the typed text as, where a
     /// test says (else the text itself).
     sent_as: Option<String>,
+    /// A send is applied and its number cannot be read yet: the receipt
+    /// has none, and no row is kept for the transfer.
+    no_number: bool,
     /// What `add_link` and `transfer` find for a link.
     found: Option<api::Waiting>,
     /// The networks the view kept with `use_provider`.
@@ -360,7 +363,9 @@ impl Played {
                 }
             }
             // `send_to`: to a network kept on this device (chain-b.example is, and any the view kept with
-            // `use_provider`); another is refused as not seen yet.
+            // `use_provider`); another is refused as not seen yet. AS THE PLUGIN KEEPS WHAT WAS SENT: a
+            // transfer's number counts those to ITS network, from 0 (chain-b.example is one chain, any other
+            // network here another), and the rows stand in the order of network and number.
             "send_to" => {
                 let a: args::send_to = psio::from_pssz(&envelope.body).unwrap();
                 self.asked.push((
@@ -375,9 +380,20 @@ impl Played {
                     Some(why) => refused(why),
                     None if !network.is_empty() && network != "chain-b.example" && !self.kept.contains(&network) => refused(&format!("not-met: You have not sent to {network} before. Look at it first (meet {network}), then send.")),
                     None => {
-                        let seq = self.sent.len() as u64;
-                        self.sent.push(progress(seq, state::SENT));
-                        (OK, psio::to_pssz(&api::SendReceipt { id: "f00d".to_string(), block: 12, seq: Some(seq), link: link_of(&here(), seq), text: SENT_TEXT.to_string(), token_name: self.sent_as.clone().unwrap_or_else(|| a.token.trim().to_lowercase()) }))
+                        let to_chain = match network.as_str() {
+                            "" | "chain-b.example" => there(),
+                            _ => third(),
+                        };
+                        let token_name = self.sent_as.clone().unwrap_or_else(|| a.token.trim().to_lowercase());
+                        let receipt = api::SendReceipt { id: "f00d".to_string(), block: 12, seq: None, link: String::new(), text: SENT_TEXT.to_string(), token_name, to_chain: to_chain.clone() };
+                        if self.no_number {
+                            (OK, psio::to_pssz(&receipt))
+                        } else {
+                            let seq = self.sent.iter().filter(|row| row.to_chain == to_chain).count() as u64;
+                            self.sent.push(api::Progress { to_chain, ..progress(seq, state::SENT) });
+                            self.sent.sort_by(|a, b| (&a.to_chain, a.seq).cmp(&(&b.to_chain, b.seq)));
+                            (OK, psio::to_pssz(&api::SendReceipt { seq: Some(seq), link: link_of(&here(), seq), ..receipt }))
+                        }
                     }
                 }
             }
@@ -1229,6 +1245,114 @@ fn a_transfer_marked_before_the_read_that_shows_the_one_sent_keeps_the_mark() {
         played.asked(),
         [said("take_back", &format!("{}|0", there()))]
     );
+}
+
+/// The rows of the screen of what is on its way, in order, each with
+/// its mark.
+fn sent_rows(screen: &str) -> Vec<String> {
+    screen
+        .lines()
+        .filter(|line| line.contains("10.00 cfe to bob   number "))
+        .map(words)
+        .collect()
+}
+
+/// TWO NETWORKS. A transfer's number counts those to ITS network, so the
+/// same amount of the same token to the same name on two networks, with
+/// like numbers, is ONE LINK. The transfer sent is marked by the network
+/// it went to and its number: not by its link, and not by the number
+/// alone, which the other network's transfer has too.
+#[test]
+fn a_send_to_a_second_network_marks_its_own_transfer_not_the_others_with_the_like_number() {
+    let seen = |chain: String, name: &str, provider: &str| api::ChainSeen {
+        chain,
+        name: name.to_string(),
+        name_time: 1_797_000_000,
+        provider: provider.to_string(),
+        ..Default::default()
+    };
+    // One transfer went to chain-b.example, as its number 0. new.example
+    // is another network this device knows; nothing was sent there yet.
+    let mut played = Played {
+        sent: vec![progress(0, state::SENT)],
+        kept: vec!["new.example".to_string()],
+        chains: vec![
+            seen(there(), "Beta", "chain-b.example"),
+            seen(third(), "NewNet", "new.example"),
+        ],
+        announce: true,
+        ..Default::default()
+    }
+    .open_at(120, 60);
+    played.key("s");
+    played.keys("cfe");
+    played.key("Tab");
+    played.keys("10");
+    played.key("Tab");
+    played.keys("bob@new.example");
+    played.key("Enter");
+    // It is number 0 of ITS network. The two rows read alike, and their
+    // links are one link.
+    assert_eq!(
+        played.asked(),
+        [
+            said("send_to", "cfe|10|bob@new.example|7"),
+            said("carry", "new.example|0|true")
+        ]
+    );
+    assert_eq!(
+        (played.sent[0].to_chain.clone(), played.sent[0].seq),
+        (there(), 0)
+    );
+    assert_eq!(
+        (played.sent[1].to_chain.clone(), played.sent[1].seq),
+        (third(), 0)
+    );
+    assert_eq!(played.sent[0].link, played.sent[1].link);
+    // THE MARK IS ON THE ONE THAT WAS SENT, the second row, and the
+    // details under the list are its own: its network.
+    assert_eq!(
+        sent_rows(&played.screen),
+        ["10.00 cfe to bob number 0", "▸ 10.00 cfe to bob number 0"],
+        "{}",
+        played.screen
+    );
+    assert_eq!(
+        played.row_with("To: "),
+        "To: calls itself NewNet, as of 2026-12-11 · new.example"
+    );
+    // t asks to take back that one.
+    played.key("t");
+    assert_eq!(
+        played.asked(),
+        [said("take_back", &format!("{}|0", third()))]
+    );
+}
+
+/// A SEND WHOSE NUMBER COULD NOT BE READ YET names no transfer: none is
+/// marked by the read that follows, and no other's details or link
+/// stand under the list.
+#[test]
+fn a_send_without_a_number_marks_no_transfer() {
+    let mut played = Played {
+        sent: vec![progress(0, state::SENT), progress(1, state::SENT)],
+        no_number: true,
+        announce: true,
+        ..Default::default()
+    }
+    .open_at(120, 60);
+    form_filled(&mut played);
+    played.key("Enter");
+    assert!(played.screen.starts_with("On its way"), "{}", played.screen);
+    assert_eq!(marked(&played.screen), Vec::<String>::new());
+    assert_eq!(link_shown(&played.screen), "");
+    // (The client is not asked to finish a transfer with no number.)
+    assert_eq!(
+        played.asked(),
+        [said("send_to", "cfe|10|bob@chain-b.example|7")]
+    );
+    played.key("r");
+    assert_eq!(marked(&played.screen), Vec::<String>::new());
 }
 
 #[test]
@@ -4508,7 +4632,7 @@ fn enter_on_a_form_whose_call_is_out_does_nothing() {
         [
             keep,
             send_to("bob@new.example"),
-            said("carry", "new.example|3|true")
+            said("carry", "new.example|0|true")
         ]
     );
     assert!(played.screen.starts_with("On its way"), "{}", played.screen);
