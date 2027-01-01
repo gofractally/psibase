@@ -2476,6 +2476,77 @@ mod tests {
         tokio::task::LocalSet::new().run_until(outside).await;
     }
 
+    /// A KEY AT A TERMINAL OF THE BROKER PROCESS IS ANSWERED WHILE A PAIR
+    /// GOES ROUND. An app's view on that terminal reads at each event of
+    /// its plugin's, and the plugin says an event at each read
+    /// (`driver::tests::Pair`): the driver's carrying has no last turn.
+    /// It is carried a burst at a time, and between two bursts the
+    /// process's loop comes round: the terminal is attached and shown its
+    /// screen, and the frame that answers its key comes while the pair
+    /// still goes round. (The loop of a broker process, on a unix socket
+    /// of this test's own. The pair has an end of its own, far past what
+    /// a key takes, so that the case ends where the loop does not come
+    /// round, and says so.)
+    ///
+    /// FAULTS CAUGHT: the count left out of `Driver::settle`; the step
+    /// not giving the thread up between two bursts. With each the key is
+    /// answered only when the pair is over.
+    #[tokio::test]
+    async fn a_key_at_a_terminal_of_the_broker_process_is_answered_while_a_pair_goes_round() {
+        let (mut driver, listener, _home, socket) = a_process_of_alice("kp");
+        let most = 256 * u64::from(psibase_broker::broker::MAX_IN_A_PASS);
+        let pair = crate::driver::tests::Pair::goes_round(&mut driver, 1, most);
+        let process = serve_on(
+            driver,
+            listener,
+            Vec::new(),
+            "psibase.test".to_string(),
+            Duration::from_secs(600),
+        );
+        let outside = async {
+            let _process = tokio::task::spawn_local(process);
+            // A terminal attaches as a terminal does (its hello: the home
+            // screen), and once it is shown its first screen its person
+            // presses a key. (With a bound of this case's own on both.)
+            let stream = UnixStream::connect(&socket).await.unwrap();
+            let (mut read, mut write) = stream.into_split();
+            let hello = Hello {
+                version: VERSION,
+                cols: 100,
+                rows: 30,
+                ..Hello::default()
+            };
+            write.write_all(&packed(kind::HELLO, &hello)).await.unwrap();
+            // The frame that answers the key: the first one made after an
+            // input record of this terminal's was handled.
+            let answered = async {
+                let mut pressed = false;
+                loop {
+                    let record = read_record(&mut read)
+                        .await
+                        .expect("the broker process is there");
+                    if record.kind != kind::FRAME {
+                        continue;
+                    }
+                    if psio::from_pssz::<FrameOut>(&record.body).unwrap().input == 1 {
+                        break;
+                    }
+                    if !std::mem::replace(&mut pressed, true) {
+                        presses(&mut write, "Down").await;
+                    }
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(120), answered)
+                .await
+                .expect("the key was never answered");
+            assert!(
+                pair.rounds() < most,
+                "the key was answered only when the pair was over"
+            );
+        };
+        tokio::task::LocalSet::new().run_until(outside).await;
+    }
+
     /// What is in a terminal's socket NOW, read without waiting for
     /// anything: what was written to it before this moment and not read.
     fn in_the_socket_now(read: OwnedReadHalf, write: OwnedWriteHalf) -> Vec<u8> {
