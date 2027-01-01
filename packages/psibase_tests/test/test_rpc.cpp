@@ -656,6 +656,12 @@ TEST_CASE("only the dock's host and the operator console may submit from a brows
       return hd::maySubmit(request, proxy, unknown, origin);
    };
    CHECK(may({}));
+   CHECK(may({{"Sec-Fetch-Mode", "cors"}}));  // Node fetch
+   CHECK_FALSE(may({{"Sec-Fetch-Mode", "cors"}}, true));
+   CHECK_FALSE(may({{"Sec-Fetch-Mode", "cors"}, {"Origin", origin("invite")}}));
+   CHECK_FALSE(may({{"Sec-Fetch-Mode", "navigate"}}));
+   for (auto header : {"Sec-Fetch-Site", "Sec-Fetch-Dest", "Referer"})
+      CHECK_FALSE(may({{"Sec-Fetch-Mode", "cors"}, {header, "present"}}));
    CHECK_FALSE(may({}, true));
    CHECK(may({{"Origin", origin("supervisor")}}));
    CHECK(may({{"Origin", origin("x-admin")}}));

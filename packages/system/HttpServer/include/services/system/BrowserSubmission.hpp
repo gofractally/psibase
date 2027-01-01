@@ -10,8 +10,10 @@ namespace SystemService::http_detail
       auto origin = req.getHeader("origin");
       if (!origin)
       {
-         // Native clients have no document origin. All clients still need valid chain proofs.
-         return !req.getHeader("sec-fetch-site") && !req.getHeader("sec-fetch-mode") &&
+         // Node's fetch sends a lone Sec-Fetch-Mode: cors even without a document.
+         // All clients still need valid chain proofs.
+         auto mode = req.getHeader("sec-fetch-mode");
+         return (!mode || *mode == "cors") && !req.getHeader("sec-fetch-site") &&
                 !req.getHeader("sec-fetch-dest") && !req.getHeader("referer");
       }
       // The operator's boot console must install Home and Supervisor before they can run.
