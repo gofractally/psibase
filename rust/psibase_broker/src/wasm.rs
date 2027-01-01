@@ -106,11 +106,15 @@
 //!                                      use the person's keys, reach an outside host or put
 //!                                      something before the person is refused in words, and
 //!                                      no host is handed it. WHICH CALLS ARE IN THE CHAIN is
-//!                                      the broker's own record: what a module sends while it
+//!                                      the broker's own record, kept by value with every
+//!                                      request the call caused: what a module sends while it
 //!                                      is entered for a request of the chain, or for the one
 //!                                      answer to a call it sent there, unless it names
-//!                                      another open request of its own. NOT IN IT: what a
-//!                                      plugin does at a later entry with what it kept
+//!                                      another open request of its own; and so for as long
+//!                                      as what the call caused lives, also once the call
+//!                                      itself is over. NOT IN IT: what a plugin does at an
+//!                                      entry the call did not cause (an item of a stream, a
+//!                                      notification it sent itself, its page's next call)
 //!   live_reads(app, query, now) -> out `live`, with the same word
 //!   call_ticket(app, method, json, marker, ticket, now) -> out
 //!                                      THE CALL THAT SHOWS ONE STORED ACTION: `call` by the view
@@ -971,10 +975,13 @@ pub unsafe extern "C" fn call_beside(
 /// it made. That word is said with the request itself
 /// (`Broker::request_as_reads`), so the whole chain is held to the one
 /// table (`crate::show::refused`), whichever plugin calls. Which calls
-/// are in the chain is the broker's own record: what a module sends while
-/// it is entered for a request of the chain, or for the one answer to a
-/// call it sent there, unless it names another open request of its own;
-/// not what a plugin does at a later entry with what it kept.
+/// are in the chain is the broker's own record, kept by value with every
+/// request the call caused: what a module sends while it is entered for a
+/// request of the chain, or for the one answer to a call it sent there,
+/// unless it names another open request of its own; and so for as long
+/// as what the call caused lives, also once the call itself is over. Not
+/// what a plugin does at an entry the call did not cause (an item of a
+/// stream, a notification it sent itself, its page's next call).
 ///
 /// (There is no `shown` here: a `present` in such a chain is refused, so
 /// whether another app's view could be shown for it is never asked.)
@@ -1046,9 +1053,11 @@ pub unsafe extern "C" fn cancel(app: *const u8, app_len: usize, request: u64, no
     let app = text(app, app_len);
     with(|state| {
         state.broker.set_now(now);
-        // (That a request only reads is the request's own record's in the
-        // broker, which ends it only for the view that made it: another
-        // app's request is not over because this view names its number.)
+        // (That a request only reads is kept by the broker, with the
+        // request and with what it caused: nothing is forgotten for it
+        // here. The broker ends a request only for the view that made it:
+        // another app's request is not over because this view names its
+        // number.)
         let stopped = state.live.stop(&mut state.broker, &app, request);
         if !stopped && !state.live.has(request) {
             state.broker.cancel_as(&view_address(&app), request);

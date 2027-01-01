@@ -1,7 +1,8 @@
-//! What MUST hold for a request to a plugin that is open after the view's
+//! What holds for a request to a plugin that is open after the view's
 //! request it was made under is over, in a chain that only reads: the
-//! plugin it reaches is held as before. Each case that the broker does
-//! not hold yet is marked `ignore`; run them with `-- --ignored`.
+//! plugin it reaches is held as before. Every record of the broker's
+//! says by value what it is held to, from when it is made, so nothing is
+//! looked up from the view's request, which is gone.
 
 use pcp::envelope::{Envelope, ERROR, OK};
 use pcp::host::{Stored, SHOW_STORED};
@@ -165,7 +166,6 @@ fn two_plugins(answers: Answers) -> (Broker, Played, Played) {
 /// the request it serves (its own, open). The page's request is over when
 /// that call is routed. It must be refused, and no host handed it.
 #[test]
-#[ignore = "not held yet: the plugin a read reached is let through once the view's request is over"]
 fn p_a_plugin_asked_before_the_reply_is_held_after_it() {
     let (mut broker, tokens, symbol) = two_plugins(Answers::Last);
     tokens.send_next(call_for_the_served("symbol", "price", 2));
@@ -188,7 +188,6 @@ fn p_a_plugin_asked_before_the_reply_is_held_after_it() {
 /// module's own does, which the plugin library runs after the reply).
 /// `symbol`'s call, naming the request it serves, must be refused.
 #[test]
-#[ignore = "not held yet: the plugin a read reached is let through once the view's request is over"]
 fn q_a_plugin_asked_after_the_reply_in_the_same_entry_is_held() {
     let (mut broker, tokens, symbol) = two_plugins(Answers::First);
     tokens.send_next(call("symbol", "price", 2));
@@ -240,7 +239,6 @@ fn the_root_ends_while_a_call_waits_for_a_plugin(
 /// The plugin it reaches makes a call an only-reads chain is refused,
 /// naming the request it serves: it must be refused.
 #[test]
-#[ignore = "not held yet: the plugin a read reached is let through once the view's request is over"]
 fn r_a_call_that_waited_for_a_plugin_while_its_root_ended_is_held() {
     let (handed, _tokens, notes) =
         the_root_ends_while_a_call_waits_for_a_plugin(call("notes", "open", 2));
@@ -279,7 +277,6 @@ fn r_named_a_call_that_waited_for_a_plugin_while_its_root_ended_is_refused_itsel
 /// rule of a call that shows: an outside host, and a wake, which only a
 /// call that shows is refused.
 #[test]
-#[ignore = "not held yet: the plugin a show reached is let through once the view's request is over"]
 fn s_a_plugin_asked_before_the_reply_of_a_call_that_shows_is_held_to_the_shows_rule() {
     let (mut broker, tokens, symbol) = two_plugins(Answers::Never);
     // `tokens`' page asks its plugin, which shows one stored action of its

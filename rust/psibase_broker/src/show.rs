@@ -11,8 +11,14 @@
 //! ONLY READS MEANS: no transaction, no use of the person's private keys,
 //! no outside host, nothing put before the person. A plugin's own tables
 //! may be written, a subscription opened, the app's public keys read and
-//! an ask made or opened. The mark holds a plugin WHILE IT IS ENTERED for
-//! the chain, not afterwards.
+//! an ask made or opened. The mark holds WHAT THE MARKED REQUEST CAUSED,
+//! for as long as that lives, also once the request itself is over: a
+//! request to another plugin, and a task of a plugin's own that only
+//! pauses and asks. It does not hold a plugin at an entry the request did
+//! not cause (an item of a stream, a notification the plugin sent
+//! itself), nor a request it makes there to another plugin: it keeps a
+//! careless chain a read, and is no wall against a plugin that means to
+//! step out.
 //!
 //! There are two marks, and the table says for each call under which it
 //! is refused ([`refused`]). Its cases are with the broker's, where the

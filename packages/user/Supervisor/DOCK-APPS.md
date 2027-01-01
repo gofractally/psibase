@@ -684,6 +684,15 @@ own page do the rest when the person opens it. A page of your app (in the
 dock or at your own address) is not held to this: its calls are the
 person's, as ever.
 
+WHAT SUCH A CALL STARTED STAYS A READ FOR AS LONG AS IT LIVES, also after
+the call is answered or let go of: a call your plugin made to another
+plugin on the way, and a task of your plugin's own that began in it and
+only pauses and asks. Each is refused what the call was refused, in the
+same words. A task that is to act for the person begins at an entry that
+is no read's: at `login` (the first thing your plugin is told when it is
+started), at an item of a subscription, or in a call of your own page. (A
+call that shows a stored action of yours is held the same way.)
+
 The same holds on the legacy path for what the dock has the frame ask a
 plugin when a role is used (`render`, `working-on`, `level` and `wrap` of
 the roles hook): the plugin that is asked adds nothing to a transaction

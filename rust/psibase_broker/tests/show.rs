@@ -1519,10 +1519,11 @@ fn in_the_entry_of_a_call_that_shows_a_call_that_names_no_request_only_reads() {
     );
 }
 
-/// WHEN THE CALL IS OVER, ITS TICKET IS NO LONGER ITS CHAIN'S. The ticket
-/// is the call's own record's, and no word of a host ends it: the page
-/// lets go of the call while the plugin still serves it, and what the
-/// plugin still asks in it is refused, where before it was answered.
+/// WHEN THE CALL IS OVER, NO STORED ACTION IS ANSWERED IN IT. Which one a
+/// plugin is answered is read from the record of the view's call alone,
+/// while that call is open, and no word of a host ends it: the page lets
+/// go of the call while the plugin still serves it, and what the plugin
+/// still asks in it is refused, where before it was answered.
 #[test]
 fn a_call_that_shows_and_is_over_answers_no_stored_action() {
     let mut shown = a_show_was_taken();

@@ -383,9 +383,11 @@ export class Broker {
      * THE RULE IS THE BROKER'S (rust/psibase_broker/src/show.rs): every host call a plugin makes in the chain under
      * it, the asked plugin and every plugin that one calls, which would sign, use the person's keys, reach an outside
      * host or put something before the person is refused there in words, and this host is never handed it. WHICH
-     * CALLS ARE IN THE CHAIN is the broker's own record: what a module sends while it is entered for a request of the
-     * chain, or for the one answer to a call it sent there, unless it names another open request of its own. NOT IN
-     * IT: what a plugin does at a later entry with what it kept.
+     * CALLS ARE IN THE CHAIN is the broker's own record, kept by value with every request the call caused: what a
+     * module sends while it is entered for a request of the chain, or for the one answer to a call it sent there,
+     * unless it names another open request of its own; and so for as long as what the call caused lives, also once
+     * the call itself is over. NOT IN IT: what a plugin does at an entry the call did not cause (an item of a stream,
+     * a notification it sent itself, its page's next call).
      */
     callReads(app: string, method: string, json: string, beside: Beside | undefined, now: number): Outcome {
         for (const bytes of beside?.bytes ?? []) this.exports.beside(...this.put(bytes));
