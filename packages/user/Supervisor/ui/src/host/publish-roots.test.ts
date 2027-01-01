@@ -733,6 +733,20 @@ describe("the hold of a Remove: when it is taken back, and what the dock is told
         expect([await press(h, on("chat", 2)), marks(h), [...h.held]]).toEqual([NOT_KNOWN, ["hold bob chat", "sign"], ["chat"]]);
     });
 
+    // (The case below puts a `fetch` and a page's address among the globals.)
+    afterEach(() => vi.unstubAllGlobals());
+    it("A REMOVE THE NODE REFUSES WITH STATUS 500 AND ITS REFUSAL OBJECT (the frame's own `push` against such an answer: the transaction's time has passed): THE HOLD THIS PRESS WROTE IS TAKEN BACK, the dock is told a plain failure in the object's words, and the row is listed as before", async () => {
+        // (The frame's `push` asks the node at an address beside the page's own, and this file's cases run with no page.)
+        vi.stubGlobal("window", { location: { href: "https://supervisor.network.test/host.html" } });
+        const words = "transaction has expired";
+        const refusal = { cause: "service", error: { trxId: "", actionIndex: null, service: null, method: null, bytes: hex(new TextEncoder().encode(words)) }, text: words };
+        vi.stubGlobal("fetch", async () => new Response(JSON.stringify(refusal), { status: 500, headers: { "Content-Type": "application/json" } }));
+        const unasked = async (): Promise<AppKeySaid> => ({ ok: false, code: "invalid-input", message: "not asked here" });
+        const h = made({ rows: ROWS });
+        h.doors.push = rootsDoors("c0ffee", async () => undefined, unasked, unasked).push;
+        expect([await press(h, on("chat", 2)), marks(h), [...h.held], await keyRowsAsked("bob", undefined, false, h.doors)]).toEqual([{ code: "unavailable", message: `chain: ${words}` }, ["hold bob chat", "sign", "release bob chat"], [], ROWS]);
+    });
+
     it.each([
         ["the vault does not sign", { signs: { ok: false, code: "locked", message: "locked" } as AppKeySaid }, "vault-locked: this device's vault could not sign for the account just now: nothing was sent"],
         ["the chain refuses", { push: new Error("chain: refused") }, "chain: refused"],

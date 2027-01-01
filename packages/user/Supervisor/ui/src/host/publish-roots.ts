@@ -252,7 +252,8 @@ export class ListChanged extends Error {
 /**
  * A PUSH WHOSE OUTCOME IS NOT KNOWN: the signed transaction left for the node, or may have, and nothing answered
  * says that it applied or that it will not (no answer at all; an answer that could not be read; an answer of
- * something on the way; the node's own word that it stopped waiting). The transaction lives 8 seconds (`sendAlone`)
+ * something on the way; the node's status 500 where it is not a service's refusal in the node's refusal object; the
+ * node's own word that it stopped waiting). The transaction lives 8 seconds (`sendAlone`)
  * and MAY STILL APPLY. The doors' `push` throws this for it, and a plain failure for what the node refused. The
  * dock knows it by the answer's code (`keyRowsFailed`), never by its words.
  */

@@ -714,10 +714,15 @@ publications. It is in memory only: nothing is lost with it, because each entry 
   what was queued is dropped. The hold does not lapse. WHAT TAKES IT AWAY: the person's own press in the same
   panel, where the app stays listed as "Removed — Publish again"; and the frame's taking back of a hold that
   the very press wrote, where its Remove failed with nothing left for the node (the vault did not sign, a
-  failure before the push, or the node's answer that the transaction did not apply and will not). A hold that
-  stood before the press stays, whatever its Remove does; and so does the hold of a Remove that left for the
-  node with its outcome not known (no answer, an answer that could not be read, a status that is not 200, the
-  node's own word that it stopped waiting: the transaction lives 8 seconds and may still apply). The dock is
+  failure before the push, or the node's answer that the transaction did not apply and will not). THAT ANSWER
+  IS ONE OF TWO: status 200 and a failed trial, a failure in its block or an expiry; or status 500 with the
+  node's refusal object as the whole body and a service as its cause (the push refused in its first look,
+  before anything of it is kept: its time has passed, its sender's authorization). Not counted as that answer
+  is one whose words end in "duplicate transaction". A hold that stood before the press stays, whatever its
+  Remove does; and so does the hold of a Remove that left for the node with its outcome not known (no answer,
+  an answer that could not be read, status 500 with words or with the node as the refusal's cause, any other
+  status that is not 200, the node's own word that it stopped waiting: the transaction lives 8 seconds and
+  may still apply). The dock is
   told that under a code of its own (`not-known`), and the person reads "It is not known yet whether the key
   was removed: the removal may still happen. ...". Where the taking back itself fails, the dock is told under
   another (`hold-stands`), and the person reads what the Remove failed with and then that the app is kept

@@ -934,12 +934,30 @@ describe("the push of a Remove: what the node's answer says of the transaction (
         expect(await pushed(answer)).toBe("applied");
     });
 
+    /**
+     * THE NODE'S REFUSAL OBJECT, the whole body of its answer with status 500 (PUSH-LEVELS.md, "The refusal object"):
+     * who refused, the statement of what ran, the words. `bytes`: a service's words as hex; for the node its cause's
+     * number, four bytes. `trxId`: the empty string where the node knows no transaction.
+     */
+    const refusal = (cause: "service" | "node", text: string, bytes: string, trxId = "") => ({ cause, error: { trxId, actionIndex: null, service: null, method: null, bytes }, text });
+    const hexOf = (words: string) => Array.from(new TextEncoder().encode(words), (b) => b.toString(16).padStart(2, "0")).join("");
+
     const REFUSED: [string, Answer, string][] = [
-        ["the trial failed, and nothing is queued (`trial_failed`)", json({ level: "speculative", outcome: "trial_failed", error: "the trial failed: no fuel" }), "chain: the trial failed: no fuel"],
-        ["it failed where the node applied it, and is in no block (`failed`)", json({ level: "block", outcome: "failed", error: "the action failed" }), "chain: the action failed"],
-        ["its time passed, and it is in no block (`expired`)", json({ level: "block", outcome: "expired", error: "the transaction expired" }), "chain: the transaction expired"],
+        ["status 200: the trial failed, and nothing is queued (`trial_failed`)", json({ level: "speculative", outcome: "trial_failed", error: "the trial failed: no fuel" }), "chain: the trial failed: no fuel"],
+        ["status 200: it failed where the node applied it, and is in no block (`failed`)", json({ level: "block", outcome: "failed", error: "the action failed" }), "chain: the action failed"],
+        ["status 200: its time passed, and it is in no block (`expired`)", json({ level: "block", outcome: "expired", error: "the transaction expired" }), "chain: the transaction expired"],
+        [
+            "status 500 and the refusal object, a service its cause and `trxId` the empty string: the push refused in its first look, in the object's `text`",
+            json(refusal("service", "transaction has expired", hexOf("transaction has expired")), 500),
+            "chain: transaction has expired",
+        ],
+        [
+            "status 500 and the refusal object, a service its cause, with the transaction's id: the push service's own refusal",
+            json(refusal("service", "proofs and claims must have same size", hexOf("proofs and claims must have same size"), "ab".repeat(32)), 500),
+            "chain: proofs and claims must have same size",
+        ],
     ];
-    it.each(REFUSED)("THE NODE REFUSED (status 200: %s): a failure like any other, in the node's words", async (_which, answer, told) => {
+    it.each(REFUSED)("THE NODE REFUSED (%s): a failure like any other, in the node's words", async (_which, answer, told) => {
         expect(await pushed(answer)).toEqual({ code: "unavailable", message: told });
     });
 
@@ -947,11 +965,20 @@ describe("the push of a Remove: what the node's answer says of the transaction (
         ["the request fails as a request: no answer came", () => Promise.reject(new TypeError("the line dropped")), "chain: no answer came from the node: the line dropped"],
         ["a 200 whose body is no JSON", plain("<html>", 200), "chain: the node answered 200"],
         ["a 200 with no body", plain("", 200), "chain: the node answered 200"],
+        ["a 2xx that is not 200, with `ok` at a block's level", json({ level: "block", outcome: "ok" }, 202), "chain: the node answered 202"],
         ["a 502 of something on the way", plain("Bad Gateway", 502), "chain: the node answered 502"],
         ["the node's own 503, the block was not kept (`lost`)", json({ outcome: "lost", error: "the block was not kept" }, 503), "chain: the block was not kept"],
         ["the node's own 503, it stopped waiting (`wait_ended`)", json({ outcome: "wait_ended", error: "the node is stopping" }, 503), "chain: the node is stopping"],
-        ["a refusal by its status alone: 500 with a failed trial as its body", json({ level: "speculative", outcome: "trial_failed", error: "the trial failed: no fuel" }, 500), "chain: the trial failed: no fuel"],
-        ["a refusal by its status alone: 400 and words", plain("not a transaction", 400), "chain: the node answered 400"],
+        ["status 500 and WORDS, a body that is no JSON: such an answer says nothing of what became of the transaction", plain("transaction has expired", 500), "chain: the node answered 500"],
+        ["status 500 and the refusal object, THE NODE its cause (a run stopped at its time limit), in the object's `text`", json(refusal("node", "transaction timed out", "01000000"), 500), "chain: transaction timed out"],
+        [
+            "status 500 and a service's refusal object whose words say the transaction is in the chain already (a body the node sends with status 200 only)",
+            json(refusal("service", "duplicate transaction", hexOf("duplicate transaction")), 500),
+            "chain: duplicate transaction",
+        ],
+        ["status 500 and JSON that is not the refusal object (it names no cause), its `error` an object: no words are made of that member", json({ error: { trxId: "" }, text: "transaction has expired" }, 500), "chain: the node answered 500"],
+        ["status 500 and a failed trial as its body (a body the node sends with status 200 only): JSON that is not the refusal object", json({ level: "speculative", outcome: "trial_failed", error: "the trial failed: no fuel" }, 500), "chain: the trial failed: no fuel"],
+        ["status 400 and words (a refusal by its status alone is not counted)", plain("not a transaction", 400), "chain: the node answered 400"],
         ["`ok` at the level of the trial only", json({ level: "speculative", outcome: "ok" }), "chain: the node answered 200"],
         ["a failed trial whose words say the transaction is in the chain already", json({ level: "speculative", outcome: "trial_failed", error: "the trial failed: duplicate transaction" }), "chain: the trial failed: duplicate transaction"],
         ["an outcome that is none of a reply's", json({ level: "block", outcome: "queued" }), "chain: the node answered 200"],
