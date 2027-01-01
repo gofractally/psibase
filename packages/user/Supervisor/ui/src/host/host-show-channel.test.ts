@@ -37,6 +37,8 @@ const made = (names?: Names[]) => {
     const asked: { how: string; app: string; ticket?: bigint }[] = [];
     /** What the host answered a plugin's host call with. */
     const answers: { id: number; method: string; json: string }[] = [];
+    /** The host's own questions to the node (the network's name), in turn: the service asked. Each is answered the name "net" as of block 5. */
+    const stamped: string[] = [];
     const host = new ClientHost({
         user: "alice",
         chain: "c0ffee",
@@ -49,6 +51,7 @@ const made = (names?: Names[]) => {
         query: async () => {
             throw new Error("the node is asked nothing here");
         },
+        stamped: async (service: string) => (stamped.push(service), { body: new TextEncoder().encode('{"data":{"networkName":"net"}}'), block: 5 }),
         ...(names ? { pql: { displayAccounts: () => new Promise<string>((there, failed) => void names.push({ there, failed })) } } : {}),
         now: () => 1_800_000_000_000,
         setTimeout: () => undefined,
@@ -108,15 +111,20 @@ const made = (names?: Names[]) => {
     /** A subscription of `app`'s is held: the app's next moment passes it on, and `passed` says that it did. */
     const passed: string[] = [];
     const holds = (app: string) => void inner.held.set(900 + inner.held.size, { app, pass: () => void passed.push(app) });
-    return { host, inner, asked, answers, plugin, channel, shows, served, kept, says, present, holds, passed };
+    return { host, inner, asked, answers, stamped, plugin, channel, shows, served, kept, says, present, holds, passed };
 };
 const QUERY = new Uint8Array([1, 2]);
+/** What `sent` holds of the network's name, once the host has answered the ask `id` (its own turns are awaited; nothing is timed). */
+const named = async (sent: Payload[], id: number) => {
+    for (let i = 0; i < 20 && !sent.some((p) => p.kind === "network-name" && p.id === id); ++i) await Promise.resolve();
+    return sent.filter((p) => p.kind === "network-name");
+};
 const statuses = (sent: Payload[]) => sent.flatMap((p) => (p.kind === "state" ? [[p.state.status, p.state.session]] : []));
 /** The kinds a channel was sent, in turn (an event with its name). */
 const kinds = (sent: Payload[]) => sent.map((p) => (p.kind === "event" ? `event ${p.name}` : p.kind));
 
 describe("a channel that shows one stored action, at the host whose number it says", () => {
-    it("is attached, apart from the pages: it is told the host's state, and its call and its live query are entered under its ticket", async () => {
+    it("is attached, apart from the pages: it is told the host's state, its call and its live query are entered under its ticket, and it is answered the network's name", async () => {
         const h = made();
         h.plugin("shop");
         const frame = h.shows(SESSION);
@@ -124,8 +132,9 @@ describe("a channel that shows one stored action, at the host whose number it sa
         await h.served("shop");
         h.host.call(frame.channel, 1, "show_stored", "{}");
         h.host.live(frame.channel, 2, QUERY);
+        h.host.networkName(frame.channel, 3);
         await h.served("shop");
-        expect([h.kept(frame.channel), statuses(frame.sent), h.asked]).toEqual([
+        expect([h.kept(frame.channel), statuses(frame.sent), h.asked, await named(frame.sent, 3)]).toEqual([
             { page: false, shows: true },
             [
                 ["starting", SESSION],
@@ -135,6 +144,7 @@ describe("a channel that shows one stored action, at the host whose number it sa
                 { how: "callTicket", app: "shop", ticket: 7n },
                 { how: "liveTicket", app: "shop", ticket: 7n },
             ],
+            [{ kind: "network-name", id: 3, ok: true, name: "net", block: 5 }],
         ]);
     });
 
@@ -157,7 +167,7 @@ describe("a channel that shows one stored action, at a host of another number", 
         ["another host's number", SESSION + 1],
         ["no number", undefined],
     ] as const)
-        it(`says ${said}: it is NOT ATTACHED and is told once that its session ended, with nothing of this host; its call and its live query are answered so, no plugin is started for it and the broker is asked nothing; a page of the same app the dock carries is served`, async () => {
+        it(`says ${said}: it is NOT ATTACHED and is told once that its session ended, with nothing of this host; its call, its live query and its asking for the network's name are answered so, no plugin is started for it, and neither the broker nor the node is asked anything for it; a page of the same app the dock carries is served`, async () => {
             const h = made();
             const frame = h.shows(session);
             h.host.attach(frame.channel);
@@ -166,18 +176,26 @@ describe("a channel that shows one stored action, at a host of another number", 
             // (Looked at before anything is awaited: a plugin that was asked for is in the host's list at once.)
             expect(h.inner.plugins.has("shop")).toBe(false);
             h.host.live(frame.channel, 4, QUERY);
-            // (The same host, the same app: a page's call is entered, so that the broker was asked nothing else is said of the channel that shows.)
+            h.host.networkName(frame.channel, 5);
+            // (What the node was asked for the channel that shows: looked at before the page asks.)
+            const forShows = [...h.stamped];
+            // (The same host, the same app: a page's call is entered and its asking for the name is answered, so that nothing was asked is said of the channel that shows.)
             h.plugin("shop");
             const page = h.channel({ shell: "home", page: true });
             h.host.attach(page.channel);
             h.host.call(page.channel, 6, "m", "{}");
+            h.host.networkName(page.channel, 7);
             await h.served("shop");
-            expect([frame.sent.slice(1), h.asked]).toEqual([
+            const pages = await named(page.sent, 7);
+            expect([frame.sent.slice(1), h.asked, forShows, pages]).toEqual([
                 [
                     { kind: "reply", id: 3, ok: false, source: "host", code: "session-ended", message: "the session ended" },
                     { kind: "live-end", id: 4, message: "the session ended" },
+                    { kind: "network-name", id: 5, ok: false, message: "the session ended" },
                 ],
                 [{ how: "callShown", app: "shop" }],
+                [],
+                [{ kind: "network-name", id: 7, ok: true, name: "net", block: 5 }],
             ]);
         });
 });

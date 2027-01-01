@@ -1309,8 +1309,11 @@ export class ClientHost {
      * It is asked again after the event socket is made again (the node may
      * be another, or the name may have changed while nothing was heard); a
      * query that failed is not kept. Nothing polls.
+     * A channel that shows a stored action and is not attached here is answered that its session ended, as its call
+     * and its live query are, and the node is asked nothing for it.
      */
     networkName(channel: Channel, id: number) {
+        if (this.notShownHere(channel)) return void channel.send({ kind: "network-name", id, ok: false, message: SESSION_ENDED });
         const asked = (this.network ??= this.deps
             .stamped(BRANDING, GRAPHQL, new TextEncoder().encode(NETWORK_NAME_QUERY), this.floorOf([channel]))
             .then(({ body, block }) => {
