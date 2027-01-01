@@ -134,15 +134,19 @@ why:   The two cases of packages/system/MultiAuth/service/src/tests/billing.rs r
        to whom `transact` names as the payer of each transaction, read from traces on a
        stand-in that bills nothing. Owed where the billing service lives.
 
-path:  packages/system/VirtualServer/service/src/lib.rs
-what:  Billing along the road of an invite: an invite paid for out of the inviter's deposit
-       with the invite service; the transaction that creates the account, sent as the
-       credentials' account under the invite's key, paid by the invite's credential and
-       not out of that account's own fuel; the new account holding the fuel the invite held
-       for it; the disk accounting adding up after all of it.
-why:   The test `invites` of packages/system/VirtualServer/service/src/tests/chain.rs
-       booted the package Invite, which left; the test left with its helper
-       `get_invite_cost` (tests/query.rs). Owed where the invite service lives.
+path:  rust/psibase/src/services/virtual_server.rs
+what:  That the wrapper of the billing service at `vserver` is that service's own: the
+       names of its calls, the names, order and types of what each takes and answers, and
+       its events. Code that stays sends through it to the account `transact` names
+       (Credentials' service, the Files query service) or takes the kind of a fuel address
+       from it (x-admin's page, the wallet's plugin). The bytes of two events, the curve
+       of a price and the tags of the reserves keep their tests in the file.
+why:   The file's test `verify_schema` compared the wrapper with the schema of the package
+       VirtualServer, and the two sides of the twins test (rust/psibase/tests/psio_twins.rs,
+       libraries/psibase/common/tests/rust_twins.cpp) compared its names with the service's
+       C++ header. The package and the header left with the billing app's folder, and the
+       three left with them. Owed where the billing service lives: a test that fails when
+       the service and this wrapper differ in a name, an order or a type.
 
 path:  packages/local/XAdmin/ui/src/lib/miner-pot-words.ts
 what:  That every name the page asks of the mining service's query is a name the answer

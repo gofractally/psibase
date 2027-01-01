@@ -3200,7 +3200,6 @@ name = "psibase-system-workspace-hack"
 version = "0.1.0"
 dependencies = [
  "base16ct",
- "bitflags 2.11.0",
  "chrono",
  "crypto-common",
  "der",
@@ -3213,7 +3212,6 @@ dependencies = [
  "futures-sink",
  "futures-util",
  "getrandom 0.2.16",
- "getrandom 0.3.3",
  "group",
  "indexmap",
  "libc",
@@ -3232,7 +3230,6 @@ dependencies = [
  "sha2",
  "signature",
  "simd-adler32",
- "smallvec",
  "syn 1.0.109",
  "syn 2.0.106",
  "typenum",
@@ -3257,7 +3254,6 @@ dependencies = [
  "futures-util",
  "generic-array",
  "getrandom 0.2.16",
- "getrandom 0.3.3",
  "hashbrown 0.14.5",
  "indexmap",
  "k256",

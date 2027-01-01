@@ -20,7 +20,8 @@ cut      packages/system/Credentials/Cargo.toml named VirtualServer. The service
          `transact` which account bills and calls that one (BY NAME, ON THE INVITE ROAD,
          below); the package names Tokens and Nft still. A chain has credentials, and so
          invites, with no billing service on it
-stays    packages/system/VirtualServer/Cargo.toml:18 VirtualServer names Tokens
+cut      VirtualServer's own manifest named Tokens. The package, with its folder, is not
+         of this tree any more (tools/basesdk/removed-paths.txt): no package here bills
 cut      TestDefault, DevDefault, ProdDefault, PrivDefault and Explorer's list named
          VirtualServer. No package set and no list of the tree names a billing package: a
          chain of the base names no billing service
@@ -39,8 +40,8 @@ package of the closure names AppStore. (`check-tree.py --sets Minimal` prints th
 PLUGIN IMPORTS (the plugins built as components; an import is linked through the package line)
 cut      packages/system/Transact/plugin/admin (wit/impl.wit, Cargo.toml, src/lib.rs)
          imported `virtual-server:plugin/transact` for `auto-fill-gas-tank`, called in
-         `finish-tx`. The helper adds nothing (it answers Ok and no more, at
-         packages/system/VirtualServer/plugin/src/lib.rs:311). A person loses nothing
+         `finish-tx`. The helper added nothing (it answered Ok and no more). A person
+         loses nothing
 cut      packages/system/AuthSig/plugin (wit/impl.wit, Cargo.toml, src/lib.rs) imported
          `virtual-server:plugin/imports` for `billing.fuel-new-account`, the last step of
          `create-account-with`. What a person loses ON A CHAIN THAT BILLS: an account made
@@ -99,7 +100,9 @@ cut      c++: packages/local/XSignup/src/XSignup.cpp took "the account `vserver`
 
 THE SDK (rust/psibase)
 stays    src/services/tokens.rs, token_types/, nft.rs, appstore.rs: the wrappers
-stays    src/services/virtual_server.rs: `vserver`'s wrapper. The billing interface
+stays    src/services/virtual_server.rs: `vserver`'s wrapper, for callers on a chain that
+         has the service. Nothing here compares it with the service any more: the package
+         is not of this tree (tools/basesdk/untested-in-the-base.txt). The billing interface
          Transact sends to the account of its row is src/services/billing.rs. transact.rs
          and cpu_limit.rs name no billing service
 stays    src/trace.rs reads the `endTransaction` that `transact` sends in a trace, whatever

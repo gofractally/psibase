@@ -131,6 +131,23 @@ doc/src/default-apps/invite.md
 # node's invites, which go through the invite service, and for the miner's pot of the mining
 # app (packages/user/Mining/, below). Its head lists the steps; they stay as written.
 
+## psinet: the billing app
+# VirtualServer: the service at `vserver` that prices what a transaction uses and takes it
+# from an account's prepaid fuel, with its plugin, client plugin, terminal view and page,
+# and the package TestStorage its own tests install. Transact calls a billing service only
+# where a chain names one (`setBillingService`), and no package set of this tree names one.
+packages/system/VirtualServer/
+# The package TestStorage has its folder under the billing app's and a manifest of its own.
+#= package TestStorage
+# The tool that built the billing service as it was at a pinned commit, for the folder's
+# own differential test.
+tools/vserver-baseline.sh
+# What stays and still says the name: the wrapper of the service's calls
+# (rust/psibase/src/services/virtual_server.rs) and its header of what x-signup asks
+# (packages/local/XSignup/include/services/local/XSignupAsksBilling.hpp), for callers on a
+# chain that has the service; the reserved name `vserver`; and walks against a running
+# chain, each of which runs where the service is installed.
+
 ## own repository: the apps outside the smallest boot
 # Eleven apps, each with its service, plugins and pages. None is among the 40 packages of
 # the smallest boot and no crate that stays depends on them.

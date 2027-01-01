@@ -51,10 +51,6 @@ const RAW_RUNTIME_STATE =
       "reference": "workspace:packages/system/Producers/ui"\
     },\
     {\
-      "name": "@psibase/vserver-ui",\
-      "reference": "workspace:packages/system/VirtualServer/ui"\
-    },\
-    {\
       "name": "@psibase/appstore-ui",\
       "reference": "workspace:packages/user/AppStore/ui"\
     },\
@@ -139,7 +135,6 @@ const RAW_RUNTIME_STATE =
     ["@psibase/supervisor-ui", ["workspace:packages/user/Supervisor/ui"]],\
     ["@psibase/tokens-ui", ["workspace:packages/user/Tokens/ui"]],\
     ["@psibase/vault-ui", ["workspace:packages/user/Vault/ui"]],\
-    ["@psibase/vserver-ui", ["workspace:packages/system/VirtualServer/ui"]],\
     ["@psibase/xadmin-ui", ["workspace:packages/local/XAdmin/ui"]],\
     ["@psibase/xproxy-ui", ["workspace:packages/local/XProxy/ui"]],\
     ["psio", ["workspace:packages/psio-pql-runtime"]],\
@@ -3384,27 +3379,6 @@ const RAW_RUNTIME_STATE =
           ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
           ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
           ["vitest", "virtual:1b9da703f95005782b45e55765c9aaa1ff550bc44a1726361b20b98f6366b734defb091bc057c5382c3fa5bedb3a2f8fb1fff6ab7a458db289efd9048cef8921#npm:2.1.9"]\
-        ],\
-        "linkType": "SOFT"\
-      }]\
-    ]],\
-    ["@psibase/vserver-ui", [\
-      ["workspace:packages/system/VirtualServer/ui", {\
-        "packageLocation": "./packages/system/VirtualServer/ui/",\
-        "packageDependencies": [\
-          ["@psibase/vserver-ui", "workspace:packages/system/VirtualServer/ui"],\
-          ["@tanstack/react-query", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.101.0"],\
-          ["@types/node", "npm:22.19.21"],\
-          ["@types/react", "npm:19.2.17"],\
-          ["@types/react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.3"],\
-          ["eslint", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.39.4"],\
-          ["happy-dom", "npm:21.0.4"],\
-          ["psio", "workspace:packages/psio-pql-runtime"],\
-          ["react", "npm:19.2.7"],\
-          ["react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.7"],\
-          ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
-          ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
-          ["vitest", "virtual:62427770904ad38b9164e84bdfda007b8af0f7bccc7665d7a5b7adf4b9013077254fdb03a1370cd24300fd9638a99f508f1c10cd72986e11dd56b0bc7427ed98#npm:2.1.9"]\
         ],\
         "linkType": "SOFT"\
       }]\

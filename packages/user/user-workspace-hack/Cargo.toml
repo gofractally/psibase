@@ -30,7 +30,7 @@ futures-channel = { version = "0.3", default-features = false, features = ["sink
 futures-sink = { version = "0.3", default-features = false, features = ["std"] }
 futures-util = { version = "0.3", default-features = false, features = ["async-await-macro", "channel", "io", "sink"] }
 generic-array = { version = "0.14", default-features = false, features = ["more_lengths", "zeroize"] }
-getrandom-6f8ce4dd05d13bba = { package = "getrandom", version = "0.2", default-features = false, features = ["js", "std"] }
+getrandom = { version = "0.2", default-features = false, features = ["js", "std"] }
 hashbrown = { version = "0.14", default-features = false, features = ["ahash", "serde"] }
 indexmap = { version = "2", features = ["serde"] }
 k256 = { version = "0.13", default-features = false, features = ["alloc", "ecdsa"] }
@@ -65,7 +65,7 @@ futures-channel = { version = "0.3", default-features = false, features = ["sink
 futures-sink = { version = "0.3", default-features = false, features = ["std"] }
 futures-util = { version = "0.3", default-features = false, features = ["async-await-macro", "channel", "io", "sink"] }
 generic-array = { version = "0.14", default-features = false, features = ["more_lengths", "zeroize"] }
-getrandom-6f8ce4dd05d13bba = { package = "getrandom", version = "0.2", default-features = false, features = ["js", "std"] }
+getrandom = { version = "0.2", default-features = false, features = ["js", "std"] }
 hashbrown = { version = "0.14", default-features = false, features = ["ahash", "serde"] }
 indexmap = { version = "2", features = ["serde"] }
 k256 = { version = "0.13", default-features = false, features = ["alloc", "ecdsa"] }
@@ -93,7 +93,6 @@ zeroize = { version = "1", features = ["zeroize_derive"] }
 bitflags = { version = "2", default-features = false, features = ["std"] }
 futures-channel = { version = "0.3" }
 futures-sink = { version = "0.3" }
-getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
 libc = { version = "0.2" }
 once_cell = { version = "1" }
 p384 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
@@ -103,7 +102,6 @@ smallvec = { version = "1", default-features = false, features = ["const_new"] }
 bitflags = { version = "2", default-features = false, features = ["std"] }
 futures-channel = { version = "0.3" }
 futures-sink = { version = "0.3" }
-getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
 libc = { version = "0.2" }
 once_cell = { version = "1" }
 p384 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
@@ -113,7 +111,6 @@ smallvec = { version = "1", default-features = false, features = ["const_new"] }
 bitflags = { version = "2", default-features = false, features = ["std"] }
 futures-channel = { version = "0.3" }
 futures-sink = { version = "0.3" }
-getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
 libc = { version = "0.2" }
 once_cell = { version = "1" }
 p384 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
@@ -123,7 +120,6 @@ smallvec = { version = "1", default-features = false, features = ["const_new"] }
 bitflags = { version = "2", default-features = false, features = ["std"] }
 futures-channel = { version = "0.3" }
 futures-sink = { version = "0.3" }
-getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
 libc = { version = "0.2" }
 once_cell = { version = "1" }
 p384 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
@@ -131,19 +127,16 @@ smallvec = { version = "1", default-features = false, features = ["const_new"] }
 
 [target.wasm32-wasip1.dependencies]
 bitflags = { version = "2", default-features = false, features = ["std"] }
-getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
 once_cell = { version = "1", default-features = false, features = ["std"] }
 
 [target.wasm32-wasip1.build-dependencies]
 bitflags = { version = "2", default-features = false, features = ["std"] }
-getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
 once_cell = { version = "1", default-features = false, features = ["std"] }
 
 [target.aarch64-apple-darwin.dependencies]
 bitflags = { version = "2", default-features = false, features = ["std"] }
 futures-channel = { version = "0.3" }
 futures-sink = { version = "0.3" }
-getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
 libc = { version = "0.2", features = ["extra_traits"] }
 once_cell = { version = "1" }
 p384 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
@@ -153,7 +146,6 @@ smallvec = { version = "1", default-features = false, features = ["const_new"] }
 bitflags = { version = "2", default-features = false, features = ["std"] }
 futures-channel = { version = "0.3" }
 futures-sink = { version = "0.3" }
-getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
 libc = { version = "0.2", features = ["extra_traits"] }
 once_cell = { version = "1" }
 p384 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }

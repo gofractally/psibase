@@ -1225,9 +1225,9 @@ impl Billed {
     }
 }
 
-// The client plugin reads these bytes with code of its own
-// (packages/system/VirtualServer/client-plugin, `billed`), whose test has
-// the same ones: the two change together.
+// The billing service's client plugin, which is not of this tree, reads
+// these bytes with code of its own (`billed`), whose test has the same
+// ones: the two change together.
 #[test]
 fn a_billing_event_is_these_bytes() {
     let event = Billed {
@@ -1576,11 +1576,6 @@ pub fn fees_address(fee_receiver: crate::AccountNumber) -> crate::services::toke
 /// `tokens` transfer from this address to its own balance, of any part.
 pub fn commission_address(inviter: crate::AccountNumber) -> crate::services::tokens::Address {
     crate::services::tokens::Address::held(SERVICE, inviter, KIND_COMMISSION)
-}
-
-#[test]
-fn verify_schema() {
-    crate::assert_schema_matches_package::<Wrapper>();
 }
 
 #[cfg(test)]

@@ -1017,25 +1017,6 @@ ExternalProject_Add(ClientPlugins
     INSTALL_COMMAND     ""
 )
 
-# vserver's `/client/client-plugin.wasm` (fuel: every client keeps the payer's fuel up
-# through it). Its crate is a workspace of its own and packs no service's
-# actions itself, so it is a plain wasm32-unknown-unknown module.
-set(VSERVER_CLIENT_PLUGIN_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/VirtualServer/client-plugin)
-set(VSERVER_CLIENT_PLUGIN_FILE ${VSERVER_CLIENT_PLUGIN_DIR}/dist/client/client-plugin.wasm)
-ExternalProject_Add(VServerClientPlugin
-    SOURCE_DIR          ${VSERVER_CLIENT_PLUGIN_DIR}
-    CONFIGURE_COMMAND   ""
-    BUILD_COMMAND       cargo build -r --target wasm32-unknown-unknown --manifest-path ${VSERVER_CLIENT_PLUGIN_DIR}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/vserver-client-plugin
-    COMMAND             ${CMAKE_COMMAND} -E make_directory ${VSERVER_CLIENT_PLUGIN_DIR}/dist
-    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_BINARY_DIR}/vserver-client-plugin/wasm32-unknown-unknown/release/vserver_client_plugin.wasm ${VSERVER_CLIENT_PLUGIN_FILE}
-    # Its terminal view (`/cli/cli.wasm`, ../cli-view: a workspace of its own), beside the plugin.
-    COMMAND             cargo build -r --target wasm32-unknown-unknown --manifest-path ${VSERVER_CLIENT_PLUGIN_DIR}/../cli-view/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/vserver-client-plugin
-    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_BINARY_DIR}/vserver-client-plugin/wasm32-unknown-unknown/release/vserver_cli_view.wasm ${VSERVER_CLIENT_PLUGIN_DIR}/dist/cli/cli.wasm
-    BUILD_BYPRODUCTS    ${VSERVER_CLIENT_PLUGIN_FILE} ${VSERVER_CLIENT_PLUGIN_DIR}/dist/cli/cli.wasm
-    BUILD_ALWAYS        1
-    INSTALL_COMMAND     ""
-)
-
 add_rs_component(packages/user/CommonApi/common/packages/component-parser:ComponentParser component_parser.wasm wasm32-unknown-unknown)
 add_dependencies(CommonApiCommonLib_js ComponentParser)
 
@@ -1410,27 +1391,6 @@ cargo_psibase_package(
     TARGET_DIR ${USER_WORKSPACE_TARGET}
 )
 
-cargo_psibase_package(
-    OUTPUT ${SERVICE_DIR}/VirtualServer.psi
-    PATH packages/system/VirtualServer
-    TARGET_DIR ${SYSTEM_WORKSPACE_TARGET}
-    DEPENDS ${VServer_js_DEP} VServerClientPlugin
-)
-# cargo_psibase_package takes ONE value after DEPENDS (the page's target, the
-# Resources page of gofractally/psibase#2445); the client plugin and the
-# terminal view are taken from VirtualServer/client-plugin/dist, so the
-# package waits for them by this line.
-add_dependencies(VirtualServer_ext VServerClientPlugin)
-
-# The test service of storage billing (gofractally/psibase#2437): rows of a
-# size a test names. In the package index, so that a test chain can install
-# it; in no default set and not installed.
-cargo_psibase_package(
-    OUTPUT ${SERVICE_DIR}/TestStorage.psi
-    PATH packages/system/VirtualServer/test-storage
-    TARGET_DIR ${SYSTEM_WORKSPACE_TARGET}
-)
-
 # Shared accounts (gofractally/psibase#2536): `roles`, the registry auth
 # services publish to; `auth-multi`, the basic auth service of a shared
 # account; and the test definer of its tests. Built and in the package
@@ -1449,8 +1409,8 @@ cargo_psibase_package(
     DEPENDS RolesUiClientPlugins
 )
 # Their sites carry modules built outside cargo-psibase (packages/system/MultiAuth/ui/roles-ui.cmake:
-# the registry's client plugin; auth-multi's plugin and client plugin), taken from <package>/*/dist. As
-# with VirtualServer above, the packages wait for them by these lines.
+# the registry's client plugin; auth-multi's plugin and client plugin), taken from <package>/*/dist. The
+# packages wait for them by these lines.
 add_dependencies(Roles_ext RolesUiClientPlugins)
 add_dependencies(MultiAuth_ext RolesUiClientPlugins RolesUiAuthMultiPlugin)
 add_dependencies(MultiAuth RolesUiAuthMultiPlugin)
@@ -2686,7 +2646,6 @@ psibase_package(
         # for as long as a caller of it is let through by the plugins at
         #   packages/system/Accounts/plugin/accounts/src/interfaces/admin.rs:94
         #   packages/system/Transact/plugin/transact/src/lib.rs:301
-        #   packages/system/VirtualServer/plugin/src/lib.rs:61
         #   packages/user/Branding/plugin/src/lib.rs:38
         #   packages/user/Packages/plugin/src/lib.rs:211
         config
@@ -2698,7 +2657,6 @@ psibase_package(
         home
         # Let through by the plugins at
         #   packages/system/SetCode/plugin/src/lib.rs:90
-        #   packages/system/VirtualServer/plugin/src/lib.rs:181
         explorer
         # Let through by packages/user/Sites/plugin/src/lib.rs:68; named by the dock's page,
         #   packages/user/Home/ui/src/asks.ts:20
@@ -2715,7 +2673,6 @@ psibase_package(
         #   packages/system/Accounts/plugin/accounts/src/interfaces/admin.rs:29
         #   packages/system/AuthSig/plugin/src/lib.rs:205
         #   packages/system/Transact/plugin/admin/src/lib.rs:56
-        #   packages/system/VirtualServer/plugin/src/lib.rs:295
         #   packages/user/Host/plugin/login/src/lib.rs:36
         #   packages/user/Host/LoginPrompt/plugin/src/interfaces/admin.rs:32
         # (made by Supervisor, which this set reaches through two dependency lines only)
@@ -2809,7 +2766,7 @@ endfunction()
 write_package_index(package-index ${SERVICE_DIR} 1
     Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthSig AuthSigService Base64 BaseNames Branding BrotliSvc ClientData CommonApi CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
     Docs DynLd Events EventsService KeyRoots Explorer Host HostLoginPrompt Ipfs Kdf Kvtests Merkle MultiAuth Nft Nop Minimal Packages Permissions Producers Profiles Hosts Relay RelayTest TestDefault HttpServer Registry Roles
-    Sites SetCode StagedTx Supervisor TestUsers Tokens TestIssuers TestStorage TestDefiner AppStore Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyP384 VerifyP384Listing VerifyR1 VirtualServer Home Vault
+    Sites SetCode StagedTx Supervisor TestUsers Tokens TestIssuers TestDefiner AppStore Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyP384 VerifyP384Listing VerifyR1 Home Vault
     XAdmin XCommonApi XDb XDefault XEvents XFiles XIndex XIntro XHttp XIpfs XKeys XNotify XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
 
 install(
@@ -2882,7 +2839,6 @@ install(
           ${SERVICE_DIR}/VerifyP384.psi
           ${SERVICE_DIR}/VerifyP384Listing.psi
           ${SERVICE_DIR}/VerifyR1.psi
-          ${SERVICE_DIR}/VirtualServer.psi
           ${SERVICE_DIR}/XAdmin.psi
           ${SERVICE_DIR}/XCommonApi.psi
           ${SERVICE_DIR}/XDb.psi
