@@ -6,9 +6,8 @@ import * as psio from "../../../../../../external/psio/js/src/index";
 import { accountNumber } from "../sign-in/account-keys";
 import type { AppKeyRequest, AppKeySaid } from "./app-keys";
 import type { HostCall } from "./broker";
-import { type Channel, ClientHost, type HostDeps } from "./host";
+import { ClientHost, type HostDeps } from "./host";
 import { MAX_SEALED_INPUT, MAX_SEALED_MODULE, MAX_SEALED_RECORDS, type SealedRunRequest, sealedModulePath, sealedRunAsked } from "./sealed-run";
-import { channelOf } from "../test/named";
 
 const turns = () => new Promise((r) => setTimeout(r, 50));
 const MODULE = Uint8Array.from([0, 97, 115, 109, 1, 0, 0, 0, 7, 7]);
@@ -63,7 +62,6 @@ const made = (vault: Vault = runs, how: { user?: string; told?: string; door?: b
         log: () => undefined,
     } as unknown as HostDeps);
     const inner = host as unknown as {
-        open: Map<number, { channel: Channel; id: number; reads?: true }>;
         plugins: Map<string, Promise<boolean>>;
         hostCall(call: HostCall): void;
         answer(id: number, method: string, json: string): void;
@@ -217,17 +215,15 @@ describe("the host call `sealed_run`", () => {
         expect(typeof sealedRunAsked({ ...SUM, records: ["00".repeat(MAX_SEALED_INPUT - 1)], args: "00" })).toBe("object");
     });
 
-    it("is refused inside a call that may only read, in a role, with nobody signed in, and answers a notification nothing", async () => {
-        const reads = made();
-        reads.inner.open.set(7, { channel: channelOf({ app: "home", send: () => undefined }), id: 1, reads: true });
-        expect(String((await reads.ask("notes", SUM, { root: 7 }))?.value)).toContain("host: sealed_run: ");
+    // (Inside a call that only reads it is refused by the broker, and this host is not handed it: live-wasm.test.ts.)
+    it("is refused in a role, with nobody signed in, and answers a notification nothing", async () => {
         const role = made(runs, { told: "treasury" });
         expect(String((await role.ask("notes", SUM))?.value)).toContain("host: sealed_run: ");
         const nobody = made(runs, { user: "" });
         expect(String((await nobody.ask("notes", SUM))?.value)).toContain("not-signed-in: ");
         const told = made();
         expect(await told.ask("notes", SUM, { notification: true })).toBeUndefined();
-        for (const h of [reads, role, nobody, told]) expect([h.fetched, h.asked]).toEqual([[], []]);
+        for (const h of [role, nobody, told]) expect([h.fetched, h.asked]).toEqual([[], []]);
     });
 
     it("a host with no vault to ask, or that cannot fetch a module, has no such method", async () => {
@@ -287,10 +283,6 @@ describe("the host call `sealed_run_shared`", () => {
         expect(h.asked[0].hash).toEqual(b(HASH));
         const refuses = made(() => ({ ok: false, code: "invalid-input", detail: { reason: "not-sealed-here", index: 0 } }), { site: { "tools/prove": MODULE } });
         expect(String((await refuses.ask("notes", PROVE, SHARED))?.value)).toBe("host: sealed_run_shared: record 0 was not sealed by tools's prove for this app and account, or was changed");
-        const reads = made(runs, { site: { "tools/prove": MODULE } });
-        reads.inner.open.set(7, { channel: channelOf({ app: "home", send: () => undefined }), id: 1, reads: true });
-        expect(String((await reads.ask("notes", PROVE, { ...SHARED, root: 7 }))?.value)).toContain("host: sealed_run_shared: ");
-        expect(reads.asked).toEqual([]);
     });
 });
 

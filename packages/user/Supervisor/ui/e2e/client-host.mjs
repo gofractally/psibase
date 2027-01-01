@@ -713,7 +713,7 @@ await step("a second tab of the same user is served by the SAME host: one sessio
     await other.evaluate(() => window.plugin.call("balances", window.page1));
     // The host already has the user's token: the second tab reads no key
     // store, so it fetches no legacy plugin file and asks no query of its own.
-    const secondTab = `${requests.length} requests, ${legacyPluginRequests().length} legacy plugin files, ${requests.filter((u) => /\/graphql/.test(u)).length} queries`;
+    const secondTab = `${requests.length} requests, ${legacyPluginRequests().length} legacy plugin files, ${requests.filter((u) => /\/(graphql|pql)(?![\w-])/.test(u)).length} queries`;
     expect(legacyPluginRequests().length === 0, `the second tab fetched legacy plugin files: ${legacyPluginRequests().slice(0, 3).join(" ")}`);
     expect(theirs.status === "live" && theirs.user === A, `the second tab's state is ${JSON.stringify(theirs)}`);
     expect(mine.session === theirs.session, `two hosts: sessions ${mine.session} and ${theirs.session}`);

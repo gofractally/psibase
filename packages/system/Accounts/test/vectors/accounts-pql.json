@@ -1,10 +1,11 @@
 {
- "about": "gofractally/psibase#3695: what the accounts query service (accounts+1) answers at POST /pql for the auth service of several names at once. A reader is held to these bytes, not to its own reading. Bytes are lower-case hex.",
+ "about": "gofractally/psibase#3695: what the accounts query service (accounts+1) answers at POST /pql for the auth service of several names at once, and for the transaction sequence of one account. A reader is held to these bytes, not to its own reading. Bytes are lower-case hex.",
  "rule": [
   "`query` is the GraphQL text; `request` is what it compiles to against the schema the service publishes at GET /pql-schema (packages/system/Accounts/schema.bin), as it is POSTed; `answer` is the whole body of the reply",
   "alice and bob are accounts of the test chain, alice's auth service auth-any and bob's auth-delg (bob's owner there is alice); nobody is no account's name, and its place in the answer holds nothing",
-  "`prepared` is a second pair for the same names: the selection of the case's own `query` in a text that names no account. The names are the variable `$accountNames`, a parameter of the compiled query, and `values` is the JSON object of the variables it is asked with. So its `request` is one compiled query for any names, followed by the values, and its `answer` is the case's `answer`, byte for byte. It is the form a reader prepares once, when it is built, and asks for any names",
-  "`request` and `answer`, of the case and of `prepared`, are written by a run of packages/system/Accounts/test/src/Accounts-pql-test.cpp with PSIO_WRITE_FIXTURES=1, never by hand"
+  "`txSequence` is the sequence of the last transaction with a sequence that was applied with the account as the sender of its first action (gofractally/psibase#2512): a 32-bit number, 0 while there was none. alice's is 1207 (she sent two such transactions, with the sequences 7 and 1207) and bob's is 64, so that neither 0 nor another account's number reads as alice's. Asked of nobody, `getAccount` is null and the answer has no error: it says that there is no such account",
+  "`prepared` is a second pair for the same names: the selection of the case's own `query` in a text that names no account. What the text leaves out is a variable, a parameter of the compiled query: the names, `$accountNames`, in the case of the auth services, and the one name, `$name`, in the two cases of a transaction sequence, which have one text. `values` is the JSON object of the variables it is asked with. So its `request` is one compiled query for any names, followed by the values, and its `answer` is the case's `answer`, byte for byte. It is the form a reader prepares once, when it is built, and asks for any names",
+  "`request` and `answer`, of a case and of its `prepared`, are written by a run of packages/system/Accounts/test/src/Accounts-pql-test.cpp with PSIO_WRITE_FIXTURES=1, never by hand"
  ],
  "cases": [
   {
@@ -23,6 +24,34 @@
     },
     "request": "ff076f1dc9ab64fd7001000104000000013001000083010001000000010004001a000c0000001100000017000000616c6963656e6f626f6479626f62",
     "answer": "003500000004000000040000000c0000001c0000001c0000000400000004000000617574682d616e790400000004000000617574682d64656c67"
+   }
+  },
+  {
+   "name": "the transaction sequence of an account",
+   "query": "query { getAccount(accountName: \"alice\") { txSequence } }",
+   "request": "3ee95a0e95146d9c7001000005000700003001000081000003000500616c696365",
+   "answer": "0007000000010104b7040000",
+   "prepared": {
+    "query": "query ($name: String!) { getAccount(accountName: $name) { txSequence } }",
+    "values": {
+     "name": "alice"
+    },
+    "request": "3ee95a0e95146d9c7001000104000000003001000083030001000000010004000500616c696365",
+    "answer": "0007000000010104b7040000"
+   }
+  },
+  {
+   "name": "the transaction sequence of a name that is no account's",
+   "query": "query { getAccount(accountName: \"nobody\") { txSequence } }",
+   "request": "3ee95a0e95146d9c70010000050008000030010000810000030006006e6f626f6479",
+   "answer": "000100000000",
+   "prepared": {
+    "query": "query ($name: String!) { getAccount(accountName: $name) { txSequence } }",
+    "values": {
+     "name": "nobody"
+    },
+    "request": "3ee95a0e95146d9c70010001040000000030010000830300010000000100040006006e6f626f6479",
+    "answer": "000100000000"
    }
   }
  ]

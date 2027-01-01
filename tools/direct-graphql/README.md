@@ -252,9 +252,23 @@ asking the accounts service itself whom an account's signing is done by (two cal
 in all, in 47 files. And again when the old plugin of Packages left whole (three places, in its one
 file): 41, 39 and 5, 85 in all, in 46 files; and again when Home's page stopped asking the accounts
 service itself what an account given by a hashed number is called (the one place of
-`packages/user/Home/ui/src/main.ts`; the accounts client plugin asks its host): 40, 39 and 5, 84 in
-all, in 45 files. And again when the billing app left the tree and its old plugin with it (five
-places, in its two files): 40, 34 and 5 now, 79 in all, in 42 files.
+`packages/user/Home/ui/src/main.ts`; the accounts client plugin asks its host): 40, 39 and 5, 84
+in all, in 45 files. And again when the sign-in page stopped asking the accounts service in text
+whether a name is an account (the one place of `packages/user/Supervisor/ui/src/sign-in/device.ts`;
+it posts a prepared query to the service's `/pql`): 39, 39 and 5, 83 in all, in 44 files; and again
+when the legacy frame stopped asking the branding service in text for the network's name (the
+address and the helper's call in `packages/user/Supervisor/ui/src/utils.ts`; a prepared query to
+the service's `/pql`): 37, 39 and 5, 81 in all, in 43 files. And again when the sign-in page
+stopped asking the branding service in text whether the node still honours a session (the one place
+of `packages/user/Supervisor/ui/src/sign-in/main.ts`; it posts the same prepared query and reads the
+status): 36, 39 and 5, 80 in all, in 42 files; and again when Home's page stopped asking the
+branding service in text which document is the network's profile (the one place of
+`packages/user/Home/ui/src/brand.ts`; a prepared query to the service's `/pql`, through the dock's
+own host): 35, 39 and 5, 79 in all, in 41 files. And again when the sign-in page stopped asking
+the accounts service in text for an account's last transaction sequence (the one place of
+`packages/user/Supervisor/ui/src/sign-in/owner-tx.ts`; a prepared query to the service's `/pql`):
+34, 39 and 5, 78 in all, in 40 files. And again when the billing app left the tree and its old
+plugin with it (five places, in its two files): 34, 34 and 5 now, 73 in all, in 37 files.
 
 One line of the list went up with that change, and it is accepted with it. The admin page asks the
 chain who bills where it had named the app, so

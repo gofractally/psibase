@@ -1,7 +1,9 @@
 //! A board: one text and the block it was written in, read by a live query.
 //! Exported with `contract: 6` (it carries streams); with the feature
 //! `no-streams`, without a contract (the same module, for the refusal a
-//! host gives a module that does not say it answers more than once).
+//! host gives a module that does not say it answers more than once) and
+//! without the method by which an app says what a stored action of its
+//! own is (`show_stored`: to a host, an app that does not show them).
 
 use psibase_client_plugin::{
     self as pcp, host, interface, live,
@@ -59,6 +61,23 @@ fn send_raw(_size: u32) -> Result<u32> {
     Err(pcp::Error::new("only a wasm module has the import `send`"))
 }
 
+/// What the host says to the host call named `call`, made as a module
+/// makes one it knows only by name, with a body of no bytes: `answered`,
+/// or the words it is refused in.
+async fn tried(call: &str) -> String {
+    let host = pcp::Remote::new(pcp::envelope::HOST);
+    told(host.call_raw(call, Vec::new()).await)
+}
+
+/// What a host call came to, in the board's words: `answered`, or the
+/// words it is refused in.
+fn told<T>(answer: Result<T>) -> String {
+    match answer {
+        Ok(_) => "answered".to_string(),
+        Err(refused) => refused.to_string(),
+    }
+}
+
 fn sealed_said(said: host::SealedAnswer) -> Vec<String> {
     [
         format!("declined {}", said.declined),
@@ -73,8 +92,10 @@ interface! {
     pub trait Api = "board" {
         /// The query's bytes and then the text, again whenever it is written.
         /// The query `big` is answered with more than a stream carries.
-        /// `pending` of a text that ends in `?`; `followed` but of one that
-        /// ends in `~`.
+        /// A query that begins `try ` is answered with what the host says
+        /// to the host call the rest of it names (`tries`) and then the
+        /// text. `pending` of a text that ends in `?`; `followed` but of
+        /// one that ends in `~`.
         fn live(query: Vec<u8>) -> Live;
         fn write(text: String);
         /// How often a live query was evaluated.
@@ -167,6 +188,37 @@ interface! {
         /// The same of the sealed module `prove` that the package `tools`
         /// publishes, named by `hash` (`host::sealed_run_shared`).
         fn sealed_shared(hash: String, method: String, count: u32, args: Vec<u8>) -> Vec<String>;
+        // ---- a show of stored actions, as the plugin of the page that
+        // lists them makes it (`host::show`) ----
+        /// Hands the host ONE stored action of each account of `services`
+        /// (the n-th's method is `stamp`, its data the one byte n, its
+        /// sender the account `sender`), for the page that asks, and says
+        /// `taken`; or the words the show is refused in.
+        fn shows(services: Vec<u64>, sender: u64) -> String;
+        // ---- a host call by its name alone ----
+        /// Makes the host call named `call` as a module makes one it knows
+        /// only by name, with a body of no bytes, and says `answered`, or
+        /// the words it is refused in.
+        fn tries(call: String) -> String;
+        /// Makes each of the six calls of the person's own files, with
+        /// arguments a host can read, and says of each, in the order
+        /// `pick_files`, `file_info`, `read_file`, `save_file`,
+        /// `write_file`, `finish_file`: `answered`, or the words it is
+        /// refused in.
+        fn files() -> Vec<String>;
+    }
+}
+
+// What an app has that SHOWS ITS STORED ACTIONS: the one method a host
+// looks for (`host::SHOW_STORED`). The board built with `no-streams` has
+// no such method: to a host it is an app that does not show them.
+#[cfg(not(feature = "no-streams"))]
+interface! {
+    pub trait Shows = "board.shows" {
+        /// The stored action the host says this call shows
+        /// (`host::shown`), in words: its `service`, `method` and `sender`
+        /// by number and its `data` in hex.
+        fn show_stored() -> Vec<String>;
     }
 }
 
@@ -214,7 +266,10 @@ impl ApiHandler for Board {
             let (block, text) = TEXT.with(|t| t.borrow().clone());
             let mut answer = match query.as_slice() {
                 b"big" => vec![0; live::MAX_ITEM_BYTES + 1],
-                query => query.to_vec(),
+                query => match query.strip_prefix(b"try ") {
+                    Some(call) => tried(&String::from_utf8_lossy(call)).await.into_bytes(),
+                    None => query.to_vec(),
+                },
             };
             answer.extend_from_slice(text.as_bytes());
             Ok(Live {
@@ -471,14 +526,65 @@ impl ApiHandler for Board {
             host::sealed_run_shared("tools", "prove", &hash, &method, records, args).await?,
         ))
     }
+    async fn shows(&self, services: Vec<u64>, sender: u64) -> Result<String> {
+        let stored = services
+            .into_iter()
+            .enumerate()
+            .map(|(n, service)| host::Stored {
+                service: pcp::AccountNumber::new(service),
+                method: STAMP,
+                data: vec![n as u8],
+                sender: pcp::AccountNumber::new(sender),
+            })
+            .collect();
+        Ok(match host::show(stored).await {
+            Ok(()) => "taken".to_string(),
+            Err(refused) => refused.message().to_string(),
+        })
+    }
+    async fn tries(&self, call: String) -> Result<String> {
+        Ok(tried(&call).await)
+    }
+    async fn files(&self) -> Result<Vec<String>> {
+        let options = host::PickOptions {
+            files: true,
+            ..Default::default()
+        };
+        Ok(vec![
+            told(host::pick_files(options).await),
+            told(host::proxy().file_info(1).await),
+            told(host::read_file(1, 0, 1).await),
+            told(host::save_file("notes.txt").await),
+            told(host::write_file(1, 0, vec![1]).await),
+            told(host::finish_file(1).await),
+        ])
+    }
+}
+
+#[cfg(not(feature = "no-streams"))]
+impl ShowsHandler for Board {
+    async fn show_stored(&self) -> Result<Vec<String>> {
+        let stored = host::shown().await?;
+        Ok(vec![
+            format!("service {}", stored.service.value),
+            format!("method {}", stored.method.value),
+            format!("data {}", hex(&stored.data)),
+            format!("sender {}", stored.sender.value),
+        ])
+    }
 }
 
 #[cfg(not(feature = "no-streams"))]
 pcp::export! {
     contract: 6,
-    interfaces: [api::Tag],
+    interfaces: [api::Tag, shows::Tag],
     tables: [],
-    dispatch: |m: pcp::Incoming| async move { api_dispatch(&Board, &m.method, &m.body).await },
+    dispatch: |m: pcp::Incoming| async move {
+        match m.method.as_str() {
+            host::SHOW_STORED => shows_dispatch(&Board, &m.method, &m.body).await,
+            _ => api_dispatch(&Board, &m.method, &m.body).await,
+        }
+    },
 }
 
 #[cfg(feature = "no-streams")]
