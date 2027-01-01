@@ -2652,8 +2652,9 @@ psibase_package(
         #   packages/system/MultiAuth/plugin/src/lib.rs:129
         # and the broker's name for the dock, rust/psibase_broker/src/broker.rs:255
         home
-        # No plugin of this tree lets a caller through by this name now. Two did: SetCode's, in
-        # a function that has left, and the billing app's, which has left the tree.
+        # KEPT: the account of the Explorer app (packages/user/Explorer), which a chain of the
+        # smallest set does not install: the name stays held for that app. No plugin of this
+        # tree lets a caller of that name through today.
         explorer
         # Let through by packages/user/Sites/plugin/src/lib.rs:66; named by the dock's page,
         #   packages/user/Home/ui/src/asks.ts:20
