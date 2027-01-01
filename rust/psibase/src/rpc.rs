@@ -373,6 +373,20 @@ pub enum ReplayMode {
     Sequenced,
 }
 
+impl ReplayMode {
+    /// The mode a tool signs in: sequenced if it was asked for, or if any
+    /// of the keys is one a person or a device confirms (the few seconds
+    /// of the hash mode can pass at a PIN prompt); the hash mode
+    /// otherwise.
+    pub fn for_keys(sequenced_asked: bool, keys: &[AnyPrivateKey]) -> Self {
+        if sequenced_asked || keys.iter().any(|k| k.confirmed_by_device()) {
+            Self::Sequenced
+        } else {
+            Self::Hash
+        }
+    }
+}
+
 /// The head a reply of `/common/tapos/head` gives, or why it gives none.
 /// There is no other source: a node that does not give the packed record
 /// there is an error, not a reason to use this computer's clock or to
@@ -2028,6 +2042,56 @@ mod tapos_tests {
         ] {
             assert!(!outside_hash_window(other), "{other}");
         }
+    }
+
+    /// A key as a signing tool sees one: `device` says whether a person
+    /// or a device confirms each signature.
+    #[derive(Debug)]
+    struct KeyOfKind {
+        device: bool,
+    }
+    impl crate::Signer for KeyOfKind {
+        fn public_key(&self) -> Vec<u8> {
+            vec![]
+        }
+        fn sign(&self, _data: &[u8]) -> Vec<u8> {
+            vec![]
+        }
+        fn confirmed_by_device(&self) -> bool {
+            self.device
+        }
+    }
+
+    #[test]
+    fn the_mode_a_tool_signs_in_follows_the_kind_of_key() {
+        let key = |device| AnyPrivateKey {
+            key: std::sync::Arc::new(KeyOfKind { device }),
+        };
+        let (file, token) = (key(false), key(true));
+        // No key (an account anybody may sign for), or keys in files: hash
+        assert_eq!(ReplayMode::for_keys(false, &[]), ReplayMode::Hash);
+        assert_eq!(
+            ReplayMode::for_keys(false, &[file.clone(), file.clone()]),
+            ReplayMode::Hash
+        );
+        // A key a device confirms, alone or among others: sequenced
+        assert_eq!(
+            ReplayMode::for_keys(false, &[token.clone()]),
+            ReplayMode::Sequenced
+        );
+        assert_eq!(
+            ReplayMode::for_keys(false, &[file.clone(), token.clone()]),
+            ReplayMode::Sequenced
+        );
+        // Asked for: sequenced whatever the keys
+        assert_eq!(ReplayMode::for_keys(true, &[]), ReplayMode::Sequenced);
+        assert_eq!(
+            ReplayMode::for_keys(true, &[file.clone()]),
+            ReplayMode::Sequenced
+        );
+        // The id a key's claim names does not change who confirms
+        assert!(token.checked_by([7; 32].into()).key().confirmed_by_device());
+        assert!(!file.checked_by([7; 32].into()).key().confirmed_by_device());
     }
 }
 
