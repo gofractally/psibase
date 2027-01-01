@@ -49,7 +49,7 @@ export type HostCall = {
      * A table call: the call's record, in which a key, a row and a cursor are bytes (./table-wire.ts reads it); none
      * where the broker could not hand the call on, which this host then refuses.
      * `show`: the broker's `Show` (rust/psibase_broker/src/show.rs): a ticket, an app and one word for each stored
-     * action, and nothing of an action's own bytes (./show.ts `showOf` reads it).
+     * action, and nothing of an action's own bytes (shared-ui/lib/show-record.ts `showOf` reads it).
      * None for every other call.
      */
     packed?: Uint8Array | null;
@@ -402,7 +402,7 @@ export class Broker {
 
     /**
      * THE CALL THAT SHOWS ONE STORED ACTION: `call` (with `beside`: `callBeside`) by the view of `app`, under the
-     * `ticket` this host was handed for that action in a host call `show` (./show.ts). The broker enters it only
+     * `ticket` this host was handed for that action in a host call `show` (shared-ui/lib/show-record.ts). The broker enters it only
      * with an open ticket of `app`'s own: for any other number the outcome's `request` is answered an error
      * (`Outside`), and no plugin is handed anything. The chain under it ONLY READS, and in it `app`'s plugin is
      * answered the stored action.

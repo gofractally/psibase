@@ -59,7 +59,8 @@ import { keysRefusal } from "./acting";
 import { type AppKeyRequest, type AppKeySaid, appKeyAnswer, appKeyRequest, ownKeysOf } from "./app-keys";
 import { isVaultKeyMethod, vaultKeyAnswer, vaultKeyRequest } from "./vault-keys";
 import { SealedModules, sealedRunAsked } from "./sealed-run";
-import { Places, SHOWN_ONLY_INSIDE_HOME, requestOf, showOf } from "./show";
+import { Places, SHOWN_ONLY_INSIDE_HOME, requestOf } from "./show";
+import { showOf } from "../../../../../shared-ui/lib/show-record.ts";
 import { AskBounds, KEY_DIRECTORY, KEY_HELD, firstContactOf, keyAskAnswer, keyAskNames, keyAskRequest } from "./key-ask";
 import { type PublishKind, Publications } from "./publications";
 import type { SubscribedStore } from "./subscribed";
@@ -154,7 +155,7 @@ export type Payload =
     /**
      * TO THE DOCK ONLY, on the channel of the page whose call asked and on no other: the plugin of that page's app
      * has STORED ACTIONS SHOWN under its page. `show`: the one packed record the broker made for it, as its bytes
-     * (./show.ts; rust/psibase_broker/src/show.rs `Show`): for each stored action a ticket, the app it belongs to
+     * (shared-ui/lib/show-record.ts; rust/psibase_broker/src/show.rs `Show`): for each stored action a ticket, the app it belongs to
      * and whether that app's plugin says what a stored action is. Nothing of a stored action's own bytes is in it,
      * and nothing in it is the asking plugin's word. A later one on the same channel replaces what that page had
      * shown; one of no stored actions takes it away. Each ticket is the number in the name of a channel that shows
@@ -2064,7 +2065,7 @@ export class ClientHost {
     }
 
     /**
-     * A PLUGIN HAS STORED ACTIONS SHOWN (the host call `show`): the broker's one packed record (./show.ts `showOf`),
+     * A PLUGIN HAS STORED ACTIONS SHOWN (the host call `show`): the broker's one packed record (shared-ui/lib/show-record.ts `showOf`),
      * read strictly; bytes that are no such record are refused as any call's arguments that do not read are.
      *
      * TAKEN ONLY FOR A PAGE THE DOCK CARRIES. The page that asked is the one whose own call, still open, is the

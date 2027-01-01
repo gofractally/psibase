@@ -24,7 +24,7 @@ import { type Channel, ClientHost, type HostDeps, type Payload, toHex } from "./
 import type { SubmitRequest } from "./host";
 import { createPql } from "./pql";
 import type { SealedRunRequest } from "./sealed-run";
-import { showOf } from "./show";
+import { showOf } from "../../../../../shared-ui/lib/show-record.ts";
 import { memorySubscribed } from "./subscribed";
 import { callOf } from "./transaction";
 import { MAX_ENVELOPE, type PluginModule, compilePlugin, startPlugin } from "./wasm-module";

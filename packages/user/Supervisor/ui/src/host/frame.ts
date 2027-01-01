@@ -69,7 +69,7 @@ import { hostSet, onePageEach } from "./host-set";
 import { NOT_SHARED, afterFailure, hostWay, madeHere, sharesHost } from "./one-host";
 import { type Acting, type NotConfirmed, actingOf, hostKey, readOf, stackVerdict, toldAs } from "./acting";
 import { markOf, viewOf } from "./shell";
-import { ticketOfChannel } from "./show";
+import { ticketOfChannel } from "../../../../../shared-ui/lib/show-record.ts";
 import { type VaultSaid, sealAnswer, sealWhose } from "./seal";
 import { askTicket, ticketWhose } from "./intro-ticket";
 import { type KeyRow, type PressedRow, keyRowsFailed, rootsWhose } from "./publish-roots";

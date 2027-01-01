@@ -36,7 +36,7 @@ import { type KeyNeeded, type NotEntered, asKeyNeeded, asNotEntered, failure, ke
 import { statedBlock } from "./floor-record";
 import { appOf } from "./origin";
 import { isShell } from "./shell";
-import { ticketOf } from "./show";
+import { ticketOf } from "../../../../../shared-ui/lib/show-record.ts";
 import type { OutsideRequest, OutsideResponse } from "./outside";
 import type { OutsideDoor } from "./outside-client";
 import type { AppKeyDoor, AppKeyRequest, AppKeySaid } from "./app-keys";
@@ -64,7 +64,7 @@ export type ToHost =
       }
     /** `shell`: the frame made this channel as the dock's (./shell.ts), the view of `app`. Said by a frame, which read the page's origin. Any other mark, or a member `terminal` (no frame of this tree says one): no channel is made. */
     /** `page`: the channel is a page of `app` that the person has open (host.ts `Channel.page`), by the frame's word. */
-    /** `ticket`: the channel is one that shows a stored action of `app` (host.ts `Channel.ticket`), by the frame's word: the ticket's number in digits. Taken only with the dock's mark, only as a ticket's number (./show.ts `ticketOf`) and never beside `page`; said any other way, no channel is made. */
+    /** `ticket`: the channel is one that shows a stored action of `app` (host.ts `Channel.ticket`), by the frame's word: the ticket's number in digits. Taken only with the dock's mark, only as a ticket's number (shared-ui/lib/show-record.ts `ticketOf`) and never beside `page`; said any other way, no channel is made. */
     | { t: "attach"; ch: string; app: string; shell?: string; page?: boolean; ticket?: string }
     | { t: "detach"; ch: string }
     /**
