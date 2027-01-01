@@ -39,17 +39,17 @@
 #                      for good: one channel a chain, once.
 #
 #   A, B          the two chains (default https://chaina.lvh.me:8823, https://chainb.lvh.me:8825)
-#   DIR_A, DIR_B  each chain's directory: its socket and its fuel token (default /tmp/relay/chains/a, .../b)
+#   DIR_A, DIR_B  each chain's directory: its socket (default /tmp/relay/chains/a, .../b)
 #   BUILD         a build tree with rust/release/psibase
 #   CARRY         the relay's carrier (packages/user/Relay/carrier, `carry`)
 #   TAKE_BACK     "<token> <number>": only void and take back that transfer of an earlier run
-#   FUEL          the script that gives an account fuel (packages/user/Relay/live/fuel.sh)
 #   CA            the certificate authority of the chains' names (default ~/.psibase-dev-ca-lvh/ca.pem)
-#   ALICE, BOB    the account on A and the account on B (default alice, bob; made and fuelled if missing)
+#   ALICE, BOB    the account on A and the account on B (default alice, bob; made if missing)
 #
-# A transaction is paid by the sender of its first action. The chain's own
-# accounts hold no fuel: what they send begins with an action of `prod`
-# that changes nothing. Nothing signs it: these chains are booted without an
+# What the chain's own accounts send begins with an action of `prod` that
+# changes nothing: where a chain bills, a transaction is paid by the sender
+# of its first action, and those accounts hold no fuel. Nothing signs it:
+# these chains are booted without an
 # account key, so `prod` is on auth-any, and the producers' authority is
 # proven by the producers' accounts (gofractally/psibase#2536).
 #   WAIT        seconds to wait for anything the chains must come to show (default 300)
@@ -65,11 +65,9 @@ B=${B:-https://chainb.lvh.me:8825}
 CA=${CA:-$HOME/.psibase-dev-ca-lvh/ca.pem}
 DIR_A=${DIR_A:-/tmp/relay/chains/a}
 DIR_B=${DIR_B:-/tmp/relay/chains/b}
-HERE=$(cd "$(dirname "$0")" && pwd)
 BUILD=${BUILD:?set BUILD to the build folder (it holds rust/release/psibase)}
 PSIBASE=${PSIBASE:-$BUILD/rust/release/psibase}
 CARRY=${CARRY:?set CARRY to the built carry program}
-FUEL=${FUEL:-$HERE/../../Relay/live/fuel.sh}
 ALICE=${ALICE:-alice}
 BOB=${BOB:-bob}
 WAIT=${WAIT:-300}
@@ -100,7 +98,7 @@ name_of() { printf '%s' "$1" | sed -E 's#^https?://##; s#[:/].*$##'; }
 tool() { local chain=$1; shift; "$PSIBASE" "$@" -a "http://$(name_of "$chain")/" --proxy "unix:$(dir_of "$chain")/socket"; }
 # push <chain> <actions as JSON>: what the tool printed.
 push() { local out; out=$(tool "$1" push - <<<"$2" 2>&1); stop_on "$out"; printf '%s\n' "$out"; }
-# The same for the chain's own accounts: paid by `prod`.
+# The same for the chain's own accounts, after an action of `prod` (which pays, where a chain bills).
 PAID_BY_PROD='{"sender":"prod","service":"relay","method":"chainId","data":{}}'
 push_as_chain() { local out; out=$(tool "$1" push - <<<"[$PAID_BY_PROD,$2]" 2>&1); stop_on "$out"; printf '%s\n' "$out"; }
 # wait_for <what, for the reader> <command that prints "yes" when it is so>
@@ -213,7 +211,6 @@ step "Checking what the run needs"
 for tool in curl jq; do command -v $tool > /dev/null || missing "the command '$tool' is not installed"; done
 command -v "$PSIBASE" > /dev/null || missing "the psibase command line tool was not found at $PSIBASE (set BUILD or PSIBASE)"
 command -v "$CARRY" > /dev/null || missing "the relay's carrier was not found at $CARRY (set CARRY to packages/user/Relay/carrier's built 'carry')"
-[ -f "$FUEL" ] || missing "the script that gives an account fuel was not found at $FUEL (set FUEL)"
 for pair in "A:$DIR_A" "B:$DIR_B"; do
     [ -S "${pair#*:}/socket" ] || missing "chain ${pair%%:*}'s socket is not at ${pair#*:}/socket (set DIR_${pair%%:*})"
 done
@@ -255,11 +252,9 @@ CH_AB=$(endorsed "$A" "$ID_B")   # on A, for messages from B
 CH_BA=$(endorsed "$B" "$ID_A")   # on B, for messages from A
 say "chain A accepts chain B's messages on channel $CH_AB"
 say "chain B accepts chain A's messages on channel $CH_BA"
-# An account that can pay for what it sends: made if it is not there, and
-# given fuel from the chain's treasury.
+# An account: made if it is not there.
 account() { # chain, name
     tool "$1" create -i "$2" > /dev/null 2>&1
-    "$FUEL" "$BUILD" "$(dir_of "$1")" "$(name_of "$1")" "$2" > /dev/null 2>&1 || missing "account $2 could not be given fuel on $(name_of "$1") ($FUEL)"
 }
 account "$A" "$ALICE"
 account "$B" "$BOB"

@@ -190,9 +190,6 @@ packages/psibase_tests/src/MockCpuLimit.cpp
 #     packages/system/MultiAuth/ui/e2e/shared-account.mjs
 #     packages/user/Supervisor/ui/e2e/client-host.mjs
 #   They give an account fuel through one of the four fuel.sh above:
-#     packages/user/Bridge/live/two-chains.sh (and packages/user/Bridge/live/open-closed.sh,
-#       which boots with it; its own call of open-signup.sh names no billing service)
-#     packages/user/Bridge/live/demo.sh
 #     tools/tokens-demo/fund.sh
 #     rust/psicl/tests/two_networks_test.py
 #     packages/user/Home/ui/e2e/roles.mjs
@@ -203,6 +200,12 @@ packages/psibase_tests/src/MockCpuLimit.cpp
 #       new account up in a browser, which ends on the invite service's page
 #       (`invite.<network>`); the sign-up service gives no invite where that service is not
 #       installed, and it is not of this tree
+#     packages/user/Bridge/live/two-chains.sh (and packages/user/Bridge/live/open-closed.sh,
+#       which boots with it; its own call of open-signup.sh names no billing service): the
+#       boot asks the account `genesis` for the network's token, which the two-network demo
+#       is there to send, and the package that made the account is not of this tree. (The
+#       ask is let fail and the boot goes on, with an empty file where the token's number
+#       would be.)
 #     packages/user/Relay/live/two-chains.sh: its boot asks the account `genesis` for the
 #       network's token, and the package that made the account is not of this tree. (The
 #       ask is let fail and the boot goes on; only the fuel script beside it reads the
