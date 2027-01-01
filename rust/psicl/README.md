@@ -329,7 +329,16 @@ or ending, one that runs without its socket, another program), to do it
 again in a moment, and where it says the same, to end the process that
 holds the file. `stop` and `lock` end with status 1 there, and `lock`
 does not say that the vault is locked; `reset` stops first, so it fails
-the same way and drops nothing.
+the same way and drops nothing. Where nothing answers and the lock could
+not be looked at (its file cannot be opened, for another reason than
+that there is none, or the lock is refused for another reason than that
+it is held), the four say that in one sentence, with the failure in the
+system's words, and that whether a vault process holds a key open is not
+known: `stop`, `lock` and `reset` end with status 1 and `status` prints
+it; nothing is said to be locked and nothing is dropped. With the lock
+free, or no lock's file, they say that no vault process runs; a vault
+process of a psicl made before there was a lock holds none, so one whose
+socket's file is gone is not seen by them.
 
 The process runs the module only if it is this psicl's. The module answers
 which vault it is (its export `form`: `psibase_vault::FORM`, written in that
