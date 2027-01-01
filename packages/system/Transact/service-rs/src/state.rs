@@ -11,7 +11,7 @@ use psibase::services::transact::auth_interface::{
     AuthWrapper, FIRST_AUTH_FLAG, GATEWAY_FLAG, READ_ONLY_FLAG,
 };
 use psibase::services::transact::Gateway;
-use psibase::services::{accounts, cpu_limit, events};
+use psibase::services::{accounts, cpu_limit};
 use psibase::*;
 use psio::PsszView;
 use std::collections::BTreeMap;
@@ -1198,7 +1198,7 @@ fn can_act_as_any_account(service: AccountNumber) -> bool {
 // for it (see `keep_untold`).
 #[inline(never)]
 fn save_event_merkle_root(indexer: AccountNumber) {
-    let root = events::Wrapper::call_to(indexer).saveMerkle();
+    let root = crate::event_indexer::EventIndexerWrapper::call_to(indexer).saveMerkle();
     let native = native(KvMode::ReadWrite);
     let mut status = kv_get::<StatusRow, _>(&native, &status_key())
         .unwrap()

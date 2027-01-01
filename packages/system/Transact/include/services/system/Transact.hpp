@@ -221,12 +221,10 @@ namespace SystemService
    struct EventIndexerInterface
    {
       void startBlock();
-      /// Indexes all new events. This is run automatically at the end of every transaction.
-      void sync();
       // Gets the eventMerkle root and writes back any cached state
       auto saveMerkle() -> psibase::Checksum256;
    };
-   PSIO_REFLECT(EventIndexerInterface, method(startBlock), method(sync), method(saveMerkle))
+   PSIO_REFLECT(EventIndexerInterface, method(startBlock), method(saveMerkle))
 
    /// What every verify service answers. `verifySys` returns `true` (the one
    /// byte 01) where it accepts and aborts otherwise. A caller takes `true`

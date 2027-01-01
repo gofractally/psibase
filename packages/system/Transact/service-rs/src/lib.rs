@@ -15,6 +15,38 @@ mod auth;
 mod heap;
 mod state;
 
+/// WHAT `transact` CALLS ON THE EVENT INDEXER, the account its row names
+/// (`regEvIdx`), whatever account that is. A service is the indexer by
+/// having these two actions and being named in the row. The sender of
+/// both calls is `transact`. A call that fails fails what it is made in:
+/// the first, the block's start.
+#[psibase::service(
+    name = "i-ev-index",
+    actions = "EventIndexerActions",
+    wrapper = "EventIndexerWrapper",
+    structs = "event_indexer_action_structs",
+    dispatch = false,
+    pub_constant = false
+)]
+#[allow(non_snake_case, unused_variables)]
+pub mod event_indexer {
+    /// A block starts: called once, in the node's own transaction at the
+    /// block's start, before anything else of the block.
+    #[action]
+    fn startBlock() {
+        unimplemented!()
+    }
+
+    /// The root of the block's proven events so far: called as the last
+    /// thing of every transaction, the one at a block's start among them.
+    /// The 32 bytes answered go into the block's header as they are.
+    /// Nothing of the transaction runs after this call.
+    #[action]
+    fn saveMerkle() -> psibase::Checksum256 {
+        unimplemented!()
+    }
+}
+
 #[psibase::service_tables]
 pub mod tables {
     use psibase::*;
@@ -263,10 +295,10 @@ pub struct AuthTarget {
 #[psibase::service(name = "transact", recursive = "true", tables = "tables")]
 pub mod service {
     use crate::auth::{check_run_as_auth, is_auth};
+    use crate::event_indexer::EventIndexerWrapper;
     use crate::state::*;
     use crate::tables::*;
     use crate::AuthTarget;
-    use psibase::services::events;
     use psibase::services::transact::{CallFrame, Gateway};
     use psibase::*;
 
@@ -343,7 +375,7 @@ pub mod service {
         crate::state::recurse();
 
         if let Some(indexer) = EventIndexerTable::read_write().get_index_pk().get(&()) {
-            events::Wrapper::call_to(indexer.service).startBlock();
+            EventIndexerWrapper::call_to(indexer.service).startBlock();
         }
 
         // This block's number: processTransaction reads it to know that
