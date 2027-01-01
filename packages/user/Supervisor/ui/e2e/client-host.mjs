@@ -2151,14 +2151,14 @@ await step("logged out of the app in the other tab, by account.links.signOut: th
     expect(otherLoadedLegacy().length === 0, `the watched page's frame loaded the legacy path: ${otherLoadedLegacy().slice(0, 3).join(" ")}`);
 });
 
-await step("in the legacy supervisor's frame session() is `unavailable` and networkName() is refused as unavailable: such a page asks the legacy supervisor", async () => {
+await step("in the legacy supervisor's frame session() is `unavailable`: such a page asks the legacy supervisor; networkName() is answered: such a page asks the host for the network's name", async () => {
     await hostFrame("absent", async () => {
         await harness("tokens");
         await page.evaluate(() => window.live());
         const session = await sessionOf();
         expect(JSON.stringify(session) === JSON.stringify({ unavailable: true }), `session() is ${JSON.stringify(session)}`);
-        const name = await page.evaluate(() => window.plugin.networkName().then((v) => JSON.stringify(v), (e) => `${e.source}/${e.code}`));
-        expect(name === "host/unavailable", `networkName() gave ${name}`);
+        const name = await page.evaluate(() => window.plugin.networkName().then((v) => v, (e) => `${e.source}/${e.code}`));
+        expect(typeof name.name === "string" && name.name.length > 0 && Number.isInteger(name.block), `networkName() gave ${JSON.stringify(name)}`);
     });
 });
 
