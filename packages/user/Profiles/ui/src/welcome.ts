@@ -64,7 +64,9 @@ watchMine((item) => {
     // (What the person already typed is theirs.)
     if (!name.value) name.value = saved.displayName;
     if (!bio.value) bio.value = saved.bio;
-    if (saved.picture && !chosen) showPicture(pictureAddress(saved.picture, saved.pictureBlock));
+    // (A picture said with text that is no path of one has no address: none is shown.)
+    const address = saved.picture && !chosen ? pictureAddress(saved.picture, saved.pictureBlock) : undefined;
+    if (address !== undefined) showPicture(address);
 });
 
 // ----------------------------------------------------------- the picture

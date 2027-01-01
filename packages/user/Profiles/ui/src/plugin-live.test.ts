@@ -52,8 +52,8 @@ const setState = (state: State, session = false) => {
  * What a browser makes of a picture's address on this app's host: the path the node is asked for, as the node reads
  * it; what follows `?`; and what the browser keeps to itself and never sends (from `#` on).
  */
-const asked = (src: string) => {
-    const url = new URL(src, "https://profiles.example");
+const asked = (src: string | undefined) => {
+    const url = new URL(src ?? "", "https://profiles.example");
     return { path: decodeURIComponent(url.pathname), version: url.search, kept: url.hash };
 };
 const heard = <T>() => {
@@ -195,6 +195,17 @@ describe("what the person does is a call of the plugin", () => {
         // (Another such account has an address of its own; a name that reads back has the address it had.)
         expect(asked(hooks.pictureSrc("/avatar/#ofv5wkvollsqa", 42)).path).toBe("/avatar/#ofv5wkvollsqa");
         expect(hooks.pictureSrc("/avatar/tkaghnhqw", 42)).toBe("/avatar/tkaghnhqw?v=42");
+    });
+
+    it("a `?` in a part of the path is asked for as part of it: it begins no query, and the block is the address's one query", () => {
+        expect(asked(hooks.pictureSrc("/avatar/a?b", 42))).toEqual({ path: "/avatar/a?b", version: "?v=42", kept: "" });
+    });
+
+    it.each([
+        ["two slashes at its start, which begin a host", "//host/x"],
+        ["an address with a scheme", "https://evil.example/x"],
+    ])("text that is no path of a picture (%s) has no address", (_what, picture) => {
+        expect(hooks.pictureSrc(picture, 42)).toBeUndefined();
     });
 
     it("says what the session says", () => {

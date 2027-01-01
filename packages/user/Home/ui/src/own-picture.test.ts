@@ -115,7 +115,7 @@ describe("the signed-in person's picture, in place of the letter (own-picture ma
     });
 });
 
-describe("the picture's address: what a plugin hands is bounded where it is drawn (own-picture picturePath, pictureAddress)", () => {
+describe("the picture's address: what a plugin hands is bounded where it is drawn (own-picture pictureAddress, by shared-ui lib/picture-path.ts)", () => {
     it("AN ACCOUNT WHOSE NAME DOES NOT FIT ITS NUMBER: its picture's path ends in `#` and thirteen characters, and the `#` is written `%23`, so that the address does not end before it", () => {
         expect(drawn("/avatar/#lahl5g6q6hxia", 7, "tkbznonku")).toEqual({ img: "/proxy/profiles/avatar/%23lahl5g6q6hxia?v=7", class: "avatar icon" });
     });
@@ -138,6 +138,11 @@ describe("the picture's address: what a plugin hands is bounded where it is draw
         ["a part that cannot be written as an address", "/avatar/\ud800"],
     ])("NO PATH OF PROFILES' SITE (%s): the letter", (_name, path) => {
         expect(drawn(path, 7)).toEqual(LETTER());
+    });
+    it("A DOCK'S PAGE THAT HAS NO ORIGIN an address can be written under (a browser says `null` for it): the letter, and nothing is thrown", () => {
+        const mine = ownPicture(el, "null");
+        mine.heard("alice1", answered(shows({ picture: "/avatar/alice1", pictureBlock: 7 })));
+        expect(seen(mine.mark("alice1", "avatar", letter("avatar")))).toEqual(LETTER());
     });
 });
 

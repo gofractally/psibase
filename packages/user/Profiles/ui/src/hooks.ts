@@ -86,8 +86,8 @@ export interface ProfilesHooks {
     /** Another app's request is to be shown now (its id). Returns the stop. */
     onPresent(handler: (request: string) => void): () => void;
 
-    /** The address a picture is shown from. */
-    pictureSrc(picture: string, pictureBlock: number): string;
+    /** The address a picture is shown from. Undefined: `picture` is no path of a picture, and none is shown. */
+    pictureSrc(picture: string, pictureBlock: number): string | undefined;
     /** This node's address: what an account that names no provider is offered. */
     thisNode(): string;
     links: { home(): string };
