@@ -229,9 +229,11 @@ pub struct App {
     /// app opened or bring the client's sign-in screen up
     /// ([`App::heard`]). It is over with any other act of theirs (a key
     /// that went elsewhere, a press of the pointer) and when a view is
-    /// brought up for a decision: what a view asks of itself, on a clock
-    /// or in a loop, brings nothing up, so no view can keep a screen
-    /// coming back or stand in the way home.
+    /// brought up for a decision: what a view asks the client for of
+    /// itself, on a clock or in a loop, brings neither up. (A view that
+    /// is in front for a decision comes at its plugin's word, with no
+    /// key of the person's: what the home key ends of those, and what it
+    /// does not, is said at [`App::toggle_home`].)
     keyed: Option<String>,
     /// The app the user came home from: the home key, pressed at home,
     /// goes back to it.
@@ -458,8 +460,14 @@ impl App {
 
     /// The home key (F1, Ctrl-G, a press on the bar's `psicl`): from an
     /// app to the landing page; from the landing page back to the app the
-    /// user came from. It is the client's: no view is sent it, so no view
-    /// can take the way home away.
+    /// user came from. It is the client's: no view is sent it. Pressed as
+    /// a key where an app's view is in front for a decision, it ends,
+    /// undecided, what that app has shown and what it has queued for this
+    /// terminal at that moment ([`App::key`]: one that stays queued comes
+    /// up in the key's own turn). What another app has queued comes up
+    /// in its turn; with none the user is where they were. What the key
+    /// does not end: an app whose plugin presents again when its
+    /// presentation is ended undecided comes up again after it.
     fn toggle_home(&mut self, driver: &mut Driver) {
         self.esc_idle = 0;
         if self.at_home() {
@@ -1066,8 +1074,35 @@ impl App {
                 return;
             }
             if home_key && self.presenting.is_some() {
-                // Out of the presented view, undecided.
+                // Out of the presented view, undecided; AND WHAT THE SAME
+                // APP HAS QUEUED FOR THIS TERMINAL AT THIS MOMENT IS ENDED
+                // UNDECIDED WITH IT. (One that stays queued comes up in
+                // this key's own turn, below: from a view that has its
+                // plugin present a new request each time it is told to
+                // present, the key then leads into that view again.) It
+                // is ended as the one that is shown is: the caller that
+                // needed the decision has the plugin's refusal as it was,
+                // and the plugin is asked nothing more. What another app
+                // has queued stays and comes up in its turn; what is
+                // queued for another terminal is not looked at. NOTHING
+                // IS KEPT OF WHAT THE KEY ENDS WHILE IT IS QUEUED: it is
+                // not among those the user left (the one that was shown
+                // is, as any the user leaves), so it is shown when its
+                // plugin presents it again. And an app whose plugin
+                // presents again when its presentation is ended
+                // undecided comes up again after the key.
+                let app = self.presenting.as_ref().map(|(shown, _)| &shown.app);
+                let app = app.cloned().unwrap_or_default();
                 self.leave_presentation(driver);
+                for queued in std::mem::take(&mut driver.terminal(self.seat).presentations) {
+                    if queued.app == app {
+                        driver
+                            .broker
+                            .presentation_undecided(&queued.app, &queued.request);
+                    } else {
+                        driver.terminal(self.seat).presentations.push_back(queued);
+                    }
+                }
                 self.settle(driver);
                 return;
             }
@@ -1087,8 +1122,13 @@ impl App {
                 Some(view) => {
                     // Esc is the view's: back one level, and at its top
                     // level it leaves (the contract). A view that does
-                    // nothing with it twice in a row is left by the client:
-                    // no view can keep the user in.
+                    // nothing with it twice in a row is left by the client.
+                    // The client's own key is sent to no view; where a
+                    // view is in front for a decision it ends, undecided,
+                    // what that app has shown and queued for this terminal
+                    // at that moment (above). An app whose plugin presents
+                    // again when its presentation is ended undecided comes
+                    // up again after that key.
                     let app = self.front.clone().unwrap_or_default();
                     let before = (key.code == "Esc")
                         .then(|| driver.term(self.seat).frames.get(&app).cloned());
@@ -3627,34 +3667,111 @@ mod tests {
     /// no presentation is the last. THE VIEW HAS AN END OF ITS OWN: once
     /// it was told to present `most` times it asks no more, so that a
     /// turn of the terminal that lasts as long as the two go on ends too,
-    /// and says so.
+    /// and says so. (POKED WITH A REQUEST'S NAME, it asks for that one's
+    /// decision. What an asking of its own is answered it keeps, and
+    /// does nothing more with.)
     struct PresentsAgain {
         most: u64,
+        asked: u64,
         /// How often the view was told to present.
         told: std::rc::Rc<std::cell::Cell<u64>>,
+        /// What its askings were answered, as the answers came: each
+        /// one's kind and its words.
+        answered: Answers,
     }
+
+    /// What a played view's askings were answered (kind and words).
+    type Answers = std::rc::Rc<std::cell::RefCell<Vec<(String, String)>>>;
 
     impl psibase_broker::ModuleIo for PresentsAgain {
         fn deliver(
             &mut self,
             envelope: &psibase_client_plugin::envelope::Envelope,
         ) -> Result<Vec<psibase_client_plugin::envelope::Envelope>> {
-            match (envelope.in_reply_to, envelope.method.as_str()) {
-                (None, "poke") => {}
-                (None, "present") => self.told.set(self.told.get() + 1),
+            let named = match (envelope.in_reply_to, envelope.method.as_str()) {
+                (None, "poke") => envelope.body.clone(),
+                (None, "present") => {
+                    self.told.set(self.told.get() + 1);
+                    vec![]
+                }
+                // (The broker's word that an asking is held for the person
+                // is no answer to it.)
+                (Some(_), psibase_client_plugin::envelope::HELD) => return Ok(vec![]),
+                (Some(_), kind) => {
+                    let words = psio::from_pssz::<String>(&envelope.body).unwrap_or_default();
+                    self.answered.borrow_mut().push((kind.to_string(), words));
+                    return Ok(vec![]);
+                }
                 _ => return Ok(vec![]),
-            }
+            };
             if self.told.get() >= self.most {
                 return Ok(vec![]);
             }
+            self.asked += 1;
             Ok(vec![psibase_client_plugin::envelope::Envelope {
                 instance: envelope.instance,
-                request: self.told.get() + 1,
+                request: self.asked,
                 to: ASKS.to_string(),
                 method: "decide".to_string(),
+                body: named,
                 ..Default::default()
             }])
         }
+    }
+
+    /// THE APP'S PLUGIN AS ONE THAT HAS THE PERSON DECIDE, played: for
+    /// each decision it is asked for (`decide`) it has the app's view
+    /// presented for a request, and once the host took that in it
+    /// refuses the asking as one the person has to decide first (the
+    /// broker keeps such an asking while the presentation is open). The
+    /// request is one it did not name before (`r1`, `r2`, ...), or the
+    /// one the asking names. `asked` counts the askings it is delivered.
+    fn presents_and_refuses(
+        asked: std::rc::Rc<std::cell::Cell<u64>>,
+    ) -> Box<dyn psibase_broker::ModuleIo> {
+        use crate::driver::tests::{to_the_host, Acting};
+        use psibase_client_plugin::envelope::{Envelope, ERROR};
+        // (Its calls to the host that are open: the asking each serves, and the request.)
+        let mut open = std::collections::HashMap::new();
+        Box::new(Acting::of(move |instance, heard: &Envelope| {
+            if heard.in_reply_to.is_none() && heard.method == "decide" {
+                asked.set(asked.get() + 1);
+                let number = asked.get();
+                let named = psio::from_pssz::<(String,)>(&heard.body).ok();
+                let request = named.map_or_else(|| format!("r{number}"), |(named,)| named);
+                open.insert(number, (heard.request, request.clone()));
+                let arguments = ("decide".to_string(), request);
+                return vec![to_the_host(
+                    instance,
+                    Some(heard.request),
+                    number,
+                    "present",
+                    psio::to_pssz(&arguments),
+                )];
+            }
+            let presented = heard.in_reply_to.and_then(|call| open.remove(&call));
+            let Some((asking, request)) = presented else {
+                return vec![];
+            };
+            let refusal = psibase_client_plugin::Error::needs_user(ASKS, &request, "decide");
+            vec![Envelope {
+                instance,
+                in_reply_to: Some(asking),
+                method: ERROR.to_string(),
+                body: psio::to_pssz(&refusal.to_string()),
+                ..Envelope::default()
+            }]
+        }))
+    }
+
+    /// What such a plugin refuses the asking for `request` with, as a
+    /// view is answered it.
+    fn refused(request: &str) -> (String, String) {
+        let refusal = psibase_client_plugin::Error::needs_user(ASKS, request, "decide");
+        (
+            psibase_client_plugin::envelope::ERROR.to_string(),
+            refusal.to_string(),
+        )
     }
 
     /// alice at a terminal with the views of `shop` and of the app
@@ -3670,8 +3787,6 @@ mod tests {
         view: Box<dyn psibase_broker::ModuleIo>,
     ) -> (Driver, crate::driver::tests::OwnHome, App) {
         use crate::driver::tests::{to_the_host, Acting};
-        let (mut driver, _plugin, home) = a_driver(name, true);
-        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
         let mut number = 0u64;
         let plugin = Acting::of(move |instance, heard| {
             if heard.in_reply_to.is_some() || heard.method != "decide" {
@@ -3689,7 +3804,21 @@ mod tests {
                 psio::to_pssz(&arguments),
             )]
         });
-        assert!(driver.broker.add_plugin(ASKS, Box::new(plugin)));
+        at_a_view_and_its_plugin(name, view, Box::new(plugin))
+    }
+
+    /// alice at a terminal with the views of `shop` and of the app
+    /// [`ASKS`] open, `shop` in front. The app's view is `view` and its
+    /// plugin is `plugin`, both played. With the driver: the home and the
+    /// screen.
+    fn at_a_view_and_its_plugin(
+        name: &str,
+        view: Box<dyn psibase_broker::ModuleIo>,
+        plugin: Box<dyn psibase_broker::ModuleIo>,
+    ) -> (Driver, crate::driver::tests::OwnHome, App) {
+        let (mut driver, _plugin, home) = a_driver(name, true);
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        assert!(driver.broker.add_plugin(ASKS, plugin));
         driver.open_view(1, "shop", Box::new(Fake::default()));
         driver.open_view(1, ASKS, view);
         let listed = vec!["shop".to_string(), ASKS.to_string()];
@@ -3726,8 +3855,8 @@ mod tests {
     /// terminal ask), and its own step, given no limit, comes back, has
     /// shown the second and says that something happened. BETWEEN TWO
     /// TURNS A KEY IS TAKEN: the home key ends the presentation that is
-    /// shown, undecided. (The one that is queued then comes up in that
-    /// key's own turn: such a view is not left by the home key.) And the
+    /// shown, and the one that is queued with it; the person is where
+    /// they were, and the view is told nothing. Poked once more, the
     /// view is told once a turn to its own end, where nothing is queued.
     ///
     /// FAULTS CAUGHT: the presentations taken until none is queued (the
@@ -3737,24 +3866,24 @@ mod tests {
     /// step saying only what the driver's step and the sign-in screen
     /// brought (`false` for a turn that showed a presentation); the
     /// terminal saying that one is queued where none is; the home key
-    /// not ending the presentation that is shown.
+    /// not ending the presentation that is shown; the home key ending
+    /// only that one (the queued one comes up in the key's own turn).
     #[tokio::test]
     async fn a_view_whose_plugin_presents_anew_each_time_is_told_to_present_once_a_turn() {
         let most = 5;
         let told = std::rc::Rc::new(std::cell::Cell::new(0));
         let view = PresentsAgain {
             most,
+            asked: 0,
             told: told.clone(),
+            answered: Answers::default(),
         };
         let (mut driver, _home, mut app) =
             at_a_view_whose_plugin_presents("tui-presents-again", Box::new(view));
         let at_rest = app.presentation_queued(&driver);
         // THE FIRST TURN (the view is poked, with no key of the person's).
         poked(&mut app, &mut driver, ASKS);
-        assert_eq!(
-            (at_rest, told.get(), app.presentation_queued(&driver)),
-            (false, 1, true)
-        );
+        assert_eq!((told.get(), app.presentation_queued(&driver)), (1, true));
         // THE TERMINAL'S OWN STEP, with no limit.
         let stepped = steps(&mut app, &mut driver).await;
         assert_eq!(
@@ -3766,14 +3895,278 @@ mod tests {
         let left = app.left.contains(&(ASKS.to_string(), "r2".to_string()));
         assert_eq!(
             (left, told.get(), app.front.as_deref()),
-            (true, 3, Some(ASKS))
+            (true, 2, Some("shop"))
         );
-        // TO THE VIEW'S OWN END.
+        // TO THE VIEW'S OWN END (it is poked once more).
+        poked(&mut app, &mut driver, ASKS);
+        let third = (told.get(), app.presentation_queued(&driver));
         let fourth = (steps(&mut app, &mut driver).await, told.get());
         let fifth = (steps(&mut app, &mut driver).await, told.get());
+        // (And none is queued where none is: before the first, after the last.)
+        let none = (at_rest, app.presentation_queued(&driver));
         assert_eq!(
-            (fourth, fifth, app.presentation_queued(&driver)),
-            ((Some(true), 4), (Some(true), most), false)
+            (third, fourth, fifth, none),
+            (
+                (3, true),
+                (Some(true), 4),
+                (Some(true), most),
+                (false, false)
+            )
+        );
+    }
+
+    /// What a home key's case sees of the app [`ASKS`] beside the screen.
+    struct Seen {
+        /// How often the app's view was told to present.
+        told: std::rc::Rc<std::cell::Cell<u64>>,
+        /// What the view's askings were answered.
+        answered: Answers,
+        /// How many askings the app's plugin was delivered.
+        asked: std::rc::Rc<std::cell::Cell<u64>>,
+    }
+
+    /// WHERE THE HOME KEY'S CASES BEGIN. The view of the case above, with
+    /// an end of its own far past these cases, and its app's plugin as
+    /// one that has the person decide ([`presents_and_refuses`]). The
+    /// view was poked, with no key of the person's, and the terminal
+    /// stepped once: THE APP'S SECOND PRESENTATION IS SHOWN AND ITS THIRD
+    /// IS QUEUED, over `shop`, where the person was. The broker keeps the
+    /// asking of each while its presentation is open; the first, which
+    /// the second took the place of, is answered.
+    async fn while_one_is_shown_and_the_next_is_queued(
+        name: &str,
+    ) -> (Driver, crate::driver::tests::OwnHome, App, Seen) {
+        let seen = Seen {
+            told: Default::default(),
+            answered: Default::default(),
+            asked: Default::default(),
+        };
+        let view = PresentsAgain {
+            most: 16,
+            asked: 0,
+            told: seen.told.clone(),
+            answered: seen.answered.clone(),
+        };
+        let plugin = presents_and_refuses(seen.asked.clone());
+        let (mut driver, home, mut app) = at_a_view_and_its_plugin(name, Box::new(view), plugin);
+        poked(&mut app, &mut driver, ASKS);
+        steps(&mut app, &mut driver).await;
+        (driver, home, app, seen)
+    }
+
+    /// The presentation that is shown: its app and its request.
+    fn shown(app: &App) -> Option<String> {
+        let (shown, _) = app.presenting.as_ref()?;
+        Some(format!("{} {}", shown.app, shown.request))
+    }
+
+    /// THE HOME KEY LEADS OUT OF A VIEW WHOSE PLUGIN PRESENTS A NEW
+    /// REQUEST EACH TIME THE VIEW IS TOLD TO PRESENT, AND THE NEXT HOME
+    /// KEY LEADS HOME. While the app's second presentation is shown its
+    /// third is queued. THE HOME KEY ends both: nothing is shown and
+    /// nothing is queued, the view is told nothing more, and the person
+    /// is where they were, in `shop`. THE HOME KEY ONCE MORE: home.
+    ///
+    /// FAULT CAUGHT: the home key ending only the presentation that is
+    /// shown (the queued one comes up in the key's own turn and brings
+    /// the next: the app's view is in front after each home key, and
+    /// home is not reached).
+    #[tokio::test]
+    async fn the_home_key_leads_out_of_a_view_whose_plugin_presents_anew_each_time_it_is_told_to() {
+        let (mut driver, _home, mut app, seen) =
+            while_one_is_shown_and_the_next_is_queued("tui-home-key-out").await;
+        let before = (shown(&app), app.presentation_queued(&driver));
+        // THE HOME KEY.
+        press(&mut app, &mut driver, &["F1"]);
+        let after = (shown(&app), app.presentation_queued(&driver));
+        let (told, out) = (seen.told.get(), app.front.clone());
+        // THE HOME KEY ONCE MORE.
+        press(&mut app, &mut driver, &["F1"]);
+        assert_eq!(
+            (before, after, told, out.as_deref(), app.front.as_deref()),
+            (
+                (Some(format!("{ASKS} r2")), true),
+                (None, false),
+                2,
+                Some("shop"),
+                None
+            )
+        );
+    }
+
+    /// WHAT THE HOME KEY ENDS WHILE IT IS QUEUED IS ENDED UNDECIDED, AS
+    /// THE ONE THAT IS SHOWN IS. The view's three askings, each kept for
+    /// its presentation, are each answered with the plugin's own refusal
+    /// as it was (the person has to decide): the first when the second
+    /// took its place, the second and the third by the home key. THE
+    /// PLUGIN IS ASKED NOTHING MORE: three askings were delivered to it,
+    /// and no answer is made in the person's name.
+    ///
+    /// FAULT CAUGHT: the home key ending what is queued as one whose
+    /// decision is made (the asking is delivered to the plugin once
+    /// more, which presents another request, and the asking's answer is
+    /// the refusal for that one).
+    #[tokio::test]
+    async fn what_the_home_key_ends_while_it_is_queued_is_ended_undecided() {
+        let (mut driver, _home, mut app, seen) =
+            while_one_is_shown_and_the_next_is_queued("tui-home-key-undecided").await;
+        press(&mut app, &mut driver, &["F1"]);
+        let answered = seen.answered.borrow().clone();
+        assert_eq!(
+            (answered, seen.asked.get()),
+            (vec![refused("r1"), refused("r2"), refused("r3")], 3)
+        );
+    }
+
+    /// THE HOME KEY ENDS ONLY WHAT THE SAME APP HAS QUEUED, AND ONLY FOR
+    /// ITS OWN TERMINAL. While the app's second presentation is shown and
+    /// its third is queued, a presentation of `shop`'s is queued behind
+    /// it for the same terminal, and one of the app's own is queued for
+    /// another terminal. THE HOME KEY (Ctrl-G here): `shop`'s comes up in
+    /// its turn, which is the key's own, and is the one that is shown;
+    /// the app's view is told nothing more. And the other terminal's is
+    /// queued there as before.
+    ///
+    /// FAULTS CAUGHT: the home key ending everything that is queued for
+    /// its terminal (nothing is shown after it); the home key ending
+    /// what the app has queued for another terminal too.
+    #[tokio::test]
+    async fn the_home_key_ends_only_what_the_same_app_has_queued_for_its_own_terminal() {
+        let (mut driver, _home, mut app, seen) =
+            while_one_is_shown_and_the_next_is_queued("tui-home-key-only").await;
+        let queued = |app: &str, request: &str| psibase_broker::Presentation {
+            app: app.to_string(),
+            route: "decide".to_string(),
+            request: request.to_string(),
+            asker: "bank".to_string(),
+            origin: "bank".to_string(),
+        };
+        driver
+            .terminal(1)
+            .presentations
+            .push_back(queued("shop", "s1"));
+        driver.attach(2, None, None, crate::keep::Kept::Nothing, 0);
+        driver
+            .terminal(2)
+            .presentations
+            .push_back(queued(ASKS, "t1"));
+        // THE HOME KEY.
+        let home_key = Key {
+            code: "g".to_string(),
+            ctrl: true,
+            alt: false,
+        };
+        app.key(&mut driver, home_key);
+        // ANOTHER APP'S comes up in its turn.
+        assert_eq!(
+            (shown(&app).as_deref(), seen.told.get()),
+            (Some("shop s1"), 2)
+        );
+        // ANOTHER TERMINAL'S is not touched.
+        let there = driver.term(2).presentations.iter();
+        let there: Vec<&str> = there.map(|queued| queued.request.as_str()).collect();
+        assert_eq!(there, ["t1"]);
+    }
+
+    /// NOTHING OF THE HOME KEY IS KEPT AFTER IT. The key ended the app's
+    /// third presentation while it was queued. The person opens the app
+    /// again, its view asks for that request's decision by its name, its
+    /// plugin presents it again, and IT IS SHOWN: the view is told to
+    /// present once more. (The second, which was shown when the key was
+    /// pressed, is among those the person left, as any that a person
+    /// leaves is.)
+    ///
+    /// FAULT CAUGHT: what the home key ends while it is queued kept
+    /// among those the person left (presented again, it is ended again
+    /// and not shown).
+    #[tokio::test]
+    async fn what_the_home_key_ends_while_it_is_queued_is_shown_when_its_plugin_presents_it_again()
+    {
+        let (mut driver, _home, mut app, seen) =
+            while_one_is_shown_and_the_next_is_queued("tui-home-key-nothing-kept").await;
+        press(&mut app, &mut driver, &["F1"]);
+        let left: Vec<&str> = app.left.iter().map(|(_, left)| left.as_str()).collect();
+        let left = left.join(" ");
+        // THE PERSON OPENS THE APP AGAIN, and its view asks for the third by its name.
+        app.open(&mut driver, ASKS).unwrap();
+        driver.tell_view(1, ASKS, "poke", psio::to_pssz(&("r3".to_string(),)));
+        app.settle(&mut driver);
+        assert_eq!(
+            (left.as_str(), shown(&app), seen.told.get()),
+            ("r1 r2", Some(format!("{ASKS} r3")), 3)
+        );
+    }
+
+    /// AN APP'S VIEW THAT ASKS AGAIN EACH TIME ITS ASKING IS REFUSED,
+    /// played: it asks its plugin for a decision when the host pokes it,
+    /// and again each time an asking of its own is answered with a
+    /// refusal. With a plugin that has the app's view presented and
+    /// refuses the asking as the person's to decide, each presentation
+    /// that is ended undecided brings the next. THE VIEW HAS AN END OF
+    /// ITS OWN: it asks `most` times and no more.
+    struct AsksWhenRefused {
+        most: u64,
+        asked: u64,
+    }
+
+    impl psibase_broker::ModuleIo for AsksWhenRefused {
+        fn deliver(
+            &mut self,
+            envelope: &psibase_client_plugin::envelope::Envelope,
+        ) -> Result<Vec<psibase_client_plugin::envelope::Envelope>> {
+            let asks = match envelope.in_reply_to {
+                None => envelope.method == "poke",
+                Some(_) => envelope.method == psibase_client_plugin::envelope::ERROR,
+            };
+            if !asks || self.asked >= self.most {
+                return Ok(vec![]);
+            }
+            self.asked += 1;
+            Ok(vec![psibase_client_plugin::envelope::Envelope {
+                instance: envelope.instance,
+                request: self.asked,
+                to: ASKS.to_string(),
+                method: "decide".to_string(),
+                ..Default::default()
+            }])
+        }
+    }
+
+    /// AN APP WHOSE PLUGIN PRESENTS AGAIN WHEN ITS PRESENTATION IS ENDED
+    /// UNDECIDED COMES UP AGAIN AFTER THE HOME KEY. This case says what
+    /// the terminal does with such an app, as it is: the home key ends
+    /// what the app has shown and queued at that moment, and nothing is
+    /// kept after the key that tells the app's next presentation from a
+    /// new one of any app's. The app's first presentation is shown, over
+    /// `shop`. THE HOME KEY ends it, undecided: the view's asking is
+    /// refused, the view asks again, and the second is queued at that
+    /// moment, so the key ends it too; the view asks a third time in the
+    /// key's own turn, and THE THIRD IS SHOWN: the app's view is in
+    /// front after the home key.
+    ///
+    /// FAULT CAUGHT: the home key ending only the presentation that is
+    /// shown (the second is the one that is shown after it, and its
+    /// plugin was asked twice).
+    #[test]
+    fn an_app_whose_plugin_presents_again_when_its_presentation_is_ended_comes_up_again_after_the_home_key(
+    ) {
+        let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+        let view = AsksWhenRefused { most: 16, asked: 0 };
+        let plugin = presents_and_refuses(asked.clone());
+        let (mut driver, _home, mut app) =
+            at_a_view_and_its_plugin("tui-home-key-again", Box::new(view), plugin);
+        poked(&mut app, &mut driver, ASKS);
+        let before = (shown(&app), app.presentation_queued(&driver));
+        // THE HOME KEY.
+        press(&mut app, &mut driver, &["F1"]);
+        assert_eq!(
+            (before, app.front.as_deref(), shown(&app), asked.get()),
+            (
+                (Some(format!("{ASKS} r1")), false),
+                Some(ASKS),
+                Some(format!("{ASKS} r3")),
+                3
+            )
         );
     }
 
