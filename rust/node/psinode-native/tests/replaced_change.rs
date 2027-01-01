@@ -3241,7 +3241,7 @@ fn a_block_is_signed_under_a_claim_by_hash() {
     let code = accepting_what_ends_in_a_bang();
     let hash = stored_hash(&code);
     assert_eq!(
-        psibase::make_verify(&[0; 32], &Claim::default(), b"signed!")
+        psibase::make_verify(&[0; 32].into(), &Claim::default(), b"signed!")
             .rawData
             .last(),
         Some(&b'!'),
@@ -3730,8 +3730,8 @@ fn a_change_of_the_set_names_listed_code() {
     first_31[31] ^= 1;
     for (what, code) in [
         ("the hash of code the chain holds", held_hash),
-        ("a hash of nothing", [9; 32]),
-        ("the listed hash in its first 8 bytes", first_8),
+        ("a hash of nothing", [9; 32].into()),
+        ("the listed hash in its first 8 bytes", first_8.into()),
         ("the listed hash in its first 31 bytes", first_31),
     ] {
         assert_eq!(
@@ -3842,7 +3842,7 @@ fn a_header_with_an_unlisted_claim_is_refused_as_it_arrives() {
             "the hash of code no chain has",
             stored_hash(&verify_code(2)),
         ),
-        ("the listed hash in its first 8 bytes", first_8),
+        ("the listed hash in its first 8 bytes", first_8.into()),
         ("the listed hash in its first 31 bytes", first_31),
     ] {
         assert_eq!(
@@ -3994,10 +3994,10 @@ fn calling(callee: &psibase::Checksum256) -> Vec<u8> {
 fn own_hash_at() -> usize {
     let mark = [0xA7; 32];
     let claim = Claim {
-        verifier: mark,
+        verifier: mark.into(),
         rawData: Vec::new(),
     };
-    let action = psibase::make_verify(&[0; 32], &claim, &[]);
+    let action = psibase::make_verify(&[0; 32].into(), &claim, &[]);
     // (the action's data begins with the same 32 bytes: they name the
     // code and are not handed to it)
     let handed = &action.rawData[32..];
@@ -4313,8 +4313,8 @@ fn a_state_signature_is_checked_on_the_list_and_not_on_the_whole_state() {
     let on_whole = ["a", "b", "c"].map(on_the_whole_state);
     // A state signature, as one arrives from a peer: whether it was new
     let checksum = StateChecksum {
-        serviceRoot: [0x51; 32],
-        nativeRoot: [0x52; 32],
+        serviceRoot: [0x51; 32].into(),
+        nativeRoot: [0x52; 32].into(),
         eventsRoots: None,
         headDelta: None,
     };

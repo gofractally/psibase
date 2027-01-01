@@ -80,7 +80,7 @@ pub const BY_HASH_HAS_THE_HASH: &str =
 /// other line writes `service` 0 beside a hash.
 pub fn action_by_hash(code_hash: &Checksum256, method: MethodNumber, arguments: &[u8]) -> Action {
     let mut data = Vec::with_capacity(code_hash.len() + arguments.len());
-    data.extend_from_slice(code_hash);
+    data.extend_from_slice(&code_hash[..]);
     data.extend_from_slice(arguments);
     Action {
         sender: AccountNumber::default(),
@@ -104,7 +104,7 @@ pub fn code_named(action: &Action) -> Result<(Checksum256, &[u8]), &'static str>
         return Err(BY_HASH_HAS_SERVICE_0);
     }
     match action.rawData.split_first_chunk::<32>() {
-        Some((code_hash, arguments)) => Ok((*code_hash, arguments)),
+        Some((code_hash, arguments)) => Ok(((*code_hash).into(), arguments)),
         None => Err(BY_HASH_HAS_THE_HASH),
     }
 }
@@ -172,17 +172,17 @@ mod tests {
     #[test]
     fn verify_arguments_are_the_record() {
         let claim = Claim {
-            verifier: [7; 32],
+            verifier: [7; 32].into(),
             rawData: vec![1, 2, 3],
         };
-        let action = make_verify(&[9; 32], &claim, &[4, 5]);
+        let action = make_verify(&[9; 32].into(), &claim, &[4, 5]);
         assert_eq!(action.service, AccountNumber::default());
         assert_eq!(action.sender, AccountNumber::default());
         // The code is named before the arguments, and what follows the 32
         // bytes is the tuple the C++ packs and the struct a service
         // unpacks: the same bytes.
         let args = VerifyArgs {
-            transactionHash: [9; 32],
+            transactionHash: [9; 32].into(),
             claim,
             proof: vec![4, 5],
         };
@@ -199,15 +199,15 @@ mod tests {
     fn an_action_by_hash_gives_its_hash_and_its_arguments_back() {
         let method = MethodNumber::from("verifyPop");
         for arguments in [&b""[..], &b"\x01"[..], &[0xab; 40][..]] {
-            let action = action_by_hash(&[3; 32], method, arguments);
+            let action = action_by_hash(&[3; 32].into(), method, arguments);
             assert_eq!(action.sender, AccountNumber::default());
             assert_eq!(action.service, AccountNumber::default());
             assert_eq!(action.method, method);
             assert_eq!(action.rawData.len(), 32 + arguments.len());
-            assert_eq!(code_named(&action), Ok(([3; 32], arguments)));
-            assert_eq!(verify_run_names(&action), Ok(([3; 32], arguments)));
+            assert_eq!(code_named(&action), Ok(([3; 32].into(), arguments)));
+            assert_eq!(verify_run_names(&action), Ok(([3; 32].into(), arguments)));
         }
-        let good = action_by_hash(&[3; 32], method, b"abc");
+        let good = action_by_hash(&[3; 32].into(), method, b"abc");
         // 31 bytes of data hold no hash; 32 hold one and no argument
         let mut short = good.clone();
         short.rawData.truncate(31);
@@ -223,7 +223,7 @@ mod tests {
         // A sender that is not 0: the root's rule alone asks it
         let mut sent = good.clone();
         sent.sender = AccountNumber::from(7u64);
-        assert_eq!(code_named(&sent), Ok(([3; 32], &b"abc"[..])));
+        assert_eq!(code_named(&sent), Ok(([3; 32].into(), &b"abc"[..])));
         assert_eq!(verify_run_names(&sent), Err(VERIFY_RUN_HAS_SENDER_0));
         // Each fault is named before the next: the service's, the
         // sender's, the data's

@@ -69,7 +69,7 @@ fn verify(chain: &psibase::Chain, id: &[u8; 32], key: &[u8], proof: &[u8]) -> Op
     let trace = chain.run_action(
         RunMode::VERIFY,
         true,
-        psibase::make_verify(id, &claim, proof),
+        psibase::make_verify(&(*id).into(), &claim, proof),
     );
     trace
         .error

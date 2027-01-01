@@ -210,6 +210,7 @@ fn bytes(value: &Value, what: &str) -> anyhow::Result<Vec<u8>> {
 
 fn hash(value: &Value, what: &str) -> anyhow::Result<[u8; 32]> {
     unhex32(text(value, what)?)
+        .map(Into::into)
         .ok_or_else(|| anyhow!("a node's answer has a {what} that is not 32 bytes of hex"))
 }
 
@@ -272,7 +273,7 @@ impl Carrier<'_> {
             let checker = self.to.relay_checker().await?;
             let mut claims: Vec<psibase::Claim> = proofs
                 .iter()
-                .map(|(claim, _)| claim.to_claim(&checker))
+                .map(|(claim, _)| claim.to_claim(&checker.into()))
                 .collect();
             let signs_for = psibase::SignsFor::of_accounts(&[self.account], &[]);
             claims.extend(
@@ -362,15 +363,15 @@ impl Carrier<'_> {
                 ));
                 named = Some(name.event.name);
             }
-            Err(why) => println!("the name of chain {}: {why:#}", hex(&descent.chain)),
+            Err(why) => println!("the name of chain {}: {why:#}", hex(&descent.chain[..])),
         }
         self.post(carried, actions).await?;
         match named {
-            Some(name) => println!("registered chain {} as channel {}; it calls itself {name}", hex(&descent.chain), hex(&channel)),
+            Some(name) => println!("registered chain {} as channel {}; it calls itself {name}", hex(&descent.chain[..]), hex(&channel[..])),
             None => println!(
                 "registered chain {} as channel {}, UNNAMED: no name of that chain can be proven on the channel yet (its branding service emits one when its name is set, and on `publishName`)",
-                hex(&descent.chain),
-                hex(&channel)
+                hex(&descent.chain[..]),
+                hex(&channel[..])
             ),
         }
         Ok(())
@@ -388,7 +389,7 @@ impl Carrier<'_> {
                     "relay",
                     &format!(
                         "voided(chain: \"{}\") {{ seq bodyHash }}",
-                        hex(&record.toChain)
+                        hex(&record.toChain[..])
                     ),
                 )
                 .await?;
@@ -416,7 +417,7 @@ impl Carrier<'_> {
                 &record.fromService.to_string(),
                 &format!(
                     "relayBody(toChain: \"{}\", seq: \"{}\")",
-                    hex(&record.toChain),
+                    hex(&record.toChain[..]),
                     record.seq
                 ),
             )
@@ -449,16 +450,20 @@ impl Carrier<'_> {
             .from
             .query("merkle", "identity { chain irreversible }")
             .await?;
-        let from_chain: ChainId = hash(&identity["identity"]["chain"], "chain id")?;
+        let from_chain: ChainId = hash(&identity["identity"]["chain"], "chain id")?.into();
         let irreversible = identity["identity"]["irreversible"].as_u64().unwrap_or(0) as u32;
         let to_chain: ChainId = hash(
             &self.to.query("relay", "chainId").await?["chainId"],
             "chain id",
-        )?;
+        )?
+        .into();
         let sent: u64 = text(
             &self
                 .from
-                .query("relay", &format!("sent(toChain: \"{}\")", hex(&to_chain)))
+                .query(
+                    "relay",
+                    &format!("sent(toChain: \"{}\")", hex(&to_chain[..])),
+                )
                 .await?["sent"],
             "sent",
         )?
@@ -477,7 +482,7 @@ impl Carrier<'_> {
                 .as_array()
                 .map(|rows| {
                     rows.iter()
-                        .filter(|row| row["chain"] == hex(&from_chain))
+                        .filter(|row| row["chain"] == hex(&from_chain[..]))
                         .cloned()
                         .collect::<Vec<_>>()
                 })
@@ -485,7 +490,7 @@ impl Carrier<'_> {
         };
         if of_chain(&channels).is_empty() {
             if !args.register {
-                bail!("the receiving chain has no channel for chain {}: register it (--register does, with the proof of its producers' descent)", hex(&from_chain));
+                bail!("the receiving chain has no channel for chain {}: register it (--register does, with the proof of its producers' descent)", hex(&from_chain[..]));
             }
             self.register().await?;
             channels = self
@@ -542,7 +547,7 @@ impl Carrier<'_> {
             // chain refuses an accept on any channel but the declared
             // one, and a void where none is declared.)
             let service = record.toService;
-            let asked = self.to.query("relay", &format!("listening(service: \"{service}\", chain: \"{0}\") endorsed(chain: \"{0}\")", hex(&from_chain))).await?;
+            let asked = self.to.query("relay", &format!("listening(service: \"{service}\", chain: \"{0}\") endorsed(chain: \"{0}\")", hex(&from_chain[..]))).await?;
             let named = match &args.channel {
                 Some(named) => {
                     Some(unhex32(named).ok_or_else(|| anyhow!("--channel is 64 hex digits"))?)
@@ -560,15 +565,15 @@ impl Carrier<'_> {
             };
             if !of_chain(&channels)
                 .iter()
-                .any(|row| row["channel"] == hex(&channel))
+                .any(|row| row["channel"] == hex(&channel[..]))
             {
                 bail!(
                     "{} is not a channel of the sending chain on the receiving chain",
-                    hex(&channel)
+                    hex(&channel[..])
                 );
             }
             // WHICH CHANNEL, AND WHY: said once for each service.
-            if !self.said.borrow().contains(&(service, channel)) {
+            if !self.said.borrow().contains(&(service, channel.into())) {
                 let why = if named.is_some() {
                     "named with --channel"
                 } else if declared == Some(channel) {
@@ -578,11 +583,11 @@ impl Carrier<'_> {
                 };
                 println!(
                     "messages for {service} are proven for channel {}: {why}",
-                    hex(&channel)
+                    hex(&channel[..])
                 );
-                self.said.borrow_mut().push((service, channel));
+                self.said.borrow_mut().push((service, channel.into()));
             }
-            let held = self.to.query("relay", &format!("processed(channel: \"{}\", seq: \"{seq}\", expires: \"{}\") {{ processed voided }}", hex(&channel), record.expires)).await?;
+            let held = self.to.query("relay", &format!("processed(channel: \"{}\", seq: \"{seq}\", expires: \"{}\") {{ processed voided }}", hex(&channel[..]), record.expires)).await?;
             if held["processed"]["processed"] == true || held["processed"]["voided"] == true {
                 round.finished.push(seq);
                 continue;
@@ -609,7 +614,7 @@ impl Carrier<'_> {
             // (RECENT-PROOF.md), unless told to wait.
             let changes = of_chain(&channels)
                 .iter()
-                .find(|row| row["channel"] == hex(&channel))
+                .find(|row| row["channel"] == hex(&channel[..]))
                 .and_then(|row| row["changes"].as_u64())
                 .unwrap_or(0);
             let ready = proofs["proven"]
@@ -640,8 +645,8 @@ impl Carrier<'_> {
                         "relay",
                         &format!(
                             "hasCheckpoint(chain: \"{}\", number: {checkpoint}, channel: \"{}\")",
-                            hex(&from_chain),
-                            hex(&channel)
+                            hex(&from_chain[..]),
+                            hex(&channel[..])
                         ),
                     )
                     .await?;
@@ -695,8 +700,8 @@ impl Carrier<'_> {
                         "relay",
                         &format!(
                             "hasBlockRoot(chain: \"{}\", number: {block}, channel: \"{}\")",
-                            hex(&from_chain),
-                            hex(&channel)
+                            hex(&from_chain[..]),
+                            hex(&channel[..])
                         ),
                     )
                     .await?;

@@ -916,3 +916,83 @@ fn a_seq_is_its_digits_in_a_string_through_a_schema() {
         assert!(to_bytes(bad).is_err(), "by schema: {bad}");
     }
 }
+
+/// A hash of 32 bytes (`Checksum256`) through a schema: its 64 hex digits
+/// in a string, in plain JSON and in I-JSON, as typed code writes it. The
+/// same value and text as C++ `leaf_types.cpp` ("Checksum256: its 64 hex
+/// digits through psibase_types()"); the schema is the one the browser
+/// host's `pql.test.ts` holds (`HASHED`).
+#[test]
+fn a_checksum256_is_its_64_hex_digits_through_a_schema() {
+    use psibase::Checksum256;
+    use psio::pssz::dynamic::transcode::JsonTranscoder;
+
+    #[derive(
+        Debug, PartialEq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText,
+    )]
+    struct Hashed {
+        id: Checksum256,
+    }
+    const UPPER: &str = "F0F7FE050C131A21282F363D444B525960676E757C838A91989FA6ADB4BBC2C9";
+    let value = Hashed {
+        id: std::array::from_fn(|i| 0xf0u8.wrapping_add(7 * i as u8)).into(),
+    };
+    let typed = format!(r#"{{"id":"{UPPER}"}}"#);
+    assert_eq!(psio::to_ijson(&value), typed);
+    assert_eq!(psio::to_json(&value), typed);
+
+    let (schema, root) = psio::pssz::schema_ir::schema_for::<Hashed>().unwrap();
+    let handlers = psibase::schema_handlers();
+    let bytes = psio::to_pssz(&value);
+    assert_eq!(
+        bytes.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+        format!("20{}", UPPER.to_ascii_lowercase())
+    );
+    assert_eq!(
+        psio::to_ijson(&schema),
+        r#"{"package":{"name":"","version":"","attributes":[]},"interfaces":[],"worlds":[],"uses":[],"types":[{"name":"Hashed","type":{"value":{"Object":{"members":[{"name":"id","type":{"value":{"Type":{"type":"Checksum256"}}},"attributes":[]}],"attributes":[]}}},"attributes":[]},{"name":"Checksum256","type":{"value":{"Custom":{"type":{"value":{"Custom":{"type":{"value":{"Array":{"type":{"value":{"Type":{"type":"@2"}}},"len":32}}},"id":"hex"}}},"id":"Checksum256"}}},"attributes":[]},{"name":"@2","type":{"value":{"Int":{"bits":8,"isSigned":false}}},"attributes":[]}],"ir_version":1}"#
+    );
+
+    fn both<F: psio::json::JsonFormat>(
+        schema: &psio::pssz::schema_ir::Schema,
+        root: &psio::pssz::schema_ir::AnyType,
+        handlers: &dynamic::CustomHandlers,
+        bytes: &[u8],
+        typed: &str,
+    ) {
+        let written = dynamic::pssz_to_json_with::<F>(schema, root, bytes, handlers)
+            .unwrap()
+            .0;
+        assert_eq!(written, typed);
+        let direct = JsonTranscoder::new::<F>(schema, root, Some(handlers))
+            .unwrap()
+            .to_json(bytes)
+            .unwrap();
+        assert_eq!(direct, typed);
+        let read =
+            |text: &str| dynamic::json_to_pssz_with::<F>(schema, root, text.as_bytes(), handlers);
+        assert_eq!(read(typed).unwrap(), bytes);
+        assert_eq!(read(&typed.to_ascii_lowercase()).unwrap(), bytes);
+        let numbers: Vec<String> = bytes[1..].iter().map(u8::to_string).collect();
+        for bad in [
+            format!(r#"{{"id":"{}"}}"#, &UPPER[2..]),
+            format!(r#"{{"id":"{UPPER}00"}}"#),
+            format!(r#"{{"id":"0x{UPPER}"}}"#),
+            format!(r#"{{"id":"G{}"}}"#, &UPPER[1..]),
+            r#"{"id":""}"#.to_string(),
+            format!(r#"{{"id":[{}]}}"#, numbers.join(",")),
+        ] {
+            assert!(read(&bad).is_err(), "by schema: {bad}");
+        }
+    }
+    both::<psio::Json>(&schema, &root, &handlers, &bytes, &typed);
+    both::<psio::IJson>(&schema, &root, &handlers, &bytes, &typed);
+
+    let numbers: Vec<String> = bytes[1..].iter().map(u8::to_string).collect();
+    assert_eq!(
+        dynamic::pssz_to_json::<psio::Json>(&schema, &root, &bytes)
+            .unwrap()
+            .0,
+        format!(r#"{{"id":[{}]}}"#, numbers.join(","))
+    );
+}

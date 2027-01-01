@@ -317,7 +317,7 @@ fn document() -> J {
                         .map(|s| {
                             J::Obj(vec![
                                 ("codeNum", J::account(s.codeNum)),
-                                ("codeHash", J::hex(&s.codeHash)),
+                                ("codeHash", J::hex(&s.codeHash[..])),
                                 ("vmType", J::Num(s.vmType as u64)),
                                 ("vmVersion", J::Num(s.vmVersion as u64)),
                             ])
@@ -329,7 +329,7 @@ fn document() -> J {
                 "aggregateFinality",
                 consensus
                     .aggregateFinality
-                    .map_or(J::Null, |code| J::hex(&code)),
+                    .map_or(J::Null, |code| J::hex(&code[..])),
             ),
             (
                 "pending",
@@ -338,17 +338,17 @@ fn document() -> J {
             ("hasMembers", J::Bool(has_members)),
             ("consensus", J::hex(&packed)),
             ("jointConsensus", J::hex(&joint_packed)),
-            ("consensusState", J::hex(&state)),
+            ("consensusState", J::hex(&state[..])),
             (
                 "header",
                 J::Obj(vec![
-                    ("previous", J::hex(&header.previous)),
+                    ("previous", J::hex(&header.previous[..])),
                     ("blockNum", J::Num(header.blockNum as u64)),
                     ("producer", J::account(header.producer)),
                     ("term", J::Num(header.term as u64)),
                     ("commitNum", J::Num(header.commitNum as u64)),
                     ("packed", J::hex(&header_packed)),
-                    ("blockId", J::hex(&id)),
+                    ("blockId", J::hex(&id[..])),
                 ]),
             ),
         ]));
@@ -476,7 +476,7 @@ fn consensus_vectors_read() {
         );
         let state = sha256(&joint_packed);
         assert_eq!(
-            hex(&state),
+            hex(&state[..]),
             case["consensusState"].as_str().unwrap(),
             "{}",
             name
@@ -499,7 +499,7 @@ fn consensus_vectors_read() {
             name
         );
         assert_eq!(
-            hex(&block_id(&header)),
+            hex(&block_id(&header)[..]),
             h["blockId"].as_str().unwrap(),
             "{}",
             name

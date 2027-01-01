@@ -55,11 +55,11 @@ impl From<Proof> for WireProof {
         } = proof.deployment;
         Self {
             account,
-            site,
-            code,
+            site: site.into(),
+            code: code.into(),
             vm,
             mask: proof.mask,
-            siblings: proof.siblings,
+            siblings: proof.siblings.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -69,12 +69,12 @@ impl WireProof {
         Proof {
             deployment: Deployment {
                 account: self.account,
-                site: self.site,
-                code: self.code,
+                site: self.site.into(),
+                code: self.code.into(),
                 vm: self.vm,
             },
             mask: self.mask,
-            siblings: self.siblings,
+            siblings: self.siblings.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -97,16 +97,16 @@ mod tests {
         assert_eq!(exact_pssz::<Envelope>(&summary).unwrap(), receipt);
         let leaf = Deployment {
             account: 9,
-            site: [3; 32],
-            code: [4; 32],
+            site: [3; 32].into(),
+            code: [4; 32].into(),
             vm: [1, 2],
         };
         let sibling = [5; 32];
-        let root = branch(3, &sibling, &leaf.leaf());
+        let root = branch(3, &sibling.into(), &leaf.leaf());
         let proof = Proof {
             deployment: leaf,
             mask: 8,
-            siblings: vec![sibling],
+            siblings: vec![sibling.into()],
         };
         receipt.proof = Some(proof.clone().into());
         let bytes = to_pssz(&receipt);

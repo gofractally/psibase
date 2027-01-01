@@ -1565,8 +1565,8 @@ mod tests {
             ReplayMode::Sequenced
         );
         // The id a key's claim names does not change who confirms
-        assert!(token.checked_by([7; 32]).key().confirmed_by_device());
-        assert!(!file.checked_by([7; 32]).key().confirmed_by_device());
+        assert!(token.checked_by([7; 32].into()).key().confirmed_by_device());
+        assert!(!file.checked_by([7; 32].into()).key().confirmed_by_device());
     }
 
     use super::*;

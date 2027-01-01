@@ -358,4 +358,58 @@ describe("the cookie jar: it reads what a script writes as a browser reads it, a
         expect(() => (document.cookie = `__Host-VE-alice=; ${WRITE}; Max-Age=0`)).toThrow(JAR_THREW);
         expect(document.cookie).toBe("__Host-VE-alice=2");
     });
+
+    it("A TEST IS TOLD AS A DOCUMENT IS ABOUT TO READ ITS COOKIES, and what another document writes then is what that read finds; a write tells it nothing, nor does a document the jar is not shown to, nor the test's own looks", () => {
+        const jar = fakeJar();
+        const [document, other, blind] = [jar.document(), jar.document(), jar.document(true)];
+        document.cookie = `__Host-VE-alice=2; ${WRITE}; Max-Age=34560000`;
+        let told = 0;
+        jar.reads = () => {
+            ++told;
+            jar.reads = undefined;
+            other.cookie = `__Host-VE-alice=3; ${WRITE}; Max-Age=34560000`;
+        };
+        document.cookie = `__Host-VE-bob=4; ${WRITE}; Max-Age=34560000`;
+        expect([blind.cookie, jar.value("__Host-VE-alice"), jar.names().length, told]).toEqual(["", "2", 2, 0]);
+        expect([document.cookie, told]).toEqual(["__Host-VE-alice=3; __Host-VE-bob=4", 1]);
+    });
+
+    it("A TEST IS TOLD AS A DOCUMENT IS ABOUT TO WRITE A COOKIE, and what another document writes then is what that write lands on: of two writes of one cookie the later is this document's, and a cookie of another name is there beside it", () => {
+        const jar = fakeJar();
+        const [document, other] = [jar.document(), jar.document()];
+        jar.writes = () => {
+            jar.writes = undefined;
+            other.cookie = `__Host-VE-alice=3; ${WRITE}; Max-Age=34560000`;
+            other.cookie = `__Host-VE-bob=4; ${WRITE}; Max-Age=34560000`;
+        };
+        document.cookie = `__Host-VE-alice=2; ${WRITE}; Max-Age=34560000`;
+        expect(document.cookie).toBe("__Host-VE-alice=2; __Host-VE-bob=4");
+    });
+
+    it("IT IS TOLD OF EVERY WRITE OF SUCH A DOCUMENT, a removal among them, and whatever the browser then does with the write; a read tells it nothing, nor does a document the jar is not shown to, nor the test's own hands", () => {
+        const jar = fakeJar();
+        const [document, blind] = [jar.document(), jar.document(true)];
+        const told: string[] = [];
+        let doing = "";
+        jar.writes = () => void told.push(doing);
+        const does = (what: string, act: () => unknown) => {
+            doing = what;
+            try {
+                act();
+            } catch {
+                // A write the browser refused with an error: the jar's own case above holds that it does.
+            }
+        };
+        does("a write", () => (document.cookie = `__Host-VE-alice=2; ${WRITE}; Max-Age=34560000`));
+        does("a read", () => document.cookie);
+        does("a write of a document the jar is not shown to", () => (blind.cookie = `__Host-VE-bob=4; ${WRITE}; Max-Age=34560000`));
+        does("a write of the test's own hand", () => jar.rewrite("__Host-VE-alice", "3"));
+        does("a removal of the test's own hand", () => jar.remove("__Host-VE-alice"));
+        does("a removal", () => (document.cookie = `__Host-VE-alice=; ${WRITE}; Max-Age=0`));
+        jar.refuses = "writes";
+        does("a write the browser keeps nothing of", () => (document.cookie = `__Host-VE-alice=5; ${WRITE}; Max-Age=34560000`));
+        jar.refuses = "throws";
+        does("a write the browser refuses with an error", () => (document.cookie = `__Host-VE-alice=6; ${WRITE}; Max-Age=34560000`));
+        expect(told).toEqual(["a write", "a removal", "a write the browser keeps nothing of", "a write the browser refuses with an error"]);
+    });
 });

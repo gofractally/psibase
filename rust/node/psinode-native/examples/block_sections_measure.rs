@@ -209,7 +209,8 @@ fn main() {
                 .unwrap()
         };
         let mut root = [0u8; 32];
-        t.merkle = fastest(&mut || root = merkle_root(std::hint::black_box(&before.transactions)));
+        t.merkle =
+            fastest(&mut || root = merkle_root(std::hint::black_box(&before.transactions)).into());
         assert_eq!(
             root,
             before.header.trxMerkleRootWas(),
@@ -225,11 +226,11 @@ fn main() {
             }
         });
         let mut trx_hash = [0u8; 32];
-        t.close = fastest(&mut || trx_hash = std::hint::black_box(&hashes).trx_hash());
-        assert_eq!(psibase::trx_hash(&block), Some(trx_hash));
+        t.close = fastest(&mut || trx_hash = std::hint::black_box(&hashes).trx_hash().into());
+        assert_eq!(psibase::trx_hash(&block), Some(trx_hash).map(Into::into));
         // What a node does when a block arrives (R7): the body held to
         // the header, in one pass over the sections.
-        block.header.trxHash = trx_hash;
+        block.header.trxHash = trx_hash.into();
         t.arrival =
             fastest(&mut || assert!(psibase::body_matches_header(std::hint::black_box(&block))));
         // The block log's row (section 11): its size with and without the

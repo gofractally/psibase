@@ -1,0 +1,39 @@
+{
+ "about": "gofractally/psibase#3695: what the transact query service (r-transact, at transact's host) answers at POST /pql for the read of who bills, the field billingService alone. A reader is held to these bytes, not to its own reading. Bytes are lower-case hex.",
+ "rule": [
+  "`query` is the GraphQL text exactly as it is sent; `request` is what it compiles to against the schema the service publishes at GET /pql-schema (packages/system/Transact/schema.bin), as it is POSTed; `answer` is the whole body of the reply",
+  "`billing` is the service Transact names when the text is asked. Where a case has no `billing`, Transact names none and the field is null. The service named is the account biller of the test chain, named by the account transact with setBillingService",
+  "the two texts, with and without the word query, compile to the same request bytes",
+  "`request` and `answer` are written by a run of packages/system/Transact/test/Transact-test.cpp with PSIO_WRITE_FIXTURES=1, never by hand"
+ ],
+ "cases": [
+  {
+   "name": "nobody named, with the word query",
+   "query": "query { billingService }",
+   "billing": null,
+   "request": "45b2ce2321d5ddb870010000010000000100",
+   "answer": "000100000000"
+  },
+  {
+   "name": "nobody named, without the word query",
+   "query": "{ billingService }",
+   "billing": null,
+   "request": "45b2ce2321d5ddb870010000010000000100",
+   "answer": "000100000000"
+  },
+  {
+   "name": "biller named, with the word query",
+   "query": "query { billingService }",
+   "billing": "biller",
+   "request": "45b2ce2321d5ddb870010000010000000100",
+   "answer": "000a000000010100000000a028385d"
+  },
+  {
+   "name": "biller named, without the word query",
+   "query": "{ billingService }",
+   "billing": "biller",
+   "request": "45b2ce2321d5ddb870010000010000000100",
+   "answer": "000a000000010100000000a028385d"
+  }
+ ]
+}

@@ -126,7 +126,7 @@ fn claimed(set_record: &[u8]) -> Vec<([u8; 32], Vec<u8>)> {
     packed
         .iter()
         .filter_map(|member| member.key.as_ref())
-        .map(|claim| (claim.verifier, claim.rawData.clone()))
+        .map(|claim| (claim.verifier.into(), claim.rawData.clone()))
         .collect()
 }
 
@@ -152,8 +152,8 @@ fn a_new_key_is_given_the_hash_of_the_code_its_types_checker_account_holds_now()
     assert_eq!(members[1].checker, R1_NOW);
     assert_eq!(members[2].checker, K1_NOW);
     // The library's function, and no other rule: the same hashes.
-    assert_eq!(checkers.for_key(&p256()), Ok(R1_NOW));
-    assert_eq!(checkers.for_key(&k1()), Ok(K1_NOW));
+    assert_eq!(checkers.for_key(&p256()), Ok(R1_NOW.into()));
+    assert_eq!(checkers.for_key(&k1()), Ok(K1_NOW.into()));
     assert!(!members.iter().any(is_new_key));
     let sent = set_record_args("acme-llc", &members, 1, 1, false, 86_400).unwrap();
     assert_eq!(claimed(&sent), [(R1_NOW, p256()), (K1_NOW, k1())]);

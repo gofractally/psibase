@@ -35,6 +35,7 @@ task even if your tool does not load skills automatically.
 - App package tests: `cargo psibase test` in the package.
 - Rust formatting: `tools/check-rustfmt.sh` checks; `tools/check-rustfmt.sh --write` formats, before a commit.
 - Consensus twins: `tools/check-consensus-twins.py <base>..<tip>`.
+- Direct GraphQL use: `python3 -I tools/check-direct-graphql.py .`; the rule and the list it holds to are in [its README](tools/direct-graphql/README.md).
 - JavaScript and TypeScript use yarn. Root `package.json` has `yarn build:all` (every workspace) and `yarn build:pkg <name>` (one app's UI). A page's `yarn build` alone does not generate its prepared queries; the CMake build does, and outside it `ninja <Page>_js` in the build directory. See [Prepared queries](doc/src/development/front-ends/README.md#prepared-queries).
 
 ## Hard rules

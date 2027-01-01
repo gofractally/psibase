@@ -348,7 +348,7 @@ fn hashing_module(wrong: bool, requests: &[(u64, u32, &str)], accepts: bool) -> 
         false => ("", ""),
     };
     let pattern = sha256_pattern(1100);
-    let mut abc: [u8; 32] = psibase::sha256(b"abc");
+    let mut abc: [u8; 32] = psibase::sha256(b"abc").into();
     if wrong {
         abc[31] ^= 1;
     }

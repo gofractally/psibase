@@ -2886,7 +2886,7 @@ mod code_entries_tests {
     }
 
     fn hash(byte: u8) -> Checksum256 {
-        [byte; 32]
+        [byte; 32].into()
     }
 
     fn row(account: AccountNumber, entries: &[(u8, u8)]) -> CodeEntriesRow {
@@ -3278,7 +3278,7 @@ mod code_entries_tests {
         for entry in &row.entries {
             list.push(34);
             list.push(entry.kind);
-            list.extend_from_slice(&entry.hash);
+            list.extend_from_slice(&entry.hash[..]);
             list.push(34);
             list.push(7);
         }

@@ -1113,7 +1113,7 @@ impl ApiHandler for Files {
                 return Err(Error::new("these bytes are not the file that was hashed: the file changed, or the wrong part was given"));
             }
             put.push(ipfs::ChunkIn {
-                hash: chunks.hash(at),
+                hash: chunks.hash(at).into(),
                 data: rest[..size].to_vec(),
             });
             rest = &rest[size..];

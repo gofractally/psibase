@@ -24,7 +24,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::Duration;
 
-const GENESIS: Checksum256 = [0u8; 32];
+const GENESIS: Checksum256 = Checksum256([0u8; 32]);
 
 #[derive(Default)]
 struct Script {

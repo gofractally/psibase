@@ -113,7 +113,7 @@ pub fn delta_frame(
     let mut frame = Vec::with_capacity(49 + header.len() + delta.len());
     frame.push(FRAME_DELTA);
     frame.extend_from_slice(&block_num.to_le_bytes());
-    frame.extend_from_slice(&reference.id);
+    frame.extend_from_slice(&reference.id[..]);
     frame.extend_from_slice(&reference.size.to_le_bytes());
     frame.extend_from_slice(&(header.len() as u32).to_le_bytes());
     frame.extend_from_slice(&header);
@@ -571,7 +571,7 @@ fn send_set(
     let block = set_directory(&schedule.entries);
     let mut frame = vec![FRAME_SET];
     frame.extend_from_slice(&checkpoint.to_le_bytes());
-    frame.extend_from_slice(&set_id(&block));
+    frame.extend_from_slice(&set_id(&block)[..]);
     frame.extend_from_slice(&(block.len() as u32).to_le_bytes());
     frame.extend_from_slice(&block);
     frame.extend_from_slice(schedule.to_text().as_bytes());

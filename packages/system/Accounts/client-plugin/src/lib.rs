@@ -886,7 +886,7 @@ fn set_entry_action(
     let data = psio::to_pssz(&setEntry {
         account,
         kind: entry_kind,
-        hash,
+        hash: hash.into(),
     });
     (
         const { MethodNumber::constant(<setEntry as psio::interface::Method>::NAME) },

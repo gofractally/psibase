@@ -2315,7 +2315,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
             headTime: TimePointSec::from_ticks(1_800_000_000),
             refBlockIndex: 3,
             refBlockNum: 387,
-            refBlockId: id,
+            refBlockId: id.into(),
             isFinal: true,
             claimGasLimit: psibase::claim_gas::DEFAULT_LIMIT,
             claimGasSetup: psibase::claim_gas::DEFAULT_SETUP,
@@ -3264,7 +3264,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
             [(
                 crate::vaultd::SignFor {
                     ref_block_index: 0,
-                    block_id: [0; 32],
+                    block_id: [0; 32].into(),
                     pair: psibase::claim_gas::Pair {
                         limit: 9_000_000_000,
                         setup: 70_000
@@ -3523,7 +3523,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
             let keys = match record.is_null() {
                 true => vec![(
                     r1(0x11),
-                    hex(&hash(R1_HOLDS)),
+                    hex(&hash(R1_HOLDS)[..]),
                     format!("the claim's checker for {account}: no record holds this key"),
                 )],
                 false => {
@@ -3542,7 +3542,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
                         .claim_checker(&key)
                         .map(|(checker, from)| {
                             (
-                                hex(&bytes_of(&checker.claim(key.clone()))),
+                                hex(&bytes_of(&checker.claim(key.clone()))[..]),
                                 from.to_string(),
                             )
                         })

@@ -17,7 +17,7 @@ fn hashes(n: u64) -> Vec<Checksum256> {
 fn header_with(root: Checksum256, number: u32) -> BlockHeader {
     BlockHeader {
         blockNum: number,
-        previous: [7; 32],
+        previous: [7; 32].into(),
         producer: account!("prod"),
         eventMerkleRoot: root,
         ..Default::default()
@@ -28,7 +28,7 @@ fn receipt_of(n: u64, index: usize, block: u32) -> Receipt {
     let all = hashes(n);
     let header = header_with(root(&all), block);
     Receipt::new(
-        &[9; 32],
+        &[9; 32].into(),
         &psio::to_pssz(&header),
         &leaf(index as u64 + 1),
         index as u32,
@@ -68,7 +68,7 @@ fn the_worked_example() {
         "1000000000000000f46aa61f100000001600000070726f76656e010203"
     );
     assert_eq!(
-        hex(&leaf_hash(&example)),
+        hex(&leaf_hash(&example)[..]),
         "dd3f9641a068e8cfbc78f253e6b8a8df4be33881701adc63a964885720144eb4"
     );
     let mut preimage = vec![0u8];
@@ -85,8 +85,8 @@ fn a_leaf_and_a_node_cannot_be_taken_for_each_other() {
     assert_eq!(leaf_hash(&l), sha256(&preimage));
     let (a, b) = (leaf_hash(&leaf(1)), leaf_hash(&leaf(2)));
     let mut node = vec![1u8];
-    node.extend_from_slice(&a);
-    node.extend_from_slice(&b);
+    node.extend_from_slice(&a[..]);
+    node.extend_from_slice(&b[..]);
     assert_eq!(root(&[a, b]), sha256(&node));
     // A node without a sibling goes up as it is: three leaves are not
     // four with the last one twice.
@@ -113,7 +113,7 @@ fn every_path_gives_the_root() {
         assert_eq!(path(&all, n as usize), None);
         assert_eq!(root_from_path(all[0], n, n, &[]), None);
     }
-    assert_eq!(root_from_path([1; 32], 0, 0, &[]), None);
+    assert_eq!(root_from_path([1; 32].into(), 0, 0, &[]), None);
 }
 
 #[test]
@@ -181,7 +181,7 @@ fn a_tampered_receipt_does_not_verify() {
     );
     // A header edited to carry the root of this path has another id.
     let forged = Receipt::new(
-        &[9; 32],
+        &[9; 32].into(),
         &psio::to_pssz(&header_with(root(&hashes(5)), 13)),
         &leaf(3),
         2,
@@ -245,9 +245,9 @@ fn the_published_vectors_are_these() {
             "count": n,
             "leaves": (1..=n).map(|id| { let l = leaf(id); serde_json::json!({
                 "emitter": l.emitter.to_string(), "key": hex(&l.key), "value": hex(&l.value),
-                "packed": hex(&psio::to_pssz(&l)), "hash": hex(&leaf_hash(&l)) }) }).collect::<Vec<_>>(),
-            "root": hex(&root(&all)),
-            "paths": (0..n as usize).map(|i| path(&all, i).unwrap().iter().map(|h| hex(h)).collect::<Vec<_>>()).collect::<Vec<_>>(),
+                "packed": hex(&psio::to_pssz(&l)), "hash": hex(&leaf_hash(&l)[..]) }) }).collect::<Vec<_>>(),
+            "root": hex(&root(&all)[..]),
+            "paths": (0..n as usize).map(|i| path(&all, i).unwrap().iter().map(|h| hex(&h[..])).collect::<Vec<_>>()).collect::<Vec<_>>(),
         }));
     }
     let good = receipt_of(5, 2, 12);
@@ -301,7 +301,7 @@ fn a_receipt_holds_the_bytes_a_block_id_is_the_hash_of() {
     for case in cases {
         let name = case["name"].as_str().unwrap();
         let header = unhex(case["header"].as_str().unwrap()).unwrap();
-        let receipt = Receipt::new(&[9; 32], &header, &leaf(1), 0, 1, &[]).unwrap();
+        let receipt = Receipt::new(&[9; 32].into(), &header, &leaf(1), 0, 1, &[]).unwrap();
         assert_eq!(
             receipt.block.header,
             case["hashed"].as_str().unwrap(),
@@ -332,7 +332,7 @@ fn a_receipt_holds_the_bytes_a_block_id_is_the_hash_of() {
         }
     }
     assert!(
-        Receipt::new(&[9; 32], &[1, 2, 3], &leaf(1), 0, 1, &[]).is_err(),
+        Receipt::new(&[9; 32].into(), &[1, 2, 3], &leaf(1), 0, 1, &[]).is_err(),
         "bytes that are not a header"
     );
 }
