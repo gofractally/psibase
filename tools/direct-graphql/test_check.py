@@ -218,16 +218,14 @@ class Check(unittest.TestCase):
         self.assertIn(TOTAL, self.holds())
 
     def test_a_build_folder_inside_the_tree_is_not_entered(self):
+        # (A plugin is known by its folder's name wherever it lies, so a copy in a build folder would be read.)
+        copy = "made/packages/user/Shop/plugin/src/lib.rs"
         self.put("made/CMakeCache.txt", "CMAKE_BUILD_TYPE:STRING=Release\n")
-        self.put("made/packages/user/Shop/ui/src/main.ts", PAGE_TEXT)
+        self.put(copy, PLUGIN_TEXT)
         self.assertIn(TOTAL, self.holds())
+        # The same folder without the file that marks it: its sources are read as any are.
         os.remove(os.path.join(self.tree, "made", "CMakeCache.txt"))
-        self.broken("made/packages/user/Shop/ui/src/main.ts is on the list", more=["--known", self.also("made/packages/user/Shop/ui/src/main.ts 1\n")])
-
-    def also(self, lines):
-        file = os.path.join(self.folder, "longer.txt")
-        self.listed(KNOWN + lines, file)
-        return file
+        self.broken("1 thing(s) break", copy + " is not on the list and holds 2: a file that is not listed has none")
 
     def test_a_string_that_is_not_the_address_of_a_request_is_not_counted(self):
         self.put("packages/user/Shop/ui/src/kinds.ts", (
