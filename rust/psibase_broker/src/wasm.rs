@@ -551,11 +551,6 @@ impl State {
                 LiveOut::End(None) => ("ok".to_string(), "null".to_string(), None),
                 LiveOut::End(Some(why)) => (ERROR.to_string(), quoted(&why), None),
             };
-            // (A query that is over: what was said of its request when it
-            // was entered is forgotten with it.)
-            if let Some(id) = message.in_reply_to.filter(|_| live.is_none()) {
-                self.broker.forget_only_reads(id);
-            }
             return OutsideOut {
                 to: message.to,
                 from: message.from,
@@ -575,7 +570,6 @@ impl State {
                     self.calls.get(&id).cloned()
                 } else {
                     self.broker.forget_shown(id);
-                    self.broker.forget_only_reads(id);
                     self.calls.remove(&id)
                 };
                 let with_bytes = if message.method == NEXT {
@@ -974,9 +968,9 @@ pub unsafe extern "C" fn call_beside(
 /// A CALL THAT ONLY READS: `call` by the view of `app` (with a `marker`
 /// that is not the empty text: `call_beside`, with the byte values given
 /// by `beside`), and the host's word that nobody pressed anything to have
-/// it made. The request's root is marked before anything under it is
-/// carried (`Broker::only_reads_for`), so the whole chain is held to the
-/// one table (`crate::show::refused`), whichever plugin calls. Which calls
+/// it made. That word is said with the request itself
+/// (`Broker::request_as_reads`), so the whole chain is held to the one
+/// table (`crate::show::refused`), whichever plugin calls. Which calls
 /// are in the chain is the broker's own record: what a module sends while
 /// it is entered for a request of the chain, or for the one answer to a
 /// call it sent there, unless it names another open request of its own;
@@ -1052,23 +1046,15 @@ pub unsafe extern "C" fn cancel(app: *const u8, app_len: usize, request: u64, no
     let app = text(app, app_len);
     with(|state| {
         state.broker.set_now(now);
-        // (What was said of a request when it was entered is forgotten
-        // only for a request of this view's own: another app's request
-        // is not over because this view names its number.)
+        // (That a request only reads is the request's own record's in the
+        // broker, which ends it only for the view that made it: another
+        // app's request is not over because this view names its number.)
         let stopped = state.live.stop(&mut state.broker, &app, request);
-        let own = stopped
-            || state
-                .calls
-                .get(&request)
-                .is_some_and(|(owner, _)| *owner == app);
         if !stopped && !state.live.has(request) {
             state.broker.cancel_as(&view_address(&app), request);
             state.calls.remove(&request);
             state.beside.remove(&request);
             state.broker.forget_shown(request);
-        }
-        if own {
-            state.broker.forget_only_reads(request);
         }
         state.settle(now, Outcome::default())
     })
@@ -1137,7 +1123,10 @@ fn live_query(app: String, query: &[u8], under: Under, now: u64) -> u64 {
     with(|state| {
         state.broker.set_now(now);
         let opened = match under {
-            Under::Nothing | Under::Reads => state.live.open(&mut state.broker, &app, query),
+            Under::Nothing => state.live.open(&mut state.broker, &app, query),
+            Under::Reads => state
+                .live
+                .open_reads(&mut state.broker, &app, query, OnlyReads::Dock),
             Under::Ticket(ticket) => {
                 state
                     .live
@@ -1149,20 +1138,13 @@ fn live_query(app: String, query: &[u8], under: Under, now: u64) -> u64 {
                 error: Some(error),
                 ..Outcome::default()
             }),
-            Ok(request) => {
-                // (Before anything is carried: what a module sends is
-                // carried in `settle`.)
-                if matches!(under, Under::Reads) {
-                    state.broker.only_reads_for(request, OnlyReads::Dock);
-                }
-                state.settle(
-                    now,
-                    Outcome {
-                        request,
-                        ..Outcome::default()
-                    },
-                )
-            }
+            Ok(request) => state.settle(
+                now,
+                Outcome {
+                    request,
+                    ..Outcome::default()
+                },
+            ),
         }
     })
 }
@@ -1256,18 +1238,16 @@ fn request(
                 // As the app's own view: it reaches its own app's plugin only.
                 let view = view_address(&app);
                 let request = match under {
-                    Under::Nothing | Under::Reads => {
-                        state.broker.request_as(&view, &app, &method, body)
+                    Under::Nothing => state.broker.request_as(&view, &app, &method, body),
+                    Under::Reads => {
+                        state
+                            .broker
+                            .request_as_reads(&view, &app, &method, body, OnlyReads::Dock)
                     }
                     Under::Ticket(ticket) => state
                         .broker
                         .request_as_for_ticket(&view, &app, &method, body, ticket),
                 };
-                // (Before anything is carried: what a module sends is
-                // carried in `settle`.)
-                if matches!(under, Under::Reads) {
-                    state.broker.only_reads_for(request, OnlyReads::Dock);
-                }
                 if shown {
                     state.broker.show_others_for(request);
                 }

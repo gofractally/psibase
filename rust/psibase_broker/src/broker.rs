@@ -696,22 +696,40 @@ impl LoadWait {
     }
 }
 
+/// A CHAIN ONLY READS: why, and the ticket of the stored action it shows
+/// where it is a call that shows one. Said of a view's request when it is
+/// entered ([`Broker::request_as_reads`],
+/// [`Broker::request_as_for_ticket`]) and kept in that request's own
+/// record ([`Pending::reads`]): it is over with the request, and nothing
+/// of it is kept anywhere else.
+#[derive(Debug, Clone, Copy)]
+struct Reads {
+    mark: crate::show::OnlyReads,
+    ticket: Option<u64>,
+}
+
 /// WHAT THE BROKER ENTERED A MODULE FOR: one entry is one delivery, and
 /// each envelope the module sends in it is kept with this. So which
 /// request a call is held by ([`Pending::within`]) is the broker's own
 /// record wherever the module names no open request of its own.
+///
+/// A view's request comes from outside every module: it is routed with
+/// an entry of no request, which says what its chain is held to where
+/// the host said so with the request.
 #[derive(Debug, Clone, Copy, Default)]
 struct Entry {
     /// The request the entry was made for: the one it delivered, or the
     /// one that the call it answers is held by. None: it was made for no
     /// request (a notification, an item of a stream, the first message).
     request: Option<u64>,
-    /// The view's request at the root of that request's chain AS IT WAS
-    /// WHEN THE ENTRY WAS MADE (0: none). A module may answer the request
-    /// first and send more in the same entry (the plugin library runs a
-    /// task of the module's own after the reply): the request is over when
-    /// the rest is routed, and the rest is held by this all the same.
-    root: u64,
+    /// What the chain of that request is held to, BY VALUE, AS IT WAS
+    /// WHEN THE ENTRY WAS MADE (None: nothing). An envelope sent in the
+    /// entry is held to it whenever it is routed. A module may answer the
+    /// request first and send more in the same entry (the plugin library
+    /// runs a task of the module's own after the reply): the request and
+    /// its record are over when the rest is routed, and the rest is held
+    /// to this all the same.
+    reads: Option<Reads>,
 }
 
 /// A loaded module: one envelope in, the envelopes it sent out.
@@ -781,13 +799,19 @@ struct Pending {
     deadline: u64,
     /// The request the requester was serving when it made this one.
     parent: Option<u64>,
-    /// The request this one is HELD BY ([`Broker::only_reads_for`]):
+    /// The request this one is HELD BY ([`Broker::request_as_reads`]):
     /// `parent` where the requester named one, otherwise the request the
     /// broker had entered the requester for when it sent this one
     /// ([`Entry`]). WHO ASKED is `parent` alone: this decides only under
     /// which chain's rule the request, and what is sent at its one answer,
     /// is looked up.
     within: Option<u64>,
+    /// A VIEW'S REQUEST THAT WAS ENTERED AS ONE WHOSE CHAIN ONLY READS:
+    /// why, and its ticket where it shows a stored action. None for every
+    /// other request: what a request further down is held to is read from
+    /// the view's request it is held by ([`Broker::reads_of`]). It is
+    /// this record's own, so it is over where the record goes.
+    reads: Option<Reads>,
     /// A request to a plugin as it was delivered (method and arguments),
     /// kept so that it can be delivered once more after a decision.
     call: Option<(String, Vec<u8>)>,
@@ -1032,17 +1056,11 @@ pub struct Broker {
     presents_own_only: bool,
     /// The views' requests for which another app's view IS shown ([`Broker::show_others_for`]).
     shown_roots: std::collections::HashSet<u64>,
-    /// The views' requests under which a chain only reads, each with why
-    /// ([`Broker::only_reads_for`]).
-    only_reads: HashMap<u64, crate::show::OnlyReads>,
     /// The tickets of the stored actions that are shown, and of the shows
     /// the host was handed and has not answered ([`Broker::show_taken`]).
     tickets: crate::show::Tickets,
     /// The shows that wait for a plugin the host was asked to add.
     show_waits: Vec<ShowWait>,
-    /// The calls that show a stored action: each one's ticket, by the
-    /// view's request at its root ([`Broker::request_as_for_ticket`]).
-    showing: HashMap<u64, u64>,
     /// For an app, the verify services its plugin may name in evidence:
     /// the HOST's word ([`Broker::set_allowed_verifiers`]). No entry: none.
     /// Accounts are held by NUMBER, and a piece's is compared as one.
@@ -1102,10 +1120,8 @@ impl Broker {
             load_parked: Vec::new(),
             presents_own_only: false,
             shown_roots: std::collections::HashSet::new(),
-            only_reads: HashMap::new(),
             tickets: crate::show::Tickets::default(),
             show_waits: Vec::new(),
-            showing: HashMap::new(),
             allowed_verifiers: HashMap::new(),
             host_lists_verifiers: false,
             verifier_parked: Vec::new(),
@@ -1520,29 +1536,38 @@ impl Broker {
         self.shown_roots.remove(&root);
     }
 
-    /// THE CHAIN UNDER THE REQUEST `root` ONLY READS (a view's request, as
-    /// [`Broker::request_as`] returned it), and `mark` says why. Every host
-    /// call a module makes in that chain is held to the one table of
-    /// [`crate::show::refused`] before any host is handed it, whichever
-    /// plugin makes it: one the table names is refused to the module in
-    /// the mark's words, after the call's name. WHICH CALLS ARE IN THE
-    /// CHAIN is the broker's own record: what a module sends while it is
-    /// entered for a request of the chain, or for the one answer to a call
-    /// it sent there, unless it names another open request of its own. NOT
-    /// IN IT: what a plugin does at a later entry with what it kept. Said
-    /// by the host for a request before the request is carried, and for as
-    /// long as the request is open; forgotten with
-    /// [`Broker::forget_only_reads`].
-    pub fn only_reads_for(&mut self, root: u64, mark: crate::show::OnlyReads) {
-        self.only_reads.insert(root, mark);
-    }
-
-    /// The request `root` is over: its mark is forgotten, and with it the
-    /// ticket of a call that showed a stored action
-    /// ([`Broker::request_as_for_ticket`]).
-    pub fn forget_only_reads(&mut self, root: u64) {
-        self.only_reads.remove(&root);
-        self.showing.remove(&root);
+    /// [`Broker::request_as`], FOR A REQUEST WHOSE CHAIN ONLY READS, and
+    /// `mark` says why. Every host call a module makes in that chain is
+    /// held to the one table of [`crate::show::refused`] before any host
+    /// is handed it, whichever plugin makes it: one the table names is
+    /// refused to the module in the mark's words, after the call's name.
+    /// WHICH CALLS ARE IN THE CHAIN is the broker's own record: what a
+    /// module sends while it is entered for a request of the chain, or for
+    /// the one answer to a call it sent there, unless it names another
+    /// open request of its own. NOT IN IT: what a plugin does at a later
+    /// entry with what it kept.
+    ///
+    /// SAID WITH THE REQUEST, not after it: the request is delivered here,
+    /// and the entry made for that delivery carries what the chain is held
+    /// to ([`Entry::reads`]). The mark is the request's own record's, for
+    /// as long as the request is open, and is over with it: the host says
+    /// nothing when the request ends, and nothing is kept for one that is
+    /// over.
+    pub fn request_as_reads(
+        &mut self,
+        from: &str,
+        to: &str,
+        method: &str,
+        body: Vec<u8>,
+        mark: crate::show::OnlyReads,
+    ) -> u64 {
+        let sent = Envelope {
+            to: to.to_string(),
+            method: method.to_string(),
+            body,
+            ..Envelope::default()
+        };
+        self.request_under(from, sent, Some(Reads { mark, ticket: None }))
     }
 
     /// A PLUGIN ASKS THE HOST TO SHOW STORED ACTIONS ([`SHOW`]).
@@ -1733,8 +1758,9 @@ impl Broker {
     ///
     /// THE CHAIN UNDER IT ONLY READS ([`crate::show::OnlyReads::Show`]),
     /// and in it the app's plugin is answered the stored action
-    /// ([`SHOWN`]). When the request is over the host says so, as for
-    /// every request it marked ([`Broker::forget_only_reads`]).
+    /// ([`SHOWN`]). The mark and the ticket are the request's own
+    /// record's, as for every request that only reads
+    /// ([`Broker::request_as_reads`]): over with the request.
     pub fn request_as_for_ticket(
         &mut self,
         from: &str,
@@ -1767,12 +1793,17 @@ impl Broker {
             );
             return asked.request;
         }
-        // (Nothing a module sends is carried before the next pass: the
-        // root is marked before any call is made under it.)
-        let root = self.request_as(from, to, method, body);
-        self.showing.insert(root, ticket);
-        self.only_reads.insert(root, crate::show::OnlyReads::Show);
-        root
+        let sent = Envelope {
+            to: to.to_string(),
+            method: method.to_string(),
+            body,
+            ..Envelope::default()
+        };
+        let reads = Reads {
+            mark: crate::show::OnlyReads::Show,
+            ticket: Some(ticket),
+        };
+        self.request_under(from, sent, Some(reads))
     }
 
     /// A PLUGIN ASKS WHICH STORED ACTION IT IS TO SHOW ([`SHOWN`]).
@@ -1782,16 +1813,23 @@ impl Broker {
     /// stored action, packed as the plugin library unpacks it. Anywhere
     /// else it is refused in one sentence. No host is handed the call,
     /// and one sent as a notification is answered nothing.
-    fn shown_call(&mut self, call: HostCall) {
+    ///
+    /// WHICH CALL IT IS ASKED IN goes by who asked, as the root a host is
+    /// handed does ([`Broker::root_of`]): `serving` is the request the
+    /// plugin named as the one it serves. A `shown` that names none is
+    /// asked in no call.
+    fn shown_call(&mut self, call: HostCall, serving: Option<u64>) {
         if call.notification {
             self.counters.refused += 1;
             return;
         }
         let asker = self.number_of(&call.from);
-        let stored = Some(call.root)
-            .filter(|root| *root != 0 && call.kind == Kind::Plugin)
-            .and_then(|root| self.showing.get(&root))
-            .and_then(|ticket| self.tickets.get(*ticket))
+        let stored = self
+            .top_of(serving, |open| open.parent)
+            .filter(|_| call.kind == Kind::Plugin)
+            .and_then(|top| top.reads)
+            .and_then(|reads| reads.ticket)
+            .and_then(|ticket| self.tickets.get(ticket))
             .filter(|(app, _)| asker == Some(*app))
             .map(|(_, stored)| psio::to_pssz(stored));
         match stored {
@@ -2272,6 +2310,13 @@ impl Broker {
     /// a member the library adds to an envelope does not compile here
     /// until this function says which side writes it.
     pub fn request_as_sent(&mut self, from: &str, sent: Envelope) -> u64 {
+        self.request_under(from, sent, None)
+    }
+
+    /// [`Broker::request_as_sent`], with what the request's chain is held
+    /// to where it only reads (`reads`): the request is routed in an entry
+    /// that says so, and its record keeps it ([`Pending::reads`]).
+    fn request_under(&mut self, from: &str, sent: Envelope, reads: Option<Reads>) -> u64 {
         self.next_id += 1;
         let local = self.next_id;
         let Envelope {
@@ -2306,7 +2351,10 @@ impl Broker {
             Kind::View,
             0,
             envelope,
-            Entry::default(),
+            Entry {
+                request: None,
+                reads,
+            },
         );
         local
     }
@@ -2673,49 +2721,44 @@ impl Broker {
     /// `serving` belongs to: see [`HostCall::root`].
     fn root_of(&self, serving: Option<u64>) -> u64 {
         self.top_of(serving, |open| open.parent)
+            .map_or(0, |top| top.local)
     }
 
-    /// The view's request at the root of the chain the open request
-    /// `within` is HELD BY: what a chain that only reads is looked up by
-    /// ([`Broker::only_reads_for`]). [`Broker::root_of`] says who asked,
+    /// What the chain the open request `within` is HELD BY is held to,
+    /// where it only reads ([`Broker::request_as_reads`]): read from the
+    /// view's request at its root. [`Broker::root_of`] says who asked,
     /// going up by what each module named; this goes up by what each
     /// request is held by ([`Pending::within`]), which is the broker's
     /// own record wherever a module named nothing.
-    fn held_root(&self, within: Option<u64>) -> u64 {
+    fn reads_of(&self, within: Option<u64>) -> Option<Reads> {
         self.top_of(within, |open| open.within)
+            .and_then(|top| top.reads)
     }
 
     /// The entry the broker makes for the request `request`: to deliver
-    /// it, or to hand the one answer of a call that is held by it.
+    /// it, or to hand the one answer of a call that is held by it. What
+    /// its chain is held to is taken now, and goes with the entry.
     fn entry_for(&self, request: Option<u64>) -> Entry {
         Entry {
             request,
-            root: self.held_root(request),
+            reads: self.reads_of(request),
         }
     }
 
     /// From the open request `from` up, by `up` of each, to the one no
-    /// other stands above: its number as the view that made it gave it. 0
-    /// where no view made it, and where a request on the way is over.
-    fn top_of(&self, from: Option<u64>, up: fn(&Pending) -> Option<u64>) -> u64 {
-        let Some(mut id) = from else { return 0 };
+    /// other stands above: the view's request at the top. None where no
+    /// view made it, and where a request on the way is over.
+    fn top_of(&self, from: Option<u64>, up: fn(&Pending) -> Option<u64>) -> Option<&Pending> {
+        let mut id = from?;
         // A chain is as deep as plugins call plugins; the bound is against a loop that cannot be.
         for _ in 0..64 {
-            let Some(pending) = self.pending.get(&id) else {
-                return 0;
-            };
+            let pending = self.pending.get(&id)?;
             match up(pending) {
                 Some(up) => id = up,
-                None => {
-                    return if envelope::is_view(&pending.requester) {
-                        pending.local
-                    } else {
-                        0
-                    }
-                }
+                None => return Some(pending).filter(|top| envelope::is_view(&top.requester)),
             }
         }
-        0
+        None
     }
 
     /// Routes a request or notification from `sender`, which sent it in
@@ -2736,6 +2779,10 @@ impl Broker {
         // The request this is HELD BY ([`Pending::within`]): that one, or
         // else the one the broker had the sender entered for.
         let within = serving.or(entry.request);
+        // A request that is held by none and was entered as one whose
+        // chain only reads (a view's, from outside: [`Entry`]) keeps that
+        // in its own record.
+        let own_reads = entry.reads.filter(|_| within.is_none());
         // AN ENVELOPE THAT LENDS IS DELIVERED TO NOBODY, whoever it is for:
         // every envelope a module is handed is built here afresh and lends
         // nothing, so one that was only read would lose its list unseen.
@@ -2817,6 +2864,7 @@ impl Broker {
                         deadline: 0,
                         parent: serving,
                         within,
+                        reads: own_reads,
                         call: None,
                         parked: None,
                         refusal: None,
@@ -2842,28 +2890,38 @@ impl Broker {
                 joined: Vec::new(),
                 fuel: 0,
             };
-            // A CHAIN THAT ONLY READS ([`Broker::only_reads_for`]): the
-            // call is looked up in the one table BY THE ROOT OF THE REQUEST
-            // IT IS HELD BY: the one the module names where that is an
-            // open request of its own, otherwise the one THE BROKER
-            // ENTERED IT FOR. So a plugin the marked chain reaches is held
-            // as the plugin the view asked is, and leaving the member out
-            // changes nothing while the broker has the module entered for
-            // that chain. A call the table does not let through is refused
-            // here, before anything of it is read and before any host is
-            // handed it. (What a plugin sends at an entry made for no
-            // request, a notification or an item of a subscription, is
-            // held by none: 0 is no request's number and is never marked.)
+            // A CHAIN THAT ONLY READS ([`Broker::request_as_reads`]): the
+            // call is looked up in the one table BY THE REQUEST IT IS HELD
+            // BY: the one the module names where that is an open request
+            // of its own, otherwise the one THE BROKER ENTERED IT FOR. So
+            // a plugin the marked chain reaches is held as the plugin the
+            // view asked is, and leaving the member out changes nothing
+            // while the broker has the module entered for that chain. A
+            // call the table does not let through is refused here, before
+            // anything of it is read and before any host is handed it.
+            // (What a plugin sends at an entry made for no request, a
+            // notification or an item of a subscription, is held by none.)
+            //
+            // A NAMED REQUEST IS OPEN, so what its chain is held to is
+            // read now, from the view's request above it. A call that
+            // names none has it from its entry, as it was when the entry
+            // was made: the request the module was entered for may be
+            // over by now (it answered first), and the call is held all
+            // the same.
+            //
+            // NOT HELD: a call that names an open request whose view's
+            // request above it is over (a plugin that another asked under
+            // a read, which answered its page since). Nothing says the
+            // mark then: it was that record's own.
+            //
             // The rule guards what a show or the dock's read CAUSES: a
             // plugin that uses its own app's keys at a later entry is not
             // held by it, for it may use them by itself at any time.
-            let held = match serving {
-                Some(_) => self.held_root(serving),
-                None => entry.root,
+            let reads = match serving {
+                Some(_) => self.reads_of(serving),
+                None => entry.reads,
             };
-            let mark = Some(held)
-                .filter(|root| *root != 0)
-                .and_then(|root| self.only_reads.get(&root).copied());
+            let mark = reads.map(|reads| reads.mark);
             if let Some(mark) = mark.filter(|mark| crate::show::refused(*mark, &call.method)) {
                 self.counters.refused += 1;
                 let why = format!("{}: {}", call.method, mark.words());
@@ -2966,7 +3024,7 @@ impl Broker {
             // Which stored action a plugin is to show is the broker's to
             // answer, by the ticket of the call it is asked in.
             if call.method == SHOWN {
-                return self.shown_call(call);
+                return self.shown_call(call, serving);
             }
             // WHO SIGNS IS NO MODULE'S TO ASK. A module that asks is
             // answered what a host without the call answers, in the
@@ -3141,6 +3199,7 @@ impl Broker {
                     deadline: self.now + REQUEST_TIMEOUT_MS,
                     parent: serving,
                     within,
+                    reads: own_reads,
                     call: Some((envelope.method.clone(), envelope.body.clone())),
                     parked: None,
                     refusal: None,
@@ -4220,6 +4279,7 @@ impl Broker {
                 deadline: self.now + FUEL_TIMEOUT_MS,
                 parent: Some(wait.call.id),
                 within: Some(wait.call.id),
+                reads: None,
                 call: None,
                 parked: None,
                 refusal: None,
@@ -10292,16 +10352,15 @@ mod tests {
         serving_plain: u64,
     }
 
-    /// `tokens`' own page asked its plugin twice, and the host said of the
-    /// FIRST request, before it was carried, that its chain only reads.
+    /// `tokens`' own page asked its plugin twice, and the host said with
+    /// the FIRST request that its chain only reads.
     fn a_marked_chain(mark: OnlyReads) -> Marked {
         let mut broker = Broker::new("alice", "c");
         let (tokens, symbol) = (Fake::default(), Fake::default());
         broker.add_plugin("tokens", Box::new(tokens.clone()));
         broker.add_plugin("symbol", Box::new(symbol.clone()));
         broker.pump();
-        let root = broker.request_as("tokens/view", "tokens", "send", vec![]);
-        broker.only_reads_for(root, mark);
+        let root = broker.request_as_reads("tokens/view", "tokens", "send", vec![], mark);
         broker.pump();
         let serving = tokens.last().request;
         broker.request_as("tokens/view", "tokens", "send", vec![]);
@@ -10542,16 +10601,21 @@ mod tests {
         }
     }
 
-    /// A MARK THAT IS FORGOTTEN REFUSES NOTHING: the host says that the
-    /// request is over, and the call the chain was refused is handed on.
+    /// A MARK ENDS WITH ITS REQUEST, and by nothing else: it is the
+    /// request's own record's, and no word of a host ends it. The page
+    /// lets go of the marked request while the plugin still serves it.
+    /// The call the chain was refused is handed on when the plugin makes
+    /// it again: it names a request that is over, which is naming none,
+    /// and the plugin is entered for no request.
     #[test]
-    fn a_mark_that_is_forgotten_refuses_nothing() {
+    fn a_mark_ends_with_its_request() {
         for (mark, words) in MARKS {
             let mut at = a_marked_chain(mark);
             at.tokens
                 .send_next(host_request("outside", 5, vec![], at.serving));
             let held = poke(&mut at.broker, "tokens");
-            at.broker.forget_only_reads(at.root);
+            at.broker.cancel_as("tokens/view", at.root);
+            at.broker.pump();
             at.tokens
                 .send_next(host_request("outside", 6, vec![], at.serving));
             let after = poke(&mut at.broker, "tokens");
@@ -10596,10 +10660,10 @@ mod tests {
         (broker, tokens, symbol)
     }
 
-    /// `tokens`' own page asks its plugin, and the plugin sends `lined` IN
-    /// THE ENTRY THAT DELIVERS THAT REQUEST. Then the host says of the
-    /// request what `mark` says (none: it says nothing). Nothing the
-    /// plugin sent is carried yet. The number the plugin serves it under.
+    /// `tokens`' own page asks its plugin, and the host says with the
+    /// request what `mark` says (none: it says nothing). The plugin sends
+    /// `lined` IN THE ENTRY THAT DELIVERS THAT REQUEST. Nothing the plugin
+    /// sent is carried yet. The number the plugin serves it under.
     fn enter(
         broker: &mut Broker,
         tokens: &Fake,
@@ -10609,10 +10673,10 @@ mod tests {
         for envelope in lined {
             tokens.send_next(envelope);
         }
-        let root = broker.request_as("tokens/view", "tokens", "send", vec![]);
-        if let Some(mark) = mark {
-            broker.only_reads_for(root, mark);
-        }
+        match mark {
+            Some(mark) => broker.request_as_reads("tokens/view", "tokens", "send", vec![], mark),
+            None => broker.request_as("tokens/view", "tokens", "send", vec![]),
+        };
         tokens.last().request
     }
 
@@ -10854,6 +10918,43 @@ mod tests {
                 (Vec::<&str>::new(), may_only_read("outside", words)),
                 "{mark:?}"
             );
+        }
+    }
+
+    /// THAT A CHAIN ONLY READS IS KEPT IN ONE PLACE: the record of the
+    /// view's request it was said with. In the entry that delivers the
+    /// marked request the plugin asks `symbol`, naming none: two requests
+    /// are open, and one record says the mark. The page lets go of its
+    /// request: the one to `symbol` is open still, and no record says a
+    /// mark. Nothing is kept for a request that is over.
+    #[test]
+    fn what_was_said_with_a_request_is_kept_in_its_own_record_alone() {
+        /// How many requests are open, and how many records say a mark.
+        fn kept(broker: &Broker) -> (usize, usize) {
+            let says = |open: &&Pending| open.reads.is_some();
+            (
+                broker.open_requests(),
+                broker.pending.values().filter(says).count(),
+            )
+        }
+        for (mark, _) in MARKS {
+            let (mut broker, tokens, _symbol) = two_plugins();
+            enter(
+                &mut broker,
+                &tokens,
+                Some(mark),
+                vec![request("symbol", "price", 2)],
+            );
+            broker.pump();
+            let while_open = kept(&broker);
+            let root = broker
+                .pending
+                .values()
+                .find(|open| open.requester == "tokens/view")
+                .map_or(0, |open| open.local);
+            broker.cancel_as("tokens/view", root);
+            broker.pump();
+            assert_eq!((while_open, kept(&broker)), ((2, 1), (1, 0)), "{mark:?}");
         }
     }
 

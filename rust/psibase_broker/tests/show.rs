@@ -1519,9 +1519,10 @@ fn in_the_entry_of_a_call_that_shows_a_call_that_names_no_request_only_reads() {
     );
 }
 
-/// WHEN THE HOST SAYS THE CALL IS OVER, ITS TICKET IS NO LONGER ITS
-/// CHAIN'S: what the plugin still asks in it is refused, where before it
-/// was answered.
+/// WHEN THE CALL IS OVER, ITS TICKET IS NO LONGER ITS CHAIN'S. The ticket
+/// is the call's own record's, and no word of a host ends it: the page
+/// lets go of the call while the plugin still serves it, and what the
+/// plugin still asks in it is refused, where before it was answered.
 #[test]
 fn a_call_that_shows_and_is_over_answers_no_stored_action() {
     let mut shown = a_show_was_taken();
@@ -1531,7 +1532,8 @@ fn a_call_that_shows_and_is_over_answers_no_stored_action() {
         .tokens
         .send_next(host_call("shown", 3, nothing(), serving));
     poke(&mut shown.at.broker, "tokens");
-    shown.at.broker.forget_only_reads(root);
+    shown.at.broker.cancel_as("tokens/view", root);
+    shown.at.broker.pump();
     shown
         .tokens
         .send_next(host_call("shown", 4, nothing(), serving));
