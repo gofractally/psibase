@@ -267,7 +267,8 @@ branding service in text which document is the network's profile (the one place 
 own host): 35, 39 and 5, 79 in all, in 41 files. And again when the sign-in page stopped asking
 the accounts service in text for an account's last transaction sequence (the one place of
 `packages/user/Supervisor/ui/src/sign-in/owner-tx.ts`; a prepared query to the service's `/pql`):
-34, 39 and 5 now, 78 in all, in 40 files.
+34, 39 and 5, 78 in all, in 40 files; and again when the old plugin of Branding left whole (a
+place, and its file): 34, 38 and 5 now, 77 in all, in 39 files.
 
 **`--base FILE`**, an older list. A line that is not in the base, or is higher than in the base,
 fails. To hold a change to the list it started from:

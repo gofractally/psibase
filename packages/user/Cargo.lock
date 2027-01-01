@@ -635,22 +635,7 @@ name = "branding-pkg"
 version = "0.29.0"
 dependencies = [
  "branding",
- "branding-plugin",
  "psibase-user-workspace-hack",
-]
-
-[[package]]
-name = "branding-plugin"
-version = "0.29.0"
-dependencies = [
- "branding",
- "branding-pkg",
- "psibase",
- "psibase-user-workspace-hack",
- "psio",
- "serde",
- "serde_json",
- "wit-bindgen-rt",
 ]
 
 [[package]]

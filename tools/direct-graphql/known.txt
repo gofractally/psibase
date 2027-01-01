@@ -56,8 +56,6 @@ packages/system/MultiAuth/plugin/src/lib.rs 1
 # packages/system/VirtualServer (an old plugin)
 packages/system/VirtualServer/plugin/src/lib.rs 1
 packages/system/VirtualServer/plugin/src/query.rs 4
-# packages/user/Branding (an old plugin)
-packages/user/Branding/plugin/src/lib.rs 1
 # packages/user/Host (an old plugin)
 packages/user/Host/plugin/http/src/lib.rs 2
 # packages/user/Tokens (an old plugin)
