@@ -1036,7 +1036,6 @@ add_rs_component_workspace(packages/:Plugins
     setcode
     clientdata
     permissions
-    sites
     host-accounts
     host-client
     host-http
@@ -2082,10 +2081,8 @@ psibase_package(
         WASM ${CMAKE_CURRENT_BINARY_DIR}/Sites.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/Sites-schema.json
         SERVER sites
-        DATA ${Plugins_OUTPUT_FILE_sites} /plugin.wasm
         DATA ${ClientPlugin_FILE_sites} /client/client-plugin.wasm
     DEPENDS wasm
-    DEPENDS ${Plugins_DEP}
     PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "BrotliSvc(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)"
 )
 
@@ -2658,16 +2655,16 @@ psibase_package(
         # smallest set does not install: the name stays held for that app. No plugin of this
         # tree lets a caller of that name through today.
         explorer
-        # Let through by packages/user/Sites/plugin/src/lib.rs:66; named by the dock's page,
+        # Pages only: named by the dock's page,
         #   packages/user/Home/ui/src/asks.ts:20
         profiles
-        # Let through by packages/user/Sites/plugin/src/lib.rs:66
+        # Pages only: the plugin host's page asks this account for the network's name,
+        #   packages/user/Supervisor/ui/src/utils.ts:133
         branding
         # Let through by the plugins at
         #   packages/system/SetCode/plugin/src/lib.rs:48
         #   packages/system/Transact/plugin/transact/src/lib.rs:280
-        #   packages/user/Sites/plugin/src/lib.rs:66
-        # (made by Packages, which is in this set: none of the three packages names it)
+        # (made by Packages, which is in this set: neither of the two packages names it)
         packages
         # Let through by the plugins at
         #   packages/system/Accounts/plugin/accounts/src/interfaces/admin.rs:29

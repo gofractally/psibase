@@ -505,14 +505,12 @@ fallback added for it, and nothing new may be built on `sites`.
   reads a file from `sites` (`getProps`, `getData`).
 - The network logo. `packages/user/Branding/service/src/lib.rs` reads
   `/network_logo` from `sites` (`getProps`). No page or plugin uploads
-  one now: the Branding plugin, which did through `sites:plugin`, has
-  left.
+  one now: the Branding plugin, which did through the old plugin of
+  Sites, has left.
 
-**Plugins that import `sites:plugin`** (uploads and settings of a site in
-`sites`): none now. Workshop, the old plugin of Packages and the old
-plugin of Branding, which did, have left the tree. Tokens' plugin names
-the WIT in its manifest (`packages/user/Tokens/plugin/Cargo.toml`), and
-its world (`wit/impl.wit`) includes none of it.
+**The old plugin of Sites** (`sites:plugin`: uploads and settings of a
+site in `sites`) has left the tree, after the plugins that imported it:
+Workshop, the old plugin of Packages and the old plugin of Branding.
 
 **Packages whose own files are still installed into `sites`** (`data/` in
 the package, or a `sites` action in its postinstall):
@@ -523,7 +521,7 @@ the package, or a `sites` action in its postinstall):
 - HostLoginPrompt: its page and plugin under the account `host`, and its
   policy (`setcsp` in `packages/user/Host/LoginPrompt/postinstall.json`).
   Parked.
-- Sites itself: its plugin and client plugin.
+- Sites itself: its client plugin.
 - Genesis (`packages/user/Genesis/service/Cargo.toml`, `data`), the test
   issuers of Tokens (`packages/user/Tokens/test-issuers/*/Cargo.toml`) and
   `rust/test_package`.
