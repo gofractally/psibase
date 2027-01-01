@@ -4179,6 +4179,28 @@ namespace psibase
                auto checked = proofBC.verifyProofs(trx, trace, proofWatchdogLimit, bc,
                                                    [&] { return bc->callPreverify(trx); });
 
+               // A TRANSACTION THAT CARRIES SUBJECTIVE DATA IS NOT TAKEN,
+               // AND THAT IS NO FAILURE OF THE PRODUCER. A producer sets
+               // that data itself when it runs the transaction, and the
+               // push refuses one that comes with it
+               // (BlockContext::pushTransaction). The refusal is of the
+               // transaction, which anyone can send: it is answered here
+               // as a transaction that was not taken, and the queue goes
+               // on. (It left as this function's own error. The
+               // producer's loop over its queue catches nothing, so the
+               // error left the node's event loop with it.) Nobody is
+               // told by a trace, as the Rust node tells nobody
+               // (push_transaction_deferring).
+               if (trx.subjectiveData)
+               {
+                  auto id = sha256(trx.transaction.data(), trx.transaction.size());
+                  BOOST_LOG_SCOPED_THREAD_TAG("TransactionId", id);
+                  PSIBASE_LOG(logger, info)
+                      << "Transaction not taken: it carries subjective data, which a "
+                         "producer sets itself";
+                  return std::nullopt;
+               }
+
                bc->pushTransaction(std::move(trx), trace, std::nullopt, true, true,
                                    std::move(checked));
             }
