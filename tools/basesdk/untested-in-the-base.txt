@@ -148,6 +148,29 @@ why:   The file's test `verify_schema` compared the wrapper with the schema of t
        three left with them. Owed where the billing service lives: a test that fails when
        the service and this wrapper differ in a name, an order or a type.
 
+path:  libraries/psibase/common/include/psibase/nativeTables.hpp
+       rust/psibase/src/native_tables.rs
+       doc/consensus/service-count.md
+what:  That the floors of the two call limits (`callDepthFloor` 8,
+       `servicesPerTransactionFloor` 16) leave room for the transaction that sets a limit
+       again by the only path there is outside a test: a staged transaction, the
+       producers' authority (also where a producer's own authority is delegated to another
+       account), and the setter of `transact`. The two numbers the floors were chosen from
+       (call depth 3; 10 names counted with billing on: the comment at the floor in
+       nativeTables.hpp, and "The floor, and objective callbacks" in the document) are
+       measured by no test here, and no test here sets both limits at their floors and
+       raises them again by that path. Every test of the limits here sends the setters as
+       `transact` itself. If StagedTx, Producers or AuthDelegate grows one call deeper or
+       one name wider, nothing here fails, and a chain at its floors cannot raise them.
+why:   The test was the billing app's and left with its package, VirtualServer
+       (service/src/tests/call_limits.rs, `the_producers_set_the_call_limits_with_
+       billing_on`): it turned that service's billing on to measure. Owed here: the same
+       case with no billing service named and with the stand-in named (the chain tests of
+       MultiAuth name one by a staged transaction already, with helpers that stay). It
+       states two measured numbers, and with a stand-in in the billing service's place
+       they are not known to be the 3 and 10 measured before: the case needs one run on a
+       chain to read them before it can state them.
+
 path:  packages/local/XAdmin/ui/src/lib/miner-pot-words.ts
 what:  That every name the page asks of the mining service's query is a name the answer
        has.
