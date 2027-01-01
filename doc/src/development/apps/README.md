@@ -389,9 +389,10 @@ Suppose your app needs the user's token balances.
 
 The tokens plugin decides whether your app may have the answer. Its function is
 `authorized(High, whitelist = [RESOURCE_APP])`: the one account on its list is the network's
-resource app (`vserver`), made by a package that the Tokens package depends on. Your app is not on
-that list, so the first time, the user is asked whether your app may do this; the call is abandoned
-and the user repeats the action after approving. Design the screen so that repeating is natural.
+resource app (`vserver`), which a network that bills installs with a package of its own. Your app
+is not on that list, so the first time, the user is asked whether your app may do this; the call is
+abandoned and the user repeats the action after approving. Design the screen so that repeating is
+natural.
 
 When you write the function another app will call, you are deciding what that app learns. Return the least that serves the purpose: one balance, not the list; yes or no, not the amount. That decision lives in your plugin, not in your service, and no chain state records it.
 
@@ -464,7 +465,7 @@ Practice in the tree is not uniform. This guide teaches one side of each of thes
 | Plugin style | `psibase_plugin`: `TrustConfig`, `#[authorized]`, `add_to_tx()` (Escrow, Tokens, Explorer, Invite) | `define_trust!` with `add_action_to_transaction` (most older plugins, and the package template) |
 | UI to plugin | Typed descriptors and `usePluginFunctionMutation` | `supervisor.functionCall` with names as strings |
 | UI reads | Through the app's own plugin | Direct `fetch` to a service's `/graphql` |
-| Where HTTP is served | A `<service>+1` GraphQL query service | The service's own account (Branding, Identity, VirtualServer); REST endpoints |
+| Where HTTP is served | A `<service>+1` GraphQL query service | The service's own account (Branding, Identity); REST endpoints |
 | Plugin function types | Typed WIT records and scalars | JSON text in and out (`execute(method, args-json)` in the bridges) |
 | UI toolchain | The shared workspace | Stand-alone builds outside it (Favor) |
 

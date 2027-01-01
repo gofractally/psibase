@@ -400,24 +400,26 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
 
 ## Fuel and assembly
 
-- Fuel: `packages/system/VirtualServer/client-plugin` (`fuel()`, `top_up()`), tokens'
-  `refuel`, the broker's question to the fuel app before a transaction is signed
-  (`Broker::set_fuel_app`), and the failure kind `out-of-fuel`. On a chain with billing an
+- Fuel: the billing app's client plugin (`fuel()`, `top_up()`; the app is not of this tree: a
+  network that bills installs it from its own), tokens' `refuel`, the broker's question to
+  the fuel app before a transaction is signed (`Broker::set_fuel_app`), and the failure kind
+  `out-of-fuel`. On a chain with billing an
   account whose fuel is below its threshold has it refilled in the same transaction, whatever
   app the transaction is of. What is put first holds no account-control service's action:
   where the fuel app's plugins added one, none of what they added is put first, the log
   names the service, and the transaction goes on as it was.
 
 - Resources (`vserver`'s client plugin: `fuel`, `card`, `fill`, `set_auto_fill`; its terminal
-  view; a card on the landing page). It is NOT live: `vserver` emits no event when fuel is
-  used, so the page reads when opened, after a command, and on `r`. That is a gap in the
+  view; a card on the landing page; all with the billing app, where that is installed). It is
+  NOT live: `vserver` emits no event when fuel is used, so the page reads when opened, after a
+  command, and on `r`. That is a gap in the
   service against "a service whose state a client shows emits a UI event when it changes".
 
 - `psicl` assembles and pushes transactions itself (the design gives that to client plugins
   for `transact` and `auth-sig`).
 - A refill takes up to what is missing from the user's balance of the billing token, as the
   legacy path does: the transaction it travels with can then find less than it meant to spend.
-  The `VirtualServer` package serves `vserver`'s `/client/client-plugin.wasm`.
+  The billing app's package serves `vserver`'s `/client/client-plugin.wasm`.
 
 ## Network transfers
 

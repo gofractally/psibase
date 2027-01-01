@@ -199,6 +199,9 @@ four tests of the view (`a_view_*`).
 
 ### 3. Billing on a chain: `packages/system/VirtualServer/service/src/tests/`
 
+(The billing app has left this tree, with these suites: `tools/basesdk/removed-paths.txt`. They
+run where the app lives; the ctest entry `rs-test-VirtualServer` is not of this tree's build.)
+
 | suite | file | tests | runs on |
 |---|---|---|---|
 | billing in a tokens token | `chain.rs` | 14 | chain (`packages("VirtualServer", "StagedTx")`, one adds Invite and Credentials), ctest `rs-test-VirtualServer` |

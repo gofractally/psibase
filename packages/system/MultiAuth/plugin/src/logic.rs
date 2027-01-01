@@ -102,7 +102,7 @@ pub const NODE_REFUSED_CODE: u32 = 8;
 pub const NODE_REFUSED: &str = "node-refused: ";
 /// What the network's resource service says, after an account, of an account that cannot pay for a
 /// transaction it is billed for
-/// (packages/system/VirtualServer/service/src/tx_cache/balance_cache.rs). It says the account as the
+/// (the billing service at `vserver`, which is not of this tree). It says the account as the
 /// text of its number: the name, or `#` and 13 characters for a name that does not fit its number.
 pub const NO_FUEL_WORDS: &str = " has insufficient resource balance";
 /// The kind this plugin's own error begins with where the account's send was refused because the
