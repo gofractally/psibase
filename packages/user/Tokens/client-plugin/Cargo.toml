@@ -8,8 +8,6 @@ publish.workspace = true
 
 [lib]
 crate-type = ["cdylib", "rlib"]
-# logic.rs is included by path from ../plugin; its own tests stay there.
-test = false
 doctest = false
 
 [dependencies]
@@ -29,10 +27,13 @@ profiles-client-api = { path = "../../Profiles/client-plugin/api", version = "0.
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-# errors.rs (included by path from ../plugin) names psibase_plugin::ErrorEnum on wasm.
+# errors.rs names psibase_plugin::ErrorEnum on wasm, for the legacy plugin's
+# crate, which includes the file by path: here that name is this shim.
 psibase_plugin = { package = "tokens-error-enum-shim", path = "error-enum-shim" }
 
 [dev-dependencies]
+# src/logic/tests.rs: the ledger in memory that the tests of `logic` run on.
+tokens-core = { path = "../core", version = "0.29.0", features = ["model"] }
 # tests/callers.rs: the real broker stamps the messages the plugin is sent.
 psibase_broker = { path = "../../../../rust/psibase_broker" }
 anyhow = "1.0"
