@@ -180,6 +180,12 @@ pub const CHOOSE_TITLE: &str = "Choose the program";
 interface! {
     pub trait Api = "accounts" {
         fn login(user: String, service: String, chain: String);
+        /// Ask once to create a new child controlled by the calling service.
+        /// Appends to the caller's transaction. No parent capability is returned.
+        fn request_child(number: u8) -> bool;
+        /// Accounts approval view only. Returns the exact question on record.
+        fn child_question(id: String) -> String;
+        fn answer_child(id: String, allow: bool);
         /// Replaces the program of `account` with `code` (the chain's
         /// `setcode::setCode`, default VM type and version): `code` is the
         /// code as the chain stores it (one Brotli stream) and

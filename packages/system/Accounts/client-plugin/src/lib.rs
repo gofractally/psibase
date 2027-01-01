@@ -22,10 +22,10 @@ pub mod query;
 
 use api::{ApiHandler, Asking, AskingPages, Chosen, TrustedApp, TrustedPages};
 use psibase::services::setcode::action_structs::{setCode, setEntry};
-use psibase::AccountNumber;
 /// The kind of the entry that names the folder of an account's pages: the
 /// one kind this plugin asks about. The chain's own constant.
 pub use psibase::SITE_KIND;
+use psibase::{AccountNumber, ServiceWrapper};
 use psibase_client_plugin::{
     self as pcp, envelope, host, kind, live::Live, table, Error, MethodNumber, Page, Result,
     Signal, Table,
@@ -1030,11 +1030,134 @@ async fn read_chosen(handle: u64) -> Result<Vec<u8>> {
     Ok(code)
 }
 
+// A creation decision is valid once for this exact parent, service, number
+// and network. It does not survive the end of the plugin's session.
+#[derive(Clone)]
+struct ChildRequest {
+    id: String,
+    user: String,
+    app: String,
+    number: u8,
+    chain: String,
+    expires: u64,
+    decision: Option<bool>,
+}
+thread_local! { static CHILD:RefCell<Option<ChildRequest>>=const {RefCell::new(None)}; }
+fn waiting_child(id: &str) -> Result<ChildRequest> {
+    own_view_only()?;
+    CHILD
+        .with(|c| c.borrow().clone())
+        .filter(|r| {
+            r.id == id
+                && r.user == host::user()
+                && r.chain == host::chain()
+                && r.decision.is_none()
+                && r.expires > now_seconds()
+        })
+        .ok_or_else(|| Error::new("This child request is no longer available"))
+}
 struct Accounts;
 
 impl ApiHandler for Accounts {
+    async fn child_question(&self, id: String) -> Result<String> {
+        let req = waiting_child(&id)?;
+        Ok(format!("Create {}+{} under the control of @{}? The app can move all funds in this child account. Future versions can do so too. Your primary account keeps its current authorization.",req.user,req.number,req.app))
+    }
+    async fn answer_child(&self, id: String, allow: bool) -> Result<()> {
+        let mut req = waiting_child(&id)?;
+        req.decision = Some(allow);
+        req.expires = now_seconds() + 15;
+        CHILD.with(|cell| *cell.borrow_mut() = Some(req));
+        if let Err(e) = host::dismiss(id.clone()).await {
+            CHILD.with(|cell| {
+                let mut held = cell.borrow_mut();
+                if held.as_ref().is_some_and(|r| r.id == id) {
+                    held.take();
+                }
+            });
+            return Err(e);
+        }
+        Ok(())
+    }
+    async fn request_child(&self, number: u8) -> Result<bool> {
+        use psibase::services::accounts::{NewAccountMode, Wrapper};
+        let (user, app, chain) = (host::user(), host::sender(), host::chain());
+        if number == 0
+            || user.is_empty()
+            || app.is_empty()
+            || app == host::service()
+            || app != host::origin()
+            || chain.is_empty()
+        {
+            return Err(Error::of(
+                kind::REFUSED,
+                "Request a new child from the app itself",
+            ));
+        }
+        let parent = AccountNumber::from_exact(&user).map_err(|_| Error::new("Invalid account"))?;
+        let policy = AccountNumber::from_exact(&app).map_err(|_| Error::new("Invalid service"))?;
+        if parent.is_subaccount() || parent.value == 0 || policy.value == 0 {
+            return Err(Error::new("Sign in as a primary account"));
+        }
+        let child = parent.with_subaccount(psibase::Subaccount(number));
+        let tx = host::join_callers_transaction().await?;
+        let answer = CHILD.with(|cell| {
+            let mut held = cell.borrow_mut();
+            if let Some(req) = held
+                .as_ref()
+                .filter(|req| req.expires > now_seconds() && req.chain == chain && req.user == user)
+            {
+                if req.app != app || req.number != number {
+                    return Err(Error::new("Another child request is pending"));
+                }
+                if let Some(choice) = req.decision {
+                    held.take();
+                    return Ok(Ok(choice));
+                }
+                return Ok(Err(req.id.clone()));
+            }
+            let id = format!("child-{}", hex(&random_bytes()?));
+            *held = Some(ChildRequest {
+                id: id.clone(),
+                user: user.clone(),
+                app: app.clone(),
+                chain: chain.clone(),
+                number,
+                decision: None,
+                expires: now_seconds() + 120,
+            });
+            Ok(Err(id))
+        })?;
+        match answer {
+            Err(id) => {
+                let _ = host::present("request", id.clone()).await;
+                return Err(Error::needs_user(
+                    &host::service(),
+                    &id,
+                    "Accounts needs your approval to create a child",
+                ));
+            }
+            Ok(false) => return Ok(false),
+            Ok(true) => {}
+        }
+        if host::user() != user
+            || host::chain() != chain
+            || host::origin() != app
+            || host::sender() != app
+        {
+            return Err(Error::new("The account, network or app changed"));
+        }
+        let action =
+            Wrapper::pack_from(parent).newAccount(child, policy, NewAccountMode::RequireNew);
+        // Only after consuming this one decision in Accounts' own view.
+        tx.add_allowed(action.method, action.rawData.to_vec(), host::Allowed::Once)
+            .await?;
+        Ok(true)
+    }
+
     async fn login(&self, _user: String, _service: String, _chain: String) -> Result<()> {
         // Another person's rows are other rows: nothing held is theirs.
+        CHILD.with(|c| *c.borrow_mut() = None);
         HELD.with(|h| *h.borrow_mut() = None);
         announce();
         Ok(())
