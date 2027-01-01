@@ -159,6 +159,7 @@ describe.each(ROADS)("IN A BROWSER THAT KEEPS NOTHING, a wallet's request %s", (
     /**
      * KEYS WHOSE SUB-SEED'S NAME, SUITE OR PATH IS NOT ONE, each with the words it is refused in: those the rule has where a key is made (derive.ts).
      * EACH SENTENCE IS TRUE OF WHAT CAME: only a word is called an unsupported suite, and only a list is told how many components a path may have.
+     * A LIST IS AN ARRAY, AND NOTHING ELSE IS ONE TO THE RULE: a typed array of whole numbers is told that a path is a list, as what has numbered members is.
      */
     const NOT_A_KEY: [name: string, key: Record<string, unknown>, words: string][] = [
         ["a sub-seed's name that is empty", { ...KEY, seed: "" }, NAME],
@@ -173,8 +174,10 @@ describe.each(ROADS)("IN A BROWSER THAT KEEPS NOTHING, a wallet's request %s", (
         ["a suite that is a list of one of the two words", { ...KEY, suite: ["bip39-bip32-k1-v1"] }, NO_SUITE],
         ["a path that is text", { ...KEY, path: "1/2" }, NO_LIST],
         ["no path", { ...KEY, path: undefined }, NO_LIST],
+        ["a path that is null", { ...KEY, path: null }, NO_LIST],
         ["a path that is one number", { ...KEY, path: 7 }, NO_LIST],
         ["a path that has numbered members and is no list", { ...KEY, path: { 0: 1, length: 1 } }, NO_LIST],
+        ["a path that is a typed array of two whole numbers", { ...KEY, path: new Uint32Array([44, 0]) }, NO_LIST],
         ["a path of 33 components", { ...KEY, path: Array.from({ length: 33 }, () => 1) }, PATH],
         ["a path component that is no whole number", { ...KEY, path: [1, 1.5] }, STEP],
         ["a path component below zero", { ...KEY, path: [-1] }, STEP],
