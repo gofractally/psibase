@@ -7,7 +7,8 @@
 // page in front, and stay where the person scrolled them otherwise, also where the person scrolled on while that
 // page was waited for; that each page's rows keep their own place while another page is in front; where the
 // keyboard is (`document.activeElement`) once the row's button or the owner's page that held it is taken out of the
-// document, and that it stays where it is otherwise; that a row whose kind changes under the person's eyes is a
+// document, that it stays where it is otherwise, and that the rows stay where the person scrolled them when it is
+// put on a button that is out of sight; that a row whose kind changes under the person's eyes is a
 // button exactly while it opens, and carries `aria-expanded` only then; that a row carries `aria-busy` while its
 // page is waited for, and stops carrying it before a sentence's words are written; that the place of the sentence
 // under a line has the role "status" and is in the document before its words are, not hidden, with nothing in it
@@ -661,10 +662,10 @@ const waitsOut =
         check(anew.rows[0]?.open === "true" && anew.frames === 1 && !!anew.rows[0].bar && anew.rows[0].frame?.drawn === false, "pressed again: open, with a new frame, its page waited for", { opens: opens(anew), frames: anew.frames, bar: anew.rows[0]?.bar });
     };
 
-/** Sixteen rows: the page that asked keeps its half, the rows scroll, a row far down is opened with its page in sight, and the rows stay where the person scrolls them after that. `phone`: a phone's width with short labels. */
+/** Sixteen rows: the page that asked keeps its half, the rows scroll, a row far down is opened with its page in sight, and the rows stay where the person scrolls them after that, also when the keyboard is handed to a row's button that is out of sight. `phone`: a phone's width with short labels. */
 const sixteen =
     (cast, { phone = false } = {}) =>
-    async ({ page, check, press, row, picture }) => {
+    async ({ page, check, press, row, inFrame, picture }) => {
         const first = await now(page);
         check(first.rows.length === 16 && first.rows[15].words === `${WORDS.place(16, 16)}${cast.secondNamed}`, "sixteen rows, the last of them the sixteenth", first.rows.map((each) => each.words).slice(-1));
         check(!!first.asker && first.asker.height >= first.stage.height / 2 - NEAR && Math.abs(first.asker.bottom - first.place.top) < NEAR, "the page that asked keeps at least half the stage, and ends where the rows begin", { asker: first.asker, place: first.place, stage: first.stage });
@@ -688,6 +689,21 @@ const sixteen =
         const said = await until(page, ([selector, tall]) => document.querySelector(selector)?.getBoundingClientRect().height === tall, [FRAME(16), SAID]);
         const after = await now(page);
         check(said && Math.abs(after.scroll.top - left.scroll.top) < NEAR, "the person scrolled on, and the open row's page says another height: its frame is made that tall, and the rows stay where the person left them", { before: left.scroll, after: after.scroll, frame: after.rows[15]?.frame?.tall });
+
+        // ---- the keyboard is in the open row's page, the person scrolls on, and the stored actions are shown again ----
+        // (The keyboard is in that page once its own press is pressed: where the press left it, or brought there by the key.)
+        if (!(await scrolledTo({ page, check }, FRAME(16)))) throw new Error("the rows could not be scrolled to the last row's page");
+        if (!(await inFrame(FRAME(16), "#more", "the owner's page's own press"))) return;
+        if (!(await keysTo(page, "page 16"))) throw new Error(`the keyboard could not be brought into the last row's page (it is on ${await keysOn(page)})`);
+        if (!(await scrolledTo({ page, check }, LINE(6)))) throw new Error("the rows could not be scrolled back to row 6 again");
+        const away = await now(page);
+        if (!(away.scroll.top > 0)) throw new Error("row 6 is in sight again with the rows not scrolled at all");
+        if (!(await press(AGAIN))) return;
+        // (Two frames of the page: a browser that brings what takes the keyboard into sight has done so by then.)
+        await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+        const taken = await keysOn(page);
+        const again = await now(page);
+        check(taken === "row 16" && Math.abs(again.scroll.top - away.scroll.top) < NEAR, "shown again while the keyboard is in the last row's page and the person has scrolled on: the keyboard is on that row's button, and the rows are where the person left them", { keyboard: taken, before: away.scroll, after: again.scroll });
     };
 
 /**

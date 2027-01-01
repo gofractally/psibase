@@ -178,9 +178,10 @@ export const mountShowRows = (deps: ShowRowsDeps) => {
         on.hidden = ![...on.children].some((list) => !(list as HTMLElement).hidden);
         deps.tall(on.hidden ? 0 : on.offsetHeight);
         // (What held the keyboard is out of the document now, a row's button made again or an owner's page taken:
-        // the rule says which row's button takes the keyboard, if any.)
+        // the rule says which row's button takes the keyboard, if any. The list is not moved to that button: where the
+        // person scrolled to is theirs also when the keyboard is handed over at an event that is not theirs.)
         const to = keys && !keys.node.isConnected ? keysGoTo(pictureOf(state, Number(keys.list.dataset.page), deps.name), keys.at, keys.held) : undefined;
-        if (keys && to !== undefined) (keys.list.children[to]?.firstElementChild as HTMLElement | null)?.focus();
+        if (keys && to !== undefined) (keys.list.children[to]?.firstElementChild as HTMLElement | null)?.focus({ preventScroll: true });
         // (Where its list stands as a row is opened, once all of this is drawn: the rule moves the list to that row at
         // its page's first showing only where the list stands there still.)
         for (const one of fresh) one.placed = listOf(one)?.scrollTop ?? 0;

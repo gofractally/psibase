@@ -47,7 +47,8 @@ const MOVES_SHOWN = [
 ].join("");
 const PLACED = "        for (const one of fresh) one.placed = listOf(one)?.scrollTop ?? 0;\n";
 const KEYS_GONE = "const to = keys && !keys.node.isConnected ? keysGoTo(";
-const KEYS_PUT = "        if (keys && to !== undefined) (keys.list.children[to]?.firstElementChild as HTMLElement | null)?.focus();\n";
+const KEYS_PUT = "        if (keys && to !== undefined) (keys.list.children[to]?.firstElementChild as HTMLElement | null)?.focus({ preventScroll: true });\n";
+const KEYS_STILL = "?.focus({ preventScroll: true });";
 const IN_FRONT = "list.hidden = shown.page !== front;";
 const POSTED_FOR = `deps.post(one.frame, { dock: 1, type: "word", word: what.word }, deps.origin(one.made.app));`;
 const HEARD_AS = "did(one, frameSaid(one.slot, origin, deps.origin(one.made.app), said));";
@@ -145,6 +146,7 @@ const FAULTS = [
     { name: "mount: a list that comes to the front again begins at its top", file: MOUNT, find: IN_FRONT, put: "const back = list.hidden;\n            list.hidden = shown.page !== front;\n            if (back && !list.hidden) list.scrollTop = 0;" },
     { name: "mount: the keyboard is put nowhere when what held it is taken out of the document", file: MOUNT, find: KEYS_PUT, put: "" },
     { name: "mount: the keyboard is put on a row's button at every draw, from an owner's page that stays too", file: MOUNT, find: KEYS_GONE, put: "const to = keys ? keysGoTo(" },
+    { name: "mount: the browser is left to bring the button that takes the keyboard into sight: the list is moved to it", file: MOUNT, find: KEYS_STILL, put: "?.focus();" },
     { name: "mount: the word of a load is posted for any origin", file: MOUNT, find: POSTED_FOR, put: `deps.post(one.frame, { dock: 1, type: "word", word: what.word }, "*");` },
     { name: "mount: what a frame's window says is taken as said by its owner's origin, whoever said it", file: MOUNT, find: HEARD_AS, put: "did(one, frameSaid(one.slot, deps.origin(one.made.app), deps.origin(one.made.app), said));" },
     { name: "mount: told that what Home may frame changed, it does nothing", file: MOUNT, find: RULED, put: "" },
