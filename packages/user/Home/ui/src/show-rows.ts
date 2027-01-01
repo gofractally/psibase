@@ -1,5 +1,6 @@
 // STORED ACTIONS THAT AN APP'S PAGE HAS SHOWN: HOME'S ROWS UNDER THAT PAGE. This file is the rule, with no document
-// and no clock, so that it is tested without a page (show-rows.test.ts). NOTHING OF HOME'S PAGE CALLS IT YET.
+// and no clock, so that it is tested without a page (show-rows.test.ts). It is put into a document by
+// show-rows-mount.ts. THE DUMMY PAGE HAS THAT (show-rows-mock.ts); HOME'S OWN PAGE DOES NOT YET.
 //
 // WHAT IT IS FOR. An app that keeps other apps' actions for later cannot say what one of them does: the words would
 // be the asking app's own, about an action that is another app's. So its plugin has them SHOWN, and the supervisor
@@ -22,13 +23,15 @@
 // that asked is in front and Home drew no list for that app less than `ASK_AGAIN_MS` before (`showCame`): an app's
 // page decides when it shows, and may not have an added app's page loaded again and again with no press.
 //
-// EACH EVENT IS "STATE IN, STATE OUT" (`showCame`, `rowPressed`, `pageGreeted`, `pageFailed`, `showOver`,
-// `pageGone`, `ruledAgain`). What is drawn, and which frames there are, is read from the state (`pictureOf`,
-// `framesOf`): a frame is made and taken away only to match that list, and nothing else decides that one exists.
+// EACH EVENT IS "STATE IN, STATE OUT" (`showCame`, `rowPressed`, `pageGreeted`, `pageFailed`, `waitOver`,
+// `showOver`, `pageGone`, `allGone`, `ruledAgain`). What is drawn, and which frames there are, is read from the
+// state (`pictureOf`, `framesOf`): a frame is made and taken away only to match that list, and nothing else decides
+// that one exists. What a frame's load and its page's words do is ruled here too (`frameLoaded`, `frameSaid`).
 import { accountName } from "../../../../shared-ui/lib/account-codec.ts";
 import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 import type { Show } from "../../../../shared-ui/lib/show-record.ts";
 import { ASK_AGAIN_MS, type AskedOf, namedApp, nextAsking, waitsForList } from "./arrive";
+import { type Slot, askPage, posts, slotAsked, slotHello, slotLoaded } from "./slot";
 
 /**
  * THE MOST ROWS HOME DRAWS FOR ONE PAGE: the most stored actions the broker holds open for the shows of one asking
@@ -178,14 +181,23 @@ const withLoad = (state: ShowRows, load: number, change: (open: NonNullable<Row[
 /** THE OPEN ROW'S PAGE SAID HELLO (slot.ts decided that it did): it is shown. Only a page that waits is. */
 export const pageGreeted = (state: ShowRows, load: number): ShowRows => withLoad(state, load, (open) => (open.at === "waiting" ? { ...open, at: "shown" } : open));
 
-/** ITS WAIT RAN OUT, OR IT LEFT (slot.ts): failed, also where it was shown before. The row stays open, and says so. */
+/** IT LEFT, OR ITS HELLO WAS REFUSED (`frameLoaded`, `frameSaid`): failed, also where it was shown before. The row stays open, and says so. */
 export const pageFailed = (state: ShowRows, load: number): ShowRows => withLoad(state, load, (open) => ({ ...open, at: "failed" }));
+
+/** THE WAIT FOR A LOAD'S HELLO RAN OUT: failed, where its page still waits. A page that is shown stays shown, and a load that is no row's any more is nothing. */
+export const waitOver = (state: ShowRows, load: number): ShowRows => withLoad(state, load, (open) => (open.at === "waiting" ? { ...open, at: "failed" } : open));
 
 /** THE SHOW IS OVER on a channel (the page closed it; its host is another): the page's rows go WHERE THEY ARE THAT CHANNEL'S. */
 export const showOver = (state: ShowRows, page: number, channel: string): ShowRows => ({ ...state, pages: state.pages.filter((one) => !(one.page === page && one.channel === channel)) });
 
 /** THE PAGE THAT ASKED IS GONE: it has no rows. */
 export const pageGone = (state: ShowRows, page: number): ShowRows => ({ ...state, pages: state.pages.filter((one) => one.page !== page) });
+
+/**
+ * ANOTHER ACCOUNT, OR NOBODY: no rows, and no time kept of a draw. THE COUNT OF LOADS GOES ON: a load's number is
+ * never another load's, so what comes late for a frame of before (its wait running out) finds no row.
+ */
+export const allGone = (state: ShowRows): ShowRows => ({ ...noRows(), loads: state.loads });
 
 /**
  * WHAT HOME MAY FRAME CHANGED (the account's list was read again; an answer about an app was kept): EACH ROW IS WHAT
@@ -212,6 +224,51 @@ export const framesOf = (state: ShowRows): ShowFrame[] =>
     state.pages.flatMap((shown) =>
         shown.rows.flatMap((row) => (row.open && row.open.at !== "failed" ? [{ load: row.open.load, page: shown.page, app: row.app, ticket: row.ticket, path: showPath(row.ticket), title: ROW_WORDS.title(row.app) }] : [])),
     );
+
+/**
+ * WHAT HOME DOES ABOUT A FRAME after its load, or after what its page said. `slot`: the frame's slot from now on
+ * (slot.ts). `word`: the word of its load is posted to it, for the owner's origin only. `tall`: its frame is made
+ * that tall. `now`: its page is shown from now on ("greeted"), or could not show this ("failed").
+ */
+export type FrameDid = { slot: Slot; word?: string; tall?: number; now?: "greeted" | "failed" };
+
+/**
+ * A ROW'S FRAME LOADED. It is a slot of its own, as an approval page's frame is (slot.ts `slotMade`, with a fresh
+ * word and the path Home starts, `showPath`): at its FIRST load the word of that load is posted; ANY LATER LOAD is
+ * the page's own doing (it left, or loaded itself anew), and it failed.
+ */
+export const frameLoaded = (slot: Slot): FrameDid => {
+    const next = slotLoaded(slot);
+    const word = posts(next);
+    return word === undefined ? { slot: next, now: "failed" } : { slot: next, word };
+};
+
+/**
+ * THE PAGE IN A ROW'S FRAME SAID SOMETHING (`said`, from that frame's own window, by a document of `origin`; `own`
+ * is the owner's origin). Only a document of the owner's origin is heard, and only these three:
+ *   - `ask-word`: it is given the word of its load, by slot.ts's rule for who may still ask;
+ *   - `hello`: taken only with the word of its load and the path Home started; then it is shown, and answered
+ *     (each time it says so, as an approval page is). The word with another path is refused, also from a page
+ *     that was shown: it failed;
+ *   - `height`: how tall its frame is, within the bounds (`frameHeight`).
+ * NOTHING ELSE IT SAYS IS ACTED ON: it has no place in the address, opens nothing and goes nowhere.
+ */
+export const frameSaid = (slot: Slot, origin: string, own: string, said: unknown): FrameDid => {
+    const m = said as { dock?: unknown; type?: unknown; word?: unknown; path?: unknown; height?: unknown } | null;
+    if (origin !== own || !m || m.dock !== 1) return { slot };
+    if (m.type === "ask-word") {
+        const word = slotAsked(slot, origin, own);
+        return word === undefined ? { slot } : { slot, word };
+    }
+    if (m.type === "height") {
+        const tall = frameHeight(m.height);
+        return tall === undefined ? { slot } : { slot, tall };
+    }
+    if (m.type !== "hello") return { slot };
+    const next = slotHello(slot, origin, own, m.word, m.path);
+    // (A hello that is nothing leaves the slot the one it was: slot.ts hands that very slot back.)
+    return next === slot ? { slot } : { slot: next, now: askPage(next) === "shown" ? "greeted" : "failed" };
+};
 
 /**
  * A ROW AS IT IS DRAWN. `app`: the owner, for its picture as Home draws an app; "" where Home cannot name it.

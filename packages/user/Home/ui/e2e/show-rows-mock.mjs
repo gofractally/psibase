@@ -1,0 +1,546 @@
+// HOME'S ROWS FOR STORED ACTIONS THAT AN APP'S PAGE HAS SHOWN, IN A BROWSER, on the dummy-hooks page
+// (src/show-rows-mock.ts: Home's own rule, mount and style sheets; the page that asked and the owners' pages are
+// stand-ins of the mock's). What a unit test cannot hold: where the rows are and that the page that asked ends
+// where they begin; that a row that opens nothing is no button and takes no press; that one owner's frame is in the
+// document and no more; that nothing of a frame is drawn before its page said hello; that the rows scroll and the
+// page that asked keeps its half; a phone's width, light and dark.
+//
+//   node e2e/show-rows-mock.mjs <chromium|webkit> [the page: mock-dist/index.html] [a folder for pictures | none]
+//
+// A PRESS ONLY ON WHAT IS IN SIGHT (launcher-steps.mjs `seen`; in a frame, `pressIn` below): a row, a press of the
+// strip (the mock's own: "Show again", "Later", "Page says hello", "Wait runs out", "Show nothing", "Page goes"),
+// a press of a stand-in page's own. NO SLEEP ANYWHERE: the mock's clock stands still until "Later", Home's wait
+// runs out at "Wait runs out", and the walk waits on what the page shows. Parts at 1280 wide (light) and at 390
+// wide (dark, touch), with short and with long names. THE SENTENCES ARE WRITTEN HERE, not read from the page.
+// WebKit here is Playwright's WebKit: NOT Safari. PLAYWRIGHT_CORE: a folder that holds node_modules/playwright-core.
+// The checks are held against planted faults by show-rows-faults.mjs (a check goes on after one that failed;
+// WALK_STOP=1: a part ends at its first red).
+import { createRequire } from "node:module";
+import { mkdirSync } from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+
+import { pressOn } from "./launcher-steps.mjs";
+
+const [engine, file = "mock-dist/index.html", shotsArg = "none"] = process.argv.slice(2);
+if (engine !== "chromium" && engine !== "webkit") {
+    console.error("usage: node e2e/show-rows-mock.mjs <chromium|webkit> [page] [a folder for pictures | none]");
+    process.exit(2);
+}
+const shots = shotsArg === "none" ? undefined : path.resolve(shotsArg);
+if (shots) mkdirSync(shots, { recursive: true });
+const pw = createRequire(process.env.PLAYWRIGHT_CORE ? path.join(process.env.PLAYWRIGHT_CORE, "/") : path.join(process.cwd(), "/"))("playwright-core");
+const address = pathToFileURL(path.resolve(file)).href;
+const STOP = process.env.WALK_STOP === "1";
+class Stopped extends Error {}
+let bad = 0;
+let parts = 0;
+
+// ---------------------------------------------------------------------------------------------------------
+// WHAT THE WALK EXPECTS, written here: the sample's apps as Home names them, and Home's sentences.
+// ---------------------------------------------------------------------------------------------------------
+/** The sample's apps, short and long: the two whose pages open (account, as Home names it, its picture's letter); the one that does not say; the one that is not the person's; the one Home could not check; and row 1's ticket. */
+const SHORT = { long: false, first: "accounts", firstNamed: "@accounts", firstLetter: "A", second: "tokens", secondNamed: '@tokens ("Wallet")', quietNamed: '@ipfs ("Files")', quietLetter: "F", other: "polls", unchecked: "calendar", ticket: "1" };
+const LONG = {
+    long: true,
+    first: "community-workshop-desk2",
+    firstNamed: '@community-workshop-desk2 ("Community Workshop Bench, Lathe and Kiln")',
+    firstLetter: "C",
+    second: "saturday-morning-market1",
+    secondNamed: '@saturday-morning-market1 ("Saturday Market")',
+    quietNamed: '@neighbourhood-tool-shed9 ("Tool Shed")',
+    quietLetter: "T",
+    other: "members-and-volunteers-7",
+    unchecked: "allotment-seed-exchange3",
+    ticket: "18446744073709551615",
+};
+const WORDS = {
+    place: (i, n) => `Action ${i} of ${n} · `,
+    doesNotSay: (named) => `${named} does not say what this does.`,
+    notYours: (app) => `@${app} is not one of your apps, so its page is not opened here.`,
+    unchecked: (app) => `Home could not check @${app} just now, so its page is not opened here.`,
+    noName: "This action belongs to an account Home cannot name. Nothing says what it does.",
+    failed: (app) => `@${app} could not show this here.`,
+    title: (app) => `@${app}'s own page: what this action does`,
+};
+/** The bounds of a row's frame (px), and the sandbox of an approval page's frame. */
+const [LEAST, MOST] = [120, 480];
+const SANDBOX = "allow-scripts allow-same-origin allow-forms";
+
+const ROW = (n) => `#shows > .shows-of:not([hidden]) > .show-row:nth-child(${n})`;
+const LINE = (n) => `${ROW(n)} > .show-line`;
+const FRAME = (n) => `${ROW(n)} iframe`;
+const ASKER = "#stage > iframe.on";
+const AGAIN = ["#mock-show-again", `"Show again", in the strip,`];
+const LATER = ["#mock-show-later", `"Later", in the strip,`];
+const HELLO = ["#mock-show-hello", `"Page says hello", in the strip,`];
+const WAIT = ["#mock-show-wait", `"Wait runs out", in the strip,`];
+const NOTHING = ["#mock-show-nothing", `"Show nothing", in the strip,`];
+const GOES = ["#mock-show-goes", `"Page goes", in the strip,`];
+
+// ---------------------------------------------------------------------------------------------------------
+// What the walk reads of the page (reading is not pressing).
+// ---------------------------------------------------------------------------------------------------------
+/**
+ * The rows as they are drawn just now: the rows' place, the stage, the frame of the page that asked, and each row of
+ * the list in front: its words, whether it is a button, what its turn says, its picture, its colours, its boxes,
+ * the bar, the sentence under its line, and its owner's frame (with what the stand-in in it shows).
+ */
+const now = (page) =>
+    page.evaluate(() => {
+        const box = (node) => {
+            const b = node.getBoundingClientRect();
+            return { top: b.top, bottom: b.bottom, left: b.left, right: b.right, height: b.height, width: b.width };
+        };
+        const drawn = (node) => !!node && getComputedStyle(node).visibility !== "hidden" && node.getBoundingClientRect().height > 0 && node.getBoundingClientRect().width > 0;
+        const shows = document.getElementById("shows");
+        const asker = document.querySelector("#stage > iframe.on");
+        const rows = [...(shows?.querySelectorAll(":scope > .shows-of:not([hidden]) > .show-row") ?? [])].map((row) => {
+            const line = row.querySelector(":scope > .show-line");
+            const mark = line.firstElementChild;
+            const bar = row.querySelector(":scope > .show-wait");
+            const under = row.querySelector(":scope > .show-under");
+            const holder = row.querySelector(":scope > .show-page");
+            const frame = row.querySelector("iframe");
+            const inside = frame?.contentDocument;
+            return {
+                ticket: row.dataset.ticket,
+                words: line.querySelector(".show-words").textContent,
+                button: line.tagName === "BUTTON",
+                open: line.getAttribute("aria-expanded"),
+                turn: !!line.querySelector(".show-turn"),
+                mark: { letter: mark.textContent, plain: mark.classList.contains("plain"), faint: Number(getComputedStyle(mark).opacity) },
+                colour: getComputedStyle(line).color,
+                box: box(row),
+                line: box(line),
+                label: box(line.querySelector(".show-words")),
+                bar: drawn(bar) ? { ...box(bar), runs: bar.firstElementChild.getAnimations().map((a) => `${a.animationName ?? ""} ${a.playState}`) } : null,
+                under: drawn(under) ? under.textContent : null,
+                frame: frame
+                    ? {
+                          title: frame.title,
+                          sandbox: frame.getAttribute("sandbox"),
+                          inert: frame.hasAttribute("inert"),
+                          drawn: drawn(holder) && drawn(frame),
+                          box: box(holder),
+                          tall: frame.getBoundingClientRect().height,
+                          says: inside?.documentElement?.scrollHeight ?? null,
+                          answered: inside?.documentElement?.dataset.answered ?? null,
+                          for: inside?.getElementById("for")?.textContent ?? null,
+                          key: inside?.getElementById("key") ? !inside.getElementById("key").hidden : null,
+                      }
+                    : null,
+            };
+        });
+        return {
+            shown: !!shows && !shows.hidden,
+            place: shows && !shows.hidden ? box(shows) : null,
+            ground: shows ? getComputedStyle(shows).backgroundColor : null,
+            scroll: shows ? { top: shows.scrollTop, all: shows.scrollHeight, sees: shows.clientHeight } : null,
+            stage: box(document.getElementById("stage")),
+            asker: asker ? box(asker) : null,
+            asked: asker?.contentDocument?.getElementById("said")?.textContent ?? null,
+            rows,
+            frames: document.querySelectorAll("#shows iframe").length,
+            told: JSON.parse(document.documentElement.dataset.shows ?? "{}").frames ?? [],
+            window: { wide: innerWidth, tall: innerHeight },
+            launcher: !document.getElementById("desktop").hidden,
+            presses: document.querySelectorAll("#mock-foot .mock-show").length,
+        };
+    });
+/** Waits until the page shows what `test` looks for; false: it did not within two and a half seconds (nothing of this page waits on a network). */
+const until = (page, test, arg) =>
+    page.waitForFunction(test, arg, { timeout: 2500 }).then(
+        () => true,
+        () => false,
+    );
+/** Each row's turn: "true" open, "false" closed, null for a row that is no button. */
+const opens = (seen) => seen.rows.map((row) => row.open);
+/** The row is at `value` (its page waits, is shown, failed; it is closed). */
+const at = (page, n, value) => until(page, ([selector, value]) => document.querySelector(selector)?.dataset.at === value, [ROW(n), value]);
+/** The frame a row's page said: how tall a frame is made for it, within the bounds. */
+const held = (says) => Math.min(Math.max(Math.ceil(says), LEAST), MOST);
+/** The row's frame is as tall as its page says, within the bounds. (What a page says is handed over after its hello.) */
+const asTall = (page, n) =>
+    until(
+        page,
+        ([selector, least, most]) => {
+            const frame = document.querySelector(selector);
+            const says = frame?.contentDocument?.documentElement?.scrollHeight;
+            return !!frame && typeof says === "number" && frame.getBoundingClientRect().height === Math.min(Math.max(Math.ceil(says), least), most);
+        },
+        [FRAME(n), LEAST, MOST],
+    );
+/** Home answered the hello of the page in a row's frame (the stand-in notes it). */
+const answered = (page, n) => until(page, (selector) => document.querySelector(selector)?.contentDocument?.documentElement?.dataset.answered === "1", FRAME(n));
+/** A colour as the browser writes a computed one: `rgb(r, g, b)`, `rgba(r, g, b, a)` or `color(srgb r g b / a)`; its channels from 0 to 1, and its alpha. */
+const colour = (text) => {
+    const srgb = /color\(srgb ([\d.]+) ([\d.]+) ([\d.]+)(?: \/ ([\d.]+))?\)/.exec(text ?? "");
+    if (srgb) return { rgb: srgb.slice(1, 4).map(Number), alpha: srgb[4] === undefined ? 1 : Number(srgb[4]) };
+    const rgb = /rgba?\(([\d.]+),? ([\d.]+),? ([\d.]+)(?:,? \/? ?([\d.]+))?\)/.exec(text ?? "");
+    return rgb ? { rgb: rgb.slice(1, 4).map((c) => Number(c) / 255), alpha: rgb[4] === undefined ? 1 : Number(rgb[4]) } : null;
+};
+/** The contrast of two opaque colours as the browser wrote them (WCAG 2); 0 where one is not opaque or not a colour. */
+const contrast = (one, other) => {
+    const [a, b] = [colour(one), colour(other)];
+    if (!a || !b || a.alpha !== 1 || b.alpha !== 1) return 0;
+    const light = ({ rgb }) => rgb.map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)).reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
+    const [hi, lo] = [light(a), light(b)].sort((x, y) => y - x);
+    return Math.round(((hi + 0.05) / (lo + 0.05)) * 100) / 100;
+};
+/** How far apart two numbers are at the most, to be the same place on the screen. */
+const NEAR = 0.6;
+
+// ---------------------------------------------------------------------------------------------------------
+// What the walk presses.
+// ---------------------------------------------------------------------------------------------------------
+/**
+ * A press with the mouse on something IN A FRAME that is in sight: the frame is what a pointer at that place hits
+ * in the page, the thing is whole inside the frame's box and is what the pointer hits in the frame's own document.
+ */
+const pressIn = async (t, frame, inner, what) => {
+    const found = await t.page.evaluate(
+        ([frame, inner]) => {
+            const outer = document.querySelector(frame);
+            const node = outer?.contentDocument?.querySelector(inner);
+            if (!outer || !node) return { why: "is not in the page" };
+            const [around, box] = [outer.getBoundingClientRect(), node.getBoundingClientRect()];
+            if (!box.width || !box.height || box.left < -0.5 || box.top < -0.5 || box.right > around.width + 0.5 || box.bottom > around.height + 0.5) return { why: "is not whole inside its frame" };
+            const [x, y] = [around.left + box.left + box.width / 2, around.top + box.top + box.height / 2];
+            if (x < 0 || y < 0 || x > innerWidth || y > innerHeight) return { why: "is not on the screen" };
+            const hit = document.elementFromPoint(x, y);
+            if (hit !== outer) return { why: `is under something else (${hit ? hit.tagName.toLowerCase() + (hit.id ? "#" + hit.id : "") : "nothing"})` };
+            const within = outer.contentDocument.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+            if (!within || !(within === node || node.contains(within))) return { why: "is under something else in its frame" };
+            return { x, y };
+        },
+        [frame, inner],
+    );
+    if (found.why) {
+        t.check(false, `${what} ${found.why}`);
+        return false;
+    }
+    await t.page.mouse.click(found.x, found.y);
+    return true;
+};
+/** The rows are scrolled, as a person scrolls them (a wheel over them), until a row's line is whole in what the rows' place shows. */
+const scrolledTo = async (t, selector) => {
+    for (let n = 0; n < 12; n++) {
+        const where = await t.page.evaluate((selector) => {
+            const place = document.getElementById("shows").getBoundingClientRect();
+            const box = document.querySelector(selector)?.getBoundingClientRect();
+            return box ? { top: box.top, bottom: box.bottom, from: place.top, to: place.bottom, x: place.left + place.width / 2, y: place.top + place.height / 2 } : null;
+        }, selector);
+        if (!where) return false;
+        if (where.top >= where.from - 0.5 && where.bottom <= where.to + 0.5) return true;
+        await t.page.mouse.move(where.x, where.y);
+        await t.page.mouse.wheel(0, where.bottom > where.to ? where.bottom - where.to + 8 : where.top - where.from - 8);
+        await t.page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    }
+    return false;
+};
+
+const part = async (browser, name, { width, height, dark = false, touch = false, reduced = false, state }, steps) => {
+    console.log(`== part ${++parts}`);
+    const label = `${engine} ${name}`;
+    const context = await browser.newContext({ viewport: { width, height }, colorScheme: dark ? "dark" : "light", reducedMotion: reduced ? "reduce" : "no-preference", deviceScaleFactor: 2, hasTouch: touch });
+    const page = await context.newPage();
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(String(error.message ?? error)));
+    const check = (ok, what, found = "") => {
+        if (ok) return void console.log(`ok   ${label}: ${what}`);
+        bad++;
+        console.log(`FAIL ${label}: ${what}${found === "" ? "" : ` (${typeof found === "string" ? found : JSON.stringify(found)})`}`);
+        if (STOP) throw new Stopped();
+    };
+    const picture = async (of) => {
+        if (!shots) return;
+        // (A row's turn is pictured where it comes to rest, not while it still turns.)
+        await page.evaluate(() => Promise.all(document.getAnimations().flatMap((a) => (a instanceof CSSTransition ? [a.finished.catch(() => undefined)] : []))));
+        await page.screenshot({ path: path.join(shots, `show-rows-${engine}-${name.replace(/[^a-z0-9]+/gi, "-")}-${of}.png`) });
+    };
+    const t = { page, check, picture };
+    try {
+        await page.goto(`${address}${state}`);
+        await page.waitForFunction(() => document.documentElement.dataset.ready === "1", null, { timeout: 5000 });
+        // (A row is pressed where a person sees it: the rows are scrolled to it first, where they scroll.)
+        const row = async (n, what) => {
+            await scrolledTo(t, LINE(n));
+            return pressOn(t, LINE(n), what);
+        };
+        await steps({ ...t, press: ([selector, what]) => pressOn(t, selector, what), row, inFrame: (frame, inner, what) => pressIn(t, frame, inner, what) });
+        check(errors.length === 0, "no error in the page", errors.join(" | "));
+    } catch (error) {
+        if (!(error instanceof Stopped)) {
+            bad++;
+            console.log(`FAIL ${label}: the walk could not go on (${String(error?.message ?? error).split("\n")[0]})`);
+        }
+    } finally {
+        await context.close();
+    }
+};
+
+// ---------------------------------------------------------------------------------------------------------
+// THE STEPS.
+// ---------------------------------------------------------------------------------------------------------
+/** Where the rows are: under the page that asked, which ends where they begin. `when`: what the check's words begin with. */
+const placed = (check, seen, when = "") =>
+    check(
+        seen.shown && !!seen.asker && Math.abs(seen.asker.top - seen.stage.top) < NEAR && Math.abs(seen.asker.bottom - seen.place.top) < NEAR && Math.abs(seen.place.bottom - seen.stage.bottom) < NEAR,
+        `${when}the page that asked ends where the rows begin, and the rows end where the stage ends`,
+        { asker: seen.asker, place: seen.place, stage: seen.stage },
+    );
+/** Every row of a list that is all in sight: whole inside the window, its label inside its line. */
+const whole = (check, seen) =>
+    check(
+        seen.rows.length > 0 &&
+            seen.rows.every((row) => row.box.left >= -0.5 && row.box.right <= seen.window.wide + 0.5 && row.box.top >= seen.stage.top - 0.5 && row.box.bottom <= seen.stage.bottom + 0.5 && row.label.left >= row.line.left - 0.5 && row.label.right <= row.line.right + 0.5),
+        "every row is whole inside the window, its label inside its line",
+        { rows: seen.rows.map((row) => [row.box, row.label]), stage: seen.stage, window: seen.window },
+    );
+
+/** Three stored actions: one whose owner's page opens, one whose owner does not say, one whose owner Home cannot name. */
+const three =
+    (cast, { resized = false } = {}) =>
+    async ({ page, check, row, inFrame, picture }) => {
+        const first = await now(page);
+        await picture("1-closed");
+        const lines = [`${WORDS.place(1, 3)}${cast.firstNamed}`, `${WORDS.place(2, 3)}${WORDS.doesNotSay(cast.quietNamed)}`, `${WORDS.place(3, 3)}${WORDS.noName}`];
+        check(JSON.stringify(first.rows.map((one) => one.words)) === JSON.stringify(lines), "three rows, in the order they were shown: each its place, then the app as Home names it or Home's sentence", first.rows.map((one) => one.words));
+        placed(check, first);
+        whole(check, first);
+        check(JSON.stringify(opens(first)) === JSON.stringify(["false", null, null]) && first.frames === 0, "no row is open, and no owner's page is in the document", { opens: opens(first), frames: first.frames });
+
+        // ---- the rows that open nothing ----
+        const [offered, quiet, nameless] = first.rows;
+        check(!!offered?.button && offered.turn && !!quiet && !quiet.button && !quiet.turn && !!nameless && !nameless.button && !nameless.turn, "the row that opens is a button with its turn; the two that open nothing are no buttons and have none", first.rows.map((one) => [one.button, one.turn]));
+        const [strong, pale] = [contrast(offered?.colour, first.ground), [quiet, nameless].map((one) => contrast(one?.colour, first.ground))];
+        check(pale.every((one) => one > 0 && one < strong) && [quiet, nameless].every((one) => one?.mark.faint < 1) && offered?.mark.faint === 1, "the two that open nothing are drawn paler than the row that opens: their words and their picture", { strong, pale, faint: first.rows.map((one) => one.mark.faint) });
+        check([strong, ...pale].every((one) => one >= 4.5), "every row's words stand out from the rows' ground: at least 4.5 to 1, the paler ones too", { strong, pale, ground: first.ground });
+        check(
+            offered?.mark.letter === cast.firstLetter && !offered.mark.plain && quiet?.mark.letter === cast.quietLetter && !quiet.mark.plain && nameless?.mark.letter === "" && nameless.mark.plain,
+            "each row has its owner's picture; the one Home cannot name has a blank one",
+            first.rows.map((one) => one.mark),
+        );
+        const pressed =(await row(2, "the row whose owner does not say")) && (await row(3, "the row whose owner Home cannot name"));
+        const after = await now(page);
+        check(pressed && JSON.stringify(opens(after)) === JSON.stringify(opens(first)) && after.frames === 0, "a press on each of the two changes nothing: no row is open and no owner's page is in the document", { opens: opens(after), frames: after.frames });
+
+        // ---- row 1 pressed ----
+        if (!(await row(1, "row 1"))) return;
+        check((await now(page)).rows[0]?.open === "true", "row 1 pressed: its turn says that it is open");
+        const greeted = await at(page, 1, "shown");
+        const tall = await asTall(page, 1);
+        const replied = await answered(page, 1);
+        const open = await now(page);
+        await picture("2-open");
+        const frame = open.rows[0]?.frame;
+        check(greeted && !!frame?.drawn && frame.box.top >= open.rows[0].line.bottom - NEAR && frame.box.bottom <= open.rows[0].box.bottom + NEAR && frame.box.left >= open.rows[0].box.left && frame.box.right <= open.rows[0].box.right, "its owner's page is drawn under its line, inside the row", { line: open.rows[0]?.line, frame: frame?.box, row: open.rows[0]?.box });
+        check(tall && !!frame && frame.tall === held(frame.says) && frame.tall >= LEAST && frame.tall <= MOST && (!cast.long || frame.tall === MOST), cast.long ? "its page is taller than a row's frame may be: the frame is the most, and the page scrolls inside it" : "its frame is as tall as its page says it is", { tall: frame?.tall, says: frame?.says });
+        check(frame?.title === WORDS.title(cast.first), "the frame has Home's title for it: whose own page it is", frame?.title ?? "no frame");
+        check(frame?.sandbox === SANDBOX, "the frame is sandboxed as an approval page's is", frame?.sandbox ?? "no frame");
+        check(replied && frame?.answered === "1", "Home answered its page's hello");
+        if (cast.long) check(frame?.for === cast.ticket, "its page was started for the row's own stored action: every digit of the greatest ticket", frame?.for ?? "no frame");
+        placed(check, open, "with a row open, ");
+        const own =await inFrame(FRAME(1), "#more", "the owner's page's own press");
+        const grew = own && (await until(page, (selector) => document.querySelector(selector)?.contentDocument?.getElementById("key")?.hidden === false, FRAME(1)));
+        const taller = await asTall(page, 1);
+        const more = (await now(page)).rows[0]?.frame;
+        check(grew && more?.key === true, "the owner's page takes its own press, and answers it");
+        check(taller && !!more && more.tall === held(more.says) && (cast.long || more.tall > frame.tall), cast.long ? "the page says another height: its frame stays the most" : "the page says that it is taller: its frame is made that tall", { before: frame?.tall, after: more?.tall, says: more?.says });
+        const asked = await inFrame(ASKER, "#approve", "the page that asked's own press");
+        const told = asked && (await until(page, (selector) => document.querySelector(selector)?.contentDocument?.getElementById("said")?.textContent.startsWith("You approved"), ASKER));
+        check(told, "the page that asked takes its own press with the rows under it", (await now(page)).asked ?? "no page");
+
+        // ---- the window is made narrow ----
+        if (!resized) return;
+        const wide = await now(page);
+        await page.setViewportSize({ width: 390, height: 800 });
+        await until(page, () => document.body.dataset.width === "narrow");
+        const narrow = await now(page);
+        check(
+            !!narrow.place && Math.abs(narrow.place.height - wide.place.height) > 1 && Math.abs(narrow.asker.bottom - narrow.place.top) < NEAR,
+            "the window is made narrow and the rows are another height: the page that asked still ends where they begin",
+            { wide: wide.place?.height, narrow: narrow.place?.height, asker: narrow.asker?.bottom, place: narrow.place?.top },
+        );
+    };
+
+/** Four: two that open, one of an app that is not the person's, one of an app Home could not check. */
+const mixed =
+    (cast) =>
+    async ({ page, check, row, picture }) => {
+        const first = await now(page);
+        const lines = [`${WORDS.place(1, 4)}${cast.firstNamed}`, `${WORDS.place(2, 4)}${cast.secondNamed}`, `${WORDS.place(3, 4)}${WORDS.notYours(cast.other)}`, `${WORDS.place(4, 4)}${WORDS.unchecked(cast.unchecked)}`];
+        check(JSON.stringify(first.rows.map((one) => one.words)) === JSON.stringify(lines), "four rows: two apps as Home names them, one that is not one of the person's apps, one Home could not check", first.rows.map((one) => one.words));
+        check(JSON.stringify(first.rows.map((one) => one.button)) === JSON.stringify([true, true, false, false]), "the two that open are buttons; the two that open nothing are not", first.rows.map((one) => one.button));
+        const grounds = first.rows.map((one) => contrast(one.colour, first.ground));
+        check(grounds.every((each) => each >= 4.5), "every row's words stand out from the rows' ground: at least 4.5 to 1", { grounds, ground: first.ground });
+        placed(check, first);
+        whole(check, first);
+
+        // ---- row 1, then row 2 ----
+        if (!(await row(1, "row 1"))) return;
+        const firstUp = await at(page, 1, "shown");
+        if (!(await row(2, "row 2"))) return;
+        const secondUp = await at(page, 2, "shown");
+        await answered(page, 2);
+        const second = await now(page);
+        await picture("row-2-open");
+        check(firstUp && secondUp && JSON.stringify(opens(second)) === JSON.stringify(["false", "true", null, null]), "row 1 pressed, then row 2: ONE row is open, row 2", opens(second));
+        check(second.frames === 1 && !second.rows[0]?.frame && !!second.rows[1]?.frame?.drawn, "ONE owner's page is in the document, row 2's: row 1's is gone", { frames: second.frames, rows: second.rows.map((each) => !!each.frame) });
+        check(JSON.stringify(second.told) === JSON.stringify([`${cast.second} 2`]), "what is around the rows was told of each frame made and taken away: it holds row 2's and no other", second.told);
+        check(second.rows[1]?.frame?.title === WORDS.title(cast.second) && second.rows[1].frame.for === "2", "row 2's page is its owner's, started for row 2's stored action", { title: second.rows[1]?.frame?.title, for: second.rows[1]?.frame?.for });
+
+        // ---- the rows that open nothing ----
+        const pressed = (await row(3, "the row of an app that is not the person's")) && (await row(4, "the row of an app Home could not check"));
+        const after = await now(page);
+        check(pressed && JSON.stringify(opens(after)) === JSON.stringify(opens(second)) && after.frames === 1 && !!after.rows[1]?.frame, "a press on each of the two that open nothing makes no frame and closes nothing", { opens: opens(after), frames: after.frames });
+    };
+
+/** One stored action, whose owner's page opens: open from the start; the two-second rule; a show of nothing; the page gone. */
+const one =
+    (cast) =>
+    async ({ page, check, press, row, picture }) => {
+        const first = await now(page);
+        check(first.rows.length === 1 && first.rows[0].words === cast.firstNamed && first.rows[0].open === "true", "one row, open from the start with no press; its line is the app as Home names it, with no place", { words: first.rows.map((each) => each.words), opens: opens(first) });
+        const greeted = (await at(page, 1, "shown")) && (await asTall(page, 1));
+        const shown = await now(page);
+        await picture("1-open-from-the-start");
+        check(greeted && !!shown.rows[0]?.frame?.drawn && shown.frames === 1, "its owner's page is shown, with no press");
+        if (cast.long) check(shown.rows[0]?.frame?.for === cast.ticket, "its page was started for the row's own stored action: every digit of the greatest ticket", shown.rows[0]?.frame?.for ?? "no frame");
+
+        // ---- Home's wait runs out once the page is shown ----
+        if (!(await press(WAIT))) return;
+        const waited = await now(page);
+        check(waited.rows[0]?.frame?.drawn === true && waited.rows[0].under === null, "Home's wait runs out once the page is shown: it stays shown", { under: waited.rows[0]?.under, frames: waited.frames });
+
+        // ---- the same stored action shown again, with no time passed ----
+        if (!(await press(AGAIN))) return;
+        const again = await now(page);
+        await picture("2-shown-again-closed");
+        check(again.rows.length === 1 && again.rows[0].open === "false" && again.frames === 0, "shown again a moment later: the one row is drawn CLOSED, and no owner's page is in the document", { opens: opens(again), frames: again.frames });
+        if (!(await row(1, "the closed row"))) return;
+        check((await at(page, 1, "shown")) && (await now(page)).rows[0]?.open === "true", "the closed row pressed: open, its owner's page shown");
+
+        // ---- two seconds later ----
+        if (!(await press(LATER)) || !(await press(AGAIN))) return;
+        const later = await now(page);
+        check(later.rows[0]?.open === "true" && later.frames === 1 && (await at(page, 1, "shown")), "shown again two seconds later: open from the start", { opens: opens(later), frames: later.frames });
+
+        // ---- a show of nothing ----
+        if (!(await press(NOTHING))) return;
+        const nothing = await now(page);
+        await picture("3-nothing-shown");
+        check(!nothing.shown && nothing.frames === 0 && !!nothing.asker && Math.abs(nothing.asker.bottom - nothing.stage.bottom) < NEAR, "the page shows no stored action: no rows, no owner's page, and the page that asked has the whole stage again", { shown: nothing.shown, frames: nothing.frames, asker: nothing.asker, stage: nothing.stage });
+
+        // ---- the page that asked is gone ----
+        if (!(await press(LATER)) || !(await press(AGAIN))) return;
+        const back = await now(page);
+        if (!back.shown || back.frames !== 1) throw new Error("the rows did not come back before the page that asked goes");
+        if (!(await press(GOES))) return;
+        const gone = await now(page);
+        check(!gone.shown && gone.frames === 0 && JSON.stringify(gone.told) === "[]", "the page that asked is gone: no rows, and no owner's page is left in the document", { shown: gone.shown, frames: gone.frames, told: gone.told });
+    };
+
+/** One row, open, its owner's page silent: nothing of the frame is drawn; then the page speaks. `still`: reduced motion. */
+const loading =
+    (cast, { still = false } = {}) =>
+    async ({ page, check, press, inFrame, picture }) => {
+        const first = await now(page);
+        await picture("1-waiting");
+        const [row] = first.rows;
+        check(first.rows.length === 1 && row.open === "true" && !!row.frame && !row.frame.drawn, "the row is open, and nothing of its owner's page is drawn", { opens: opens(first), frame: row?.frame });
+        check(row?.frame?.inert === true, "its frame is given no press and no key");
+        check(!!row?.bar && row.bar.top >= row.line.bottom - NEAR && row.bar.bottom <= row.box.bottom + NEAR && row.bar.height <= 4, "a thin bar is on the row, under its line", row?.bar);
+        if (still) check(!!row?.bar && row.bar.runs.length === 0, "with reduced motion the bar stands still", row?.bar?.runs);
+        else check(JSON.stringify(row?.bar?.runs) === JSON.stringify(["show-wait running"]), "the bar moves", row?.bar?.runs);
+        check(row?.under === null, "no sentence stands under its line");
+
+        // ---- the page speaks: it asks Home for the word of its load, and says hello ----
+        if (!(await press(HELLO))) return;
+        const greeted = (await at(page, 1, "shown")) && (await answered(page, 1));
+        const shown = await now(page);
+        await picture("2-the-page-spoke");
+        check(greeted && shown.rows[0]?.frame?.drawn === true && shown.rows[0].frame.inert === false && shown.rows[0].bar === null, "the page says hello: it is drawn, the bar is gone, and Home answered it", { frame: shown.rows[0]?.frame, bar: shown.rows[0]?.bar });
+        const own = await inFrame(FRAME(1), "#more", "the owner's page's own press");
+        const grew = own && (await until(page, (selector) => document.querySelector(selector)?.contentDocument?.getElementById("key")?.hidden === false, FRAME(1)));
+        check(grew, "and the page takes its own press now");
+    };
+
+/** One row, open, its owner's page silent, and Home's wait runs out: the row says so, and opens anew at a press. */
+const waitsOut =
+    (cast) =>
+    async ({ page, check, press, row, picture }) => {
+        if (!(await press(WAIT))) return;
+        const failed = await now(page);
+        await picture("1-could-not-show");
+        check(failed.rows[0]?.under === WORDS.failed(cast.first) && failed.rows[0].bar === null && failed.frames === 0, "Home's wait runs out: the row says under its line that its owner could not show this, and no frame is kept", { under: failed.rows[0]?.under, bar: failed.rows[0]?.bar, frames: failed.frames });
+        check(failed.rows[0]?.button === true && failed.rows[0].open === "true" && failed.rows.length === 1, "the row is still a button, and still open; there is no other");
+        if (!(await row(1, "the row that failed"))) return;
+        const shut = await now(page);
+        check(shut.rows[0]?.open === "false" && shut.rows[0].under === null && shut.frames === 0, "the row pressed: closed, and the sentence is gone", { opens: opens(shut), under: shut.rows[0]?.under });
+        if (!(await row(1, "the closed row"))) return;
+        const anew = await now(page);
+        check(anew.rows[0]?.open === "true" && anew.frames === 1 && !!anew.rows[0].bar && anew.rows[0].frame?.drawn === false, "pressed again: open, with a new frame, its page waited for", { opens: opens(anew), frames: anew.frames, bar: anew.rows[0]?.bar });
+    };
+
+/** Sixteen rows: the page that asked keeps its half, the rows scroll, and a row far down is opened with its page in sight. `phone`: a phone's width with short labels. */
+const sixteen =
+    (cast, { phone = false } = {}) =>
+    async ({ page, check, row, picture }) => {
+        const first = await now(page);
+        check(first.rows.length === 16 && first.rows[15].words === `${WORDS.place(16, 16)}${cast.secondNamed}`, "sixteen rows, the last of them the sixteenth", first.rows.map((each) => each.words).slice(-1));
+        check(!!first.asker && first.asker.height >= first.stage.height / 2 - NEAR && Math.abs(first.asker.bottom - first.place.top) < NEAR, "the page that asked keeps at least half the stage, and ends where the rows begin", { asker: first.asker, place: first.place, stage: first.stage });
+        if (phone) check(first.rows.every((each) => each.line.height >= 44), "at a phone's width each row is at least 44 tall", first.rows.map((each) => each.line.height));
+        const reached = await scrolledTo({ page, check }, LINE(16));
+        const scrolled = await now(page);
+        check(reached && scrolled.scroll.top > 0 && scrolled.scroll.all > scrolled.scroll.sees, "the rows scroll: the last row is brought into sight", scrolled.scroll);
+        if (!(await row(16, "the last row"))) return;
+        const greeted = (await at(page, 16, "shown")) && (await asTall(page, 16));
+        const open = await now(page);
+        await picture("last-row-open");
+        const frame = open.rows[15]?.frame;
+        const inSight = frame ? Math.min(frame.box.bottom, open.place.bottom) - Math.max(frame.box.top, open.place.top) : 0;
+        check(greeted && inSight >= LEAST - 1, "the last row pressed: its owner's page is shown, and is in sight in the rows' place", { frame: frame?.box, place: open.place, inSight });
+    };
+
+/** One state after another: nothing of a state before is left. */
+const inTurn = async ({ page, check, row }) => {
+    if (!(await row(1, "row 1"))) return;
+    if (!(await at(page, 1, "shown"))) throw new Error("row 1's page did not come up before the state is left");
+    await page.evaluate(() => (location.hash = "#show-one"));
+    await until(page, () => document.querySelectorAll("#shows .show-row").length === 1);
+    const next = await now(page);
+    check(next.rows.length === 1 && next.rows[0].open === "true" && next.frames === 1 && JSON.stringify(next.told) === JSON.stringify(["accounts 1"]), "another state is the same however the page was left: one row, open from the start, and one owner's page", { opens: opens(next), frames: next.frames, told: next.told });
+    await page.evaluate(() => (location.hash = "#show-none"));
+    await until(page, () => !document.querySelector("#mock-foot .mock-show"));
+    const none = await now(page);
+    check(!none.shown && none.frames === 0 && none.asker === null && none.launcher && none.presses === 0, "a fragment that names no such state: no rows, no page that asked, none of these presses, and Home's own page is back", { shown: none.shown, frames: none.frames, asker: none.asker, launcher: none.launcher, presses: none.presses });
+};
+
+const WIDE = { width: 1280, height: 800 };
+const PHONE = { width: 390, height: 844, dark: true, touch: true };
+let browser;
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, async () => (await browser?.close().catch(() => {}), process.exit(130)));
+try {
+    browser = await pw[engine].launch();
+    await part(browser, "wide light, three", { ...WIDE, state: "#show-three" }, three(SHORT, { resized: true }));
+    await part(browser, "phone dark, three, long", { ...PHONE, state: "#show-three-long" }, three(LONG));
+    await part(browser, "wide light, mixed", { ...WIDE, state: "#show-mixed" }, mixed(SHORT));
+    await part(browser, "phone dark, mixed, long", { ...PHONE, state: "#show-mixed-long" }, mixed(LONG));
+    await part(browser, "wide light, one", { ...WIDE, state: "#show-one" }, one(SHORT));
+    await part(browser, "phone dark, one, long", { ...PHONE, state: "#show-one-long" }, one(LONG));
+    await part(browser, "wide light, loading", { ...WIDE, state: "#show-loading" }, loading(SHORT));
+    await part(browser, "phone dark, loading, long, reduced motion", { ...PHONE, reduced: true, state: "#show-loading-long" }, loading(LONG, { still: true }));
+    await part(browser, "wide light, loading, the wait runs out", { ...WIDE, state: "#show-loading" }, waitsOut(SHORT));
+    await part(browser, "wide light, sixteen, long", { ...WIDE, state: "#show-sixteen-long" }, sixteen(LONG));
+    await part(browser, "phone dark, sixteen", { ...PHONE, state: "#show-sixteen" }, sixteen(SHORT, { phone: true }));
+    await part(browser, "wide light, one state after another", { ...WIDE, state: "#show-mixed" }, inTurn);
+} catch (error) {
+    bad++;
+    console.log(`FAIL ${engine}: the walk could not be run (${String(error?.message ?? error).split("\n")[0]})`);
+} finally {
+    await browser?.close().catch(() => {});
+}
+console.log(bad ? `\n${bad} RED` : `\nall ok (${parts} parts)`);
+process.exit(bad ? 1 : 0);

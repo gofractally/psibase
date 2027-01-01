@@ -200,6 +200,31 @@ body[data-view="app"] #stage { overflow: hidden; }
 /* A frame whose page has not said hello yet: the dock's own ground shows, not the page before it took the dock's scheme (main.ts `frameFor`). */
 #stage > iframe[data-waiting] { visibility: hidden; }
 #stage iframe.on { display: block; }
+/* ---- stored actions that the page in front has shown: the rows under its frame (show-rows-mount.ts) ----
+   THE FRAME OF THE PAGE IN FRONT ENDS WHERE THE ROWS BEGIN (`--shows-h`: how tall the rows are, set from their own
+   height at each event that changes it; nothing watches a size). The rows never take more than half the stage: past
+   that they scroll, and the page that asked keeps its half. A row that opens is one button, the whole line; a row
+   that opens nothing is paler and no button. Under an open row's line: a bar while its page has not said hello
+   (nothing of its frame is drawn then), or the owner's own page in its frame. */
+#stage > iframe.on { height: calc(100% - var(--shows-h, 0px)); }
+#shows { position: absolute; z-index: 1; left: 0; right: 0; bottom: 0; max-height: 50%; overflow-y: auto; overscroll-behavior: contain; background: var(--bar); border-top: 1px solid var(--line); }
+.show-row + .show-row { border-top: 1px solid var(--line); }
+.show-line { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 8px 14px; border: 0; background: none; text-align: left; }
+.show-words { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+button.show-line:hover { background: var(--hi); }
+button.show-line:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
+.show-row[data-at=""] .show-line { color: var(--dim); }
+.show-row[data-at=""] .mark { opacity: .6; }
+.show-turn { flex: none; width: 16px; text-align: center; font-size: 18px; line-height: 1; color: var(--dim); transition: transform .12s ease-out; }
+.show-line[aria-expanded="true"] .show-turn { transform: rotate(90deg); }
+.show-wait { height: 3px; margin: 0 14px 12px 46px; border-radius: 2px; background: var(--track); overflow: hidden; }
+.show-wait i { display: block; width: 30%; height: 100%; border-radius: 2px; background: var(--acc); animation: show-wait 1.1s ease-in-out infinite alternate; }
+@keyframes show-wait { from { transform: translateX(0); } to { transform: translateX(233.4%); } }
+@media (prefers-reduced-motion: reduce) { .show-wait i { animation: none; } .show-turn { transition: none; } }
+.show-under { margin: 0; padding: 0 14px 12px 46px; color: var(--dim); overflow-wrap: anywhere; }
+.show-page { box-sizing: content-box; margin: 0 14px 12px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--bg); }
+.show-row[data-at="waiting"] > .show-page { height: 0 !important; margin: 0; border: 0; visibility: hidden; }
+#shows .show-page iframe { display: block; }
 #welcome { max-width: 1040px; margin: 0 auto; padding: 40px 24px; }
 body[data-width="narrow"] #welcome { padding: 20px 16px; }
 #welcome { text-align: center; padding-top: 18vh !important; }

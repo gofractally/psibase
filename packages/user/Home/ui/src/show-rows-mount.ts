@@ -1,0 +1,176 @@
+// STORED ACTIONS THAT AN APP'S PAGE HAS SHOWN: HOME'S ROWS, IN A DOCUMENT. The rule is show-rows.ts; this file is
+// the document's part of it and DECIDES NOTHING: it draws the rows of the page in front from the rule's picture,
+// hears the press on a row, makes and takes away the owners' frames to match the rule's list, hands each frame's
+// load and what its page says to the rule, and says how tall the rows are. Everything of the browser and of Home is
+// handed in (`ShowRowsDeps`), so that Home's page and the dummy page run this same file: the dummy page hands in
+// stand-ins (show-rows-mock.ts).
+//
+// WHAT IS DRAWN, in the element handed in (dock.css, "stored actions"): one list for each page that has rows, and
+// only the list of the page in front is shown. A row is ONE LINE: the owner's picture, the rule's line, and on a row
+// that opens the turn that says so. A row that opens is one button, the whole line; a row that opens nothing is no
+// button. Under the line of an open row: a bar while its page has not said hello; the rule's sentence where its
+// page failed; else the owner's own page in its frame. A FRAME IS NEVER MOVED IN THE DOCUMENT (a frame that is
+// moved loads again): a row's element stays where it is while its ticket and owner are the same.
+import { type FrameDid, type Knows, ROW_FRAME, type RowPicture, type ShowCame, type ShowFrame, allGone, frameLoaded, frameSaid, framesOf, noRows, pageFailed, pageGone, pageGreeted, pictureOf, rowPressed, showCame, waitOver } from "./show-rows";
+import { type Slot, slotMade } from "./slot";
+
+type El = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs?: Record<string, string>, ...kids: (Node | string)[]) => HTMLElementTagNameMap[K];
+
+export type ShowRowsDeps = {
+    /** The rows' element, in the stage. Everything drawn here is in it. */
+    on: HTMLElement;
+    el: El;
+    /** An app's picture, as Home draws an app everywhere. */
+    mark(app: string): Node;
+    /** What the app's listing calls it, as Home knows it; "": it knows none. */
+    name(app: string): string;
+    /** What Home knows of an owner now (show-rows.ts `knowsOf`). */
+    knows(app: string): Knows;
+    /** Home's clock (ms). */
+    now(): number;
+    /** The page in front, by Home's number for it. Undefined: no app's page is. */
+    front(): number | undefined;
+    /** The origin of an app's pages. */
+    origin(app: string): string;
+    /** A fresh random word, for one load. */
+    word(): string;
+    /** A FRAME WAS MADE for an open row and is not in the document yet: it is given its page. */
+    start(frame: HTMLIFrameElement, made: ShowFrame): void;
+    /** THE FRAME WAS TAKEN AWAY: what was kept for it is let go. */
+    gone(frame: HTMLIFrameElement, made: ShowFrame): void;
+    /** Something is said to the frame's page, for a document of `origin` only. */
+    post(frame: HTMLIFrameElement, said: unknown, origin: string): void;
+    /** Home's wait for a frame's hello begins: `over` is called when it has run out. */
+    wait(over: () => void): void;
+    /** THE FRAME'S PAGE WAS GREETED: Home's answer to its hello is said to it. */
+    hello(frame: HTMLIFrameElement, made: ShowFrame): void;
+    /** How tall the rows are now (px; 0: none are drawn). The frame of the page in front ends where they begin. */
+    tall(px: number): void;
+};
+
+/** A frame there is: what it is for, its element in its holder, and its slot. */
+type Framed = { made: ShowFrame; frame: HTMLIFrameElement; holder: HTMLElement; slot: Slot };
+
+export const mountShowRows = (deps: ShowRowsDeps) => {
+    const { on, el } = deps;
+    let state = noRows();
+    /** The frames there are, by load. */
+    const frames = new Map<number, Framed>();
+
+    /** A row's element: its line (a button where the row opens), the bar, and the sentence under the line. */
+    const rowEl = (row: RowPicture, key: string): HTMLElement => {
+        // (An owner Home cannot name has no app's picture: a blank one.)
+        const inside = [row.app ? deps.mark(row.app) : el("span", { class: "mark plain", "aria-hidden": "true" }), el("span", { class: "show-words" })];
+        const line = row.at ? el("button", { class: "show-line", type: "button" }, ...inside, el("span", { class: "show-turn", "aria-hidden": "true" }, "›")) : el("div", { class: "show-line" }, ...inside);
+        return el("div", { class: "show-row", "data-ticket": row.ticket.toString(), "data-key": key }, line, el("div", { class: "show-wait", "aria-hidden": "true" }, el("i")), el("p", { class: "show-under" }));
+    };
+
+    /** The frame of an open row is made, with its slot, and put under the row's line. */
+    const make = (made: ShowFrame, row: Element | null): Framed => {
+        // (As an approval page's frame: given no press and no key until its hello is taken.)
+        const frame = el("iframe", { sandbox: "allow-scripts allow-same-origin allow-forms", title: made.title, inert: "" });
+        const holder = el("div", { class: "show-page" }, frame);
+        holder.style.height = `${ROW_FRAME.least}px`;
+        const one: Framed = { made, frame, holder, slot: slotMade(deps.word(), made.path) };
+        frames.set(made.load, one);
+        frame.addEventListener("load", () => did(one, frameLoaded(one.slot)));
+        deps.start(frame, made);
+        row?.append(holder);
+        // (The wait begins as the frame is made: a frame that never loads has an end too.)
+        deps.wait(() => {
+            state = waitOver(state, made.load);
+            draw();
+        });
+        return one;
+    };
+
+    /** The document is made to say what the rule says now. */
+    const draw = (): void => {
+        const want = framesOf(state);
+        // (A frame is there only while its row is open and its page waits or is shown.)
+        for (const [load, one] of frames) {
+            if (want.some((made) => made.load === load)) continue;
+            frames.delete(load);
+            one.holder.remove();
+            deps.gone(one.frame, one.made);
+        }
+        const front = deps.front();
+        for (const list of [...on.children]) if (!state.pages.some((shown) => String(shown.page) === (list as HTMLElement).dataset.page)) list.remove();
+        for (const shown of state.pages) {
+            const list = on.querySelector<HTMLElement>(`:scope > [data-page="${shown.page}"]`) ?? on.appendChild(el("div", { class: "shows-of", "data-page": String(shown.page) }));
+            list.hidden = shown.page !== front;
+            const picture = pictureOf(state, shown.page, deps.name);
+            picture.forEach((row, i) => {
+                const key = `${row.ticket}:${row.app}`;
+                const was = list.children[i] as HTMLElement | undefined;
+                const at = was?.dataset.key === key ? was : rowEl(row, key);
+                if (was && was !== at) was.replaceWith(at);
+                else if (!was) list.append(at);
+                // ("": the row opens nothing, and is drawn as not offered.)
+                at.dataset.at = row.at ?? "";
+                const [line, bar, under] = [...at.children] as HTMLElement[];
+                (line.children[1] as HTMLElement).textContent = row.line;
+                if (row.at) line.setAttribute("aria-expanded", String(row.at !== "closed"));
+                bar.hidden = row.at !== "waiting";
+                under.hidden = !row.under;
+                under.textContent = row.under ?? "";
+            });
+            while (list.children.length > picture.length) list.lastElementChild?.remove();
+        }
+        for (const made of want) if (!frames.has(made.load)) make(made, on.querySelector(`:scope > [data-page="${made.page}"] > [data-ticket="${made.ticket}"]`));
+        on.hidden = ![...on.children].some((list) => !(list as HTMLElement).hidden);
+        deps.tall(on.hidden ? 0 : on.offsetHeight);
+    };
+
+    /** What the rule says about a frame is done (show-rows.ts `FrameDid`). */
+    const did = (one: Framed, what: FrameDid): void => {
+        one.slot = what.slot;
+        if (what.word !== undefined) deps.post(one.frame, { dock: 1, type: "word", word: what.word }, deps.origin(one.made.app));
+        if (what.tall !== undefined) one.holder.style.height = `${what.tall}px`;
+        if (what.now === "failed") state = pageFailed(state, one.made.load);
+        if (what.now === "greeted") {
+            state = pageGreeted(state, one.made.load);
+            one.frame.removeAttribute("inert");
+            deps.hello(one.frame, one.made);
+        }
+        if (!what.now && what.tall === undefined) return;
+        draw();
+        // (Its page is shown, or is another height: the row is brought to the top of the rows' place, so that the
+        // page under its line is in sight where the rows scroll.)
+        const row = one.holder.parentElement;
+        if (row) on.scrollTop = row.offsetTop;
+    };
+
+    on.addEventListener("click", (event) => {
+        const row = (event.target as Element).closest("button.show-line")?.parentElement;
+        const list = row?.parentElement;
+        if (!row || !list) return;
+        state = rowPressed(state, Number(list.dataset.page), BigInt(row.dataset.ticket ?? ""));
+        draw();
+    });
+
+    return {
+        /** A show comes for a page, to be drawn now (after show-rows.ts `showWaits`, where Home waits before it draws). */
+        came: (show: ShowCame): void => {
+            state = showCame(state, show, { knows: deps.knows, at: deps.now(), inFront: deps.front() === show.page });
+            draw();
+        },
+        /** The page that asked is gone. */
+        gone: (page: number): void => {
+            state = pageGone(state, page);
+            draw();
+        },
+        /** Another account, or nobody. */
+        clear: (): void => {
+            state = allGone(state);
+            draw();
+        },
+        /** Another page is in front, a name is known now, the window is another size: drawn and measured again. */
+        draw,
+        /** The page in a row's frame said something (`frame`: the frame whose own window said it; `origin`: as the browser reports it). */
+        heard: (frame: HTMLIFrameElement, origin: string, said: unknown): void => {
+            const one = [...frames.values()].find((each) => each.frame === frame);
+            if (one) did(one, frameSaid(one.slot, origin, deps.origin(one.made.app), said));
+        },
+    };
+};

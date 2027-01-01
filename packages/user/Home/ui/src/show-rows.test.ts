@@ -9,13 +9,17 @@ import { ASK_AGAIN_MS, type AskedOf, isNetworksOwn, mayFrame } from "./arrive";
 import { gridList } from "./grid";
 import { OWNED_AUTH, SHARED_AUTH, menuOffers } from "./roles-hooks";
 import {
+    type FrameDid,
     type Knows,
     MOST_ROWS,
     ROW_FRAME,
     type RowRead,
     type ShowCame,
     type ShowRows,
+    allGone,
     frameHeight,
+    frameLoaded,
+    frameSaid,
     framesOf,
     knowsOf,
     noRows,
@@ -30,7 +34,9 @@ import {
     showOver,
     showPath,
     showWaits,
+    waitOver,
 } from "./show-rows";
+import { askPage, slotMade } from "./slot";
 import { STORE_APP } from "./store";
 
 // (`proposals` is an app that keeps other apps' actions for later: its page 1 is the one that asks. `accounts` and
@@ -220,7 +226,7 @@ describe("WHAT A ROW IS, AND ITS ONE LINE: Home's fixed sentences, and never a w
     });
 });
 
-describe("THE OPEN ROW'S PAGE: it said hello, its wait ran out, it left (pageGreeted, pageFailed)", () => {
+describe("THE OPEN ROW'S PAGE: it said hello, its wait ran out, it left (pageGreeted, waitOver, pageFailed)", () => {
     /** Page 1 and page 2 (another app's), each with its one row open: loads 1 and 2. */
     const both = () => showCame(showCame(noRows(), show([row(1, "accounts")]), now(T)), show([row(7, "tokens")], { page: 2, app: "board", channel: "board:2:main" }), now(T));
 
@@ -229,9 +235,30 @@ describe("THE OPEN ROW'S PAGE: it said hello, its wait ran out, it left (pageGre
         expect([openOf(state), openOf(state, 2)]).toEqual([[[1, "shown"]], [[7, "waiting"]]]);
     });
 
-    it("its wait ran out: failed. The row stays open, and NO FRAME IS KEPT FOR IT", () => {
+    it("it left: failed. The row stays open, and NO FRAME IS KEPT FOR IT", () => {
         const state = pageFailed(both(), 1);
         expect([openOf(state), framed(state)]).toEqual([[[1, "failed"]], [[2, "tokens", 7]]]);
+    });
+
+    it("the wait for its hello ran out while it waits: failed, and no frame is kept for it. The row of another load is as it was", () => {
+        const state = waitOver(both(), 1);
+        expect([openOf(state), openOf(state, 2), framed(state)]).toEqual([[[1, "failed"]], [[7, "waiting"]], [[2, "tokens", 7]]]);
+    });
+
+    it("the wait ran out once its page is shown: it stays shown, with its frame", () => {
+        const state = waitOver(pageGreeted(both(), 1), 1);
+        expect([openOf(state), framed(state)]).toEqual([[[1, "shown"]], [[1, "accounts", 1], [2, "tokens", 7]]]);
+    });
+
+    it("ANOTHER ACCOUNT, OR NOBODY (allGone): no rows, no frame, and no time kept of a draw, so the next list of one is open from the start", () => {
+        const gone = allGone(both());
+        const next = showCame(gone, show([row(1, "accounts")]), now(T + 1));
+        expect([gone.pages, framed(gone), openOf(next)]).toEqual([[], [], [[1, "waiting"]]]);
+    });
+
+    it("and the count of loads goes on: the wait of a frame of before, running out late, fails no row of after", () => {
+        const next = showCame(allGone(both()), show([row(1, "accounts")]), now(T + 1));
+        expect([framesOf(next).map((frame) => frame.load), openOf(waitOver(waitOver(next, 1), 2))]).toEqual([[3], [[1, "waiting"]]]);
     });
 
     it("it left after it was shown: failed too", () => {
@@ -563,6 +590,65 @@ describe("THE ADDRESS OF A ROW'S PAGE IS HOME'S (showPath)", () => {
         const most = 18446744073709551615n;
         const state = showCame(noRows(), show([{ ticket: most, app: "accounts", says: true }]), now(T));
         expect([showPath(7n), showPath(most), framesOf(state).map((frame) => frame.path)]).toEqual(["/show.html?ticket=7", "/show.html?ticket=18446744073709551615", ["/show.html?ticket=18446744073709551615"]]);
+    });
+});
+
+describe("A ROW'S FRAME: the word of its one load, its page's hello and height, and nothing else it says (frameLoaded, frameSaid)", () => {
+    const OWN = "https://accounts.network.example";
+    const OTHER = "https://tokens.network.example";
+    const WORD = "a1".repeat(24);
+    const PATH = showPath(7n);
+    /** The frame as Home makes it; after its first load; and once its page's hello was taken. */
+    const made = () => slotMade(WORD, PATH);
+    const loaded = () => frameLoaded(made()).slot;
+    const shown = () => frameSaid(loaded(), OWN, OWN, { dock: 1, type: "hello", word: WORD, path: PATH }).slot;
+    const hello = (over: Record<string, unknown> = {}) => ({ dock: 1, type: "hello", word: WORD, path: PATH, ...over });
+    /** What came of it: what the frame's page is now, the word posted, how tall the frame is made, and what the row is told. */
+    const came = (did: FrameDid) => [askPage(did.slot), did.word, did.tall, did.now];
+    const NOTHING = ["wait", undefined, undefined, undefined];
+
+    it("at its first load the word of that load is posted, and nothing is shown yet", () => {
+        expect(came(frameLoaded(made()))).toEqual(["wait", WORD, undefined, undefined]);
+    });
+
+    it("ANY LATER LOAD is the page's own doing: it failed, and no word is posted; so too once it was shown", () => {
+        expect([loaded(), shown()].map((slot) => came(frameLoaded(slot)))).toEqual([["gone", undefined, undefined, "failed"], ["gone", undefined, undefined, "failed"]]);
+    });
+
+    it("its hello with the word of its load and the path Home started: it is shown", () => {
+        expect(came(frameSaid(loaded(), OWN, OWN, hello()))).toEqual(["shown", undefined, undefined, "greeted"]);
+    });
+
+    it("said again by the page that is shown: it is answered again", () => {
+        expect(came(frameSaid(shown(), OWN, OWN, hello()))).toEqual(["shown", undefined, undefined, "greeted"]);
+    });
+
+    it("a hello with no word, or with another: nothing, and the page still waits", () => {
+        expect([hello({ word: undefined }), hello({ word: "b2".repeat(24) })].map((said) => came(frameSaid(loaded(), OWN, OWN, said)))).toEqual([NOTHING, NOTHING]);
+    });
+
+    it("THE WORD WITH ANOTHER PATH IS REFUSED: it failed; so too from a page that was shown", () => {
+        const other = hello({ path: showPath(8n) });
+        expect([loaded(), shown()].map((slot) => came(frameSaid(slot, OWN, OWN, other)))).toEqual([["gone", undefined, undefined, "failed"], ["gone", undefined, undefined, "failed"]]);
+    });
+
+    it("ONLY A DOCUMENT OF THE OWNER'S ORIGIN IS HEARD: a hello with the word, an asking for the word, a height, each from another origin, are nothing", () => {
+        const said = [hello(), { dock: 1, type: "ask-word" }, { dock: 1, type: "height", height: 300 }];
+        expect(said.map((one) => came(frameSaid(loaded(), OTHER, OWN, one)))).toEqual([NOTHING, NOTHING, NOTHING]);
+    });
+
+    it("it asks for the word of its load before its hello: it is given it; once it has greeted, whoever asks is given nothing", () => {
+        expect([loaded(), shown()].map((slot) => came(frameSaid(slot, OWN, OWN, { dock: 1, type: "ask-word" })))).toEqual([["wait", WORD, undefined, undefined], ["shown", undefined, undefined, undefined]]);
+    });
+
+    it("it says how tall it is: its frame is made that tall, within the bounds; what is no height is nothing", () => {
+        const tall = (height: unknown) => came(frameSaid(shown(), OWN, OWN, { dock: 1, type: "height", height }));
+        expect([tall(300), tall(9999), tall("300")]).toEqual([["shown", undefined, 300, undefined], ["shown", undefined, ROW_FRAME.most, undefined], ["shown", undefined, undefined, undefined]]);
+    });
+
+    it("NOTHING ELSE IT SAYS IS ACTED ON: the word and the path in a message that is no hello; a hello that is not the dock's kind of message; what is no message at all", () => {
+        const said = [hello({ type: "go" }), hello({ dock: undefined }), null];
+        expect(said.map((one) => came(frameSaid(loaded(), OWN, OWN, one)))).toEqual([NOTHING, NOTHING, NOTHING]);
     });
 });
 

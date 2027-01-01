@@ -72,6 +72,9 @@
 //                          asks a person to approve, as pictures (approvals-mock.ts)
 //   #sent, #sent-role      a transaction goes out as the account in use: the account button pulses, by Home's own
 //                          code; the strip has the presses that say so (sent-pulse-mock.ts)
+//   #show-one, #show-three, #show-mixed, #show-loading, #show-sixteen (each also with -long): an app's page has
+//                          shown stored actions of other apps: Home's rows under that page, by Home's own code;
+//                          the strip has the presses of these states and no other (show-rows-mock.ts)
 import { approvalsState } from "./approvals-mock";
 import { namedApp } from "./arrive";
 import { mountBackground } from "./background";
@@ -94,6 +97,7 @@ import { sentPulseState } from "./sent-pulse-mock";
 import { settingsView } from "./settings";
 import { shownFor } from "./settings-core";
 import { sheetTurns } from "./sheet-turns";
+import { showRowsState } from "./show-rows-mock";
 import { mountNotices, mountSigned } from "./signed";
 import { type SignedSwitches, signedSwitches } from "./signed-core";
 import { SIGNED_AGAIN, SIGNED_DO, signedBeside, signedRows } from "./signed-settings";
@@ -243,6 +247,8 @@ let view = "home";
 const OWN = ["home", "store", "settings"];
 /** The app in front; undefined: one of Home's own pages. */
 const front = () => (OWN.includes(view) ? undefined : view);
+/** A state of stored actions shown is up (show-rows-mock.ts): the app whose page asked, whose stand-in is the stage's front frame. Nothing else of the stage is shown then. */
+let showing: { app: string; name: string } | undefined;
 /** The section of Settings the address or the person chose ("": none yet). */
 let section = "";
 /** A sheet of the dock's own is up (which of the two): what is under it takes no press and no key. */
@@ -515,13 +521,21 @@ const under = (which: keyof typeof sheetUp) => (up: boolean) => {
 };
 const draw = () => {
     document.body.dataset.width = widthClass(window.innerWidth);
-    document.body.dataset.view = OWN.includes(view) ? "desktop" : "app";
+    document.body.dataset.view = OWN.includes(view) && !showing ? "desktop" : "app";
     $("launcher-root").hidden = view !== "home";
     $("store-screen").hidden = view !== "store";
-    $("desktop").hidden = view !== "home" && view !== "store";
-    $("settings").hidden = view !== "settings";
-    $("mock-app").hidden = OWN.includes(view);
-    $("here").replaceChildren(...(view === "home" ? HERE_HOME() : view === "settings" ? HERE_SETTINGS() : [mark(view === "store" ? STORE_APP : view, nameOf(view === "store" ? STORE_APP : view)), el("b", {}, nameOf(view === "store" ? STORE_APP : view))]));
+    $("desktop").hidden = !!showing || (view !== "home" && view !== "store");
+    $("settings").hidden = !!showing || view !== "settings";
+    $("mock-app").hidden = !!showing || OWN.includes(view);
+    $("here").replaceChildren(
+        ...(showing
+            ? [mark(showing.app, showing.name), el("b", {}, showing.name)]
+            : view === "home"
+              ? HERE_HOME()
+              : view === "settings"
+                ? HERE_SETTINGS()
+                : [mark(view === "store" ? STORE_APP : view, nameOf(view === "store" ? STORE_APP : view)), el("b", {}, nameOf(view === "store" ? STORE_APP : view))]),
+    );
     if (!OWN.includes(view)) $("mock-app-body").replaceChildren(mark(view, nameOf(view)), el("h1", {}, nameOf(view)));
     // (Of the open apps' pages the one in front is shown; each is as it was left. And the panel says which are open.)
     open.seen(front());
@@ -567,8 +581,8 @@ const draw = () => {
         kept,
         store: STORE_APP,
         offer: net,
-        shown: view === "home",
-        hasKeys: () => view === "home" && !asking && !panelUp,
+        shown: view === "home" && !showing,
+        hasKeys: () => view === "home" && !showing && !asking && !panelUp,
         onOpen: (app) => {
             show(app);
             $(view === "store" ? "store-back" : "mock-app-back").focus({ preventScroll: true });
@@ -722,6 +736,12 @@ const toState = () => {
     approvalsState(location.hash, el, mark);
     // (A transaction goes out as the account in use: sent-pulse-mock.ts says the states.)
     sentPulseState(location.hash, el, mark);
+    // (An app's page has shown stored actions, with Home's rows under it: show-rows-mock.ts says the states.)
+    const shows = showRowsState(location.hash, el, mark);
+    if (shows || showing) {
+        showing = shows;
+        draw();
+    }
     const [, word, rest] = /^#(ask|settings|acts|signed-ask|signed-elsewhere|signed-missed)(.*)$/.exec(location.hash) ?? [];
     if (!word) return;
     // (The same state however the page was left: the questions that were up are over, and the sample's three apps have asked.)
