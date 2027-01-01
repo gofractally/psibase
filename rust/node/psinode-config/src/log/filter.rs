@@ -149,7 +149,7 @@ impl Filter {
                     (Some(Value::Str(a)), Operand::Str(b)) => Some(a.as_slice().cmp(b.as_slice())),
                     (Some(Value::Level(a)), Operand::Level(b)) => Some(a.cmp(b)),
                     (Some(Value::Time(a)), Operand::Time(b)) => Some(a.cmp(b)),
-                    (Some(Value::Hash(a)), Operand::Hash(b)) => Some(a.cmp(b)),
+                    (Some(Value::Hash(a)), Operand::Hash(b)) => Some(a.cmp(&(*b).into())),
                     (Some(Value::Account(a)), Operand::Account(b)) => Some(a.value.cmp(&b.value)),
                     (Some(Value::Int(a)), Operand::Int(b)) => Some(a.cmp(b)),
                     (Some(Value::Unsigned(a)), Operand::Unsigned(b)) => Some(a.cmp(b)),
@@ -629,7 +629,7 @@ mod tests {
             .with("TimeStamp", TimeStamp::from_secs(1_764_665_340))
             .with("Service", AccountNumber::from_exact("transact").unwrap())
             .with("ResponseStatus", Value::Unsigned(404))
-            .with("BlockId", Value::Hash([0xab; 32]))
+            .with("BlockId", Value::Hash([0xab; 32].into()))
     }
 
     fn m(filter: &str) -> bool {

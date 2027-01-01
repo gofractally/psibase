@@ -183,7 +183,7 @@ async fn name_parts(given: &relay_core::NameProof, channel: &str) -> Result<Name
     {
         return Err(Error::new("the proof is not of that name"));
     }
-    let from = relay_core::hex(&events.chain);
+    let from = relay_core::hex(&events.chain[..]);
     if from == query::chain_id().await? {
         return Err(Error::new("a channel is of another chain"));
     }
@@ -212,7 +212,7 @@ async fn name_parts(given: &relay_core::NameProof, channel: &str) -> Result<Name
         };
         if held {
             root = None;
-        } else if relay_core::hex(&of_root.fromConsensus) != consensus {
+        } else if relay_core::hex(&of_root.fromConsensus[..]) != consensus {
             let (_, changes) = query::known_set(&from, channel).await?;
             return Err(Error::of(failure::NOT_READY, format!("the proof starts from another consensus than this chain holds for the channel: ask for it again with {changes} changes known")));
         }
@@ -866,8 +866,8 @@ impl ApiHandler for Relay {
         };
         let message = given.record.clone();
         let here = query::chain_id().await?;
-        let from = relay_core::hex(&message.fromChain);
-        if relay_core::hex(&message.toChain) != here || from == here {
+        let from = relay_core::hex(&message.fromChain[..]);
+        if relay_core::hex(&message.toChain[..]) != here || from == here {
             return Err(Error::new("that message is not for this chain"));
         }
         let service = message.toService.to_string();
@@ -924,7 +924,7 @@ impl ApiHandler for Relay {
         let mut checkpoint = None;
         if !held {
             let (consensus, changes) = query::known_set(&from, &channel).await?;
-            if relay_core::hex(&of_root.fromConsensus) != consensus {
+            if relay_core::hex(&of_root.fromConsensus[..]) != consensus {
                 return Err(Error::of(failure::NOT_READY, format!("the proof starts from another consensus than this chain holds for the channel: ask for it again with {changes} changes known")));
             }
             evidence.push(piece(&given.root));
@@ -1041,7 +1041,7 @@ impl ApiHandler for Relay {
                 "those bytes are not a chain's claim of descent with its proof",
             ));
         };
-        if relay_core::hex(&descent.chain) == query::chain_id().await? {
+        if relay_core::hex(&descent.chain[..]) == query::chain_id().await? {
             return Err(Error::new("a chain does not register itself"));
         }
         let channel = relay_core::channel_id(&descent.chain, &descent.consensus);
@@ -1052,7 +1052,10 @@ impl ApiHandler for Relay {
         };
         // Held already: relay refuses a second registration, so nothing
         // is added.
-        if query::channel(&relay_core::hex(&channel)).await?.is_some() {
+        if query::channel(&relay_core::hex(&channel[..]))
+            .await?
+            .is_some()
+        {
             return Ok(answer(true));
         }
         let joined = host::join_callers_transaction().await?;
@@ -1239,8 +1242,8 @@ impl ApiHandler for Relay {
         let channel = relay_core::channel_id(&descent.chain, &descent.consensus);
         let mut said = api::Offered {
             chain: descent.chain.to_vec(),
-            this_network: relay_core::hex(&descent.chain) == query::chain_id().await?,
-            channel: query::channel(&relay_core::hex(&channel))
+            this_network: relay_core::hex(&descent.chain[..]) == query::chain_id().await?,
+            channel: query::channel(&relay_core::hex(&channel[..]))
                 .await?
                 .map(|_| channel.to_vec()),
             changes: descent.changes,
@@ -1300,12 +1303,12 @@ impl ApiHandler for Relay {
                 "those bytes are not a chain's claim of descent with its proof",
             ));
         };
-        let chain = relay_core::hex(&descent.chain);
+        let chain = relay_core::hex(&descent.chain[..]);
         if chain == query::chain_id().await? {
             return Err(Error::new("a chain does not register itself"));
         }
         let channel = relay_core::channel_id(&descent.chain, &descent.consensus);
-        let channel_hex = relay_core::hex(&channel);
+        let channel_hex = relay_core::hex(&channel[..]);
         let mut linked = api::Linked {
             channel: channel.to_vec(),
             chain: descent.chain.to_vec(),

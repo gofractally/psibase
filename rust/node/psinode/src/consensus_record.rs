@@ -247,7 +247,7 @@ pub fn encode(chain: &Checksum256, records: &[ConsensusRecord]) -> Vec<u8> {
     fn put_block(out: &mut Vec<u8>, block: &BlockOrder) {
         out.extend_from_slice(&block.0.to_le_bytes());
         out.extend_from_slice(&block.1.to_le_bytes());
-        out.extend_from_slice(&block.2);
+        out.extend_from_slice(&block.2[..]);
     }
     fn put_confirms(out: &mut Vec<u8>, confirms: &[ProducerConfirm]) {
         out.extend_from_slice(&(confirms.len() as u32).to_le_bytes());
@@ -379,7 +379,7 @@ pub unsafe fn write_slot(slot: *mut u8, sequence: u64, payload: &[u8], limit: us
     copy(SLOT_HEADER, payload);
     copy(40, &head[8..12]);
     copy(32, &head[0..8]);
-    copy(0, &hash);
+    copy(0, &hash[..]);
 }
 
 /// The number of bytes an update with this payload writes.
@@ -2131,8 +2131,8 @@ mod tests {
             producer: account("bob"),
             term: 0x01020304,
             voted_for: AccountNumber::default(),
-            best_confirm: (9, 0x11121314, [0xab; 32]),
-            best_prepared: (8, 0x21222324, [0xcd; 32]),
+            best_confirm: (9, 0x11121314, [0xab; 32].into()),
+            best_prepared: (8, 0x21222324, [0xcd; 32].into()),
             prepares: vec![
                 ProducerConfirm {
                     producer: account("alice"),
@@ -2149,7 +2149,7 @@ mod tests {
             }]),
         };
         let records = vec![cft, bft];
-        let chain = [0xee; 32];
+        let chain = Checksum256([0xee; 32]);
         let mut payload = encode(&chain, &records);
         assert_eq!(decode(&payload).unwrap(), (chain, records.clone()));
         let expected = concat!(
@@ -2231,14 +2231,14 @@ mod tests {
     /// the complete update leaves the new one.
     #[test]
     fn an_update_stopped_at_any_byte_leaves_the_previous_record() {
-        let chain = [0x42; 32];
+        let chain = Checksum256([0x42; 32]);
         let make = |term: u32, prepares: usize| {
             vec![ConsensusRecord {
                 producer: account("alice"),
                 term,
                 voted_for: account("bob"),
-                best_confirm: (term, 100 + term, [term as u8; 32]),
-                best_prepared: (term, 100 + term, [term as u8; 32]),
+                best_confirm: (term, 100 + term, [term as u8; 32].into()),
+                best_prepared: (term, 100 + term, [term as u8; 32].into()),
                 prepares: (0..prepares)
                     .map(|i| ProducerConfirm {
                         producer: AccountNumber::new(i as u64 + 1),
@@ -2346,7 +2346,7 @@ mod tests {
             }
             println!(
                 "{prepares} prepares ({} bytes): {:.2} microseconds for each update",
-                encode(&[0; 32], std::slice::from_ref(&record)).len(),
+                encode(&[0; 32].into(), std::slice::from_ref(&record)).len(),
                 start.elapsed().as_secs_f64() * 1e6 / f64::from(count)
             );
         }
@@ -2452,7 +2452,7 @@ mod tests {
         // The chain the file is of
         {
             let peek = |file: &Path| ConsensusRecordStore::peek(file).unwrap();
-            let (chain, other) = ([0x5a; 32], [0x77; 32]);
+            let (chain, other) = (Checksum256([0x5a; 32]), Checksum256([0x77; 32]));
             let mut store = ConsensusRecordStore::open(&file).unwrap();
             assert_eq!(*store.chain_id(), [0u8; 32]);
             // Records from before any chain (a file of an earlier build)

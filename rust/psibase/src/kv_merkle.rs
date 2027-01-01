@@ -17,7 +17,7 @@
 
 use crate::{sha256, Checksum256, Merkle};
 
-const ZERO: Checksum256 = [0u8; 32];
+const ZERO: Checksum256 = Checksum256([0u8; 32]);
 
 /// Keys were not pushed in strictly increasing order (C++ `check(...,
 /// "Keys must be inserted in increasing order")`).

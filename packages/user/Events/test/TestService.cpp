@@ -32,6 +32,11 @@ void TestService::sendTime(psibase::TimePointSec t)
    emit().history().time(t);
 }
 
+void TestService::sendHash(psibase::Checksum256 hash)
+{
+   emit().history().hashed(hash);
+}
+
 void TestService::sendSwitch(psibase::AccountNumber account, std::uint32_t on, std::uint32_t order)
 {
    emit().history().switched(account, on, order);

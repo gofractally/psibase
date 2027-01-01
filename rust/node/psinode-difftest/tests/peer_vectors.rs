@@ -144,7 +144,7 @@ fn frame_vectors(seeds: &[serde_json::Value], out: &mut Vec<J>) {
                     ("type", J::Num(decoded.type_ as u64)),
                     ("frame", J::hex(&frame)),
                     ("preimage", J::hex(&signed.preimage)),
-                    ("sha256", J::hex(&sha256(&signed.preimage))),
+                    ("sha256", J::hex(&sha256(&signed.preimage)[..])),
                     ("signer", claim(&signed.signer)),
                     ("signature", J::hex(&signed.signature)),
                 ]));
@@ -175,9 +175,9 @@ fn block_signature_vector(blocks: &[Captured], out: &mut Vec<J>) {
         ("header", J::hex(&psio::to_pssz(header))),
         ("blockNum", J::Num(header.blockNum as u64)),
         ("producer", J::account(header.producer)),
-        ("blockId", J::hex(&block.id)),
+        ("blockId", J::hex(&block.id[..])),
         ("preimage", J::hex(preimage.as_ref())),
-        ("sha256", J::hex(&sha256(preimage.as_ref()))),
+        ("sha256", J::hex(&sha256(preimage.as_ref())[..])),
         ("signer", claim(signer)),
         ("signature", J::hex(&block.signed.signature)),
     ]));
@@ -204,15 +204,15 @@ fn state_signature_vector(seeds: &[serde_json::Value], out: &mut Vec<J>) {
         ("kind", J::str("state-signature")),
         ("source", J::str("captured: the StateChecksumMessage frame")),
         ("frame", J::hex(&frame)),
-        ("blockId", J::hex(&m.blockId)),
-        ("serviceRoot", J::hex(&m.state.serviceRoot)),
-        ("nativeRoot", J::hex(&m.state.nativeRoot)),
+        ("blockId", J::hex(&m.blockId[..])),
+        ("serviceRoot", J::hex(&m.state.serviceRoot[..])),
+        ("nativeRoot", J::hex(&m.state.nativeRoot[..])),
         vectors::state_checksum_extras(&m.state)[0].clone(),
         vectors::state_checksum_extras(&m.state)[1].clone(),
         ("state", J::hex(&state)),
-        ("stateSha256", J::hex(&sha256(&state))),
+        ("stateSha256", J::hex(&sha256(&state)[..])),
         ("preimage", J::hex(preimage.as_ref())),
-        ("sha256", J::hex(&sha256(preimage.as_ref()))),
+        ("sha256", J::hex(&sha256(preimage.as_ref())[..])),
         ("account", J::account(m.signature.account)),
         ("signer", claim(&m.signature.claim)),
         ("signature", J::hex(&m.signature.rawData)),
@@ -242,7 +242,7 @@ fn bft_proof_vector(blocks: &[Captured], out: &mut Vec<J>) {
                 ("signer", claim(claim_)),
                 ("signature", J::hex(&confirm.signature)),
                 ("preimage", J::hex(&bytes)),
-                ("sha256", J::hex(&sha256(&bytes))),
+                ("sha256", J::hex(&sha256(&bytes)[..])),
             ]))
         };
         let list = |confirms: &[ProducerConfirm], id: &Checksum256| -> Option<J> {
@@ -280,7 +280,7 @@ fn bft_proof_vector(blocks: &[Captured], out: &mut Vec<J>) {
                 ("auxConsensusData", J::hex(aux)),
                 ("header", J::hex(&psio::to_pssz(header))),
                 ("blockNum", J::Num(proof.blockNum as u64)),
-                ("blockId", J::hex(&block.id)),
+                ("blockId", J::hex(&block.id[..])),
                 ("commits", commits),
                 ("nextCommits", next),
             ]));
@@ -309,8 +309,8 @@ fn aggregate_block() -> (BlockHeader, Checksum256, Vec<ProducerConfirm>) {
         consensusState: sha256(b"psibase aggregate proof vector: consensus"),
         // (of a block without transactions: no root, and the hash of no
         // proofs; doc/consensus/block-sections.md, section 2)
-        trxHash: sha256(&sha256(b"")),
-        eventMerkleRoot: [0; 32],
+        trxHash: sha256(&sha256(b"")[..]),
+        eventMerkleRoot: [0; 32].into(),
         newConsensus: None,
         authCode: None,
         previousDelta: Some(StateDeltaRef {
@@ -325,9 +325,10 @@ fn aggregate_block() -> (BlockHeader, Checksum256, Vec<ProducerConfirm>) {
         .iter()
         .map(|name| {
             let producer: AccountNumber = name.parse().unwrap();
-            let secret = secp256k1::SecretKey::from_slice(&sha256(
-                format!("psibase aggregate proof vector: block key of {name}").as_bytes(),
-            ))
+            let secret = secp256k1::SecretKey::from_slice(
+                &sha256(format!("psibase aggregate proof vector: block key of {name}").as_bytes())
+                    [..],
+            )
             .unwrap();
             let public = secp256k1::PublicKey::from_secret_key(secp256k1::SECP256K1, &secret);
             let mut spki = unhex("3036301006072a8648ce3d020106052b8104000a032200");
@@ -339,7 +340,7 @@ fn aggregate_block() -> (BlockHeader, Checksum256, Vec<ProducerConfirm>) {
             let bytes = commit_signed_bytes(&id, producer, &signer);
             let signature = secp256k1::SECP256K1
                 .sign_ecdsa(
-                    &secp256k1::Message::from_slice(&sha256(&bytes)).unwrap(),
+                    &secp256k1::Message::from_slice(&sha256(&bytes)[..]).unwrap(),
                     &secret,
                 )
                 .serialize_compact()
@@ -389,7 +390,7 @@ fn bft_proof_aggregate_vectors(out: &mut Vec<J>) {
         let mut list = Vec::new();
         for (name, signed) in &names {
             let sk = bls::secret(&name.to_string());
-            let signature = bls::sign(&sk, &hash);
+            let signature = bls::sign(&sk, &hash[..]);
             if *signed {
                 sum.push(signature);
                 keys.push(bls::public(&sk).to_vec());
@@ -412,7 +413,7 @@ fn bft_proof_aggregate_vectors(out: &mut Vec<J>) {
             signers: bls::bitmap(&signed),
             signature: bls::aggregate(&sum).to_vec(),
         };
-        assert!(bls::verify_aggregate(&keys, &hash, &confirm.signature));
+        assert!(bls::verify_aggregate(&keys, &hash[..], &confirm.signature));
         let described = J::Obj(vec![
             ("producers", J::Arr(list)),
             ("signers", J::hex(&confirm.signers)),
@@ -429,9 +430,9 @@ fn bft_proof_aggregate_vectors(out: &mut Vec<J>) {
                 ("auxConsensusData", J::hex(&psio::to_pssz(&record))),
                 ("header", J::hex(&psio::to_pssz(header))),
                 ("blockNum", J::Num(record.blockNum as u64)),
-                ("blockId", J::hex(id)),
+                ("blockId", J::hex(&id[..])),
                 ("preimage", J::hex(&preimage)),
-                ("sha256", J::hex(&hash)),
+                ("sha256", J::hex(&hash[..])),
                 ("commits", J::Num(record.commits.len() as u64)),
                 ("aggregate", aggregate),
                 ("nextAggregate", next),

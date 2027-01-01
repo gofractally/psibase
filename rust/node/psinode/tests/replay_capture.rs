@@ -87,7 +87,7 @@ fn follower_of_a_single_producer() {
         harness.recv_frame(0, &record.payload).unwrap();
         let after = *harness.node.chain.get_head_state().block_id();
         if after != before {
-            heads.push(hex(&after));
+            heads.push(hex(&after[..]));
             blocks += 1;
         }
     }
@@ -246,7 +246,7 @@ fn restart_resumes_from_the_stored_head() {
         .nth(1)
         .unwrap()
         .to_string();
-    assert_eq!(hex(&expected_head.unwrap()), last, "the final head");
+    assert_eq!(hex(&expected_head.unwrap()[..]), last, "the final head");
 }
 
 /// `cluster`: four C++ producers in a line `a-b-c-d`; CFT with three, BFT
@@ -301,7 +301,7 @@ fn follow_cluster(links: &[&str], nodes: [&str; 2]) {
         harness.recv_frame(peer, &record.payload).unwrap();
         let head = harness.node.chain.get_head_state();
         if *head.block_id() != before {
-            heads.push((head.block_num(), hex(head.block_id())));
+            heads.push((head.block_num(), hex(&head.block_id()[..])));
         }
         if commits_seen.last() != Some(&harness.node.chain.commit_index()) {
             commits_seen.push(harness.node.chain.commit_index());
@@ -634,7 +634,11 @@ fn a_block_with_a_changed_transaction_is_refused_when_it_arrives() {
         "block {num} changed and refused; the genuine block was taken; head {head} of {last_on_link} on the link; disconnected {:?}; last peer error {:?}",
         harness.disconnected, harness.node.stats.last_peer_error
     );
-    assert!(head > num, "the genuine block {} was executed", hex(&id));
+    assert!(
+        head > num,
+        "the genuine block {} was executed",
+        hex(&id[..])
+    );
     assert!(
         harness.node.chain.last_rejected.is_none(),
         "{:?}",
@@ -706,7 +710,7 @@ fn blocks_served_from_the_block_log_are_the_blocks_received() {
     };
     let hello = psinode_net::Message::Hello(psinode_net::HelloRequest {
         xid: psinode_net::ExtendedBlockId {
-            _id: [0; 32],
+            _id: [0; 32].into(),
             _num: 1,
         },
         committed: true,

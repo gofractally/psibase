@@ -251,7 +251,7 @@ struct Taking {
     schedule: psinode_native::state_delta_set::Schedule,
     directory: Vec<u8>,
     entry: usize,
-    chunks: Vec<(Checksum256, u32)>,
+    chunks: Vec<(psibase::files_format::Digest, u32)>,
     file: Option<(std::fs::File, std::path::PathBuf)>,
 }
 
@@ -653,7 +653,7 @@ impl Join {
                 let checking = Instant::now();
                 taken
                     .chunks
-                    .push((psibase::sha256(bytes), bytes.len() as u32));
+                    .push((psibase::sha256(bytes).into(), bytes.len() as u32));
                 let set = self.result.set.as_mut().expect("with the set");
                 set.checking += checking.elapsed();
                 set.bytes += bytes.len() as u64;

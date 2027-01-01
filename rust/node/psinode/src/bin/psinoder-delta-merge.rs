@@ -84,7 +84,7 @@ fn main() {
                     println!(
                         "set {} {} {} {}",
                         set.checkpoint,
-                        psibase::files_format::hex(&set.id),
+                        psibase::files_format::hex(&set.id[..]),
                         set.deltas,
                         set.bytes
                     );

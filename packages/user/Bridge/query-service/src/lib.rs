@@ -368,7 +368,7 @@ mod service {
             .get(&row.token);
         let home_name = heard.as_ref().map_or(0, |heard| heard.homeName);
         Home {
-            home_chain: hex(&row.homeChain),
+            home_chain: hex(&row.homeChain[..]),
             home_token: row.homeToken,
             token: row.token,
             home_name: name_shown(home_name),
@@ -409,7 +409,7 @@ mod service {
         ) -> async_graphql::Result<Option<u32>> {
             Ok(table()
                 .get_index_by_home()
-                .get(&(chain_of(&home_chain)?, home_token))
+                .get(&(chain_of(&home_chain)?.into(), home_token))
                 .map(|row| row.token))
         }
 
@@ -451,7 +451,7 @@ mod service {
             let row = VaultTable::with_service(bridge::SERVICE)
                 .get_index_pk()
                 .get(&tag);
-            if row.map(|row| row.chain) != Some(chain) {
+            if row.map(|row| row.chain) != Some(chain.into()) {
                 return Ok("0".into());
             }
             let vault = bridge_core::vault(bridge::SERVICE.value, &chain);
@@ -480,8 +480,8 @@ mod service {
         /// id), in hex: the one the bridge receives on. Null: none.
         async fn channel(&self, chain: String) -> async_graphql::Result<Option<String>> {
             Ok(relay::Wrapper::call()
-                .endorsed(chain_of(&chain)?)
-                .map(|channel| hex(&channel)))
+                .endorsed(chain_of(&chain)?.into())
+                .map(|channel| hex(&channel[..])))
         }
 
         /// THE CHAINS SOMETHING HAS CROSSED TO OR FROM (hex ids, at most
@@ -491,13 +491,13 @@ mod service {
         async fn crossed(&self) -> Vec<String> {
             let mut chains: Vec<[u8; 32]> = Vec::new();
             let table = TotalsTable::with_service(bridge::SERVICE);
-            let mut from = ([0u8; 32], 0u32);
+            let mut from = ([0u8; 32].into(), 0u32);
             // (One row is read for each chain: the next is looked for past the last token of the one before.)
             while chains.len() < 50 {
                 let Some(row) = table.get_index_pk().range(from..).next() else {
                     break;
                 };
-                chains.push(row.chain);
+                chains.push(row.chain.into());
                 if row.token == u32::MAX {
                     break;
                 }
@@ -529,16 +529,16 @@ mod service {
                 None => None,
             };
             let Some(row) = relay::Wrapper::call()
-                .endorsed(id)
-                .or(asked)
+                .endorsed(id.into())
+                .or(asked.map(Into::into))
                 .and_then(|channel| relay::Wrapper::call().channel(channel))
                 .filter(|row| row.chain == id)
             else {
                 return Ok(None);
             };
             Ok(Some(NetworkSeen {
-                chain: hex(&row.chain),
-                channel: hex(&row.channel),
+                chain: hex(&row.chain[..]),
+                channel: hex(&row.channel[..]),
                 name: row.name.clone(),
                 name_time: row.nameTime.to_string(),
                 endorsed: row.endorsed,
@@ -613,7 +613,7 @@ mod service {
             let chain = chain_of(&chain)?;
             Ok(TotalsTable::with_service(bridge::SERVICE)
                 .get_index_pk()
-                .range((chain, 0u32)..=(chain, u32::MAX))
+                .range((chain.into(), 0u32)..=(chain.into(), u32::MAX))
                 .take(100)
                 .map(|row| token_totals(&row))
                 .collect())
@@ -623,7 +623,7 @@ mod service {
         /// followed on that channel: where a proof handed over by the
         /// sending chain's page must start. Null: no such channel.
         async fn follows(&self, chain: String) -> async_graphql::Result<Option<u32>> {
-            let Some(channel) = relay::Wrapper::call().endorsed(chain_of(&chain)?) else {
+            let Some(channel) = relay::Wrapper::call().endorsed(chain_of(&chain)?.into()) else {
                 return Ok(None);
             };
             Ok(relay::Wrapper::call()
@@ -675,19 +675,19 @@ mod service {
                     let channel = chain_of(&channel).map_err(|_| {
                         async_graphql::Error::new("a channel id is 32 bytes of hex")
                     })?;
-                    ((channel, first), (channel, u64::MAX))
+                    ((channel.into(), first), (channel.into(), u64::MAX))
                 }
-                None => (([0u8; 32], 0), ([0xffu8; 32], u64::MAX)),
+                None => (([0u8; 32].into(), 0), ([0xffu8; 32].into(), u64::MAX)),
             };
             Ok(VoidedTable::with_service(bridge::SERVICE)
                 .get_index_pk()
                 .range(from..=to)
                 .take(MAX_ROWS)
                 .map(|row| VoidSeen {
-                    channel: hex(&row.channel),
-                    to_chain: hex(&row.chain),
+                    channel: hex(&row.channel[..]),
+                    to_chain: hex(&row.chain[..]),
                     seq: row.seq.to_string(),
-                    body_hash: hex(&row.bodyHash),
+                    body_hash: hex(&row.bodyHash[..]),
                     refunded: row.paid,
                 })
                 .collect())
@@ -740,7 +740,9 @@ mod service {
         /// chain (hex id): the bridge sends to no other chain, and
         /// accepts a message from no other.
         async fn endorsed(&self, chain: String) -> async_graphql::Result<bool> {
-            Ok(relay::Wrapper::call().endorsed(chain_of(&chain)?).is_some())
+            Ok(relay::Wrapper::call()
+                .endorsed(chain_of(&chain)?.into())
+                .is_some())
         }
 
         /// What the bridge holds in `user`'s deposit of a token: put in

@@ -415,7 +415,7 @@ fn keyless(account: AccountNumber, endpoint: &str) -> ProducersUi {
         endpoint: BoundedString(endpoint.into()),
         // (no key: its claim names no code)
         keyVerifier: [0; 32],
-        keyId: sha256(&psio::to_pssz(&Claim::default())),
+        keyId: sha256(&psio::to_pssz(&Claim::default())).into(),
         proven: false,
         finality: false,
     }
@@ -1518,7 +1518,7 @@ fn register_key(
     key: &SigningKey,
 ) -> Result<(), psibase::Error> {
     let claim = claim_of(chain, key);
-    let proof = sign(key, &candidate_key_digest(account, &claim));
+    let proof = sign(key, &candidate_key_digest(account, &claim)[..]);
     send(
         chain,
         registering(account, &address(account), &claim, &proof),
@@ -1550,8 +1550,8 @@ fn taken(chain: &Chain, block: u32, account: AccountNumber, key: &SigningKey) ->
         ProducersUi::KeyTaken {
             account,
             // (the code of the key, as its claim names it)
-            keyVerifier: claim.verifier,
-            keyId: sha256(&psio::to_pssz(&claim)),
+            keyVerifier: claim.verifier.into(),
+            keyId: sha256(&psio::to_pssz(&claim)).into(),
             block,
         },
     )
@@ -4558,7 +4558,7 @@ fn a_seats_key_is_the_one_its_account_registered(
 
     in_block(taking(B)).get()?;
     let claim = claim_of(&chain, &second);
-    let proof = sign(&second, &candidate_key_digest(B, &claim));
+    let proof = sign(&second, &candidate_key_digest(B, &claim)[..]);
     in_block(registering(B, &address(B), &claim, &proof)).get()?;
     in_block(taking(A)).match_error("The key of bob is not one it registered with a proof")?;
     let next = status(&chain).consensus.next.expect("the set with B's key");
@@ -4659,7 +4659,7 @@ fn a_seats_key_is_of_a_checker_the_chain_has(chain: psibase::Chain) -> Result<()
         "the checker is other code than the key type's own"
     );
     let claim = psibase::key_claim(&hash, &public(&signer));
-    let proof = sign(&signer, &candidate_key_digest(X, &claim));
+    let proof = sign(&signer, &candidate_key_digest(X, &claim)[..]);
     in_block(vec![registering(X, &address(X), &claim, &proof)]).match_error(NOT_LISTED)?;
     assert!(candidate_row(&chain, X).is_none(), "nothing is registered");
     chain.start_block();
@@ -4695,7 +4695,7 @@ fn a_seats_key_is_of_a_checker_the_chain_has(chain: psibase::Chain) -> Result<()
     // (A key under that code is not registered any more, either.)
     chain.new_account(Y)?;
     let again = psibase::key_claim(&hash, &public(&key(76)));
-    let proof = sign(&key(76), &candidate_key_digest(Y, &again));
+    let proof = sign(&key(76), &candidate_key_digest(Y, &again)[..]);
     send(&chain, registering(Y, &address(Y), &again, &proof)).match_error(NOT_LISTED)?;
     Ok(())
 }

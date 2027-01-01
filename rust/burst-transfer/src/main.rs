@@ -510,7 +510,7 @@ mod tests {
         let asked = psibase::SignsFor::of_accounts(&[], &[]).with_key_of();
         let keys = [AnyPrivateKey::from_str(&wif)
             .unwrap()
-            .checked_by_the_list([7; 32], &asked)];
+            .checked_by_the_list([7; 32].into(), &asked)];
 
         // The push a transfer makes (what it sends is nothing to a node
         // that refuses it), and what is printed of its failure.

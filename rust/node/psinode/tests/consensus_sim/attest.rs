@@ -198,7 +198,7 @@ fn a_producer_that_commits_garbage_is_on_record_and_the_rest_attest() {
     sim.setup(&bft(&SEVEN));
     let through = a_checkpoint(&mut sim);
     // g commits to another id, first
-    finish(&mut sim, 6, through, [0xee; 32]);
+    finish(&mut sim, 6, through, [0xee; 32].into());
     sim.run_for(secs(5));
     assert!(
         open_commits(&sim, 0).contains(&(through, "g".to_string())),

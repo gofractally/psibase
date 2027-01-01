@@ -30,7 +30,7 @@ impl Merkle {
     pub fn root(&self) -> Checksum256 {
         let mut iter = self.stack.iter().rev();
         let Some(last) = iter.next() else {
-            return [0u8; 32];
+            return [0u8; 32].into();
         };
         let mut result = *last;
         for node in iter {
@@ -53,8 +53,8 @@ impl Merkle {
     pub fn combine(lhs: &Checksum256, rhs: &Checksum256) -> Checksum256 {
         let mut buf = [0u8; 65];
         buf[0] = 1;
-        buf[1..33].copy_from_slice(lhs);
-        buf[33..].copy_from_slice(rhs);
+        buf[1..33].copy_from_slice(&lhs[..]);
+        buf[33..].copy_from_slice(&rhs[..]);
         sha256(&buf)
     }
 
@@ -79,7 +79,7 @@ mod tests {
     /// subtree is the largest power of two that leaves a non-empty right.
     fn naive(leaves: &[Checksum256]) -> Checksum256 {
         match leaves.len() {
-            0 => [0u8; 32],
+            0 => [0u8; 32].into(),
             1 => leaves[0],
             n => {
                 let mut left = 1;
@@ -108,7 +108,7 @@ mod tests {
     fn leaf_and_node_are_domain_separated() {
         let leaf = Merkle::hash_leaf(&7u32);
         assert_eq!(leaf, sha256(&[0, 7, 0, 0, 0]));
-        let node = Merkle::combine(&[1; 32], &[2; 32]);
+        let node = Merkle::combine(&[1; 32].into(), &[2; 32].into());
         let mut preimage = vec![1u8];
         preimage.extend_from_slice(&[1; 32]);
         preimage.extend_from_slice(&[2; 32]);

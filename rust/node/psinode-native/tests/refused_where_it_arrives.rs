@@ -109,7 +109,7 @@ fn puts_a_code_row(account: &str) -> SignedTransaction {
     let row = CodeRow {
         codeNum: AccountNumber::from_exact(account).unwrap(),
         flags: 0,
-        codeHash: [0x11; 32],
+        codeHash: [0x11; 32].into(),
         vmType: 0,
         vmVersion: 1,
     };

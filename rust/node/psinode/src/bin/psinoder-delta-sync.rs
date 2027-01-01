@@ -37,7 +37,7 @@ fn main() {
                 let bytes = psio::hex::from_hex(&text)
                     .ok()
                     .and_then(|b| <[u8; 32]>::try_from(b).ok());
-                trusted = Some(bytes.unwrap_or_else(|| usage()));
+                trusted = Some(bytes.unwrap_or_else(|| usage()).into());
             }
             "--batch" => {
                 batch.deltas = args

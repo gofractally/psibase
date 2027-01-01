@@ -1417,38 +1417,39 @@ fn a_transactions_claim_is_checked_by_the_code_its_hash_names() {
     // The transaction of one claim that names `verifier`, for the chain's
     // head now. A check of it made later is a check of the same action, as
     // long as the block it names is in the chain's record.
-    let claim_of = |chain: &Chain, verifier: [u8; 32], proof: &[u8]| -> Rc<SignedTransaction> {
-        let bc = chain.block();
-        let status: StatusRow = bc
-            .db
-            .kv_get(StatusRow::DB, &psibase::status_key())
-            .unwrap()
-            .unwrap();
-        let head = status.head.expect("a head").header.blockNum;
-        let transaction = Transaction {
-            tapos: Tapos {
-                refBlockIndex: psibase::recent_block_slots(head).0,
-                // (ample for every checker here: this test is of what a
-                // claim's code is, not of its budget)
-                claimBudget: one_claim_budget(),
-                ..Default::default()
-            },
-            actions: vec![Action {
-                sender: conf(),
-                service: conf(),
-                ..Default::default()
-            }],
-            claims: vec![Claim {
-                verifier,
-                rawData: b"a key".to_vec(),
-            }],
+    let claim_of =
+        |chain: &Chain, verifier: psibase::Checksum256, proof: &[u8]| -> Rc<SignedTransaction> {
+            let bc = chain.block();
+            let status: StatusRow = bc
+                .db
+                .kv_get(StatusRow::DB, &psibase::status_key())
+                .unwrap()
+                .unwrap();
+            let head = status.head.expect("a head").header.blockNum;
+            let transaction = Transaction {
+                tapos: Tapos {
+                    refBlockIndex: psibase::recent_block_slots(head).0,
+                    // (ample for every checker here: this test is of what a
+                    // claim's code is, not of its budget)
+                    claimBudget: one_claim_budget(),
+                    ..Default::default()
+                },
+                actions: vec![Action {
+                    sender: conf(),
+                    service: conf(),
+                    ..Default::default()
+                }],
+                claims: vec![Claim {
+                    verifier,
+                    rawData: b"a key".to_vec(),
+                }],
+            };
+            Rc::new(SignedTransaction {
+                transaction: psio::pssz::Nested::new(&transaction).unwrap(),
+                proofs: vec![proof.to_vec()],
+                subjectiveData: None,
+            })
         };
-        Rc::new(SignedTransaction {
-            transaction: psio::pssz::Nested::new(&transaction).unwrap(),
-            proofs: vec![proof.to_vec()],
-            subjectiveData: None,
-        })
-    };
     // The check of that claim against the chain's head, as a node checks a
     // transaction's proof, with the token the node has for it (zeros:
     // none): the error or None where the claim is taken, and whether the
@@ -1462,7 +1463,7 @@ fn a_transactions_claim_is_checked_by_the_code_its_hash_names() {
                 &trx.proofs,
                 None,
                 None,
-                &[*token],
+                &[(*token).into()],
                 StatedGas::Held,
             );
             (
@@ -1470,7 +1471,7 @@ fn a_transactions_claim_is_checked_by_the_code_its_hash_names() {
                 traces.iter().any(|trace| !trace.action_traces.is_empty()),
             )
         };
-    let check = |chain: &Chain, verifier: [u8; 32]| {
+    let check = |chain: &Chain, verifier: psibase::Checksum256| {
         check_with(chain, &claim_of(chain, verifier, b"a proof"), &[0u8; 32]).0
     };
     // A node's own pre-check of that claim: the claim's action run as a
@@ -1498,14 +1499,14 @@ fn a_transactions_claim_is_checked_by_the_code_its_hash_names() {
         )
     };
     // The other entry to the check of a claim (`exec_verify_proof`)
-    let entry = |chain: &Chain, verifier: [u8; 32]| -> Option<String> {
+    let entry = |chain: &Chain, verifier: psibase::Checksum256| -> Option<String> {
         let bc = chain.block();
         let tc =
             TransactionContext::new(&bc, Rc::new(SignedTransaction::default()), DbMode::verify());
         let _session = bc.db.start_write(chain.writer.clone()).unwrap();
         tc.count_claim(AMPLE_GAS, ClaimDraws::NOTHING);
         tc.exec_verify_proof(
-            &[0u8; 32],
+            &[0u8; 32].into(),
             Claim {
                 verifier,
                 rawData: b"a key".to_vec(),
@@ -1623,17 +1624,17 @@ fn a_transactions_claim_is_checked_by_the_code_its_hash_names() {
 
     // NO CODE, AND CODE THE CHAIN DOES NOT HOLD: 32 zero bytes; a hash no
     // stored code has; code of a kind the chain does not run (vmType 1).
-    assert_eq!(check(&chain, [0u8; 32]).as_deref(), Some(NO_CODE));
-    assert_eq!(check(&chain, [7u8; 32]).as_deref(), Some(NOT_HELD));
+    assert_eq!(check(&chain, [0u8; 32].into()).as_deref(), Some(NO_CODE));
+    assert_eq!(check(&chain, [7u8; 32].into()).as_deref(), Some(NOT_HELD));
     // (eight zero bytes and then others are a hash like any other)
     let mut zeros_first = [7u8; 32];
     zeros_first[..8].fill(0);
-    assert_eq!(check(&chain, zeros_first).as_deref(), Some(NOT_HELD));
+    assert_eq!(check(&chain, zeros_first.into()).as_deref(), Some(NOT_HELD));
 
     // THE LOOK-ALIKE. A hash that shares its first 8 bytes, or its first
     // 31, with the hash of code the chain holds names none of it: the
     // claim is refused, and the held code is not run for it.
-    let like = |hash: &[u8; 32], shared: usize| {
+    let like = |hash: &psibase::Checksum256, shared: usize| {
         let mut like = *hash;
         for byte in &mut like[shared..] {
             *byte ^= 0x5a;
@@ -1710,7 +1711,9 @@ fn a_transactions_claim_is_checked_by_the_code_its_hash_names() {
         )
     };
     let nobody = "(i64.const 0)";
-    let calls = |callee: [u8; 32], sender: &str| calls_with(&callee, sender, "(i64.const 0)");
+    let calls = |callee: psibase::Checksum256, sender: &str| {
+        calls_with(&callee[..], sender, "(i64.const 0)")
+    };
     let through = store(&mut chain, &calls(hash_of(&again), nobody), 0);
     assert_eq!(check(&chain, hash_of(&through)), None);
     let through_refusing = store(&mut chain, &calls(hash_of(&zero), nobody), 0);
@@ -1718,7 +1721,7 @@ fn a_transactions_claim_is_checked_by_the_code_its_hash_names() {
         check(&chain, hash_of(&through_refusing)).as_deref(),
         Some(NOT_ACCEPTED)
     );
-    let to_nothing = store(&mut chain, &calls([9u8; 32], nobody), 0);
+    let to_nothing = store(&mut chain, &calls([9u8; 32].into(), nobody), 0);
     assert_eq!(
         check(&chain, hash_of(&to_nothing)).as_deref(),
         Some(CALLS_NOT_HELD)
@@ -1748,7 +1751,11 @@ fn a_transactions_claim_is_checked_by_the_code_its_hash_names() {
     let first_8 = u64::from_le_bytes(hash_of(&again)[..8].try_into().unwrap()) as i64;
     let by_a_number = store(
         &mut chain,
-        &calls_with(&hash_of(&again), nobody, &format!("(i64.const {first_8})")),
+        &calls_with(
+            &hash_of(&again)[..],
+            nobody,
+            &format!("(i64.const {first_8})"),
+        ),
         0,
     );
     assert_eq!(
@@ -1764,8 +1771,8 @@ fn a_transactions_claim_is_checked_by_the_code_its_hash_names() {
     // THE OTHER ENTRY makes the same checks with the same texts. FAULT
     // (found by the second reading): it went to the code without them, and
     // refused a claim that names no code with the text of a call.
-    assert_eq!(entry(&chain, [0u8; 32]).as_deref(), Some(NO_CODE));
-    assert_eq!(entry(&chain, [7u8; 32]).as_deref(), Some(NOT_HELD));
+    assert_eq!(entry(&chain, [0u8; 32].into()).as_deref(), Some(NO_CODE));
+    assert_eq!(entry(&chain, [7u8; 32].into()).as_deref(), Some(NOT_HELD));
     assert_eq!(entry(&chain, hash_of(&again)), None);
     assert_eq!(entry(&chain, hash_of(&zero)).as_deref(), Some(NOT_ACCEPTED));
 
@@ -1834,7 +1841,11 @@ fn a_transactions_claim_is_checked_by_the_code_its_hash_names() {
         (Some(NOT_HELD.to_string()), false)
     );
     assert_eq!(
-        check_with(&chain, &claim_of(&chain, [0u8; 32], b"a proof"), &token),
+        check_with(
+            &chain,
+            &claim_of(&chain, [0u8; 32].into(), b"a proof"),
+            &token
+        ),
         (Some(NO_CODE.to_string()), false)
     );
     // NOTHING ELSE: no database.
@@ -2021,8 +2032,8 @@ fn a_transactions_claim_is_checked_by_the_code_its_hash_names() {
     );
     assert_eq!(code_of_hash(&database, &large.codeHash).unwrap(), Some(0));
     assert_eq!(code_of_hash(&database, &v0.codeHash).unwrap(), None);
-    assert_eq!(code_of_hash(&database, &[7u8; 32]).unwrap(), None);
-    assert_eq!(code_of_hash(&database, &[0u8; 32]).unwrap(), None);
+    assert_eq!(code_of_hash(&database, &[7u8; 32].into()).unwrap(), None);
+    assert_eq!(code_of_hash(&database, &[0u8; 32].into()).unwrap(), None);
 }
 
 /// What the C++ answers do not cover, because a chain service cannot reach
@@ -2334,13 +2345,13 @@ fn modes_and_local_checks() {
         (
             "by hash: calls itself",
             DbMode::verify(),
-            calls(0, 0, &by_hash, 0, script(&[(10, vec![Bytes(vec![1])])])),
+            calls(0, 0, &by_hash[..], 0, script(&[(10, vec![Bytes(vec![1])])])),
             None,
         ),
         (
             "by hash: calls as another sender",
             DbMode::verify(),
-            calls(7, 0, &by_hash, 0, script(&[])),
+            calls(7, 0, &by_hash[..], 0, script(&[])),
             Some("service is not authorized to call as another sender"),
         ),
         // (the checks keep their order: the flags and the sender are asked
@@ -2348,7 +2359,7 @@ fn modes_and_local_checks() {
         (
             "by hash: calls an account",
             DbMode::verify(),
-            calls(0, conf().value, &by_hash, 0, script(&[])),
+            calls(0, conf().value, &by_hash[..], 0, script(&[])),
             Some("an action that names code by its hash has service 0"),
         ),
         (
@@ -2357,7 +2368,7 @@ fn modes_and_local_checks() {
             calls(
                 0,
                 u64::from_le_bytes(by_hash[..8].try_into().unwrap()),
-                &by_hash,
+                &by_hash[..],
                 0,
                 script(&[]),
             ),
@@ -2378,13 +2389,13 @@ fn modes_and_local_checks() {
         (
             "by hash: a call in another run mode",
             DbMode::verify(),
-            calls(0, 0, &by_hash, 1, script(&[])),
+            calls(0, 0, &by_hash[..], 1, script(&[])),
             Some("Can only change run mode in a transaction"),
         ),
         (
             "by hash: a call with a flag that is none",
             DbMode::verify(),
-            calls(0, 0, &by_hash, 99, script(&[])),
+            calls(0, 0, &by_hash[..], 99, script(&[])),
             Some("Invalid call flags: 99"),
         ),
         // The listed mode's root has the same rule, and a list: listed
@@ -2407,7 +2418,7 @@ fn modes_and_local_checks() {
         (
             "listed: calls itself",
             DbMode::verify_listed(),
-            calls(0, 0, &by_hash, 0, script(&[(10, vec![Bytes(vec![1])])])),
+            calls(0, 0, &by_hash[..], 0, script(&[(10, vec![Bytes(vec![1])])])),
             None,
         ),
         (
@@ -2977,7 +2988,7 @@ fn a_privileged_service_is_told_the_names_its_execution_has_called() {
             probe_call(twice.value, 0, 0, &[]),
             probe_call(twice.value, 0, 0, &[]),
             probe_call(other_mode.value, 0, 1, &[]),
-            probe_call(0, 0, RUN_MODE_VERIFY, &hash_of(&idle_code)),
+            probe_call(0, 0, RUN_MODE_VERIFY, &hash_of(&idle_code)[..]),
         ]
         .concat();
         assert_eq!(
@@ -3003,7 +3014,7 @@ fn a_privileged_service_is_told_the_names_its_execution_has_called() {
         ),
         Err(REFUSED.to_string())
     );
-    let asks_its_code = probe_call(0, PROBE_ASKS, RUN_MODE_VERIFY, &by_hash);
+    let asks_its_code = probe_call(0, PROBE_ASKS, RUN_MODE_VERIFY, &by_hash[..]);
     assert_eq!(
         act_in(
             &chain,
@@ -3042,7 +3053,7 @@ fn called_services_are_as_the_vectors_say() {
             if call.get("code").is_some() {
                 assert_eq!(call["code"], "idle");
                 assert_eq!(flags, RUN_MODE_VERIFY);
-                made.extend(probe_call(0, 0, flags, idle));
+                made.extend(probe_call(0, 0, flags, &idle[..]));
                 continue;
             }
             let inner = call
@@ -3979,7 +3990,7 @@ fn entries_row(name: &str, entries: &[(u8, u8)]) -> Vec<u8> {
             .iter()
             .map(|(kind, byte)| psibase::CodeEntry {
                 kind: *kind,
-                hash: [*byte; 32],
+                hash: [*byte; 32].into(),
             })
             .collect(),
     })
@@ -4792,7 +4803,7 @@ fn reads_proof() -> Vec<u8> {
 /// The arguments of a claim's check for `code`, with this proof
 fn verify_args(code: psibase::Checksum256, proof: &[u8]) -> Vec<u8> {
     let args = psio::to_pssz(&psibase::VerifyArgs {
-        transactionHash: [0x5a; 32],
+        transactionHash: [0x5a; 32].into(),
         claim: Claim {
             verifier: code,
             rawData: b"a key".to_vec(),
@@ -5114,7 +5125,7 @@ fn code_named_by_its_hash_is_told_no_name_and_no_caller() {
     let size = expected.len();
     let entry = psibase::action_by_hash(&told, method, &args);
     assert_eq!((entry.sender.value, entry.service.value), (0, 0));
-    assert_eq!(entry.rawData[..32], told);
+    assert_eq!(entry.rawData[..32], told[..]);
     assert_eq!(entry.rawData[32..], args[..]);
     // One action at the root of a verify run: what the run ended with,
     // and its trace. The root of such a run is the code of a claim and
@@ -5239,7 +5250,7 @@ fn code_named_by_its_hash_is_told_no_name_and_no_caller() {
 /// A data segment for a module that calls code by its hash: the hash of
 /// `callee` at 2048, where [`CALLS_THE_HASH`] reads it.
 fn hash_at_2048(callee: &psibase::Checksum256) -> String {
-    format!(r#"(data (i32.const 2048) "{}")"#, wat_bytes(callee))
+    format!(r#"(data (i32.const 2048) "{}")"#, wat_bytes(&callee[..]))
 }
 
 /// A call by verify code of the code whose hash the module holds at 2048
@@ -5334,7 +5345,7 @@ fn verify_code_calls_code_by_its_hash() {
     // A hash the chain does not hold; and one that begins as held code's
     // does, in its first 8 bytes and in its first 31
     assert_eq!(
-        ends(&mut chain, caller(&[9; 32], 0, 0, 32)).as_deref(),
+        ends(&mut chain, caller(&[9; 32].into(), 0, 0, 32)).as_deref(),
         Some(NOT_HELD)
     );
     let held = hash_of(&yes);
@@ -5342,9 +5353,9 @@ fn verify_code_calls_code_by_its_hash() {
     first_8[..8].copy_from_slice(&held[..8]);
     let mut first_31 = held;
     first_31[31] ^= 1;
-    for look_alike in [first_8, first_31] {
+    for look_alike in [first_8, first_31.into()] {
         assert_eq!(
-            ends(&mut chain, caller(&look_alike, 0, 0, 32)).as_deref(),
+            ends(&mut chain, caller(&look_alike.into(), 0, 0, 32)).as_deref(),
             Some(NOT_HELD),
             "{look_alike:?}"
         );
@@ -5385,7 +5396,7 @@ fn verify_code_calls_code_by_its_hash() {
         )),
         0,
     );
-    let ended = claims_code_ends(&chain, &hash_of(&itself), &hash_of(&itself))
+    let ended = claims_code_ends(&chain, &hash_of(&itself), &hash_of(&itself)[..])
         .expect("a run that never ends is ended");
     assert!(
         ended.starts_with("call depth exceeded: at most "),
@@ -5542,7 +5553,7 @@ fn listed_code_is_compiled_under_version_0_whatever_its_entry_says() {
         let tc = TransactionContext::listed(&bc, list);
         let _session = bc.db.start_write(chain.writer.clone()).unwrap();
         let result = tc.exec_verify_proof(
-            &[0u8; 32],
+            &[0u8; 32].into(),
             Claim {
                 verifier: code.codeHash,
                 rawData: b"a key".to_vec(),
@@ -5613,8 +5624,8 @@ fn the_checks_of_a_claims_code_end_the_run_of_the_service_that_asks() {
     // V1: 32 zero bytes. V3: no row of that hash that the chain runs (a
     // hash no code was stored under; a row with `vmType` 1 only; a row
     // that was removed, though this node holds its module compiled).
-    assert_eq!(ask(&mut chain, [0; 32]).as_deref(), Some(NO_CODE));
-    assert_eq!(ask(&mut chain, [7; 32]).as_deref(), Some(NOT_HELD));
+    assert_eq!(ask(&mut chain, [0; 32].into()).as_deref(), Some(NO_CODE));
+    assert_eq!(ask(&mut chain, [7; 32].into()).as_deref(), Some(NOT_HELD));
     let other_kind = CodeByHashRow::of_module(&checker("(nop)"), 1, 0);
     let put = native_put(
         &psio::to_key(&other_kind.key()),
@@ -5638,7 +5649,7 @@ fn the_checks_of_a_claims_code_end_the_run_of_the_service_that_asks() {
     // Code the callee calls and the chain does not hold
     let through = store_code(&mut chain, &calls_code(hash_of(&again)), 0);
     assert_eq!(ask(&mut chain, hash_of(&through)), None);
-    let to_nothing = store_code(&mut chain, &calls_code([9; 32]), 0);
+    let to_nothing = store_code(&mut chain, &calls_code([9; 32].into()), 0);
     assert_eq!(
         ask(&mut chain, hash_of(&to_nothing)).as_deref(),
         Some(CALLS_NOT_HELD)
@@ -5963,7 +5974,8 @@ fn the_code_a_service_asks_is_held_to_what_verify_code_may_ask() {
         ),
         (
             "calls code the chain does not hold",
-            o().call_code(0, &[9; 32], run, &o().done(), 0, 16).done(),
+            o().call_code(0, &[9; 32].into(), run, &o().done(), 0, 16)
+                .done(),
             Some("verify code calls code this chain does not hold"),
         ),
         (
@@ -6234,7 +6246,7 @@ fn each_call_in_the_run_mode_verify_has_new_instances() {
     let counter = hash_of(&store_code(&mut chain, &counter, 0));
     // Calls the counter twice and returns the second answer
     let twice = checker_with(
-        &format!(r#"(data (i32.const 2048) "{}")"#, wat_bytes(&counter)),
+        &format!(r#"(data (i32.const 2048) "{}")"#, wat_bytes(&counter[..])),
         "(drop (call $call (i64.const 0) (i64.const 0) (i64.const 0) \
          (i32.const 2048) (i32.const 32) (i64.const 0) (i32.const 512) (i32.const 16))) \
          (call $setRetval (i32.const 512) (i32.wrap_i64 (call $call (i64.const 0) \
@@ -6425,7 +6437,7 @@ fn a_block_with_a_call_in_the_run_mode_verify_replays_the_same() {
         let args = verify_args(code, proof);
         let mut data = b"ASK!".to_vec();
         data.extend_from_slice(&((code.len() + args.len()) as u32).to_le_bytes());
-        data.extend_from_slice(&code);
+        data.extend_from_slice(&code[..]);
         data.extend_from_slice(&args);
         signed(Transaction {
             tapos: Tapos {
@@ -7487,7 +7499,7 @@ fn an_abort_is_its_first_4096_bytes_and_no_more() {
     // Code that calls the code above by its hash (which it holds at 512),
     // with its own method, and, told of the abort, aborts in its turn with
     // all it was given
-    let holds_aborts = format!(r#"(data (i32.const 512) "{}")"#, wat_bytes(&aborts));
+    let holds_aborts = format!(r#"(data (i32.const 512) "{}")"#, wat_bytes(&aborts[..]));
     let passes_on = hash_of(&store_code(
         &mut chain,
         &checker_with(
@@ -8093,7 +8105,7 @@ fn what_a_callee_runs_is_counted_in_the_callers_run() {
         ),
     );
     assert_eq!(
-        counted_handed(&chain, own, &own),
+        counted_handed(&chain, own, &own[..]),
         HANDED + 2 * (1 + 3 + IF) + CALLS + NODE_CALL + HASH_BYTES + ACCEPTS + 3
     );
 
@@ -8517,7 +8529,7 @@ fn a_code_a_claims_code_calls_draws_its_setup_once() {
         }
     );
     // A call of a code to itself: none
-    let (outcome, run, _) = claim_run_of(&chain, own, &own, AMPLE_GAS, draws);
+    let (outcome, run, _) = claim_run_of(&chain, own, &own[..], AMPLE_GAS, draws);
     assert_eq!(outcome, Ok(()));
     assert_eq!(
         run,
@@ -8550,7 +8562,7 @@ fn a_code_a_claims_code_calls_draws_its_setup_once() {
 
     // CODE THE CHAIN DOES NOT HOLD DRAWS NOTHING and is refused as 3.2
     // says: also for a run that could not have paid a setup.
-    let to_nothing = stored_caller(&mut chain, [9; 32], 1);
+    let to_nothing = stored_caller(&mut chain, [9; 32].into(), 1);
     for gas in [AMPLE_GAS, before + 1] {
         let (outcome, run, _) = claim_run_of(&chain, to_nothing, &[], gas, draws);
         assert_eq!(
@@ -8934,7 +8946,7 @@ fn the_memory_of_a_claims_code_is_paid_by_the_page() {
             ),
         ),
     );
-    let (outcome, run, _) = claim_run_of(&chain, grows_inside, &grows_inside, AMPLE_GAS, draws);
+    let (outcome, run, _) = claim_run_of(&chain, grows_inside, &grows_inside[..], AMPLE_GAS, draws);
     assert_eq!(outcome, Ok(()));
     assert_eq!(
         run,
@@ -9089,7 +9101,7 @@ fn a_claims_code_calls_the_code_its_data_names_and_both_draw_setup() {
     // Where the proof is empty, the claim's data is their bytes from 84 to
     // the end, which is where the claim's code reads it.
     let arguments = psio::to_pssz(&psibase::VerifyArgs {
-        transactionHash: [0x5a; 32],
+        transactionHash: [0x5a; 32].into(),
         claim: Claim {
             verifier: caller,
             rawData: good.clone(),
@@ -9576,7 +9588,7 @@ fn the_checks_of_a_transactions_budget_are_made_in_their_order() {
         Some(UNDER_SETUP)
     );
     assert_eq!(
-        refused(under, &[([0; 32], Vec::new())]).as_deref(),
+        refused(under, &[([0; 32].into(), Vec::new())]).as_deref(),
         Some(UNDER_SETUP)
     );
     assert_eq!(
@@ -9584,7 +9596,7 @@ fn the_checks_of_a_transactions_budget_are_made_in_their_order() {
         Some(UNDER_SETUP)
     );
     assert_eq!(
-        refused(under + 1, &[([0; 32], Vec::new())]).as_deref(),
+        refused(under + 1, &[([0; 32].into(), Vec::new())]).as_deref(),
         Some("a transaction's claim names no code")
     );
 
@@ -10074,11 +10086,11 @@ fn a_pushed_transactions_pre_check_is_held_to_the_budget_it_states() {
 
     // A BLOCK'S DOOR THAT IS HANDED THOSE TOKENS takes the eight runs and
     // makes none; with no token it makes all eight. Both leave the same.
-    let tokens: Vec<[u8; 32]> = token
+    let tokens: Vec<psibase::Checksum256> = token
         .chunks_exact(32)
         .map(|token| token.try_into().unwrap())
         .collect();
-    let door = |tokens: &[[u8; 32]]| {
+    let door = |tokens: &[psibase::Checksum256]| {
         let before = claim_work();
         let (traces, checked) = chain.proofs_block().verify_proofs(
             within.transaction.bytes(),
@@ -10102,7 +10114,7 @@ fn a_pushed_transactions_pre_check_is_held_to_the_budget_it_states() {
     // `preverifyTransaction` with what the continuations of the node's
     // own runs were handed, as it got them. `answer`: what it answers.
     // The token of each claim, as the node reads the answer.
-    let handed = |answer: Vec<Option<psibase::RunToken>>| -> Vec<[u8; 32]> {
+    let handed = |answer: Vec<Option<psibase::RunToken>>| -> Vec<psibase::Checksum256> {
         use psibase::{CodeByHashRow, DbId, NotifyRow};
         let answer = psio::to_pssz(&Some(answer));
         let data: String = answer.iter().map(|byte| format!("\\{byte:02x}")).collect();
@@ -10158,7 +10170,7 @@ fn a_pushed_transactions_pre_check_is_held_to_the_budget_it_states() {
     // follow each other; one that is none, or whose bytes are no tokens,
     // stands for one claim with no token (zeros)
     let mut some = tokens.clone();
-    (some[3], some[5]) = ([0u8; 32], [0u8; 32]);
+    (some[3], some[5]) = ([0u8; 32].into(), [0u8; 32].into());
     assert_eq!(
         handed(vec![
             Some(token[..3 * 32].to_vec()),
@@ -10232,7 +10244,7 @@ fn token_tests() -> std::sync::MutexGuard<'static, ()> {
 
 /// A node's own pre-check of a claim, as the first test of this file has
 /// it: the token it leaves, and what the run ended with.
-fn pre_check_of(chain: &Chain, trx: &SignedTransaction) -> ([u8; 32], Option<String>) {
+fn pre_check_of(chain: &Chain, trx: &SignedTransaction) -> (psibase::Checksum256, Option<String>) {
     let bc = chain.block();
     let id = psibase::sha256(trx.transaction.bytes());
     let signed = bc.signed_hash_of(trx.transaction.bytes(), &id).unwrap();
@@ -10275,7 +10287,7 @@ fn a_claim_taken_by_a_token_is_held_to_its_budget_by_what_its_run_used() {
     let most = claim_gas::gas(DEFAULT_PAIR.limit, one) - DEFAULT_PAIR.setup;
     // The check with these tokens: what it answers, and how many claims
     // it ran
-    let check = |trx: &SignedTransaction, tokens: &[[u8; 32]]| {
+    let check = |trx: &SignedTransaction, tokens: &[psibase::Checksum256]| {
         let (traces, result) = chain.proofs_block().verify_proofs(
             trx.transaction.bytes(),
             &trx.proofs,
@@ -10328,13 +10340,13 @@ fn a_claim_taken_by_a_token_is_held_to_its_budget_by_what_its_run_used() {
     let together = pair_of(most - half - PAGE);
     let (token, ended) = pre_check_of(&chain, &together);
     assert_eq!(ended, None);
-    let (runs, ran) = check(&together, &[token, [0; 32]]);
+    let (runs, ran) = check(&together, &[token, [0; 32].into()]);
     assert_eq!((runs.map(|runs| runs.len()), ran), (Ok(2), 1));
     let together_over = pair_of(most - half - PAGE + 1);
     let (token, ended) = pre_check_of(&chain, &together_over);
     assert_eq!(ended, None);
     assert_eq!(
-        check(&together_over, &[token, [0; 32]]),
+        check(&together_over, &[token, [0; 32].into()]),
         (Err("the runs together are over the budget".to_string()), 1)
     );
     // A PRE-CHECK IS COUNTED TOO: code that never ends stops at the
@@ -10391,7 +10403,7 @@ fn a_change_of_the_claim_gas_pair_by_a_transaction_is_as_the_vectors_say() {
         let budget = u16::try_from(case["claimBudget"].as_u64().unwrap()).unwrap();
         let claims = runs.len();
         let checked = ProofsOf::Checked(Rc::new(ProofsChecked {
-            id: [0; 32],
+            id: [0; 32].into(),
             gas: 0,
             budget,
             runs,
@@ -10919,7 +10931,7 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
     // A slot of the record of recent blocks that holds none
     const UNHELD: u8 = 100;
     // A hash no code was ever stored under
-    const NEVER_STORED: psibase::Checksum256 = [7; 32];
+    const NEVER_STORED: psibase::Checksum256 = psibase::Checksum256([7; 32]);
     const TAIL_CALL: &str = "code named by its hash has a tail call: \
         it is run by the rules of code version 0, which have none";
     const STACK: &str = "max_stack_bytes is larger than the wasmtime engine's native stack allows";
@@ -11201,7 +11213,7 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
                 vec![claims_trx(
                     at.on.chain.head_slot(),
                     one,
-                    &[([0; 32], proof())],
+                    &[([0; 32].into(), proof())],
                     None,
                 )]
             },
@@ -11238,7 +11250,7 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
                 vec![claims_trx(
                     at.on.chain.head_slot(),
                     two,
-                    &[burns(at.on.burner, BURNER_FIXED), ([0; 32], proof())],
+                    &[burns(at.on.burner, BURNER_FIXED), ([0; 32].into(), proof())],
                     None,
                 )]
             },
@@ -11252,7 +11264,7 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
                 vec![claims_trx(
                     at.on.chain.head_slot(),
                     0,
-                    &[([0; 32], proof())],
+                    &[([0; 32].into(), proof())],
                     None,
                 )]
             },
@@ -11260,12 +11272,12 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
         ),
         (
             "a claim that names no code and a block not held",
-            &|_| vec![claims_trx(UNHELD, one, &[([0; 32], proof())], None)],
+            &|_| vec![claims_trx(UNHELD, one, &[([0; 32].into(), proof())], None)],
             [Some(NAMES_NO_BLOCK); 3],
         ),
         (
             "a claim that names no code and no proof",
-            &|at| vec![no_proof(at.on.chain.head_slot(), [0; 32])],
+            &|at| vec![no_proof(at.on.chain.head_slot(), [0; 32].into())],
             [Some(SIZES), Some(NO_CODE), Some(SIZES)],
         ),
         // WHAT A RUN ANSWERS is not asked by the node that runs none
@@ -11320,7 +11332,7 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
                 vec![claims_trx(
                     at.on.chain.head_slot(),
                     two,
-                    &[(at.refusing, proof()), ([0; 32], proof())],
+                    &[(at.refusing, proof()), ([0; 32].into(), proof())],
                     None,
                 )]
             },
@@ -11401,7 +11413,12 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
             &|at| {
                 vec![
                     within(at),
-                    claims_trx(at.on.chain.head_slot(), one, &[([0; 32], proof())], None),
+                    claims_trx(
+                        at.on.chain.head_slot(),
+                        one,
+                        &[([0; 32].into(), proof())],
+                        None,
+                    ),
                 ]
             },
             [Some(NO_CODE); 3],
@@ -11512,7 +11529,7 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
         vec![claims_trx(
             at.on.chain.head_slot(),
             one,
-            &[([0; 32], proof())],
+            &[([0; 32].into(), proof())],
             None,
         )]
     };
@@ -12552,7 +12569,7 @@ fn every_block_a_node_is_given_is_held_to_the_rules_that_need_no_run() {
         answers("no-code", &|on| vec![claims_trx(
             on.head_slot(),
             one,
-            &[([0; 32], b"a proof".to_vec())],
+            &[([0; 32].into(), b"a proof".to_vec())],
             None
         )]),
         [refused(NO_CODE, 0), refused(NO_CODE, 1)]
@@ -12564,7 +12581,7 @@ fn every_block_a_node_is_given_is_held_to_the_rules_that_need_no_run() {
         answers("not-held", &|on| vec![claims_trx(
             on.head_slot(),
             one,
-            &[([7; 32], b"a proof".to_vec())],
+            &[([7; 32].into(), b"a proof".to_vec())],
             None
         )]),
         [refused(NOT_HELD, 0), refused(NOT_HELD, 1)]
@@ -12654,7 +12671,7 @@ fn every_block_a_node_is_given_is_held_to_the_rules_that_need_no_run() {
         claims_trx(
             producer.head_slot(),
             one,
-            &[([0; 32], b"a proof".to_vec())],
+            &[([0; 32].into(), b"a proof".to_vec())],
             None,
         ),
         no_proof(producer.head_slot()),
@@ -14266,7 +14283,7 @@ mod callback_mode {
         ]
         .concat();
         // (a hash that no code of the chain has)
-        let then_asks_none = format!("(drop {})", a_call(Callee::Code([1; 32]), 3));
+        let then_asks_none = format!("(drop {})", a_call(Callee::Code([1; 32].into()), 3));
         // The 30 that fill a transaction's room, and what asks or calls
         // each of them in turn, and `accepts` after them where that is
         // one too many: codes by their hashes with the value 3, accounts

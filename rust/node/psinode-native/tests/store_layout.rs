@@ -17,7 +17,7 @@ fn hex(bytes: &[u8]) -> String {
 fn block_id(number: u32) -> Checksum256 {
     let mut id = [0xab; 32];
     id[..4].copy_from_slice(&number.to_be_bytes());
-    id
+    id.into()
 }
 /// Every key of a tree in order, with its value (empty for a linked tree).
 fn rows(session: &ReadSession, root: &SharedRoot) -> Vec<(Vec<u8>, Vec<u8>)> {
@@ -47,7 +47,7 @@ fn status(id: Checksum256, previous: Checksum256, next: bool) -> StatusRow {
     head.blockId = id;
     let mut status = StatusRow {
         debug: None,
-        chainId: [0; 32],
+        chainId: [0; 32].into(),
         current: Default::default(),
         head: Some(head),
         consensus: Default::default(),
@@ -106,7 +106,7 @@ fn written(dir: &std::path::Path) -> Vec<String> {
     .unwrap();
     let writer = shared.create_writer();
     let (one, two) = (block_id(1), block_id(2));
-    let (h1, h2) = (hex(&one), hex(&two));
+    let (h1, h2) = (hex(&one[..]), hex(&two[..]));
     assert_eq!(
         h1,
         "00000001abababababababababababababababababababababababababababab"
@@ -131,7 +131,7 @@ fn written(dir: &std::path::Path) -> Vec<String> {
     // Block 1: a row of every chain database, no event index row, one
     // consensus. Stored, then made the head.
     let status_key = psio::to_key(&psibase::status_key());
-    let status_1 = status(one, [0; 32], false);
+    let status_1 = status(one, [0; 32].into(), false);
     let first = {
         let db = Database::new(shared.clone(), shared.empty_revision());
         let session = db.start_write(writer.clone()).unwrap();

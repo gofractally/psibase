@@ -119,7 +119,7 @@ fn summary(name: &str, chain: &Chain, report: &Report) {
 /// one node alone. A head that another node also logged went over a
 /// recorded link, so its absence from the replayed chain is a defect.
 fn not_comparable(dir: &Path, head: &psibase::Checksum256) -> Result<String, String> {
-    let id = psinode_replay::hex(head).to_uppercase();
+    let id = psinode_replay::hex(&head[..]).to_uppercase();
     let path = dir.join("block-ids.txt");
     let text = std::fs::read_to_string(&path).map_err(|e| {
         format!(
@@ -211,8 +211,12 @@ fn a_state_off_the_chain_needs_the_captures_proof() {
         bytes[..4].copy_from_slice(&u32::from(n).to_be_bytes());
         psibase::Checksum256::from(bytes)
     };
-    let line =
-        |n: u8, who: &str| format!("{n} {} {who}\n", psinode_replay::hex(&id(n)).to_uppercase());
+    let line = |n: u8, who: &str| {
+        format!(
+            "{n} {} {who}\n",
+            psinode_replay::hex(&id(n)[..]).to_uppercase()
+        )
+    };
     assert!(not_comparable(&scratch.0, &id(7))
         .unwrap_err()
         .contains("block-ids.txt"));
