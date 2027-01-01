@@ -2891,14 +2891,27 @@ impl Driver {
     /// the presentations it had not acted on are ended, its views
     /// are dropped. The other terminals, the plugins, their subscriptions
     /// and their tables stay.
+    ///
+    /// THE TERMINAL IS OUT BEFORE ITS QUESTIONS ARE DECIDED, and no turn
+    /// is carried in between. A plugin that asks again the moment its
+    /// question ends finds no terminal: it is refused at once as nobody's,
+    /// in the words a question of a terminal that left is refused in, and
+    /// the leaving ends after one burst ([`Driver::settle`]) however often
+    /// the plugin asks. (Decided with the terminal still there, each new
+    /// question is put before it and decided in its turn, and the leaving
+    /// lasts as long as the plugin goes on asking: every other terminal
+    /// of the process waits for it.)
     pub fn detach(&mut self, seat: SeatId) {
-        while self.question(seat).is_some() {
-            self.answer(seat, Answer::Gone);
-        }
         if let Some(mut terminal) = self.terminals.remove(&seat) {
             // What it gave for its connection goes with it: no other
             // terminal, and no later one, has it.
             gone_with_the_terminal(&mut terminal.passphrase, &mut terminal.kept);
+            // (Its questions are down with it: where no other terminal
+            // has one open, the time one was open is counted now.)
+            self.question_taken_down();
+            for question in terminal.questions {
+                self.decide(Some(seat), question, Answer::Gone);
+            }
             for presentation in terminal.presentations {
                 self.broker
                     .presentation_undecided(&presentation.app, &presentation.request);
@@ -8857,6 +8870,79 @@ pub(crate) mod tests {
             left.kind() == kind::NEEDS_USER && left.is_no_terminal(),
             "{}",
             left.text()
+        );
+    }
+
+    /// A TERMINAL'S LEAVING COMES BACK THOUGH A PLUGIN ASKS AGAIN EACH
+    /// TIME ITS QUESTION ENDS, and the question asked after the terminal
+    /// left is refused in the words the one it left open is. The plugin,
+    /// played, serves a request of the terminal's view and asks the
+    /// person; whenever a question of its own is refused it asks the same
+    /// again. IT HAS AN END OF ITS OWN (`most` questions, three bursts of
+    /// them), so that a leaving that lasts as long as the plugin asks
+    /// ends too, and says so.
+    ///
+    /// FAULTS CAUGHT: the terminal's questions decided while it is still
+    /// there, with a burst after each (every new question is put before
+    /// the terminal that leaves, and the plugin asks to its own end); a
+    /// question asked after its terminal left refused in a script's
+    /// words (the second refusal reads "declined", a person's own no).
+    #[tokio::test]
+    async fn a_terminals_leaving_comes_back_though_a_plugin_asks_again_each_time_it_is_refused() {
+        const AGAIN: &str = "again";
+        let most = 3 * BURST;
+        let (mut driver, _plugin, _home) = a_driver("ask-again", true);
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        let asked = std::rc::Rc::new(std::cell::Cell::new(0u64));
+        let told = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let (counted, kept) = (asked.clone(), told.clone());
+        let mut serving = None;
+        let plugin = Acting::of(move |instance, heard: &Envelope| {
+            match (heard.in_reply_to, heard.method.as_str()) {
+                // The view's request: what the plugin serves from now on.
+                (None, "buy") => serving = Some(heard.request),
+                // A question of its own was refused. (What the first two
+                // were told is kept.)
+                (Some(_), ERROR) => {
+                    if kept.borrow().len() < 2 {
+                        let words = psio::from_pssz::<String>(&heard.body).unwrap_or_default();
+                        kept.borrow_mut().push(words);
+                    }
+                }
+                _ => return vec![],
+            }
+            if counted.get() == most {
+                return vec![];
+            }
+            counted.set(counted.get() + 1);
+            let question = host::Question {
+                title: "Really?".to_string(),
+                text: "buy it".to_string(),
+                choices: vec!["Yes".to_string(), "No".to_string()],
+            };
+            vec![to_the_host(
+                instance,
+                serving,
+                counted.get(),
+                "ask",
+                psio::to_pssz(&(question,)),
+            )]
+        });
+        assert!(driver.broker.add_plugin(AGAIN, Box::new(plugin)));
+        let view = Fake::default();
+        driver.open_view(1, AGAIN, Box::new(view.clone()));
+        driver.settle();
+        view.will_send(AGAIN, 7, "buy", b"");
+        driver.tell_view(1, AGAIN, "poke", vec![]);
+        driver.settle();
+        let open = driver.question(1).is_some();
+        driver.detach(1);
+        let told = told.borrow();
+        assert_eq!(
+            (open, asked.get() < most, told.len(), told.get(1)),
+            (true, true, 2, told.first()),
+            "the plugin asked {} times of at most {most}",
+            asked.get()
         );
     }
 
