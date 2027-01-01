@@ -353,7 +353,11 @@ export const serveHost = (
         const drop = held;
         held = [];
         const tell = () => {
-            for (const frame of frames) frame.channels.forEach(tellSignedOut);
+            // (Not a channel that shows and was told that its session ended: `over`.)
+            for (const frame of frames)
+                frame.channels.forEach((c) => {
+                    if (!over.has(c)) tellSignedOut(c);
+                });
             drop.forEach((run) => run());
         };
         // What was open is answered as ended first, then every page is told who it is now: nobody.
@@ -455,7 +459,11 @@ export const serveHost = (
 
     /** The pages the host of now has been given: each once. */
     let attached = new WeakSet<Channel>();
-    /** The channels that show a stored action and were here when a host began to be made (`start`): given to no host. */
+    /**
+     * The channels that show a stored action and were here when a host began to be made (`start`): given to no host,
+     * and TOLD NOTHING AFTER THAT THEIR SESSION ENDED: not that again when a later host is made, and not `signed-out`
+     * when the session is over again (`signOut`).
+     */
     const over = new WeakSet<Channel>();
     const attach = (h: ClientHost, channel: Channel) => {
         if (attached.has(channel) || over.has(channel)) return;

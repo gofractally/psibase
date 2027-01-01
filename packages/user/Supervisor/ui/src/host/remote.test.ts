@@ -719,10 +719,11 @@ describe("a channel that shows one stored action (host.ts `Channel.ticket`): the
         expect(shows.got[shows.got.length - 1]).toEqual({ kind: "state", state: { status: "stale", reason: "the session ended", user: "", service: "shop", session: 0 } });
     });
 
-    it("SUCH A CHANNEL THAT IS STILL HERE WHEN A SECOND HOST IS MADE is told ONCE that its session ended: the host made after the next sign-in tells it nothing of that again", async () => {
+    it("SUCH A CHANNEL THAT IS STILL HERE WHEN A SECOND HOST IS MADE is told NOTHING AFTER ITS SESSION ENDED: not `signed-out` when the session is over again (the page beside it is), and nothing when the next host is made", async () => {
         const s = setup();
         const a = s.frame(hello("alice", "lock-a", "c", "retired"), undefined, async () => "retired");
-        const shows = s.page("shop");
+        const [page, shows] = [s.page("shop"), s.page("shop")];
+        a.host.attach({ ...page.channel, shell: "home", page: true });
         a.host.attach({ ...shows.channel, shell: "home", ticket: 7n, session: 31 });
         await turns();
         // Twice over: the node refuses the token, no frame has another, the session is over; then somebody signs in again and a host is made.
@@ -735,7 +736,8 @@ describe("a channel that shows one stored action (host.ts `Channel.ticket`): the
             s.frame(hello("alice", lock, "c", token));
             await turns();
         }
-        const ended = shows.got.filter((p) => p.kind === "state" && p.state.reason === "the session ended");
-        expect([s.made(), ended.length]).toEqual([3, 1]);
+        /** EVERYTHING a channel was sent, in turn: a state by its reason, anything else by its kind. */
+        const sent = (got: Payload[]) => got.map((p) => (p.kind === "state" ? p.state.reason.replace(/^(signed-out): .*/, "$1") : p.kind));
+        expect([s.made(), sent(shows.got), sent(page.got)]).toEqual([3, ["signed-out", "the session ended"], ["signed-out", "signed-out"]]);
     });
 });
