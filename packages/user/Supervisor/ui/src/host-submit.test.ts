@@ -373,6 +373,52 @@ describe("Supervisor.hostSubmit", () => {
     });
     afterEach(() => vi.restoreAllMocks());
 
+    it("opens the older send only to Transact's own HTTP call during finish-tx under Home", () => {
+        const { supervisor } = supervisorWith("alice");
+        supervisor.parentOrigination = { app: "tokens", origin: ORIGIN };
+        const legacy = supervisor as unknown as {
+            finishTx(): void;
+            getCallContext(): { stack: { push(service: string, debug: string): void; pop(): void } };
+        };
+        const stack = legacy.getCallContext().stack;
+        const original = Object.getOwnPropertyDescriptor(window, "origin");
+        Object.defineProperty(window, "origin", { configurable: true, value: ORIGIN.replace("tokens.", "supervisor.") });
+        const above = [ORIGIN, ORIGIN.replace("tokens.", "home.")];
+        Object.defineProperty(window.location, "ancestorOrigins", { configurable: true, value: above });
+        try {
+            vi.spyOn(supervisor, "call").mockImplementation(args => {
+                expect(args.service).toBe("transact");
+                expect(args.method).toBe("finish-tx");
+                stack.push(args.service, "finish-tx");
+                stack.push("host", "post");
+                above.pop();
+                expect(supervisor.takeFinishingPush()).toBe(false);
+                above.push(ORIGIN.replace("tokens.", "home."));
+                stack.pop();
+                stack.push("signer", "sign");
+                stack.push("host", "post");
+                expect(supervisor.takeFinishingPush()).toBe(false);
+                stack.pop();
+                stack.pop();
+                stack.push("host", "post");
+                expect(supervisor.takeFinishingPush()).toBe(true);
+                expect(supervisor.takeFinishingPush()).toBe(false);
+                stack.pop();
+                stack.pop();
+                throw new Error("end the test call");
+            });
+            expect(() => legacy.finishTx()).toThrow("end the test call");
+            stack.push("supervisor", "callFunction");
+            stack.push("transact", "finish-tx");
+            stack.push("host", "post");
+            expect(supervisor.takeFinishingPush()).toBe(false);
+        } finally {
+            if (original) Object.defineProperty(window, "origin", original);
+            else Reflect.deleteProperty(window, "origin");
+            Object.defineProperty(window.location, "ancestorOrigins", { configurable: true, value: undefined });
+        }
+    });
+
     it("the test's signed transaction is one (its nested transaction is read back)", () => {
         const list = [{ sender: "alice", ...action("tokens") }];
         expect(actionsOf(transactionOfSigned(signedTransaction(list)))).toHaveLength(1);
