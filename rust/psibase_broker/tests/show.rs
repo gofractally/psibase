@@ -534,6 +534,50 @@ fn a_show_is_taken_only_from_a_plugin_that_serves_a_call_its_own_page_made() {
     );
 }
 
+/// AND FOR A CALL, NOT FOR A LIVE QUERY. `board`'s own page opens a live
+/// query on its plugin, and the plugin, serving the query, makes a show:
+/// it is refused in the same words and no host is handed it. The same
+/// plugin, serving a call of the same page, makes the same show: taken.
+#[test]
+fn a_show_made_while_a_live_query_of_the_apps_own_page_is_served_is_refused() {
+    const WORDS: &str = "host: show: stored actions are shown for a call the app's own page made";
+    let list = [of(account!("tokens"))];
+    let mut broker = Broker::new("alice", "c");
+    let board = Played::that_shows_and_streams();
+    broker.add_plugin("board", Box::new(board.clone()));
+    broker.pump();
+    let opened = LiveCalls::default().open(&mut broker, "board", b"q:");
+    broker.pump();
+    let query = board.last();
+    board.send_next(host_call("show", 5, body_of(&list), query.request));
+    let in_the_query = poke(&mut broker, "board");
+    broker.request_as("board/view", "board", "open", vec![]);
+    broker.pump();
+    let call = board.last();
+    board.send_next(host_call("show", 6, body_of(&list), call.request));
+    let in_a_call = poke(&mut broker, "board");
+    assert_eq!(
+        (
+            opened.is_ok(),
+            (
+                query.method.as_str(),
+                shows_in(&in_the_query).len(),
+                board.heard(5)
+            ),
+            (
+                call.method.as_str(),
+                shows_in(&in_a_call).len(),
+                board.heard(6)
+            ),
+        ),
+        (
+            true,
+            (pcp::live::METHOD, 0, failed(WORDS)),
+            ("open", 1, None),
+        )
+    );
+}
+
 // ---- whose each item is, and whether its app says what it is ----
 
 /// EACH ITEM NAMES THE APP IT BELONGS TO AND WHETHER THAT APP'S PLUGIN

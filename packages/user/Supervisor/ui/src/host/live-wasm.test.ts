@@ -1516,6 +1516,18 @@ describe.skipIf(!built)("a show of stored actions at this host, through the real
         h.host.end();
     });
 
+    it("A SHOW IS TAKEN FOR A CALL AND NOT FOR A LIVE QUERY: the plugin that makes the host call `show` while it evaluates a live query of a page the dock carries is refused by the broker in words, before anything of the show is read; the same host call made in a call of that page is read, and refused for what it holds; this host is handed no show", async () => {
+        const h = await hosted();
+        const page = await h.attached({ shell: "home", page: true });
+        // (The board's live query that begins `try `: answered what the host call the rest names was told, then the board's text. Its `tries`: the same host call, with nothing in it, in a call.)
+        h.host.live(page.channel, 1, new TextEncoder().encode("try show"));
+        const first = await h.until(() => page.got.find((p): p is Extract<Payload, { kind: "live" | "live-end" }> => p.kind === "live" || p.kind === "live-end"));
+        const inTheQuery = first.kind === "live" ? new TextDecoder().decode(first.answer) : { ended: first.message };
+        const inACall = await h.call(page, "tries", { call: "show" });
+        expect([inTheQuery, inACall, h.records().length]).toEqual(["host: show: stored actions are shown for a call the app's own page madefirst", "host: show: unreadable arguments", 0]);
+        h.host.end();
+    });
+
     it("A SHOW WHOSE RECORD THIS HOST CANNOT READ IS REFUSED, as any call's arguments that do not read are, and the dock is told nothing: a show with no packed record, and one whose bytes are no such record", async () => {
         const seen: unknown[] = [];
         for (const packed of [null, Uint8Array.of(1, 2, 3)]) {

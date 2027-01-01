@@ -1583,6 +1583,12 @@ impl Broker {
     /// and only the app whose page it is puts something there. A show sent
     /// as a notification is nobody's to answer, and none is taken.
     ///
+    /// A CALL, AND NOT A LIVE QUERY OF THAT VIEW. What the view's request
+    /// asks for is in its own record (`serving`: the request the plugin
+    /// serves). A live query is evaluated again whenever what it reads
+    /// changes, with nobody asking for it then: a show made from one is
+    /// refused in the same words, before anything of it is read.
+    ///
     /// HELD TO THE PLUGIN LIBRARY'S BOUNDS, in its words: the length of the
     /// body as it came, BEFORE anything of it is unpacked
     /// (`host::show_too_long`); then, unpacked, the count and the three
@@ -1599,13 +1605,20 @@ impl Broker {
     /// While it waits the call has a request's time
     /// ([`REQUEST_TIMEOUT_MS`]), and it is one of the calls that wait for
     /// a plugin ([`MAX_LOAD_WAITS`]).
-    fn show_call(&mut self, call: HostCall) {
+    fn show_call(&mut self, call: HostCall, serving: Option<u64>) {
         use psibase_client_plugin::host;
         if call.notification {
             self.counters.refused += 1;
             return;
         }
         if call.kind != Kind::Plugin || call.asker != Asker::OwnView {
+            return self.refuse_show(call.id, SHOW_FOR_OWN_PAGE.to_string());
+        }
+        let serves_a_live_query = serving
+            .and_then(|id| self.pending.get(&id))
+            .and_then(|served| served.call.as_ref())
+            .is_some_and(|(method, _)| method == psibase_client_plugin::live::METHOD);
+        if serves_a_live_query {
             return self.refuse_show(call.id, SHOW_FOR_OWN_PAGE.to_string());
         }
         if let Some(why) = host::show_too_long(call.body.len()) {
@@ -3018,7 +3031,7 @@ impl Broker {
             // A show of stored actions is the broker's to take: from whom,
             // within which bounds, and whose each action is.
             if call.method == SHOW {
-                return self.show_call(call);
+                return self.show_call(call, serving);
             }
             // Which stored action a plugin is to show is the broker's to
             // answer, by the ticket of the call it is asked in.
