@@ -2341,7 +2341,7 @@ fn a_send_whose_number_cannot_be_read_yet_says_so() {
     assert_eq!(receipt.seq, None);
     assert_eq!(receipt.to_chain, there());
     assert!(receipt.link.is_empty());
-    assert!(receipt.text.ends_with("which can be sent back at any time. It is on its way; its number could not be read yet."), "{}", receipt.text);
+    assert!(receipt.text.ends_with("which can be sent back at any time. It is on its way; its number could not be read yet. This device could not keep it in its list of what you sent, so it is not shown there."), "{}", receipt.text);
     assert_eq!(host.applied.len(), 1);
     assert!(
         host.sent().is_empty(),
@@ -2463,7 +2463,7 @@ fn a_send_that_was_applied_is_not_refused_where_this_device_cannot_keep_it() {
     assert_eq!(host.applied.len(), 2, "it was sent");
     let receipt = answer.expect("a send that was applied is not answered with a refusal");
     assert_eq!((receipt.seq, receipt.link.as_str()), (None, ""));
-    assert!(receipt.text.ends_with("which can be sent back at any time. It is on its way; its number could not be read yet."), "{}", receipt.text);
+    assert!(receipt.text.ends_with("which can be sent back at any time. It is on its way; its number could not be read yet. This device could not keep it in its list of what you sent, so it is not shown there."), "{}", receipt.text);
     host.gets_fail = None;
     assert!(host.sent().is_empty());
 }

@@ -1280,7 +1280,12 @@ impl ApiHandler for Bridge {
                     text.push_str(NOT_KEPT);
                 }
             }
-            None => text.push_str(" It is on its way; its number could not be read yet."),
+            // (Without its number nothing names it here: no row of it
+            // is kept either, and that is said with it.)
+            None => {
+                text.push_str(" It is on its way; its number could not be read yet.");
+                text.push_str(NOT_KEPT);
+            }
         }
         receipt.text = text;
         receipt.token_name = name;
