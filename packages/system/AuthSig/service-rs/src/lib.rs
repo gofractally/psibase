@@ -16,6 +16,7 @@ pub mod tables {
     pub const DEFAULT_FREEZE_SECONDS: u32 = 7 * 24 * 60 * 60;
 
     #[table(name = "AuthTable", index = 0)]
+    #[allow(non_snake_case)]
     #[derive(
         Debug,
         Clone,
@@ -96,6 +97,7 @@ pub mod tables {
     }
 
     #[table(name = "RecoveryTable", index = 1)]
+    #[allow(non_snake_case)]
     #[derive(
         Debug,
         Clone,

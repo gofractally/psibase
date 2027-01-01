@@ -253,8 +253,14 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   (12) An answer of a block below the session's floor is asked for again on a clock, as
   said above, and given as it is after the last asking; the browser host waits for the
   head BEFORE it sends the query (on a timer too), and sends it once.
-  (13) Answers are handed to a plugin as they come; past 200 with no turn in between, the
-  browser host hands each further one over 50 ms later.
+  (13) Answers are handed to a plugin as they come, and none is handed over later. What
+  goes between the modules and the host is carried at most the broker's `MAX_IN_A_PASS`
+  turns at a time. Where a step's run left work the step is over with it: the host's own
+  loop comes round (a key, a terminal that leaves, the event socket and a timer are
+  taken; each attached terminal's own turn carries one run more) and the next step's run
+  begins at once, with no pause: nothing is refused, ended or told, and a chain longer
+  than a run arrives whole and in order. Past 200 with no turn in between, the browser
+  host hands each further one over 50 ms later.
   (14) It asks in the same three ways whether a subscription ends the row and the count
   (`Driver::ends_the_record`), but at a head it asks every one it follows before any
   plugin hears of that head; the browser host asks each when its turn comes, after the
@@ -357,8 +363,12 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   transaction, a question, a file); a subscription for which the node is still asked
   something first, and one that was sent and has no answer yet, while its socket stands or
   is being made (the socket says when its pause before the next connection is over; one
-  that rests closed for the sign-in counts only while a sign-in is being made); and a
-  request that waits in the broker for a plugin or for a person's decision. NOT waited
+  that rests closed for the sign-in counts only while a sign-in is being made); a
+  request that waits in the broker for a plugin or for a person's decision; and what the
+  modules and the host still have to carry between them where a run of turns ended at its
+  most ((13) above): a plugin that asks the host one thing after another, each answered
+  at once, has no call open then, and its command is not ended in the middle of that (the
+  command looks only where nothing was left to carry). NOT waited
   for: a subscription that is held, and one that was answered. An answer that is there is
   given, whatever is held. `wait <event>` keeps its own limit and words.
   A stream a plugin lets go of is cancelled at the node (`cancel`).

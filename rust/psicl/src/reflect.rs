@@ -80,7 +80,7 @@ impl Plugin {
                 .request_as(&view_address(&self.service), &self.service, method, body);
         driver.command_begins(id, &self.service);
         loop {
-            driver.settle();
+            let left = driver.settle();
             for message in driver.broker.take_outside() {
                 match message.in_reply_to {
                     Some(reply) if reply == id => {
@@ -106,14 +106,23 @@ impl Plugin {
             // so, and waiting for the request's time would say nothing
             // ([`Driver::not_live`]). The next command is the moment that
             // asks again.
+            // THE LOOK IS MADE ONLY WHERE THE BURST ABOVE LEFT NO WORK.
+            // What a burst left at its most is on its way and is in no
+            // list the look reads: a plugin that asks the host one thing
+            // after another, each answered at once, has no call open
+            // between two bursts, and its next one lies in the broker's
+            // queue. A command is not told "not live" in the middle of
+            // such a chain: the step below carries it on.
             // ITS REQUEST IS WITHDRAWN BEFORE IT ENDS, as a view's that
             // the view lets go of (`views.rs`): the broker keeps nothing
             // of it, what still comes for it is dropped, and the plugin
             // that serves it is told that nobody waits for it.
-            if let Some(words) = driver.not_live(id) {
-                driver.broker.cancel_as(&view_address(&self.service), id);
-                driver.settle();
-                bail!("{words}");
+            if !left {
+                if let Some(words) = driver.not_live(id) {
+                    driver.broker.cancel_as(&view_address(&self.service), id);
+                    driver.settle();
+                    bail!("{words}");
+                }
             }
             // (Until something comes, or a time somebody set: the answer
             // and the end of the request's time are both of that kind.
@@ -1049,6 +1058,139 @@ pub(crate) mod tests {
         )))
         .await;
         assert_eq!((m.held(), answered), (1, Some(Ok("null".to_string()))));
+    }
+
+    /// THE BANK'S PLUGIN WITH A CHAIN THROUGH THE HOST, played. It keeps a
+    /// subscription of its own up, as [`keeps_up`] does: asked for when
+    /// the host pokes it, and again at once when it fails. A COMMAND IS
+    /// ANSWERED AFTER `links` CALLS TO THE HOST, each made for it when the
+    /// one before was answered; none: the chain has no end. The host
+    /// answers each at once and asks the node nothing (whose account a
+    /// spelling is that is no name: nobody's), so a link is one turn of a
+    /// burst, and between two bursts the plugin has no call open: its
+    /// next one lies in the broker's queue.
+    fn chains(links: Option<u64>) -> impl psibase_broker::ModuleIo + 'static {
+        use crate::driver::tests::{a_subscription_to, its_answer_to, to_the_host, Acting};
+        // Its last request; the request its subscription is; the command
+        // it serves, the links made for it, and the one that is open.
+        let (mut number, mut sub) = (200u64, None::<u64>);
+        let (mut command, mut made, mut link) = (None::<u64>, 0u64, None::<u64>);
+        Acting::of(move |instance, heard| {
+            let mut says = Vec::new();
+            let subscribes = match (heard.in_reply_to, heard.method.as_str()) {
+                (None, "poke") => sub.is_none(),
+                (of, ERROR) => of.is_some() && of == sub,
+                _ => false,
+            };
+            if subscribes {
+                number += 1;
+                sub = Some(number);
+                says.push(a_subscription_to(instance, number, ACCOUNTS));
+            }
+            let goes_on = match (heard.in_reply_to, heard.method.as_str()) {
+                (None, "other") => {
+                    (command, made) = (Some(heard.request), 0);
+                    true
+                }
+                (of, _) => of.is_some() && of == link,
+            };
+            if let (true, Some(request)) = (goes_on, command) {
+                if links == Some(made) {
+                    (command, link) = (None, None);
+                    says.push(its_answer_to(instance, request));
+                } else {
+                    number += 1;
+                    made += 1;
+                    link = Some(number);
+                    let nobody = psio::to_pssz(&("#1".to_string(),));
+                    says.push(to_the_host(
+                        instance,
+                        Some(request),
+                        number,
+                        "account_of",
+                        nobody,
+                    ));
+                }
+            }
+            says
+        })
+    }
+
+    /// A psicl with a broker of its own (the event socket played, and
+    /// live) and the bank's plugin with a chain through the host
+    /// ([`chains`]).
+    fn a_bank_with_a_chain(name: &str, links: Option<u64>) -> crate::driver::tests::Live {
+        let mut m = crate::driver::tests::Live::of(name, "alice", false);
+        m.live();
+        m.driver.broker.add_plugin("bank", Box::new(chains(links)));
+        m.driver.settle();
+        m
+    }
+
+    /// The turns of one burst (`Driver::settle`): the broker's figure.
+    const BURST: u64 = psibase_broker::broker::MAX_IN_A_PASS as u64;
+
+    /// A COMMAND WHOSE ANSWER COMES AT THE END OF A CHAIN LONGER THAN A
+    /// BURST IS ANSWERED, THOUGH A SUBSCRIPTION OF ITS OWN IS HELD. The
+    /// bank's subscription was refused and its next one is held. The
+    /// command asks the plugin, which asks the host one thing after
+    /// another, a burst and a little of them, each answered at once, and
+    /// then answers. When the command's own burst is over the chain is in
+    /// its middle: no call to the host is open but the held one, and the
+    /// plugin's next call lies in the broker's queue. THE COMMAND DOES NOT
+    /// LOOK THERE: it steps, the chain comes to its end, and the answer
+    /// is taken, with nothing waited for.
+    ///
+    /// FAULT CAUGHT: the look made whatever the burst said (the command is
+    /// told "not live" in the middle of the chain, and its request is
+    /// withdrawn).
+    #[tokio::test]
+    async fn a_command_whose_answer_ends_a_chain_longer_than_a_burst_is_answered_though_one_is_held(
+    ) {
+        let mut m = a_bank_with_a_chain("command-chain", Some(BURST + 7));
+        poked(&mut m, "bank");
+        m.refuses(1);
+        let plugin = plugin_of("bank");
+        let mut events = VecDeque::new();
+        let answered = at_once(std::pin::pin!(plugin.call(
+            &mut m.driver,
+            "other",
+            r#"{"x":7}"#,
+            &mut events
+        )))
+        .await;
+        assert_eq!((m.held(), answered), (1, Some(Ok("null".to_string()))));
+    }
+
+    /// A COMMAND WHOSE PLUGIN'S CHAIN HAS NO END IS ENDED AT ITS REQUEST'S
+    /// TIME, in the broker's words. The plugin asks the host one thing
+    /// after another for the command and never answers: every burst
+    /// leaves work, and every step of the driver is over after its one
+    /// burst. Such a step tells the broker the time as every other does,
+    /// and the command's request, whose time is over, is ended there: the
+    /// command fails with "timed out". (No time passes here. The driver's
+    /// clock is moved past a request's time before the command begins,
+    /// after a burst told the broker the time: the request is given its
+    /// time from what the broker knows, and the time is over when the
+    /// broker is next told it, in the command's first step.)
+    ///
+    /// FAULT CAUGHT: the time not told in a step whose burst left work
+    /// (the command goes on for as long as the chain does).
+    #[tokio::test]
+    async fn a_command_whose_plugins_chain_has_no_end_is_ended_at_its_requests_time() {
+        use psibase_broker::broker::REQUEST_TIMEOUT_MS;
+        let mut m = a_bank_with_a_chain("command-chain-endless", None);
+        m.pass(REQUEST_TIMEOUT_MS + 1);
+        let plugin = plugin_of("bank");
+        let mut events = VecDeque::new();
+        let ended = at_once(std::pin::pin!(plugin.call(
+            &mut m.driver,
+            "other",
+            r#"{"x":7}"#,
+            &mut events
+        )))
+        .await;
+        assert_eq!(ended, Some(Err("timed out".to_string())));
     }
 
     /// THE NEXT COMMAND INSIDE THE WAIT ENDS IN THE SAME WORDS AND ASKS THE

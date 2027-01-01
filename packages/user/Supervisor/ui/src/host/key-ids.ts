@@ -6,8 +6,8 @@
 // does not form a key's claim (the account's auth plugin does, inside the signing); it holds what leaves to this:
 // the claim the key store adds carries
 //   - a hash the network's list of key checkers holds NOW (`GET /common/checkers`: common-lib checkers.ts), or
-//   - a hash THE SENDER'S OWN RECORD holds beside a key (the auth service's record, read by ../auth-record.ts and
-//     through ../stored-checker.ts: a key that was stored before its checker account was given other code keeps the
+//   - a hash THE SENDER'S OWN RECORD holds beside a key (the auth service's record, read by the Vault page's
+//     auth-record.ts and through ../stored-checker.ts: a key that was stored before its checker account was given other code keeps the
 //     hash it was stored with). EVERY key of the record: an owner key that was replaced still signs for the account
 //     while it counts, with the hash it was stored with, which the list may hold no more.
 // ONE FUNCTION makes that set (`keyClaimHashes`), for both of its uses: the key store's own claim carries one of
@@ -22,7 +22,7 @@
 // no hash.
 import { accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import { type Checker, fetchCheckers } from "../../../../CommonApi/common/packages/common-lib/src/checkers";
-import { AUTH_SERVICE, type AuthRecord, keysOf, recordOf, recordRequest } from "../auth-record";
+import { AUTH_SERVICE, type AuthRecord, keysOf, recordOf, recordRequest } from "../../../../Vault/ui/src/auth-record";
 import { hashText, storedChecker } from "../stored-checker";
 
 /** One GraphQL query of a service, as the check's other readers ask it (./verifiers.ts); undefined: the node did not answer it. */
@@ -49,7 +49,7 @@ export type AskPrepared = (service: string, request: Uint8Array) => Promise<Uint
 export const NO_RECORD_READ = "the account's record could not be read";
 
 /**
- * What `user`'s record answers beside EVERY key it holds (../auth-record.ts `keysOf`: the owner key, the key its
+ * What `user`'s record answers beside EVERY key it holds (auth-record.ts `keysOf`: the owner key, the key its
  * devices sign with, the keys of a change that waits, each owner key that was replaced), as it came: the bytes of
  * a checker's hash. None: the auth service holds no record of the account (it signs another way), so no key of it
  * is stored. Throws `NO_RECORD_READ` where the node did not answer, or answered what is no answer to the question.

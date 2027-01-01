@@ -210,6 +210,16 @@ fn out_of_fuel(error: &str) -> String {
 /// nothing happens.
 pub const NO_LIMIT: Duration = Duration::MAX;
 
+/// What one burst of turns says of itself ([`Driver::burst`]). Nothing
+/// of it is kept: each burst says both anew.
+struct Burst {
+    /// It carried something: the broker had something for its first
+    /// pass, or its first turn moved.
+    carried: bool,
+    /// Its last turn still moved: work is left.
+    left: bool,
+}
+
 pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -2881,14 +2891,27 @@ impl Driver {
     /// the presentations it had not acted on are ended, its views
     /// are dropped. The other terminals, the plugins, their subscriptions
     /// and their tables stay.
+    ///
+    /// THE TERMINAL IS OUT BEFORE ITS QUESTIONS ARE DECIDED, and no turn
+    /// is carried in between. A plugin that asks again the moment its
+    /// question ends finds no terminal: it is refused at once as nobody's,
+    /// in the words a question of a terminal that left is refused in, and
+    /// the leaving ends after one burst ([`Driver::settle`]) however often
+    /// the plugin asks. (Decided with the terminal still there, each new
+    /// question is put before it and decided in its turn, and the leaving
+    /// lasts as long as the plugin goes on asking: every other terminal
+    /// of the process waits for it.)
     pub fn detach(&mut self, seat: SeatId) {
-        while self.question(seat).is_some() {
-            self.answer(seat, Answer::Gone);
-        }
         if let Some(mut terminal) = self.terminals.remove(&seat) {
             // What it gave for its connection goes with it: no other
             // terminal, and no later one, has it.
             gone_with_the_terminal(&mut terminal.passphrase, &mut terminal.kept);
+            // (Its questions are down with it: where no other terminal
+            // has one open, the time one was open is counted now.)
+            self.question_taken_down();
+            for question in terminal.questions {
+                self.decide(Some(seat), question, Answer::Gone);
+            }
             for presentation in terminal.presentations {
                 self.broker
                     .presentation_undecided(&presentation.app, &presentation.request);
@@ -3460,9 +3483,47 @@ impl Driver {
     // The loop
 
     /// Carries messages until every module waits, serving the host calls
-    /// that come up.
-    pub fn settle(&mut self) {
-        loop {
+    /// that come up: AT MOST A BURST OF TURNS, and it says whether work is
+    /// left.
+    ///
+    /// A turn is one pass of the broker, the host calls that pass put
+    /// out, and what goes between the broker and the views this process
+    /// runs outside it. Modules can keep each other going through the
+    /// host, so that no turn is the last: a view that reads at each event
+    /// of its plugin's, whose plugin says an event at each read; a plugin
+    /// whose call to the host is answered at once and made again. The
+    /// broker's most of a pass counts none of that (what the host hands a
+    /// module between two passes is in neither of its counts). So the
+    /// turns are counted here, by the broker's own figure
+    /// ([`psibase_broker::broker::MAX_IN_A_PASS`]): after that many the
+    /// burst is over.
+    ///
+    /// `true`: the burst ended with its last turn still moving. NOTHING
+    /// IS REFUSED, ENDED OR TOLD THEN. What is left is where it was, in
+    /// the broker's queue and the views', and the next call goes on from
+    /// there: a chain longer than a burst arrives whole and in order.
+    /// Whoever steps the driver comes round again at once: a step whose
+    /// first burst left work carries no other ([`Driver::step`]), so
+    /// after such a burst the process's own loop does what it does after
+    /// a step.
+    pub fn settle(&mut self) -> bool {
+        self.burst().left
+    }
+
+    /// One burst ([`Driver::settle`]), and the two things it says of
+    /// itself: whether it CARRIED ANYTHING, and whether WORK IS LEFT
+    /// after it.
+    ///
+    /// THE BROKER IS ASKED WHETHER IT HAS SOMETHING TO CARRY, before the
+    /// first pass, because a turn can bring something and move nothing
+    /// here: a pass that carries a plugin's answer or its event to
+    /// whoever waits outside the modules hands the host no call. What
+    /// such a turn brought lies where only the one who stepped looks
+    /// ([`Driver::step`]).
+    fn burst(&mut self) -> Burst {
+        let mut carried = self.broker.something_to_carry();
+        let mut left = false;
+        for _ in 0..psibase_broker::broker::MAX_IN_A_PASS {
             self.broker.set_now(self.now());
             let calls = self.broker.pump();
             let mut moved = !calls.is_empty();
@@ -3471,6 +3532,8 @@ impl Driver {
             }
             moved |= self.carry_views();
             moved |= self.background_over();
+            carried |= moved;
+            left = moved;
             if !moved {
                 break;
             }
@@ -3478,12 +3541,39 @@ impl Driver {
         for line in std::mem::take(&mut self.broker.log) {
             crate::dev_log(&line);
         }
+        Burst { carried, left }
     }
 
     /// Waits for the next thing from outside (the network, the socket, a
-    /// timeout), at most `limit`, and handles it. `false`: the time passed.
+    /// timeout), at most `limit`, and handles it. `false`: the time
+    /// passed, and no work is left.
+    ///
+    /// WHERE ITS FIRST BURST CARRIED ANYTHING ([`Driver::burst`]) IT
+    /// WAITS FOR NOTHING AND CARRIES NO SECOND ONE: ONE BURST A STEP. It
+    /// takes what the channel holds now, tells the broker the time, and
+    /// is over. It is `true` then: whoever steps looks at what the burst
+    /// brought before anything is waited for, and comes round again at
+    /// once. A step's own first burst carries what was left before it (a
+    /// command's own burst that ended at its most, a terminal's turn,
+    /// something handed to a module with no burst after it). Where it
+    /// carries that to its end, nothing comes that says so: a wait there
+    /// leaves what the burst brought (a command's answer, a frame to
+    /// paint) unlooked at for as long as it lasts.
+    ///
+    /// WHERE THAT BURST ALSO LEFT WORK ([`Driver::settle`]) the step
+    /// first gives the thread to the runtime once, so that what else
+    /// runs there has its turn (a terminal's record is read, its frame
+    /// is written, a timer comes due) and the loop that called this step
+    /// looks at what it waits for beside the step. The next step's first
+    /// burst goes on from where this one stopped. No clock is in it and
+    /// no message to itself, and nothing is kept that says work is left
+    /// or that something was carried: each burst says both anew.
+    ///
+    /// WHERE ITS FIRST BURST CARRIED NOTHING it waits as long as its
+    /// caller said, and nothing wakes it; what it then handled is
+    /// carried in the same step, by its one other burst.
     pub async fn step(&mut self, limit: Duration) -> bool {
-        self.settle();
+        let Burst { carried, left } = self.burst();
         // From time to time: is each running module still what its app
         // has? Asked on a thread of its own; the answer comes as a message.
         if !self.checking_modules && self.last_module_check.elapsed() >= self.module_check {
@@ -3515,9 +3605,24 @@ impl Driver {
         let until_deadline =
             next.map(|deadline| Duration::from_millis(deadline.saturating_sub(now) + 1));
         let wait = until_deadline.map_or(limit, |d| d.min(limit));
-        let got = tokio::time::timeout(wait, self.rx.recv()).await;
+        let got = match (carried, left) {
+            // (Not a wait of no time on the channel: whether that gives
+            // the thread up, and for how long, is the timers' to say.
+            // Here it is given up once and taken again at once.)
+            (_, true) => {
+                tokio::task::yield_now().await;
+                self.rx.try_recv().ok()
+            }
+            // (The thread is not given up: whoever steps looks first at
+            // what the burst brought.)
+            (true, false) => self.rx.try_recv().ok(),
+            (false, false) => tokio::time::timeout(wait, self.rx.recv())
+                .await
+                .ok()
+                .flatten(),
+        };
         let handled = match got {
-            Ok(Some(msg)) => {
+            Some(msg) => {
                 self.handle(msg);
                 // Whatever else is already there.
                 while let Ok(msg) = self.rx.try_recv() {
@@ -3525,11 +3630,16 @@ impl Driver {
                 }
                 true
             }
-            _ => false,
+            None => false,
         };
         self.tick();
-        self.settle();
-        handled
+        // ONE BURST A STEP WHERE IT CARRIED ANYTHING: whoever steps has
+        // come round before the next step's first burst.
+        if carried {
+            return true;
+        }
+        let left = self.settle();
+        handled || left
     }
 
     /// This driver's clock, in milliseconds: the system's.
@@ -5252,9 +5362,16 @@ impl Driver {
     //   - An answer of a block below the floor is asked for again on a
     //     clock, as said above; there the head is awaited BEFORE the
     //     query is sent (on a timer too), and it is sent once.
-    //   - Answers are handed to a plugin as they come, with no bound on
-    //     how many in one turn; there, past 200 with no turn in between,
-    //     each further one is handed over 50 ms later.
+    //   - Answers are handed to a plugin as they come, and none is held
+    //     back or handed over later. What goes between the modules and
+    //     the host is carried in bursts of at most the broker's most of
+    //     a pass in turns, and a step whose burst left work waits for
+    //     nothing, gives the thread up once and is over, one burst a
+    //     step ([`Driver::settle`], [`Driver::step`]): a key, a
+    //     terminal's leaving, the socket and a timer are taken before
+    //     the next step's burst, and nothing is paced. There, past 200
+    //     with no turn in between, each further one is handed over 50 ms
+    //     later.
     //   - A command of a run stands in for a view, and ends at once where
     //     only a held subscription is left ([`Driver::not_live`]: a
     //     subscription that was sent and not yet answered is waited for;
@@ -5784,6 +5901,13 @@ impl Driver {
     /// that was pushed is never cut off, nor a read, a question, or a
     /// subscription's first answer. The look is made again after each
     /// step of the driver: every answer, refusal and end is one.
+    ///
+    /// THE LOOK IS FOR A DRIVER WHOSE LAST BURST LEFT NO WORK
+    /// ([`Driver::settle`]), and its caller makes it only then
+    /// (`crate::reflect`). What a burst left at its most is on its way
+    /// too, and is in none of the lists read here: a plugin that asks the
+    /// host one thing after another, each answered at once, has no call
+    /// open between two bursts.
     ///
     /// WHAT IS KNOWN OF THE TRANSACTIONS THAT WERE SENT WHILE THE COMMAND
     /// RAN is said after that ([`Driver::known`]): that one of its own was
@@ -8216,6 +8340,369 @@ pub(crate) mod tests {
         (driver, plugin, one, two, home)
     }
 
+    // -----------------------------------------------------------------
+    // A pair that keeps itself going through the host
+
+    /// The app of such a pair, played.
+    pub(crate) const PAIR: &str = "pair";
+
+    /// The turns of one burst ([`Driver::settle`]): the broker's figure.
+    const BURST: u64 = psibase_broker::broker::MAX_IN_A_PASS as u64;
+
+    /// AN APP'S PLUGIN AND VIEW THAT KEEP EACH OTHER GOING THROUGH THE
+    /// HOST, played: the plugin answers each read and says an event with
+    /// it, and the view, run outside the broker for a terminal, reads
+    /// again at each event. One read, its answer and the event are one
+    /// turn of [`Driver::settle`], and no turn is the last. THE PAIR HAS
+    /// AN END OF ITS OWN: no read is made once `most` events came, so that
+    /// a case in which nothing else ends the pair ends too, and says so.
+    #[derive(Clone)]
+    pub(crate) struct Pair {
+        most: u64,
+        /// The number of each event the view was handed, as they came.
+        events: std::rc::Rc<std::cell::RefCell<Vec<u64>>>,
+        /// Said when the last of them came.
+        over: std::rc::Rc<tokio::sync::Notify>,
+    }
+
+    impl Pair {
+        /// The pair under `driver`, its view on the terminal `seat`: it
+        /// goes round from the driver's next turn.
+        pub(crate) fn goes_round(driver: &mut Driver, seat: SeatId, most: u64) -> Pair {
+            let pair = Pair {
+                most,
+                events: Default::default(),
+                over: Default::default(),
+            };
+            assert!(driver
+                .broker
+                .add_plugin(PAIR, Box::new(PairPlugin { said: 0 })));
+            driver.open_view(seat, PAIR, Box::new(PairView(pair.clone())));
+            pair
+        }
+
+        /// How often the pair went round: the events its view was handed.
+        pub(crate) fn rounds(&self) -> u64 {
+            self.events.borrow().len() as u64
+        }
+
+        /// The pair's own end came.
+        async fn ended(&self) {
+            self.over.notified().await
+        }
+    }
+
+    struct PairPlugin {
+        said: u64,
+    }
+
+    impl psibase_broker::ModuleIo for PairPlugin {
+        fn deliver(&mut self, envelope: &Envelope) -> anyhow::Result<Vec<Envelope>> {
+            // (Only a read is answered: not its login, not an answer.)
+            if envelope.request == 0 || envelope.in_reply_to.is_some() {
+                return Ok(vec![]);
+            }
+            self.said += 1;
+            Ok(vec![
+                Envelope {
+                    instance: envelope.instance,
+                    in_reply_to: Some(envelope.request),
+                    method: psibase_client_plugin::envelope::OK.to_string(),
+                    ..Envelope::default()
+                },
+                Envelope {
+                    instance: envelope.instance,
+                    to: VIEWS.to_string(),
+                    method: "changed".to_string(),
+                    body: psio::to_pssz(&self.said),
+                    ..Envelope::default()
+                },
+            ])
+        }
+    }
+
+    struct PairView(Pair);
+
+    impl psibase_broker::ModuleIo for PairView {
+        fn deliver(&mut self, envelope: &Envelope) -> anyhow::Result<Vec<Envelope>> {
+            let Pair { most, events, over } = &self.0;
+            match (envelope.in_reply_to, envelope.method.as_str()) {
+                // (Its first read is made when it is started.)
+                (None, psibase_client_plugin::envelope::LOGIN) => {}
+                (None, "changed") => {
+                    let number =
+                        psio::from_pssz::<u64>(&envelope.body).map_err(|e| anyhow!("{e}"))?;
+                    events.borrow_mut().push(number);
+                    if events.borrow().len() as u64 == *most {
+                        over.notify_one();
+                    }
+                }
+                _ => return Ok(vec![]),
+            }
+            let came = events.borrow().len() as u64;
+            if came >= *most {
+                return Ok(vec![]);
+            }
+            Ok(vec![Envelope {
+                instance: envelope.instance,
+                request: came + 1,
+                to: PAIR.to_string(),
+                method: "read".to_string(),
+                ..Envelope::default()
+            }])
+        }
+    }
+
+    /// ONE BURST OF A PAIR THAT GOES ROUND IS THE BROKER'S MOST OF A PASS
+    /// IN TURNS, AND IT SAYS THAT WORK IS LEFT. The figure is the
+    /// broker's, by its name: psicl has none of its own.
+    ///
+    /// FAULTS CAUGHT: the count left out of the burst (it carries until
+    /// the pair's own end, and then says no work is left); a figure of
+    /// psicl's own in the broker's place (half of it).
+    #[tokio::test]
+    async fn a_burst_of_a_pair_that_goes_round_is_the_brokers_most_of_a_pass_and_leaves_work() {
+        let (mut driver, _plugin, _home) = a_driver("pair-burst", true);
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        let pair = Pair::goes_round(&mut driver, 1, 8 * BURST);
+        // (The first burst begins with the modules' start.)
+        driver.settle();
+        let before = pair.rounds();
+        assert!(
+            driver.settle(),
+            "a burst of a pair that goes round says that no work is left"
+        );
+        assert_eq!(pair.rounds() - before, BURST);
+    }
+
+    /// A STEP WHOSE FIRST BURST LEFT WORK CARRIES THAT BURST ALONE, AND
+    /// SAYS THAT WORK IS LEFT. The next step's first burst goes on from
+    /// there, and whoever steps the driver has come round in between.
+    ///
+    /// FAULTS CAUGHT: a second burst carried in such a step (the pair
+    /// goes round twice the figure in it); the step saying only whether
+    /// it handled something (`false` here, which its caller takes for
+    /// nothing having happened).
+    #[tokio::test]
+    async fn a_step_whose_first_burst_left_work_carries_that_burst_alone_and_says_so() {
+        let (mut driver, _plugin, _home) = a_driver("pair-step", true);
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        let pair = Pair::goes_round(&mut driver, 1, 8 * BURST);
+        // (The first burst begins with the modules' start.)
+        driver.settle();
+        let before = pair.rounds();
+        let left = driver.step(Duration::ZERO).await;
+        assert_eq!((left, pair.rounds() - before), (true, BURST));
+    }
+
+    /// A PAIR THAT GOES ROUND ENDS WHERE ITS VIEW IS STARTED AGAIN: what
+    /// the view that ran asked and sent is dropped with it
+    /// (`Views::start`), and the plugin is asked nothing more. (A terminal
+    /// has no other close of one view: a view that is left for another
+    /// stays open behind it.)
+    ///
+    /// FAULT CAUGHT: the new start left out where a view runs there.
+    #[tokio::test]
+    async fn a_pair_that_goes_round_ends_where_its_view_is_started_again() {
+        let (mut driver, _plugin, _home) = a_driver("pair-again", true);
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        Pair::goes_round(&mut driver, 1, 8 * BURST);
+        driver.settle();
+        // (The app's view on that terminal anew: one that reads nothing.)
+        driver.open_view(1, PAIR, Box::new(Fake::default()));
+        assert!(
+            !driver.settle(),
+            "the pair goes on though its view was started again"
+        );
+    }
+
+    /// A PAIR THAT GOES ROUND ENDS WHEN ITS TERMINAL LEAVES: the
+    /// terminal's views are over with it ([`Driver::detach`]).
+    ///
+    /// FAULT CAUGHT: the terminal's views not ended where it detaches.
+    #[tokio::test]
+    async fn a_pair_that_goes_round_ends_when_its_terminal_leaves() {
+        let (mut driver, _plugin, _home) = a_driver("pair-left", true);
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        Pair::goes_round(&mut driver, 1, 8 * BURST);
+        driver.settle();
+        driver.detach(1);
+        assert!(
+            !driver.settle(),
+            "the pair goes on though its terminal left"
+        );
+    }
+
+    /// WHAT A TERMINAL HEARD DOES NOT GROW FROM BURST TO BURST. Every
+    /// event of a plugin's is every terminal's to hear, and is kept for
+    /// it until it takes it ([`Driver::heard`]). A terminal takes it at
+    /// each of its turns, and its turn comes after each step of the
+    /// driver (`tui::App::after`): stepped and taken so here, a terminal
+    /// is never kept more than one step said, however long the pair goes
+    /// round. AND ONE STEP SAYS LESS THAN TWO BURSTS: where its first
+    /// burst carried anything, that burst alone (so at each step of this
+    /// pair until its end); where it carried nothing, the one burst
+    /// after what the step handled.
+    ///
+    /// FAULT CAUGHT: the count left out of the burst (the first step
+    /// carries the pair to its own end, and the terminal is kept all of
+    /// it at once).
+    #[tokio::test]
+    async fn what_a_terminal_heard_of_a_pair_that_goes_round_does_not_grow_from_burst_to_burst() {
+        let (mut driver, _plugin, _home) = a_driver("pair-heard", true);
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        let pair = Pair::goes_round(&mut driver, 1, 16 * BURST);
+        let mut most_kept = 0;
+        for _ in 0..64 {
+            if pair.rounds() == pair.most {
+                break;
+            }
+            driver.step(Duration::ZERO).await;
+            most_kept = most_kept.max(driver.terminals[&1].heard.len() as u64);
+            let _ = driver.heard(1);
+        }
+        assert!(
+            most_kept <= 2 * BURST,
+            "a terminal was kept {most_kept} events at once"
+        );
+    }
+
+    /// A CHAIN LONGER THAN A BURST ARRIVES WHOLE AND IN ORDER, AND THE
+    /// DRIVER IS AT REST AFTER IT. The driver is stepped as a loop steps
+    /// it, with no limit, again and again: where a burst left work the
+    /// step waits for nothing, so the chain goes on with nothing from
+    /// outside; nothing of it is cut, refused or handed over out of its
+    /// turn; and when it is over the step waits, and nothing wakes the
+    /// loop. (The chain: a pair whose own end comes in its fourth burst.)
+    ///
+    /// FAULTS CAUGHT: the step's wait kept where its burst left work (the
+    /// chain stops after its first burst: nothing comes that ends the
+    /// wait); the step giving the thread up where no work is left (the
+    /// loop turns without end).
+    #[tokio::test]
+    async fn a_chain_longer_than_a_burst_arrives_whole_and_in_order_and_the_driver_rests_after_it()
+    {
+        let (mut driver, _plugin, _home) = a_driver("pair-chain", true);
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        let most = 3 * BURST + 7;
+        let pair = Pair::goes_round(&mut driver, 1, most);
+        let (stepped, polls) = Polled::of(async move {
+            loop {
+                driver.step(NO_LIMIT).await;
+            }
+        });
+        let outside = async {
+            let _stepped = tokio::task::spawn_local(stepped);
+            let whole = tokio::time::timeout(Duration::from_secs(20), pair.ended()).await;
+            let came = pair.events.borrow().clone();
+            assert!(
+                whole.is_ok() && came == (1..=most).collect::<Vec<u64>>(),
+                "{} of {most} events came (the last: {:?})",
+                came.len(),
+                came.last()
+            );
+            assert!(
+                at_rest(&polls).await,
+                "the driver's loop turns with no work left"
+            );
+        };
+        tokio::task::LocalSet::new().run_until(outside).await;
+    }
+
+    /// What `doing` comes to AT ITS FIRST POLL; none: it waits for
+    /// something there. (No clock is read and no time passes: whether a
+    /// step waits is seen from what one poll of it answers.)
+    pub(crate) async fn at_its_first_poll<F: std::future::Future>(doing: F) -> Option<F::Output> {
+        let mut doing = std::pin::pin!(doing);
+        std::future::poll_fn(|cx| {
+            std::task::Poll::Ready(match doing.as_mut().poll(cx) {
+                std::task::Poll::Ready(came) => Some(came),
+                std::task::Poll::Pending => None,
+            })
+        })
+        .await
+    }
+
+    /// A STEP WHOSE FIRST BURST CARRIED A CHAIN TO ITS END WAITS FOR
+    /// NOTHING, AND SAYS SO. The chain is a burst and a little long. One
+    /// burst is carried as a terminal's turn carries it, and leaves work;
+    /// then the driver is stepped ONCE, with no limit. That step's own
+    /// first burst carries the rest and leaves none: nothing comes after
+    /// it that ends a wait, and what it brought is the stepper's to look
+    /// at. The step is over at its first poll, and says `true`.
+    ///
+    /// FAULTS CAUGHT: the step waiting wherever its first burst left no
+    /// work (it is not over at its first poll); the count left out of
+    /// the burst (the one before the step leaves no work).
+    #[tokio::test]
+    async fn a_step_whose_first_burst_carried_a_chain_to_its_end_waits_for_nothing() {
+        let (mut driver, _plugin, _home) = a_driver("chain-end", true);
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        let most = BURST + 7;
+        let pair = Pair::goes_round(&mut driver, 1, most);
+        assert!(
+            driver.settle(),
+            "a burst of a chain longer than it says that no work is left"
+        );
+        let stepped = at_its_first_poll(driver.step(NO_LIMIT)).await;
+        assert_eq!((stepped, pair.rounds()), (Some(true), most));
+    }
+
+    /// A STEP WHOSE FIRST BURST ONLY CARRIED WHAT WAITED IN THE BROKER
+    /// WAITS FOR NOTHING EITHER, AND TELLS THE TIME. The plugin is handed
+    /// something between two bursts (the host pokes it) and says an event
+    /// to whoever listens outside the modules; no burst follows before
+    /// the step. The step's first turn carries the event out and hands
+    /// the host no call: nothing moved here, and the burst has still
+    /// brought something. The step is over at its first poll, and says
+    /// `true`. AND A REQUEST FROM OUTSIDE WHOSE TIME CAME IS ENDED IN
+    /// THAT STEP, in the broker's words: a step that waits for nothing
+    /// tells the broker the time as every other does.
+    ///
+    /// FAULTS CAUGHT: the broker not asked whether it has something to
+    /// carry (the burst says it carried nothing, and the step waits); the
+    /// time not told in a step whose burst carried something and left no
+    /// work (the request is not ended in it).
+    #[tokio::test]
+    async fn a_step_whose_first_burst_only_carried_what_waited_in_the_broker_waits_for_nothing() {
+        use psibase_broker::broker::REQUEST_TIMEOUT_MS;
+        let (mut driver, plugin, _home) = a_driver("queued", false);
+        driver.broker.listen("shop");
+        // (A request from outside, which the plugin does not answer.)
+        let asked = driver.broker.request_as(
+            &psibase_client_plugin::envelope::view_address("shop"),
+            "shop",
+            "buy",
+            vec![],
+        );
+        driver.settle();
+        driver.ahead_ms += REQUEST_TIMEOUT_MS + 1;
+        plugin.will_say(Envelope {
+            instance: plugin.instance(),
+            to: VIEWS.to_string(),
+            method: "changed".to_string(),
+            ..Envelope::default()
+        });
+        driver.broker.notify("shop", "poke", vec![]);
+        let stepped = at_its_first_poll(driver.step(NO_LIMIT)).await;
+        let came: Vec<(Option<u64>, String)> = driver
+            .broker
+            .take_outside()
+            .into_iter()
+            .map(|message| (message.in_reply_to, message.method))
+            .collect();
+        assert_eq!(
+            (stepped, came),
+            (
+                Some(true),
+                vec![
+                    (None, "changed".to_string()),
+                    (Some(asked), ERROR.to_string())
+                ]
+            )
+        );
+    }
+
     /// `seat`'s view asks its plugin something (the view's number 7);
     /// the plugin's number for that request.
     pub(crate) fn the_view_asks(
@@ -8383,6 +8870,79 @@ pub(crate) mod tests {
             left.kind() == kind::NEEDS_USER && left.is_no_terminal(),
             "{}",
             left.text()
+        );
+    }
+
+    /// A TERMINAL'S LEAVING COMES BACK THOUGH A PLUGIN ASKS AGAIN EACH
+    /// TIME ITS QUESTION ENDS, and the question asked after the terminal
+    /// left is refused in the words the one it left open is. The plugin,
+    /// played, serves a request of the terminal's view and asks the
+    /// person; whenever a question of its own is refused it asks the same
+    /// again. IT HAS AN END OF ITS OWN (`most` questions, three bursts of
+    /// them), so that a leaving that lasts as long as the plugin asks
+    /// ends too, and says so.
+    ///
+    /// FAULTS CAUGHT: the terminal's questions decided while it is still
+    /// there, with a burst after each (every new question is put before
+    /// the terminal that leaves, and the plugin asks to its own end); a
+    /// question asked after its terminal left refused in a script's
+    /// words (the second refusal reads "declined", a person's own no).
+    #[tokio::test]
+    async fn a_terminals_leaving_comes_back_though_a_plugin_asks_again_each_time_it_is_refused() {
+        const AGAIN: &str = "again";
+        let most = 3 * BURST;
+        let (mut driver, _plugin, _home) = a_driver("ask-again", true);
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        let asked = std::rc::Rc::new(std::cell::Cell::new(0u64));
+        let told = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let (counted, kept) = (asked.clone(), told.clone());
+        let mut serving = None;
+        let plugin = Acting::of(move |instance, heard: &Envelope| {
+            match (heard.in_reply_to, heard.method.as_str()) {
+                // The view's request: what the plugin serves from now on.
+                (None, "buy") => serving = Some(heard.request),
+                // A question of its own was refused. (What the first two
+                // were told is kept.)
+                (Some(_), ERROR) => {
+                    if kept.borrow().len() < 2 {
+                        let words = psio::from_pssz::<String>(&heard.body).unwrap_or_default();
+                        kept.borrow_mut().push(words);
+                    }
+                }
+                _ => return vec![],
+            }
+            if counted.get() == most {
+                return vec![];
+            }
+            counted.set(counted.get() + 1);
+            let question = host::Question {
+                title: "Really?".to_string(),
+                text: "buy it".to_string(),
+                choices: vec!["Yes".to_string(), "No".to_string()],
+            };
+            vec![to_the_host(
+                instance,
+                serving,
+                counted.get(),
+                "ask",
+                psio::to_pssz(&(question,)),
+            )]
+        });
+        assert!(driver.broker.add_plugin(AGAIN, Box::new(plugin)));
+        let view = Fake::default();
+        driver.open_view(1, AGAIN, Box::new(view.clone()));
+        driver.settle();
+        view.will_send(AGAIN, 7, "buy", b"");
+        driver.tell_view(1, AGAIN, "poke", vec![]);
+        driver.settle();
+        let open = driver.question(1).is_some();
+        driver.detach(1);
+        let told = told.borrow();
+        assert_eq!(
+            (open, asked.get() < most, told.len(), told.get(1)),
+            (true, true, 2, told.first()),
+            "the plugin asked {} times of at most {most}",
+            asked.get()
         );
     }
 
