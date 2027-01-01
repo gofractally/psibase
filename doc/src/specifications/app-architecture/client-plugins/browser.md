@@ -66,17 +66,25 @@ See [when the policy can narrow](work.md#signing-and-frame-policy).
 ## Sessions and query tokens
 
 - _The token is read from the legacy key store's own records, directly_
-  (`host/token-reader.ts`), by the host-only frame, when the host asks for it: `host:db`'s
-  sealed records of who the app is entered as and of that user's query token, opened with
-  WebCrypto under the device's client key. It is a second READER and no more: it writes
-  nothing (no item, no database, no re-sealing), takes the writer's Web Lock in shared
-  mode, keeps nothing between calls, derives its keys non-extractable, and answers either
-  exactly what `Supervisor.hostIdentity` would or nothing, in which case the frame loads
-  the legacy path and asks it (a missing record, another version or layout of the store, a
-  record that does not open, another user than the device's record says, a token that is
-  not that user's, WebKit, where the client key is in a cookie). The format is stated
-  once, as named constants beside the names of the Rust items they mirror, and those
-  items point back. The session records still live outside the vault.
+  (`host/token-reader.ts`), by both frames, when the host asks for it (one rule for the
+  two, `host/identity-frame.ts`): `host:db`'s sealed records of who the app is entered as
+  and of that user's query token, opened with WebCrypto under the device's client key.
+  They are read by the page's own app, the app of the origin of the window that asked,
+  and for the account the host was started for. The reader is a second READER and no
+  more: it writes nothing (no item, no database, no re-sealing), takes the writer's Web
+  Lock in shared mode, keeps nothing between calls, derives its keys non-extractable, and
+  answers that account's token for that app or nothing (a missing record, another version
+  or layout of the store, a record that does not open, another user than the device's
+  record says, a token that is not that user's, WebKit, where the client key is in a
+  cookie). Where it answers nothing the frame asks the legacy key store, which the
+  host-only frame loads for it. The legacy key store answers for the app its plugins take
+  the caller to be: under the supervisor's own page with a prompt that is the app the
+  prompt is for, so there the two can differ, and the page is served as the account its
+  own app is entered as. The legacy frame takes a sign-in up before the records are read;
+  the host asks the host-only frame's take-up itself. A token is handed on only if it is
+  of the account the host was started for. The format is stated once, as named constants
+  beside the names of the Rust items they mirror, and those items point back. The session
+  records still live outside the vault.
 
 - _The token is the user's on every app's host._ The node accepts a login token whose
   audience is the network's ROOT host (`RTransact.cpp`, `decoded.aud == rootHost`), not an

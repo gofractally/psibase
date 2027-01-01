@@ -12,7 +12,6 @@
             "packages/local/XAdmin/ui/wasm",
             "packages/user/Host/LoginPrompt/ui",
             "packages/system/Producers/ui",
-            "packages/system/VirtualServer/ui",
             "packages/system/Accounts/ui",
             "packages/system/AuthDelegate/ui",
             "packages/system/MultiAuth/ui/new",

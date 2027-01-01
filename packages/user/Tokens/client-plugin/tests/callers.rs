@@ -37,8 +37,8 @@ const VIEW: &str = "tokens/view";
 const LANDING: &str = "home";
 
 /// THE ACCOUNT THIS TEST'S CHAIN NAMES AS ITS BILLING SERVICE, where a
-/// test does not say another. NOT `vserver`, the base's own billing
-/// service: the wallet names no account, and a name written into it
+/// test does not say another. NOT `vserver`, the billing app's own
+/// account: the wallet names no account, and a name written into it
 /// again would answer the wrong app in every test here.
 const BILLS: &str = "fuel";
 
@@ -892,8 +892,8 @@ fn a_refill_is_not_added_on_a_chain_another_apps_page_began() {
 }
 
 /// (b) NO OTHER APP IS ANSWERED, AND `vserver` IS ANOTHER APP WHERE THE
-/// CHAIN NAMES ANOTHER ACCOUNT. On a chain that names `fuel`, the base's
-/// billing service (installed, and billing nobody) is refused the refill
+/// CHAIN NAMES ANOTHER ACCOUNT. On a chain that names `fuel`, the
+/// billing app (installed, and billing nobody) is refused the refill
 /// and the first fuel as a shop is; and on a chain that names `vserver`,
 /// `fuel` is. Nothing is added to a transaction and no history is read.
 #[test]
@@ -1087,7 +1087,7 @@ fn the_app_of_the_account_the_chain_names_reads_the_fuel_it_holds_whatever_page_
         });
     }
     // A row that is not of the asking app's own address is not told: one
-    // another trustee holds (the base's billing service, which bills
+    // another trustee holds (`vserver`, the billing app, which bills
     // nobody here, as any other), or one held for another account.
     for (trustee, beneficiary) in [("exchange", "alice"), ("vserver", "alice"), (BILLS, "bob")] {
         fresh(move || {

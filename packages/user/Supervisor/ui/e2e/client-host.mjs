@@ -713,7 +713,7 @@ await step("a second tab of the same user is served by the SAME host: one sessio
     await other.evaluate(() => window.plugin.call("balances", window.page1));
     // The host already has the user's token: the second tab reads no key
     // store, so it fetches no legacy plugin file and asks no query of its own.
-    const secondTab = `${requests.length} requests, ${legacyPluginRequests().length} legacy plugin files, ${requests.filter((u) => /\/graphql/.test(u)).length} queries`;
+    const secondTab = `${requests.length} requests, ${legacyPluginRequests().length} legacy plugin files, ${requests.filter((u) => /\/(graphql|pql)(?![\w-])/.test(u)).length} queries`;
     expect(legacyPluginRequests().length === 0, `the second tab fetched legacy plugin files: ${legacyPluginRequests().slice(0, 3).join(" ")}`);
     expect(theirs.status === "live" && theirs.user === A, `the second tab's state is ${JSON.stringify(theirs)}`);
     expect(mine.session === theirs.session, `two hosts: sessions ${mine.session} and ${theirs.session}`);
@@ -2043,7 +2043,7 @@ await step("networkName(): the host's one stamped query of the branding service;
     const again = await page.evaluate(() => window.plugin.networkName());
     expect(typeof first.name === "string" && first.name.length > 0 && Number.isInteger(first.block), `networkName() is ${JSON.stringify(first)}`);
     expect(JSON.stringify(again) === JSON.stringify(first), `asked again it is ${JSON.stringify(again)}`);
-    const asked = requests.filter((u) => u === `https://branding.${root}/graphql`).length;
+    const asked = requests.filter((u) => u === `https://branding.${root}/graphql` || u === `https://branding.${root}/pql`).length;
     // (The page's frame relays; the worker's own requests are not the page's to see. So: none by the page or its frame.)
     expect(asked === 0, `the page or its frame asked branding ${asked} time(s)`);
     expect(legacyBundleRequests().length === 0, "the legacy path was loaded for it");
@@ -2151,14 +2151,14 @@ await step("logged out of the app in the other tab, by account.links.signOut: th
     expect(otherLoadedLegacy().length === 0, `the watched page's frame loaded the legacy path: ${otherLoadedLegacy().slice(0, 3).join(" ")}`);
 });
 
-await step("in the legacy supervisor's frame session() is `unavailable` and networkName() is refused as unavailable: such a page asks the legacy supervisor", async () => {
+await step("in the legacy supervisor's frame session() is `unavailable`: such a page asks the legacy supervisor; networkName() is answered: such a page asks the host for the network's name", async () => {
     await hostFrame("absent", async () => {
         await harness("tokens");
         await page.evaluate(() => window.live());
         const session = await sessionOf();
         expect(JSON.stringify(session) === JSON.stringify({ unavailable: true }), `session() is ${JSON.stringify(session)}`);
-        const name = await page.evaluate(() => window.plugin.networkName().then((v) => JSON.stringify(v), (e) => `${e.source}/${e.code}`));
-        expect(name === "host/unavailable", `networkName() gave ${name}`);
+        const name = await page.evaluate(() => window.plugin.networkName().then((v) => v, (e) => `${e.source}/${e.code}`));
+        expect(typeof name.name === "string" && name.name.length > 0 && Number.isInteger(name.block), `networkName() gave ${JSON.stringify(name)}`);
     });
 });
 

@@ -128,19 +128,19 @@ pub fn waits(from: &str, to: &str, amount: &str, memo: &str) -> GroupLine {
     }
 }
 
-/// THE BASE'S OWN BILLING SERVICE: the account most of these cases'
+/// THE BILLING APP'S ACCOUNT, `vserver`: the account most of these cases'
 /// network names as billing ([`Case::bills`]). The cases at the end are
 /// of a network that names another account ([`OTHER_BILLS`]) and of one
 /// that names none: the wallet words fuel by what the network names, and
 /// holds no name of its own.
-pub const BASE_BILLS: &str = "vserver";
+pub const VSERVER_BILLS: &str = "vserver";
 /// Another network's billing service.
 pub const OTHER_BILLS: &str = "fuel";
 
-/// The fuel escrow of a network whose billing service is the base's own:
+/// The fuel escrow of a network whose billing service is `vserver`:
 /// only the billing service takes from it.
 pub fn fuel(amount: &str) -> GroupLine {
-    fuel_with(BASE_BILLS, amount)
+    fuel_with(VSERVER_BILLS, amount)
 }
 
 /// What `trustee` holds for alice under the fuel kind, on the fuel's
@@ -183,7 +183,7 @@ fn case(name: &'static str, lines: Vec<GroupLine>) -> Case {
         accepted,
         refused: false,
         fuel: None,
-        bills: BASE_BILLS,
+        bills: VSERVER_BILLS,
         kept: None,
         more_mine: false,
         more_held: false,
@@ -392,9 +392,9 @@ pub fn cases() -> Vec<Case> {
         // WHO BILLS IS THE NETWORK'S TO SAY. (At the end, so that the
         // cases above keep their places in what is made from them.)
         // A network that names another account: what THAT account holds
-        // under the fuel kind is the fuel; what the base's own billing
-        // service holds under the same kind there is an escrow as any
-        // other (it is installed, and bills nobody).
+        // under the fuel kind is the fuel; what `vserver` holds under
+        // the same kind there is an escrow as any other (it is
+        // installed, and bills nobody).
         Case {
             fuel: said("122.0000", "0.4500"),
             bills: OTHER_BILLS,
@@ -403,7 +403,7 @@ pub fn cases() -> Vec<Case> {
                 vec![
                     own("10.0000"),
                     fuel_with(OTHER_BILLS, "0.4500"),
-                    fuel_with(BASE_BILLS, "0.3000"),
+                    fuel_with(VSERVER_BILLS, "0.3000"),
                 ],
             )
         },
@@ -424,7 +424,7 @@ pub fn cases() -> Vec<Case> {
             bills: "",
             ..case(
                 "a network where nobody bills: nothing is fuel",
-                vec![own("10.0000"), fuel_with(BASE_BILLS, "0.3000")],
+                vec![own("10.0000"), fuel_with(VSERVER_BILLS, "0.3000")],
             )
         },
     ]

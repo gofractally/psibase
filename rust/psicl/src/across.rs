@@ -923,10 +923,9 @@ pub fn failed_end(known: &Known) -> FailedEnd {
 ///     after it): the refusal's words alone. BUT NOT THE HOLD'S WORDS (a
 ///     refusal of the kind `not-live`): they say that a new run asks
 ///     again, and a new run of a send is a second transfer. In their place:
-///     that no answer came, and where what was sent is shown
-///     ([`NOT_FINISHED_FROM_HERE`]). The hold's words are for `--details`,
-///     and what is known of the transactions is said by the run's own
-///     lines.
+///     that no answer came, and no more ([`NOT_FINISHED_FROM_HERE`]). The
+///     hold's words are for `--details`, and what is known of the
+///     transactions is said by the run's own lines.
 #[derive(Debug)]
 pub struct Refused {
     nothing_was_sent: bool,
@@ -934,11 +933,21 @@ pub struct Refused {
 }
 
 /// What a send says that ENDED AT THE HOLD WITH A TRANSACTION APPLIED OR
-/// ONE WHOSE OUTCOME IS NOT KNOWN ([`Refused`]). `{bridge}`: the app that
-/// carries it ([`BRIDGE`]). (No number and no link: the call that would
-/// have given them had no answer. And "what was sent" does not rest on
-/// which transaction it was.)
-const NOT_FINISHED_FROM_HERE: &str = "No answer came on this network, so the send was not finished from here: `psicl {bridge}` shows under Sent what was sent.";
+/// ONE WHOSE OUTCOME IS NOT KNOWN ([`Refused`]). IT NAMES NO PLACE WHERE
+/// THE TRANSFER IS SHOWN, and no command: the call that would have given
+/// the transfer's number and its link had no answer, so whether a list on
+/// this device holds the transfer is not known here. What is known of the
+/// transactions is said by the run's own lines.
+const NOT_FINISHED_FROM_HERE: &str =
+    "No answer came on this network, so the send was not finished from here.";
+
+/// What a send says whose RECEIPT HAS NO NUMBER ([`said_of_the_receipt`]):
+/// it was applied, and the read of the transfer's number gave none. A
+/// send is finished with that number, so this one is not finished from
+/// here. IT NAMES NO PLACE AND NO COMMAND: the bridge's plugin keeps no
+/// row of a transfer it has no number for, so its list of what this
+/// device sent does not show it.
+const SENT_WITH_NO_NUMBER: &str = "Its number could not be read, so it was not finished from here, and it is not listed on this device.";
 
 impl Refused {
     /// `known`: what is known when the refusal comes. `refusal`: as the
@@ -961,13 +970,41 @@ impl std::fmt::Display for Refused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match (self.nothing_was_sent, self.at_the_hold()) {
             (true, _) => write!(f, "Nothing was sent: {}", words(&self.refusal)),
-            (false, true) => write!(f, "{}", NOT_FINISHED_FROM_HERE.replace("{bridge}", BRIDGE)),
+            (false, true) => write!(f, "{NOT_FINISHED_FROM_HERE}"),
             (false, false) => write!(f, "{}", words(&self.refusal)),
         }
     }
 }
 
 impl std::error::Error for Refused {}
+
+/// WHAT A SEND SAYS OF THE RECEIPT THE BRIDGE ANSWERED IT WITH, line by
+/// line, and the transfer's number where the receipt has one (the send is
+/// finished with it, [`finish`]): that it was sent; with `--details`, the
+/// transaction and its block; and, of a receipt with no number,
+/// [`SENT_WITH_NO_NUMBER`]. ONE READ OF THE NUMBER decides both what is
+/// said and whether the send goes on.
+fn said_of_the_receipt(
+    amount: &str,
+    token: &str,
+    to: &str,
+    receipt: &Value,
+    details: bool,
+) -> (Vec<String>, Option<u64>) {
+    let mut said = vec![format!("Sent {amount} {token} to {to}.")];
+    if details {
+        said.push(format!(
+            "details: transaction {} in block {}",
+            receipt["id"].as_str().unwrap_or_default(),
+            receipt["block"]
+        ));
+    }
+    let seq = receipt["seq"].as_u64();
+    if seq.is_none() {
+        said.push(SENT_WITH_NO_NUMBER.to_string());
+    }
+    (said, seq)
+}
 
 /// `psicl send`: sends on the source network, then finishes on the other.
 /// What it came to, and with it what is known of the transactions that
@@ -1107,16 +1144,11 @@ async fn sending(setup: &Setup, args: SendArgs, leaves_from: &mut Option<Side>) 
     let Some(receipt) = receipt else {
         bail!("Nothing was sent: the wallet and the bridge did not come to agree. Try again.")
     };
-    println!("Sent {amount} {token} to {to}.");
-    if args.details {
-        println!(
-            "details: transaction {} in block {}",
-            receipt["id"].as_str().unwrap_or_default(),
-            receipt["block"]
-        );
+    let (said, seq) = said_of_the_receipt(&amount, &token, &to, &receipt, args.details);
+    for line in said {
+        println!("{line}");
     }
-    let Some(seq) = receipt["seq"].as_u64() else {
-        println!("Its number could not be read yet, so it was not finished from here: `psicl {BRIDGE}` shows it under Sent.");
+    let Some(seq) = seq else {
         return Ok(false);
     };
     let path = receipt["link"].as_str().unwrap_or_default();
@@ -1894,6 +1926,47 @@ mod tests {
         for told_it_waits in [false, true] {
             assert!(arrived.ends_the_send(told_it_waits), "{told_it_waits}");
         }
+    }
+
+    /// WHAT A SEND SAYS OF ITS RECEIPT ([`said_of_the_receipt`], whose
+    /// lines `sending` prints as they are). OF A RECEIPT WITH NO NUMBER:
+    /// that it was sent, then that its number could not be read, so it was
+    /// not finished from here and is not listed on this device, whole. No
+    /// place and no command is named, and no number is given, so the send
+    /// ends there. With `--details` the transaction and its block stand
+    /// between the two lines. A RECEIPT WITH A NUMBER says that it was
+    /// sent and no more, and gives the number.
+    /// THE FAULTS: the sentence in the words it had before these, which
+    /// name a list; every receipt taken as one with no number; the line
+    /// of the transaction left out under `--details`.
+    #[test]
+    fn a_send_whose_receipt_has_no_number_says_that_it_is_not_listed_on_this_device() {
+        let to = format!("bob@{THERE}");
+        let said =
+            |receipt: &Value, details| said_of_the_receipt("10", "gold", &to, receipt, details);
+        let no_number = json!({ "id": "5e1f", "block": 61, "seq": null });
+        let numbered = json!({ "id": "5e1f", "block": 61, "seq": 20 });
+        let sent = "Sent 10 gold to bob@closed.localhost:8843.".to_string();
+        let not_listed = "Its number could not be read, so it was not finished from here, and it is not listed on this device.".to_string();
+        assert_eq!(
+            [
+                said(&no_number, false),
+                said(&no_number, true),
+                said(&numbered, false),
+            ],
+            [
+                (vec![sent.clone(), not_listed.clone()], None),
+                (
+                    vec![
+                        sent.clone(),
+                        "details: transaction 5e1f in block 61".to_string(),
+                        not_listed
+                    ],
+                    None
+                ),
+                (vec![sent], Some(20)),
+            ]
+        );
     }
 
     #[test]

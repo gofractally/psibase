@@ -1,7 +1,8 @@
 //! The host accounts' plugin's tests play: the persistent tables, what the
-//! plugin asked of it, the live queries its view opened, and the node's
+//! plugin asked of it, the live queries its view opened, the node's
 //! answers to the plugin's reads of its own service, which the test
-//! scripts. No node and no broker.
+//! scripts, and the host's answers about names, which are the plugin
+//! library's played host's. No node and no broker.
 #![allow(dead_code)]
 
 use accounts_client_plugin::__dispatcher as plugin;
@@ -80,6 +81,16 @@ pub struct Host {
     pub node: VecDeque<Result<(Vec<u8>, u32), String>>,
     /// Every read of the node the plugin made: its content type and bytes.
     pub node_reads: Vec<(String, Vec<u8>)>,
+    /// THE HOST'S ANSWERS ABOUT NAMES (`account_names`), as every host
+    /// gives them: the plugin library's own played host, by the one rule,
+    /// over the accounts a test registers with it.
+    pub names: psibase_client_plugin::names::testing::Played,
+    /// Every `account_names` the plugin asked the host: the numbers, in order.
+    pub name_calls: Vec<Vec<u64>>,
+    /// A HOST THAT DOES NOT ANSWER BY THE RULE: its `account_names` of
+    /// this place among the calls (the first is 0) is answered with this,
+    /// whatever was asked: names of any number, or the failure's words.
+    pub names_instead: BTreeMap<usize, Result<Vec<String>, String>>,
 }
 
 impl Host {
@@ -231,6 +242,22 @@ impl Host {
                                     &"refused: the test scripted no answer of the node".to_string(),
                                 ),
                             ),
+                        }
+                    }
+                    "account_names" => {
+                        let a: args::account_names = psio::from_pssz(&envelope.body).unwrap();
+                        let place = self.name_calls.len();
+                        self.name_calls.push(a.numbers);
+                        let said = match self.names_instead.remove(&place) {
+                            Some(instead) => instead.map(|names| psio::to_pssz(&names)),
+                            None => self
+                                .names
+                                .host_call("accounts", &envelope.method, &envelope.body)
+                                .expect("the played host answers `account_names`"),
+                        };
+                        match said {
+                            Ok(names) => (OK, names),
+                            Err(why) => (ERROR, psio::to_pssz(&why)),
                         }
                     }
                     other => {
@@ -612,6 +639,10 @@ pub const PAGE_TRUSTS: &str = "{ trustedPages { account app kind since } }";
 /// that is of the chain, with the names as the query's variable.
 pub const AUTH_SERVICES: &str =
     "query($accounts: [String!]!) { authServices(accounts: $accounts) }";
+/// What each of the accounts given by its number is called: the field the
+/// host is asked for, with the numbers as the query's variable.
+pub const ACCOUNT_NAMES: &str =
+    "query($accounts: [AccountNumber!]!) { accountNames(accounts: $accounts) }";
 
 /// A query prepared against the schema the plugin publishes, as a view
 /// has it when it is built; here, with the compiler at hand.
@@ -635,10 +666,13 @@ impl Prepared {
         Prepared { schema, query }
     }
 
-    /// The request's bytes, with `variables` (JSON).
+    /// The request's bytes, with `variables` (JSON; an account's number
+    /// is written as its own text, which the chain's handlers read).
     pub fn request(&self, variables: &str) -> Vec<u8> {
         let values = psio::graphql::variables_from_json(variables).unwrap();
-        self.query.request(&self.schema, &values, None).unwrap()
+        self.query
+            .request(&self.schema, &values, Some(&psibase::schema_handlers()))
+            .unwrap()
     }
 
     /// What an answer says, as the GraphQL response it is.

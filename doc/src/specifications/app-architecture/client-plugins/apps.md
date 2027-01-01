@@ -102,7 +102,7 @@ amount_units, memo)` (the mirror of `deposit_into`: out of what the CALLING app 
   account and nothing of the transaction in it; `packages/user/Supervisor/ui/src/host/sent-word.ts`).
   It is a notice that a transaction was handed to the network, not a record of one (Home's README,
   "The rules it keeps"). NOT BUILT: the notifications bell (its data is undecided); favourites kept
-  anywhere but on the device; Files, Contacts and Resources dropping their own header in a frame.
+  anywhere but on the device; Files and Contacts dropping their own header in a frame.
 
 ## Contacts
 

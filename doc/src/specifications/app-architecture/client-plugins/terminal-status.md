@@ -340,8 +340,8 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   link is printed: 0). THE HOLD'S WORDS say that a new run asks again, and a new run of a
   send is a second transfer (a view's carry began no run): so they are NOT IN THE LINE
   where the send itself ended at the hold with a transaction applied or an outcome that
-  is not known ("No answer came on this network, so the send was not finished from here:
-  `psicl bridge` shows under Sent what was sent.", and the run says the unknown outcome
+  is not known ("No answer came on this network, so the send was not finished from here.",
+  and the run says the unknown outcome
   as after any other failure: 3, or 4 where none is applied), nor where a call the
   delivery makes ended there (before its own: "No answer came on this network, so it
   waits on …." of the network it leaves from, "No answer came on …, so it waits there."
@@ -383,8 +383,8 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   in its words as the host's failure "the node did not try the transaction, so nothing was
   applied"; nothing is sent again. Without an account's session a push names no block.
 
-- Block tags (`stamp`, `host.read`, `Applied.block`), used by Profiles and Resources so that
-  neither reads again to learn of its own write; `psicl call` prints the applied block and
+- Block tags (`stamp`, `host.read`, `Applied.block`), used by Profiles so that it does not
+  read again to learn of its own write; `psicl call` prints the applied block and
   takes `--at-least-block`; `card_changed` from the runtime through the broker, and the
   landing page without its timer. NOT the end state: reads still travel by HTTP (stamped);
   they move onto the event socket with the protocol revision that adds the pql body
@@ -414,16 +414,10 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   the fuel app's plugins added one, none of what they added is put first, the log names the
   service, and the transaction goes on as it was.
 
-- Resources (`vserver`'s client plugin: `fuel`, `card`, `fill`, `set_auto_fill`; its terminal
-  view; a card on the landing page). It is NOT live: `vserver` emits no event when fuel is
-  used, so the page reads when opened, after a command, and on `r`. That is a gap in the
-  service against "a service whose state a client shows emits a UI event when it changes".
-
 - `psicl` assembles and pushes transactions itself (the design gives that to client plugins
   for `transact` and `auth-sig`).
 - A refill takes up to what is missing from the user's balance of the billing token, as the
   legacy path does: the transaction it travels with can then find less than it meant to spend.
-  The `VirtualServer` package serves `vserver`'s `/client/client-plugin.wasm`.
 
 ## Network transfers
 

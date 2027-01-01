@@ -1,9 +1,9 @@
 //! The plugin's live schema (`accounts_client_api::live`), answered from
 //! what the plugin holds of the person's decisions and from what the open
-//! query read of the chain, and from nothing else: a resolver never waits
-//! and asks nobody. (Whoever runs the query has the decisions read first,
-//! and reads what a run NOTED of the chain before it runs the query once
-//! more: `evaluate` in the crate's root.)
+//! query read of the chain (and had its host say of names), and from
+//! nothing else: a resolver never waits and asks nobody. (Whoever runs the
+//! query has the decisions read first, and reads and asks what a run NOTED
+//! before it runs the query once more: `evaluate` in the crate's root.)
 
 use crate::api::live::{self, Asking, AskingPages, TrustedApp, TrustedPages};
 use psibase::AccountNumber;
@@ -41,6 +41,16 @@ pub struct Chain {
     /// The block what was read is as of (0: nothing was read, or the node
     /// did not say).
     pub block: u32,
+    /// WHAT THE HOST SAID each account is called that the query names by a
+    /// number which does not give its name back, as it said it when the
+    /// query was opened (the host reads the chain for it; this plugin does
+    /// not). None: no name is registered for the number; or what the host
+    /// said is no name of that number, which is believed of nobody.
+    pub names: BTreeMap<AccountNumber, Option<String>>,
+    /// Why the host could not say the names, where it could not: the
+    /// field's failure for as long as the query is open. Never taken for
+    /// "no name is registered for the number".
+    pub unnamed: Option<String>,
 }
 
 pub struct Root {
@@ -52,8 +62,20 @@ pub struct Root {
     /// The accounts this run asked about that `chain` says nothing of:
     /// noted by the resolver, each once, in the order met.
     pub wanted: RefCell<Vec<String>>,
-    /// Whether this run selected anything of the chain.
+    /// The numbers this run asked the names of that `chain` says nothing
+    /// of: noted by the resolver, each once, in the order met.
+    pub wanted_names: RefCell<Vec<AccountNumber>>,
+    /// Whether this run selected anything of the chain (read by this
+    /// plugin, or by its host for it).
     pub of_chain: Cell<bool>,
+}
+
+/// The name a number gives back by itself, with nobody asked. None: its
+/// text is `#...` (a hashed name's number, which is called what the host
+/// says and no text of the number), or it is the null account.
+fn own_name(number: AccountNumber) -> Option<String> {
+    let text = number.text();
+    (!text.is_empty() && !text.starts_with('#')).then_some(text)
 }
 
 impl Root {
@@ -63,6 +85,7 @@ impl Root {
             decisions,
             chain,
             wanted: RefCell::default(),
+            wanted_names: RefCell::default(),
             of_chain: Cell::new(false),
         }
     }
@@ -88,6 +111,31 @@ impl Root {
             wanted.push(name.to_string());
         }
         None
+    }
+
+    /// What the account of `number` is called. None: no name is registered
+    /// for the number; or it is not asked yet (noted, and asked of the host
+    /// before the next run). It fails where the host could not say.
+    fn name_of(&self, number: AccountNumber) -> Result<Option<String>, String> {
+        if let Some(name) = own_name(number) {
+            return Ok(Some(name));
+        }
+        // (The null account, and a number that is no name's: nobody
+        // registers a name for it, and nobody is asked.)
+        if !number.is_hashed() {
+            return Ok(None);
+        }
+        if let Some(why) = &self.chain.unnamed {
+            return Err(why.clone());
+        }
+        if let Some(said) = self.chain.names.get(&number) {
+            return Ok(said.clone());
+        }
+        let mut wanted = self.wanted_names.borrow_mut();
+        if !wanted.contains(&number) {
+            wanted.push(number);
+        }
+        Ok(None)
     }
 }
 
@@ -178,5 +226,25 @@ impl Root {
             .iter()
             .map(|name| self.auth_service(name))
             .collect())
+    }
+
+    /// What each of the accounts given by its number is called: one entry
+    /// for each, in the order given. A number whose own text is a name is
+    /// that name. Any other is the spelling registered for it (with `+N`
+    /// for a numbered account), or null where none is registered for the
+    /// number. At most 64 numbers; more is this field's failure, not a
+    /// shorter answer. It is as the host read it when the query was
+    /// opened, and is not followed. Only the Accounts app's own view may
+    /// select it; it fails with `not-signed-in` if nobody is signed in.
+    fn account_names(&self, accounts: Vec<AccountNumber>) -> Result<Vec<Option<String>>, String> {
+        self.signed_in()?;
+        self.of_chain.set(true);
+        if accounts.len() > live::MAX_ACCOUNT_NAMES {
+            return Err(live::too_many_numbers(accounts.len()));
+        }
+        accounts
+            .iter()
+            .map(|number| self.name_of(*number))
+            .collect()
     }
 }

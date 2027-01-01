@@ -485,9 +485,13 @@ fn a_live_query_is_for_accounts_own_view() {
     let mut host = Host::start();
     host.app_sets("appstore", "alice", MODULE).unwrap_err();
     host.ranges.clear();
-    // (Whatever the query selects: the person's decisions, or the chain.)
+    // (Whatever the query selects: the person's decisions, the chain, or
+    // what the host says an account is called.)
     let decisions = Prepared::new(REQUESTS).request("{}");
     let of_chain = Prepared::new(AUTH_SERVICES).request(r#"{"accounts": ["alice"]}"#);
+    let long = host.names.register("abcdefghijklmnopqrstuvwx");
+    let names =
+        Prepared::new(ACCOUNT_NAMES).request(&json!({ "accounts": [long.text()] }).to_string());
     for (origin, from) in [
         ("appstore", "appstore"),
         ("appstore", "appstore/view"),
@@ -495,7 +499,11 @@ fn a_live_query_is_for_accounts_own_view() {
         ("accounts", "appstore"),
         ("accounts", "accounts"),
     ] {
-        for (selects, query) in [("decisions", &decisions), ("the chain", &of_chain)] {
+        for (selects, query) in [
+            ("decisions", &decisions),
+            ("the chain", &of_chain),
+            ("names", &names),
+        ] {
             let request = host.send(origin, from, "live", psio::to_pssz(&(query.clone(),)));
             let refusal = host
                 .reply(request)
@@ -509,9 +517,9 @@ fn a_live_query_is_for_accounts_own_view() {
         }
     }
     assert_eq!(ranges(&mut host), 0, "nothing was read for them");
-    assert!(
-        host.node_reads.is_empty(),
-        "nor of the node: {:?}",
-        host.node_reads
+    assert_eq!(
+        (host.node_reads.len(), host.name_calls.len()),
+        (0, 0),
+        "nor of the node, nor was the host asked for a name"
     );
 }

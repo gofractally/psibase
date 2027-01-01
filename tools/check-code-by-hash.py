@@ -519,6 +519,9 @@ RECORDED = ('the bytes are answers a node gave, recorded as they came, with a cl
 PLUGIN_ACTION = ("the 8 bytes are a method's number before an action's packed arguments, in the record a "
                  'client plugin hands its host: a method whose name is numbered by a hash, and the method 0, '
                  'which a host refuses. No claim, and no name of code')
+SHOW_REQUEST = ("the 8 bytes are the number of the page's request that asked for a show of stored actions, "
+                'first in the record the broker hands its host: here the greatest a number of 64 bits '
+                'holds, so that no byte of it is zero. No claim, and no name of code')
 
 LISTED = together(
     listed(SET, 'Hc', FORMS, '''
@@ -710,6 +713,9 @@ LISTED = together(
         packages/user/Supervisor/ui/src/host/answers.applied.fixture.json  a verify- account packed before bytes=1
         packages/user/Supervisor/ui/src/host/answers.refused.fixture.json  a verify- account packed before bytes=1
     ''', why=RECORDED),
+    listed(BROWSER, 'none', STAYS, '''
+        rust/psibase_broker/tests/data/packed-show-record.json  eight bytes, none of them zero, packed before bytes=1
+    ''', why=SHOW_REQUEST),
 )
 
 

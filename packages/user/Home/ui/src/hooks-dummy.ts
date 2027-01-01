@@ -18,6 +18,7 @@
 // the word and says that all is gone, and then its records in the sample ARE gone (the switches, the lines, the rows
 // above). The test's or the mock's hand puts it to say otherwise: that it does not take the word or has not come up
 // (`eraseTakes`), a failure, or nothing yet (`eraseSays`: an erasing that runs).
+import { accountName, accountNumber } from "../../../../shared-ui/lib/account-codec.ts";
 import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 import type { BackgroundActed, BackgroundAsked, BackgroundOver, BackgroundRow, BackgroundWhy, ChangedKey, ErasedSaid, HomeHooks, Profile, Receipt, SignedAsked, SignedElsewhere, SignedLine, SignedMissed, SignedOver, SignedRow, SignedWhy, Watch } from "./hooks";
 import type { Role } from "./roles-hooks";
@@ -25,7 +26,7 @@ import { elsewhereOf } from "./signed-wire";
 import type { StoreCard } from "./store";
 
 /** Everything watched, by its name in `HomeHooks`. */
-export type Watched = "changedKeys" | "rolesOf" | "apps" | "featured" | "app" | "settingsFile" | "provider" | "profile" | "authServices" | "backgroundList" | "signedList";
+export type Watched = "changedKeys" | "rolesOf" | "apps" | "featured" | "app" | "settingsFile" | "provider" | "profile" | "authServices" | "accountNames" | "backgroundList" | "signedList";
 /** What is read once. */
 export type ReadOnce = "categories" | "claimants" | "myHosts";
 /** What the person does. */
@@ -73,6 +74,8 @@ const sample = () => ({
     profiles: { alice1: { displayName: "Alice", picture: "", pictureBlock: 0 } } as Record<string, Profile>,
     /** Whom each account's signing is done by (its auth service). A name that is not here is no account's. */
     authServices: { alice1: "auth-sig", bob22: "auth-sig", bakery5: "auth-multi", choir7: "auth-multi", "street-news3": "auth-multi" } as Record<string, string>,
+    /** The names registered that their account's number does not give back (long ones). A number of that kind with no name here has none. */
+    longNames: ["bakery-on-mill-street-5"] as string[],
     /** Who registered each host's domain, and the hosts the person lists as their own. */
     claimants: { "files.example": ["files4"] } as Record<string, string[]>,
     myHosts: ["files4"],
@@ -240,6 +243,20 @@ export const hooksDummy = () => {
                     return typeof named === "string" ? named : null;
                 }),
             ),
+        // (One entry for each number, in the order given. A number whose own text is a name is that name; any other
+        // is the long name the sample has registered for it, with `+N` for a numbered account, or null.)
+        accountNames: (accounts) => {
+            const numbers = [...accounts];
+            return watch("accountNames", () =>
+                numbers.map((number) => {
+                    const own = accountName(number);
+                    if (own !== "" && !own.startsWith("#")) return own;
+                    const spelled = data.longNames.find((name) => accountNumber(name) === (number & ~255n));
+                    const sub = number & 255n;
+                    return spelled === undefined ? null : sub ? `${spelled}+${sub}` : spelled;
+                }),
+            );
+        },
         claimants: (domain) => once("claimants", () => [...(data.claimants[domain] ?? [])]),
         myHosts: () => once("myHosts", () => [...data.myHosts]),
         adoptKey: (key) => settle("adoptKey", key),

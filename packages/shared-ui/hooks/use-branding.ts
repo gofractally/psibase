@@ -5,13 +5,11 @@ import { z } from "zod";
 
 import { account, clientPlugin } from "@psibase/common-lib";
 
-import { hostOnlyPage } from "@shared/lib/host-only";
 import { asksBranding, networkHostName } from "@shared/lib/no-chain-account";
 import QueryKey from "@shared/lib/query-keys";
-import { supervisor } from "@shared/lib/supervisor";
 
 let fromHostName = false;
-/** Whether the name `useBranding` gave is the network's host name, because branding was not asked (then nothing else of branding is asked either: no logo). */
+/** Whether the name `useBranding` gave is the network's host name because branding was not asked (then nothing else of branding is asked either: no logo). Not so where the host was asked and gave no name. */
 export const brandingNotAsked = (): boolean => fromHostName;
 
 /**
@@ -25,10 +23,7 @@ const asksHere = async (): Promise<boolean> => {
     return asksBranding(hostname, await account.ready.catch(() => undefined));
 };
 
-/**
- * The network's name: from the host in a page that uses only the host
- * (@shared/lib/host-only), from the branding plugin in every other page.
- */
+/** The network's name, from the host (`clientPlugin().networkName()`); its host name where the host gives none. */
 export const queryBranding = queryOptions({
     queryKey: QueryKey.branding(),
     queryFn: async () => {
@@ -36,20 +31,10 @@ export const queryBranding = queryOptions({
         fromHostName = !(await asksHere());
         if (fromHostName) return networkHostName(window.location.hostname);
         try {
-            if (hostOnlyPage())
-                return z
-                    .string()
-                    .parse((await clientPlugin().networkName()).name);
-            const res = await supervisor.functionCall({
-                service: "branding",
-                intf: "queries",
-                method: "getNetworkName",
-                params: [],
-            });
-            return z.string().parse(res);
+            return z.string().parse((await clientPlugin().networkName()).name);
         } catch (error) {
-            console.error("Error getting network branding", error);
-            throw error;
+            console.debug("the network's name was not given; its host name is shown:", error);
+            return networkHostName(window.location.hostname);
         }
     },
 });

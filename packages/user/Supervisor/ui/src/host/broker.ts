@@ -10,10 +10,11 @@ import type { Beside } from "./beside";
 import type { PluginModule } from "./wasm-module";
 
 /**
- * Something the host must do for a plugin. `json` is the arguments by name, for every call but `submit` and the
- * table calls: A TRANSACTION IS HANDED OUT PACKED AND AS NOTHING ELSE (`packed`), and of such a call the members here
- * are for the host's routing and its words. Nothing is signed by them. A TABLE CALL (`table_get`, `table_scan`,
- * `table_apply`) IS HANDED OUT PACKED AND AS NOTHING ELSE too, and is answered packed (`Broker.tableReply`).
+ * Something the host must do for a plugin. `json` is the arguments by name, for every call but `submit`, `show` and
+ * the table calls: A TRANSACTION IS HANDED OUT PACKED AND AS NOTHING ELSE (`packed`), and of such a call the members
+ * here are for the host's routing and its words. Nothing is signed by them. A TABLE CALL (`table_get`, `table_scan`,
+ * `table_apply`) IS HANDED OUT PACKED AND AS NOTHING ELSE too, and is answered packed (`Broker.tableReply`). SO IS A
+ * SHOW OF STORED ACTIONS (`show`), which is answered by where it was taken (`Broker.showTaken`).
  */
 export type HostCall = {
     id: number;
@@ -36,7 +37,7 @@ export type HostCall = {
      */
     own: boolean;
     method: string;
-    /** The empty text for `submit` and for a table call. */
+    /** The empty text for `submit`, for `show` and for a table call. */
     json: string;
     /** Nothing is to be answered. */
     notification: boolean;
@@ -47,6 +48,8 @@ export type HostCall = {
      * the words of a `submit_under`, the transaction itself (./transaction.ts `callOf` reads it).
      * A table call: the call's record, in which a key, a row and a cursor are bytes (./table-wire.ts reads it); none
      * where the broker could not hand the call on, which this host then refuses.
+     * `show`: the broker's `Show` (rust/psibase_broker/src/show.rs): a ticket, an app and one word for each stored
+     * action, and nothing of an action's own bytes (./show.ts `showOf` reads it).
      * None for every other call.
      */
     packed?: Uint8Array | null;
@@ -120,6 +123,15 @@ type Exports = {
     host_applied(id: bigint, applied: number, appliedLen: number, now: bigint): bigint;
     /** The answer to the table call `id`: one packed record, from `alloc`: the broker's from here on. `failed` 1: the packed words of why. */
     table_reply(id: bigint, failed: number, body: number, bodyLen: number, now: bigint): bigint;
+    /** A call that only reads, by this host's word: `call` (`markerLen` 0) or `call_beside`; and `live` the same way. */
+    call_reads(app: number, appLen: number, method: number, methodLen: number, json: number, jsonLen: number, marker: number, markerLen: number, now: bigint): bigint;
+    live_reads(app: number, appLen: number, query: number, queryLen: number, now: bigint): bigint;
+    /** The call that shows one stored action: `call` (`markerLen` 0) or `call_beside`, under a ticket of a show; and `live` the same way. */
+    call_ticket(app: number, appLen: number, method: number, methodLen: number, json: number, jsonLen: number, marker: number, markerLen: number, ticket: bigint, now: bigint): bigint;
+    live_ticket(app: number, appLen: number, query: number, queryLen: number, ticket: bigint, now: bigint): bigint;
+    /** The answer to the host call `show` numbered `id`: where it was taken. And: that place is gone. */
+    show_taken(id: bigint, place: bigint, now: bigint): bigint;
+    place_gone(place: bigint, now: bigint): bigint;
     tick(now: bigint, pausedMs: bigint): bigint;
 };
 
@@ -363,6 +375,67 @@ export class Broker {
     tableReply(id: number, failed: boolean, body: Uint8Array, now: number): Outcome {
         const [b, bl] = this.put(body);
         return this.outcome(this.exports.table_reply(BigInt(id), failed ? 1 : 0, b, bl, BigInt(Math.floor(now))));
+    }
+
+    /**
+     * A CALL THAT ONLY READS: `call` (with `beside`: `callBeside`) by the view of `app`, with this host's word that
+     * nobody pressed anything to have it made (the dock asked an app's plugin for itself: ./frame.ts `onlyReads`).
+     * THE RULE IS THE BROKER'S (rust/psibase_broker/src/show.rs): every host call a plugin makes in the chain under
+     * it, the asked plugin and every plugin that one calls, which would sign, use the person's keys, reach an outside
+     * host or put something before the person is refused there in words, and this host is never handed it.
+     */
+    callReads(app: string, method: string, json: string, beside: Beside | undefined, now: number): Outcome {
+        for (const bytes of beside?.bytes ?? []) this.exports.beside(...this.put(bytes));
+        const [a, al] = this.put(app);
+        const [m, ml] = this.put(method);
+        const [j, jl] = this.put(json);
+        const [k, kl] = this.put(beside?.marker ?? "");
+        return this.outcome(this.exports.call_reads(a, al, m, ml, j, jl, k, kl, BigInt(Math.floor(now))));
+    }
+
+    /** `live`, for a query that only reads: with the same word, for as long as the query is open. */
+    liveReads(app: string, query: Uint8Array, now: number): Outcome {
+        const [a, al] = this.put(app);
+        const [q, ql] = this.put(query);
+        return this.outcome(this.exports.live_reads(a, al, q, ql, BigInt(Math.floor(now))));
+    }
+
+    /**
+     * THE CALL THAT SHOWS ONE STORED ACTION: `call` (with `beside`: `callBeside`) by the view of `app`, under the
+     * `ticket` this host was handed for that action in a host call `show` (./show.ts). The broker enters it only
+     * with an open ticket of `app`'s own: for any other number the outcome's `request` is answered an error
+     * (`Outside`), and no plugin is handed anything. The chain under it ONLY READS, and in it `app`'s plugin is
+     * answered the stored action.
+     */
+    callTicket(app: string, method: string, json: string, beside: Beside | undefined, ticket: bigint, now: number): Outcome {
+        for (const bytes of beside?.bytes ?? []) this.exports.beside(...this.put(bytes));
+        const [a, al] = this.put(app);
+        const [m, ml] = this.put(method);
+        const [j, jl] = this.put(json);
+        const [k, kl] = this.put(beside?.marker ?? "");
+        return this.outcome(this.exports.call_ticket(a, al, m, ml, j, jl, k, kl, ticket, BigInt(Math.floor(now))));
+    }
+
+    /** `live`, in the call that shows one stored action: under a `ticket`, as `callTicket` is. */
+    liveTicket(app: string, query: Uint8Array, ticket: bigint, now: number): Outcome {
+        const [a, al] = this.put(app);
+        const [q, ql] = this.put(query);
+        return this.outcome(this.exports.live_ticket(a, al, q, ql, ticket, BigInt(Math.floor(now))));
+    }
+
+    /**
+     * THE ANSWER TO THE HOST CALL `show` numbered `id`, and the only way one is given: its stored actions are shown
+     * at `place`, this host's own number for where. What that place held ends, the show's tickets are open there,
+     * and only then is the plugin that asked answered. A show is REFUSED by `hostReply` with "error"; an "ok" or a
+     * "next" by it is refused (the plugin is failed, and the outcome's `error` says why).
+     */
+    showTaken(id: number, place: number, now: number): Outcome {
+        return this.outcome(this.exports.show_taken(BigInt(id), BigInt(place), BigInt(Math.floor(now))));
+    }
+
+    /** The place shows were taken at is gone (its page closed): the tickets of what it held end. */
+    placeGone(place: number, now: number): Outcome {
+        return this.outcome(this.exports.place_gone(BigInt(place), BigInt(Math.floor(now))));
     }
 
     /** Time passed: requests whose time is up fail. */

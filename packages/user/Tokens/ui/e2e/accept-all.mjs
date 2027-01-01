@@ -338,7 +338,7 @@ const newToken = (issuer) => {
 /**
  * The person's fuel as the billing service says it, in the smallest unit of the network's token. WHICH ACCOUNT
  * THAT IS, THE CHAIN SAYS (chain-cli.mjs `billingService`): none is named here. (The question asked of it,
- * `userResources`, is the base's billing service's own: another service that bills answers it or this step fails,
+ * `userResources`, is the billing app's own: another service that bills answers it or this step fails,
  * saying what it answered.)
  */
 const fuelOf = async () => {

@@ -238,10 +238,11 @@ TEST_CASE("a transaction opens no more services than the producers allow")
    // the call depth allows (the case below holds that number). The first
    // refused under the least limit and the first under one more must both
    // be among them, and which they are follows from how many names the
-   // chain's own services take. With 10 copies there was room for both
-   // while those took 7, and none to spare; they take one fewer since
-   // billing keeps its price adjusters itself (gofractally/psibase#2599;
-   // doc/consensus/service-count.md, "The usable number").
+   // chain's own services take: on the default test chain 5 with the
+   // first action's own service, and 1 more after the actions
+   // (doc/consensus/service-count.md, "The usable number"). So nest(11)
+   // is the first refused at 16 and nest(12) the first at 17: there is
+   // room for both among 12 copies and none to spare.
    constexpr std::uint32_t width = 12;
    NestChain               c{width};
    auto                    limit = ConfigRow::servicesPerTransactionFloor;
@@ -397,22 +398,25 @@ TEST_CASE("how deep a service's own calls go is a number")
 // reached at 30 or 31 with the producer's own message.
 //
 // THE TRANSACTION ASKS FOR 33 NAMES, ONE MORE THAN THE DEFAULT ALLOWS: the
-// 27 services of the test (`nest` and its 26 copies), the 5 the default
+// 28 services of the test (`nest` and its 27 copies), the 4 the default
 // test chain counts before a transaction's actions (transact, db,
-// vserver, accounts, auth-any) and the 1 it first calls after them
-// (events). service-count.json pins those names (`chain`: its `pre` of 6
-// has the first action's own service in it; `cpu-limit`, which a trace
-// shows among them, is asked in another run mode and is not counted: its
-// `otherModeOnly`). So the actions fit to the
-// last, and the refusal is at the chain's own call after them: where it
-// was when 26 services of the test made 33, the chain counting 6 names
-// before the actions while billing called another service for its prices
-// (gofractally/psibase#2599). With 26 the transaction needs exactly 32
-// now and is applied.
+// accounts, auth-any) and the 1 it first calls after them (events).
+// service-count.json pins those names (`chain`: its `pre` of 5 has the
+// first action's own service in it). So the actions fit to the last, and
+// the refusal is at the chain's own call after them. With 26 copies the
+// transaction needs exactly 32 and is applied. (The default test chain
+// names no billing service. A chain that names one counts that service
+// too, one name more before the actions: the file's `billed`.)
 TEST_CASE("which limit on services is reached")
 {
-   constexpr std::uint32_t width = 26;
-   NestChain               c{width};
+   // 27 copies: nesta .. nestz (Nest::peer) and one more, nestaa. The
+   // service spreads its own levels over at most 26 names; here each copy
+   // is called by an action of its own, so the one more needs only a name.
+   constexpr std::uint32_t width = 27;
+   NestChain               c{26};
+   const AccountNumber     last{"nestaa"};
+   c.t.addService(last, "Nest.wasm");
+   auto copy = [&](std::uint32_t i) { return i < 26 ? Nest::peer(i) : last; };
    // One action for the service and one for each copy: each calls one
    // service more.
    auto wide = [&]
@@ -420,8 +424,7 @@ TEST_CASE("which limit on services is reached")
       std::vector<Action> actions;
       actions.push_back(c.nest.nest(0, false, false, 0));
       for (std::uint32_t i = 0; i < width; ++i)
-         actions.push_back(
-             transactor<Nest>{Nest::service, Nest::peer(i)}.nest(0, false, false, 0));
+         actions.push_back(transactor<Nest>{Nest::service, copy(i)}.nest(0, false, false, 0));
       c.t.startBlock();
       return c.t.pushTransaction(c.t.makeTransaction(std::move(actions)));
    };

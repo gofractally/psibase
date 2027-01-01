@@ -4,7 +4,7 @@
 // live query only reads whatever is said: so a caller that says nothing opens nothing. Everywhere else (a page of an
 // app, at its own address or carried by the dock; the dock's own page with its own plugin) a call
 // is the page's own, as it was, whatever the message says. The frame decides, where the channel is known; the host
-// is handed the word (`reads`) and keeps it with the open call (host-reads-only.test.ts).
+// is handed the word (`reads`) and hands it to the broker with the call (host-reads-only.test.ts).
 // (The host here is a stand-in that records what it was handed.)
 import { CLIENT_PLUGIN_REQUEST } from "@psibase/common-lib/messaging";
 import { beforeAll, describe, expect, it, vi } from "vitest";
@@ -226,5 +226,55 @@ describe("`view-module`, `views` and `host-answer` are no requests of this frame
         }
         expect(callsOf().filter((c) => asked.includes(c.id))).toEqual([]);
         expect(told.filter((m) => asked.includes(m.payload?.id as number))).toEqual([]);
+    });
+});
+
+// A FRAME THAT SHOWS ONE STORED ACTION has a channel of the dock's own naming, `show/<ticket>` (host.ts
+// `Channel.ticket`; ./show.ts). The dock names a carried page's channel after the app and the page, so no page has
+// such a name; whoever else says one is refused at the `open`.
+describe("the channel of a frame that shows one stored action (`show/<ticket>`)", () => {
+    it("named by the dock for an app, it is that app's channel with the ticket's number and no page: the host is handed its calls and its live queries on it; a page the dock carries has no ticket", async () => {
+        const frame = opened("home", "show/7", { view: "shop" });
+        const [call, live, carried] = [await frame.call(), await frame.live(), await opened("home", "11/c", { view: "shop" }).call()];
+        expect([call.channel, live.channel, carried.channel].map((channel) => ({ app: channel.app, shell: channel.shell, page: channel.page, ticket: channel.ticket }))).toEqual([
+            { app: "shop", shell: "home", page: undefined, ticket: 7n },
+            { app: "shop", shell: "home", page: undefined, ticket: 7n },
+            { app: "shop", shell: "home", page: true, ticket: undefined },
+        ]);
+    });
+
+    it("named by a page at its own address, by the dock's page for itself, or by the dock with what is no ticket's number, it OPENS NOTHING: no call on it reaches a host, the page is posted nothing, and the console says so", async () => {
+        const said = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        try {
+            const refused: number[] = [];
+            const opens = [
+                ["shop", "show/9", {}],
+                ["home", "show/8", {}],
+                ["home", "show/0", { view: "shop" }],
+                ["home", "show/x", { view: "shop" }],
+                ["home", "show/", { view: "shop" }],
+                ["home", "show/18446744073709551616", { view: "shop" }],
+            ] as const;
+            for (const [origin, channel, open] of opens) {
+                opened(origin, channel, open);
+                const id = ++nextId;
+                handle({ data: { type: CLIENT_PLUGIN_REQUEST, channel, action: "call", id, method: "m", args: "{}" }, origin: `https://${origin}.${NETWORK}`, source: windows.get(origin) } as unknown as MessageEvent);
+                refused.push(id);
+            }
+            // (The call each window makes next, on a channel that is open, is handed over: the six before it were not.)
+            await opened("home", "12/c", { view: "shop" }).call();
+            await opened("shop", "c12").call();
+            expect([
+                callsOf().filter((c) => refused.includes(c.id)),
+                told.filter((m) => opens.some(([, channel]) => channel === m.channel)),
+                said.mock.calls.map((c) => c[0]),
+            ]).toEqual([
+                [],
+                [],
+                opens.map(([origin]) => `client host: a page of ${origin} opened a channel named as one that shows a stored action: refused (only the dock names one, by a ticket's number)`),
+            ]);
+        } finally {
+            said.mockRestore();
+        }
     });
 });

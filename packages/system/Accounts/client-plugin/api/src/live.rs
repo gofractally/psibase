@@ -19,6 +19,10 @@
 //!   # Of the chain, and of no decision: whom each account's signing is
 //!   # done by. One entry a name; null: no account has the name.
 //!   authServices(accounts: [String!]!): [String]
+//!   # Of the chain too, as the HOST reads it: what each account given by
+//!   # its number is called. One entry a number; null: no name is
+//!   # registered for the number.
+//!   accountNames(accounts: [AccountNumber!]!): [String]
 //! }
 //! ```
 //!
@@ -51,6 +55,20 @@
 //! event to read again by: every item of a query that selects the field
 //! says `followed: false` (the answer is as of when the query was opened)
 //! and the block it was read at. A query opened later is read anew.
+//!
+//! WHAT `accountNames` SELECTS FROM IS THE HOST'S WORD: this plugin reads
+//! no name of the chain itself. A number whose own text is a name is that
+//! name, and nobody is asked. Every other number of the query is asked of
+//! the host when the query is opened (`host::account_names`: the one way
+//! from a number to a name, in one call for all of them, one for each
+//! [`MAX_ACCOUNT_NAMES`] where several selections name more between them),
+//! and what the host said is believed only where it is a name of the number
+//! asked: anything else is null, as a number nobody registered a name for
+//! is. A host that could not say is the field's failure, never a null. What
+//! was said is that open query's for as long as it is open, and nothing
+//! tells the plugin when a number with no name gets one: every item of a
+//! query that selects the field says `followed: false`. The host's call
+//! says no block: a query of names alone says block 0.
 
 use psio::{GraphqlObject, PsszPack, PsszUnpack, ToPsszSchema};
 
@@ -70,6 +88,16 @@ pub const MAX_AUTH_SERVICES: usize = 64;
 pub fn too_many_accounts(named: usize) -> String {
     format!(
         "authServices answers about at most {MAX_AUTH_SERVICES} accounts in one query; {named} were named"
+    )
+}
+/// The most accounts `accountNames` answers about in one query: no more
+/// than the host names in one call (the plugin's crate does not build
+/// otherwise). More is the field's failure, never a shorter answer.
+pub const MAX_ACCOUNT_NAMES: usize = 64;
+/// That failure, for whoever wrote the query: `named` accounts were named.
+pub fn too_many_numbers(named: usize) -> String {
+    format!(
+        "accountNames answers about at most {MAX_ACCOUNT_NAMES} accounts in one query; {named} were named"
     )
 }
 

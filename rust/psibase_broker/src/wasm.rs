@@ -95,6 +95,39 @@
 //!                                      plugin ended it) or "error" (json: the words). The query
 //!                                      has a request's time until its first answer and none
 //!                                      after; it ends by `cancel`
+//!   call_reads(app, method, json, marker, now) -> out
+//!                                      A CALL THAT ONLY READS: `call` by the view of `app`
+//!                                      (`marker` not the empty text: `call_beside`) with the
+//!                                      host's word that nobody pressed anything to have it
+//!                                      made (a dock asked an app's plugin for itself). Every
+//!                                      host call a module makes in the chain under it, the
+//!                                      asked plugin and every plugin that one calls, is held
+//!                                      to the crate's one table (`show`): what would sign,
+//!                                      use the person's keys, reach an outside host or put
+//!                                      something before the person is refused in words, and
+//!                                      no host is handed it
+//!   live_reads(app, query, now) -> out `live`, with the same word
+//!   call_ticket(app, method, json, marker, ticket, now) -> out
+//!                                      THE CALL THAT SHOWS ONE STORED ACTION: `call` by the view
+//!                                      of `app` (`marker` not the empty text: `call_beside`),
+//!                                      under the `ticket` the host was handed for that action
+//!                                      in a host call `show`. Entered only with an open ticket
+//!                                      of `app`'s own: for any other number the outcome's
+//!                                      `request` is answered an error in `outside`, and no
+//!                                      plugin is handed anything. The chain under it ONLY
+//!                                      READS (the crate's `show`), and in it `app`'s plugin is
+//!                                      answered the stored action (its host call `shown`)
+//!   live_ticket(app, query, ticket, now) -> out      `live`, under a ticket in the same way
+//!   show_taken(id, place, now) -> out  the answer to the host call `show` numbered `id`, and
+//!                                      the only way one is given: its stored actions are shown
+//!                                      at `place`, the host's own number for where (a page).
+//!                                      What that place held ends, the show's tickets are open
+//!                                      there, and the plugin that asked is answered. A show is
+//!                                      refused by `host_reply` with "error"; an "ok" or a
+//!                                      "next" for one is refused, its plugin is failed, and
+//!                                      the outcome's `error` says so
+//!   place_gone(place, now) -> out      the place is gone (its page closed): the tickets of
+//!                                      what it held end
 //!   member_contract(member, contract)  before `add_plugin`: what the module the host numbered
 //!                                      `member` gave from its export `contract`. A host that
 //!                                      never says is taken to run modules of contract 5.
@@ -142,8 +175,19 @@
 //! is a view, or the app's plugin serving a request its own view sent it.
 //!
 //! `hostCalls` is what the host must do (query, subscribe, submit, ask,
-//! sleep, the table calls). For every call but `submit` and the table
-//! calls, `json` is the arguments by name and `packed` is null.
+//! sleep, show, the table calls). For every call but `submit`, `show` and
+//! the table calls, `json` is the arguments by name and `packed` is null.
+//!
+//! A SHOW OF STORED ACTIONS IS HANDED OUT PACKED, AND AS NOTHING ELSE. For
+//! the host call `show`, `json` is the empty text and `packed` says where
+//! ONE PACKED RECORD is in this module's memory, valid until the next
+//! call: `Show` (show.rs), the broker's own. It holds the view's request
+//! at the root and, for each stored action in the show's order, its
+//! ticket, the NUMBER of the app it belongs to, and whether that app's
+//! plugin has the method by which an app says what a stored action is
+//! (asked of the schema the host gave with `add_plugin`). Nothing of a
+//! stored action's own bytes is in it. Its answer comes back by
+//! `show_taken`, and an app's page shows one action by `call_ticket`.
 //!
 //! A TABLE CALL IS HANDED OUT PACKED, AND AS NOTHING ELSE. For `table_get`,
 //! `table_scan` and `table_apply`, `json` is the empty text and `packed`
@@ -178,25 +222,31 @@
 //! Envelopes between modules are packed (pssz) and pass through untouched.
 //! What the host itself reads or writes is JSON, with these exceptions that
 //! are packed records, each with vectors every host is held to
-//! (`tests/data/packed-submits.json` and `tests/data/packed-tables.json`
-//! here, and the plugin library's `tests/data/packed-actions.json`): a
-//! transaction handed out, a transaction's result, the list of an app's
-//! verify services, and a table call with its answer.
+//! (`tests/data/packed-submits.json`, `tests/data/packed-tables.json` and
+//! `tests/data/packed-show-record.json` here, and the plugin library's
+//! `tests/data/packed-actions.json`): a transaction handed out, a
+//! transaction's result, the list of an app's verify services, a table
+//! call with its answer, and a show handed out.
 //!
 //! A plugin another plugin addresses must have been added before: loading
 //! is the host's and is not synchronous in a browser. One that was not is
 //! answered "no client plugin"; the host may add it and the caller retry.
 
-use crate::broker::{not_a_result, Broker, HostCall, ModuleIo, Outside, SUBMIT, SUBMIT_BY_APPLIED};
+use crate::broker::{
+    not_a_result, Broker, HostCall, ModuleIo, Outside, SHOW, SHOW_BY_TAKEN, SUBMIT,
+    SUBMIT_BY_APPLIED,
+};
 use crate::live::{LiveCalls, LiveOut};
 use crate::reflect::{quoted, Reflect};
 use crate::send_bounds;
+use crate::show::OnlyReads;
 use crate::table_wire::{self, Answer};
 use psibase_client_plugin::envelope::{view_address, Envelope, ERROR, NEXT, OK};
 use psibase_client_plugin::host;
 use psio::JsonText;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 #[link(wasm_import_module = "host")]
 extern "C" {
@@ -204,7 +254,9 @@ extern "C" {
     fn log(ptr: *const u8, len: usize);
 }
 
-struct Member(u32);
+/// A module: the number the host gave it, and its interface as its own
+/// schema says it (`add_plugin`).
+struct Member(u32, Rc<Reflect>);
 
 thread_local! {
     /// What the host said each module declared (`member_contract`).
@@ -248,11 +300,16 @@ impl ModuleIo for Member {
             .with(|c| c.borrow().get(&self.0).copied())
             .unwrap_or(psibase_client_plugin::CONTRACT)
     }
+    /// By the module's own schema: a method of one of its interfaces (an
+    /// event by the name is none).
+    fn has_method(&self, name: &str) -> bool {
+        self.1.func(name, false).is_some()
+    }
 }
 
 struct State {
     broker: Broker,
-    plugins: HashMap<String, Reflect>,
+    plugins: HashMap<String, Rc<Reflect>>,
     /// The host's own interface, for its calls' arguments and results.
     host: Reflect,
     /// Calls from pages that are open: (app, method) by request number.
@@ -283,14 +340,16 @@ struct HostCallOut {
     /// The module asks for its app's own view, directly (`Asker::OwnView` of `HostCall::asker`).
     own: bool,
     method: String,
-    /// The call's arguments by name; the empty text for `submit` and for a
-    /// table call, which are handed out packed and as nothing else.
+    /// The call's arguments by name; the empty text for `submit`, for
+    /// `show` and for a table call, which are handed out packed and as
+    /// nothing else.
     json: String,
     notification: bool,
     /// Where the call's one packed record is, in this module's memory until
     /// the next call. `submit`: `SubmitCall` (broker.rs); all a host decides
-    /// a transaction by is in it. A table call: its arguments as the plugin
-    /// packed them (table_wire.rs). Null for every other call.
+    /// a transaction by is in it. `show`: `Show` (show.rs). A table call:
+    /// its arguments as the plugin packed them (table_wire.rs). Null for
+    /// every other call.
     packed: Option<BytesAt>,
 }
 
@@ -395,7 +454,7 @@ impl State {
         if !call.notification {
             self.host_calls.insert(call.id, call.method.clone());
         }
-        if call.method == SUBMIT || table_wire::is_table(&call.method) {
+        if call.method == SUBMIT || call.method == SHOW || table_wire::is_table(&call.method) {
             // A TRANSACTION IS HANDED OUT PACKED: the broker's own record
             // (`SubmitCall`), byte for byte, kept where the host reads it
             // until the next call. It is not read here, and nothing of it
@@ -404,6 +463,9 @@ impl State {
             // SO IS A TABLE CALL: the record the plugin packed, byte for
             // byte (table_wire.rs says whose form it is), in which a key
             // and a row are bytes.
+            //
+            // AND SO IS A SHOW: the broker's own record (`show::Show`),
+            // which holds tickets and no stored action.
             return HostCallOut {
                 id: call.id,
                 from: call.from,
@@ -482,6 +544,11 @@ impl State {
                 LiveOut::End(None) => ("ok".to_string(), "null".to_string(), None),
                 LiveOut::End(Some(why)) => (ERROR.to_string(), quoted(&why), None),
             };
+            // (A query that is over: what was said of its request when it
+            // was entered is forgotten with it.)
+            if let Some(id) = message.in_reply_to.filter(|_| live.is_none()) {
+                self.broker.forget_only_reads(id);
+            }
             return OutsideOut {
                 to: message.to,
                 from: message.from,
@@ -501,6 +568,7 @@ impl State {
                     self.calls.get(&id).cloned()
                 } else {
                     self.broker.forget_shown(id);
+                    self.broker.forget_only_reads(id);
                     self.calls.remove(&id)
                 };
                 let with_bytes = if message.method == NEXT {
@@ -694,9 +762,12 @@ pub unsafe extern "C" fn add_plugin(
             ..Outcome::default()
         }),
         Ok(reflect) => {
-            state.plugins.insert(app.clone(), reflect);
+            let reflect = Rc::new(reflect);
+            state.plugins.insert(app.clone(), reflect.clone());
             state.broker.set_now(now);
-            state.broker.add_plugin(&app, Box::new(Member(member)));
+            state
+                .broker
+                .add_plugin(&app, Box::new(Member(member, reflect)));
             state.settle(now, Outcome::default())
         }
     })
@@ -852,6 +923,7 @@ pub unsafe extern "C" fn call(
         now,
         false,
         None,
+        Under::Nothing,
     )
 }
 
@@ -888,6 +960,78 @@ pub unsafe extern "C" fn call_beside(
         now,
         shown != 0,
         Some((text(marker, marker_len), bytes)),
+        Under::Nothing,
+    )
+}
+
+/// A CALL THAT ONLY READS: `call` by the view of `app` (with a `marker`
+/// that is not the empty text: `call_beside`, with the byte values given
+/// by `beside`), and the host's word that nobody pressed anything to have
+/// it made. The request's root is marked before anything under it is
+/// carried (`Broker::only_reads_for`), so the whole chain is held to the
+/// one table (`crate::show::refused`), whichever plugin calls.
+///
+/// (There is no `shown` here: a `present` in such a chain is refused, so
+/// whether another app's view could be shown for it is never asked.)
+#[no_mangle]
+pub unsafe extern "C" fn call_reads(
+    app: *const u8,
+    app_len: usize,
+    method: *const u8,
+    method_len: usize,
+    json: *const u8,
+    json_len: usize,
+    marker: *const u8,
+    marker_len: usize,
+    now: u64,
+) -> u64 {
+    // (Taken whatever the marker: a value given for this call is no
+    // other call's.)
+    let bytes = BESIDE.with(|b| std::mem::take(&mut *b.borrow_mut()));
+    let marker = text(marker, marker_len);
+    request(
+        text(app, app_len),
+        text(method, method_len),
+        text(json, json_len),
+        now,
+        false,
+        (!marker.is_empty()).then_some((marker, bytes)),
+        Under::Reads,
+    )
+}
+
+/// THE CALL THAT SHOWS ONE STORED ACTION: `call` by the view of `app`
+/// (with a `marker` that is not the empty text: `call_beside`, with the
+/// byte values given by `beside`), under the `ticket` the host was handed
+/// for that action in a `show`. What is entered and what is refused is the
+/// broker's (`Broker::request_as_for_ticket`): a number that is no open
+/// ticket of `app`'s own is answered an error in `outside`, under the
+/// outcome's `request`, and no plugin is handed anything.
+#[no_mangle]
+pub unsafe extern "C" fn call_ticket(
+    app: *const u8,
+    app_len: usize,
+    method: *const u8,
+    method_len: usize,
+    json: *const u8,
+    json_len: usize,
+    marker: *const u8,
+    marker_len: usize,
+    ticket: u64,
+    now: u64,
+) -> u64 {
+    // (Taken whatever the marker: a value given for this call is no
+    // other call's.)
+    let bytes = BESIDE.with(|b| std::mem::take(&mut *b.borrow_mut()));
+    let marker = text(marker, marker_len);
+    request(
+        text(app, app_len),
+        text(method, method_len),
+        text(json, json_len),
+        now,
+        false,
+        (!marker.is_empty()).then_some((marker, bytes)),
+        Under::Ticket(ticket),
     )
 }
 
@@ -897,11 +1041,23 @@ pub unsafe extern "C" fn cancel(app: *const u8, app_len: usize, request: u64, no
     let app = text(app, app_len);
     with(|state| {
         state.broker.set_now(now);
-        if !state.live.stop(&mut state.broker, &app, request) && !state.live.has(request) {
+        // (What was said of a request when it was entered is forgotten
+        // only for a request of this view's own: another app's request
+        // is not over because this view names its number.)
+        let stopped = state.live.stop(&mut state.broker, &app, request);
+        let own = stopped
+            || state
+                .calls
+                .get(&request)
+                .is_some_and(|(owner, _)| *owner == app);
+        if !stopped && !state.live.has(request) {
             state.broker.cancel_as(&view_address(&app), request);
             state.calls.remove(&request);
             state.beside.remove(&request);
             state.broker.forget_shown(request);
+        }
+        if own {
+            state.broker.forget_only_reads(request);
         }
         state.settle(now, Outcome::default())
     })
@@ -919,20 +1075,83 @@ pub unsafe extern "C" fn live(
 ) -> u64 {
     let app = text(app, app_len);
     let query = std::slice::from_raw_parts(query, query_len);
+    live_query(app, query, Under::Nothing, now)
+}
+
+/// `live`, FOR A QUERY THAT ONLY READS: with the host's word, as
+/// `call_reads` is. The mark holds for as long as the query is open.
+#[no_mangle]
+pub unsafe extern "C" fn live_reads(
+    app: *const u8,
+    app_len: usize,
+    query: *const u8,
+    query_len: usize,
+    now: u64,
+) -> u64 {
+    let app = text(app, app_len);
+    let query = std::slice::from_raw_parts(query, query_len);
+    live_query(app, query, Under::Reads, now)
+}
+
+/// `live`, in THE CALL THAT SHOWS ONE STORED ACTION: under a `ticket`, as
+/// `call_ticket` is.
+#[no_mangle]
+pub unsafe extern "C" fn live_ticket(
+    app: *const u8,
+    app_len: usize,
+    query: *const u8,
+    query_len: usize,
+    ticket: u64,
+    now: u64,
+) -> u64 {
+    let app = text(app, app_len);
+    let query = std::slice::from_raw_parts(query, query_len);
+    live_query(app, query, Under::Ticket(ticket), now)
+}
+
+/// What a view's request is entered under.
+#[derive(Clone, Copy)]
+enum Under {
+    /// Nothing: the view's own call, as ever.
+    Nothing,
+    /// The host's word that it only reads (`call_reads`, `live_reads`).
+    Reads,
+    /// The ticket of the stored action it shows (`call_ticket`,
+    /// `live_ticket`).
+    Ticket(u64),
+}
+
+/// A live query of the view of `app`, entered under `under`.
+fn live_query(app: String, query: &[u8], under: Under, now: u64) -> u64 {
     with(|state| {
         state.broker.set_now(now);
-        match state.live.open(&mut state.broker, &app, query) {
+        let opened = match under {
+            Under::Nothing | Under::Reads => state.live.open(&mut state.broker, &app, query),
+            Under::Ticket(ticket) => {
+                state
+                    .live
+                    .open_for_ticket(&mut state.broker, &app, query, ticket)
+            }
+        };
+        match opened {
             Err(error) => give(&Outcome {
                 error: Some(error),
                 ..Outcome::default()
             }),
-            Ok(request) => state.settle(
-                now,
-                Outcome {
-                    request,
-                    ..Outcome::default()
-                },
-            ),
+            Ok(request) => {
+                // (Before anything is carried: what a module sends is
+                // carried in `settle`.)
+                if matches!(under, Under::Reads) {
+                    state.broker.only_reads_for(request, OnlyReads::Dock);
+                }
+                state.settle(
+                    now,
+                    Outcome {
+                        request,
+                        ..Outcome::default()
+                    },
+                )
+            }
         }
     })
 }
@@ -965,6 +1184,7 @@ pub unsafe extern "C" fn call_shown(
         now,
         true,
         None,
+        Under::Nothing,
     )
 }
 
@@ -988,7 +1208,8 @@ pub unsafe extern "C" fn presentation_undecided(
 }
 
 /// `beside`: the call's byte values came beside its JSON (what marks them,
-/// and they), and its reply's go back so.
+/// and they), and its reply's go back so. `under`: what the request is
+/// entered under (`call_reads`, `call_ticket`).
 fn request(
     app: String,
     method: String,
@@ -996,6 +1217,7 @@ fn request(
     now: u64,
     shown: bool,
     beside: Option<(String, Vec<Vec<u8>>)>,
+    under: Under,
 ) -> u64 {
     if !crate::broker::valid_app(&app) {
         return give(&Outcome {
@@ -1021,9 +1243,20 @@ fn request(
             Ok(body) => {
                 state.broker.set_now(now);
                 // As the app's own view: it reaches its own app's plugin only.
-                let request = state
-                    .broker
-                    .request_as(&view_address(&app), &app, &method, body);
+                let view = view_address(&app);
+                let request = match under {
+                    Under::Nothing | Under::Reads => {
+                        state.broker.request_as(&view, &app, &method, body)
+                    }
+                    Under::Ticket(ticket) => state
+                        .broker
+                        .request_as_for_ticket(&view, &app, &method, body, ticket),
+                };
+                // (Before anything is carried: what a module sends is
+                // carried in `settle`.)
+                if matches!(under, Under::Reads) {
+                    state.broker.only_reads_for(request, OnlyReads::Dock);
+                }
                 if shown {
                     state.broker.show_others_for(request);
                 }
@@ -1074,7 +1307,7 @@ pub unsafe extern "C" fn host_reply(
                 },
             );
         }
-        if method != psibase_client_plugin::envelope::NEXT || asked == SUBMIT {
+        if method != psibase_client_plugin::envelope::NEXT || asked == SUBMIT || asked == SHOW {
             state.host_calls.remove(&id);
         }
         // The host's answer to `present` (of a chain the app's own view
@@ -1109,6 +1342,21 @@ pub unsafe extern "C" fn host_reply(
                 now,
                 Outcome {
                     error: Some(SUBMIT_BY_APPLIED.to_string()),
+                    ..Outcome::default()
+                },
+            );
+        }
+        if asked == SHOW {
+            // NOR IS A SHOW ANSWERED HERE (`show_taken`): where it was
+            // taken is a number of the host's, and no JSON is read as
+            // one. The broker's own rule refuses the answer and fails the
+            // plugin that asked (`Broker::host_reply`); no ticket of the
+            // show opens, and the host is told.
+            state.broker.host_reply(id, &method, Vec::new());
+            return state.settle(
+                now,
+                Outcome {
+                    error: Some(SHOW_BY_TAKEN.to_string()),
                     ..Outcome::default()
                 },
             );
@@ -1163,6 +1411,35 @@ pub unsafe extern "C" fn host_applied(
                 ..Outcome::default()
             },
         )
+    })
+}
+
+/// THE ANSWER TO A SHOW: the host call `show` numbered `id` was taken at
+/// `place`, the host's own number for where its stored actions are shown
+/// (a page). What is done with it is the broker's (`Broker::show_taken`):
+/// what that place held ends, the show's tickets are open there, and only
+/// then is the plugin that asked answered. An `id` that is no open show is
+/// nothing: a call of another kind stays open for its own answer.
+#[no_mangle]
+pub extern "C" fn show_taken(id: u64, place: u64, now: u64) -> u64 {
+    with(|state| {
+        state.broker.set_now(now);
+        if state.host_calls.get(&id).is_some_and(|asked| asked == SHOW) {
+            state.host_calls.remove(&id);
+            state.broker.show_taken(id, place);
+        }
+        state.settle(now, Outcome::default())
+    })
+}
+
+/// The place shows were taken at is gone (its page closed): the tickets
+/// of what it held end (`Broker::place_gone`).
+#[no_mangle]
+pub extern "C" fn place_gone(place: u64, now: u64) -> u64 {
+    with(|state| {
+        state.broker.set_now(now);
+        state.broker.place_gone(place);
+        state.settle(now, Outcome::default())
     })
 }
 

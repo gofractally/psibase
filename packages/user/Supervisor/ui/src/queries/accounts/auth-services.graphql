@@ -1,0 +1,13 @@
+# The auth service of each of several names, in the order asked; the place of a name that is no account's holds
+# nothing. It is what the sign-in pages ask to learn whether a name is an account at all, whatever controls it
+# (src/sign-in/device.ts, `accountsExist`). Prepared when the page is built against the schema the accounts service
+# publishes, packages/system/Accounts/schema.bin, and asked at that service's POST /pql.
+#
+# THE TEXT IS THE `prepared.query` OF packages/system/Accounts/test/vectors/accounts-pql.json: the request and the
+# answer of that file are this query's (src/sign-in/account-exists.test.ts), so a member added or removed here is
+# one that file no longer holds this reader to.
+query ($accountNames: [String!]!) {
+    getAccounts(accountNames: $accountNames) {
+        authService
+    }
+}
