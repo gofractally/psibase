@@ -710,8 +710,6 @@ const connect = (): ClientPlugin => {
                     throw new Error("the supervisor's frame is gone");
                 // The legacy frame is not asked for `session`: a page
                 // that has it asks it directly.
-                // It is asked for `network-name`: the host behind it
-                // answers any page that opened a channel.
                 // It is asked for `live`, as for a call: the host behind
                 // it is the same one.
                 // It is asked for `accounts`: it is the same host's frame

@@ -265,9 +265,6 @@ timed("at its own address, a page that uses only its client plugin makes the hos
     assert.deepEqual([requests(p.made[0].posted), p.supervisor.preloads], [[["open", SUPERVISOR]], 0], "the channel is opened to it once it said it is ready, and the older supervisor is not asked for");
 });
 
-// ---------------------------------------------------------------------
-// THE NETWORK'S NAME, FOR A PAGE THAT ALSO USES THE OLDER SUPERVISOR: asked of the older frame, whose host answers it.
-
 const { CLIENT_PLUGIN_MESSAGE } = await import("../src/messaging/client-plugin.ts");
 
 timed("at its own address, a page that also uses the older supervisor asks the older frame for the network's name, and is given what it answers", async () => {
@@ -275,12 +272,9 @@ timed("at its own address, a page that also uses the older supervisor asks the o
     const plugin = p.clientPlugin();
     const named = plugin.networkName().then((value) => value, (error) => `${error.source}/${error.code}: ${error.message}`);
     await settle();
-    // FAULT (`network-name` not among what the older frame is asked): the frame is posted the `open` alone, and the
-    // page is told at once that the name is not answered there.
     assert.deepEqual(requests(p.supervisor.frame.posted), [["open", SUPERVISOR], ["network-name", SUPERVISOR]], "the older frame is asked, at the supervisor's origin, on the channel the page opened");
     const asked = p.supervisor.frame.posted.map(([m]) => m).find((m) => m.action === "network-name");
     globalThis.window.fire("message", { origin: SUPERVISOR, source: p.supervisor.frame.contentWindow, data: { type: CLIENT_PLUGIN_MESSAGE, channel: asked.channel, payload: { kind: "network-name", id: asked.id, ok: true, name: "Open Network", block: 7 } } });
     assert.deepEqual(await named, { name: "Open Network", block: 7 }, "what the frame answered is what the page is given");
-    // (The control: `session` is still not asked of that frame. The page is told so, and asks the older supervisor.)
     assert.deepEqual([await plugin.session(), requests(p.supervisor.frame.posted).length, frames(p)], [{ unavailable: true }, 2, []], "`session` is not asked of it, and no frame is made");
 });
