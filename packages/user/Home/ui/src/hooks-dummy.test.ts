@@ -18,6 +18,7 @@ const WATCHED: [Watched, (hooks: HomeHooks & BackgroundHooks) => Watch<unknown>]
     ["app", (h) => h.app("chat")],
     ["settingsFile", (h) => h.settingsFile],
     ["provider", (h) => h.provider("dave4")],
+    ["authServices", (h) => h.authServices(["bakery5", "nosuch1"])],
     ["backgroundList", (h) => h.backgroundList],
     ["signedList", (h) => h.signedList],
 ];
@@ -39,6 +40,8 @@ describe("the dummy's sample: one person's dock", () => {
         expect(got(hooks.app("nosuch1"))[0].data).toBeNull();
         expect(got(hooks.settingsFile)[0].data).toBeNull();
         expect([got(hooks.provider("dave4"))[0].data, got(hooks.provider("bob22"))[0].data]).toEqual(["https://other.example", ""]);
+        // (One entry for each name, in the order given; null at the place of a name no account has, a word every object has among them.)
+        expect([got(hooks.authServices(["bakery5", "nosuch1", "alice1", "constructor"]))[0].data, got(hooks.authServices([]))[0].data]).toEqual([["auth-multi", null, "auth-sig", null], []]);
     });
     it("the store's list is the listing by category and by the start of a name, whatever the capitals", () => {
         const { hooks } = hooksDummy();
