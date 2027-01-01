@@ -1157,7 +1157,7 @@ describe.skipIf(!built)("a show of stored actions through the real supervisor.wa
         expect([answers(under), names(under), answers(free), names(free)]).toEqual([[["ok", onlyShows("a_call_written_nowhere")]], [], [], ["a_call_written_nowhere"]]);
     });
 
-    it("THE NUMBER OF A CALL THAT SHOWS, SAID BY ANOTHER APP'S PAGE IN A CANCEL, ends nothing of it and lets go of nothing kept for it: the call is open still, what its plugin's own task does at a later answer of the host is refused in the words of a call that shows, and the page is answered what its plugin said", async () => {
+    it("THE NUMBER OF A CALL THAT SHOWS, SAID BY ANOTHER APP'S PAGE IN A CANCEL, ends nothing of it, and the method its answer is read by is not let go of: the call is open still, what its plugin's own task does at a later answer of the host is refused in the words of a call that shows, and the page is answered what its plugin said", async () => {
         const { broker, now } = await taken();
         // (The board's task asks the host for a pause first, so the call is open while the other page speaks.)
         const asked = broker.callTicket("board", "tries_apart", JSON.stringify({ call: "tx_open", after: "sleep" }), undefined, 1n, now);
@@ -1165,6 +1165,51 @@ describe.skipIf(!built)("a show of stored actions through the real supervisor.wa
         const anothers = broker.cancel("shop", asked.request, now);
         const woke = pause && broker.hostReply(pause.id, "ok", "null", now);
         expect([answers(asked), [anothers.error, answers(anothers, asked.request)], woke && answers(woke, asked.request)]).toEqual([[], [null, []], [["ok", onlyShows("tx_open")]]]);
+    });
+
+    it("THAT A CALL CAME WITH BYTE VALUES BESIDE ITS JSON IS NOT LET GO OF EITHER when another app's page says the call's number in a cancel: its answer comes with what goes beside it still; the same call made with nothing beside its JSON is answered with nothing beside", async () => {
+        /**
+         * A call that shows, open while its plugin's task waits for a pause, and the shop's page says its number in a
+         * cancel meanwhile. `beside`: the call is made as one with byte values (none is given: a call's answer says by
+         * what goes beside it whether it is still kept as one made so). The answer's method and whether something
+         * goes beside it.
+         */
+        const ran = async (beside?: { marker: string; bytes: Uint8Array[] }) => {
+            const { broker, now } = await taken();
+            const asked = broker.callTicket("board", "tries_apart", JSON.stringify({ call: "tx_open", after: "sleep" }), beside, 1n, now);
+            const pause = asked.hostCalls.find((call) => call.method === "sleep");
+            broker.cancel("shop", asked.request, now);
+            const woke = pause && broker.hostReply(pause.id, "ok", "null", now);
+            const reply = woke?.outside.find((o) => o.inReplyTo === asked.request);
+            return [asked.error, reply?.method, reply && JSON.parse(reply.json), reply?.beside?.bytes];
+        };
+        expect([await ran({ marker: "0123456789ABCDEF0123456789ABCDEF", bytes: [] }), await ran()]).toEqual([
+            [null, "ok", onlyShows("tx_open"), []],
+            [null, "ok", onlyShows("tx_open"), undefined],
+        ]);
+    });
+
+    it("WHETHER ANOTHER APP'S VIEW MAY BE SHOWN FOR A CALL IS NOT LET GO OF EITHER when another app's page says the call's number in a cancel: the shop's plugin, asked by the board's on the way, asks for its view once the cancel was said, and the host is handed it as a call to answer, with the page's call held; where nothing was said of views with the page's call, the host is handed it as a word with no answer to give and the shop's plugin is told at once", async () => {
+        /**
+         * The board's page has the board's plugin ask the shop's (its `asks`), which asks the host for a pause and
+         * then for its own view (`presents_late`); the shop's page says the call's number in a cancel before the pause
+         * is answered. `shown`: the host says with the page's call that another app's view can be shown for it. For
+         * each `present` this host is handed then, whether it has no answer to give; and what the page is answered.
+         */
+        const ran = async (shown: boolean) => {
+            const broker = await started();
+            const now = Date.now();
+            const args = JSON.stringify({ app: "shop", request: "r1" });
+            const asked = shown ? broker.callShown("board", "asks", args, now) : broker.call("board", "asks", args, now);
+            const pause = asked.hostCalls.find((call) => call.method === "sleep");
+            broker.cancel("shop", asked.request, now);
+            const woke = pause && broker.hostReply(pause.id, "ok", "null", now);
+            return [asked.error, woke?.hostCalls.filter((call) => call.method === "present").map((call) => call.notification), woke && answers(woke, asked.request)];
+        };
+        expect([await ran(true), await ran(false)]).toEqual([
+            [null, [false], []],
+            [null, [true], [["ok", "host: shop's view is not shown while the user is in board: the request waits in shop, and the caller is told so with its id"]]],
+        ]);
     });
 
     it("the call that shows carries byte values beside its JSON as a call with byte values does: the bytes given come back turned, as bytes", async () => {
@@ -1581,7 +1626,7 @@ describe.skipIf(!built)("a show of stored actions at this host, through the real
         h.host.end();
     });
 
-    it("A SHOW IS TAKEN FOR A CALL AND NOT FOR A LIVE QUERY: the plugin that makes the host call `show` while it evaluates a live query of a page the dock carries is refused by the broker in words, before anything of the show is read; the same host call made in a call of that page is read, and refused for what it holds; this host is handed no show", async () => {
+    it("A SHOW MADE WHILE A LIVE QUERY IS EVALUATED IS REFUSED BEFORE ANYTHING OF IT IS READ, AND THE SAME ONE MADE IN A CALL IS READ: the plugin that makes the host call `show` while it evaluates a live query of a page the dock carries is refused by the broker in words; the same host call made in a call of that page passes that check and is read, and is refused for what it holds (no bytes, which read as no show), so no show is taken here; this host is handed no show", async () => {
         const h = await hosted();
         const page = await h.attached({ shell: "home", page: true });
         // (The board's live query that begins `try `: answered what the host call the rest names was told, then the board's text. Its `tries`: the same host call, with nothing in it, in a call.)

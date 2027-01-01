@@ -242,6 +242,16 @@ interface! {
         /// `write_file`, `finish_file`: `answered`, or the words it is
         /// refused in.
         fn files() -> Vec<String>;
+        // ---- another app's plugin asked, and its view asked for ----
+        /// Asks the plugin of the app `app` for its `presents_late` with
+        /// `request`, and says what that plugin answered; or the words
+        /// the call failed in.
+        fn asks(app: String, request: String) -> String;
+        /// Asks the host for a pause (`host::sleep`) and, at the host's
+        /// answer to it, has its own app's view presented for `request`
+        /// on the route `/approve` (`host::present`): `answered`, or the
+        /// words it is refused in.
+        fn presents_late(request: String) -> String;
     }
 }
 
@@ -627,6 +637,18 @@ impl ApiHandler for Board {
             told(host::write_file(1, 0, vec![1]).await),
             told(host::finish_file(1).await),
         ])
+    }
+    async fn asks(&self, app: String, request: String) -> Result<String> {
+        let plugin = api::Proxy(pcp::Remote::to(app));
+        Ok(match plugin.presents_late(request).await {
+            Ok(said) => said,
+            Err(failed) => failed.to_string(),
+        })
+    }
+    async fn presents_late(&self, request: String) -> Result<String> {
+        // (What the pause came to is not the point: the call after it is.)
+        let _ = host::sleep(1).await;
+        Ok(told(host::present("/approve", request).await))
     }
 }
 

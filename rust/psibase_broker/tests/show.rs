@@ -537,7 +537,8 @@ fn a_show_is_taken_only_from_a_plugin_that_serves_a_call_its_own_page_made() {
 /// AND FOR A CALL, NOT FOR A LIVE QUERY. `board`'s own page opens a live
 /// query on its plugin, and the plugin, serving the query, makes a show:
 /// it is refused in the same words and no host is handed it. The same
-/// plugin, serving a call of the same page, makes the same show: taken.
+/// plugin, serving a call of the same page, makes the same show: the
+/// host is handed it.
 #[test]
 fn a_show_made_while_a_live_query_of_the_apps_own_page_is_served_is_refused() {
     const WORDS: &str = "host: show: stored actions are shown for a call the app's own page made";
@@ -897,12 +898,14 @@ fn a_show_that_was_taken_is_answered_with_no_bytes() {
 }
 
 /// THE BROKER SAYS WHETHER A TAKING STOOD. It stood where the show was
-/// handed out and is not answered: its tickets are open at the place. It
-/// did not, and nothing changes, for a show that was taken before, for a
-/// host call that is no show (which stays open for its own answer), for a
-/// number that is no open host call, and for a show whose call is over
-/// because its plugin let go of it. A host that tells somebody of a show
-/// has this to go by.
+/// handed out and is not answered: its one ticket is open then. It did
+/// not, and as many tickets are open as before, for a show that was taken
+/// before (said now of another place), for a host call that is no show
+/// (which stays open for its own answer), for a number that is no open
+/// host call, and for a show whose call is over because its plugin let go
+/// of it. (What is looked at here is how many tickets are open, not the
+/// place each is open at.) A host that tells somebody of a show has this
+/// to go by.
 #[test]
 fn the_broker_says_whether_the_taking_of_a_show_stood() {
     let list = [of(account!("tokens"))];
