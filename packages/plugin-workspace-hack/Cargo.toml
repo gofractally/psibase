@@ -30,7 +30,6 @@ futures-channel = { version = "0.3", default-features = false, features = ["sink
 futures-sink = { version = "0.3", default-features = false, features = ["std"] }
 futures-util = { version = "0.3", default-features = false, features = ["async-await-macro", "channel", "io", "sink"] }
 generic-array = { version = "0.14", default-features = false, features = ["more_lengths", "zeroize"] }
-getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
 getrandom-6f8ce4dd05d13bba = { package = "getrandom", version = "0.2", default-features = false, features = ["js", "std"] }
 hmac = { version = "0.12", default-features = false, features = ["reset"] }
 indexmap = { version = "2", features = ["serde"] }
@@ -70,6 +69,7 @@ syn-f595c2ba2a3f28df = { package = "syn", version = "2", features = ["extra-trai
 bitflags = { version = "2", default-features = false, features = ["std"] }
 futures-channel = { version = "0.3" }
 futures-sink = { version = "0.3" }
+getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
 libc = { version = "0.2" }
 once_cell = { version = "1" }
 smallvec = { version = "1", default-features = false, features = ["const_new"] }
@@ -88,6 +88,7 @@ smallvec = { version = "1", default-features = false, features = ["const_new"] }
 bitflags = { version = "2", default-features = false, features = ["std"] }
 futures-channel = { version = "0.3" }
 futures-sink = { version = "0.3" }
+getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
 libc = { version = "0.2" }
 once_cell = { version = "1" }
 smallvec = { version = "1", default-features = false, features = ["const_new"] }
@@ -104,6 +105,7 @@ smallvec = { version = "1", default-features = false, features = ["const_new"] }
 
 [target.wasm32-wasip1.dependencies]
 bitflags = { version = "2", default-features = false, features = ["std"] }
+getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
 once_cell = { version = "1", default-features = false, features = ["std"] }
 
 [target.wasm32-wasip1.build-dependencies]
@@ -115,6 +117,7 @@ once_cell = { version = "1", default-features = false, features = ["std"] }
 bitflags = { version = "2", default-features = false, features = ["std"] }
 futures-channel = { version = "0.3" }
 futures-sink = { version = "0.3" }
+getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
 libc = { version = "0.2", features = ["extra_traits"] }
 once_cell = { version = "1" }
 smallvec = { version = "1", default-features = false, features = ["const_new"] }

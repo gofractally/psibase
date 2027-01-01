@@ -152,7 +152,6 @@ exclude = [
     "Kdf/plugin",
     "KvTests/plugin",
     "Sites/plugin",
-    "Packages/plugin",
     "Permissions/plugin",
 ]
 

@@ -1035,7 +1035,6 @@ add_rs_component_workspace(packages/:Plugins
     kvtests
     setcode
     clientdata
-    packages
     permissions
     sites
     host-accounts
@@ -2295,11 +2294,10 @@ psibase_package(
         WASM ${CMAKE_CURRENT_BINARY_DIR}/Packages.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/Packages-schema.json
         SERVER packages+1
-        SITE ${Plugins_OUTPUT_FILE_packages} /plugin.wasm
     SERVICE packages+1
         WASM ${CMAKE_CURRENT_BINARY_DIR}/RPackages.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/RPackages-schema.json
-    DEPENDS wasm ${Plugins_DEP}
+    DEPENDS wasm
     PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "SetCode(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "StagedTx(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "Nop(^${PSIBASE_VERSION}.0)"
 )
 
@@ -2647,7 +2645,6 @@ psibase_package(
         #   packages/system/Accounts/plugin/accounts/src/interfaces/admin.rs:94
         #   packages/system/Transact/plugin/transact/src/lib.rs:300
         #   packages/user/Branding/plugin/src/lib.rs:38
-        #   packages/user/Packages/plugin/src/lib.rs:211
         config
         # The dock. Let through by the plugins at
         #   packages/system/AuthDelegate/plugin/src/logic.rs:25

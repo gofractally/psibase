@@ -916,7 +916,7 @@ describe("a hash of 32 bytes, by the schema: its 64 hex digits, as the shared ve
 
     it("the file has its values and its texts that are no value", () => {
         expect(file.values.length).toBeGreaterThanOrEqual(9);
-        expect(file.refused.length).toBeGreaterThanOrEqual(22);
+        expect(file.refused.length).toBeGreaterThanOrEqual(35);
         for (const { name, bytes } of file.values) expect(bytes.length, name).toBe(32);
         expect(file.values.some(({ reads }) => reads.length > 0)).toBe(true);
     });
