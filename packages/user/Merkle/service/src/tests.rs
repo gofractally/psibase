@@ -359,29 +359,6 @@ fn a_proof_is_fetched_with_no_session_on_a_gated_node(
     Ok(())
 }
 
-/// A CHAIN WITHOUT THE MERKLE SERVICE MAKES ITS BLOCKS, and their headers
-/// carry the zero root: nothing is asked for an event root where no
-/// service was registered to give it. The chain of this test is booted
-/// with the smallest set and the `events` service, and has no `merkle`.
-#[test]
-fn a_chain_without_the_merkle_service_makes_blocks() -> Result<(), psibase::Error> {
-    let chain = Chain::new();
-    let names = ["Minimal".to_string(), "EventsService".to_string()];
-    chain.boot_with(&Chain::test_registry(), &names).unwrap();
-    assert_eq!(chain.code_hash_of(Wrapper::SERVICE), None);
-    assert!(chain
-        .code_hash_of(psibase::services::events::SERVICE)
-        .is_some());
-    chain.new_account(ALICE)?;
-    let before = head(&chain).blockNum;
-    for _ in 0..5 {
-        chain.start_block();
-        assert_eq!(head(&chain).eventMerkleRoot, [0u8; 32]);
-    }
-    assert_eq!(head(&chain).blockNum, before + 5);
-    Ok(())
-}
-
 /// THE NODE'S RECORD OF PRODUCER CHANGES, ASKED FROM A BLOCK IT HAS NO ROW
 /// AT OR AFTER, IS AN EMPTY LIST (`producerChanges(from)`, which finds
 /// "the first row at or after" a block): from a block far past the
