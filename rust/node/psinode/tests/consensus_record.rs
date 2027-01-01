@@ -774,7 +774,7 @@ fn bft_a_leader_whose_database_lost_its_block_does_not_lead_the_view_again() {
             // putting a record there behind its back)
             let mut store = peek(&script.record_file());
             let confirmed = if lost {
-                (1, 3, [7u8; 32])
+                (1, 3, [7u8; 32].into())
             } else {
                 (0, 2, root)
             };
@@ -1515,7 +1515,7 @@ fn send_view_change(script: &mut Script, msg: &ViewChangeMessage) {
 
 fn other_key() -> Claim {
     Claim {
-        verifier: [0x5c; 32],
+        verifier: [0x5c; 32].into(),
         rawData: vec![1, 2, 3],
     }
 }

@@ -154,7 +154,7 @@ fn checked_and_fixed_provers() {
         error,
         format!(
             r#"No key found for {{"verifier":"{}","rawData":"{}"}}"#,
-            upper_hex(&stranger.verifier),
+            upper_hex(&stranger.verifier[..]),
             upper_hex(&stranger.rawData)
         )
     );

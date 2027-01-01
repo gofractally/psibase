@@ -14,7 +14,7 @@ namespace psibase
    namespace
    {
       constexpr std::size_t keySize     = std::tuple_size<NativeAotCache::Key>::value;
-      constexpr std::size_t digestSize  = std::tuple_size<Checksum256>::value;
+      constexpr std::size_t digestSize  = Checksum256::size();
       constexpr std::size_t trailerSize = keySize + digestSize;
 
       // Whether `record` is exactly what store() wrote under `key`.

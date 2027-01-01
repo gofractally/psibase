@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 
 /// The rule, written out.
 mod definition {
-    use psibase::sha256;
+    use psibase::{sha256, Checksum256};
 
     // A place and a number of leaves are 32-bit numbers. The rule is
     // written here with `usize`, which holds them and every sum and
@@ -37,34 +37,34 @@ mod definition {
     }
 
     /// `SHA-256( 00 ‖ id of the transaction ‖ SHA-256( list(S) ) )`
-    pub fn transaction_leaf(transaction: &[u8], subjective: &[Vec<u8>]) -> [u8; 32] {
+    pub fn transaction_leaf(transaction: &[u8], subjective: &[Vec<u8>]) -> Checksum256 {
         let mut bytes = vec![0x00];
-        bytes.extend_from_slice(&sha256(transaction));
-        bytes.extend_from_slice(&sha256(&list(subjective)));
+        bytes.extend_from_slice(&sha256(transaction)[..]);
+        bytes.extend_from_slice(&sha256(&list(subjective))[..]);
         sha256(&bytes)
     }
 
     /// `SHA-256( 02 ‖ F )`
-    pub fn failed_events_leaf(record: &[u8]) -> [u8; 32] {
+    pub fn failed_events_leaf(record: &[u8]) -> Checksum256 {
         sha256(&[&[0x02][..], record].concat())
     }
 
     /// `SHA-256( 03 ‖ P )`
-    pub fn delta_commits_leaf(packed: &[u8]) -> [u8; 32] {
+    pub fn delta_commits_leaf(packed: &[u8]) -> Checksum256 {
         sha256(&[&[0x03][..], packed].concat())
     }
 
     /// The first 16 bytes of
     /// `SHA-256( 01 ‖ previous ‖ le32(level) ‖ le32(index) ‖ left ‖ right )`
     pub fn node(
-        previous: &[u8; 32],
+        previous: &Checksum256,
         level: usize,
         index: usize,
         left: &[u8],
         right: &[u8],
     ) -> Vec<u8> {
         let mut bytes = vec![0x01];
-        bytes.extend_from_slice(previous);
+        bytes.extend_from_slice(&previous[..]);
         bytes.extend_from_slice(&le32(level));
         bytes.extend_from_slice(&le32(index));
         bytes.extend_from_slice(left);
@@ -99,8 +99,8 @@ mod definition {
     /// `[a+k, b)`, with `level = log2(k) + 1` and `index = a / 2^level`.
     /// Every node made is put in `nodes`.
     pub fn tree_and_nodes(
-        previous: &[u8; 32],
-        leaves: &[[u8; 32]],
+        previous: &Checksum256,
+        leaves: &[Checksum256],
         a: usize,
         b: usize,
         nodes: &mut Vec<Node>,
@@ -126,13 +126,13 @@ mod definition {
         value
     }
 
-    pub fn tree(previous: &[u8; 32], leaves: &[[u8; 32]], a: usize, b: usize) -> Vec<u8> {
+    pub fn tree(previous: &Checksum256, leaves: &[Checksum256], a: usize, b: usize) -> Vec<u8> {
         tree_and_nodes(previous, leaves, a, b, &mut Vec::new())
     }
 
     /// The nodes of the tree over all the leaves, bottom up: by level,
     /// and by index within a level.
-    pub fn nodes(previous: &[u8; 32], leaves: &[[u8; 32]]) -> Vec<Node> {
+    pub fn nodes(previous: &Checksum256, leaves: &[Checksum256]) -> Vec<Node> {
         let mut nodes = Vec::new();
         if !leaves.is_empty() {
             tree_and_nodes(previous, leaves, 0, leaves.len(), &mut nodes);
@@ -178,8 +178,8 @@ mod definition {
     /// other side of each node between the leaf and the top, from the
     /// leaf up.
     pub fn path(
-        previous: &[u8; 32],
-        leaves: &[[u8; 32]],
+        previous: &Checksum256,
+        leaves: &[Checksum256],
         a: usize,
         b: usize,
         place: usize,
@@ -204,8 +204,8 @@ mod definition {
     /// or the path has another number of hashes than the form, or one of
     /// another length.
     pub fn fold(
-        previous: &[u8; 32],
-        leaf: &[u8; 32],
+        previous: &Checksum256,
+        leaf: &Checksum256,
         place: usize,
         number: usize,
         path: &[Vec<u8>],
@@ -233,7 +233,7 @@ mod definition {
 
     /// `executionRoot`: no bytes for no leaf, the leaf for one, else the
     /// top node.
-    pub fn root(previous: &[u8; 32], leaves: &[[u8; 32]]) -> Vec<u8> {
+    pub fn root(previous: &Checksum256, leaves: &[Checksum256]) -> Vec<u8> {
         if leaves.is_empty() {
             Vec::new()
         } else {
@@ -242,7 +242,7 @@ mod definition {
     }
 
     /// `SHA-256( executionRoot ‖ proofHash )`
-    pub fn trx_hash(root: &[u8], proof_hash: &[u8; 32]) -> [u8; 32] {
+    pub fn trx_hash(root: &[u8], proof_hash: &Checksum256) -> Checksum256 {
         sha256(&[root, &proof_hash[..]].concat())
     }
 }
@@ -270,7 +270,7 @@ fn transaction(n: usize) -> Vec<u8> {
         }],
         claims: vec![Claim {
             // (A made-up hash: these bytes name no code that is run.)
-            verifier: [0x5c; 32],
+            verifier: [0x5c; 32].into(),
             rawData: vec![3; 33],
         }],
     })
@@ -319,8 +319,8 @@ fn block(previous: Checksum256, n: usize, failed: bool, commits: bool) -> Block 
 
 /// The leaves of a block's tree, by the definition: its transactions in
 /// order, then the record of failed events, then the commits.
-fn leaves_of(block: &Block) -> Vec<[u8; 32]> {
-    let mut leaves: Vec<[u8; 32]> = block
+fn leaves_of(block: &Block) -> Vec<Checksum256> {
+    let mut leaves: Vec<Checksum256> = block
         .transactions
         .iter()
         .zip(&block.subjectiveData)
@@ -361,7 +361,7 @@ fn bodies() -> impl Iterator<Item = (usize, bool, bool)> {
 fn the_headers_hash_is_over_the_tree_of_the_body() {
     let mut wrong = Vec::new();
     let mut seen = 0;
-    for before in [previous(), [0; 32]] {
+    for before in [previous(), [0; 32].into()] {
         for (n, failed, commits) in bodies() {
             let mut block = block(before, n, failed, commits);
             let expected = trx_hash_by_definition(&block);
@@ -398,7 +398,7 @@ fn the_root_is_nothing_a_leaf_or_a_node() {
     let before = previous();
 
     let none = block(before, 0, false, false);
-    assert_eq!(psibase::trx_hash(&none), Some(sha256(&none.proofHash)));
+    assert_eq!(psibase::trx_hash(&none), Some(sha256(&none.proofHash[..])));
 
     let one = block(before, 1, false, false);
     let leaf = definition::transaction_leaf(&transaction(0), &subjective(0));
@@ -412,10 +412,10 @@ fn the_root_is_nothing_a_leaf_or_a_node() {
     let two = block(before, 2, false, false);
     let other = definition::transaction_leaf(&transaction(1), &subjective(1));
     let mut hashed = vec![0x01];
-    hashed.extend_from_slice(&before);
+    hashed.extend_from_slice(&before[..]);
     hashed.extend_from_slice(&[1, 0, 0, 0, 0, 0, 0, 0]);
-    hashed.extend_from_slice(&leaf);
-    hashed.extend_from_slice(&other);
+    hashed.extend_from_slice(&leaf[..]);
+    hashed.extend_from_slice(&other[..]);
     assert_eq!(hashed.len(), 1 + 32 + 4 + 4 + 64);
     let node = &sha256(&hashed)[..16];
     assert_eq!(
@@ -428,8 +428,8 @@ fn the_root_is_nothing_a_leaf_or_a_node() {
     let with_record = block(before, 1, true, false);
     let record = sha256(&[&[0x02][..], &failed_events()[..]].concat());
     let mut hashed = hashed[..41].to_vec();
-    hashed.extend_from_slice(&leaf);
-    hashed.extend_from_slice(&record);
+    hashed.extend_from_slice(&leaf[..]);
+    hashed.extend_from_slice(&record[..]);
     assert_eq!(
         psibase::trx_hash(&with_record),
         Some(sha256(
@@ -565,11 +565,11 @@ fn the_leaves_that_are_listed_are_the_leaves_under_the_root() {
 // ---------------------------------------------------------------------
 // The tree alone: leaves of no meaning.
 
-fn leaf(n: usize) -> [u8; 32] {
+fn leaf(n: usize) -> Checksum256 {
     sha256(&[&b"a leaf"[..], &(n as u32).to_le_bytes()].concat())
 }
 
-fn leaves(n: usize) -> Vec<[u8; 32]> {
+fn leaves(n: usize) -> Vec<Checksum256> {
     (0..n).map(leaf).collect()
 }
 
@@ -670,7 +670,7 @@ fn the_shape_is_the_one_the_rule_tabulates() {
 /// leaves.
 #[test]
 fn the_growing_tree_is_the_tree_after_every_leaf() {
-    for before in [previous(), [0; 32]] {
+    for before in [previous(), [0; 32].into()] {
         let all = leaves(2500);
         let mut tree = TransactionTree::new(before);
         assert_eq!(tree.root(), None);
@@ -944,7 +944,7 @@ fn a_path_that_is_changed_does_not_fold_to_the_root() {
                     TreeHash::Node(node) => {
                         let mut leaf = [0u8; 32];
                         leaf[..16].copy_from_slice(&node);
-                        TreeHash::Leaf(leaf)
+                        TreeHash::Leaf(leaf.into())
                     }
                     TreeHash::Leaf(leaf) => TreeHash::Node(leaf[..16].try_into().unwrap()),
                 };
@@ -987,7 +987,7 @@ const MOST: usize = u32::MAX as usize;
 /// that no block has, but that a proof can name: fixed bytes, the hash
 /// at step `i` (from 0, from the leaf up) cut to the length the form of
 /// the path gives it.
-fn any_leaf() -> [u8; 32] {
+fn any_leaf() -> Checksum256 {
     sha256(b"psibase transaction tree vector fold leaf")
 }
 fn any_hash(i: usize, length: usize) -> Vec<u8> {
@@ -1029,7 +1029,7 @@ fn a_path_folds_as_the_definition_says_up_to_the_largest_number_of_leaves() {
     assert_eq!(path.iter().map(Vec::len).collect::<Vec<_>>(), [16]);
     assert_eq!(
         fold(HALF, HALF + 1, &path),
-        Some(node(32, 0, &path[0], &leaf))
+        Some(node(32, 0, &path[0], &leaf[..]))
     );
     // Two hashes where that path has one: no root.
     assert_eq!(
@@ -1160,7 +1160,7 @@ fn hexes(items: &[Vec<u8>]) -> Value {
 
 /// The id of transaction `i` of every case of the file: of no
 /// transaction, so that a reader can make the ids of the large case.
-fn vector_id(i: usize) -> [u8; 32] {
+fn vector_id(i: usize) -> Checksum256 {
     sha256(
         &[
             &b"psibase transaction tree vector transaction"[..],
@@ -1181,25 +1181,25 @@ fn vector_subjective(i: usize) -> Vec<Vec<u8>> {
 }
 
 /// What every case of the file has in the place of `proofHash`.
-fn vector_proof_hash() -> [u8; 32] {
+fn vector_proof_hash() -> Checksum256 {
     sha256(b"psibase transaction tree vector proofs")
 }
 
 struct Case {
     name: String,
-    previous: [u8; 32],
+    previous: Checksum256,
     transactions: usize,
     failed: Option<Vec<u8>>,
     commits: Option<Vec<u8>>,
 }
 
 impl Case {
-    fn leaves(&self) -> Vec<[u8; 32]> {
-        let mut leaves: Vec<[u8; 32]> = (0..self.transactions)
+    fn leaves(&self) -> Vec<Checksum256> {
+        let mut leaves: Vec<Checksum256> = (0..self.transactions)
             .map(|i| {
                 let mut bytes = vec![0x00];
-                bytes.extend_from_slice(&vector_id(i));
-                bytes.extend_from_slice(&sha256(&definition::list(&vector_subjective(i))));
+                bytes.extend_from_slice(&vector_id(i)[..]);
+                bytes.extend_from_slice(&sha256(&definition::list(&vector_subjective(i)))[..]);
                 sha256(&bytes)
             })
             .collect();
@@ -1256,7 +1256,7 @@ fn cases() -> Vec<Case> {
     for n in [0, 1, 2, 5] {
         cases.push(Case {
             name: format!("the first block, {}", words(n, false, false)),
-            previous: [0; 32],
+            previous: [0; 32].into(),
             transactions: n,
             failed: None,
             commits: None,
@@ -1422,7 +1422,7 @@ fn made() -> Value {
             let large = case.transactions == LARGE;
             let mut out = serde_json::Map::new();
             out.insert("name".into(), json!(case.name));
-            out.insert("previous".into(), json!(hex(&case.previous)));
+            out.insert("previous".into(), json!(hex(&case.previous[..])));
             out.insert("numberOfTransactions".into(), json!(case.transactions));
             if !large {
                 out.insert(
@@ -1430,10 +1430,10 @@ fn made() -> Value {
                     (0..case.transactions)
                         .map(|i| {
                             json!({
-                                "id": hex(&vector_id(i)),
+                                "id": hex(&vector_id(i)[..]),
                                 "subjectiveData": hexes(&vector_subjective(i)),
                                 "subjectiveDataHash":
-                                    hex(&sha256(&definition::list(&vector_subjective(i)))),
+                                    hex(&sha256(&definition::list(&vector_subjective(i)))[..]),
                             })
                         })
                         .collect(),
@@ -1456,7 +1456,7 @@ fn made() -> Value {
             } else {
                 out.insert(
                     "leaves".into(),
-                    leaves.iter().map(|leaf| json!(hex(leaf))).collect(),
+                    leaves.iter().map(|leaf| json!(hex(&leaf[..]))).collect(),
                 );
                 out.insert(
                     "nodes".into(),
@@ -1476,10 +1476,10 @@ fn made() -> Value {
                 (0..leaves.len()).collect()
             };
             out.insert("executionRoot".into(), json!(hex(&root)));
-            out.insert("proofHash".into(), json!(hex(&vector_proof_hash())));
+            out.insert("proofHash".into(), json!(hex(&vector_proof_hash()[..])));
             out.insert(
                 "trxHash".into(),
-                json!(hex(&definition::trx_hash(&root, &vector_proof_hash()))),
+                json!(hex(&definition::trx_hash(&root, &vector_proof_hash())[..])),
             );
             out.insert(
                 "paths".into(),
@@ -1488,7 +1488,7 @@ fn made() -> Value {
                     .map(|place| {
                         json!({
                             "place": place,
-                            "leaf": hex(&leaves[place]),
+                            "leaf": hex(&leaves[place][..]),
                             "path": hexes(&definition::path(
                                 &case.previous,
                                 &leaves,
@@ -1542,8 +1542,8 @@ fn made() -> Value {
             json!({
                 "what": what,
                 "of": case.name,
-                "previous": hex(&previous),
-                "leaf": hex(&leaf),
+                "previous": hex(&previous[..]),
+                "leaf": hex(&leaf[..]),
                 "place": at,
                 "numberOfLeaves": number,
                 "path": hexes(&path),
@@ -1561,8 +1561,8 @@ fn made() -> Value {
                 json!({
                     "what": what,
                     "of": Value::Null,
-                    "previous": hex(&previous()),
-                    "leaf": hex(&any_leaf()),
+                    "previous": hex(&previous()[..]),
+                    "leaf": hex(&any_leaf()[..]),
                     "place": place,
                     "numberOfLeaves": number,
                     "path": hexes(&path),
@@ -1597,7 +1597,7 @@ fn the_tree_is_as_the_vectors_say() {
         serde_json::from_str(&std::fs::read_to_string(vector_path()).unwrap()).unwrap();
     let text = |v: &Value| v.as_str().unwrap().to_string();
     let bytes = |v: &Value| unhex(v.as_str().unwrap());
-    let hash = |v: &Value| -> [u8; 32] { unhex(v.as_str().unwrap()).try_into().unwrap() };
+    let hash = |v: &Value| -> Checksum256 { unhex(v.as_str().unwrap()).try_into().unwrap() };
     let number = |v: &Value| v.as_u64().unwrap() as usize;
     let list_of = |v: &Value| v.as_array().unwrap().iter().map(&bytes).collect::<Vec<_>>();
 

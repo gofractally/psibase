@@ -57,12 +57,12 @@ impl Chain for OnChain {
         relay::SERVICE.value
     }
     fn hash(&self, bytes: &[u8]) -> [u8; 32] {
-        psibase::sha256(bytes)
+        psibase::sha256(bytes).into()
     }
     fn wrapped(&self, home_chain: &ChainId, home_token: Tid) -> Option<Tid> {
         WrappedTable::with_service(crate::SERVICE)
             .get_index_by_home()
-            .get(&(*home_chain, home_token))
+            .get(&((*home_chain).into(), home_token))
             .map(|row| row.token)
     }
     fn home(&self, local: Tid) -> Option<Wrapped> {
@@ -70,7 +70,7 @@ impl Chain for OnChain {
             .get_index_pk()
             .get(&local)
             .map(|row| Wrapped {
-                home_chain: row.homeChain,
+                home_chain: row.homeChain.into(),
                 home_token: row.homeToken,
                 local,
             })
@@ -79,7 +79,7 @@ impl Chain for OnChain {
         WrappedTable::read_write()
             .put(&WrappedRow {
                 token: w.local,
-                homeChain: w.home_chain,
+                homeChain: w.home_chain.into(),
                 homeToken: w.home_token,
             })
             .unwrap();
@@ -106,17 +106,20 @@ impl Chain for OnChain {
         VaultTable::with_service(crate::SERVICE)
             .get_index_pk()
             .get(&tag)
-            .map(|row| row.chain)
+            .map(|row| row.chain.into())
     }
     fn set_vault_chain(&mut self, tag: u64, chain: &ChainId) {
         VaultTable::read_write()
-            .put(&VaultRow { tag, chain: *chain })
+            .put(&VaultRow {
+                tag,
+                chain: (*chain).into(),
+            })
             .unwrap();
     }
     fn totals(&self, chain: &ChainId, token: Tid) -> Totals {
         TotalsTable::with_service(crate::SERVICE)
             .get_index_pk()
-            .get(&(*chain, token))
+            .get(&((*chain).into(), token))
             .map(|row| totals_of(&row))
             .unwrap_or_default()
     }
@@ -130,7 +133,7 @@ impl Chain for OnChain {
         );
         TotalsTable::read_write()
             .put(&TotalsRow {
-                chain: *chain,
+                chain: (*chain).into(),
                 token,
                 sent: totals.sent.transfers,
                 sentHi: sent.0,
@@ -166,20 +169,20 @@ impl Chain for OnChain {
     fn voided(&self, channel: &ChannelId, seq: u64) -> Option<bridge_core::VoidedRow> {
         VoidedTable::with_service(crate::SERVICE)
             .get_index_pk()
-            .get(&(*channel, seq))
+            .get(&((*channel).into(), seq))
             .map(|row| bridge_core::VoidedRow {
-                chain: row.chain,
-                hash: row.bodyHash,
+                chain: row.chain.into(),
+                hash: row.bodyHash.into(),
                 paid: row.paid,
             })
     }
     fn put_voided(&mut self, channel: &ChannelId, seq: u64, row: &bridge_core::VoidedRow) {
         VoidedTable::read_write()
             .put(&VoidedRow {
-                channel: *channel,
+                channel: (*channel).into(),
                 seq,
-                chain: row.chain,
-                bodyHash: row.hash,
+                chain: row.chain.into(),
+                bodyHash: row.hash.into(),
                 paid: row.paid,
             })
             .unwrap();
@@ -199,7 +202,7 @@ impl Chain for OnChain {
             } => {
                 history.sent(
                     seq,
-                    to_chain,
+                    to_chain.into(),
                     token,
                     amount,
                     n(sender),
@@ -215,17 +218,21 @@ impl Chain for OnChain {
                 receiver,
                 minted,
             } => {
-                history.arrived(from_chain, token, amount, n(receiver), minted);
+                history.arrived(from_chain.into(), token, amount, n(receiver), minted);
             }
             Event::WrappedCreated { wrapped } => {
-                history.wrappedCreated(wrapped.home_chain, wrapped.home_token, wrapped.local);
+                history.wrappedCreated(
+                    wrapped.home_chain.into(),
+                    wrapped.home_token,
+                    wrapped.local,
+                );
             }
             Event::Voided {
                 channel,
                 seq,
                 to_chain,
             } => {
-                history.voided(channel, seq, to_chain);
+                history.voided(channel.into(), seq, to_chain.into());
             }
             Event::Refunded {
                 channel,
@@ -235,20 +242,29 @@ impl Chain for OnChain {
                 amount,
                 sender,
             } => {
-                history.refunded(channel, seq, to_chain, token, amount, n(sender));
+                history.refunded(
+                    channel.into(),
+                    seq,
+                    to_chain.into(),
+                    token,
+                    amount,
+                    n(sender),
+                );
             }
         }
     }
 
     // `relay`.
     fn chain_id(&mut self) -> ChainId {
-        relay::Wrapper::call().chainId()
+        relay::Wrapper::call().chainId().into()
     }
     fn endorsed(&mut self, chain: &ChainId) -> Option<ChannelId> {
-        relay::Wrapper::call().endorsed(*chain)
+        relay::Wrapper::call()
+            .endorsed((*chain).into())
+            .map(Into::into)
     }
     fn listen(&mut self, chain: &ChainId, channel: &ChannelId) -> Result<()> {
-        relay::Wrapper::call().listen(*chain, *channel);
+        relay::Wrapper::call().listen((*chain).into(), (*channel).into());
         Ok(())
     }
     fn relay_accept(&mut self, channel: &ChannelId) -> Option<Received> {
@@ -260,19 +276,24 @@ impl Chain for OnChain {
             .take()
             .expect("only `receive` accepts, and once");
         relay::Wrapper::call()
-            .accept(*channel, checkpoint, events, record)
+            .accept((*channel).into(), checkpoint, events, record)
             .map(|r| Received {
-                from_chain: r.fromChain,
+                from_chain: r.fromChain.into(),
                 from_service: r.fromService.value,
-                body_hash: r.bodyHash,
+                body_hash: r.bodyHash.into(),
             })
     }
     fn relay_send(&mut self, to_chain: &ChainId, body_hash: &[u8; 32], days: u16) -> Result<u64> {
-        Ok(relay::Wrapper::call().send(*to_chain, crate::SERVICE, *body_hash, days))
+        Ok(relay::Wrapper::call().send(
+            (*to_chain).into(),
+            crate::SERVICE,
+            (*body_hash).into(),
+            days,
+        ))
     }
     fn network_name(&mut self, channel: &ChannelId) -> String {
         relay::Wrapper::call()
-            .channel(*channel)
+            .channel((*channel).into())
             .map(|row| row.name)
             .unwrap_or_default()
     }

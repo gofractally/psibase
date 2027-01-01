@@ -305,7 +305,7 @@ impl ExecutionContext {
         // not listed code, which runs on the thread's engines until the
         // step that counts it (5.3, "Which profile").
         let counted = tc.db_mode.get().verify_by_hash();
-        let key = CodeKey::new(code.codeHash, &vm_options, code.vmVersion);
+        let key = CodeKey::new(code.codeHash.into(), &vm_options, code.vmVersion);
         // THE CODE OF A TRANSACTION'S CLAIM RUNS COUNTED, WHOEVER ASKED
         // (doc/consensus/claims-build.md, 4.4): on the engines that count a
         // claim's gas, where a run has the gas it was given and no other.

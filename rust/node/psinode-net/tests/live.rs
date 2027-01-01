@@ -74,7 +74,7 @@ fn runtime() -> tokio::runtime::Runtime {
 fn empty_chain_hello() -> Message {
     Message::Hello(HelloRequest {
         xid: ExtendedBlockId {
-            _id: [0u8; 32],
+            _id: [0u8; 32].into(),
             _num: 1,
         },
         committed: true,
@@ -164,7 +164,7 @@ fn follows_a_cpp_node() {
                                     );
                                 }
                             }
-                            last = Some((header.blockNum, id));
+                            last = Some((header.blockNum, id.into()));
                             blocks += 1;
                             first_block_at.get_or_insert(started.elapsed());
                             writeln!(

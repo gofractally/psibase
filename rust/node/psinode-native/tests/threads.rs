@@ -21,7 +21,7 @@ fn config() -> DatabaseConfig {
 fn block_id(number: u32) -> Checksum256 {
     let mut id = [0u8; 32];
     id[..4].copy_from_slice(&number.to_be_bytes());
-    id
+    id.into()
 }
 fn number(bytes: Option<Vec<u8>>) -> u64 {
     match bytes {

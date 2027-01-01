@@ -1069,7 +1069,7 @@ fn the_rows_of_attesting_on_a_fresh_chain() {
         let rows = Native(state, native);
         let header = &block.block.header;
         let set = |set: &Option<psibase::DeltaSetRef>| match set {
-            Some(set) => serde_json::json!({"through": set.through, "id": hex(&set.id)}),
+            Some(set) => serde_json::json!({"through": set.through, "id": hex(&set.id[..])}),
             None => serde_json::Value::Null,
         };
         let attest_row = rows.get(&psio::to_key(&psibase::delta_attest_key())).unwrap().map(|_| {
@@ -1083,7 +1083,7 @@ fn the_rows_of_attesting_on_a_fresh_chain() {
         let commits: Vec<serde_json::Value> = attest::commits(&rows)
             .unwrap()
             .iter()
-            .map(|c| serde_json::json!({"producer": c.producer.to_string(), "through": c.through, "commit": hex(&c.commit)}))
+            .map(|c| serde_json::json!({"producer": c.producer.to_string(), "through": c.through, "commit": hex(&c.commit[..])}))
             .collect();
         blocks.push(serde_json::json!({
             "block": {
@@ -1165,7 +1165,7 @@ fn held_to_the_reference_vectors(made: &Produced, loaded: &Node, at: usize) {
     // a block a node ran has the same parts and the same reference.
     let of_head: Vec<_> = keys_of(&made.node)
         .into_iter()
-        .filter(|(key, _)| key.len() == 34 && key[1..33] == head)
+        .filter(|(key, _)| key.len() == 34 && key[1..33] == head[..])
         .collect();
 
     // What the layout says, whatever the file says
@@ -1173,7 +1173,7 @@ fn held_to_the_reference_vectors(made: &Produced, loaded: &Node, at: usize) {
     reference.extend_from_slice(&named.size.to_le_bytes());
     let part = |byte: u8| {
         let mut key = vec![0x01];
-        key.extend_from_slice(&head);
+        key.extend_from_slice(&head[..]);
         key.push(byte);
         key
     };
@@ -1226,8 +1226,8 @@ fn held_to_the_reference_vectors(made: &Produced, loaded: &Node, at: usize) {
 
     let text = format!(
         "{{\n  \"definition\": \"doc/consensus/state-deltas.md, sections 6 and 6a; the keys are rust/node/psinode-storage/src/layout.rs\",\n  \"note\": \"bytes are lower-case hex. The fork database is the tree under top root 0 of a node's store. forkDatabase is every key of it, in key order, for a store as a snapshot load of block {head_num} leaves it: a value is bytes, or the word tree where a tree is linked. sameOnANodeThatRanTheBlock is every key of that block's entry on the node that produced the chain (which has entries of other blocks too). The store is not consensus; what the reference says is (section 6a).\",\n  \"head\": \"{}\",\n  \"headDelta\": {{\"id\": \"{}\", \"size\": {}}},\n  \"referenceKey\": \"{}\",\n  \"referenceValue\": \"{}\",\n  \"forkDatabase\": [\n{}\n  ],\n  \"sameOnANodeThatRanTheBlock\": [\n{}\n  ],\n  \"absentAfterASnapshotLoad\": [\n    \"an entry of any other block (keys 01 <another id> <part>)\",\n    \"the state before the head (keys 02 <part>): only a node that produced its head keeps it\",\n    \"part 20 of any entry: reserved, never written\",\n    \"a file of any delta (state-deltas/<block id>.delta): a peer has the bytes\",\n    \"a row of the block log for block {head_num} or any block below it\"\n  ]\n}}\n",
-        hex(&head),
-        hex(&named.id),
+        hex(&head[..]),
+        hex(&named.id[..]),
         named.size,
         hex(&part(0x21)),
         hex(&reference),
@@ -1885,7 +1885,10 @@ fn a_native_row_no_block_could_have_written_is_refused_when_applied() {
     let recent = |slot: u8, block: u32| {
         let mut id = [7u8; 32];
         id[..4].copy_from_slice(&block.to_be_bytes());
-        nt::RecentBlockRow { slot, blockId: id }
+        nt::RecentBlockRow {
+            slot,
+            blockId: id.into(),
+        }
     };
     let row = recent(3, 387);
     assert_eq!(
@@ -2260,7 +2263,7 @@ fn a_code_row_of_no_account_in_a_delta_is_refused() {
         let row = psibase::CodeRow {
             codeNum: AccountNumber::new(account),
             flags: 0,
-            codeHash: [0x11; 32],
+            codeHash: [0x11; 32].into(),
             vmType: 0,
             vmVersion: 1,
         };
@@ -2436,7 +2439,7 @@ fn a_code_entries_row_in_a_delta_is_held_to_its_canonical_form() {
                 .iter()
                 .map(|(kind, byte)| psibase::CodeEntry {
                     kind: *kind,
-                    hash: [*byte; 32],
+                    hash: [*byte; 32].into(),
                 })
                 .collect(),
         })
@@ -2474,7 +2477,7 @@ fn a_code_entries_row_in_a_delta_is_held_to_its_canonical_form() {
                 account: AccountNumber::new(0),
                 entries: vec![psibase::CodeEntry {
                     kind: 1,
-                    hash: [0xab; 32],
+                    hash: [0xab; 32].into(),
                 }],
             }),
             NO_ACCOUNT,
@@ -2486,7 +2489,7 @@ fn a_code_entries_row_in_a_delta_is_held_to_its_canonical_form() {
                 account: AccountNumber::new(255),
                 entries: vec![psibase::CodeEntry {
                     kind: 1,
-                    hash: [0xab; 32],
+                    hash: [0xab; 32].into(),
                 }],
             }),
             NO_ACCOUNT,
@@ -2682,7 +2685,7 @@ fn deployment_commitments_are_checked_before_publishing_deltas_and_sets() {
         );
         if let Some(hash) = row {
             let mut link = vec![0; 9];
-            link.extend_from_slice(&hash);
+            link.extend_from_slice(&hash[..]);
             delta.put(
                 state_delta::NATIVE,
                 &[0, deployments::TABLE as u8, 0],
@@ -2698,7 +2701,11 @@ fn deployment_commitments_are_checked_before_publishing_deltas_and_sets() {
     // A head whose header names a root the state's tree does not have: no
     // root row, or another root.
     for row in [None, Some([8; 32])] {
-        let (bytes, next) = make(Some([7; 32]), Some([7; 32]), row);
+        let (bytes, next) = make(
+            Some([7; 32].into()),
+            Some([7; 32].into()),
+            row.map(Into::into),
+        );
         for err in [
             state_deltas::apply_block_delta(&system, &writer, &bytes, &next, None).err(),
             state_deltas::apply_set(&system, &writer, &[&bytes], 2).err(),
@@ -2716,7 +2723,7 @@ fn deployment_commitments_are_checked_before_publishing_deltas_and_sets() {
     // The header that names the delta has a root here, so that it is the
     // head's own header that is refused.
     for row in [None, Some([9; 32])] {
-        let (bytes, next) = make(None, Some(deployments::empty()), row);
+        let (bytes, next) = make(None, Some(deployments::empty()), row.map(Into::into));
         // (each call is judged before the next is made)
         let refused = |what: &str, err: Option<String>| {
             let message =
@@ -2761,7 +2768,7 @@ fn deployment_commitments_are_checked_before_publishing_deltas_and_sets() {
     .expect("a set named by a header without the root was taken");
     assert!(err.to_string().contains(NO_ROOT), "{err}");
     assert!(state_of(&shared, &shared.get_head()).is_empty());
-    next.deploymentRoot = Some([1; 32]);
+    next.deploymentRoot = Some([1; 32].into());
     state_deltas::apply_block_delta(&system, &writer, &bytes, &next, None).unwrap();
 }
 

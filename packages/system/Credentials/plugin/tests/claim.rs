@@ -59,7 +59,7 @@ fn hash(hex: &str) -> psibase::Checksum256 {
     for (at, byte) in bytes.iter_mut().enumerate() {
         *byte = u8::from_str_radix(&hex[2 * at..2 * at + 2], 16).unwrap();
     }
-    bytes
+    bytes.into()
 }
 
 /// The code `verify-k1` holds in the list of three, and `verify-r1` in the

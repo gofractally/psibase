@@ -117,7 +117,7 @@ fn header_of(name: &str, consensus: bool, code: bool, delta: bool) -> BlockHeade
     let first = name == "neither";
     BlockHeader {
         previous: if first {
-            [0; 32]
+            [0; 32].into()
         } else {
             let mut id = sha256(b"psibase header v2 vector");
             id[..4].copy_from_slice(&6u32.to_be_bytes());
@@ -131,8 +131,8 @@ fn header_of(name: &str, consensus: bool, code: bool, delta: bool) -> BlockHeade
         consensusState: sha256(b"psibase header v2 vector consensus"),
         // (of a block without transactions: no root, and the hash of no
         // proofs; doc/consensus/block-sections.md, section 2)
-        trxHash: sha256(&sha256(b"")),
-        eventMerkleRoot: [0; 32],
+        trxHash: sha256(&sha256(b"")[..]),
+        eventMerkleRoot: [0; 32].into(),
         newConsensus: consensus.then(new_consensus),
         authCode: code.then(auth_code),
         previousDelta: delta.then(previous_delta),
@@ -398,7 +398,7 @@ fn a_header_whose_claim_has_a_longer_fixed_part() -> (Vec<u8>, Vec<u8>) {
     // and a second place stands after the first.
     let claim_in = |fixed: u32, places: &[u32]| {
         let mut claim = fixed.to_le_bytes().to_vec();
-        claim.extend_from_slice(&listed_code());
+        claim.extend_from_slice(&listed_code()[..]);
         for place in places {
             claim.extend_from_slice(&place.to_le_bytes());
         }
@@ -438,7 +438,7 @@ fn deployment_headers() -> Vec<(String, BlockHeader)> {
     .map(|(name, consensus, code, delta, set)| {
         let mut header = header_of(name, consensus, code, delta);
         header.deploymentRoot = Some(if name == "neither" {
-            [0u8; 32]
+            [0u8; 32].into()
         } else {
             deployment_root()
         });
@@ -468,31 +468,31 @@ fn case(name: &str, header: &BlockHeader) -> Value {
         "hasDeltaSet": header.deltaSet.is_some(),
         "hasDeploymentRoot": header.deploymentRoot.is_some(),
         "members": {
-            "previous": hex(&header.previous),
+            "previous": hex(&header.previous[..]),
             "blockNum": header.blockNum,
             "timeSeconds": header.time.ticks(),
             "producer": header.producer.to_string(),
             "term": header.term,
             "commitNum": header.commitNum,
-            "consensusState": hex(&header.consensusState),
-            "trxHash": hex(&header.trxHash),
-            "eventMerkleRoot": hex(&header.eventMerkleRoot),
+            "consensusState": hex(&header.consensusState[..]),
+            "trxHash": hex(&header.trxHash[..]),
+            "eventMerkleRoot": hex(&header.eventMerkleRoot[..]),
             "newConsensus": header.newConsensus.as_ref().map(|c| hex(&psio::to_pssz(c))),
             "authCode": header.authCode.as_ref().map(|codes| codes
                 .iter()
                 .map(|c| json!({"vmType": c.vmType, "vmVersion": c.vmVersion, "code": hex(&c.code)}))
                 .collect::<Vec<_>>()),
-            "previousDelta": header.previousDelta.map(|d| json!({"id": hex(&d.id), "size": d.size})),
-            "deltaSet": header.deltaSet.map(|d| json!({"through": d.through, "id": hex(&d.id)})),
-            "deploymentRoot": header.deploymentRoot.map(|root| hex(&root)),
+            "previousDelta": header.previousDelta.map(|d| json!({"id": hex(&d.id[..]), "size": d.size})),
+            "deltaSet": header.deltaSet.map(|d| json!({"through": d.through, "id": hex(&d.id[..])})),
+            "deploymentRoot": header.deploymentRoot.map(|root| hex(&root[..])),
         },
         "header": hex(&psio::to_pssz(header)),
         "hashed": hex(&hashed),
-        "id": hex(&id),
+        "id": hex(&id[..]),
     });
     // (beside `members`, as the first readers of these cases take it)
     if let Some(root) = header.deploymentRoot {
-        made["deploymentRoot"] = json!(hex(&root));
+        made["deploymentRoot"] = json!(hex(&root[..]));
     }
     made
 }
@@ -555,7 +555,7 @@ fn headers_and_their_ids_are_as_the_vectors_say() {
         let block_num = case["blockNum"].as_u64().unwrap() as u32;
         let mut expected = sha256(&hashed);
         expected[..4].copy_from_slice(&block_num.to_be_bytes());
-        assert_eq!(id, expected, "{name}");
+        assert_eq!(id, expected[..], "{name}");
 
         // The header reads back, and packs to the same bytes.
         let header: BlockHeader = psio::from_pssz(&header_bytes).unwrap();
@@ -609,7 +609,7 @@ fn headers_and_their_ids_are_as_the_vectors_say() {
             let mut other = header.clone();
             other.deploymentRoot = None;
             assert_ne!(block_id(&other).to_vec(), id, "{name}");
-            other.deploymentRoot = Some(sha256(&root));
+            other.deploymentRoot = Some(sha256(&root[..]));
             assert_ne!(block_id(&other).to_vec(), id, "{name}");
         }
 

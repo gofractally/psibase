@@ -263,7 +263,7 @@ fn main() {
                     let chunks: Vec<_> = map
                         .as_ref()
                         .chunks(1 << 20)
-                        .map(|c| (psibase::sha256(c), c.len() as u32))
+                        .map(|c| (psibase::sha256(c).into(), c.len() as u32))
                         .collect();
                     if made_of(&chunks) != entry.made {
                         fail("a delta is not the one the set names");

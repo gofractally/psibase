@@ -116,6 +116,7 @@ const decimalOf = (text: string): { quantity: { value: bigint }; precision: numb
     if (quantity > QUANTITY_MOST) throw new Error(`"${text}" is more than a quantity holds`);
     return { quantity: { value: quantity }, precision: fraction.length };
 };
+const HASH_DIGITS = /^[0-9a-fA-F]{64}$/;
 /** A token name's text: the name where the number is a name's code; else the number, `#<decimal digits>`. */
 const tokenNameText = (number: bigint): string => {
     const text = psio.numberToName(number);
@@ -166,6 +167,15 @@ export const leafTypes: psio.PsszCustomHandlers = {
     Volume: digits("a volume"),
     Tag: digits("a tag"),
     Seq: digits("a transfer's number"),
+    // A hash of 32 bytes: its 64 hex digits, capitals when written, either case when read. The texts of
+    // doc/consensus/vectors/checksum256-text.json, which the Rust and C++ tables are held to as well.
+    Checksum256: {
+        toText: (value) => psio.toHex(bytesOf(value)).toUpperCase(),
+        fromText: (text) => {
+            if (!HASH_DIGITS.test(text)) throw new Error(`"${text}" is not a hash's 64 hex digits`);
+            return psio.fromHex(text);
+        },
+    },
     // An amount with its decimal places: its decimal number (see `decimalText` above).
     Decimal: {
         toText: decimalText,

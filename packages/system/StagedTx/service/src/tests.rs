@@ -790,4 +790,78 @@ mod tests {
         assert_eq!(asked(true)?, vec![by_transact("useTxSeq")]);
         Ok(())
     }
+
+    #[psibase::test_case(packages("StagedTx"))]
+    fn a_staged_transactions_updates_are_found_by_its_txid(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let alice = account!("alice");
+        chain.new_account(alice)?;
+        let bob = account!("bob");
+        chain.new_account(bob)?;
+
+        let propose = |memo: u32| -> Result<(u32, Checksum256), psibase::Error> {
+            let id = Wrapper::push_from(&chain, alice)
+                .propose(
+                    vec![Action {
+                        sender: bob,
+                        service: account!("nop"),
+                        method: MethodNumber::from("nop"),
+                        rawData: psio::to_pssz(&memo).into(),
+                    }],
+                    false,
+                )
+                .get()?;
+            Ok((id, Wrapper::push(&chain).get_staged_tx(id).get()?.txid))
+        };
+        let (first_id, first) = propose(1)?;
+        let (_, second) = propose(2)?;
+        assert_ne!(first, second);
+        Wrapper::push_from(&chain, bob)
+            .accept(first_id, first)
+            .get()?;
+        chain.finish_block();
+
+        let updates = |txid: &Checksum256| -> Vec<(String, String, String)> {
+            let reply: serde_json::Value = chain
+                .graphql(
+                    Wrapper::SERVICE,
+                    &format!(
+                        r#"query {{ txidHistory(txid: "{}") {{ edges {{ node {{ txid actor eventType }} }} }} }}"#,
+                        psio::to_hex(txid)
+                    ),
+                )
+                .unwrap();
+            assert!(reply["errors"].is_null(), "{reply}");
+            reply["data"]["txidHistory"]["edges"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{reply}"))
+                .iter()
+                .map(|edge| {
+                    let text = |member: &str| edge["node"][member].as_str().unwrap().to_string();
+                    (text("txid"), text("actor"), text("eventType"))
+                })
+                .collect()
+        };
+        let update = |txid: &Checksum256, actor: &str, event: &str| {
+            (psio::to_hex(txid), actor.to_string(), event.to_string())
+        };
+        assert_eq!(
+            updates(&first),
+            vec![
+                update(&first, "alice", "proposed"),
+                update(&first, "alice", "accepted"),
+                update(&first, "bob", "accepted"),
+            ]
+        );
+        assert_eq!(
+            updates(&second),
+            vec![
+                update(&second, "alice", "proposed"),
+                update(&second, "alice", "accepted"),
+            ]
+        );
+        assert_eq!(updates(&Checksum256::default()), vec![]);
+        Ok(())
+    }
 }

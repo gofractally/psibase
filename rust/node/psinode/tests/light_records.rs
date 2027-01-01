@@ -1269,7 +1269,7 @@ fn a_snapshot_cannot_invent_a_deployment_root_or_come_without_one() {
         (Some([8; 32]), "deployment directory disagrees"),
         (None, "the header has no deploymentRoot"),
     ] {
-        source.blocks[10 - 2].block.header.deploymentRoot = root;
+        source.blocks[10 - 2].block.header.deploymentRoot = root.map(Into::into);
         let (_dir, chain, result) = join(&source, &headers, 10);
         let error = result.unwrap_err();
         assert!(error.contains(why), "{error}");
@@ -1294,7 +1294,7 @@ fn a_snapshot_whose_state_fails_the_head_check_is_refused_for_that_first() {
     let mut source = bft_chain(None, 12);
     let headers = headers_for_a_new_node(&source);
     let time = source.header(10).time;
-    source.blocks[10 - 2].block.header.deploymentRoot = Some([8; 32]);
+    source.blocks[10 - 2].block.header.deploymentRoot = Some([8; 32].into());
     let (_dir, mut chain, received) = receive_with(&source, &headers, 10, &[], None);
     let received = received.unwrap();
     assert_eq!(chain.snapshot_head_time(&received.loader), Some(time));
@@ -1857,7 +1857,7 @@ fn a_node_that_joins_takes_a_header_that_changes_one_thing() {
         "{error}"
     );
     // (claims under code the consensus does not list)
-    let error = changed(&|consensus| *consensus = keyed(consensus.clone(), &[7; 32]));
+    let error = changed(&|consensus| *consensus = keyed(consensus.clone(), &[7; 32].into()));
     assert!(
         error.contains(psinode_native::header_validation::CLAIM_WITHOUT_SERVICE),
         "{error}"
@@ -1937,14 +1937,14 @@ fn the_worked_examples_of_the_write_up() {
         producer: named("a"),
         term: 0,
         commitNum: 2,
-        consensusState: [0x11; 32],
-        trxHash: [0x22; 32],
-        eventMerkleRoot: [0x33; 32],
+        consensusState: [0x11; 32].into(),
+        trxHash: [0x22; 32].into(),
+        eventMerkleRoot: [0x33; 32].into(),
         newConsensus: None,
         authCode: None,
         previousDelta: None,
         deltaSet: None,
-        deploymentRoot: Some([0x44; 32]),
+        deploymentRoot: Some([0x44; 32].into()),
     };
     let header_bytes = light_header_bytes(&header);
     assert_eq!(
@@ -1964,11 +1964,11 @@ fn the_worked_examples_of_the_write_up() {
         )
     );
     assert_eq!(
-        hex(&psibase::sha256(&header_bytes)),
+        hex(&psibase::sha256(&header_bytes)[..]),
         "d2fd9259951cb87d6ea6487b345c829fd82abc1a0782655b0458a17c47ae5e98"
     );
     assert_eq!(
-        hex(&psibase::block_id(&header)),
+        hex(&psibase::block_id(&header)[..]),
         "00000002951cb87d6ea6487b345c829fd82abc1a0782655b0458a17c47ae5e98"
     );
     // A header that announces a consensus has the same fixed part: the
@@ -2043,7 +2043,7 @@ fn the_worked_examples_of_the_write_up() {
         without_root += 1;
 
         let mut rooted = header.clone();
-        rooted.deploymentRoot = Some([0x44; 32]);
+        rooted.deploymentRoot = Some([0x44; 32].into());
         let read =
             psinode_native::fork_db::read_light_header(&light_header_bytes(&rooted)).unwrap();
         assert_eq!(read.blockId, psibase::block_id(&rooted), "{name}");
@@ -2064,7 +2064,11 @@ fn the_worked_examples_of_the_write_up() {
         let held = light_header_bytes(&header);
         assert_eq!(hex(&held), case["hashed"].as_str().unwrap(), "{name}");
         let read = psinode_native::fork_db::read_light_header(&held).unwrap();
-        assert_eq!(hex(&read.blockId), case["id"].as_str().unwrap(), "{name}");
+        assert_eq!(
+            hex(&read.blockId[..]),
+            case["id"].as_str().unwrap(),
+            "{name}"
+        );
         assert_eq!(read.header.previousDelta, header.previousDelta, "{name}");
         assert_eq!(read.header.deltaSet, header.deltaSet, "{name}");
         assert_eq!(read.header.deploymentRoot, header.deploymentRoot, "{name}");
@@ -2130,7 +2134,7 @@ fn the_worked_examples_of_the_write_up() {
     );
     assert_eq!(signed[0], 0x27);
     assert_eq!(
-        &psibase::BlockSignatureInfo::new(&[0x55; 32]).data[..5],
+        &psibase::BlockSignatureInfo::new(&[0x55; 32].into()).data[..5],
         [0x00, 0xce, 0xa8, 0x42, 0x55]
     );
 }
@@ -4188,7 +4192,7 @@ fn a_file_is_held_to_the_deployment_root_and_refused_in_the_plain_words() {
     assert_eq!(refused(&bft_chain_with_a_change_pending()), None);
     // The head (block 6) names a root; the state has no row of the tree.
     let mut source = bft_chain_with_a_change_pending();
-    source.blocks[6 - 2].block.header.deploymentRoot = Some([8; 32]);
+    source.blocks[6 - 2].block.header.deploymentRoot = Some([8; 32].into());
     assert_eq!(
         refused(&source).as_deref(),
         Some("deployment directory disagrees with head commitment")

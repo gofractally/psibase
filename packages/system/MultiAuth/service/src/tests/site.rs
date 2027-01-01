@@ -53,6 +53,7 @@ fn site_entry(chain: &Chain) -> Option<[u8; 32]> {
         .expect("a row of code entries is in its form")
         .entry(SITE_KIND)
         .copied()
+        .map(Into::into)
 }
 
 fn sent_as(actions: &[Action]) -> Vec<(AccountNumber, AccountNumber, MethodNumber)> {
