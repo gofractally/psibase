@@ -158,38 +158,21 @@ packages/psibase_tests/src/MockCpuLimit.cpp
 #
 # NOT RUNNABLE ON A CHAIN THIS TREE BOOTS, until each is changed: walks and demos run by
 # hand that boot a chain from this build, or take one that is booted, and then pay into
-# what `vserver` holds, call it, or open its page. No chain of this tree has the account.
+# what `vserver` holds or call it. No chain of this tree has the account.
 # None has a ctest entry, and none was run to see where it stops. Each is left as it is,
 # but those under the last heading.
 #   They pay fuel to the account, or call it:
-#     tools/psicl-demo/demo-chain.sh
 #     tools/tokens-demo/fuel.sh
 #     tools/apps-demo/fuel.sh
 #     packages/user/Ipfs/live/fuel.sh
 #     packages/user/Relay/live/fuel.sh
-#     tools/landing/roles-demo-setup.sh
-#     tools/roles-demo/roles-demo.sh
 #     rust/node/psinode/live/bank_bench.py (beside the fuel it gives, it moves the account's
 #       price thresholds unless it is told to leave them, and the result of its `start`
 #       says which: it measures a chain that bills, so it is left whole)
 #     packages/user/Ipfs/live/live.py (in its `billing` part alone, which switches billing
 #       on and compares what was charged with the file store's estimate: it measures
 #       billing, so it is left whole; the first part pays nobody)
-#     packages/user/Supervisor/ui/e2e/client-host-chain.mjs
-#     packages/user/Home/ui/e2e/chain-tool.mjs (the fuel that Home's walks give: arrive.mjs,
-#       home.mjs and settings.mjs beside it)
-#   They click its page, "Resources", or expect the dock to read its fuel:
-#     rust/psicl/tests/wallet_test.py
-#     packages/user/Home/ui/e2e/home.mjs
-#     packages/user/Home/ui/e2e/figures.mjs
-#     packages/user/Home/ui/e2e/live.mjs
-#   They name the account in what they send or expect:
-#     packages/system/MultiAuth/ui/e2e/shared-account.mjs
-#     packages/user/Supervisor/ui/e2e/client-host.mjs
 #   They give an account fuel through one of the four fuel.sh above:
-#     rust/psicl/tests/two_networks_test.py
-#     packages/user/Home/ui/e2e/roles.mjs
-#     packages/user/Home/ui/e2e/roles-x.mjs
 #     tools/check-app (its check `deploys`, for the app's account; found by a later search
 #       for callers of the four, and not changed)
 #   They pay nobody for fuel any more (gofractally/psibase#3698). Each is here still for

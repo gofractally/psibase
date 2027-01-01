@@ -20,7 +20,7 @@
 # fails with "insufficient balance". A role account does it in the set-up transaction, while it is still its
 # own; afterwards only its members could, by its rule.
 #
-# Each account gets fuel (it pays for its own transactions; larimerllc for its unsigned sends) and tokens.
+# Each account gets tokens.
 # auth-multi tells the registry (`roles`) who may act as larimerllc (refresh).
 #   tradeunion                      under union-vote (where that service is installed; else left out): votes
 #                                   larimerllc 12, dave 20, erin 16, franksons 6, harborcoop 6 (60 in all; a motion
@@ -52,11 +52,10 @@ def walk(x):
     elif isinstance(x, list):
         for v in x: walk(v)
 walk(json.load(sys.stdin))')
-[ -n "$TOKEN" ] || { echo "the chain has no network token: no fuel and no funds given" >&2; exit 1; }
-give() { # account, kind (31 fuel at vserver, 0 the account's own balance), amount, memo
-    local trustee=$1; [ "$2" = 31 ] && trustee=vserver
-    printf '[{"sender":"prod","service":"tokens","method":"transfer","data":{"token_id":%s,"from":{"trustee":"prod","beneficiary":"prod","kind":0,"tag":"0"},"to":{"trustee":"%s","beneficiary":"%s","kind":%s,"tag":"0"},"amount":{"value":%s},"memo":"%s","data":"","flags":0,"terms":0}}]' \
-        "$TOKEN" "$trustee" "$1" "$2" "$3" "$4" | push
+[ -n "$TOKEN" ] || { echo "the chain has no network token: no funds given" >&2; exit 1; }
+give() { # account, amount, memo
+    printf '[{"sender":"prod","service":"tokens","method":"transfer","data":{"token_id":%s,"from":{"trustee":"prod","beneficiary":"prod","kind":0,"tag":"0"},"to":{"trustee":"%s","beneficiary":"%s","kind":0,"tag":"0"},"amount":{"value":%s},"memo":"%s","data":"","flags":0,"terms":0}}]' \
+        "$TOKEN" "$1" "$1" "$2" "$3" | push
 }
 
 lands() { # account: 1 when a transfer of the token to its balance would land (2: it would wait)
@@ -84,11 +83,10 @@ for a in $PEOPLE; do
     case "$(exists "$a")" in
         "") P create "$a" -k "$KEYS/$a.pub" > /dev/null; echo "$a: made, under $(exists "$a")";;
         # (An account somebody made without a key: it takes this key.)
-        auth-any) give "$a" 31 "${DEMO_FUEL:-10000000}" "fuel for the roles demo"; P modify "$a" -k "$KEYS/$a.pub" > /dev/null; echo "$a: given its key, under $(exists "$a")";;
+        auth-any) P modify "$a" -k "$KEYS/$a.pub" > /dev/null; echo "$a: given its key, under $(exists "$a")";;
         *) echo "$a: exists, under $(exists "$a")";;
     esac
     if [ "$(lands "$a")" != 1 ]; then
-        give "$a" 31 "${DEMO_FUEL:-10000000}" "fuel for the roles demo"
         echo "[$(opens "$a")]" | P push -s "$KEYS/$a.pem" - > /dev/null
     fi
 done
@@ -97,7 +95,6 @@ if [ -z "$(exists larimerllc)" ]; then
     P create -i larimerllc > /dev/null
 fi
 if [ "$(exists larimerllc)" != auth-multi ]; then
-    give larimerllc 31 "${DEMO_FUEL:-10000000}" "fuel for the roles demo"
     m() { printf '{"account":"%s","key":null,"level":3,"label":""}' "$1"; }
     cat <<JSON | push
 [$(opens larimerllc),
@@ -114,7 +111,6 @@ if [ -z "$(exists lholdings)" ]; then
     P create -i lholdings > /dev/null
 fi
 if [ "$(exists lholdings)" != auth-multi ]; then
-    give lholdings 31 "${DEMO_FUEL:-10000000}" "fuel for the roles demo"
     m() { printf '{"account":"%s","key":null,"level":3,"label":""}' "$1"; }
     cat <<JSON | push
 [$(opens lholdings),
@@ -130,7 +126,6 @@ if [ -n "$(exists union-vote)" ]; then
     UNION=tradeunion
     [ -n "$(exists tradeunion)" ] || P create -i tradeunion > /dev/null
     if [ "$(exists tradeunion)" != union-vote ]; then
-        give tradeunion 31 "${DEMO_FUEL:-10000000}" "fuel for the roles demo"
         v() { printf '{"account":"%s","votes":%s}' "$1" "$2"; }
         cat <<JSON | push
 [$(opens tradeunion),
@@ -139,7 +134,7 @@ if [ -n "$(exists union-vote)" ]; then
  {"sender":"tradeunion","service":"accounts","method":"setAuthServ","data":{"authService":"union-vote"}}]
 JSON
         printf '[{"sender":"dave","service":"union-vote","method":"refresh","data":{"account":"tradeunion"}}]' | P push -s "$KEYS/dave.pem" - > /dev/null
-        give tradeunion 0 "${DEMO_UNION_FUNDS:-500000000}" "funds for the roles demo"
+        give tradeunion "${DEMO_UNION_FUNDS:-500000000}" "funds for the roles demo"
     fi
     echo "tradeunion: under $(exists tradeunion)"
 else
@@ -147,10 +142,9 @@ else
 fi
 
 for a in $PEOPLE larimerllc lholdings $UNION; do
-    give "$a" 31 "${DEMO_FUEL:-10000000}" "fuel for the roles demo"
-    give "$a" 0 "${DEMO_FUNDS:-10000000}" "funds for the roles demo"
+    give "$a" "${DEMO_FUNDS:-10000000}" "funds for the roles demo"
 done
-echo "fuel and funds given (token $TOKEN)"
+echo "funds given (token $TOKEN)"
 
 # The registry is told who may act as larimerllc (anybody may send it; alice signs).
 printf '[{"sender":"alice","service":"auth-multi","method":"refresh","data":{"account":"larimerllc"}}]' | P push -s "$KEYS/alice.pem" - > /dev/null

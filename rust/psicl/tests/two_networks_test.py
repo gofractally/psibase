@@ -76,7 +76,6 @@ ADDRESS = {name: HOST[name] + ':' + PORT[name] for name in HOST}
 API = {name: 'https://' + ADDRESS[name] for name in HOST}
 PSIBASE = BUILD + '/rust/release/psibase'
 LIVE = REPO + '/packages/user/Bridge/live'
-FUEL = REPO + '/packages/user/Relay/live/fuel.sh'
 PASSPHRASE = 'not a secret: a test'
 
 checks = 0
@@ -153,7 +152,6 @@ class Home:
 
 def account(network, name, public_pem_path):
     psibase(network, 'create', '-k', public_pem_path, name)
-    subprocess.run([FUEL, BUILD, DIR[network], HOST[network], name], check=True, capture_output=True)
 
 
 def lines_of(shown):
