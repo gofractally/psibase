@@ -168,8 +168,9 @@ enum Mode {
     /// The first screen: which row is selected, of what was received and
     /// is not yet in the balance, and then of the transfers given.
     Waiting(usize),
-    /// The same screen, typing or pasting a link.
-    Link(String),
+    /// The same screen, typing or pasting a link. `back`: the mark the
+    /// screen goes back to, as it was when the field opened.
+    Link { text: String, back: usize },
     /// The same screen, typing the provider of a chain (its id): the
     /// root host of a network that runs it.
     Provider {
@@ -329,7 +330,7 @@ fn hint_of(ui: &Ui) -> &'static str {
         Mode::Sent(_) => SENT_HINT,
         Mode::Waiting(_) if asks(&ui.more_deposits, &ui.press_deposits) => WAITING_MORE_HINT,
         Mode::Waiting(_) => WAITING_HINT,
-        Mode::Link(_) => LINK_HINT,
+        Mode::Link { .. } => LINK_HINT,
         Mode::Provider { .. } => PROVIDER_HINT,
         Mode::Holdings(_) if asks(&ui.holdings.more, &ui.holdings.press) => HOLDINGS_MORE_HINT,
         Mode::Holdings(_) => HOLDINGS_HINT,
@@ -520,9 +521,11 @@ enum Marked {
 
 fn marked(ui: &Ui) -> Marked {
     match &ui.mode {
-        // (While a network's address is typed, the mark is the one the
-        // screen goes back to.)
-        Mode::Waiting(selected) | Mode::Provider { back: selected, .. } => {
+        // (While a link or a network's address is typed, the mark is the
+        // one the screen goes back to.)
+        Mode::Waiting(selected)
+        | Mode::Link { back: selected, .. }
+        | Mode::Provider { back: selected, .. } => {
             let given = selected
                 .checked_sub(ui.deposits.len())
                 .and_then(|place| waiting_rows(ui).get(place).map(|row| (*row, place)));
@@ -754,7 +757,7 @@ fn redraw() {
                         }
                     }
                 }
-                Mode::Waiting(_) | Mode::Link(_) | Mode::Provider { .. } => {
+                Mode::Waiting(_) | Mode::Link { .. } | Mode::Provider { .. } => {
                     let selected = match &ui.mode {
                         Mode::Waiting(selected) => Some(*selected),
                         _ => None,
@@ -799,7 +802,7 @@ fn redraw() {
                         }
                     }
                     note(&mut lines, "Enter receives one, in two steps: it is received here, then taken into your balance.", dim);
-                    if let Mode::Link(text) = &ui.mode {
+                    if let Mode::Link { text, .. } = &ui.mode {
                         lines.push(Line::from(""));
                         lines.push(Line::styled("Open a transfer by its link", head));
                         lines.push(Line::from(format!("  Link   {text}")));
@@ -960,6 +963,7 @@ async fn load() -> Result<()> {
                 match &mut ui.mode {
                     Mode::Sent(selected) => *selected = within(*selected),
                     Mode::Waiting(selected)
+                    | Mode::Link { back: selected, .. }
                     | Mode::Provider { back: selected, .. }
                     | Mode::Holdings(selected) => match after {
                         After::Same(same) => *selected = same,
@@ -1069,12 +1073,14 @@ async fn more(deposits: bool) {
                 ui.deposits.extend(next.edges.into_iter().map(|e| e.node));
                 // (The transfers given are listed under the deposits:
                 // one of them that is marked stays marked, also while a
-                // network's address is typed and the mark is the one the
-                // screen goes back to. Where no row is marked, none is.)
+                // link or a network's address is typed and the mark is
+                // the one the screen goes back to. Where no row is
+                // marked, none is.)
                 let added = ui.deposits.len() - before;
                 let given = waiting_rows(ui).len();
-                if let Mode::Waiting(selected) | Mode::Provider { back: selected, .. } =
-                    &mut ui.mode
+                if let Mode::Waiting(selected)
+                | Mode::Link { back: selected, .. }
+                | Mode::Provider { back: selected, .. } = &mut ui.mode
                 {
                     if selected
                         .checked_sub(before)
@@ -1382,7 +1388,11 @@ impl ViewHandler for View {
                     "Esc" | "q" => enter(Mode::Menu),
                     "r" => reload().await,
                     "m" => more(true).await,
-                    "l" => enter(Mode::Link(String::new())),
+                    // (The field keeps the mark, for Esc.)
+                    "l" => enter(Mode::Link {
+                        text: String::new(),
+                        back: selected,
+                    }),
                     "p" => {
                         if let Some(row) = link {
                             // What is kept now is shown, to be changed.
@@ -1458,8 +1468,12 @@ impl ViewHandler for View {
                     }
                 }
             }
-            Mode::Link(mut text) => match code {
-                "Esc" => enter(Mode::Waiting(0)),
+            Mode::Link { mut text, back } => match code {
+                // (Back on the row that was marked when the field opened,
+                // where that row is NOW; on none where none was, or where
+                // it went away meanwhile. Never on the first row by
+                // itself, which Enter would take or receive.)
+                "Esc" => enter(Mode::Waiting(back)),
                 "Enter" => {
                     let Some((chain, seq, body)) = link_parts(&text) else {
                         say(Err(pcp::Error::new("that is not a transfer's link: paste the whole link the sender gave you")));
@@ -1512,7 +1526,7 @@ impl ViewHandler for View {
                 }
                 _ => {
                     if typed(&mut text, &key) {
-                        with(|ui| ui.mode = Mode::Link(text));
+                        with(|ui| ui.mode = Mode::Link { text, back });
                     }
                 }
             },

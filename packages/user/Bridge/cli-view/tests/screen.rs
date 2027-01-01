@@ -3274,6 +3274,84 @@ fn a_transfer_that_goes_away_while_its_address_is_typed_leaves_nothing_marked() 
     );
 }
 
+/// ESC FROM THE LINK'S FIELD goes back to the row that was marked when
+/// the field opened, by what that row is, as Esc from the address's
+/// field does: not to the screen's first row, which Enter would take.
+#[test]
+fn esc_from_the_links_field_goes_back_to_the_row_that_was_marked() {
+    let mut played = Played {
+        deposits: deposits_of(150),
+        waiting: vec![
+            waiting(4, state::READY),
+            waiting(5, state::READY),
+            waiting(6, state::READY),
+        ],
+        hold_more: true,
+        ..Default::default()
+    }
+    .open_at(120, 400);
+    let on = |played: &Played, seq: u64| {
+        let rows = marked(&played.screen);
+        assert!(
+            rows.len() == 1 && rows[0].ends_with(&format!("number {seq}")),
+            "the mark is on {rows:?}, not on transfer number {seq}"
+        );
+    };
+    let open = |played: &mut Played| {
+        played.key("l");
+        assert!(
+            played.screen.contains("Open a transfer by its link"),
+            "{}",
+            played.screen
+        );
+    };
+    // The second transfer given is marked, under the hundred deposits
+    // shown. l opens the field, something is typed, and Esc gives it up:
+    // the mark is where it was.
+    played.key("row:101");
+    on(&played, 5);
+    open(&mut played);
+    played.keys("/rec");
+    played.key("Esc");
+    assert!(!played.screen.contains("Open a transfer by its link"));
+    on(&played, 5);
+    // m asks for more of the deposits, and its answer comes while a link
+    // is typed: fifty rows more above the transfers. Esc: the same one.
+    played.key("m");
+    open(&mut played);
+    played.let_go();
+    assert_eq!(listed(&played.screen, TAKE).len(), 150);
+    played.key("Esc");
+    on(&played, 5);
+    // A read lands while a link is typed (a deposit was taken elsewhere,
+    // and the first hundred are shown again). Esc: the same one.
+    open(&mut played);
+    played.deposits.remove(0);
+    client::request(view, PLUGIN, 0, "transfers_changed", psio::to_pssz(&()));
+    played.serve();
+    assert_eq!(listed(&played.screen, TAKE).len(), 100);
+    played.key("Esc");
+    on(&played, 5);
+    // THE ROW GOES AWAY while a link is typed: Esc goes back to the list
+    // with nothing marked, and Enter receives nothing.
+    open(&mut played);
+    played.waiting.remove(1);
+    client::request(view, PLUGIN, 0, "transfers_changed", psio::to_pssz(&()));
+    played.serve();
+    played.key("Esc");
+    assert_eq!(marked(&played.screen), Vec::<String>::new());
+    played.asked();
+    played.key("Enter");
+    assert_eq!(played.asked(), Vec::<(String, String)>::new());
+    // Nothing was marked when the field opened: nothing is after Esc, and
+    // the place of the row that went is still known for the arrows.
+    open(&mut played);
+    played.key("Esc");
+    assert_eq!(marked(&played.screen), Vec::<String>::new());
+    played.key("Down");
+    on(&played, 6);
+}
+
 #[test]
 fn enter_twice_on_a_deposit_takes_one_and_the_next_is_not_marked() {
     let mut played = Played {
