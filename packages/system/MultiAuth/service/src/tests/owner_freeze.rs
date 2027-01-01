@@ -9,7 +9,7 @@
 //! own (`accounts::freeze`, which only that service's account sends); a
 //! FREEZE here is the owner's.
 
-use super::frozen_address::{answers_nothing, get};
+use super::frozen_address::{answers_nothing, get, status_and_body};
 use super::owner::{
     as_owner, auth_service_of, module_of, no_claim, owned_by, owner_key, owner_of, take_owner,
 };
@@ -72,7 +72,7 @@ fn open_account_takes_owner(chain: &Chain, account: AccountNumber, key: &Signing
 }
 
 /// The accounts service holds `account`, or releases it.
-fn hold(chain: &Chain, account: AccountNumber, on: bool) {
+pub(super) fn hold(chain: &Chain, account: AccountNumber, on: bool) {
     let as_accounts = accounts::Wrapper::pack_from(accounts::SERVICE);
     let action = if on {
         as_accounts.freeze(vec![account], None)
@@ -952,29 +952,30 @@ fn the_code_an_account_ran_acts_until_the_freezes_transaction_ends(
 fn the_folder_a_code_entry_names_is_not_served_at_a_frozen_accounts_address(
     chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
-    let ([_, _, c, _], owner) = alice_and_her_owner(&chain);
-    let plan = SitePlan::new(
-        ALICE,
-        vec![(
-            "/index.html".to_string(),
-            b"<p>put up after the freeze</p>".to_vec(),
-        )],
-    )
-    .unwrap();
-    let folder: Checksum256 = plan.id.digest.into();
-    let nothing = HashSet::new();
-    let mut uploaded = plan.chunk_actions(CAROL, &nothing);
-    uploaded.extend(plan.structure_actions(CAROL, &nothing));
-    for action in uploaded {
-        ok(push(&chain, vec![action], &[&c]));
-    }
+    let ([_, b, c, _], owner) = alice_and_her_owner(&chain);
+    let carol_uploads_a_page_for = |account: AccountNumber, page: &str| -> Checksum256 {
+        let plan = SitePlan::new(
+            account,
+            vec![("/index.html".to_string(), page.as_bytes().to_vec())],
+        )
+        .unwrap();
+        let nothing = HashSet::new();
+        let mut uploaded = plan.chunk_actions(CAROL, &nothing);
+        uploaded.extend(plan.structure_actions(CAROL, &nothing));
+        for action in uploaded {
+            ok(push(&chain, vec![action], &[&c]));
+        }
+        plan.id.digest.into()
+    };
+    let folder = carol_uploads_a_page_for(ALICE, "<p>put up after the freeze</p>");
+    let bobs_folder = carol_uploads_a_page_for(BOB, "<p>put up with no freeze</p>");
     let entries = || {
         chain
             .kv_get::<CodeEntriesRow, _>(CodeEntriesRow::DB, &code_entries_key(ALICE))
             .unwrap()
     };
-    let entry = |by: AccountNumber, hash: &Checksum256| {
-        setcode::Wrapper::pack_from(by).setEntry(ALICE, SITE_KIND, hash.clone())
+    let entry = |by: AccountNumber, account: AccountNumber, hash: &Checksum256| {
+        setcode::Wrapper::pack_from(by).setEntry(account, SITE_KIND, hash.clone())
     };
     assert_eq!(entries(), None);
     let before = row_of(&chain, ALICE);
@@ -988,7 +989,7 @@ fn the_folder_a_code_entry_names_is_not_served_at_a_frozen_accounts_address(
                 folder.clone(),
             )),
             as_owner(freeze(ALICE)),
-            entry(CAROL, &folder),
+            entry(CAROL, ALICE, &folder),
             ipfs::Wrapper::pack_from(CAROL).followEntry(ALICE),
         ],
         &[&owner, &c],
@@ -1007,6 +1008,20 @@ fn the_folder_a_code_entry_names_is_not_served_at_a_frozen_accounts_address(
     answers_nothing(&get(&chain, ALICE, "/"), ALICE);
     answers_nothing(&get(&chain, ALICE, "/index.html"), ALICE);
 
+    ok(push(
+        &chain,
+        vec![
+            setcode::Wrapper::pack_from(BOB).authEntry(BOB, SITE_KIND, bobs_folder.clone()),
+            entry(CAROL, BOB, &bobs_folder),
+            ipfs::Wrapper::pack_from(CAROL).followEntry(BOB),
+        ],
+        &[&b, &c],
+    ));
+    assert_eq!(
+        status_and_body(&get(&chain, BOB, "/")),
+        (200, "<p>put up with no freeze</p>".to_string())
+    );
+
     assert_eq!(chain.code_hash_of(ALICE), None);
     refused(
         push(&chain, vec![by_its_code(ALICE, mint(ALICE, 981))], &[]),
@@ -1016,7 +1031,7 @@ fn the_folder_a_code_entry_names_is_not_served_at_a_frozen_accounts_address(
 
     let other = psibase::sha256(b"another folder");
     refused(
-        push(&chain, vec![entry(CAROL, &other)], &[&c]),
+        push(&chain, vec![entry(CAROL, ALICE, &other)], &[&c]),
         "the account must have authorised this entry",
     );
     assert_eq!(entries(), Some(written));

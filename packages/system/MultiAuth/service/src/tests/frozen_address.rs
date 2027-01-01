@@ -1,6 +1,6 @@
 use super::owner::as_owner;
 use super::owner_change::alice_and_her_owner;
-use super::owner_freeze::{freeze, is_frozen};
+use super::owner_freeze::{freeze, hold, is_frozen};
 use super::*;
 use psibase::services::{http_server, r_ipfs, sites, x_http};
 use std::collections::HashSet;
@@ -40,7 +40,7 @@ fn header(reply: &HttpReply, name: &str) -> String {
         .unwrap_or_default()
 }
 
-fn status_and_body(reply: &HttpReply) -> (u16, String) {
+pub(super) fn status_and_body(reply: &HttpReply) -> (u16, String) {
     (reply.status, text(reply))
 }
 
@@ -180,19 +180,12 @@ fn the_address_of_an_account_whose_server_is_a_frozen_account_answers_as_before(
 ) -> Result<(), psibase::Error> {
     let ([_, _, c, _], owner) = alice_and_her_owner(&chain);
     registers_as_server(&chain, CAROL, &c, ALICE);
-    // TODAY, not a rule to keep: the node's own error for a server that runs no code.
-    let the_nodes_error_for_alice = |reply: &HttpReply| {
-        assert_eq!(reply.status, 500, "{}", text(reply));
-        assert!(
-            text(reply).contains("unknown service account: alice"),
-            "{}",
-            text(reply)
-        );
-    };
-    the_nodes_error_for_alice(&get(&chain, CAROL, "/page"));
+    let before = status_and_body(&get(&chain, CAROL, "/page"));
 
     her_owner_freezes_alice(&chain, &owner);
-    the_nodes_error_for_alice(&get(&chain, CAROL, "/page"));
+    let after = status_and_body(&get(&chain, CAROL, "/page"));
+    assert_eq!(after, before);
+    assert!(!after.1.contains("is frozen by its owner"), "{after:?}");
     Ok(())
 }
 
@@ -313,6 +306,25 @@ fn the_folder_a_frozen_account_published_is_not_served(
     answers_nothing(&get(&chain, ALICE, "/"), ALICE);
     answers_nothing(&get(&chain, ALICE, "/index.html"), ALICE);
     assert_eq!(page_at(CAROL), (200, "<p>carol's page</p>".to_string()));
+    Ok(())
+}
+
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn the_address_of_an_account_the_administration_holds_answers_as_before(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let ([a, _, c, _], owner) = alice_and_her_owner(&chain);
+    keeps_at_sites(&chain, ALICE, &a, "/word.txt", "text/plain", "alice's word");
+    keeps_at_sites(&chain, CAROL, &c, "/word.txt", "text/plain", "carol's word");
+    let word_at = |account: AccountNumber| status_and_body(&get(&chain, account, "/word.txt"));
+    assert_eq!(word_at(ALICE), (200, "alice's word".to_string()));
+    assert_eq!(word_at(CAROL), (200, "carol's word".to_string()));
+
+    hold(&chain, CAROL, true);
+    refused(push(&chain, vec![mint(CAROL, 991)], &[&c]), "carol is held");
+    her_owner_freezes_alice(&chain, &owner);
+    answers_nothing(&get(&chain, ALICE, "/word.txt"), ALICE);
+    assert_eq!(word_at(CAROL), (200, "carol's word".to_string()));
     Ok(())
 }
 
