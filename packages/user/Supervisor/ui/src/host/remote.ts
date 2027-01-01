@@ -67,7 +67,7 @@ export type ToHost =
     | { t: "detach"; ch: string }
     /**
      * `beside`: the call's byte values, as the page gave them (bytes; host.ts `call`).
-     * `reads`: THE CALL ONLY READS (host.ts `Open.reads`), by the word of the frame that made the channel (frame.ts
+     * `reads`: THE CALL ONLY READS (host.ts `ClientHost.call`), by the word of the frame that made the channel (frame.ts
      * `onlyReads`). A frame is this origin's own code, as the host is: its word for the channel's app is taken the
      * same way. Anything but `true` is no word.
      */

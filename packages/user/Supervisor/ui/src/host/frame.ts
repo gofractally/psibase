@@ -197,7 +197,7 @@ type Page = {
 };
 
 /**
- * WHETHER A CALL OR A LIVE QUERY ONLY READS (host.ts `Open.reads`; ../../../DOCK-APPS.md, section 14). DECIDED HERE AND
+ * WHETHER A CALL OR A LIVE QUERY ONLY READS (host.ts `ClientHost.call`; ../../../DOCK-APPS.md, section 14). DECIDED HERE AND
  * NOWHERE ELSE, where the channel is known: this frame made it, from the origin that posted.
  *   - ON THE DOCK'S OWN CHANNEL TO AN APP'S PLUGIN (`dock/<app>`: the dock's, no page of the app)
  *     the dock's page asks for itself, and the host takes it as that app's own view. THERE A LIVE QUERY

@@ -621,7 +621,7 @@ describe("a frame says what it sent its page itself (the legacy relay of the pag
     });
 });
 
-describe("a call the frame says only reads (frame.ts `onlyReads`; host.ts `Open.reads`): the word crosses to the shared host with the call", () => {
+describe("a call the frame says only reads (frame.ts `onlyReads`; host.ts `ClientHost.call`): the word crosses to the shared host with the call", () => {
     /** A frame with one page attached, and what the host behind the port was handed for each call and live query. */
     const withPage = async () => {
         const s = setup();

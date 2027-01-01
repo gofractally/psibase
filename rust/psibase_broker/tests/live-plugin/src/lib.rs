@@ -61,6 +61,23 @@ fn send_raw(_size: u32) -> Result<u32> {
     Err(pcp::Error::new("only a wasm module has the import `send`"))
 }
 
+/// What the host says to the host call named `call`, made as a module
+/// makes one it knows only by name, with a body of no bytes: `answered`,
+/// or the words it is refused in.
+async fn tried(call: &str) -> String {
+    let host = pcp::Remote::new(pcp::envelope::HOST);
+    told(host.call_raw(call, Vec::new()).await)
+}
+
+/// What a host call came to, in the board's words: `answered`, or the
+/// words it is refused in.
+fn told<T>(answer: Result<T>) -> String {
+    match answer {
+        Ok(_) => "answered".to_string(),
+        Err(refused) => refused.to_string(),
+    }
+}
+
 fn sealed_said(said: host::SealedAnswer) -> Vec<String> {
     [
         format!("declined {}", said.declined),
@@ -75,8 +92,10 @@ interface! {
     pub trait Api = "board" {
         /// The query's bytes and then the text, again whenever it is written.
         /// The query `big` is answered with more than a stream carries.
-        /// `pending` of a text that ends in `?`; `followed` but of one that
-        /// ends in `~`.
+        /// A query that begins `try ` is answered with what the host says
+        /// to the host call the rest of it names (`tries`) and then the
+        /// text. `pending` of a text that ends in `?`; `followed` but of
+        /// one that ends in `~`.
         fn live(query: Vec<u8>) -> Live;
         fn write(text: String);
         /// How often a live query was evaluated.
@@ -176,6 +195,17 @@ interface! {
         /// sender the account `sender`), for the page that asks, and says
         /// `taken`; or the words the show is refused in.
         fn shows(services: Vec<u64>, sender: u64) -> String;
+        // ---- a host call by its name alone ----
+        /// Makes the host call named `call` as a module makes one it knows
+        /// only by name, with a body of no bytes, and says `answered`, or
+        /// the words it is refused in.
+        fn tries(call: String) -> String;
+        /// Makes each of the six calls of the person's own files, with
+        /// arguments a host can read, and says of each, in the order
+        /// `pick_files`, `file_info`, `read_file`, `save_file`,
+        /// `write_file`, `finish_file`: `answered`, or the words it is
+        /// refused in.
+        fn files() -> Vec<String>;
     }
 }
 
@@ -236,7 +266,10 @@ impl ApiHandler for Board {
             let (block, text) = TEXT.with(|t| t.borrow().clone());
             let mut answer = match query.as_slice() {
                 b"big" => vec![0; live::MAX_ITEM_BYTES + 1],
-                query => query.to_vec(),
+                query => match query.strip_prefix(b"try ") {
+                    Some(call) => tried(&String::from_utf8_lossy(call)).await.into_bytes(),
+                    None => query.to_vec(),
+                },
             };
             answer.extend_from_slice(text.as_bytes());
             Ok(Live {
@@ -508,6 +541,23 @@ impl ApiHandler for Board {
             Ok(()) => "taken".to_string(),
             Err(refused) => refused.message().to_string(),
         })
+    }
+    async fn tries(&self, call: String) -> Result<String> {
+        Ok(tried(&call).await)
+    }
+    async fn files(&self) -> Result<Vec<String>> {
+        let options = host::PickOptions {
+            files: true,
+            ..Default::default()
+        };
+        Ok(vec![
+            told(host::pick_files(options).await),
+            told(host::proxy().file_info(1).await),
+            told(host::read_file(1, 0, 1).await),
+            told(host::save_file("notes.txt").await),
+            told(host::write_file(1, 0, vec![1]).await),
+            told(host::finish_file(1).await),
+        ])
     }
 }
 

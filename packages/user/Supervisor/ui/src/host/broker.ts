@@ -123,6 +123,9 @@ type Exports = {
     host_applied(id: bigint, applied: number, appliedLen: number, now: bigint): bigint;
     /** The answer to the table call `id`: one packed record, from `alloc`: the broker's from here on. `failed` 1: the packed words of why. */
     table_reply(id: bigint, failed: number, body: number, bodyLen: number, now: bigint): bigint;
+    /** A call that only reads, by this host's word: `call` (`markerLen` 0) or `call_beside`; and `live` the same way. */
+    call_reads(app: number, appLen: number, method: number, methodLen: number, json: number, jsonLen: number, marker: number, markerLen: number, now: bigint): bigint;
+    live_reads(app: number, appLen: number, query: number, queryLen: number, now: bigint): bigint;
     /** The call that shows one stored action: `call` (`markerLen` 0) or `call_beside`, under a ticket of a show; and `live` the same way. */
     call_ticket(app: number, appLen: number, method: number, methodLen: number, json: number, jsonLen: number, marker: number, markerLen: number, ticket: bigint, now: bigint): bigint;
     live_ticket(app: number, appLen: number, query: number, queryLen: number, ticket: bigint, now: bigint): bigint;
@@ -372,6 +375,29 @@ export class Broker {
     tableReply(id: number, failed: boolean, body: Uint8Array, now: number): Outcome {
         const [b, bl] = this.put(body);
         return this.outcome(this.exports.table_reply(BigInt(id), failed ? 1 : 0, b, bl, BigInt(Math.floor(now))));
+    }
+
+    /**
+     * A CALL THAT ONLY READS: `call` (with `beside`: `callBeside`) by the view of `app`, with this host's word that
+     * nobody pressed anything to have it made (the dock asked an app's plugin for itself: ./frame.ts `onlyReads`).
+     * THE RULE IS THE BROKER'S (rust/psibase_broker/src/show.rs): every host call a plugin makes in the chain under
+     * it, the asked plugin and every plugin that one calls, which would sign, use the person's keys, reach an outside
+     * host or put something before the person is refused there in words, and this host is never handed it.
+     */
+    callReads(app: string, method: string, json: string, beside: Beside | undefined, now: number): Outcome {
+        for (const bytes of beside?.bytes ?? []) this.exports.beside(...this.put(bytes));
+        const [a, al] = this.put(app);
+        const [m, ml] = this.put(method);
+        const [j, jl] = this.put(json);
+        const [k, kl] = this.put(beside?.marker ?? "");
+        return this.outcome(this.exports.call_reads(a, al, m, ml, j, jl, k, kl, BigInt(Math.floor(now))));
+    }
+
+    /** `live`, for a query that only reads: with the same word, for as long as the query is open. */
+    liveReads(app: string, query: Uint8Array, now: number): Outcome {
+        const [a, al] = this.put(app);
+        const [q, ql] = this.put(query);
+        return this.outcome(this.exports.live_reads(a, al, q, ql, BigInt(Math.floor(now))));
     }
 
     /**

@@ -95,6 +95,18 @@
 //!                                      plugin ended it) or "error" (json: the words). The query
 //!                                      has a request's time until its first answer and none
 //!                                      after; it ends by `cancel`
+//!   call_reads(app, method, json, marker, now) -> out
+//!                                      A CALL THAT ONLY READS: `call` by the view of `app`
+//!                                      (`marker` not the empty text: `call_beside`) with the
+//!                                      host's word that nobody pressed anything to have it
+//!                                      made (a dock asked an app's plugin for itself). Every
+//!                                      host call a module makes in the chain under it, the
+//!                                      asked plugin and every plugin that one calls, is held
+//!                                      to the crate's one table (`show`): what would sign,
+//!                                      use the person's keys, reach an outside host or put
+//!                                      something before the person is refused in words, and
+//!                                      no host is handed it
+//!   live_reads(app, query, now) -> out `live`, with the same word
 //!   call_ticket(app, method, json, marker, ticket, now) -> out
 //!                                      THE CALL THAT SHOWS ONE STORED ACTION: `call` by the view
 //!                                      of `app` (`marker` not the empty text: `call_beside`),
@@ -227,6 +239,7 @@ use crate::broker::{
 use crate::live::{LiveCalls, LiveOut};
 use crate::reflect::{quoted, Reflect};
 use crate::send_bounds;
+use crate::show::OnlyReads;
 use crate::table_wire::{self, Answer};
 use psibase_client_plugin::envelope::{view_address, Envelope, ERROR, NEXT, OK};
 use psibase_client_plugin::host;
@@ -910,7 +923,7 @@ pub unsafe extern "C" fn call(
         now,
         false,
         None,
-        None,
+        Under::Nothing,
     )
 }
 
@@ -947,7 +960,43 @@ pub unsafe extern "C" fn call_beside(
         now,
         shown != 0,
         Some((text(marker, marker_len), bytes)),
-        None,
+        Under::Nothing,
+    )
+}
+
+/// A CALL THAT ONLY READS: `call` by the view of `app` (with a `marker`
+/// that is not the empty text: `call_beside`, with the byte values given
+/// by `beside`), and the host's word that nobody pressed anything to have
+/// it made. The request's root is marked before anything under it is
+/// carried (`Broker::only_reads_for`), so the whole chain is held to the
+/// one table (`crate::show::refused`), whichever plugin calls.
+///
+/// (There is no `shown` here: a `present` in such a chain is refused, so
+/// whether another app's view could be shown for it is never asked.)
+#[no_mangle]
+pub unsafe extern "C" fn call_reads(
+    app: *const u8,
+    app_len: usize,
+    method: *const u8,
+    method_len: usize,
+    json: *const u8,
+    json_len: usize,
+    marker: *const u8,
+    marker_len: usize,
+    now: u64,
+) -> u64 {
+    // (Taken whatever the marker: a value given for this call is no
+    // other call's.)
+    let bytes = BESIDE.with(|b| std::mem::take(&mut *b.borrow_mut()));
+    let marker = text(marker, marker_len);
+    request(
+        text(app, app_len),
+        text(method, method_len),
+        text(json, json_len),
+        now,
+        false,
+        (!marker.is_empty()).then_some((marker, bytes)),
+        Under::Reads,
     )
 }
 
@@ -982,7 +1031,7 @@ pub unsafe extern "C" fn call_ticket(
         now,
         false,
         (!marker.is_empty()).then_some((marker, bytes)),
-        Some(ticket),
+        Under::Ticket(ticket),
     )
 }
 
@@ -1026,7 +1075,22 @@ pub unsafe extern "C" fn live(
 ) -> u64 {
     let app = text(app, app_len);
     let query = std::slice::from_raw_parts(query, query_len);
-    live_query(app, query, None, now)
+    live_query(app, query, Under::Nothing, now)
+}
+
+/// `live`, FOR A QUERY THAT ONLY READS: with the host's word, as
+/// `call_reads` is. The mark holds for as long as the query is open.
+#[no_mangle]
+pub unsafe extern "C" fn live_reads(
+    app: *const u8,
+    app_len: usize,
+    query: *const u8,
+    query_len: usize,
+    now: u64,
+) -> u64 {
+    let app = text(app, app_len);
+    let query = std::slice::from_raw_parts(query, query_len);
+    live_query(app, query, Under::Reads, now)
 }
 
 /// `live`, in THE CALL THAT SHOWS ONE STORED ACTION: under a `ticket`, as
@@ -1042,31 +1106,52 @@ pub unsafe extern "C" fn live_ticket(
 ) -> u64 {
     let app = text(app, app_len);
     let query = std::slice::from_raw_parts(query, query_len);
-    live_query(app, query, Some(ticket), now)
+    live_query(app, query, Under::Ticket(ticket), now)
 }
 
-/// A live query of the view of `app`; under `ticket`, where one is given.
-fn live_query(app: String, query: &[u8], ticket: Option<u64>, now: u64) -> u64 {
+/// What a view's request is entered under.
+#[derive(Clone, Copy)]
+enum Under {
+    /// Nothing: the view's own call, as ever.
+    Nothing,
+    /// The host's word that it only reads (`call_reads`, `live_reads`).
+    Reads,
+    /// The ticket of the stored action it shows (`call_ticket`,
+    /// `live_ticket`).
+    Ticket(u64),
+}
+
+/// A live query of the view of `app`, entered under `under`.
+fn live_query(app: String, query: &[u8], under: Under, now: u64) -> u64 {
     with(|state| {
         state.broker.set_now(now);
-        let opened = match ticket {
-            None => state.live.open(&mut state.broker, &app, query),
-            Some(ticket) => state
-                .live
-                .open_for_ticket(&mut state.broker, &app, query, ticket),
+        let opened = match under {
+            Under::Nothing | Under::Reads => state.live.open(&mut state.broker, &app, query),
+            Under::Ticket(ticket) => {
+                state
+                    .live
+                    .open_for_ticket(&mut state.broker, &app, query, ticket)
+            }
         };
         match opened {
             Err(error) => give(&Outcome {
                 error: Some(error),
                 ..Outcome::default()
             }),
-            Ok(request) => state.settle(
-                now,
-                Outcome {
-                    request,
-                    ..Outcome::default()
-                },
-            ),
+            Ok(request) => {
+                // (Before anything is carried: what a module sends is
+                // carried in `settle`.)
+                if matches!(under, Under::Reads) {
+                    state.broker.only_reads_for(request, OnlyReads::Dock);
+                }
+                state.settle(
+                    now,
+                    Outcome {
+                        request,
+                        ..Outcome::default()
+                    },
+                )
+            }
         }
     })
 }
@@ -1099,7 +1184,7 @@ pub unsafe extern "C" fn call_shown(
         now,
         true,
         None,
-        None,
+        Under::Nothing,
     )
 }
 
@@ -1123,8 +1208,8 @@ pub unsafe extern "C" fn presentation_undecided(
 }
 
 /// `beside`: the call's byte values came beside its JSON (what marks them,
-/// and they), and its reply's go back so. `ticket`: the call shows the
-/// stored action of that ticket (`call_ticket`).
+/// and they), and its reply's go back so. `under`: what the request is
+/// entered under (`call_reads`, `call_ticket`).
 fn request(
     app: String,
     method: String,
@@ -1132,7 +1217,7 @@ fn request(
     now: u64,
     shown: bool,
     beside: Option<(String, Vec<Vec<u8>>)>,
-    ticket: Option<u64>,
+    under: Under,
 ) -> u64 {
     if !crate::broker::valid_app(&app) {
         return give(&Outcome {
@@ -1159,12 +1244,19 @@ fn request(
                 state.broker.set_now(now);
                 // As the app's own view: it reaches its own app's plugin only.
                 let view = view_address(&app);
-                let request = match ticket {
-                    None => state.broker.request_as(&view, &app, &method, body),
-                    Some(ticket) => state
+                let request = match under {
+                    Under::Nothing | Under::Reads => {
+                        state.broker.request_as(&view, &app, &method, body)
+                    }
+                    Under::Ticket(ticket) => state
                         .broker
                         .request_as_for_ticket(&view, &app, &method, body, ticket),
                 };
+                // (Before anything is carried: what a module sends is
+                // carried in `settle`.)
+                if matches!(under, Under::Reads) {
+                    state.broker.only_reads_for(request, OnlyReads::Dock);
+                }
                 if shown {
                     state.broker.show_others_for(request);
                 }

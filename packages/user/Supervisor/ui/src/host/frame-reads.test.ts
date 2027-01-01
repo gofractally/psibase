@@ -4,7 +4,7 @@
 // live query only reads whatever is said: so a caller that says nothing opens nothing. Everywhere else (a page of an
 // app, at its own address or carried by the dock; the dock's own page with its own plugin) a call
 // is the page's own, as it was, whatever the message says. The frame decides, where the channel is known; the host
-// is handed the word (`reads`) and keeps it with the open call (host-reads-only.test.ts).
+// is handed the word (`reads`) and hands it to the broker with the call (host-reads-only.test.ts).
 // (The host here is a stand-in that records what it was handed.)
 import { CLIENT_PLUGIN_REQUEST } from "@psibase/common-lib/messaging";
 import { beforeAll, describe, expect, it, vi } from "vitest";
