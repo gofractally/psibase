@@ -85,10 +85,13 @@ describe("which apps' plugins the dock's own questions may go to (`dockMayAsk`, 
     it("an auth service on the stack of roles in use", () => {
         expect(dockMayAsk("auth-multi", { ...unknown, onStack: true })).toBe(true);
     });
-    it("LISTED OR NOT, the four of the network's own that the dock names: the hosts registry, the key directory, the role registry and profiles", () => {
-        for (const app of ["hosts", "key-roots", "roles", "profiles"]) expect(dockMayAsk(app, unknown), app).toBe(true);
+    it("LISTED OR NOT, the five of the network's own that the dock names: the hosts registry, the key directory, the role registry, profiles and accounts", () => {
+        for (const app of ["hosts", "key-roots", "roles", "profiles", "accounts"]) expect(dockMayAsk(app, unknown), app).toBe(true);
     });
     it("NO OTHER APP THAT THE STORE DOES NOT LIST, WHATEVER IT IS CALLED: `invite`, `contacts`, `favor` and `www` are refused as any app is", () => {
         for (const app of ["invite", "contacts", "favor", "www", "forum-hub2", "tokens", "vserver", ""]) expect(dockMayAsk(app, unknown), app).toBe(false);
+    });
+    it("NO NAME RIDES ALONG WITH `accounts`: a name near it, and the auth services an account may name, are refused as any app is", () => {
+        for (const app of ["account", "accounts2", "auth-sig", "auth-delg", "auth-any", "auth-multi"]) expect(dockMayAsk(app, unknown), app).toBe(false);
     });
 });

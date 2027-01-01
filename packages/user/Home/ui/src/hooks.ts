@@ -253,6 +253,13 @@ export interface HomeHooks extends BackgroundHooks, SignedHooks, EraseHooks {
     /** The node `account`'s profile names as where it is reached; "": it names none. */
     provider(account: string): Watch<string>;
 
+    // ---- whom an account's signing is done by ----
+    /**
+     * The auth service of each of `accounts`, in the order given, at most 64: its name as it is registered; null: no
+     * account has the name. As the chain said it when the watch was opened: it is not followed.
+     */
+    authServices(accounts: readonly string[]): Watch<readonly (string | null)[]>;
+
     // ---- read at the moment of the action, once ----
     /** The accounts that registered `domain` as a host of theirs. */
     claimants(domain: string): Promise<string[]>;
