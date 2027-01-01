@@ -210,10 +210,10 @@ struct Ui {
     /// screen, for ↑ and ↓ ([`moved`]). Read only while nothing is
     /// marked: a read that finds a marked row gone writes it anew.
     gone: Option<usize>,
-    /// A TRANSFER JUST OPENED BY ITS LINK, by its chain and its number:
-    /// the read that shows it marks it ([`load`]). Wanted only as long
-    /// as nothing is marked.
-    wanted: Option<(String, u64)>,
+    /// A TRANSFER JUST OPENED BY ITS LINK: the read that shows it marks
+    /// it ([`load`]). Wanted until the first read that began after the
+    /// link was kept is in.
+    wanted: Option<Wanted>,
     /// The other chains this device knows, as they are shown.
     chains: Vec<api::ChainSeen>,
     holdings: Held,
@@ -222,6 +222,21 @@ struct Ui {
     /// The keys the client's line was last told ([`show_hint`]).
     hint: &'static str,
 }
+
+/// A transfer just opened by its link, by what it is: its chain and its
+/// number. `asked`: a read has begun since the link was kept. That read
+/// ends the want, whether or not it shows the transfer; one that was out
+/// when the link was kept, and does not show it, does not.
+struct Wanted {
+    chain: String,
+    seq: u64,
+    asked: bool,
+}
+
+/// Said where the read that began after a link was kept does not show
+/// its transfer: the first rows of the transfers given are listed, and
+/// it is not one of them.
+const KEPT_NOT_LISTED: &str = "Kept. It is not among the transfers listed here.";
 
 /// What is here for anybody, as the screen holds it: the wrapped tokens
 /// read so far, where they go on, and what is locked.
@@ -500,9 +515,10 @@ fn before_links(ui: &Ui) -> usize {
 }
 
 /// The number of a screen's mark where NO ROW IS MARKED: the row it was
-/// on went away, or a link was just kept and no read has shown its
-/// transfer yet. No row has this number, so Enter and the other keys of
-/// a row do nothing; ↑ and ↓ mark a row again.
+/// on went away, or a link was just kept and its transfer is not shown
+/// (not yet, or not among those listed). No row has this number, so
+/// Enter and the other keys of a row do nothing; ↑ and ↓ mark a row
+/// again.
 const NO_ROW: usize = usize::MAX;
 
 /// WHAT A SCREEN'S MARK IS ON, by what the row is and not by its number:
@@ -894,6 +910,13 @@ async fn load() -> Result<()> {
     let watcher = READ.with(Watcher::clone);
     watcher
         .run(|| async {
+            // (This read begins after a link was kept, if one is wanted:
+            // it is the one that ends the want.)
+            with(|ui| {
+                if let Some(wanted) = &mut ui.wanted {
+                    wanted.asked = true;
+                }
+            });
             // What is here for anybody; then the signed-in account's own.
             let holdings = plugin().holdings(Page::first(LISTED)).await?;
             let own = async {
@@ -977,20 +1000,36 @@ async fn load() -> Result<()> {
                     _ => {}
                 }
                 // A TRANSFER JUST OPENED BY ITS LINK IS MARKED BY WHAT IT
-                // IS, by the read that shows it. Where this read does not
-                // (it was asked before the link was kept, or the transfer
-                // is not among those listed), nothing is marked, and it
-                // is wanted still. Only while nothing is marked: a row
-                // the person marked meanwhile keeps the mark.
+                // IS, by the read that shows it. Only while nothing is
+                // marked: a row the person marked meanwhile keeps the
+                // mark, and Enter acts on that row.
+                // THE WANT ENDS WITH THE FIRST READ THAT BEGAN AFTER THE
+                // LINK WAS KEPT. Where that read does not show the
+                // transfer (it is not among those listed), nothing is
+                // marked and the view says so: a later read that happens
+                // to show it marks nothing, whatever the person is doing
+                // by then. A read that was out when the link was kept,
+                // and does not show it, leaves it wanted.
                 let nothing = matches!(ui.mode, Mode::Waiting(NO_ROW)) && after == After::NoRow;
-                if let (Some((chain, seq)), true) = (wanted, nothing) {
+                if let Some(wanted) = wanted {
                     let shown = ui
                         .waiting
                         .iter()
-                        .position(|row| row.seq == seq && row.from_chain == chain);
+                        .position(|row| row.seq == wanted.seq && row.from_chain == wanted.chain);
+                    // (The first screen, also with one of its fields open.)
+                    let listed = matches!(
+                        ui.mode,
+                        Mode::Waiting(_) | Mode::Link { .. } | Mode::Provider { .. }
+                    );
                     match shown {
-                        Some(place) => ui.mode = Mode::Waiting(before_links(ui) + place),
-                        None => ui.wanted = Some((chain, seq)),
+                        Some(place) if nothing => ui.mode = Mode::Waiting(before_links(ui) + place),
+                        Some(_) => {}
+                        None if wanted.asked && listed => {
+                            ui.message = KEPT_NOT_LISTED.to_string();
+                            ui.failed = false;
+                        }
+                        None if wanted.asked => {}
+                        None => ui.wanted = Some(wanted),
                     }
                 }
             });
@@ -1502,12 +1541,20 @@ impl ViewHandler for View {
                                 // take or receive. (No row went away: no
                                 // place is known for ↑ and ↓.)
                                 with(|ui| {
-                                    ui.wanted = Some((transfer.from_chain.clone(), transfer.seq));
+                                    ui.wanted = Some(Wanted {
+                                        chain: transfer.from_chain.clone(),
+                                        seq: transfer.seq,
+                                        asked: false,
+                                    });
                                     ui.gone = None;
                                 });
+                                // (The view's line is emptied BEFORE the
+                                // read: what the read says, that it
+                                // failed or that the transfer is not
+                                // among those listed, stays.)
+                                say(Ok(String::new()));
                                 enter(Mode::Waiting(NO_ROW));
                                 reload().await;
-                                say(Ok(String::new()));
                             } else {
                                 // (Shown under the transfers listed, and
                                 // marked there: by where it is, not as

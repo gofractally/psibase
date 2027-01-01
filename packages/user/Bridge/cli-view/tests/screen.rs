@@ -582,6 +582,19 @@ impl Played {
         &self.screen
     }
 
+    /// As `let_go`, and the read of this number (`loads` counts them) is
+    /// held back in its turn: the reads come one at a time.
+    fn let_go_until(&mut self, load: usize) -> &str {
+        self.hold_more = false;
+        self.hold = None;
+        self.hold_load = Some(load);
+        for (request, method, body) in std::mem::take(&mut self.held) {
+            client::reply(view, request, method, body);
+        }
+        self.serve();
+        &self.screen
+    }
+
     /// Opens the view at 120x30. ONCE IN A TEST: the view is one for its
     /// thread, and reads everything only when it is first given a size.
     fn open(self) -> Played {
@@ -1568,6 +1581,10 @@ fn l_opens_one_field_for_a_pasted_link_and_the_transfer_is_kept_and_selected() {
     );
 }
 
+/// What the view says of a link that is kept and whose transfer the list
+/// does not show.
+const KEPT_NOT_LISTED: &str = "Kept. It is not among the transfers listed here.";
+
 /// The numbers of the transfers given that the screen lists, in order.
 fn given(screen: &str) -> Vec<String> {
     screen
@@ -1615,6 +1632,10 @@ fn a_link_whose_transfer_is_not_among_those_listed_leaves_nothing_marked() {
         "{}",
         played.screen
     );
+    // AND THE VIEW SAYS SO: the link is kept, and its transfer is not
+    // one of those listed.
+    assert_eq!(played.green, KEPT_NOT_LISTED);
+    assert_eq!(played.red, "");
     // Enter takes nothing and receives nothing; nor do v and f act.
     played.key("Enter");
     played.key("v");
@@ -1629,8 +1650,12 @@ fn a_link_whose_transfer_is_not_among_those_listed_leaves_nothing_marked() {
     );
 }
 
+/// THE WANT OF A LINK'S TRANSFER ENDS WITH THE FIRST READ THAT BEGAN
+/// AFTER THE LINK WAS KEPT. A later read that happens to show the
+/// transfer marks nothing: the person may be anywhere on the screen by
+/// then, and a mark that comes by itself is a row Enter acts on.
 #[test]
-fn a_link_not_listed_at_first_is_marked_by_the_read_that_first_shows_it() {
+fn a_link_not_listed_is_not_marked_by_a_later_read_that_shows_it() {
     let mut played = Played {
         waiting: (1..=20).map(|seq| waiting(seq, state::READY)).collect(),
         found: Some(waiting(30, state::READY)),
@@ -1641,17 +1666,156 @@ fn a_link_not_listed_at_first_is_marked_by_the_read_that_first_shows_it() {
     played.key("l");
     played.keys(&link_of(&there(), 30));
     played.key("Enter");
-    // The read that followed does not hold it: nothing is marked.
+    // The read that followed does not hold it: nothing is marked, and
+    // the view says that it is kept and not listed.
     assert!(!given(&played.screen).contains(&"30".to_string()));
     assert_eq!(marked(&played.screen), Vec::<String>::new());
+    assert_eq!(played.green, KEPT_NOT_LISTED);
     // A transfer listed is received elsewhere, and everything is read
-    // again: the new one is among the twenty now. Nothing was marked
-    // meanwhile, so it is marked: by what it is.
+    // again: the new one is among the twenty now. IT IS NOT MARKED, and
+    // Enter receives nothing.
     played.waiting.remove(0);
     client::request(view, PLUGIN, 0, "transfers_changed", psio::to_pssz(&()));
     played.serve();
     assert_eq!(given(&played.screen).len(), 20);
+    assert!(given(&played.screen).contains(&"30".to_string()));
+    assert_eq!(marked(&played.screen), Vec::<String>::new());
+    played.asked();
+    played.key("Enter");
+    assert_eq!(played.asked(), Vec::<(String, String)>::new());
+}
+
+/// A READ THAT WAS OUT WHEN THE LINK WAS KEPT, and does not show its
+/// transfer, leaves it wanted: the read that began after the link was
+/// kept is the one that marks it, or says that it is not listed.
+#[test]
+fn a_read_that_was_out_when_a_link_was_kept_leaves_its_transfer_wanted() {
+    let mut played = Played {
+        waiting: (1..=20).map(|seq| waiting(seq, state::READY)).collect(),
+        found: Some(waiting(30, state::READY)),
+        announce: true,
+        ..Default::default()
+    }
+    .open_at(120, 200);
+    played.key("w");
+    played.key("l");
+    played.keys(&link_of(&there(), 30));
+    // Enter keeps it. The plugin says that something changed before it
+    // answers: the view's read on that word is out when the link is
+    // kept, and is held back here.
+    let out = played.loads + 1;
+    played.hold_load = Some(out);
+    played.key("Enter");
+    assert_eq!(played.loads, out);
+    // THAT READ COMES, and the one that began after the link was kept is
+    // held back in its turn. The first does not show the transfer (it
+    // is the twenty-first): nothing is marked, and nothing is said yet.
+    played.let_go_until(out + 1);
+    assert_eq!(played.loads, out + 1);
+    assert!(!given(&played.screen).contains(&"30".to_string()));
+    assert_eq!(marked(&played.screen), Vec::<String>::new());
+    assert_eq!(played.green, "");
+    // Meanwhile a transfer listed is received elsewhere. THE READ THAT
+    // BEGAN AFTER THE LINK WAS KEPT shows the new one, and marks it.
+    played.waiting.remove(0);
+    played.let_go();
+    assert!(given(&played.screen).contains(&"30".to_string()));
     assert_eq!(played.row_with("▸"), "▸ 10.00 #12 for bob number 30");
+    assert_eq!(played.green, "");
+}
+
+/// KEYS IN FLIGHT: an arrow, then Enter, and the read that shows the
+/// link's transfer lands between the two. Enter acts on the row the
+/// arrow marked, and on no other.
+#[test]
+fn an_arrow_and_enter_with_the_read_landing_between_act_on_the_arrows_row() {
+    let mut played = Played {
+        deposits: deposits_of(2),
+        waiting: vec![waiting(4, state::READY), waiting(5, state::READY)],
+        found: Some(waiting(9, state::READY)),
+        announce: true,
+        ..Default::default()
+    }
+    .open_at(120, 60);
+    played.key("l");
+    played.keys(&link_of(&there(), 9));
+    played.hold_load = Some(played.loads + 1);
+    played.key("Enter");
+    played.asked();
+    assert_eq!(marked(&played.screen), Vec::<String>::new());
+    // ↓ marks the screen's first row, a deposit.
+    played.key("Down");
+    assert_eq!(
+        marked(&played.screen),
+        ["▸ 1.00 #1 Enter take into balance"]
+    );
+    // The read lands, and the one after it: the new transfer is listed.
+    // The mark has not moved to it.
+    played.let_go();
+    assert_eq!(given(&played.screen), ["4", "5", "9"]);
+    assert_eq!(
+        marked(&played.screen),
+        ["▸ 1.00 #1 Enter take into balance"]
+    );
+    // Enter takes that deposit. It does not receive the link's transfer.
+    played.key("Enter");
+    assert_eq!(played.asked(), [said("take", "1")]);
+}
+
+/// A LINK'S TRANSFER OPENS NO SCREEN: where the person left the list
+/// before the read that shows it came, the screen they are on stays; and
+/// nothing is said there of a transfer that is not listed.
+#[test]
+fn a_read_that_lands_on_another_screen_marks_and_says_nothing_of_a_link() {
+    let mut played = Played {
+        waiting: (1..=19).map(|seq| waiting(seq, state::READY)).collect(),
+        found: Some(waiting(25, state::READY)),
+        ..Default::default()
+    }
+    .open_at(120, 200);
+    let on_the_menu = |played: &Played| {
+        assert!(
+            played.screen.contains("  s   Send to another network")
+                && !played.screen.contains("Waiting for you"),
+            "{}",
+            played.screen
+        );
+        assert_eq!(played.green, "");
+    };
+    // A link is kept, and the read that follows is held back. Esc leaves
+    // the list for the menu. The read comes and shows the transfer (the
+    // twentieth listed): the menu stays.
+    played.key("w");
+    played.key("l");
+    played.keys(&link_of(&there(), 25));
+    played.hold_load = Some(played.loads + 1);
+    played.key("Enter");
+    played.key("Esc");
+    on_the_menu(&played);
+    played.let_go();
+    on_the_menu(&played);
+    assert_eq!(
+        played.row_with("  w   "),
+        "w Received, not yet in your balance 20 you were given"
+    );
+    // Another, which the list does not show (the twenty-first): the
+    // menu stays, and nothing is said over it.
+    played.found = Some(waiting(30, state::READY));
+    played.key("w");
+    played.key("l");
+    played.keys(&link_of(&there(), 30));
+    played.hold_load = Some(played.loads + 1);
+    played.key("Enter");
+    played.key("Esc");
+    played.let_go();
+    on_the_menu(&played);
+    assert_eq!(
+        played.row_with("  w   "),
+        "w Received, not yet in your balance 20 or more you were given"
+    );
+    // Back on the list its first row is marked, as ever.
+    played.key("w");
+    assert_eq!(played.row_with("▸"), "▸ 10.00 #12 for bob number 1");
 }
 
 #[test]
