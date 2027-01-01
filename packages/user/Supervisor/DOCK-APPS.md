@@ -662,6 +662,9 @@ and in everything it calls on the way:
   Another app's plugin that needs the person's approval on the way answers
   `needs-user`; no page is put on top and no page is told a request waits.
 
+A host call your plugin makes by a name the plugin library
+(`psibase_client_plugin`) does not have is refused in such a call, as the
+calls above are.
 Each is the host's own failure, in one sentence that begins
 `host: ... this call may only read`. Everything that reads goes on as
 ever: `query`, `read`, `subscribe`, calls to other plugins, your tables,
@@ -697,6 +700,10 @@ The same holds on the legacy path for what the dock has the frame ask a
 plugin when a role is used (`render`, `working-on`, `level` and `wrap` of
 the roles hook): the plugin that is asked adds nothing to a transaction
 and nothing is pushed for it; only what the bottom layer signs is sent.
+
+Stored actions are shown from a call of your own page, not from a live
+query of it: a live query is evaluated again whenever what it reads
+changes, with nobody asking then.
 
 ## 15. A call that this device cannot sign — there
 
