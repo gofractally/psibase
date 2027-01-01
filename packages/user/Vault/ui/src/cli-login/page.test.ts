@@ -8,8 +8,12 @@
 // which in words on its first screen, and NOTHING WAS DONE: nothing is posted to the terminal and the page is not on
 // the screen that holds a sealed record, this browser keeps no signing key of the account, the record of its vault here
 // is as it was, and the note that a terminal was handed the key is not written. So too where the chain has no record
-// for the name. And once the other way round, so that none of this is held by a page that refuses everything: the
-// passkey that makes both keys is taken, and the terminal opens what was posted to it.
+// for the name, and where the page stops before it compares anything: this browser keeps no vault for the name; the
+// account's record could not be read (the node does not know this browser, or the read failed any other way); the
+// account is not in use. There the first screen also offers the one way on, a link to where the account is signed in,
+// where signing in here is what mends it, and no link where it is not. And once the other way round, so that none of
+// this is held by a page that refuses everything: the passkey that makes both keys is taken, and the terminal opens
+// what was posted to it.
 //
 // THE PAGE ITSELF IS RUN: page.ts and its own modules, over the stand-in for the browser's database that the vault's
 // tests share (../browser.testkit.ts), a played document (an element for every id that is asked for; the form a secret
@@ -84,9 +88,10 @@ interface Played {
     hidden: boolean;
     disabled: boolean;
     value: string;
-    /** A field's name, and where a form is posted to: the page's script sets them. */
+    /** A field's name, where a form is posted to, and where a link leads: the page's script sets them. */
     name: string;
     action: string;
+    href: string;
     children: Played[];
     /** What the script set on it by name: its id among them. */
     attributes: Record<string, string>;
@@ -106,8 +111,12 @@ interface Played {
     fire: (kind: string) => void;
 }
 
-/** How the read of alice's record ends: the chain has no record for the name; or her two keys. */
-type Chain = "no such account" | Keys;
+/**
+ * How the read of alice's record ends: the chain has no record for the name; the node does not know this browser (it is
+ * signed in to nothing on the network) and answers it nothing; the read fails any other way; or her two keys, with what
+ * stops her account being used where the chain says it is not in use.
+ */
+type Chain = "no such account" | "not signed in" | "not read" | (Keys & { state?: string });
 
 /** Everything this browser keeps for the vault's origin, as its storage keeps it. */
 let rows: Map<string, unknown>;
@@ -126,7 +135,10 @@ vi.mock("./chain-record", async (original) => {
     const real = await original<typeof import("./chain-record")>();
     const readRecord: typeof real.readRecord = async () => {
         if (chain === "no such account") return undefined;
-        return { state: "normal", owner: { key: chain.owner, seq: 0n }, active: { key: chain.active, seq: 0n } };
+        // (As the reader itself ends where the node answers 401, and where it answers any other status that is no answer.)
+        if (chain === "not signed in") throw new real.NotSignedIn();
+        if (chain === "not read") throw new Error("the account could not be read");
+        return { state: chain.state ?? "normal", owner: { key: chain.owner, seq: 0n }, active: { key: chain.active, seq: 0n } };
     };
     return { ...real, readRecord };
 });
@@ -141,6 +153,7 @@ const played = (tag: string): Played => {
         value: "",
         name: "",
         action: "",
+        href: "",
         children: [],
         attributes: {},
         listeners: {},
@@ -275,6 +288,10 @@ const typesPassword = (password: string) => async () => {
 };
 /** NOTHING WAS DONE: the first screen says why, nothing went to the terminal, and this browser keeps what it kept. */
 const refused = (why: string, before: ReturnType<typeof kept>) => ({ screen: "start", says: why, posted: [], kept: before });
+/** THE WAY ON the first screen offers under why nothing was handed over: what each link there says and where it leads. None where that line is not up. */
+const wayOn = () => (up("notice-link") ? byId("notice-link").children.map(({ textContent, href }) => ({ says: textContent, href })) : []);
+/** The link to where alice is signed in, in this browser: the Supervisor's page on this network. WRITTEN OUT. */
+const SIGN_IN = { says: "Sign in to alice", href: `https://supervisor.${NETWORK}/sign-in.html` };
 
 describe("WHAT IS GIVEN MAKES NEITHER OF THE TWO KEYS THE CHAIN NAMES FOR THE ACCOUNT: the page says so on its first screen, nothing goes to the terminal, this browser keeps no signing key of the account, the record of its vault is as it was, and the note that a terminal was handed the key is not written", () => {
     it.each([
@@ -342,6 +359,44 @@ describe("THE CHAIN HAS NO RECORD FOR THE NAME, and this browser keeps a vault u
         chain = "no such account";
         const { before, rest } = await approve();
         expect(rest).toEqual(refused("There is no account named alice on net.example.", before));
+    });
+});
+
+describe("THE PAGE STOPS BEFORE IT COMPARES ANYTHING: it says why on its first screen, with a link to where alice is signed in where signing in here is what mends it and no link where it is not, and nothing was done, as above", () => {
+    it("THIS BROWSER KEEPS NO VAULT FOR THE NAME, though the device has the passkey that makes both keys the chain names: this vault keeps nothing for alice, and the way on is to sign in to her here", { timeout: 60_000 }, async () => {
+        chain = keysOf(rootOfPasskey(PASSKEY.answers));
+        const { before, rest } = await approve();
+        expect({ ...rest, way: wayOn() }).toEqual({
+            ...refused(
+                "This vault keeps nothing for an account named alice on net.example. Sign in to it in this browser first, then come back to this page. (An account that is signed in here from a key file is not handed on: give the terminal the key file itself.)",
+                before,
+            ),
+            way: [SIGN_IN],
+        });
+    });
+
+    it("THE NODE DOES NOT KNOW THIS BROWSER, so her record is not read: this browser is not signed in to the network, and the way on is to sign in to her here", { timeout: 60_000 }, async () => {
+        await vaultOfPasskey();
+        chain = "not signed in";
+        const { before, rest } = await approve();
+        expect({ ...rest, way: wayOn() }).toEqual({
+            ...refused("This browser is not signed in to net.example, so alice cannot be checked with the network and nothing was handed over. Sign in to alice in this browser first, then come back to this page.", before),
+            way: [SIGN_IN],
+        });
+    });
+
+    it("THE READ OF HER RECORD FAILS ANY OTHER WAY: she could not be checked with the network, and the page offers nothing but to try again", { timeout: 60_000 }, async () => {
+        await vaultOfPasskey();
+        chain = "not read";
+        const { before, rest } = await approve();
+        expect({ ...rest, way: wayOn() }).toEqual({ ...refused("Could not check alice with the network, so nothing was handed over. Try again.", before), way: [] });
+    });
+
+    it("HER ACCOUNT IS NOT IN USE (the chain says it is frozen), though the passkey makes both keys the chain names: nothing can be done as it for now, and no link is offered", { timeout: 60_000 }, async () => {
+        await vaultOfPasskey();
+        chain = { ...keysOf(rootOfPasskey(PASSKEY.answers)), state: "frozen" };
+        const { before, rest } = await approve();
+        expect({ ...rest, way: wayOn() }).toEqual({ ...refused("alice is frozen: nothing can be done as it for now, in a terminal or here.", before), way: [] });
     });
 });
 
