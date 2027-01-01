@@ -1,4 +1,4 @@
-# The key roots plugin's live fields
+# The Key Directory plugin's live fields
 
 `key-roots`'s client plugin answers two fields as live queries, for the
 account's panel in Home: the keys that changed (Home's notice in the user
@@ -14,7 +14,7 @@ else: the request's sender is `key-roots/view` (`is_own_view`, the rule
 `changed_keys`, `adopt_key` and `dismiss_key` have always had). Home's dock
 asks as that view. An app's plugin, an app's view and another app are
 refused with "only the account's own panel opens a live query of the key
-roots directory"; nothing is read or subscribed to for them.
+directory"; nothing is read or subscribed to for them.
 
 `adopt_key(account, app, now)` and `dismiss_key(account, app, now)` are
 unchanged: calls of the same view, each a press of the person. With nobody

@@ -88,7 +88,7 @@ export const rootsDoors = (chain: string, token: () => Promise<string | undefine
             });
             const said = JSON.parse(new TextDecoder().decode(answer.body)) as { data?: { myAppKeys?: unknown } };
             const rows = said.data?.myAppKeys;
-            if (!Array.isArray(rows) || rows.some((row) => typeof row?.app !== "string" || (row.kind !== 1 && row.kind !== 2))) throw new Error(failure("host", "the key roots directory's answer was not understood"));
+            if (!Array.isArray(rows) || rows.some((row) => typeof row?.app !== "string" || (row.kind !== 1 && row.kind !== 2))) throw new Error(failure("host", "the key directory's answer was not understood"));
             return (rows as KeyRow[]).map((row) => ({ app: row.app, kind: row.kind }));
         },
         activeKey: async (account) => {
@@ -142,7 +142,7 @@ export const rootsDoors = (chain: string, token: () => Promise<string | undefine
         accountRow: async (account) => {
             const answer = await pql.post(KEY_ROOTS, GRAPHQL, text.encode(`query { account(account: ${JSON.stringify(account)}) { account state } }`), false);
             const entry = (JSON.parse(new TextDecoder().decode(answer.body)) as { data?: { account?: { account?: unknown; state?: unknown } } }).data?.account;
-            if (entry?.account !== account || typeof entry.state !== "string") throw new Error(failure("host", "the key roots directory's answer was not understood"));
+            if (entry?.account !== account || typeof entry.state !== "string") throw new Error(failure("host", "the key directory's answer was not understood"));
             return entry.state === "first-contact";
         },
         mine: async (account, app) => {

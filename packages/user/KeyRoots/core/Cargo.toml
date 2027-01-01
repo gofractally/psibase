@@ -1,6 +1,6 @@
 [package]
 name = "key-roots-core"
-description = "Key roots: the directory's UI events. Declarations only"
+description = "The key directory's UI events. Declarations only"
 version.workspace = true
 rust-version.workspace = true
 edition.workspace = true
