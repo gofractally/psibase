@@ -2178,6 +2178,9 @@ impl EventsHandler for View {
     }
 
     async fn many_tokens_changed(&self) -> Result<()> {
+        // THE LIST FIRST: it is read before anything else that can fail,
+        // so a failure of the read below leaves the list as it is now.
+        changed(Tab::Balances).await?;
         // The event carries no token's details: those of the token that
         // is open are asked of the plugin again, by the call that opened
         // it. (A token the plugin no longer knows stays as it is shown.)
@@ -2197,7 +2200,6 @@ impl EventsHandler for View {
                 });
             }
         }
-        changed(Tab::Balances).await?;
         redraw();
         Ok(())
     }
