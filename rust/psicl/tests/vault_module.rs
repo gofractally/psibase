@@ -12,17 +12,41 @@
 //! do, the home's socket is never bound, and a psicl that needs the vault
 //! is told the same words.
 //!
+//! A psicl that started the process and gave up waiting for its socket
+//! looks at the module itself. Where the module is right it tries the
+//! socket ONCE more, and where nothing answers still it says what it
+//! knows and what to do next. Shown with the module given through two
+//! named pipes, one that the process reads and one that the asking
+//! psicl's look reads: whoever reads a pipe waits there until this test
+//! writes, so the test says which of the two goes on first.
+//!
+//! ONE ORDER IS BY TIME, and it is psicl's own: the asking psicl tries
+//! the socket for five seconds before its look. Within them the process
+//! it started must be waiting at its pipe, and this test must have
+//! turned the module's name to the other pipe. Where the process needs
+//! longer to reach its read (a machine under load), the look reads at
+//! the process's pipe. A test here is then red at one of its deadlines,
+//! and the words of that red name whoever the test was waiting for
+//! there, not this: such a red says that this order was lost, and
+//! nothing of psicl. Neither test passes that way.
+//!
 //! FAULTS CAUGHT (planted, seen to fail here, then removed): the number not
 //! looked at; a module with no `form` counted as this psicl's; the number
 //! held to another figure than the constant; the words without the number
 //! the module says; the module loaded after the socket is bound; the
 //! words not carried to the psicl that started the process; the process
-//! giving a number of its own.
+//! giving a number of its own; the socket not tried again after the look;
+//! the last words asking after a module that was found; the last words
+//! saying that the process did not start, and naming no next step; a
+//! folder that is already there taken for a test's home.
 use psio::{PsszPack, PsszUnpack};
+use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
 const PSICL: &str = env!("CARGO_BIN_EXE_psicl");
@@ -112,22 +136,127 @@ fn module(form: Option<u32>) -> Vec<u8> {
     .concat()
 }
 
+/// The pipe the vault process reads its module from, and the one the
+/// asking psicl's look reads it from ([`Run::piped`]).
+const PROCESS: &str = "process.pipe";
+const ASKER: &str = "asker.pipe";
+
 /// One home of this test, with the module in it. Whatever the test does,
 /// the home's vault process is told to stop (one that a psicl started is
 /// in a session of its own, and no child of this test), this test's own
-/// child is ended, and the home is removed file by file.
+/// children are ended, whoever waits at a pipe of the home is let go, and
+/// the home is removed file by file.
 struct Run {
     home: PathBuf,
     served: Option<Child>,
+    asking: Option<Child>,
 }
 
 impl Run {
     fn new(tag: &str, form: Option<u32>) -> Run {
+        let run = Run::empty(tag);
+        std::fs::write(run.home.join("module.wasm"), module(form)).unwrap();
+        run
+    }
+
+    fn empty(tag: &str) -> Run {
         // (A short path: a socket's name is at most about a hundred bytes.)
         let home = PathBuf::from(format!("/tmp/psicl-vm-{tag}-{}", std::process::id()));
-        std::fs::create_dir_all(&home).unwrap();
-        std::fs::write(home.join("module.wasm"), module(form)).unwrap();
-        Run { home, served: None }
+        // THE HOME IS OF THIS TEST'S MAKING, OR THERE IS NO RUN. A folder that is already there is not: it
+        // is refused in words, and no `Run` is made of it, so nothing in it is removed when the test ends.
+        match std::fs::create_dir(&home) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => panic!(
+                "{} is already there: a folder this test did not make is not its home, and is left as it is",
+                home.display()
+            ),
+            Err(error) => panic!("{}: {error}", home.display()),
+        }
+        Run {
+            home,
+            served: None,
+            asking: None,
+        }
+    }
+
+    /// A home whose module comes through named pipes: the module's name
+    /// leads to the pipe [`PROCESS`], and after [`Run::leads_to_the_askers_pipe`]
+    /// to the pipe [`ASKER`]. A psicl that reads the module waits in its
+    /// `open` of the pipe until this test opens the other end
+    /// ([`Run::writer`]), and then for what the test writes: the bytes
+    /// are the module's once that end is closed.
+    fn piped(tag: &str) -> Run {
+        let run = Run::empty(tag);
+        for pipe in [PROCESS, ASKER] {
+            let name = std::ffi::CString::new(run.home.join(pipe).as_os_str().as_bytes()).unwrap();
+            // (`mkfifo` is given a path that ends in a zero byte and keeps nothing of it.)
+            let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
+            assert_eq!(made, 0, "{pipe}: {}", std::io::Error::last_os_error());
+        }
+        std::os::unix::fs::symlink(PROCESS, run.home.join("module.wasm")).unwrap();
+        run
+    }
+
+    /// From here on the module's name leads to the asker's pipe. (One
+    /// rename: the name leads to one of the two pipes at every moment.)
+    fn leads_to_the_askers_pipe(&self) {
+        std::os::unix::fs::symlink(ASKER, self.home.join("next.wasm")).unwrap();
+        std::fs::rename(self.home.join("next.wasm"), self.home.join("module.wasm")).unwrap();
+    }
+
+    /// The writing end of `pipe`, once `who` waits to read the module
+    /// there. (Opened without waiting: the system refuses that while
+    /// nobody reads the pipe, and it is asked again.)
+    fn writer(&mut self, pipe: &str, who: &str) -> File {
+        let end = Instant::now() + Duration::from_secs(60);
+        loop {
+            match OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(self.home.join(pipe))
+            {
+                Ok(writer) => return writer,
+                Err(error) if error.raw_os_error() == Some(libc::ENXIO) => {}
+                Err(error) => panic!("{pipe}: {error}"),
+            }
+            if let Some(status) = self.asking.as_mut().unwrap().try_wait().unwrap() {
+                panic!("the asking psicl ended ({status}) before {who} read the module");
+            }
+            assert!(Instant::now() < end, "{who} did not read the module");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// `psicl vault unlock --password-stdin`, as a child of this test: a
+    /// psicl that needs the vault, and starts its process. (The password
+    /// is given on standard input, so that nothing is asked at a terminal
+    /// whatever comes of it.)
+    fn ask(&mut self) {
+        let mut asking = self
+            .psicl()
+            .args(["vault", "unlock", "--password-stdin"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        asking
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"a password of this test\n")
+            .unwrap();
+        self.asking = Some(asking);
+    }
+
+    /// How the asking psicl ended, with what it wrote.
+    fn asked(&mut self) -> Output {
+        let end = Instant::now() + Duration::from_secs(120);
+        while self.asking.as_mut().unwrap().try_wait().unwrap().is_none() {
+            assert!(Instant::now() < end, "the asking psicl did not end");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        self.asking.take().unwrap().wait_with_output().unwrap()
     }
 
     fn psicl(&self) -> Command {
@@ -169,17 +298,63 @@ impl Run {
 
 impl Drop for Run {
     fn drop(&mut self) {
+        if let Some(asking) = &mut self.asking {
+            let _ = asking.kill();
+            let _ = asking.wait();
+        }
+        // NOBODY IS LEFT WAITING AT A PIPE OF THIS HOME: the module's name leads to none from here on, and
+        // whoever waits to read at one is let go by a writing end that is opened and closed at once (no
+        // module comes of that: a vault process that reads nothing ends). Where nobody reads, the system
+        // refuses the opening, which is all the same here.
+        for name in ["module.wasm", "next.wasm"] {
+            let _ = std::fs::remove_file(self.home.join(name));
+        }
+        for pipe in [PROCESS, ASKER] {
+            let _ = OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(self.home.join(pipe));
+        }
         let _ = self.psicl().args(["vault", "stop"]).output();
         if let Some(served) = &mut self.served {
             let _ = served.kill();
             let _ = served.wait();
         }
-        for name in ["vault.sock", "vault.pid", "vault.lock", "module.wasm"] {
+        for name in ["vault.sock", "vault.pid", "vault.lock", PROCESS, ASKER] {
             let _ = std::fs::remove_file(self.home.join(name));
         }
         let _ = std::fs::remove_dir(self.home.join("keys"));
         let _ = std::fs::remove_dir(&self.home);
     }
+}
+
+/// A FOLDER THAT IS ALREADY THERE IS NOT OF A TEST'S MAKING: no run is
+/// made in it, in words that name it, and it is left as it is. (The
+/// folder here is this test's own: made a line before, and removed by
+/// this test.)
+/// FAULT CAUGHT: a folder that is already there taken for the home (it
+/// is then emptied of the names a run removes, and removed, when the
+/// test ends).
+#[test]
+fn a_home_that_is_already_there_is_refused_in_words_and_left_as_it_is() {
+    let home = PathBuf::from(format!("/tmp/psicl-vm-there-{}", std::process::id()));
+    std::fs::create_dir(&home).unwrap();
+    let refused = std::panic::catch_unwind(|| drop(Run::empty("there")));
+    let said = refused
+        .err()
+        .and_then(|why| why.downcast_ref::<String>().cloned());
+    let left = home.is_dir();
+    let _ = std::fs::remove_dir(&home);
+    assert_eq!(
+        (said, left),
+        (
+            Some(format!(
+                "{} is already there: a folder this test did not make is not its home, and is left as it is",
+                home.display()
+            )),
+            true
+        )
+    );
 }
 
 #[test]
@@ -217,13 +392,9 @@ fn a_module_that_says_this_psicls_number_is_run_and_the_process_gives_that_numbe
     let mut frame = vec![0u8; u32::from_le_bytes(length) as usize];
     stream.read_exact(&mut frame).unwrap();
     let answer: Answer = psio::from_pssz(&frame).unwrap();
-    assert_eq!(
-        (answer.error.as_deref(), answer.version),
-        (
-            Some("the vault process answers psicl only"),
-            Some(psibase_vault::FORM)
-        )
-    );
+    // (The NUMBER alone is held here. What that answer says in words is held where the refusal itself is
+    // shown: tests/vault_peer.rs.)
+    assert_eq!(answer.version, Some(psibase_vault::FORM));
 }
 
 /// A module that says `said` (in words: `says`) is refused as it is loaded.
@@ -305,4 +476,91 @@ fn a_module_that_says_another_number_is_refused_as_it_is_loaded_in_words_that_na
 #[test]
 fn a_module_that_says_no_number_is_refused_as_it_is_loaded_in_words_that_say_so() {
     refused("none", None, "none");
+}
+
+/// This psicl's module, written to a pipe's writing end, which is then
+/// closed: whoever reads there has the whole module and goes on.
+fn given(mut writer: File) {
+    writer
+        .write_all(&module(Some(psibase_vault::FORM)))
+        .unwrap();
+}
+
+/// THE SOCKET IS TRIED ONCE MORE AFTER THE LOOK. A vault process that is
+/// slow to load its module opens its socket after the psicl that started
+/// it gave up waiting. That psicl then looks at the module itself, and by
+/// the time it has found the module right the process may be there.
+///
+/// Here the process is held at its read of the module until the asking
+/// psicl has begun its own look, comes up while that look is held, and
+/// the look is then let go. The one connect after it reaches the process,
+/// and the asking psicl goes on with what it was asked: a first password,
+/// by which the process makes the home's lock.
+#[test]
+fn a_process_that_came_up_during_the_look_is_reached_by_the_one_try_after_it() {
+    let mut run = Run::piped("late");
+    run.ask();
+    // The process the asking psicl started waits at its pipe. From here on the module's name leads to the
+    // other pipe, where the asking psicl's look waits once it has given up on the socket.
+    let process = run.writer(PROCESS, "the vault process");
+    run.leads_to_the_askers_pipe();
+    let look = run.writer(ASKER, "the asking psicl");
+    // THE LOOK IS HELD, AND THE PROCESS COMES UP: it is given its module, and writes its `vault.pid` once its
+    // socket is bound.
+    given(process);
+    let end = Instant::now() + Duration::from_secs(60);
+    while !run.has("vault.pid") {
+        assert!(
+            Instant::now() < end,
+            "the vault process did not open its socket"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // THE LOOK IS LET GO: it finds the module right, and the socket is tried once more.
+    given(look);
+    let asked = run.asked();
+    assert_eq!(
+        (asked.status.code(), run.has("vault.lock")),
+        (Some(0), true),
+        "{}",
+        String::from_utf8_lossy(&asked.stderr)
+    );
+}
+
+/// WHERE NOTHING ANSWERS AFTER THAT TRY EITHER, psicl says what it knows:
+/// it started the vault process and waited for its socket, nothing
+/// answers there, and the module (the file it has just read, by its name)
+/// is its own. It does not say that the process did not start, which it
+/// does not know, and asks nothing about the module. AND THE NEXT STEP:
+/// asked again, a process that was only slow is reached; `psicl vault
+/// serve` in a terminal says why it ends.
+///
+/// Here the process is held at its read of the module to the end, and the
+/// asking psicl's look is given this psicl's module.
+#[test]
+fn a_process_that_never_came_up_is_said_without_asking_after_the_module_that_was_found() {
+    let mut run = Run::piped("never");
+    run.ask();
+    // (Held to the end of this test: the process reads on, and never has a module.)
+    let _process = run.writer(PROCESS, "the vault process");
+    run.leads_to_the_askers_pipe();
+    given(run.writer(ASKER, "the asking psicl"));
+    let asked = run.asked();
+    assert_eq!(
+        (
+            asked.status.code(),
+            String::from_utf8_lossy(&asked.stdout).as_ref(),
+            String::from_utf8_lossy(&asked.stderr).as_ref(),
+        ),
+        (
+            Some(1),
+            "",
+            format!(
+                "psicl: nothing answers at {}: this psicl started the vault process and waited for its socket, and the vault's module ({}) is this psicl's. Do this again: a vault process that was only slow is reached then. Where nothing answers again, `psicl vault serve` in a terminal says why it ends\n",
+                run.home.join("vault.sock").display(),
+                run.home.join("module.wasm").display()
+            )
+            .as_str()
+        )
+    );
 }

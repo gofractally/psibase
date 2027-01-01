@@ -437,6 +437,16 @@ describe("WHEN IT GOES: the dock's grant, and P with it", () => {
             expect(await asked({ op: "ks/left", app: "home", account: "bob" }, { bob: 4, carol: 3 })).toEqual({ dropped: 0, forgot: "bob" });
             expect(grantRow(kept.place, "carol")).toBeDefined();
         });
+        it("THE DOCK'S Log out THAT NAMES WHAT IS NO ACCOUNT'S NAME, under the dock's pages in storage kept apart: it is refused, and it is done as the dock's Log out that names nobody: a grant that carries P is gone, one without it stays", async () => {
+            at(T0 + 60);
+            const request = { op: "ks/left", app: "home", account: "Not A Name" };
+            const withP = await placed(passkey(0x2b, "carol"), "home", true, "carol");
+            await expect(asked(request, { carol: 3 })).rejects.toMatchObject({ code: "invalid-input" });
+            expect(grantRow(withP.place, "carol")).toBeUndefined();
+            const plain = await placed(passkey(0x2b, "carol"), "home", false, "carol");
+            await expect(asked(request, { carol: 3 })).rejects.toMatchObject({ code: "invalid-input" });
+            expect(grantRow(plain.place, "carol")).toBeDefined();
+        });
         it("A COPY OF THE SIGNING KEY KEPT APART (under the sign-in page, where the page that signed out could not reach) signs nothing once the account's epoch has moved, or cannot be read: it is deleted; another account's, and a key kept without an epoch, sign as before", async () => {
             browser().use();
             await load(false);

@@ -2,12 +2,23 @@ enable_testing()
 
 # The C++ node and the Rust node build against the same psitri and the same
 # wasm engine revision (gofractally/psibase#2389).
+#
+# The engine's revision on the C++ side is read from psizam's sources, which
+# only a build of the C++ node fetches (external/psizam-core.cmake). Without
+# PSIBASE_BUILD_CPP_NODE a source tree that never fetched them has nothing to
+# read: the entry then compares psitri, says that the engine was not checked
+# and reads as SKIPPED (exit code 77), never as passed. Where the sources are
+# there they are read, whatever this build builds. (gofractally/psibase#3667.)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(pins_agree_args)
+if(NOT PSIBASE_BUILD_CPP_NODE)
+    list(APPEND pins_agree_args --engine-sources-optional)
+endif()
 add_test(
     NAME pins-agree
-    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/cmake/dependencies/check-pins.py ${CMAKE_SOURCE_DIR}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/cmake/dependencies/check-pins.py ${pins_agree_args} ${CMAKE_SOURCE_DIR}
 )
-set_tests_properties(pins-agree PROPERTIES LABELS rust-node)
+set_tests_properties(pins-agree PROPERTIES LABELS rust-node SKIP_RETURN_CODE 77)
 
 # A collision can silently dispatch another table's state deltas to the
 # wrong validator. Check the two registries before compiling either node.
@@ -587,9 +598,12 @@ set(rs_tests_softhsm)
 if(LIBSOFTHSM2 AND SOFTHSM2_UTIL)
     set(rs_tests_softhsm PSIBASE_TEST_SOFTHSM2=${LIBSOFTHSM2} PSIBASE_TEST_SOFTHSM2_UTIL=${SOFTHSM2_UTIL})
 endif()
+# `burst-transfer` is named here because nothing else compiles it: the
+# build names its programs one by one and this is none of them, and its
+# test stopped compiling unseen when the checker id became 32 bytes.
 add_test(
     NAME rs-tests
-    COMMAND env PSIBASE_DATADIR=${CMAKE_BINARY_DIR}/share/psibase ${rs_tests_softhsm} cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} -p psibase -p psibase_checker_list -p psibase-cli -p cargo-psibase -p psibase-macros-lib -p psibase-macros-derive -p psibase_plugin
+    COMMAND env PSIBASE_DATADIR=${CMAKE_BINARY_DIR}/share/psibase ${rs_tests_softhsm} cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} -p psibase -p psibase_checker_list -p psibase-cli -p cargo-psibase -p psibase-macros-lib -p psibase-macros-derive -p psibase_plugin -p burst-transfer
 )
 
 # The terminal's own tests (psicl: its driver, vault process, hand-over, views' host) and the crates the keys
@@ -1361,6 +1375,36 @@ if(NOT PSIBASE_FORM_VerifyK1 STREQUAL "cpp" AND NOT PSIBASE_BUILD_CPP_NODE)
     set_property(TEST rust-node-cpp-verify-k1 PROPERTY FIXTURES_REQUIRED wasm-tests)
 endif()
 
+# The query service of accounts is written in C++ and has no Rust form
+# (RAccounts.wasm, of this build's wasm project), and it reads the rows
+# that the Rust form of accounts writes: the ignored test
+# the_cpp_query_service_names_a_sub_account_by_its_primarys_row of
+# psinode-native/tests/system_services.rs, with the build directory named.
+# It runs the stored module of the Rust form of accounts with the built
+# RAccounts.wasm and Db.wasm on the Rust node, and holds every answer that
+# names a sub-account to the primary's name, from the primary's row, and
+# the sub-account's number (gofractally/psibase#3612). THE ENTRY FAILS
+# WHERE ONE OF THE TWO FILES IS NOT THERE: the test reads both.
+# RAccounts.wasm is of the default build. So is Db.wasm where the build
+# packs the C++ form of db (the default, cmake/ServiceForms.cmake); where
+# it packs the Rust form (-DPSIBASE_FORM_Db=rust) the target wasm-tests
+# makes that module, and the entry requires that fixture.
+add_test(
+    NAME rust-node-cpp-raccounts
+    COMMAND ${CMAKE_COMMAND} -E env ${rust_node_env} PSIBASE_ACCOUNT_WASM=${CMAKE_BINARY_DIR}
+            cargo test -r --locked --manifest-path ${rust_node_manifest} --target-dir ${rust_node_target}
+            -p psinode-native --test system_services
+            -- --ignored --exact the_cpp_query_service_names_a_sub_account_by_its_primarys_row --nocapture
+)
+set_tests_properties(rust-node-cpp-raccounts PROPERTIES
+    RESOURCE_LOCK rust-node-target
+    LABELS rust-node
+    TIMEOUT 3600
+)
+if(NOT PSIBASE_FORM_Db STREQUAL "cpp")
+    set_property(TEST rust-node-cpp-raccounts PROPERTY FIXTURES_REQUIRED wasm-tests)
+endif()
+
 # The three entries below compare the Rust side with a program written in
 # C++: registered only with PSIBASE_BUILD_CPP_NODE.
 if(PSIBASE_BUILD_CPP_NODE)
@@ -1997,10 +2041,11 @@ set_tests_properties(rust-node-live-admin-config PROPERTIES
 
 # The terminal client's live drivers (tools/landing/psicl-drivers.sh:
 # wallet_test.py, pty_test.py, landing_many_apps.py) have NO entry here.
-# The script refuses to start without the two modules of the app `www`,
-# and this tree has no www crates (rust/psicl/dev-build.sh says the same),
-# so an entry could only fail. The script stays for a tree that builds
-# them; an entry returns with it, under the label `live`.
+# The script starts and builds; two of its three drivers (wallet_test.py,
+# pty_test.py) then end with "missing: ..." for want of the two modules
+# of the app `www`, and this tree has no www crates (rust/psicl/dev-build.sh
+# says the same), so an entry could only fail. The script stays for a
+# tree that builds them; an entry returns with it, under the label `live`.
 
 # The ignored tests of psinode-net/tests/live.rs, run by
 # psinode-net/live/p2p_live.py against a node it boots (the Rust node: see

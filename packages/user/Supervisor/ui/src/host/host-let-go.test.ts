@@ -300,7 +300,7 @@ describe.each([
         expect(h.stopped()).toHaveLength(8);
     });
 
-    it("a subscription that was KEPT is the end of the count: let go of later, the next is asked for at once; and after a new failure the wait is the first one again (2 s), not the next longer", async () => {
+    it("a subscription that was answered AFTER it and KEPT is the end of the count: let go of later, the next is asked for at once; and after a new failure the wait is the first one again (2 s), not the next longer", async () => {
         const h = made(user);
         const wallet = h.page("tokens");
         h.host.attach(wallet);

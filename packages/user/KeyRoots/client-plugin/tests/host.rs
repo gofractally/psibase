@@ -71,6 +71,8 @@ struct Host {
     anybody: Option<Vec<u8>>,
     /// What the HOST reads as an account's published key where that is another than the plugin is told.
     host_reads: BTreeMap<String, Vec<u8>>,
+    /// THE VAULT REFUSES TO MAKE AN ASK (it is locked; it was asked too often): `key_ask` fails.
+    refuses_asks: bool,
     /// The vault's messages, as the host would send them.
     asks: Vec<(String, String)>,
     answered: Vec<(String, String, Vec<u8>)>,
@@ -95,6 +97,7 @@ impl Host {
             says: 0,
             anybody: None,
             host_reads: BTreeMap::new(),
+            refuses_asks: false,
             asks: Vec::new(),
             answered: Vec::new(),
             opened: Vec::new(),
@@ -197,6 +200,10 @@ impl Host {
                     "key_ask" => {
                         let a: args::key_ask = psio::from_pssz(&envelope.body).unwrap();
                         self.asks.push((a.to.clone(), a.app.clone()));
+                        if self.refuses_asks {
+                            refuse("host: key_ask: the vault makes no ask now");
+                            continue;
+                        }
                         let Some(first_contact) = self
                             .host_reads
                             .get(&a.to)
@@ -552,6 +559,40 @@ fn no_ask_where_the_host_read_another_published_key_than_the_plugin_did() {
     host.host_reads.clear();
     assert!(host.key_of(APP, "bob", APP).ask.is_some());
     assert_eq!((host.asks.len(), host.store.len("AskByNumber")), (2, 1));
+}
+
+#[test]
+fn no_ask_where_the_vault_refuses_to_make_one_and_nothing_is_kept_for_it() {
+    let mut host = Host::start();
+    let first = published(0);
+    host.chain.insert("bob".into(), first.clone());
+    // THIS DEVICE USES BOB'S KEY ALREADY: the panel asked about him in the app (that is counted under the
+    // directory, and the view is given no ask).
+    host.key_of(PANEL, "bob", APP);
+    let before = host.store.clone();
+    // THE VAULT REFUSES TO MAKE AN ASK, and the app's own plugin asks what to seal to for bob.
+    host.refuses_asks = true;
+    let said = host.key_of(APP, "bob", APP);
+    // THE FIRST-CONTACT CHILD, AND NO ASK. The vault WAS asked, once. AND THE DEVICE HOLDS WHAT IT HELD: no ask was
+    // written, and nothing is counted for the app.
+    assert_eq!(
+        (
+            said.state,
+            said.kind,
+            said.key,
+            said.ask,
+            &host.asks,
+            &host.store
+        ),
+        (
+            key_state::KEY,
+            key_kind::FIRST_CONTACT,
+            plain(&first, APP),
+            None,
+            &vec![("bob".to_string(), APP.to_string())],
+            &before
+        )
+    );
 }
 
 #[test]
@@ -950,4 +991,53 @@ fn asks_and_answers_count_against_what_one_app_makes_the_device_remember() {
     assert!(said.ask.is_some() && !said.unremembered);
     // The panel names the app that is full.
     assert_eq!(host.changed_keys().full, [APP.to_string()]);
+}
+
+#[test]
+fn an_ask_made_anew_for_another_published_key_is_not_held_to_the_apps_bound_and_not_counted() {
+    let mut host = Host::start();
+    let (first, second) = (published(0), published(1));
+    host.anybody = Some(first);
+    // THE APP IS AT ITS BOUND: each account it asked about is its published key and an ask, two of the app's count,
+    // and bob's are the last two.
+    for n in 0..MAX_REMEMBERED_BY_APP / 2 - 1 {
+        host.key_of(APP, &format!("u{n}"), APP);
+    }
+    host.key_of(APP, "bob", APP);
+    // BOB'S PUBLISHED KEY IS ANOTHER, AND THE PERSON ADOPTS IT (the app has them asked; they say "Use the new key").
+    host.chain.insert("bob".into(), second.clone());
+    host.says = 1;
+    let _ = host.review_key(APP, "bob", APP);
+    // (How often the vault was asked for an ask so far, and the counts as they are now.)
+    let asks = |host: &Host| {
+        (
+            host.asks.len(),
+            host.store.tables.get("AskedByNumber").cloned(),
+        )
+    };
+    let (asked, counts) = asks(&host);
+    // THE APP ASKS what to seal to for bob, twice.
+    let said = host.key_of(APP, "bob", APP);
+    let again = host.key_of(APP, "bob", APP);
+    // THE FIRST-CONTACT CHILD OF THE NEW KEY, WITH AN ASK THE VAULT MADE FOR THAT KEY (this vault ends an ask with a
+    // child of the published key it read): an ask made anew is not held to the bound. IT IS THE ONE KEPT FROM THEN
+    // ON (it rides the second answer, and the vault was asked once for the two), AND THE APP'S COUNT IS AS IT WAS.
+    assert_eq!(
+        (
+            said.state,
+            said.kind,
+            said.key,
+            said.ask.as_ref().map(|ask| ask[16..].to_vec()),
+            again.ask == said.ask,
+            asks(&host)
+        ),
+        (
+            key_state::KEY,
+            key_kind::FIRST_CONTACT,
+            plain(&second, APP),
+            Some(plain(&second, "eph")),
+            true,
+            (asked + 1, counts)
+        )
+    );
 }

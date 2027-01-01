@@ -29,10 +29,10 @@ const ORDER = "both directions match pageOf, with gaps, bounds, the empty key an
 const BYTES = "a page ends before the row that would pass 32 MiB of values and says that rows lie beyond it, by either way of reading; rows of exactly 32 MiB together are one page";
 const OWN_BYTES = "a stored row holds its own bytes only, key and value";
 const ONE_TURN = "a read, a write and a read issued in one turn: the second read sees the write";
-const STORE_TURN = "a read, a write and a read asked of the store in one turn: both reads are answered from before the write, and a read asked once the write was answered sees it";
+const LOCKED = "two checked writes of one app asked of the store in one turn, on a table an adapter keeps, do not cross: one is applied, the other sees its result and is refused by its check, and no write is lost";
 const COMBINED = "point reads issued in one turn are combined and give each its own row";
 const UPGRADE = "a database of version 1 is emptied by the step to version 2, and what is written after is kept";
-const ALL = [LOADED, REFUSED, LATE_ABORT, THROWN, BEFORE, CONNECTIONS, TABS, BOUNDED, ORDER, BYTES, OWN_BYTES, ONE_TURN, STORE_TURN, COMBINED, UPGRADE];
+const ALL = [LOADED, REFUSED, LATE_ABORT, THROWN, BEFORE, CONNECTIONS, TABS, BOUNDED, ORDER, BYTES, OWN_BYTES, ONE_TURN, LOCKED, COMBINED, UPGRADE];
 
 const FAULTS = {
     "no-reads-module": {
@@ -122,7 +122,7 @@ const FAULTS = {
     "write-without-the-lock": {
         what: "the store makes a write at once, where it is called, and does not hand it to the lock",
         plant: { file: "tables", from: "return lock(", to: "return ((_name, run) => run())(" },
-        fails: [STORE_TURN],
+        fails: [LOCKED],
     },
     "run-not-split": {
         what: "the combined read takes the values of one unbroken run, also across a key nobody asked for",

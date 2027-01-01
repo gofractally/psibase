@@ -72,17 +72,31 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
 - A subscription the node refuses, or whose answer the plugin cannot read, is no longer waited
   on forever: the plugin's sync state says `failed` with the node's word, reads that waited
   for the first answer fail with the kind `refused`, the plugin asks again at once and the
-  HOST holds an app's next subscription back after one came to nothing. The terminal host
-  (`psicl`) passes it on by a schedule (3 s, doubling, at most a minute). The browser host
-  sets no timer for it: a subscription that failed is not asked for again because time
-  passed. Its call stays open until a person's moment in that app (a page of the app
-  connects, calls its plugin, opens a live query on it, or comes to the front) that comes
-  not sooner than the wait (2 s, doubling, at most a minute); a moment of another app's page
-  passes nothing on, except for an app that has no page and no dock channel of its own in
-  that host (its plugin runs because another app's plugin addressed it): a moment of any
-  page there is taken for it. WHICH of the app's next subscriptions the browser host holds:
+  HOST holds an app's next subscription back after one came to nothing. The browser host
+  and the terminal host (`psicl`) follow ONE rule in this, WITH THE DIFFERENCES NAMED BELOW,
+  and neither sets a timer that passes a HELD subscription on: a subscription that failed
+  is not asked for again because time passed. (Two clocks of the terminal host still ask
+  the node for a subscription, and a hold stops neither: one whose answer was of a block
+  below the session's floor, which is the block of its own last applied transaction or
+  `--at-least-block`, is asked for again 300 ms later, up to 34 times; and the event
+  socket connects again by itself after a lost connection, on a pause of its own, and
+  asks for what was subscribed to meanwhile.) A held subscription's call stays
+  open until a person's moment in that app that comes not sooner than the wait (2 s,
+  doubling, at most a minute). A moment in the browser: a page of the app connects, calls
+  its plugin, opens a live query on it, or comes to the front. A moment in the terminal:
+  the app's view is opened or brought to the front (whoever caused that: the person, a
+  question a plugin presents in that view, the way home when a view said it is done); a
+  key is passed to it, or the pointer is (a press, its release, each notch of the wheel);
+  or a command calls the app's plugin. What the terminal says of itself (its size, a
+  tick) and every other call of a plugin's or a view's are none, and the wait bounds what
+  any of these causes. A moment of another
+  app passes nothing on, except for an app that has no page and no dock channel of its own
+  in that host (in the terminal: no view at any terminal, and no command of the run in its
+  view's place; its plugin runs because another app's plugin addressed it): a moment of any
+  page or view there is taken for it. One let go of before any answer, and one the node
+  ended, count nothing. WHICH of the app's next subscriptions a host holds:
   after one the node refused, one whose query could not be made ready, and a guest's, every
-  one, whatever it asks. After one its plugin let go of within a second of its answer, only
+  one, whatever it asks. After one its plugin let go of within a second of its FIRST answer, only
   THE SAME QUERY asked again (the request as the plugin made it, content type and body,
   compared exactly): that answer was of no use to the plugin, and the same question would
   get the same. A DIFFERENT query is passed on at once and is no failure: a plugin that
@@ -90,17 +104,249 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   one more part, and lets go of the one before, answered a moment ago and of use. So that a
   plugin which changes its query in every turn does not ask the node in every turn, the
   eighth short-lived one in a row (`SHORT_ROW`) holds the app's next ones whatever they
-  ask; one that was kept for a second ends the row. A replacement by a query not yet let go
+  ask. WHAT ENDS the row, and with it the count of those that came to nothing (the two end
+  together): the end of the plugin's instance, and otherwise only a subscription of the
+  app's that was ANSWERED AFTER the last of them (its first answer, strictly later by the
+  host's clock) and kept for a second since that answer, and only while no subscription
+  call of the app's is held. The browser host looks at each head (at each one that is
+  still followed when its turn comes), when such a one is let go of, and when one ends at
+  the socket (the app's newer subscription took its place, or the socket ended it). It
+  does NOT look where it ends a subscription for a reason of its own, of which there are
+  four, also not where that one was answered after the row and kept: the row and the count
+  are not ended there. Two of the four are always counted on top of them, each as one more
+  that came to nothing, after which every next one of the app's is held: the node refuses
+  one (also one it had answered before), and the account names of an answer cannot be
+  loaded (or more of its answers wait for those names than the host lets wait, which ends
+  it in the same words). An answer that the query the host compiled cannot read (the
+  service has other field definitions than the query was compiled for, or the read of
+  the answer fails) goes free ONCE: the schema is forgotten and asked for anew for the
+  plugin's next subscription, which is how a service that changed its fields is read
+  again. The SECOND such answer of the app's in a row, whatever the query, with no answer
+  of the app's read by a query the host compiled in between, is counted like a refusal: a
+  new schema did not help.
+  The fourth counts nothing: the drop of every subscription at once where what
+  the host held of the chain is no longer true (the node's chain is another, or a read is
+  answered from far below the block the pages were shown). That drop is made at most once
+  in the time the host leaves between two such readings again (`REREAD_EVERY_MS`): within
+  that time of the last one the subscriptions stand. Where nothing was counted (the first
+  answer that cannot be read, and the drop) the row and the count are as they were:
+  whatever they held before is still held, also what the plugin subscribes to again where
+  it is among that; where they held nothing (a moment had passed it on already, or there
+  was no row and no count) it is asked of the node at once, while the app is under the
+  most of its own (below). After all four the person's next moment after the wait passes
+  on what is held. One
+  that stood before says nothing of what came to nothing after it, neither by an update
+  nor by an answer the node gives it again. So the wait is a least time, the count grows
+  where the next one comes to nothing too, and a plugin that pauses and subscribes anew is
+  held: UNLESS a subscription of its own was answered after them and kept in between, and
+  the host looked at it in one of those three ways once it was kept, while no call of the
+  app's was held. Then the row and the count ended, and whatever the plugin subscribes to
+  next is passed on at once, until one of the app's comes to nothing again or the app is
+  at the most of its own (below); a query that cannot be made ready, or that the node
+  refuses, does so in a later
+  turn of the host, so every one asked for in the turn before was passed on. So a query
+  that keeps coming to nothing beside others that are answered and kept is let through,
+  without a person's moment, in at most one such stretch in a kept time (a second): what
+  is bounded there is how often the row and the count end; how often the plugin asks in
+  between is bounded by the most of its own. One that was kept (a second since its first
+  answer, however lately the node
+  answered it again) and does not end them changes nothing when it is let go of: it is not
+  counted as short-lived either. One that ends at the socket is never counted as
+  short-lived, however soon after its answer.
+  A MOST OF ITS OWN bounds what an app's plugin has asked of the node with nobody acting,
+  whatever becomes of each subscription. The browser host counts, for each app, the
+  subscribe queries it hands to its socket since the person's last moment for that app.
+  Each handing counts one when it is made: whether the socket sends it at once, sends it
+  when a connection opens, or never sends it because it was replaced or let go of before
+  one opened; and whether one that was sent is then kept, refused, let go of, replaced or
+  lost with its connection. ONE THING TAKES ONE OFF AGAIN: a subscription whose query was
+  sent on no connection is taken off its app's count, by one, where the socket ends its
+  subscriptions together: with a connection, with an attempt at one, or at the node's
+  notice that the chain switched forks where that comes on a connection that holds the
+  queries back (the bare connection the socket makes to a node that said it has no
+  place; no connection and no attempt ends there). The count does not go below nought.
+  The node was asked nothing for it. So a node that cannot be reached holds no plugin
+  that subscribes again once at each attempt that fails, however long it stays so (the
+  socket makes its next attempt after a pause of at most 10 s). One is taken off at
+  such an end, the one found unsent there: a plugin that hands on more than one at each
+  failed attempt, each in the place of the one before, keeps one in its count for each
+  replacement, and comes to the figure. Connections that open, are sent the query and
+  are lost count, and reach the figure. Nothing is taken off at a replacement or a
+  let-go, sent or not, nor for one that was sent on any connection.
+  One that is held counts nothing, and a subscription to the head counts nothing. With
+  this count of handings at 256 (`MOST_UNATTENDED`; the figure is written once, in
+  `rust/psicl/tests/data/hold-figures.json`, for every host that keeps such a count: the
+  browser host keeps it and holds its constant to the file by a test; the terminal host
+  keeps none) one more is not handed on: the app is held as after a refusal (it is
+  counted as one more that came to nothing: the same wait, the same moment), whatever
+  its next subscriptions ask. Every moment of the app
+  sets the count of handings to nought, inside a wait or not, and nothing else does;
+  nothing lowers it but that and the taking off above: not a clock, not a head, not an
+  answer, not the end of the plugin's instance. For an app with no page and no dock
+  channel of its own in that host, a moment of any page there does so. The host cannot
+  tell a person's press from a call that a page makes by itself: each is a moment. So
+  the figure bounds a plugin whose page stays silent; an app whose page calls its plugin
+  by itself is not bounded by it. What a moment passes on goes through the same gate and
+  counts from nought: of more held calls than the figure that many are handed on and the
+  rest stay held. The event socket follows ONE query of an app: a newer one is listed,
+  and sent where a connection is open, BEFORE the older one's plugin is told that it was
+  replaced, so what that plugin asks on hearing it takes the newer one's place in its
+  turn, and no two of an app are followed. A plugin that keeps two subscriptions of one
+  service up, and asks each again when it is replaced, is held at the most of its own.
+  A replacement by a query not yet let go
   of in the row does not lengthen the wait: the same query asked again, and the first hold
   at the bound, wait 2 s. WHILE one is held the browser host SAYS SO, for the plugin is told
   nothing new and its page would go on saying it is live: it tells that app's pages the
-  state "not live", with the reason in words, from the hold until the subscription is passed
+  state "not live", with the reason in words (a hold made at the most of its own has words
+  of its own: nothing came to nothing there), from the hold until the subscription is passed
   on AND answered, then "live" again; each change once. Not the dock's own channel to the
   app's plugin (there "not live" is a host that lost the network), and not a guest's page;
   and while the socket's own word is not "live", that word is what a page is told.
-  The terminal host does not tell a replacement from a failure yet:
-  there every subscription let go of before its answer, or within 2 s of it, delays the
-  app's next one by its schedule, whatever that asks.
+  The terminal host says it on its own bar, for the app in front: "not live" in the bar's
+  corner, and the reason where the view gives no hint of its own, from the hold until
+  the subscription is passed on and answered. An app behind says nothing, a guest is told
+  nothing of it, and no view is told. The reason there is "updates are on hold: act here
+  after a short wait", the terminal's own words: an action inside the wait passes nothing
+  on, so the browser host's sentence ("... until your next action here") is not so there.
+  THE TWO HOSTS DIFFER in these points, the terminal host first in each.
+  (1) An answer it cannot read with what it compiled the query with is one that came to
+  nothing, and holds every next one; the browser host fails that call and counts nothing.
+  (2) A subscription that ends because the network no longer takes the sign-in it went
+  with is one that came to nothing; one the browser host's socket ended counts nothing.
+  (3) No step loads account names for a subscription's answer; the browser host counts one
+  whose account names could not be loaded as one that came to nothing.
+  (4) A query that "could not be made ready" is one for which the request for its
+  service's door ended with no answer while its plugin still waited for it, and a question
+  about its service's schema (which is read, not subscribed to) is failed and counts
+  nothing; in the browser host a schema that could not be asked for fails nothing (the
+  query goes on as text), and the one query its compile step fails, and counts, is a
+  question about that schema. In both, text the schema held lacks goes on as text.
+  (5) A guest's subscription is failed at once and counted only where the client holds a
+  token of the node's; in the browser host whenever nobody is signed in.
+  (6) Where a plugin's instance ends and a new one is started (its module changed), the
+  app's row and count stay, so the new instance's subscriptions are held where the last
+  failure was not yet followed by a moment that passed on, and what was held for the old
+  instance stays until such a moment, where it is dropped (nobody waits for it: it is not
+  said, and it counts for nothing); the browser host drops the row, the count, what was
+  held and what was passed on with the instance.
+  (7) A view's own call is no moment; in the browser host a page's own call of its plugin
+  is one, for that host cannot see a press.
+  (8) A moment moves no socket (a socket closed for the sign-in is moved when a
+  subscription is given to it, and when one to the chain's head is made; where a sign-in
+  of the account's that its connection waited for could not be made, such a subscription
+  begins no further one, and what it asks for is told, until a moment in any app that
+  comes not sooner than a wait of 2 s, doubling with each that could not be made, at most
+  a minute); a moment in the browser host also has its event socket ask again where the
+  node had no place for it.
+  (9) The bar says a hold only while the event socket's word is "live", so nothing is said
+  of one before there is a socket; the browser host tells the app's pages "not live" then
+  too.
+  (10) One that was passed on is said until an answer that can be read comes, or its call
+  is over; in the browser host until any answer to its call, or its let-go.
+  (11) Whether a subscription is held is asked when its call arrives and again when it
+  comes back with its service's door; in the browser host before its query is compiled
+  and again before it is sent.
+  (12) An answer of a block below the session's floor is asked for again on a clock, as
+  said above, and given as it is after the last asking; the browser host waits for the
+  head BEFORE it sends the query (on a timer too), and sends it once.
+  (13) Answers are handed to a plugin as they come; past 200 with no turn in between, the
+  browser host hands each further one over 50 ms later.
+  (14) It asks in the same three ways whether a subscription ends the row and the count
+  (`Driver::ends_the_record`), but at a head it asks every one it follows before any
+  plugin hears of that head; the browser host asks each when its turn comes, after the
+  plugins before it heard of that head and if it is still followed then.
+  (15) Each question of a let-go (whether it ends them, whether it was kept, when the
+  row's entry is made) reads the clock; in the browser host one reading judges all three.
+  (16) With two calls held, a moment passes both on before the socket's word of the first
+  is heard, so where the first takes the place of one that was answered after the row and
+  kept, the row and the count end; in the browser host the first's query goes to the
+  socket in the moment's own turn where nothing is left to make ready for it, the second
+  is still held when that one ends, and they stay.
+  (17) A subscription its plugin let go of while it was made ready counts nothing,
+  whatever the request for its service's door comes to: only one whose plugin still waits
+  is counted; the browser host counts its compile step's failure whether or not anybody
+  still waits for that call.
+  BOTH EVENT SOCKETS KEEP ONE SUBSCRIPTION FOR A SERVICE: a newer one takes the older
+  one's place, and the older one's call is failed in the words `replaced by a newer
+  subscription` and counts nothing. So a held subscription that a moment passes on takes
+  the place of the one that stood, and where that one was answered after the row and kept,
+  the row and the count end there: the person asked for it, and the wait does not double
+  on that road. And in the terminal a subscription comes to nothing BESIDE one of its
+  service that stands only where it was never sent: the request for its door failed.
+  A COMMAND IN A VIEW'S PLACE (`psicl <app> <command>`, `psicl call`, a line of `psicl
+  session`, and `psicl send` to another network, which calls the plugin of the app that
+  carries it there: `reflect::Plugin::call`) has no bar to say "not live" on. Where it
+  waits for its plugin, a subscription THAT IS ITS OWN is held whose plugin still waits
+  for it, and NOTHING IS ON ITS WAY (`Driver::not_live`), it ends at once as failed, a
+  failure of the kind `not-live`, in fixed words: which apps' updates are on hold, that
+  the command has no answer, and WHO ASKS AGAIN, which is not the same in the two places
+  the words show. A run of one command ends there, and what holds the subscription ends
+  with the run: the words say that this run does not ask again and that a new run asks
+  again at once, and name no wait. In a session the hold stands for the commands after
+  it: the words name what is left of the wait then, in whole seconds rounded up ("a
+  command sent in 2 seconds or later asks again"), and where nothing is left, that the
+  next command asks again. WHERE NOBODY IS SIGNED IN and the node knows the client as a
+  guest, the words say neither: they say that nobody is signed in, that the apps' updates
+  are not followed, and that signing in comes first. ITS OWN is a held subscription that was
+  made for the command's request (that request is at the root of its call, whichever app's
+  plugin made it), and one of the app the command was sent to (made for that request or of
+  the plugin's own accord). Another app's held subscription that was not made for the
+  command's request neither ends the command nor is named in its words: the command waits
+  as it does where nothing is held. WHAT IS KNOWN OF THE TRANSACTIONS THAT WERE SENT WHILE
+  THE COMMAND RAN is said after those words, each where it is so: that one the command
+  sent was applied; that one a plugin sent of its own accord was (no view's request is at
+  the root of its call: it is not called the command's); that the outcome of one is not
+  known. HOW MANY WENT IS SAID WHERE IT WAS MORE THAN ONE: "the transaction this command
+  sent" only where it sent one, and otherwise how many of those it sent were applied; of
+  an app's own accord and of unknown outcomes, how many. A run's own lines say the same
+  after the block, and a run that ended at the hold does not say an unknown outcome again
+  that its words said. A transaction another view's request sent is none of the
+  command's and is said in neither. ONE VALUE (`Driver::known`) gives those sentences and, WHATEVER THE FAILURE WAS
+  (the end at the hold, the plugin's own failure, the request's time), a failed run's exit
+  status (1: none is known to be applied and no outcome is unknown; 3: one was applied,
+  and its block is said and written down as after a success; 4: none is known to be
+  applied and the outcome of one is not known) and what a session's `error` line of a
+  `call` says beside `error` (`"transaction":"applied","block":N`, or
+  `"transaction":"unknown-outcome"`). In a session each `call` line is a command of its
+  own: a transaction that was sent before the line began, or after it ended, is not said
+  of it, whenever it is applied. `psicl send` ENDS BY THAT VALUE TOO, read from the driver
+  of the network it leaves from: a send that fails ends 1, 3 or 4 by it and its run says
+  the same lines, also after "Sent …" where the transfer was not delivered on the other
+  network although an account is signed in there, or its number could not be read, or
+  nobody is signed in there and no link could be made for it (3: the send was applied);
+  where the delivery's call was refused on the other network, its line
+  goes by what the driver THERE knows of the transactions sent there meanwhile: "It was
+  not received on …" only where none is known to be applied and no outcome is unknown
+  ("No answer came on …, so it waits there." where that call ended at the hold), and that
+  it is not known whether the transfer was received wherever one was applied there or an
+  outcome is unknown (3 on each); a refusal of the send itself is said after "Nothing was
+  sent: " only where that value holds nothing applied and no outcome that is not known;
+  and no send writes a block down, as one that comes to its end writes none (it arrived;
+  or nobody is signed in on the other network, psicl said so before it asked, and the
+  link is printed: 0). THE HOLD'S WORDS say that a new run asks again, and a new run of a
+  send is a second transfer (a view's carry began no run): so they are NOT IN THE LINE
+  where the send itself ended at the hold with a transaction applied or an outcome that
+  is not known ("No answer came on this network, so the send was not finished from here:
+  `psicl bridge` shows under Sent what was sent.", and the run says the unknown outcome
+  as after any other failure: 3, or 4 where none is applied), nor where a call the
+  delivery makes ended there (before its own: "No answer came on this network, so it
+  waits on …." of the network it leaves from, "No answer came on …, so it waits there."
+  of the other; its own: as said above). They are shown with `--details`, and go to the
+  developer's log where a view asked. A send that ended at the hold WITH NOTHING SENT
+  says them whole after "Nothing was sent: " (1).
+  A command that ends at the hold does not wait for its request's time,
+  and nothing is scheduled. ITS REQUEST IS WITHDRAWN BEFORE IT ENDS THERE, as a view's that
+  the view lets go of: the broker keeps nothing of it, what still comes for it is dropped,
+  and the plugin that served it is told that nobody waits for it (`cancel`), in the same
+  turn. ON ITS WAY, and waited for: every call to the host that is open
+  and is neither a plugin's own clock (`sleep`, `wake_at`) nor a subscription (a read, a
+  transaction, a question, a file); a subscription for which the node is still asked
+  something first, and one that was sent and has no answer yet, while its socket stands or
+  is being made (the socket says when its pause before the next connection is over; one
+  that rests closed for the sign-in counts only while a sign-in is being made); and a
+  request that waits in the broker for a plugin or for a person's decision. NOT waited
+  for: a subscription that is held, and one that was answered. An answer that is there is
+  given, whatever is held. `wait <event>` keeps its own limit and words.
   A stream a plugin lets go of is cancelled at the node (`cancel`).
 
 - A running instance learns that its module changed: psicl compares what it started with what

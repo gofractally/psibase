@@ -748,15 +748,16 @@ describe("a page of a marked app connects: the file is asked for again, conditio
         expect(await dock.call()).toBe('1 ok "v2"');
     });
 
-    it("WHAT THE HOST HELD FOR THE INSTANCE THAT ENDED is dropped: its subscriptions (the node is told), and the count of its failures", async () => {
+    it("WHAT THE HOST HELD FOR THE INSTANCE THAT ENDED is dropped: its subscriptions (the node is told), the count of its failures, and that its last compiled answer could not be read", async () => {
         const { h } = await running();
         h.subscribes("shop", 41);
         await until(() => h.sent().some((r) => r.query), "the plugin's subscription is on the socket");
         const sub = h.sent().find((r) => r.query)!.query!.sub;
         h.socket.answer(sub, 10);
-        const inner = h.host as unknown as { subs: Map<number, { app: string }>; failedSubs: Map<string, unknown>; failedReads: Map<string, unknown> };
+        const inner = h.host as unknown as { subs: Map<number, { app: string }>; failedSubs: Map<string, unknown>; failedReads: Map<string, unknown>; unread: Set<string> };
         inner.failedSubs.set("shop", { count: 6, at: 0 });
         inner.failedReads.set("shop", { count: 6, at: 0 });
+        inner.unread.add("shop");
         expect([...inner.subs.values()].map((s) => s.app)).toEqual(["shop", "shop"]);
         const answered = h.broker.answered.length;
         upgraded(h, "shop", 12);
@@ -765,6 +766,7 @@ describe("a page of a marked app connects: the file is asked for again, conditio
         expect(h.sent().at(-1)).toEqual({ unsubscribe: [accountNumber("shop")] });
         expect(inner.failedSubs.has("shop")).toBe(false);
         expect(inner.failedReads.has("shop")).toBe(false);
+        expect(inner.unread.has("shop")).toBe(false);
         // Nothing more is said to a call of the instance that is gone: not the head that moves on either.
         h.socket.head(13);
         expect(h.broker.answered.length).toBe(answered);

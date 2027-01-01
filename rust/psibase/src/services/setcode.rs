@@ -11,7 +11,10 @@ mod service {
     /// Brotli stream) and `inflatedSize` the number of bytes it inflates
     /// to; the node checks that when it stores the code
     /// (doc/consensus/claims.md, section 5). No bytes and size 0 remove
-    /// the account's code.
+    /// the account's code. A change of the code the account runs, by this
+    /// action, `setCodeStaged` or `setCodeByHash`, is told to `accounts`
+    /// (`codeChanged`), which moves the account's `authSequence`; the
+    /// code it runs already is no change.
     #[action]
     fn setCode(
         service: AccountNumber,
@@ -135,6 +138,27 @@ mod service {
     /// deployed keeps the version it was deployed under.
     #[action]
     fn setDefaultVmVersion(vmVersion: u8) {
+        unimplemented!()
+    }
+
+    /// `service` takes code that is stored, named by its hash: the code
+    /// some account runs, staged or holds. No bytes are sent and no size
+    /// is stated. `vmType` and `vmVersion` are the ones the code is stored
+    /// under, exactly: no default is put in the version's place (as
+    /// `holdCode` names it). The sender is the account itself, or the
+    /// account consented to exactly this code in this transaction
+    /// (`authCode`).
+    ///
+    /// The account is one more holder of the code and lets go of the code
+    /// it ran; its flags stay its own. The change is told to `accounts`
+    /// (`codeChanged`), as every change of an account's code is. The
+    /// tuple the account runs already changes nothing.
+    ///
+    /// Aborts: `unsupported type or version`; `empty code hash`; the words
+    /// of `setCode` for a sender that is neither the account nor
+    /// consented to; `code is not stored`.
+    #[action]
+    fn setCodeByHash(service: AccountNumber, codeHash: Checksum256, vmType: u8, vmVersion: u8) {
         unimplemented!()
     }
 }

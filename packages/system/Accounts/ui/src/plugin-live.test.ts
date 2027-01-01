@@ -36,6 +36,7 @@ vi.mock("@psibase/common-lib", () => ({
     }),
 }));
 
+import { hooks } from "./hooks-live";
 import { watchPageRequests, watchRequest, watchRequests, watchTrusted, watchTrustedPages } from "./plugin-live";
 
 const fixture = (name: string) => new Uint8Array(fs.readFileSync(path.resolve(__dirname, "fixtures", `${name}.bin`)));
@@ -247,5 +248,28 @@ describe("the approval page's one live query: a request by its id", () => {
         watchRequest("p1", onItem);
         lib.opened[0].onItem(item("request.nobody.answer"));
         expect(items).toEqual([{ pending: false, followed: true, error: "Sign in first." }]);
+    });
+});
+
+// The host's state "not live" comes with its reason in words, or with none. The host's sentences for a hold have a
+// colon of their own, so the page puts a reason in brackets after its own words, and says its own words alone where
+// the host gives none.
+describe("what the page says while the host says that it is not live", () => {
+    it("WHAT IS SHOWN IS NOT BEING KEPT CURRENT, with the host's reason in brackets: each of the host's two sentences for a hold as it is; and with nothing after it where the host gives no reason (an empty one, or none at all)", () => {
+        const said = (state: State) => {
+            lib.state = state;
+            return hooks.session().notice;
+        };
+        expect([
+            said({ status: "not live", user: "alice", reason: "updates are on hold: act here after a short wait" }),
+            said({ status: "not live", user: "alice", reason: "updates are on hold: they were asked for again and again with no action here in between; act here after a short wait" }),
+            said({ status: "not live", user: "alice", reason: "" }),
+            said({ status: "not live", user: "alice" } as State),
+        ]).toEqual([
+            "What is shown is not being kept current (updates are on hold: act here after a short wait).",
+            "What is shown is not being kept current (updates are on hold: they were asked for again and again with no action here in between; act here after a short wait).",
+            "What is shown is not being kept current.",
+            "What is shown is not being kept current.",
+        ]);
     });
 });

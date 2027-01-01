@@ -67,7 +67,7 @@ fn an_account_that_is_a_sub_account_is_refused() {
 /// refused as any unknown one is, and told where an app's tests are.
 #[test]
 fn a_description_says_nothing_of_tests() {
-    let says = "account, name, [service], [query], [index.N], [validate], [nodelocal], [plugin], [cli], [pages], [module.NAME], [lib.NAME], [dependencies]";
+    let says = "account, name, [service], [query], [index.N], [validate], [nodelocal], [plugin], [cli], [pages], [module.NAME], [lib.NAME], [dependencies], [[install]]";
     let said = format!("`tests` is not something an app.toml says. What it can say: {says}. An app's tests are the file tests/web.ts; nothing here describes them");
     for written in ["[tests]\nentry = \"tests/web.ts\"\n", "[tests.browser]\n"] {
         assert_eq!(

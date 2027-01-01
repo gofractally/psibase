@@ -651,6 +651,36 @@ pub fn run_as_count(
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct Frame {
+    pub service: AccountNumber,
+    pub owner: Option<AccountNumber>,
+}
+
+static mut FRAME: Option<Frame> = None;
+
+pub fn frame() -> Option<Frame> {
+    unsafe { FRAME }
+}
+
+pub fn set_frame(frame: Option<Frame>) -> Option<Frame> {
+    unsafe { std::mem::replace(&mut FRAME, frame) }
+}
+
+// SAFETY OF THE OWNER'S ENTRY: the owner's claim is checked for the actions
+// a transaction lists and for no call. This is set only where such an
+// action is `asOwner`, right before it is called, and `asOwner` takes it
+// as it begins: a call of `asOwner` from anywhere else finds it unset.
+static mut OWNER_ENTRY: bool = false;
+
+pub fn take_owner_entry() -> bool {
+    unsafe { std::mem::take(&mut OWNER_ENTRY) }
+}
+
+fn is_owner_entry(act: &Action) -> bool {
+    act.service == TRANSACT && act.method == MethodNumber::from("asOwner")
+}
+
 // The senders of the top-level actions of the transaction being processed,
 // one entry per action in action order (an account as often as it sent),
 // and the transaction's id
@@ -905,6 +935,10 @@ pub fn check_auth(
     known_auth_service: Option<AccountNumber>,
     gateway: Option<&Gateway>,
 ) {
+    if is_owner_entry(act) {
+        accounts().ownerAuth(act.sender, claims.to_vec());
+        return;
+    }
     let auth_service = known_auth_service.unwrap_or_else(|| accounts().decider(act.sender));
     let mut flags = 0;
     if first && !read_only {
@@ -932,6 +966,229 @@ pub fn check_auth(
             act.sender, act.service, act.method
         ));
     }
+}
+
+/// What an action is refused with where its sender, a sub-account, is not
+/// the account that its decider was asked about, or acts as a primary
+/// account that is not the one it was ([`check_sender`])
+const AUTHORITY_CHANGED: &str = "subaccount authority changed";
+/// ... where its sender, a sub-account, acts as its primary, and the
+/// primary account has no row or is held
+const NOT_AVAILABLE: &str = "delegation unavailable";
+/// ... where its sender, a sub-account, acts as its primary, and the action
+/// is one of the accounts service or of a service that can itself act as
+/// another account
+const NOT_THIS_SERVICE: &str =
+    "a sub-account that acts as its primary cannot call accounts or a service that can act as any account";
+/// ... where its sender, a sub-account, acts as its primary, and who
+/// decides for the primary says that the primary's own word is not enough
+/// for the action
+const NOT_BY_ITS_OWN_WORD: &str =
+    "the primary's auth service does not let a sub-account do this as the primary";
+
+// Whether two readings of an account's row are of the same account for a
+// question of authority: its auth service, its `authSequence` and its
+// `state`. No row is nobody. (The accounts service changes an auth
+// service, and bit 1 of `state`, only with the number. Bit 0, the hold,
+// changes without it. `freeze` and `unfreeze` are sent by the accounts
+// service alone, and no auth service of the tree has it send them while
+// it is asked; but code that holds the privilege sends as any account,
+// and `staged-tx` runs a staged hold that was accepted for whoever has
+// it execute it. So a hold can come while a decider is asked, and the
+// `state` is what shows it: a hold of the primary that comes while its
+// own decider is asked changes nothing of the sub-account's row, and the
+// second reading of the primary's row in [`check_sender`] is all that
+// refuses the action.)
+fn same_authority(before: &Option<accounts::Account>, after: &Option<accounts::Account>) -> bool {
+    match (before, after) {
+        (Some(before), Some(after)) => {
+            before.authService == after.authService
+                && before.authSequence == after.authSequence
+                && before.state == after.state
+        }
+        _ => false,
+    }
+}
+
+/// THE CHECK OF THE SENDER OF AN ACTION OF A TRANSACTION, and the account
+/// the action is then run as. For a primary account it is the one question
+/// to who decides for it ([`check_auth`]), and the action is run as it.
+///
+/// A SUB-ACCOUNT IS HELD TO THE ACCOUNT IT WAS WHEN THE QUESTION WAS
+/// ASKED. Who decides for a sub-account is code somebody chose for it, and
+/// that code runs while it is asked: it can give the account another auth
+/// service, move its `authSequence` or have its code changed, and then say
+/// yes. So the account's row is read; who decides for it is asked of the
+/// accounts service (`decider`: `accounts` itself while the account is
+/// held, which refuses; never the auth service of the row by itself) and
+/// is asked the question; and the row is read again. Where the auth
+/// service, the `authSequence` or the `state` of the row is not what it
+/// was, the action is refused: a decider that changes the account while it
+/// is asked has decided nothing about the account that is there now.
+///
+/// A SUB-ACCOUNT THAT ACTS AS ITS PRIMARY (bit 1 of `state`, which the
+/// primary sets: `accounts::setActAs`) HAS THE ACTION RUN WITH THE PRIMARY
+/// ACCOUNT AS ITS SENDER. Whoever decides for the sub-account then does
+/// what the primary may do, so the action is run only where all of this
+/// holds. THE ORDER is the order of the list; the first that does not hold
+/// is the refusal:
+///
+/// 1. the primary has a row and is not held. A hold of the primary stops
+///    what is sent as it, by a sub-account too (not code it runs);
+/// 2. the action is not one of the `accounts` service, nor of a service
+///    that can itself act as another account ([`can_act_as_any_account`]:
+///    its code holds the privilege, as that of `setcode`, of `staged-tx`
+///    and of this service does). AN ACTION SENT BY A SUB-ACCOUNT AS ITS
+///    PRIMARY NEVER REACHES A SERVICE THAT CAN ITSELF ACT AS ANOTHER
+///    ACCOUNT, NOR THE ACCOUNTS SERVICE. Such a service would do as the
+///    primary what is refused here: `staged-tx` takes its sender's word
+///    as the primary's acceptance and then runs, as the primary, each
+///    staged action the primary's auth service lets the primary's own
+///    word do (the question of 4, asked by `staged-tx` about the staged
+///    action; `setcode::setCode` is among what `auth-sig` lets it do),
+///    `setcode` gives the primary code that runs as it. So a
+///    sub-account acting as its primary can never give the primary
+///    code: every action to a privileged service is refused. This rule
+///    is what keeps it from that, and it rests on no auth service's
+///    list of actions. The floor is said by what a service can do, by
+///    no list of names: a service that is given the privilege later is
+///    under it from then on. Nobody is asked about these;
+/// 3. who decides for the sub-account says yes to the action, asked about
+///    the sub-account ([`check_auth`]);
+/// 4. who decides for THE PRIMARY (`decider` again: never the auth service
+///    of the primary's row by itself; and asked for now, after 3, so that
+///    a primary that came to be held while the sub-account's decider was
+///    asked has `accounts` answer, which says no) says that the primary's own word is
+///    enough for the action: `isAuthSys(primary, [primary], the action's
+///    service and method)`, which is what the acceptance of a staged
+///    transaction asks: the account itself stands behind this, by a route
+///    that does not say with which key. Each auth service has that one
+///    statement of what its account may do with no key shown: `auth-sig`
+///    and `auth-multi` say no to each action of their lists of control
+///    actions (`is_control_pattern` in each), and `auth-sig` to
+///    everything while the account is paused or frozen; `auth-delg` asks
+///    who decides for the owner; `auth-none` says no to everything. No
+///    list of such actions is kept here. WHAT THE QUESTION ALONE STOPS
+///    is every action of those lists that takes its sender's word where
+///    the primary stands: `auth-delg`'s `setOwner`; `auth-sig`'s
+///    `setKeys` for a primary that is not under `auth-sig` (a shared
+///    account, or an owned account whose owner is under `auth-sig`);
+///    `auth-multi`'s `setRecord` for a primary that is not under
+///    `auth-multi`, and its `setDefiner` for such a primary once it has
+///    a record there (`auth-multi` asks its control rule only where the
+///    record is in force); `auth-dyn`'s `set_mgmt`, which names an
+///    account's first manager on the account's own word; and
+///    `setDefiner` and `set_mgmt` for ANOTHER account, whose definer or
+///    manager the primary is. By no list, it alone stops every action of
+///    a primary under `auth-delg` whose owner is paused or frozen, and
+///    every action of a primary under `auth-none`. (A pause or a freeze
+///    of the primary itself moves its number, and `accounts` then takes
+///    the bit from its sub-accounts: the question stands behind that.)
+///    WHAT IS REFUSED WITHOUT IT TOO: the actions of `accounts` and of
+///    this service on the lists (`setAuthServ`, `setActAs`,
+///    `claimOwner`, `runAs`), by 2; `setKeys` for a primary under
+///    `auth-sig`, which the action refuses to an account under that
+///    service; and the actions by which an account changes a record that
+///    is in force for it (the seven other actions of `auth-sig`'s own on
+///    its list; `setRecord`, `setDefiner` and `inviteMembers` of
+///    `auth-multi` for a primary under it), by the service when it runs
+///    them: each looks for its sender's keys among the claims of the
+///    transaction, and a sub-account's transaction has none of the
+///    primary's unless a key of the primary signs it too;
+/// 5. BOTH rows, the sub-account's and the primary's, are what they were
+///    before the first question, read again after BOTH questions: a
+///    service that changes an account while it is asked has decided
+///    nothing, whichever of the two it is and whichever account it changed.
+///
+/// What the sub-account's decider is asked about is the sub-account, and
+/// what the primary's is asked about is the primary. Everything else of
+/// the transaction stays with the account that sent: who pays, the
+/// sequence, who is told that it was applied, the transaction as a service
+/// reads it (so the claims are those of the sub-account's transaction).
+///
+/// ONLY HERE. An action that `runAs` runs, an action another service
+/// calls (a staged transaction's among them), a callback and a question
+/// (`checkFirstAuth`) name the sub-account and are of the sub-account:
+/// nobody is asked about the primary there. So the question can be
+/// answered yes for a transaction that is then refused when it is applied.
+///
+/// `known`: as for [`check_auth`], and used for a primary account only. A
+/// sub-account's decider is asked for here, between the two readings.
+fn check_sender(
+    act: &Action,
+    claims: &[Claim],
+    first: bool,
+    known: Option<AccountNumber>,
+    gateway: Option<&Gateway>,
+) -> AccountNumber {
+    if !act.sender.is_subaccount() {
+        check_auth(act, claims, first, false, known, gateway);
+        return act.sender;
+    }
+    let before = accounts().getAccount(act.sender);
+    // (An account with no row: the accounts service refuses here, in its
+    // own words.)
+    let decider = accounts().decider(act.sender);
+    let primary = act.sender.base();
+    let acts = before
+        .as_ref()
+        .is_some_and(|row| row.state & accounts::ACTS_AS_PRIMARY != 0);
+    let mut owner = None;
+    if acts {
+        owner = accounts().getAccount(primary);
+        check(
+            owner
+                .as_ref()
+                .is_some_and(|row| row.state & accounts::HELD == 0),
+            NOT_AVAILABLE,
+        );
+        check(
+            act.service != accounts::SERVICE && !can_act_as_any_account(act.service),
+            NOT_THIS_SERVICE,
+        );
+    }
+    check_auth(act, claims, first, false, Some(decider), gateway);
+    if acts {
+        // (the call the walk of `runAs` and the acceptance of a staged
+        // transaction make: three members, the last the action's service
+        // and method; a service that declares two reads the first two)
+        let method = ServiceMethod {
+            service: act.service,
+            method: act.method,
+        };
+        check(
+            AuthWrapper::call_to(accounts().decider(primary)).isAuthSys(
+                primary,
+                vec![primary],
+                Some(method),
+            ),
+            NOT_BY_ITS_OWN_WORD,
+        );
+    }
+    check(
+        same_authority(&before, &accounts().getAccount(act.sender)),
+        AUTHORITY_CHANGED,
+    );
+    if !acts {
+        return act.sender;
+    }
+    check(
+        same_authority(&owner, &accounts().getAccount(primary)),
+        AUTHORITY_CHANGED,
+    );
+    primary
+}
+
+// Whether this service can itself act as another account: its code holds
+// the privilege, the flag of its code row (`CodeRow::IS_PRIVILEGED`) by
+// which the node lets a service call another as any sender. One read of
+// that row, which the node holds to run the service. A service with no
+// code row runs nothing. (This service has the flag wherever it runs a
+// transaction: it calls each action as its sender.)
+fn can_act_as_any_account(service: AccountNumber) -> bool {
+    kv_get::<CodeRow, _>(&native(KvMode::Read), &code_key(service))
+        .unwrap()
+        .is_some_and(|row| row.flags & CodeRow::IS_PRIVILEGED != 0)
 }
 
 // Asks the event indexer for the merkle root of the events and writes it
@@ -1085,25 +1342,35 @@ pub fn process_transaction(
 
     for (index, act) in actions.iter().enumerate() {
         let named = without_data(act);
-        if enforce_auth {
+        // (Where authority is not checked, in the node's own start of a
+        // block and at a chain's boot, the action is run as the account
+        // that sent it.)
+        let run_as = if enforce_auth {
             let first = index == 0;
-            check_auth(
+            check_sender(
                 &named,
                 claims,
                 first,
-                false,
                 if first { first_auth_service } else { None },
                 gateway,
-            );
-        }
+            )
+        } else {
+            named.sender
+        };
 
+        set_frame(Some(Frame {
+            service: named.service,
+            owner: None,
+        }));
+        unsafe { OWNER_ENTRY = is_owner_entry(&named) }
         let result = call_or_abort(
-            named.sender,
+            run_as,
             named.service,
             named.method,
             act.rawData().bytes(),
             0,
         );
+        set_frame(None);
         if !result.is_empty() {
             results.resize(index + 1, Vec::new());
             results[index] = result;

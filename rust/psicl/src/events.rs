@@ -258,6 +258,12 @@ pub enum Event {
         carried: Option<String>,
     },
     State(Connection),
+    /// THE PAUSE AFTER A CONNECTION THAT ENDED IS OVER, and the next one is
+    /// being made. The state's word stays as it was (what a person is
+    /// told changes when that connection lives, or ends in its turn):
+    /// this says only that a connection is on its way again, until the
+    /// next [`Event::State`].
+    Connects,
     Answer {
         sub: u32,
         block: u32,
@@ -444,6 +450,10 @@ pub async fn run(
                     Some(Command::Connect) => {}
                 },
             }
+        }
+        // (The pause is over: the next connection is being made.)
+        if events.send(Event::Connects).is_err() {
+            return;
         }
     }
 }
@@ -1582,6 +1592,58 @@ pub(crate) mod tests {
                     Some("alices-session".to_string())
                 ]
             )
+        );
+        running.abort();
+    }
+
+    /// WHEN ITS PAUSE IS OVER THE SOCKET SAYS THAT A CONNECTION IS BEING
+    /// MADE, and not before. The node closes the first connection as it
+    /// goes away: the socket says that it is connecting again, and why,
+    /// and sets its pause on the clock. The test ends that wait: THEN the
+    /// socket says that it connects, and after that the connection lives.
+    /// (Its state's word is not changed by it: no state comes in between.)
+    /// THE FAULTS: a socket that says nothing when its pause is over (the
+    /// driver cannot tell the pause from the connection made after it);
+    /// and one that says it before the pause.
+    #[tokio::test]
+    async fn when_its_pause_is_over_the_socket_says_that_a_connection_is_being_made() {
+        let says = vec![nodes_close(1001, "going away"), nodes_subscribed(7)];
+        let (node, _hellos) = a_node_that_says("alices-session", says).await;
+        let (clock, mut sets) = a_clock_of_the_tests();
+        let (_commands, receiver) = mpsc::unbounded_channel();
+        let (events_tx, mut events) = mpsc::unbounded_channel();
+        let running = tokio::spawn(run(node, receiver, events_tx, clock));
+        // Until the node took a connection's token; or nothing comes.
+        let mut came = Vec::new();
+        loop {
+            match what_came(&mut events, &mut sets).await {
+                Some(Came::Said(Event::State(state))) => came.push(format!("{state:?}")),
+                Some(Came::Said(Event::Connects)) => came.push("connects".to_string()),
+                Some(Came::Said(Event::Taken { .. })) => break,
+                Some(Came::Said(_)) => {}
+                Some(Came::Set((_, end))) => {
+                    came.push("the pause is set, and ends".to_string());
+                    let _ = end.send(());
+                }
+                None => {
+                    came.push("nothing more in 20 s".to_string());
+                    break;
+                }
+            }
+        }
+        let lost = failure(
+            kind::LOST,
+            "the node closed the connection (1001 going away)",
+        );
+        assert_eq!(
+            came,
+            [
+                "Connecting".to_string(),
+                format!("{:?}", Connection::Reconnecting(lost)),
+                "the pause is set, and ends".to_string(),
+                "connects".to_string(),
+                "Live".to_string(),
+            ]
         );
         running.abort();
     }

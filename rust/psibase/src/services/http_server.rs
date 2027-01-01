@@ -138,7 +138,7 @@ mod service {
     /// included, before `common-api`, the registered server (if any), or
     /// the account's site is asked.
     ///
-    /// A caller may not redirect to its own subdomain.
+    /// A caller may not redirect to its own subdomain, nor to a sub-account (it has none).
     #[action]
     fn setRedirect(destination: AccountNumber) {
         unimplemented!()

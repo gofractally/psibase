@@ -540,12 +540,10 @@ fn asker(app: Named<'_>) -> AccountNumber {
 ///
 /// THE VAULT'S CALL IS NAMED BY THE ACCOUNT'S NAME (`Who::name`), like the service's query: the host reads the
 /// account's published key by it, and the service answers a name only. It is handed a name or it is not made.
-async fn ask_for(
-    account: &Who,
-    app: Named<'_>,
-    read: &AccountRead,
-    by: AccountNumber,
-) -> Result<Option<Vec<u8>>> {
+///
+/// THE ASK IS COUNTED UNDER THE APP IT IS MADE FOR: only the app's own plugin or view is given one (`key_of`), so
+/// the app that asks is `app` itself.
+async fn ask_for(account: &Who, app: Named<'_>, read: &AccountRead) -> Result<Option<Vec<u8>>> {
     let asks = Table::<api::AskMade>::new();
     let key = (account.number, app.number);
     let before = asks.get(&key).await?;
@@ -556,7 +554,7 @@ async fn ask_for(
         return Ok(Some(made.ask.clone()));
     }
     let asked = Table::<api::AskedBy>::new();
-    let counted = asked.get(&by).await?;
+    let counted = asked.get(&app.number).await?;
     let count = counted.as_ref().map_or(0, |row| row.remembered);
     // (An ask made anew for an account whose published key changed takes the old one's place: nothing more is kept.)
     if before.is_none() && !api::may_remember(count, 1) {
@@ -578,7 +576,7 @@ async fn ask_for(
     if before.is_none() {
         asked
             .put(&api::AskedBy {
-                app: by,
+                app: app.number,
                 remembered: count.saturating_add(1),
                 full: counted.is_some_and(|row| row.full),
             })
@@ -1035,8 +1033,11 @@ impl KeyRoots {
 
 impl ApiHandler for KeyRoots {
     async fn key_of(&self, account: String, app: String) -> Result<KeyOf> {
+        // WHO MAY ASK, FIRST. (For an app's plugin this check reads the app's text already: against the app whose
+        // plugin calls, and as an app's name.)
         asked_about(&app)?;
-        // SOMEBODY IS SIGNED IN: asked here, before a text is read and before the host is asked for a name.
+        // SOMEBODY IS SIGNED IN: asked here, before a text is read to its number at the edge and before the host is
+        // asked for a name.
         signed_in()?;
         // THE CALL'S EDGE: the account, whichever of its texts the app's plugin handed over, and the app, are read
         // to their numbers here, once. Everything below is by the two numbers; no text of either is read again.
@@ -1154,13 +1155,16 @@ impl ApiHandler for KeyRoots {
         // THE ASK rides while the key is the first-contact child: for the app whose plugin asks about its own app,
         // about somebody else (by number: the user's name and the text handed over may be two texts of one account;
         // the user's number is the kit's to say, `rt::user_number`, and no text is read for it here).
-        // (The directory's own view, asking about an app, is given none.)
+        // (The directory's own view, asking about an app, is given none: WHATEVER APP IT NAMES, ITS OWN AMONG THEM.
+        // It is told by who sent the request, as `own_view` tells it, and not by the number its asks are counted
+        // under, which is the number of the app `key-roots` too. Anybody else who came this far is an app's plugin
+        // or view asking about its own app: `asked_about`.)
         if answer.state == key_state::KEY
             && answer.kind == api::key_kind::FIRST_CONTACT
-            && by == app.number
+            && !is_own_view(&host::sender())
             && rt::user_number() != who.number
         {
-            answer.ask = ask_for(&who, app, &read, by).await?;
+            answer.ask = ask_for(&who, app, &read).await?;
         }
         // WHAT THIS DEVICE HELD BEFORE IS THE PERSON'S TO SEE, in their account's panel: an app's plugin or view
         // is told neither the block a key was first read at nor the key that was used before. (The account's key
@@ -1182,11 +1186,18 @@ impl ApiHandler for KeyRoots {
         ask: Option<Vec<u8>>,
         answer: Option<Vec<u8>>,
     ) -> Result<Option<Vec<u8>>> {
-        signed_in()?;
-        let Some(app) = Named::app(&app).filter(|app| api::asking_app(&host::sender()) == app.text)
+        // WHO MAY ASK, FIRST, as in `key_of` and `review_key`: a plugin that names another app than its own is told
+        // so whether or not somebody is signed in. THE DIRECTORY'S OWN VIEW IS NO APP'S PLUGIN, whatever app it
+        // names: its address reads as the app `key-roots`, so it is told apart by who sent the request, as `key_of`
+        // tells it, and is refused in the same words.
+        let sender = host::sender();
+        let Some(app) = Named::app(&app)
+            .filter(|app| !is_own_view(&sender) && api::asking_app(&sender) == app.text)
         else {
             return Err(Error::new("an app hands over what came in its own messages: the app is the one whose plugin calls"));
         };
+        // THEN THAT SOMEBODY IS SIGNED IN, before the account's text is read to its number.
+        signed_in()?;
         // THE CALL'S EDGE: the account's text is read to its number here, once.
         let account = account_at(&account)?;
         // (By number: the user's name and the text handed over may be two texts of one account.)

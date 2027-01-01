@@ -247,7 +247,8 @@ describe("WHAT THE VAULT REFUSES TO KEEP, IN FIXED WORDS THAT HOLD NOTHING OF TH
 describe("THE BROWSER DOES NOT KEEP WHAT THE VAULT HAS TO REMEMBER ABOUT THE ACCOUNT (its cookie is refused): the key is NOT kept, and the vault says so", () => {
     // (The words go to the person as they are: the sign-in page shows a failure of this door's that has no code of
     // the door's own by its message, as it shows the sign-out's in such a browser. A code would have them replaced.)
-    const NOT_KEPT = { code: undefined, message: "This browser did not keep what the vault has to remember about alice, so the key was not kept here." };
+    // (Said as the keep begins, where nothing was written: it ends by saying until when, and not "Try again.")
+    const NOT_KEPT = { code: undefined, message: "This browser did not keep what the vault has to remember about alice, so the key was not kept here. It cannot be kept here until this browser does." };
 
     it("`pk/keep-brought` fails in words that name the account and hold nothing of the key; no record is written", async () => {
         const frame = await open("shared");

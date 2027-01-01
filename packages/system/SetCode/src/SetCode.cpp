@@ -1,3 +1,11 @@
+// TODO(cpp-catch-up): this C++ form lacks what the Rust form
+// (../service-rs/src/lib.rs) has of gofractally/psibase#3612:
+// - the action `setCodeByHash(service, codeHash, vmType, vmVersion)`: an
+//   account takes code that is stored, named by its hash and by the
+//   version it is stored under, exactly;
+// - the telling of `accounts` (`codeChanged`) after every change of the
+//   code an account runs, by `setCode` and `setCodeStaged`, which moves
+//   the account's `authSequence`.
 #include <psibase/UiEvent.hpp>
 #include <psibase/api.hpp>
 #include <psibase/dispatch.hpp>

@@ -519,21 +519,30 @@ for (const name of chosen) {
                 assert.deepEqual(result, { first: [100], second: [9] });
             });
 
-            // THROUGH THE STORE, as the host calls it: its `apply` hands the write to the lock of the user and app, and
-            // the browser grants a lock in a later turn than the request. So the reads of the call's own turn are one
-            // group, whose transaction is made before the write's.
-            await t.test("a read, a write and a read asked of the store in one turn: both reads are answered from before the write, and a read asked once the write was answered sees it", async () => {
+            // WHAT THE STORE'S LOCK IS FOR, through the store as the host calls it: its `apply` hands the write to the
+            // lock of the user and app, so two of them do not cross. Shown on A TABLE THAT IS BOUND TO AN ADAPTER, where
+            // the lock alone does it: there a batch's check and its write are two calls of the adapter (here each a
+            // transaction of its own in IndexedDB), and nothing else makes them one. Both writes are asked in one turn
+            // and both expect the row as it is. WHICH OF THE TWO WINS IS NOT HELD, and no order of a read and a write
+            // asked in one turn is: only that the other one sees the winner's result and is refused by its check, that
+            // the winner's write is not lost, and that a read asked once both were answered sees it.
+            await t.test("two checked writes of one app asked of the store in one turn, on a table an adapter keeps, do not cross: one is applied, the other sees its result and is refused by its check, and no write is lost", async () => {
                 const result = await page.evaluate(async () => {
                     const { createTableStore, indexedDbBackend } = window.tables;
-                    const store = createTableStore("alice", indexedDbBackend("chain", "alice"));
+                    const db = indexedDbBackend("chain", "alice");
+                    const store = createTableStore("alice", db);
+                    const kept = db("locked", "T");
+                    store.bind("locked", "T", { rows: () => kept.rows(), get: (key) => kept.get(key), put: (rows) => kept.put(rows) });
                     const b = (...n: number[]) => new Uint8Array(n);
-                    const plain = (v: Uint8Array | null) => v && Array.from(v);
-                    const row = (value: number) => [{ table: "T", key: b(0), value: b(value), check: false, expect: null }];
-                    await store.apply("locked", row(100));
-                    const [first, applied, second] = await Promise.all([store.get("locked", "T", b(0)), store.apply("locked", row(9)), store.get("locked", "T", b(0))]);
-                    return { first: plain(first), applied, second: plain(second), then: plain(await store.get("locked", "T", b(0))) };
+                    const write = (to: number) => [{ table: "T", key: b(0), value: b(to), check: true, expect: b(100) }];
+                    await kept.put([[b(0), b(100)]]);
+                    const applied = await Promise.all([store.apply("locked", write(1)), store.apply("locked", write(2))]);
+                    const then = await store.get("locked", "T", b(0));
+                    return { applied, then: then && Array.from(then) };
                 });
-                assert.deepEqual(result, { first: [100], applied: true, second: [100], then: [9] });
+                // (Exactly one was applied, and the row is that one's.)
+                const won = result.applied.indexOf(true);
+                assert.deepEqual(result, { applied: [won === 0, won === 1], then: [won + 1] });
             });
 
             await t.test("point reads issued in one turn are combined and give each its own row", async () => {

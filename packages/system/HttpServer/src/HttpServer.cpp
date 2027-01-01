@@ -44,24 +44,45 @@ namespace SystemService
       }
 
       // A debug spelling must never become an origin, a login name or a
-      // redirect. Direct spellings need no extra database access.
+      // redirect. Direct spellings need no extra database access. The
+      // name of a number made from a hash is asked of accounts
+      // (services/system/Accounts.hpp, numberedName): `<primary>+N` for a
+      // sub-account, with the primary's name as it was registered.
+      //
+      // ONE ACCOUNT HAS A ROW AND NO NAME: a sub-account of a long name
+      // whose primary has no row. NO SUCH ROW CAN BE WRITTEN: the accounts
+      // service makes no sub-account without its primary's row and takes
+      // no row away, so it is a row of before that rule. For such an
+      // account the answer is its number written out (`#...+N`), which is
+      // no name and no host's label, and that is the one case where a
+      // debug spelling leaves here.
+      //
+      // THE ANSWER IS THE SAME FOR EVERY CALLER. A request of such an
+      // account's session is answered all the same, and told that number.
+      // The callers that make a host of the answer (the host of a proxied
+      // request, `getSiblingUrl`) make `#...+N.<root>` of it, which is no
+      // host any request arrives on, where they ended before. An account
+      // that has no row at all is refused as before.
       std::string registeredName(AccountNumber id)
       {
          if (!id.isHashed())
             return id.str();
-         auto row = to<Accounts>().getAccount(id);
-         check(row.has_value(), "unknown account");
-         return row->displayName();
+         if (auto name = numberedName(id))
+            return std::move(*name);
+         check(to<Accounts>().exists(id), "unknown account");
+         return id.str();
       }
 
+      // Whether `label`, a host's, is the name of the account `id`. A
+      // label is a primary account's name (it holds no `+`), so a
+      // sub-account, whose name has one, matches no host.
       bool matchesHost(AccountNumber id, std::string_view label)
       {
          if (!isAccountName(label))
             return false;
          if (!id.isHashed())
             return true;
-         auto row = to<Accounts>().getAccount(id);
-         return row && row->fullName == packAccountName(label);
+         return numberedName(id) == label;
       }
 
       std::optional<AccountNumber> getTargetService(const HttpRequest& req,
@@ -1683,8 +1704,8 @@ namespace SystemService
       std::string label = target.str();
       if (target.isHashed())
       {
-         if (auto row = to<Accounts>().getAccount(target))
-            label = row->displayName();
+         if (auto name = numberedName(target))
+            label = std::move(*name);
       }
       req.host = label + "." + root;
       return refusedBetweenHosts(req, root, target);
@@ -1731,6 +1752,13 @@ namespace SystemService
       auto sender = getSender();
       check(!sender.subaccount(), "Subaccounts do not have domain names");
       check(destination != sender, "redirect destination must not be the sender");
+      // A redirect leads to a host, and a sub-account has none: `+` is in
+      // no host's label, so `<primary>+N.<root>` is taken for the bare
+      // root and answered with a redirect to the front page. The sender's
+      // own pages were then out of reach through its host, and where the
+      // sender was the front page itself the two answers sent a browser
+      // from one to the other without end.
+      check(!destination.subaccount(), "Subaccounts do not have domain names");
       Tables{getReceiver()}.open<RedirectTable>().put(RedirectRow{
           .account     = sender,
           .destination = destination,

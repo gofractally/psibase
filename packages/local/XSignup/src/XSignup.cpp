@@ -1351,9 +1351,10 @@ namespace
       auto problem = nameProblem(text);
       AccountNumber name{text};
       bool taken = false;
+      // (the name the account's number is written with: `<primary>+N`
+      // for a sub-account, whatever label it has)
       if (!text.empty() && !text.starts_with('#') && isAccountNumberText(text))
-         if (auto row = to<Accounts>().getAccount(name))
-            taken = row->displayName() == text;
+         taken = numberedName(name) == text;
       return json(req, NameReply{!problem, problem.value_or(""), taken});
    }
 

@@ -25,14 +25,19 @@
 // fails with a VersionError; an open that names none takes the database as it
 // is, and makes one of version 1 with no store where there was none. A
 // connection says whether its database has a store of a name
-// (`objectStoreNames.contains`, and no more of that list). Everything answers
-// a turn later, as the real one does, and a value is copied when it is put
-// and when it is read.
+// (`objectStoreNames.contains`, and no more of that list), and `close` is
+// counted (`connections`: how many are open). Everything answers a turn
+// later, as the real one does, and a value is copied when it is put and when
+// it is read. AN OPEN CAN BE HELD UP where a test says so (`holdUp`): an open
+// that would raise the version is then told `blocked` and waits until the
+// test lets go.
 //
 // WHAT IT DOES NOT. No `getAllRecords` (the tables' pages run on their cursor
 // here), no indexes, no rollback, no keeping of one transaction's writes from
-// another's reads, no `versionchange` and no `blocked`. No request of it
-// fails but an open at a lower version, and `bound` takes bounds a browser
+// another's reads, no `versionchange`, and no `blocked` of its own finding (an
+// open connection holds nothing up unless a test says so; and opens that
+// come while one waits do not queue behind it, as a browser's do). No request
+// of it fails but an open at a lower version, and `bound` takes bounds a browser
 // refuses; it throws, in words of its own, only where a transaction names a
 // store that is not there or that it is not on, or writes while read-only.
 // It is not evidence of how a browser's IndexedDB behaves, only a place for
@@ -79,6 +84,10 @@ const within = (key: unknown, range: Range | undefined) => {
 export const fakeIndexedDb = () => {
     const databases = new Map<string, Database>();
     const later = (run: () => void) => queueMicrotask(run);
+    /** The databases whose version cannot be raised just now (`holdUp`), each with the opens that wait for that. */
+    const heldUp = new Map<string, (() => void)[]>();
+    /** How many connections to each database are open: made by an open, and not closed since. */
+    const connected = new Map<string, number>();
 
     /** `upgraded`: this is an open's own transaction: every store is in its reach (one made during it too), and `upgraded` runs when it is done. */
     const transaction = (stores: Stores, on: string | string[], mode: string, upgraded?: () => void) => {
@@ -183,7 +192,7 @@ export const fakeIndexedDb = () => {
     const idb = {
         open: (database: string, version?: number) => {
             const request: any = { result: undefined, error: null, transaction: null, onupgradeneeded: null, onsuccess: null, onerror: null, onblocked: null };
-            later(() => {
+            const go = () => {
                 const had = databases.get(database);
                 const from = had?.version ?? 0;
                 const to = version ?? (from || 1);
@@ -194,13 +203,18 @@ export const fakeIndexedDb = () => {
                 }
                 const held = had?.stores ?? new Map<string, Row[]>();
                 databases.set(database, { version: to, stores: held });
+                let open = true;
+                connected.set(database, (connected.get(database) ?? 0) + 1);
                 request.result = {
                     version: to,
                     onversionchange: null,
                     objectStoreNames: { contains: (store: string) => held.has(store) },
                     createObjectStore: (store: string) => void held.set(store, []),
                     transaction: (on: string | string[], mode = "readonly") => transaction(held, on, mode),
-                    close: () => undefined,
+                    close: () => {
+                        if (open) connected.set(database, connected.get(database)! - 1);
+                        open = false;
+                    },
                 };
                 if (to === from) return request.onsuccess?.();
                 request.transaction = transaction(held, [], "readwrite", () => {
@@ -208,6 +222,14 @@ export const fakeIndexedDb = () => {
                     request.onsuccess?.();
                 });
                 request.onupgradeneeded?.({ oldVersion: from, newVersion: to });
+            };
+            later(() => {
+                // HELD UP (`holdUp`): an open that would raise the database's version is told `blocked`, and waits.
+                const waiting = heldUp.get(database);
+                const from = databases.get(database)?.version ?? 0;
+                if (!waiting || (version ?? (from || 1)) <= from) return go();
+                waiting.push(go);
+                request.onblocked?.({ oldVersion: from, newVersion: version });
             });
             return request;
         },
@@ -229,5 +251,21 @@ export const fakeIndexedDb = () => {
         },
         /** The version a database is at now; none: there is no such database. */
         version: (database: string): number | undefined => databases.get(database)?.version,
+        /** How many connections to a database are open now: made by an open (its step's too), and not closed since. */
+        connections: (database: string): number => connected.get(database) ?? 0,
+        /**
+         * FROM NOW ON THE VERSION OF A DATABASE CANNOT BE RAISED, as while another connection to it has not closed:
+         * an open that would raise it has its `onblocked` called, once, and waits. THE FUNCTION THIS RETURNS LETS GO
+         * (that connection closed): the opens that waited go on, in the order they came, each as an open does.
+         * The fake does not find out by itself that a connection is open: a test says so, here.
+         */
+        holdUp: (database: string) => {
+            heldUp.set(database, []);
+            return () => {
+                const waiting = heldUp.get(database) ?? [];
+                heldUp.delete(database);
+                for (const go of waiting) go();
+            };
+        },
     };
 };

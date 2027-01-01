@@ -202,7 +202,9 @@ counted: by this service's answers, an account that needs two or more approvals 
 for only by its own transaction with enough keys or by its own proposal. (Not every road
 asks an auth service, and those are the chain's rules: the account itself and the base
 account of a shared account that is a sub-account and is not held, through
-`transact::runAs`, and a service with the privilege.) A
+`transact::runAs`; a service with the privilege; and the owner of an account that has
+one (`accounts::ownerOf`), whose claim on a transaction acts as the account through
+`transact::asOwner`.) A
 rejection found by a walk is one seat's as well: it counts only where a member that is an
 account and may approve rejected, and is weighed against every approving seat of the
 record, its keys included. The account's own rejection is final, whatever the action. A

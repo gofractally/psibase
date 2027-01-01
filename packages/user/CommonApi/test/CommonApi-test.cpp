@@ -17,6 +17,8 @@
 #include <psibase/testerApi.hpp>
 #include <psibase/verifier.hpp>
 #include <psio/json.hpp>
+#include <services/system/Accounts.hpp>
+#include <services/system/AuthAny.hpp>
 #include <services/system/CommonApi.hpp>
 #include <services/system/SetCode.hpp>
 #include <services/system/Transact.hpp>
@@ -524,6 +526,111 @@ namespace
    }
 }  // namespace
 
+// POST /common/end-session ends what is in transit on the host: its reply
+// clears every transit slot the request carries (gofractally/psibase#3653).
+namespace
+{
+   // The route's most of slots cleared by one request
+   const std::size_t mostCleared = 256;
+
+   // A POST to the route at the supervisor's host, as a page of that host
+   // sends it, with `cookies` as the request's Cookie header
+   HttpReply endSession(TestChain& t, const std::string& cookies)
+   {
+      return t.http(HttpRequest{.host    = supervisorsHost,
+                                .method  = "POST",
+                                .target  = "/common/end-session",
+                                .headers = {HttpHeader{"Origin", supervisorsOrigin},
+                                            HttpHeader{"Cookie", cookies}}});
+   }
+
+   // The slot a visit to app number `n` leaves: `otk-a000`, `otk-a001`, ...
+   std::string slotOf(std::size_t n)
+   {
+      auto digits = std::to_string(n);
+      return "otk-a" + std::string(3 - digits.size(), '0') + digits;
+   }
+
+   // A Cookie header with the slots `from` to `to` (not `to` itself), in
+   // that order, each with a value
+   std::string carrying(std::size_t from, std::size_t to)
+   {
+      std::string cookies;
+      for (auto n = from; n < to; ++n)
+         cookies += (cookies.empty() ? "" : "; ") + ("__Host-TRANSIT-" + slotOf(n)) + "=v";
+      return cookies;
+   }
+
+   // The cookie that clears a slot, as the route writes it
+   std::string clearing(const std::string& slot)
+   {
+      return "__Host-TRANSIT-" + slot + "=; Path=/; SameSite=Strict; Secure; Max-Age=0; HttpOnly";
+   }
+   std::vector<std::string> clearingAll(std::size_t from, std::size_t to)
+   {
+      std::vector<std::string> result;
+      for (auto n = from; n < to; ++n)
+         result.push_back(clearing(slotOf(n)));
+      return result;
+   }
+
+   // The Set-Cookie headers of a reply that are for a transit slot, in the
+   // reply's order (the session's own cookies are set beside them)
+   std::vector<std::string> transitSet(const HttpReply& reply)
+   {
+      std::vector<std::string> result;
+      for (const auto& value : cookiesSet(reply))
+         if (value.starts_with("__Host-TRANSIT-"))
+            result.push_back(value);
+      return result;
+   }
+}  // namespace
+
+// Fails where the route stops at a count below what a host holds: it
+// stopped at 24, and the six left were the newest.
+TEST_CASE("end-session clears every transit slot the request carries, the last as the first")
+{
+   DefaultTestChain t;
+   auto             reply = endSession(t, carrying(0, 30));
+   INFO("the reply: " << static_cast<int>(reply.status) << " " << textOf(reply));
+   REQUIRE(static_cast<int>(reply.status) == 200);
+   CHECK(header(reply, "Cache-Control") == "no-store");
+   CHECK(transitSet(reply) == clearingAll(0, 30));
+}
+
+// Fails where a name is cleared as often as it is carried, and where a
+// cookie that is no transit slot is cleared with them: a slot's name is
+// lower-case letters, digits and hyphens, 31 at most.
+TEST_CASE("end-session clears a slot once and nothing that is no slot")
+{
+   DefaultTestChain t;
+   const std::string cookies =
+       "__Host-TRANSIT-login-chat=a; __Host-OTHER=b; __Host-TRANSIT-Login-Chat=c; "
+       "__Host-TRANSIT-login-chat=d; __Host-TRANSIT-=e; TRANSIT-keys=f; __Host-TRANSIT-" +
+       std::string(32, 'a') + "=g; __Host-TRANSIT-keys=h";
+   auto reply = endSession(t, cookies);
+   INFO("the reply: " << static_cast<int>(reply.status) << " " << textOf(reply));
+   REQUIRE(static_cast<int>(reply.status) == 200);
+   CHECK(transitSet(reply) ==
+         std::vector<std::string>{clearing("login-chat"), clearing("keys")});
+}
+
+// Fails where a request with more slots than the most is cut at its end:
+// the first are a browser's oldest, and they are the ones left.
+TEST_CASE("end-session with more slots than its most clears the last of them")
+{
+   DefaultTestChain t;
+   auto             reply = endSession(t, carrying(0, mostCleared + 4));
+   INFO("the reply: " << static_cast<int>(reply.status) << " " << textOf(reply));
+   REQUIRE(static_cast<int>(reply.status) == 200);
+   CHECK(transitSet(reply) == clearingAll(4, mostCleared + 4));
+
+   // Exactly the most: every one.
+   reply = endSession(t, carrying(0, mostCleared));
+   REQUIRE(static_cast<int>(reply.status) == 200);
+   CHECK(transitSet(reply) == clearingAll(0, mostCleared));
+}
+
 // Fails where a request with `keep` is answered as one without it (an
 // empty body of text), where the answer may be kept by a cache, or where
 // the request's value is not set although the request carried none.
@@ -804,4 +911,84 @@ TEST_CASE("the chain's id is answered as the status row holds it and never out o
    CHECK(textOf(reply) == psio::to_ijson(status->chainId));
    CHECK(header(reply, "Access-Control-Allow-Origin") == "*");
    CHECK(header(reply, "Cache-Control") == "no-store");
+}
+
+// WHETHER AN ACCOUNT HOLDS A NAME, FOR A SUB-ACCOUNT
+// (gofractally/psibase#3612). `/common/account-exists?name=<name>` says
+// whether the name an account's number is written with is that text
+// (services/system/Accounts.hpp, numberedName): for a sub-account its
+// primary's name, `+` and its number, whatever label it has. A
+// sub-account's row holds its label and not its primary's name, which is
+// read in the primary's row.
+//
+// Fails where the answer for a sub-account that exists is false (the
+// row's own name read as the primary's: `+2`, and once the sub-account is
+// named after another account, `qsubd`, the text of THAT account's
+// sub-account), where a sub-account that does not exist is said to, and
+// where a text that is no account's number as it is written (the label
+// after `/`) is taken for one.
+namespace
+{
+   // The action of accounts that names a sub-account, which the service's
+   // C++ class does not declare (the C++ build of accounts has none)
+   struct SubNames
+   {
+      static constexpr auto service = Accounts::service;
+
+      void setSubName(AccountNumber child, std::string label) {}
+   };
+   PSIO_REFLECT(SubNames, method(setSubName, child, attr(label, utf8)))
+}  // namespace
+
+TEST_CASE("account-exists answers for a sub-account by its primary's name and its number")
+{
+   DefaultTestChain t;
+   const auto       direct = t.addAccount("qsuba");
+   const auto       hashed = t.addAccount("qsubbbbbbbbbbbbbbbbbbbbb");
+   // Another account: two sub-accounts below are named after it
+   const auto other = t.addAccount("qsubd");
+   REQUIRE(!direct.isHashed());
+   REQUIRE(hashed.isHashed());
+   const AccountNumber plain{direct, std::uint8_t{2}};
+   const AccountNumber named{direct, std::uint8_t{3}};
+   const AccountNumber farther{hashed, std::uint8_t{255}};
+   // ... and its own sub-account 3 is not made until the end
+   const AccountNumber others{other, std::uint8_t{3}};
+   auto                make = [&](AccountNumber child)
+   {
+      REQUIRE(t.from(child.base())
+                  .to<Accounts>()
+                  .newAccount(child, AuthAny::service, NewAccountMode::requireNew)
+                  .succeeded());
+   };
+   for (auto child : {plain, named, farther})
+      make(child);
+   for (auto child : {named, farther})
+      REQUIRE(t.from(child.base()).to<SubNames>().setSubName(child, "qsubd").succeeded());
+
+   // (`+` is written %2B in a query, and `/` %2F)
+   auto exists = [&](const std::string& name)
+   {
+      const auto reply = t.get(CommonApi::service, "/common/account-exists?name=" + name);
+      INFO(name << ": " << static_cast<int>(reply.status) << " " << textOf(reply));
+      REQUIRE(reply.status == HttpStatus::ok);
+      return textOf(reply);
+   };
+   CHECK(exists("qsuba") == "true");
+   CHECK(exists("qsuba%2B2") == "true");
+   CHECK(exists("qsuba%2B3") == "true");
+   CHECK(exists("qsubbbbbbbbbbbbbbbbbbbbb") == "true");
+   CHECK(exists("qsubbbbbbbbbbbbbbbbbbbbb%2B255") == "true");
+   // No such sub-account, and texts no account's number is written as. A
+   // label makes no account of the name it is: `qsubd+3` is the other
+   // account's sub-account 3, and there is none yet.
+   CHECK(exists("qsuba%2B4") == "false");
+   CHECK(exists("qsubbbbbbbbbbbbbbbbbbbbb%2B1") == "false");
+   CHECK(exists("qsubd%2B3") == "false");
+   CHECK(exists("qsubd%2B255") == "false");
+   CHECK(exists("qsuba%2Fqsubd") == "false");
+   // ... and once there is one, each of the two holds its own name
+   make(others);
+   CHECK(exists("qsubd%2B3") == "true");
+   CHECK(exists("qsuba%2B3") == "true");
 }

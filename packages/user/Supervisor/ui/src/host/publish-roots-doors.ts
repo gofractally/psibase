@@ -40,9 +40,13 @@ const APPS_BEFORE = APPS_AFTER.map((byte, at) => (at === APPS_AFTER.length - 1 ?
  * order of the keys. THE MOST IS THE STORE'S OWN MOST OF A PAGE (./tables.ts `MAX_PAGE`).
  * WHAT ONE READ TOUCHES, whatever else the table and the store hold: at most `MAX_PAGE` + 1 rows (the page, and the
  * one row after it that says there are more), and the table's first key (the page's own look at what precedes it).
- * MARKS PAST THE MOST (a device that holds marks for more apps than that): they are not in the lists, so the dock's
- * panel does not show such an app as removed or as holding another key, and has no press for it. EACH OF THEM STILL
- * HOLDS: ./publications.ts reads an app's mark by its own key, never from a list.
+ * MARKS PAST THE MOST (a device that holds marks for more apps than that): they are not in the lists. WHAT IS ABSENT
+ * FOR SUCH AN APP, AND STAYS SO: the dock's panel does not show its row as holding another key, lists no row for it
+ * once it is removed (so the panel itself offers no press that lifts its hold), and the dock's notice at its start
+ * does not count it.
+ * WHAT IS NOT LEFT TO THE LISTS: AN APP THAT IS NAMED IS READ BY ITS OWN KEY (`markFor` below: one row). So a Remove,
+ * and the press that lifts a hold, do for such an app what they do for any other. And EACH MARK STILL HOLDS:
+ * ./publications.ts reads an app's mark by its own key too, never from a list.
  */
 const appMarks = async (chain: string, account: string) =>
     (await marksOf(chain, account).scan!({ first: MAX_PAGE, after: APPS_AFTER, last: null, before: APPS_BEFORE })).edges;
@@ -130,6 +134,11 @@ export const rootsDoors = (chain: string, token: () => Promise<string | undefine
                 .filter(({ node }) => isRemovedMark(node))
                 .map(({ cursor }) => appOfMarkKey(cursor))
                 .filter((app): app is string => app !== undefined),
+        // (ONE ROW, by the app's own key: the store's point read. Not the page of the lists.)
+        markFor: async (account, app) => {
+            const kept = await marksOf(chain, account).get(markKey(app));
+            return isRemovedMark(kept) ? "removed" : isOtherMark(kept) ? "other" : undefined;
+        },
         accountRow: async (account) => {
             const answer = await pql.post(KEY_ROOTS, GRAPHQL, text.encode(`query { account(account: ${JSON.stringify(account)}) { account state } }`), false);
             const entry = (JSON.parse(new TextDecoder().decode(answer.body)) as { data?: { account?: { account?: unknown; state?: unknown } } }).data?.account;

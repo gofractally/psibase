@@ -546,8 +546,12 @@ type Sub = {
     answered: number | undefined;
     head: boolean;
     told: number;
-    /** When its query was answered (the host's clock). */
-    at?: number;
+    /**
+     * When its query was FIRST answered (the host's clock), and the one time kept of its answers: from it is counted
+     * how long it was kept (`keptLong`), and it says whether it was answered after a failure (`endsRecord`). An
+     * answer the node gives it again moves nothing.
+     */
+    first?: number;
     /** What its plugin asked for, as the plugin made the request (`sameAs`): how the same query asked again is known. */
     request: string;
     /** The query as this host compiled it for a service that takes pql (pql.ts): how its answer is read. */
@@ -557,13 +561,14 @@ type Sub = {
     waiting?: number;
 };
 
-/** A subscription that lasted this long after its answer was of use to its plugin (`letGo`). */
+/** A subscription that lasted this long after its first answer was of use to its plugin (`keptLong`, `letGo`). */
 export const KEPT_MS = 1000;
 /**
  * HOW MANY subscriptions in a row an app's plugin may let go of as soon as each was answered, each for another query,
  * before the app's next ones are held WHATEVER they ask (`letGo`): the eighth holds them. A page that opens asks part
  * by part, and each part replaces the subscription before it; a plugin that changes its query in every turn would
- * otherwise ask the node in every turn. One that was kept (`KEPT_MS`) ends the row.
+ * otherwise ask the node in every turn. WHAT ENDS THE ROW, and the count with it: one that was answered after the
+ * row's last and kept (`endsRecord`), while no call of the app's is held (`recordEnds`).
  */
 export const SHORT_ROW = 8;
 /**
@@ -575,11 +580,50 @@ export const SHORT_ROW = 8;
 export const sameAs = (request: { content_type: string; body: string }): string => `${request.content_type}\n${request.body}`;
 /**
  * WHY a page is told "not live" while a subscription of its app's is held (`saysHeld`), in the words a page puts
- * after its own ("What is shown is not being kept current: ...").
+ * after its own, in brackets ("What is shown is not being kept current (...)."). IT NAMES THE WAIT: an action
+ * inside it passes nothing on (`passOn`), so the words do not say that the next action does.
  */
-export const HELD_REASON = "updates are on hold until your next action here";
-/** Whether a subscription was answered and has been kept since for `KEPT_MS`. */
-export const keptLong = (sub: { head: boolean; at?: number }, now: number): boolean => !sub.head && sub.at !== undefined && now - sub.at >= KEPT_MS;
+export const HELD_REASON = "updates are on hold: act here after a short wait";
+/**
+ * THE MOST SUBSCRIBE QUERIES OF ONE APP'S THAT THIS HOST HANDS TO ITS SOCKET WITH NO MOMENT OF THE PERSON'S FOR THAT
+ * APP IN BETWEEN (`unattended`, `due`). With the count at this figure one more is not handed on: the app is held as
+ * after a refusal, for the person's next moment after the wait. Every way a plugin can have the node asked again and
+ * again with nobody acting ends here, whatever became of each subscription (kept, refused, let go of, replaced, lost
+ * with a connection that carried it). ONE THAT NO CONNECTION CARRIED, and that ended where the socket ends its
+ * subscriptions together (with a connection, with an attempt at one, or at the node's reset notice on a probe's
+ * connection), IS NOT IN THE COUNT (the socket's `ended`): the node was asked nothing for it, and a node that cannot
+ * be reached holds no plugin that subscribes again once at each attempt that fails. THE FIGURE IS WRITTEN ONCE, in
+ * rust/psicl/tests/data/hold-figures.json (`mostUnattended`), for every host that keeps such a count: this host
+ * keeps it, and a test holds this constant to the file; the terminal host keeps none. It stands far above what a
+ * plugin asks for as its views open (one subscribe each, and a few more as a page widens its one query), and above
+ * the row of the floor's wait (`ASK_AGAIN.times` and one more), which the same test holds.
+ */
+export const MOST_UNATTENDED = 256;
+/**
+ * WHY a page is told "not live" while its app is held AT `MOST_UNATTENDED` (`saysHeld`), in the place of
+ * `HELD_REASON`: nothing came to nothing there, so that one's words would say too little. It does not say who asked:
+ * the count is also reached by a plugin that only subscribes again each time a connection that carried its query is
+ * lost.
+ */
+const UNATTENDED_REASON = "updates are on hold: they were asked for again and again with no action here in between; act here after a short wait";
+/**
+ * Whether a subscription was answered and has been kept for `KEPT_MS` SINCE ITS FIRST ANSWER. THE ONE MEASURE OF
+ * "KEPT": of one that is let go of (`letGo`: it is no short-lived one) and of one that may end a record
+ * (`endsRecord`). An answer the node gives it again starts no new count: one that stood long, was answered again a
+ * moment ago and is let go of now was kept.
+ */
+export const keptLong = (sub: { head: boolean; first?: number }, now: number): boolean => !sub.head && sub.first !== undefined && now - sub.first >= KEPT_MS;
+/**
+ * WHETHER `sub` SAYS THAT AN APP'S RECORD OF SUBSCRIPTIONS THAT CAME TO NOTHING IS OVER (`failedSubs`: its count and
+ * its row, together). ONLY ONE THAT WAS ANSWERED AFTER WHAT THE RECORD IS OF SAYS SO: its FIRST answer came later
+ * than `since` (the record's `at`: STRICTLY later, on the host's clock), and it has been kept since that answer
+ * (`keptLong`). One that stood before says nothing of what came to nothing after it: not by standing on, not by an
+ * update, and not by an answer the node gives it again. (Were any kept subscription of the app's to end the record,
+ * one that stood before would end it at the next head: the wait would be no least time, the count would never grow,
+ * and a plugin that pauses and subscribes anew would not be held.)
+ */
+export const endsRecord = (sub: { head: boolean; first?: number }, since: number, now: number): boolean =>
+    sub.first !== undefined && sub.first > since && keptLong(sub, now);
 
 /**
  * Whether a subscriber is sent an update of `block` that carries `events`
@@ -751,9 +795,22 @@ export class ClientHost {
      * whether a moment of the app's has come since, after the wait (`passOn`). Until one has, subscriptions of the
      * app's are HELD (`due`): ALL of them, or, where `same` is there, ONLY THOSE THAT ASK ONE OF THESE REQUESTS AGAIN
      * (each a request the plugin let go of as soon as it was answered: `letGo`, `sameAs`). `short`: how many of the
-     * row were answered and let go of at once (`SHORT_ROW`).
+     * row were answered and let go of at once (`SHORT_ROW`). WHAT ENDS IT, count and row together: a subscription of
+     * the app's answered after `at` and kept, while no call of the app's is held (`recordEnds`); and the instance's end.
+     * `unattended`: it was made at `MOST_UNATTENDED` (`due`), where nothing came to nothing: what a page is told of
+     * the hold says so (`UNATTENDED_REASON`).
      */
-    private failedSubs = new Map<string, { count: number; at: number; passed?: true; short: number; same?: Set<string> }>();
+    private failedSubs = new Map<string, { count: number; at: number; passed?: true; short: number; same?: Set<string>; unattended?: true }>();
+    /**
+     * HOW MANY SUBSCRIBE QUERIES OF EACH APP'S THIS HOST HANDED TO ITS SOCKET SINCE THE LAST MOMENT OF THE PERSON'S FOR
+     * THAT APP (`subscribeWith`, where one is handed on; `moment`, which sets it to nought; `MOST_UNATTENDED`, where
+     * `due` holds the next). Whatever the socket does with one counts (sent at once, sent when a connection opens,
+     * replaced or let go of before one opened), and whatever becomes of it, BUT FOR ONE THING: one whose query no
+     * connection carried, and that ends where the socket ends its subscriptions together (the socket's `ended`, which
+     * names those ends), is taken off again, by one and not below nought. NOTHING BUT A MOMENT SETS IT TO NOUGHT: not a
+     * clock, not an answer, not the end of the plugin's instance. It lives and ends with this host.
+     */
+    private unattended = new Map<string, number>();
     /**
      * THE SUBSCRIPTIONS THAT ARE HELD (`due`): a plugin's `subscribe` call that is open and was not passed on → its
      * app, and what passes it on. One is here until a moment of its app passes it on (`passOn`), its plugin lets go
@@ -764,10 +821,32 @@ export class ClientHost {
     /**
      * THE SUBSCRIPTIONS THAT WERE HELD, ARE PASSED ON AND ARE NOT ANSWERED YET (the call → its app): from the moment
      * that passed one on (`passOn`) until the host answers its call, with the node's answer or with a failure
-     * (`answer`), its plugin lets go of it, or the instance that made it is over (`instanceOver`). Nothing of the app
-     * is followed until then: `saysHeld`.
+     * (`answer`), its plugin lets go of it, or the instance that made it is over (`instanceOver`). What it asks for
+     * is not followed until then: `saysHeld`.
      */
     private passedOn = new Map<number, string>();
+    /**
+     * THE SUBSCRIBE CALLS THAT ARE ON THEIR WAY TO THE SOCKET THROUGH A WAIT OF MORE THAN ONE TURN (the call → its
+     * app): one whose query is being made ready (`subscribe`: GraphQL text, compiled for a service that takes pql),
+     * and one that waits for the floor (`subscribeWith`). A call is here from where the compiler is asked, or the
+     * floor's wait begins, UNTIL IT IS HANDED TO THE SOCKET (`send`), its making ready fails, its plugin lets go of
+     * it (`cancelled`), or the instance that made it is over (`instanceOver`). While such a wait lasts it is in
+     * neither `held` nor `subs`, and in `passedOn` only where a moment passed it on: this is what says, when the wait
+     * is over, whether anybody still waits for it. (One that the gate holds after its wait is in `held` as well, until
+     * a moment passes it on and it is sent.) FOR ONE THAT IS NO LONGER HERE NOTHING MORE IS DONE: it is not sent to
+     * the node, not followed and not held, and where its making ready failed nothing is counted and no record is
+     * made.
+     */
+    private readying = new Map<number, string>();
+    /**
+     * THE APPS WHOSE LAST ANSWER TO A QUERY THIS HOST COMPILED COULD NOT BE READ (the socket's `answer`): an app is
+     * here from such an answer until an answer of its is read by a query the host compiled, or its plugin's instance
+     * is over (`instanceOver`, where its record is dropped too). ONE SUCH ANSWER GOES FREE: the schema is forgotten,
+     * the plugin's next subscription has it asked for anew, and that is how a service that changed its fields is read
+     * again. THE SECOND IN A ROW IS COUNTED like one the node refused (`subFailed`): the new schema did not help, and
+     * a plugin that subscribes again at once would have the node asked for the schema and the query in every turn.
+     */
+    private unread = new Set<string>();
     /** The apps whose pages were last told that a subscription of theirs is held (`saysHeld`). */
     private saidHeld = new Set<string>();
     /** How deep in `process` this host is: what `saysHeld` tells is told when the turn is over, once. */
@@ -840,22 +919,32 @@ export class ClientHost {
      *   - THE APP'S SUBSCRIPTIONS THAT ARE HELD since one of its came to nothing (`passOn`): a moment of THAT app,
      *     not sooner than the wait, passes them on. A moment of another app's page does nothing for them; but see
      *     `momentFor`, for an app that has no channel here.
+     *   - THE APP'S COUNT OF SUBSCRIBES HANDED ON WITH NO MOMENT IN BETWEEN (`unattended`, `MOST_UNATTENDED`): every
+     *     moment of the app sets it to nought, inside a wait or not, and for the same apps (`momentFor`).
      *   - THE EVENT SOCKET, for every app together: where the node said it has no place for this host (1013), it
      *     is asked its queries again THEN (events.ts `moment`), and no timer asks them (the socket's one timer
      *     there makes a bare probe, which asks no query until the node keeps it): at once for a page that connected,
      *     which has nothing to show yet; for the others, which would only ask again what was asked, not within the
      *     socket's floor.
-     * This host cannot see a press: a page that calls of its own accord is taken for one, and the wait and the
-     * floor bound what that can cause.
+     * This host cannot see a press: a page that calls of its own accord is taken for one. THE WAIT AND THE FLOOR
+     * BOUND WHAT SUCH A CALL PASSES ON AND WHAT THE SOCKET ASKS AGAIN: a held subscription goes on not sooner than its
+     * app's wait, and a node that has no place is asked its queries again not within the socket's floor. THEY DO NOT
+     * BOUND THE COUNT: such a call sets it to nought like any moment, so `MOST_UNATTENDED` bounds a plugin whose page
+     * stays silent, and not an app whose page calls its plugin by itself.
      */
     private moment(app: string, page = false) {
-        for (const one of this.momentFor(app)) this.passOn(one);
+        for (const one of this.momentFor(app)) {
+            // (Inside a wait or not: a person acted. What this moment passes on counts from nought.)
+            this.unattended.delete(one);
+            this.passOn(one);
+        }
         this.socket?.moment(page);
     }
 
     /**
      * THE APPS A MOMENT OF `app`'s PAGE IS ONE FOR: `app`, and EVERY APP THAT HAS NO CHANNEL OF ITS OWN IN THIS HOST
-     * (no page of it, and not the dock's channel to its plugin) and has something waiting for a moment.
+     * (no page of it, and not the dock's channel to its plugin) and has something waiting for a moment: a record, a
+     * held call, or a count above nought (`unattended`).
      *
      * Such an app's plugin runs here because ANOTHER app's plugin addressed it (`load_plugin`: the names another
      * app's plugin asks it for, the balances an exchange reads): a person uses it through the pages of the apps
@@ -868,7 +957,7 @@ export class ClientHost {
      * by a moment on a channel of its own and by no other.
      */
     private momentFor(app: string): string[] {
-        const waiting = new Set([...this.failedSubs.keys(), ...Array.from(this.held.values(), (held) => held.app)]);
+        const waiting = new Set([...this.failedSubs.keys(), ...Array.from(this.held.values(), (held) => held.app), ...this.unattended.keys()]);
         waiting.delete(app);
         for (const channel of this.channels) waiting.delete(channel.app);
         return [app, ...waiting];
@@ -1501,7 +1590,9 @@ export class ClientHost {
      * instance is not, it is gone), ITS SUBSCRIPTIONS THAT WERE HELD (`held`: each is a call of the instance that is
      * gone, and with the count dropped below the app's next moment would pass it on: the node asked for what nobody
      * hears), and the counts of its reads and subscriptions that failed (what the one before could not read is no
-     * reason to make its successor wait).
+     * reason to make its successor wait). ITS SUBSCRIBE CALLS THAT ARE STILL ON THEIR WAY TO THE SOCKET (`readying`:
+     * a query being made ready, the floor's wait) go with it: when that wait is over nothing is sent for a call of
+     * the instance that is gone, and a making ready that fails is not counted for its successor.
      *
      * AND WHAT WAS SAID OF THEM (`saysHeld`) IS OVER WITH IT:
      *   - ITS SUBSCRIPTIONS THAT WERE PASSED ON AND ARE NOT ANSWERED (`passedOn`: a page that connects is a moment of
@@ -1521,8 +1612,10 @@ export class ClientHost {
         }
         for (const [id, held] of [...this.held]) if (held.app === app) this.held.delete(id);
         for (const [id, whose] of [...this.passedOn]) if (whose === app) this.passedOn.delete(id);
+        for (const [id, whose] of [...this.readying]) if (whose === app) this.readying.delete(id);
         this.saidHeld.delete(app);
         this.failedSubs.delete(app);
+        this.unread.delete(app);
         this.failedReads.delete(app);
     }
 
@@ -1568,11 +1661,14 @@ export class ClientHost {
 
     /**
      * WHAT A CHANNEL WHOSE APP'S PLUGIN RUNS IS TOLD: the socket's word; and A PAGE of an app of which a subscription
-     * is held, where the socket's word is "live", that what it shows is NOT LIVE (`saysHeld`).
+     * is held, where the socket's word is "live", that what it shows is NOT LIVE (`saysHeld`). WHY, in words: of a
+     * hold after one that came to nothing, `HELD_REASON`; of a hold made at `MOST_UNATTENDED`, where nothing came to
+     * nothing, `UNATTENDED_REASON` (the record says which it is, at the time the page is told).
      */
     private stateTo(channel: Channel): HostState {
         const state = this.stateFor(channel.app, true);
-        return state.status === "live" && channel.page === true && this.quiet().has(channel.app) ? { ...state, status: "not live", reason: HELD_REASON } : state;
+        if (state.status !== "live" || channel.page !== true || !this.quiet().has(channel.app)) return state;
+        return { ...state, status: "not live", reason: this.failedSubs.get(channel.app)?.unattended ? UNATTENDED_REASON : HELD_REASON };
     }
 
     /** The apps of which a subscription is held, or was held and is not answered yet (`saysHeld`). None for a guest. */
@@ -1581,13 +1677,16 @@ export class ClientHost {
     }
 
     /**
-     * A HELD SUBSCRIPTION IS SAID, NOT KEPT SILENT. While a subscription of an app's is held (`due`) nothing of the
-     * app is followed: what its plugin holds is as of its last answer, and nobody asks for more until a person's
-     * moment. The plugin is told nothing new (its call stays open), so a page that shows what its plugin says went
-     * on saying that it is live (seen on a node, 2026-12-21: an exchange's page, for a minute, while nothing was
-     * asked for it). So THE HOST SAYS IT, in the state it tells the app's PAGES: "not live", with `HELD_REASON`,
-     * from the hold until the subscription is passed on AND ANSWERED (`passedOn`: until its answer nothing is
-     * followed yet; one the node refuses again is held again, and nothing new is said); then "live" again.
+     * A HELD SUBSCRIPTION IS SAID, NOT KEPT SILENT. While a subscription of an app's is held (`due`) what it asks for
+     * is not followed: what its plugin holds of that is as of its last answer, and nobody asks for more until a
+     * person's moment. (After one that came to nothing that is every query of the app's. After one its plugin let go
+     * of as soon as it was answered only the same query is held, and another of the app's may be followed
+     * meanwhile: the page is told of the hold all the same.) The plugin is told nothing new (its call stays open),
+     * so a page that shows what its plugin says went on saying that it is live (seen on a node, 2026-12-21: an
+     * exchange's page, for a minute, while nothing was asked for it). So THE HOST SAYS IT, in the state it tells
+     * the app's PAGES: "not live", with `HELD_REASON` (of a hold made at `MOST_UNATTENDED`: `UNATTENDED_REASON`,
+     * `stateTo`), from the hold until the subscription is passed on AND ANSWERED (`passedOn`: until its answer it is
+     * not followed yet; one the node refuses again is held again, and nothing new is said); then "live" again.
      *   - A page is told when that CHANGED for its app, once: this is called wherever it may have, and tells at the
      *     end of the host's turn (`depth`), so a subscription let go of and another held in one turn say nothing.
      *   - ONLY PAGES (`Channel.page`), not the dock's own channel to an app's plugin: the dock takes "not live"
@@ -1615,13 +1714,29 @@ export class ClientHost {
         }
     }
 
-    /** An outcome of the broker's is carried out (`carryOut`); what the turn changed for pages is told when it is over (`saysHeld`). */
+    /**
+     * `saysHeld` AT THE END OF A TURN THAT THROWS (`process`, `passOn`): what the turn changed for pages before it
+     * threw (a subscription held, or one that is waited for no more) is told in that turn, and not at the host's
+     * next. A throw of the telling's own (a channel's send) is dropped here: the turn's throw is the one that comes up.
+     */
+    private saysHeldAfterThrow() {
+        try {
+            this.saysHeld();
+        } catch {
+            // (Dropped: the throw that ended the turn comes up.)
+        }
+    }
+
+    /** An outcome of the broker's is carried out (`carryOut`); what the turn changed for pages is told when it is over (`saysHeld`), also where it throws. */
     private process(outcome: Outcome) {
         ++this.depth;
+        let over = false;
         try {
             this.carryOut(outcome);
+            over = true;
         } finally {
             --this.depth;
+            if (!over) this.saysHeldAfterThrow();
         }
         this.saysHeld();
     }
@@ -1935,9 +2050,12 @@ export class ClientHost {
         // plugin dropped stayed open on the node's socket, and nothing counted it: `letGo`.)
         if (call.method === "cancelled") {
             // (One that is HELD was not asked for, and now never is: `due`. One that was passed on and is not answered
-            // is waited for no more. What that changes for the app's pages is told when this turn is over: `saysHeld`.)
+            // is waited for no more. What that changes for the app's pages is told when this turn is over: `saysHeld`.
+            // One that is still on its way to the socket (its query is being made ready, or the floor is awaited:
+            // `readying`) is not sent, followed or held when that wait is over, and not counted where it fails.)
             this.held.delete(id);
             this.passedOn.delete(id);
+            this.readying.delete(id);
             for (const [sub, entry] of this.subs)
                 if (entry.call === id) {
                     this.subs.delete(sub);
@@ -3177,7 +3295,13 @@ export class ClientHost {
                     this.saw(block);
                     // The block moved on for everybody, also for those it held nothing for.
                     for (const [number, sub] of [...this.subs]) {
-                        if (keptLong(sub, this.deps.now())) this.failedSubs.delete(sub.app);
+                        // (Those followed when the head came, each IF IT STILL IS when its turn comes: a plugin that
+                        // hears of the head through one may let go of another in the same turn, or subscribe anew,
+                        // which ends the app's earlier one at the socket. Such a one is asked nothing here: whether
+                        // it ends a record was looked at when it stopped being followed, by `letGo` where its plugin
+                        // let go of it and by `ended` where it ended at the socket.)
+                        if (this.subs.get(number) !== sub) continue;
+                        this.recordEnds(sub);
                         if (sub.answered !== undefined && block > sub.answered && tellsOf(sub, block, 0))
                             this.next(number, sub, block, time, null, []);
                     }
@@ -3207,17 +3331,22 @@ export class ClientHost {
                             this.subs.delete(number);
                             this.socket?.unsubscribe(number);
                             this.deps.pql?.forget(sub.app);
+                            // (The first such answer goes free; the second in a row is counted: `unread`.)
+                            if (this.unread.has(sub.app)) this.subFailed(sub.app);
+                            else this.unread.add(sub.app);
                             return this.fail(sub.call, failure("refused", why));
                         }
                         answer = read;
+                        this.unread.delete(sub.app);
                     }
                     sub.answered = block;
                     sub.told = block;
                     this.saw(block);
                     // An answer used for the app's pages: they do not read below it (floor.ts, 3).
                     this.raise(this.pagesFor(sub.app, 0), block);
-                    // (That it was answered does not yet say it was of use to the plugin: `letGo`.)
-                    sub.at = this.deps.now();
+                    // (That it was answered does not yet say it was of use to the plugin: `letGo`. WHEN IT WAS ANSWERED
+                    // FIRST is what is kept: the node may answer one again, and nothing is counted from that.)
+                    sub.first ??= this.deps.now();
                     // An answer says its block and not when that was: the time is known only if it is the head's block.
                     this.next(number, sub, block, block === this.head ? this.headTime : null, answer, []);
                 },
@@ -3243,9 +3372,38 @@ export class ClientHost {
                     this.changed.clear();
                     void import("./signed-proofs").then((proofs) => proofs.forkNoticed(block));
                 },
-                ended: (number, reason) => {
+                // A SUBSCRIPTION ENDS AT THE SOCKET, whatever ended it there (events.ts: its app's newer subscription
+                // took its place; the node no longer keeps the blocks since its answer; the chain switched forks;
+                // the connection is gone). IT IS ASKED WHAT ONE LET GO OF IS ASKED (`recordEnds`): one that was
+                // answered after its app's record and kept says the record is over at the moment it stops being
+                // followed, as it would have said at the next head. Asked FIRST, while it is still followed; then
+                // it is dropped, and its call failed (its plugin may subscribe again in that turn). Nothing more
+                // of `letGo` is asked: one that ends here is not counted as short-lived, and no record is made of it.
+                //
+                // `unsent`: NO CONNECTION CARRIED ITS QUERY (it was only listed: none was open, or a bare probe was),
+                // AND IT ENDS WHERE THE SOCKET ENDS ITS SUBSCRIPTIONS TOGETHER: with a connection, with an attempt at
+                // one, or at the node's reset notice on a probe's connection (no connection and no attempt ends
+                // there). The node was asked nothing for it, so ITS ONE IS TAKEN OFF ITS APP'S COUNT (`unattended`):
+                // a plugin that subscribes again once at each attempt that fails is held by none of them. (ONE IS
+                // TAKEN OFF AT SUCH AN END, the one it finds unsent, and nothing at a replacement: a plugin that hands
+                // on more than one at each failed attempt, each in the place of the one before, keeps one in its
+                // count for each replacement, and comes to the figure.) TAKEN OFF BEFORE ITS CALL IS FAILED: what the
+                // plugin asks on hearing of the end comes to the gate (`due`) with this one off. NO MARK SAYS WHICH
+                // ONES ARE IN THE COUNT, and none is needed: the socket keeps one subscription of an app (a newer one
+                // takes the older one's place, which takes nothing off), so the one such an end finds unsent is the
+                // last the app handed on. With the count above nought something was handed on since the app's last
+                // moment, and the last of that is this one: its one is in the count. With the count at nought a
+                // moment came after it was handed on and nothing was handed on since: its one is gone, and nothing
+                // is taken off. So the count is exact and never below nought.
+                ended: (number, reason, unsent) => {
                     const sub = this.subs.get(number);
                     if (!sub) return;
+                    if (unsent) {
+                        const count = this.unattended.get(sub.app) ?? 0;
+                        if (count > 1) this.unattended.set(sub.app, count - 1);
+                        else this.unattended.delete(sub.app);
+                    }
+                    this.recordEnds(sub);
                     this.subs.delete(number);
                     this.fail(sub.call, reason);
                 },
@@ -3274,8 +3432,13 @@ export class ClientHost {
      *
      * THE ROW HAS A BOUND, so that a plugin which changes its query in every turn does not ask the node in every
      * turn: at `SHORT_ROW` in a row (the eighth) the app's next subscriptions are held whatever they ask, like after
-     * a refusal, until a moment after the wait. One that was KEPT is the end of the row and of the count. (While a
-     * failure that holds every query of the app's still waits for its moment, this one changes nothing of that.)
+     * a refusal, until a moment after the wait. (While a failure that holds every query of the app's still waits for
+     * its moment, this one changes nothing of that.)
+     *
+     * ONE THAT WAS KEPT IS NOT COUNTED (`keptLong`: `KEPT_MS` since its FIRST answer, however lately the node answered
+     * it again), and it is THE END OF THE ROW AND OF THE COUNT ONLY WHERE IT WAS ANSWERED AFTER WHAT THEY ARE OF and
+     * no call of the app's is held (`recordEnds`, which the head asks of every subscription too). One that was kept
+     * and does not end them (it stood before, or a call is held) CHANGES NOTHING.
      *
      * THE WAIT (`retryAfter`) GROWS WITH WHAT WAS HELD AND CAME TO NOTHING AGAIN: the first of a row counts, and so
      * does a query let go of that was let go of before in this row (the loop: 2 s, 4 s, ... as ever), and one after
@@ -3283,28 +3446,51 @@ export class ClientHost {
      * the same query asked again waits 2 s whatever was replaced meanwhile, and so does the first hold at the bound.
      */
     private letGo(sub: Sub) {
-        if (sub.head || sub.at === undefined) return;
-        if (keptLong(sub, this.deps.now())) return void this.failedSubs.delete(sub.app);
+        if (sub.head || sub.first === undefined) return;
+        // ONE READING OF THE CLOCK JUDGES THE WHOLE LET-GO: whether it ends the record, whether it was kept, and when
+        // the record is made. (Read once for each, the kept time could be over between two readings: such a one was
+        // then kept, so not counted, and yet had not ended the record it was answered after.)
+        const now = this.deps.now();
+        if (this.recordEnds(sub, now) || keptLong(sub, now)) return;
         const before = this.failedSubs.get(sub.app);
         const short = (before?.short ?? 0) + 1;
         const all = short >= SHORT_ROW || (before !== undefined && !before.passed && before.same === undefined);
         const grows = before === undefined || before.same === undefined || before.same.has(sub.request);
         this.failedSubs.set(sub.app, {
             count: (before?.count ?? 0) + (grows ? 1 : 0),
-            at: this.deps.now(),
+            at: now,
             short,
             ...(all ? {} : { same: new Set(before?.same).add(sub.request) }),
         });
     }
 
     /**
+     * WHERE AN APP'S RECORD ENDS, its count and its row together (`failedSubs`). Asked of every subscription that is
+     * followed at a head, of one that is let go of (`letGo`), and of one that ends at the socket (`ended`):
+     *   - `sub` WAS ANSWERED AFTER WHAT THE RECORD IS OF, AND KEPT (`endsRecord`). No other subscription ends it.
+     *   - AND NO CALL OF THE APP'S IS HELD (`held`). While one is, the record stays: what the app waits for was not
+     *     asked for yet. Every call in `held` is open: one its plugin let go of, and those of an instance that is
+     *     over, are taken out of it where that happens. Once it is passed on, or let go of, the next look ends the
+     *     record.
+     * `now`: the reading of the clock it is judged by, where whoever asks has one already (`letGo`); else read here.
+     * Whether it ended.
+     */
+    private recordEnds(sub: Sub, now?: number): boolean {
+        const failed = this.failedSubs.get(sub.app);
+        if (!failed || !endsRecord(sub, failed.at, now ?? this.deps.now())) return false;
+        for (const held of this.held.values()) if (held.app === sub.app) return false;
+        return this.failedSubs.delete(sub.app);
+    }
+
+    /**
      * A subscription of `app`'s came to nothing that its plugin did not let go of itself (the node refused it; its
      * query could not be made ready; nobody is signed in): counted, and from now EVERY subscription of the app's is
-     * held (`due`), whatever it asks.
+     * held (`due`), whatever it asks. `unattended`: nothing came to nothing; the app is at `MOST_UNATTENDED` and is
+     * held in the same way, and the record says that it was made so.
      */
-    private subFailed(app: string) {
+    private subFailed(app: string, unattended = false) {
         const before = this.failedSubs.get(app);
-        this.failedSubs.set(app, { count: (before?.count ?? 0) + 1, at: this.deps.now(), short: before?.short ?? 0 });
+        this.failedSubs.set(app, { count: (before?.count ?? 0) + 1, at: this.deps.now(), short: before?.short ?? 0, ...(unattended ? { unattended: true as const } : {}) });
     }
     /**
      * THE WAIT of an app whose subscriptions keep coming to nothing: how long from now before a moment of the app
@@ -3341,13 +3527,25 @@ export class ClientHost {
      * subscription that fails before it reaches the socket (the query could not be made ready: seen 2026-12-10,
      * pql.ts `ask`, a request in every turn, as fast as the browser could turn), and one that is answered and let go
      * of at once (`letGo`). Each is failed, its plugin subscribes again at once, and that one is held: one turn.
+     *
+     * AND AT `MOST_UNATTENDED`, WHERE NOTHING CAME TO NOTHING: with the app's count at that figure (`unattended`: what
+     * was handed to the socket since the person's last moment for it and not taken off again), one more that the
+     * record would let through is not handed on.
+     * THE APP IS HELD AS AFTER A REFUSAL, by the same record (`subFailed`: its count, its wait, its moment), which
+     * carries that it was made here; this call and the app's next are held, whatever they ask. A moment after the
+     * wait passes them on, and the count is at nought then (`moment`).
+     *
+     * THIS IS THE ONE GATE: what a moment passes on comes here again (the `pass` that is kept), so of more held calls
+     * than the figure the first `MOST_UNATTENDED` are handed on and the rest are held again, under a record made at
+     * the figure.
      */
     private due(call: HostCall, request: string, pass: () => void) {
         const failed = this.failedSubs.get(call.app);
-        if (failed && !failed.passed && (failed.same === undefined || failed.same.has(request))) {
-            this.held.set(call.id, { app: call.app, pass });
-            this.saysHeld();
-        } else pass();
+        const holds = failed !== undefined && !failed.passed && (failed.same === undefined || failed.same.has(request));
+        if (!holds && (this.unattended.get(call.app) ?? 0) < MOST_UNATTENDED) return pass();
+        if (!holds) this.subFailed(call.app, true);
+        this.held.set(call.id, { app: call.app, pass: () => this.due(call, request, pass) });
+        this.saysHeld();
     }
 
     /**
@@ -3355,7 +3553,11 @@ export class ClientHost {
      * subscriptions that are held are passed on, and from here they are no longer held (the next that comes to
      * nothing holds them again): so what this moment causes is asked for too (a plugin that subscribes when its page
      * calls, or when a live query is opened on it). A MOMENT INSIDE THE WAIT does nothing, and schedules nothing: the
-     * next moment after the wait does. (Nothing failed, and some are held from before one was kept: passed on.)
+     * next moment after the wait does. (With no record nothing is held, for a record stays while a call of its app's
+     * is held, `recordEnds`: were one held all the same, it is passed on.) EACH IS PASSED ON THROUGH THE GATE (`due`,
+     * which is what a held call keeps): the app's count is at nought at a moment, so of more calls than
+     * `MOST_UNATTENDED` that many are handed on and the rest are held again. And a held call that this moment passes
+     * on is held again in this same moment where an earlier pass of the turn made a record.
      */
     private passOn(app: string) {
         const failed = this.failedSubs.get(app);
@@ -3363,13 +3565,31 @@ export class ClientHost {
             if (this.retryAfter(app) > 0) return;
             failed.passed = true;
         }
-        // (Those held NOW, each if it still is when its turn comes: a plugin that is answered may let go of another in the same turn.)
-        // (Each is not answered yet, and nothing of the app is followed until it is: `passedOn`, `saysHeld`.)
-        for (const [id, held] of [...this.held])
-            if (held.app === app && this.held.delete(id)) {
+        // WHAT THIS MOMENT PASSES ON IS NO LONGER HELD FROM HERE, all of it, before the first is asked for. The first
+        // that is sent may take the place of one that was answered after the record and kept, which is then asked
+        // whether the record is over (`ended`, `recordEnds`): nothing this moment passes on stands in its way, so the
+        // record ends alike where one call was held and where several were.
+        // (Each is not answered yet, and what it asks for is not followed until it is: `passedOn`, `saysHeld`.)
+        const passing: [number, () => void][] = [];
+        for (const [id, held] of this.held)
+            if (held.app === app) {
+                this.held.delete(id);
                 this.passedOn.set(id, app);
-                held.pass();
+                passing.push([id, held.pass]);
             }
+        // (Each if it is still waited for when its turn comes: a plugin that is answered may let go of another in the same turn.)
+        let next = 0;
+        try {
+            for (; next < passing.length; ++next) if (this.passedOn.has(passing[next][0])) passing[next][1]();
+        } finally {
+            // A PASS THAT THROWS (in the turn where the call it replaced is failed: the plugin's module traps, or a
+            // channel's send throws) STOPS THE PASSING ON, AND THOSE AFTER IT ARE HELD AGAIN, as they were: each that
+            // is still waited for goes back with what passes it on, and the person's next moment passes it on. Left
+            // as passed on, it is never sent, and the app's pages are told "not live" for as long as the host lives.
+            for (const [id, pass] of passing.slice(next + 1)) if (this.passedOn.delete(id)) this.held.set(id, { app, pass });
+            // (And the pages are told in that turn what it changed: `saysHeldAfterThrow`. The pass's throw comes up.)
+            if (next < passing.length) this.saysHeldAfterThrow();
+        }
         this.saysHeld();
     }
 
@@ -3412,22 +3632,29 @@ export class ClientHost {
             // made ready) is failed at once, and a plugin that keeps its subscription up subscribes
             // again at once: not held, that was a loop with a request in it, as fast as the browser
             // could turn (seen 2026-12-10: pql.ts, `ask`).
-            return this.due(call, asks, () => void pql.compile(call.app, text).then(
-                (made) => {
-                    if (this.ended) return;
-                    if (made) {
-                        compiled = made;
-                        query = made.body;
-                        const pql = door(PQL)!;
-                        queryDoor = { target: pql.path, contentType: pql.contentType ?? PQL };
-                    }
-                    start();
-                },
-                (error) => {
-                    this.subFailed(call.app);
-                    this.fail(call.id, error instanceof Error ? error.message : String(error));
-                },
-            ));
+            // (A CALL ITS PLUGIN LETS GO OF WHILE ITS QUERY IS MADE READY, and one of an instance that is over meanwhile,
+            // is waited for by nobody: `readying`. When the making ready settles, nothing more is done for it: it is
+            // not sent, and its failure is not counted. One that is made ready stays there until it is sent.)
+            return this.due(call, asks, () => {
+                this.readying.set(call.id, call.app);
+                void pql.compile(call.app, text).then(
+                    (made) => {
+                        if (!this.readying.has(call.id) || this.ended) return;
+                        if (made) {
+                            compiled = made;
+                            query = made.body;
+                            const pql = door(PQL)!;
+                            queryDoor = { target: pql.path, contentType: pql.contentType ?? PQL };
+                        }
+                        start();
+                    },
+                    (error) => {
+                        if (!this.readying.delete(call.id)) return;
+                        this.subFailed(call.app);
+                        this.fail(call.id, error instanceof Error ? error.message : String(error));
+                    },
+                );
+            });
         }
         start();
     }
@@ -3440,7 +3667,13 @@ export class ClientHost {
         }
         const send = () => {
             if (this.ended) return;
+            // (On its way no longer: from here it is followed, and a let-go finds it in `subs`.)
+            this.readying.delete(call.id);
             this.subs.set(sub, { call: call.id, app: call.app, answered: undefined, head: false, told: 0, request: asks, ...(compiled ? { compiled } : {}) });
+            // (COUNTED HERE, where it is handed on, and BEFORE the socket has it: the socket tells of a replacement in
+            // this very call, and what a plugin asks on hearing of that comes to the gate with this one counted. It is
+            // taken off again only where the socket ends it and says that no connection carried it: `ended`.)
+            this.unattended.set(call.app, (this.unattended.get(call.app) ?? 0) + 1);
             if (queryDoor) this.events().subscribe(sub, call.app, query, queryDoor);
             else this.events().subscribe(sub, call.app, query as string);
         };
@@ -3451,7 +3684,16 @@ export class ClientHost {
         // (a host started right after one: the answer would be the state before the user's own write, and
         // a plugin that fills what it shows from it would show that). At most about a block, once; nothing
         // is waited for when the head was already seen there. At the bound it is asked for as it is.
-        if (this.floor > this.seen) void this.reachedFloor().then(begin, begin);
-        else begin();
+        // (A CALL ITS PLUGIN LETS GO OF WHILE THE FLOOR IS AWAITED, and one of an instance that is over meanwhile, is
+        // waited for by nobody: `readying`. When the wait is over nothing is done for it. Begun all the same, it is
+        // sent and followed with no call to answer, in the place of the app's newer subscription; or, where the
+        // app has a record, held: an entry nobody waits for, which keeps the record from ending.)
+        if (this.floor > this.seen) {
+            this.readying.set(call.id, call.app);
+            const reached = () => {
+                if (this.readying.has(call.id)) begin();
+            };
+            void this.reachedFloor().then(reached, reached);
+        } else begin();
     }
 }
