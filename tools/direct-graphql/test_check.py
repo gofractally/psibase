@@ -502,7 +502,7 @@ class Check(unittest.TestCase):
         self.listed(KNOWN.replace("%s 2" % PLUGIN, "%s 5" % PLUGIN) + "packages/user/Cart/ui/src/main.ts 3\n", older)
         status, said = self.run_check("--base", older)
         self.assertEqual(status, 0, said)
-        self.assertIn("only shrink: within the check's CEILING; within the base given", said)
+        self.assertIn("only shrink: NO CEILING (it is of the check's own list, and --known gave another); within the base given", said)
 
     def test_a_list_over_the_ceiling_fails(self):
         found = {PAGE: [(4, "the address")], CALLER: [(3, "a call of graphql")]}
@@ -511,6 +511,42 @@ class Check(unittest.TestCase):
         self.assertEqual(
             check.judge(found, known, {check.PAGES: 1, check.PLUGINS: 0, check.DOORS: 0}),
             ["the list totals 2 of pages that ask /graphql themselves: more than the check's CEILING of 1, and the list only shrinks"])
+
+    def test_the_ceiling_is_of_the_list_beside_the_check_and_of_no_other(self):
+        # The list beside the check is this tree's, and the ceiling its first totals: both made small here.
+        own, ceiling = check.OWN_LIST, check.CEILING
+        self.addCleanup(setattr, check, "OWN_LIST", own)
+        self.addCleanup(setattr, check, "CEILING", ceiling)
+        check.OWN_LIST = self.known
+        check.CEILING = {check.PAGES: 2, check.PLUGINS: 2, check.DOORS: 1}
+        status, said = self.run_check(known=False)
+        self.assertEqual(status, 0, said)
+        self.assertIn("only shrink: within the check's CEILING; NOT CHECKED AGAINST A BASE (no --base)", said)
+        check.CEILING = {check.PAGES: 1, check.PLUGINS: 2, check.DOORS: 1}
+        status, said = self.run_check(known=False)
+        self.assertEqual(status, 1, said)
+        self.assertIn("1 thing(s) break", said)
+        self.assertIn("the list totals 2 of pages that ask /graphql themselves: more than the check's CEILING of 1, and the list only shrinks", said)
+        # Named with --known it is the same list still.
+        status, said = self.run_check()
+        self.assertEqual(status, 1, said)
+        self.assertIn("more than the check's CEILING of 1", said)
+        # Another list, of another tree: the same lines in another file have no ceiling here.
+        other = os.path.join(self.folder, "other.txt")
+        self.listed(KNOWN, other)
+        status, said = self.run_check("--known", other, known=False)
+        self.assertEqual(status, 0, said)
+        self.assertIn("only shrink: NO CEILING (it is of the check's own list, and --known gave another); NOT CHECKED AGAINST A BASE (no --base)", said)
+
+    def test_an_empty_list_lists_every_place_of_a_tree(self):
+        self.listed("")
+        said = self.broken(
+            "4 thing(s) break",
+            PAGE + " is not on the list and holds 1: a file that is not listed has none (line 4 the address)",
+            CALLER + " is not on the list and holds 1: a file that is not listed has none (line 3 a call of graphql)",
+            PLUGIN + " is not on the list and holds 2: a file that is not listed has none (line 4 a call of post_graphql_get_json, 9 a call of post_graphql_get_json)",
+            DOOR + " is not on the list and holds 1: a file that is not listed has none (line 2 the address)")
+        self.assertIn(TOTAL, said)
 
     # -- the list and the arguments
 

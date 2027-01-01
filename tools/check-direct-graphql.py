@@ -19,7 +19,8 @@ checkout, every file under it where it is not. It counts, a file at a time, in t
 
 and holds the counts to the list: a file has exactly the count its line says (more fails; fewer fails
 too, until the list is lowered); a file without a line has none; the list's totals are within CEILING
-below, and within --base FILE (an older list) when one is given. It prints the table and the totals,
+below (the list beside the check: a list given with --known is another tree's, and has no ceiling
+here), and within --base FILE (an older list) when one is given. It prints the table and the totals,
 and exits 0 when the rule holds, 1 when it does not, 2 on an argument or a list it cannot read.
 --write-known FILE writes the list the tree would hold to (nothing is judged then). --places prints
 every counted line.
@@ -70,7 +71,10 @@ SAID = {
 
 # THE CEILING ("only shrink"): the totals of the first list, a group at a time. The list may not total
 # more than this in any group. Changing these numbers is a change to the check, and is reviewed as one.
+# It is the ceiling of OWN_LIST, the list beside the check, and of no other: a list given with --known
+# is another tree's.
 CEILING = {PAGES: 42, PLUGINS: 47, DOORS: 5}
+OWN_LIST = os.path.join(os.path.dirname(os.path.abspath(__file__)), "direct-graphql", "known.txt")
 
 # ----------------------------------------------------------------------------------------------------
 # Which files are read, and as what
@@ -565,15 +569,18 @@ def main(argv):
         print("\n".join(lines + ["", "the list was written to %s: nothing was judged" % options["--write-known"]]))
         return 0
 
-    list_file = options.get("--known") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "direct-graphql", "known.txt")
+    list_file = options.get("--known") or OWN_LIST
+    own = os.path.realpath(list_file) == os.path.realpath(OWN_LIST)
     try:
         known = read_known(list_file)
         base = read_known(options["--base"]) if "--base" in options else None
     except (OSError, ValueError) as e:
         print(str(e), file=sys.stderr)
         return 2
-    broken = judge(found, known, CEILING, base, also)
-    lines += ["", "only shrink: within the check's CEILING; " + ("within the base given" if base is not None else "NOT CHECKED AGAINST A BASE (no --base)")]
+    broken = judge(found, known, CEILING if own else None, base, also)
+    lines += ["", "only shrink: %s; %s" % (
+        "within the check's CEILING" if own else "NO CEILING (it is of the check's own list, and --known gave another)",
+        "within the base given" if base is not None else "NOT CHECKED AGAINST A BASE (no --base)")]
     lines += ["", "RESULT: " + ("the result rule holds" if not broken else "%d thing(s) break the result rule:" % len(broken))] + ["  " + b for b in broken]
     print("\n".join(lines))
     return 1 if broken else 0

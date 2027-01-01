@@ -75,6 +75,18 @@ This tree keeps sources in folders of that name (`packages/system/AuthSig/ui/sit
 The table's first lines say which switches were given, and so does a list written with them: a tree is
 held to such a list with the same switches.
 
+To see what another tree holds, give the check an empty list: with `--known` an empty file it lists
+every place as not on the list, and exits 1. `--write-known FILE` writes that tree's list, and
+`--known FILE` then holds the tree to it:
+
+```sh
+python3 -I tools/check-direct-graphql.py <tree> --pages . --built site --write-known its-list.txt
+python3 -I tools/check-direct-graphql.py <tree> --pages . --built site --known its-list.txt
+```
+
+The ceiling is of the list beside the check, which is this tree's. A list given with `--known` has no
+ceiling here: `--base` is what holds it to an older one.
+
 ## What is counted
 
 ### Pages that ask `/graphql` themselves
@@ -154,7 +166,8 @@ says what the line becomes.
 ## Only shrink
 
 - **The ceiling.** `CEILING` in the check holds the totals of the first list, a group at a time. The
-  list may not total more in any group. Raising a number is a change to the check.
+  list may not total more in any group. Raising a number is a change to the check. It is the ceiling of
+  the list beside the check, and is not applied to another list given with `--known`.
 - **`--base FILE`**, an older list. A line that is not in the base, or is higher than in the base,
   fails. To hold a change to the list it started from:
 
