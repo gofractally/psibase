@@ -122,12 +122,28 @@ namespace LocalService
       std::int32_t                        socket;
       std::uint64_t                       handle;
       std::vector<psibase::AccountNumber> services;
-      std::uint32_t                       received = 0;
-      std::uint32_t                       messages = 0;
-      std::uint64_t                       rx       = 0;
-      std::uint64_t                       tx       = 0;
-      std::uint64_t                       dropped  = 0;
-      PSIO_REFLECT(ChannelLink, socket, handle, services, received, messages, rx, tx, dropped)
+      std::uint32_t                       received  = 0;
+      std::uint32_t                       messages  = 0;
+      std::uint64_t                       rx        = 0;
+      std::uint64_t                       tx        = 0;
+      std::uint64_t                       dropped   = 0;
+      std::uint64_t                       window    = 0;
+      std::uint32_t                       sent      = 0;
+      std::uint32_t                       frames    = 0;
+      std::uint64_t                       txDropped = 0;
+      PSIO_REFLECT(ChannelLink,
+                   socket,
+                   handle,
+                   services,
+                   received,
+                   messages,
+                   rx,
+                   tx,
+                   dropped,
+                   window,
+                   sent,
+                   frames,
+                   txDropped)
    };
    using ChannelLinks = psibase::Table<ChannelLink, &ChannelLink::socket>;
    PSIO_REFLECT_TYPENAME(ChannelLinks)
@@ -150,10 +166,13 @@ namespace LocalService
 
    struct ChannelClock
    {
-      std::uint64_t id;
-      PSIO_REFLECT(ChannelClock, id)
+      std::uint64_t                   id;
+      psibase::AccountNumber          service;
+      psibase::MonotonicTimePointUSec at;
+      PSIO_REFLECT(ChannelClock, id, service, at)
    };
-   using ChannelClockTable = psibase::Table<ChannelClock, psibase::SingletonKey{}>;
+   using ChannelClockTable =
+       psibase::Table<ChannelClock, &ChannelClock::service, &ChannelClock::id>;
    PSIO_REFLECT_TYPENAME(ChannelClockTable)
 
    struct XPeers : psibase::Service
@@ -184,6 +203,7 @@ namespace LocalService
                    psio::pssz_view<std::vector<char>> data,
                    std::uint32_t                      flags);
       void closeP2P(std::int32_t socket);
+      void wake(std::uint32_t delayMs);
       void onTimer(std::uint64_t timerId);
    };
    PSIO_REFLECT(XPeers,
@@ -195,6 +215,7 @@ namespace LocalService
                 method(errP2P, socket, reply, maxDynamicData(0xffffffff)),
                 method(recvP2P, socket, data, flags),
                 method(closeP2P, socket),
+                method(wake, delayMs),
                 method(onTimer, timerId))
    PSIBASE_REFLECT_TABLES(XPeers, XPeers::Subjective, XPeers::Session)
 }  // namespace LocalService

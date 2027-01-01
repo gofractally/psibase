@@ -216,14 +216,32 @@ namespace
       return allowed;
    }
 
-   void armChannels()
+   // One coalescing deadline per service. Ingress never runs application
+   // code on the peer callback. No timer is kept for an idle connection.
+   void armChannel(AccountNumber service, std::uint32_t delayMs = 10)
    {
       auto table = XPeers{}.open<ChannelClockTable>();
-      if (!table.get({}))
+      auto now   = std::chrono::time_point_cast<MicroSeconds>(std::chrono::steady_clock::now());
+      auto at    = now + std::chrono::milliseconds(std::clamp(delayMs, 10u, 3600000u));
+      if (auto prev = table.get(service))
       {
-         auto now = std::chrono::time_point_cast<MicroSeconds>(std::chrono::steady_clock::now());
-         table.put(
-             {to<XTimer>().runAt(now + std::chrono::milliseconds(250), MethodNumber{"onTimer"})});
+         if (prev->at <= at)
+            return;
+         to<XTimer>().cancel(prev->id);
+      }
+      table.put({to<XTimer>().runAt(at, MethodNumber{"onTimer"}), service, at});
+   }
+   // Waking a channel does not replenish the link's traffic allowance.
+   void advanceWindow(ChannelLink& link)
+   {
+      auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                     std::chrono::steady_clock::now().time_since_epoch())
+                     .count() /
+                 250;
+      if (link.window != now)
+      {
+         link.window   = now;
+         link.received = link.messages = link.sent = link.frames = 0;
       }
    }
    void attachChannels(std::int32_t socket, const std::vector<AccountNumber>& services)
@@ -240,7 +258,8 @@ namespace
       if (!handle)
          return;
       table.put({socket, handle, services});
-      armChannels();
+      for (auto service : services)
+         armChannel(service);
    }
 
    void receiveChannel(std::int32_t socket, std::span<const char> bytes)
@@ -255,6 +274,7 @@ namespace
          auto link = links.get(socket);
          if (link && std::ranges::contains(link->services, frame.service))
          {
+            advanceWindow(*link);
             auto q = queues.get(frame.service).value_or(ChannelQueue{frame.service});
             if (link->received + bytes.size() > linkBudget || link->messages >= 16 ||
                 q.bytes + bytes.size() > channelBudget || q.packets.size() >= 64)
@@ -269,6 +289,7 @@ namespace
                q.bytes += bytes.size();
                q.packets.push_back({link->handle, frame.data});
                queues.put(q);
+               armChannel(frame.service);
             }
             links.put(*link);
          }
@@ -277,37 +298,26 @@ namespace
 
    bool drainChannels(std::uint64_t timer)
    {
-      auto                     links  = XPeers{}.open<ChannelLinks>();
-      auto                     clocks = XPeers{}.open<ChannelClockTable>();
-      auto                     queues = XPeers{}.open<ChannelQueueTable>();
-      std::vector<ChannelLink> peers;
-      bool                     own = false;
+      auto                        links  = XPeers{}.open<ChannelLinks>();
+      auto                        clocks = XPeers{}.open<ChannelClockTable>();
+      auto                        queues = XPeers{}.open<ChannelQueueTable>();
+      std::vector<ChannelLink>    peers;
+      std::optional<ChannelClock> next;
       PSIBASE_SUBJECTIVE_TX
       {
          peers.clear();
-         auto next = clocks.get({});
-         own       = next && next->id == timer;
-         if (own)
+         next = clocks.getIndex<1>().get(timer);
+         if (next)
          {
             clocks.remove(*next);
             for (auto row : links.getIndex<0>())
                peers.push_back(row);
-            for (auto& peer : peers)
-            {
-               if (peer.received)
-               {
-                  peer.received = 0;
-                  peer.messages = 0;
-                  links.put(peer);
-               }
-            }
-            if (!peers.empty())
-               armChannels();
          }
       }
-      if (!own)
+      if (!next)
          return false;
-      for (auto account : enabledServices())
+      auto account = next->service;
+      if (std::ranges::contains(enabledServices(), account))
       {
          ChannelBatch batch;
          for (auto& peer : peers)
@@ -322,31 +332,27 @@ namespace
                queues.remove(*q);
             }
          }
-         if (batch.peers.empty())
-            continue;
+         auto guard = XPeers{}.recurse();
          auto bytes = psio::to_pssz(batch);
          auto reply = call(XPeers::service, account, MethodNumber{"peerTick"},
                            psio::to_pssz(std::tuple(bytes)));
          if (reply.size() > channelBudget + 4096 ||
              !psio::validate_pssz<std::vector<char>>(reply).ok())
-            continue;
+            return true;
          auto body = psio::from_pssz<std::vector<char>>(reply);
          if (!psio::validate_pssz<std::vector<PeerPacket>>(body).ok())
-            continue;
+            return true;
          auto responses = psio::from_pssz<std::vector<PeerPacket>>(body);
          if (responses.size() > 64)
-            continue;
+            return true;
          for (auto& packet : responses)
          {
             auto it = std::ranges::find(peers, packet.peer, &ChannelLink::handle);
             if (it == peers.end() || !std::ranges::contains(it->services, account))
                continue;
             auto msg = psio::to_pssz(ServiceFrame{account, std::move(packet.data)});
-            if (msg.size() > maxFrame || it->received + msg.size() > linkBudget ||
-                it->messages >= 16)
+            if (msg.size() > maxFrame)
                continue;
-            it->received += msg.size();
-            ++it->messages;
             msg.insert(msg.begin(), channelTag);
             PSIBASE_SUBJECTIVE_TX
             {
@@ -354,8 +360,16 @@ namespace
                if (link && link->handle == it->handle &&
                    std::ranges::contains(link->services, account))
                {
-                  to<XHttp>().send(it->socket, msg, WebSocketFlags::binary);
-                  link->tx += msg.size();
+                  advanceWindow(*link);
+                  if (link->sent + msg.size() - 1 > linkBudget || link->frames >= 16)
+                     ++link->txDropped;
+                  else
+                  {
+                     to<XHttp>().send(it->socket, msg, WebSocketFlags::binary);
+                     link->tx += msg.size();
+                     link->sent += msg.size() - 1;
+                     ++link->frames;
+                  }
                   links.put(*link);
                }
             }
@@ -572,7 +586,13 @@ namespace
          auto row = table.get(socket).value();
          updateHosts(hostIds, row, {});
          table.remove(row);
-         XPeers{}.open<ChannelLinks>().erase(socket);
+         auto links = XPeers{}.open<ChannelLinks>();
+         if (auto link = links.get(socket))
+         {
+            for (auto service : link->services)
+               armChannel(service);
+            links.remove(*link);
+         }
          reconnectNow = removeUrls(row.urls);
       }
       for (auto& url : reconnectNow)
@@ -1234,6 +1254,17 @@ void XPeers::closeP2P(std::int32_t socket)
 {
    check(getSender() == XHttp::service, "Wrong sender");
    removePeer(socket);
+}
+
+void XPeers::wake(std::uint32_t delayMs)
+{
+   auto account = getSender();
+   if (!std::ranges::contains(enabledServices(), account))
+      return;
+   PSIBASE_SUBJECTIVE_TX
+   {
+      armChannel(account, delayMs);
+   }
 }
 
 void XPeers::onTimer(std::uint64_t timerId)

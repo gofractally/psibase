@@ -22,6 +22,8 @@ export type Delivery = Extract<Message, { type: "delivery" }>;
 export interface Link {
     /** The app labels the connection is present for, from now (the whole set). None, and nothing being sent: it is closed. */
     labels(apps: string[]): void;
+    /** Hold a local service subscription without advertising a private peer label. */
+    hold?(lost: () => void): () => void;
     /** Passes a blob to (`to`, `app`): to the one instance named, or to all. Resolves with the node's word; rejects when the node could not be reached. */
     send(to: string, app: string, kind: number, data: Uint8Array, instance?: string): Promise<Status>;
     /** Closed for good: what waits is rejected. */
@@ -66,7 +68,8 @@ export const introLink = (deps: {
     let codec: IntroCodec | undefined;
     const cost = { sent: 0, received: 0, messagesOut: 0, messagesIn: 0, opened: 0 };
 
-    const needed = () => wanted.length > 0 || queue.length > 0 || waiting.size > 0;
+    const listeners = new Set<() => void>();
+    const needed = () => listeners.size > 0 || wanted.length > 0 || queue.length > 0 || waiting.size > 0;
     const say = (packed: Uint8Array) => {
         cost.sent += packed.length;
         cost.messagesOut++;
@@ -104,7 +107,7 @@ export const introLink = (deps: {
     const rest = () => {
         idle?.();
         idle = undefined;
-        if (over || wanted.length > 0 || !socket) return;
+        if (over || listeners.size > 0 || wanted.length > 0 || !socket) return;
         idle = deps.later(() => {
             idle = undefined;
             if (!needed()) drop();
@@ -123,6 +126,9 @@ export const introLink = (deps: {
         socket = undefined;
         ready = false;
         told = undefined;
+        const expired = [...listeners];
+        listeners.clear();
+        for (const lost of expired) lost();
         if (was) {
             was.onopen = was.onmessage = was.onclose = was.onerror = null;
             try {
@@ -234,6 +240,13 @@ export const introLink = (deps: {
     };
     return {
         cost,
+        hold(lost) {
+            listeners.add(lost);
+            return () => {
+                listeners.delete(lost);
+                rest();
+            };
+        },
         labels(apps) {
             if (over) return;
             wanted = [...new Set(apps)].sort();
