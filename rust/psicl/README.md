@@ -53,9 +53,10 @@ what modules log. A key is P-256 (a PEM file) or secp256k1 (a PEM file, or a
 file holding WIF): the two curves the chain's signature service accepts.
 `$PSICL_MODULE_CHECK_MS` is how often a running module is compared with what
 its app has now (a minute; a changed one is started again).
-`$PSICL_FUEL_APP` names the app whose client plugin is asked, before a
-transaction is signed, to keep the payer's fuel up (default `vserver`, the
-network's resource service; empty: nobody is asked). For tests,
+Which app's client plugin is asked, before a transaction is signed, to keep
+the payer's fuel up is the chain's answer and no variable's: psicl asks
+`transact` which account bills (`billingService`) when a session's first
+transaction needs it (names none: nobody is asked). For tests,
 `$PSICL_BREAK_QUERY=<service>:<n>` sends that service's next `n`
 subscriptions with a query it does not answer.
 psicl does not start while a variable that begins `CLPSI_` is set: it says of
@@ -788,22 +789,35 @@ the request the opener was serving.
 - **`host.ask` still carries two decisions about an app's data**: tokens'
   `request_permission` and `balances_of_user`. They are to become the same
   redirect to the wallet's own view that profiles uses.
-- **Fuel is refilled only where `vserver` has a client plugin.** Before a
-  transaction is signed the broker asks the fuel app's plugin (see `Fuel`
-  in the design page). The `VirtualServer` package serves that plugin
-  (`/client/client-plugin.wasm`, and the terminal view `/cli/cli.wasm`)
-  from `vserver`'s site; `--dev vserver=<dir>` names a directory in its
-  place. Where the site's answer is about the file and gives no module
-  (404, or any status but 401, 403 and 5xx; a file that is no module),
-  psicl logs once that fuel is not kept up and asks nobody again in that
-  run. Where the fetch got no answer about the file (the sign-in not
-  taken, 401 or 403, 5xx, the node not reached) psicl logs that once and
-  asks again at each transaction. What the plugins add leads the
-  transaction; where it holds an account-control service's action, none
-  of it does and the log names the service. A chain of the `Minimal` set
-  installs no `VirtualServer` and bills nothing. Where a network bills
-  and fuel is not kept up, an account that only ever uses psicl runs dry
-  in the end (its transactions then fail with the kind `out-of-fuel`).
+- **Fuel is refilled only where the account that bills has a client
+  plugin.** Before a transaction is signed the broker asks the fuel app's
+  plugin (see `Fuel` in the design page). WHICH APP THAT IS, IS THE
+  CHAIN'S ANSWER: psicl names none, and asks `transact`'s query service
+  (`billingService`) when a transaction first needs it. The answer is
+  kept for the life of the process that runs the broker (a terminal's
+  own, or the user's broker process): while it lives, a change of the
+  chain's answer is not read. Where the chain names nobody, nobody is
+  asked and nothing is said. WHERE THE READ FAILS (the node refuses, or
+  does not answer within the 8 s the broker waits; the answer has errors,
+  lacks the field, or holds no account's name) A PERSON SEES NOTHING: no
+  line on the screen and none on the terminal. The transaction goes on
+  with nobody asked for fuel, and the next transaction asks the chain
+  again. The one line is the broker's, once a process, in the file
+  `$PSICL_LOG` names (nowhere where that is not set): "fuel is not kept
+  up while the host cannot say who bills: it is asked again at each
+  transaction". The plugin is fetched from the site of the account the
+  chain names (`/client/client-plugin.wasm`); `--dev <account>=<dir>`
+  names a directory in its place. Where the site's answer is about the
+  file and gives no module (404, or any status but 401, 403 and 5xx; a
+  file that is no module), psicl logs once that fuel is not kept up and
+  asks nobody again in that run. Where the fetch got no answer about the
+  file (the sign-in not taken, 401 or 403, 5xx, the node not reached)
+  psicl logs that once and asks again at each transaction. What the
+  plugins add leads the transaction; where it holds an account-control
+  service's action, none of it does and the log names the service.
+  Where a network bills and fuel is not kept up, an account that only
+  ever uses psicl runs dry in the end (its transactions then fail with
+  the kind `out-of-fuel`).
 - **No hash to ask the node for**: a module is fetched each start; `cache/`
   only keeps what ran.
 - Sign-in is by a key in the vault; the hand-off from a browser is not built.
