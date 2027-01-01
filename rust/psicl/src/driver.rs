@@ -1758,11 +1758,13 @@ pub enum QuestionKind {
     /// ([`crate::background`]): psicl's own question. Allow and Not now
     /// are kept as the app's switch; closed with neither, nothing is.
     /// `waiting`: the plugin's calls it answers, each with the view's
-    /// request it was made in (a second ask joins the question that is up).
+    /// request it was made in and the terminal whose view made that
+    /// request (a second ask joins the question that is up, from
+    /// whichever terminal's view: at most [`MOST_JOINED`] for each).
     Background {
         app: String,
         reason: String,
-        waiting: Vec<(u64, u64)>,
+        waiting: Vec<(u64, u64, SeatId)>,
     },
 }
 
@@ -1802,7 +1804,7 @@ impl Question {
             | QuestionKind::Outside { call, .. } => *call,
             QuestionKind::Across { id } => *id,
             QuestionKind::Background { waiting, .. } => {
-                waiting.first().map_or(0, |(call, _)| *call)
+                waiting.first().map_or(0, |(call, _, _)| *call)
             }
         }
     }
@@ -1951,6 +1953,21 @@ pub const MOST_QUEUED: usize = 64;
 /// PER APP AND TERMINAL, as the most of presentations is: the app is the
 /// one whose plugin's call led to the question ([`Question::asker`]).
 pub const MOST_ASKED: usize = 64;
+
+/// THE MOST CALLS OF ONE APP'S PLUGIN, MADE FOR ONE TERMINAL'S VIEW, THAT
+/// WAIT ON THE APP'S ONE QUESTION WHETHER IT MAY SEND UNASKED
+/// ([`QuestionKind::Background`]). That question is asked once, and each
+/// further ask of the app joins it and waits for the same answer: such a
+/// call does not go through [`Driver::ask`], and a plugin asks as often
+/// as it likes while it serves a view's request. ONE MORE IS NOT TAKEN:
+/// it is refused as the host's own, in the one sentence of a question
+/// that is not asked ([`not_asked_words`]) and nothing after it; nothing
+/// that waits is pushed out, and the question stays up. PER APP AND
+/// TERMINAL, the terminal being the one whose view made the request the
+/// call was made in: the app's view at another terminal is not shut out,
+/// as for its questions. So the one question's list holds at most 64
+/// calls for each terminal attached.
+pub const MOST_JOINED: usize = 64;
 
 /// What is ONE terminal's in a driver: its screen (what its views drew),
 /// what its views asked the client for, the questions asked of the person
@@ -2343,6 +2360,17 @@ pub(crate) fn session_is_over(what: &str) -> String {
 /// How a `background_ask` ends whose question was never answered.
 const ASK_ENDED: &str =
     "background_ask: the request this was asked in ended before the person answered";
+
+/// THE ONE SENTENCE for what is not put before a person because `app`
+/// has its most waiting at the terminal: a question more than
+/// [`MOST_ASKED`] ([`Driver::not_asked`]), and a call more than
+/// [`MOST_JOINED`] on the app's one question whether it may send unasked.
+/// It names the app as the terminal names it to a person. Its words are
+/// made here and nowhere else.
+fn not_asked_words(app: &str) -> String {
+    let app = psibase_client_plugin::apps::name_of(app);
+    format!("too many questions from {app} are waiting to be answered here; this one was not asked")
+}
 
 /// THE BROKER'S LOADER: an app's client plugin from the app's site (`apps`),
 /// started. It fetches as `apps` does, by the token the holder has and as
@@ -2816,8 +2844,8 @@ impl Driver {
                 _ => None,
             })
             .flatten()
-            .filter(|(call, root)| !self.asked_in_open(*call, *root))
-            .map(|(call, _)| *call)
+            .filter(|(call, root, _)| !self.asked_in_open(*call, *root))
+            .map(|(call, _, _)| *call)
             .collect();
         if ended.is_empty() {
             return moved;
@@ -2827,7 +2855,7 @@ impl Driver {
                 .questions
                 .retain_mut(|question| match &mut question.kind {
                     QuestionKind::Background { waiting, .. } => {
-                        waiting.retain(|(call, _)| !ended.contains(call));
+                        waiting.retain(|(call, _, _)| !ended.contains(call));
                         !waiting.is_empty()
                     }
                     _ => true,
@@ -4829,7 +4857,12 @@ impl Driver {
                         "nobody is here to be asked: open {app} at a terminal to be asked"
                     )));
                 }
-                // The question is up already: this call waits for the same answer.
+                // The question is up already: this call waits for the same
+                // answer. ONE MORE THAN MAY WAIT FOR THIS TERMINAL'S VIEW
+                // ([`MOST_JOINED`]) IS REFUSED, in the one sentence alone;
+                // those that wait stay, and so does the question. (Every
+                // call that comes here has a terminal: the one whose view
+                // made the request it serves, attached and attended.)
                 for question in self
                     .terminals
                     .values_mut()
@@ -4842,7 +4875,14 @@ impl Driver {
                     } = &mut question.kind
                     {
                         if *asked == app {
-                            waiting.push((id, call.root));
+                            let here = waiting.iter().filter(|(_, _, at)| *at == seat);
+                            if here.count() >= MOST_JOINED {
+                                return Err(anyhow!(
+                                    "{}",
+                                    failure(kind::HOST, not_asked_words(&app))
+                                ));
+                            }
+                            waiting.push((id, call.root, seat));
                             return Ok(());
                         }
                     }
@@ -4861,7 +4901,7 @@ impl Driver {
                         kind: QuestionKind::Background {
                             app,
                             reason: a.reason,
-                            waiting: vec![(id, call.root)],
+                            waiting: vec![(id, call.root, seat)],
                         },
                     },
                 );
@@ -6329,18 +6369,15 @@ impl Driver {
     /// is refused as THE HOST'S OWN (the kind `host`). Not as nobody's
     /// ([`no_terminal`]): a terminal is there. And never as the person's
     /// no (`declined`): nobody was asked. ONE SENTENCE for every kind of
-    /// question, which names the app as the terminal names it to a
-    /// person; after it the question's title, where the plugin's call is
-    /// told by one (an `ask`, an `outside`). A TRANSACTION WHOSE QUESTION
-    /// IT WAS (whether to sign it, or the passphrase of its key) is
-    /// forgotten whole: nothing is signed, and nothing is sent. A carry's
-    /// thread takes a yes or a no and no words: it is told that nobody
-    /// said yes.
+    /// question ([`not_asked_words`]), which names the app as the
+    /// terminal names it to a person; after it the question's title,
+    /// where the plugin's call is told by one (an `ask`, an `outside`).
+    /// A TRANSACTION WHOSE QUESTION IT WAS (whether to sign it, or the
+    /// passphrase of its key) is forgotten whole: nothing is signed, and
+    /// nothing is sent. A carry's thread takes a yes or a no and no
+    /// words: it is told that nobody said yes.
     fn not_asked(&mut self, question: Question) {
-        let app = psibase_client_plugin::apps::name_of(question.asker());
-        let sentence = format!(
-            "too many questions from {app} are waiting to be answered here; this one was not asked"
-        );
+        let sentence = not_asked_words(question.asker());
         let titled = failure(kind::HOST, format!("{sentence}: {}", question.title));
         let plain = failure(kind::HOST, &sentence);
         match question.kind {
@@ -6355,7 +6392,7 @@ impl Driver {
                 self.broker.host_fail(call, &plain)
             }
             QuestionKind::Background { waiting, .. } => {
-                for (call, _) in waiting {
+                for (call, _, _) in waiting {
                     self.broker.host_fail(call, &plain);
                 }
             }
@@ -6403,7 +6440,7 @@ impl Driver {
             // The terminal left with the question open: nobody answered,
             // and nothing is kept.
             (QuestionKind::Background { waiting, .. }, Answer::Gone) => {
-                for (call, _) in waiting {
+                for (call, _, _) in waiting {
                     self.broker.host_fail(call, &failure(kind::HOST, ASK_ENDED));
                 }
             }
@@ -6432,7 +6469,7 @@ impl Driver {
                         }
                         None => Ok(()),
                     };
-                for (call, _) in waiting {
+                for (call, _, _) in waiting {
                     match &kept {
                         Ok(()) => self.broker.host_reply(
                             call,
@@ -13169,6 +13206,81 @@ pub(crate) mod tests {
         for number in [80, 81, 82] {
             assert!(answer_of::<bool>(&ex, number), "{number}");
         }
+    }
+
+    /// THE FIGURE, written here and not read from the client: a case that
+    /// read the client's own would hold for any figure.
+    const JOINED_MOST: u64 = 64;
+
+    /// What a plugin's call `number` to the host was answered, each answer
+    /// in words: `yes` or `no` for the person's decision, else the text
+    /// the call was refused with.
+    fn answers_of(plugin: &Fake, number: u64) -> Vec<String> {
+        let answers = plugin.replies(number).into_iter();
+        answers
+            .map(|(kind, body)| match kind == OK {
+                true if psio::from_pssz::<bool>(&body).unwrap_or_default() => "yes".to_string(),
+                true => "no".to_string(),
+                false => psio::from_pssz::<String>(&body).unwrap_or_default(),
+            })
+            .collect()
+    }
+
+    /// ONE CALL MORE THAN MAY WAIT ON AN APP'S QUESTION WHETHER IT MAY SEND
+    /// UNASKED IS REFUSED, AND THE 64 ARE ANSWERED WHEN THE PERSON DECIDES.
+    /// Exchange1's plugin, serving one request of terminal 1's view, asks
+    /// 65 times while its first is up (a plugin makes as many calls as it
+    /// likes while it serves one request). THE QUESTION IS UP ONCE, at
+    /// terminal 1, and the first 64 calls wait. THE 65TH IS REFUSED, as
+    /// the host's own, in the one sentence alone, which names the app;
+    /// not as nobody's (a terminal is there). THE MOST IS OF THE TERMINAL
+    /// WHOSE VIEW ASKED: exchange1's plugin, serving terminal 2's view,
+    /// asks once; that call joins and waits, and nothing is asked at
+    /// terminal 2. THE PERSON ALLOWS IT: each of the 64 is answered yes,
+    /// and so is terminal 2's one.
+    ///
+    /// FAULTS CAUGHT: no most (the 65th waits too); the oldest pushed out
+    /// for the newest; the most read as one more (the 65th joins, and is
+    /// answered with the person's decision all the same); a most for the
+    /// app, whichever terminal's view asks (terminal 2's call is
+    /// refused); the decision answering only the calls of the terminal
+    /// it was made at; the decision answering the first call only.
+    #[tokio::test]
+    async fn one_call_more_than_may_wait_on_an_apps_one_question_at_a_terminal_is_refused() {
+        let (mut driver, ex, view, _home) = an_exchange("ask-most");
+        let other = Fake::default();
+        driver.open_view(2, EX, Box::new(other.clone()));
+        driver.settle();
+        // SIXTY-FIVE CALLS for terminal 1's view (the plugin's requests 101 to 165).
+        let serving = a_view_asks(&mut driver, &ex, &view, 1, EX, 7);
+        for number in 1..=JOINED_MOST + 1 {
+            asks_to_send(&mut driver, &ex, Some(serving), 100 + number, REASON);
+        }
+        let (most, one_more) = (100 + JOINED_MOST, 101 + JOINED_MOST);
+        let wait = (101..=most).filter(|number| ex.replies(*number).is_empty());
+        let why = answers_of(&ex, one_more);
+        let nobodys = why.iter().any(|why| as_error(why.clone()).is_no_terminal());
+        assert_eq!(
+            (asked_at(&driver, 1), wait.count() as u64, why, nobodys),
+            (
+                vec![crate::background::NAME.to_string()],
+                JOINED_MOST,
+                vec![too_many_from(EX)],
+                false
+            )
+        );
+        // ONE CALL for terminal 2's view.
+        let there = a_view_asks(&mut driver, &ex, &other, 2, EX, 7);
+        asks_to_send(&mut driver, &ex, Some(there), 200, REASON);
+        let joined = (answers_of(&ex, 200), asked_at(&driver, 1).len());
+        assert_eq!((joined, asked_at(&driver, 2).len()), ((Vec::new(), 1), 0));
+        // THE PERSON ALLOWS IT.
+        driver.answer(1, Answer::Choice(0));
+        let yes = (101..=most).filter(|number| answers_of(&ex, *number) == ["yes"]);
+        assert_eq!(
+            (yes.count() as u64, answers_of(&ex, 200)),
+            (JOINED_MOST, vec!["yes".to_string()])
+        );
     }
 
     #[tokio::test]
