@@ -298,9 +298,10 @@ namespace SystemService
          //
          // READ WITHOUT A SESSION by the vault's terminal hand-off
          // (packages/user/Vault, `vault.<root>/cli-login.html`): it asks
-         //   { account(name: "...") { state owner { key seq } active { key seq } } }
-         // through `/proxy/auth-sig/graphql` on the vault's own host, which
-         // reaches this query from nobody. If this query is ever closed to a
+         // this query as a prepared query (the text it is made from:
+         // packages/user/Vault/ui/src/queries/record.graphql) through
+         // `/proxy/auth-sig/pql` on the vault's own host, which reaches
+         // this query from nobody. If this query is ever closed to a
          // reader with no session, that page refuses and hands over nothing
          // (packages/user/Vault/README.md).
          auto account(AccountNumber name) const -> std::optional<view::AccountStatus>

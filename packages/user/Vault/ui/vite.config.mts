@@ -21,7 +21,14 @@ verifyViteCache(appDirectory);
 export default defineConfig((config) => ({
     plugins: [
         createSharedViteConfig({ manualChunks: {} }),
-        createPsibaseConfig(config, { appDirectory }),
+        createPsibaseConfig(config, {
+            appDirectory,
+            // The run time of a prepared query, which a generated module
+            // (src/generated/*.pql.ts) imports by this name: PSIO's source,
+            // where this package takes all of PSIO's JavaScript from (the
+            // tests resolve it the same way: vitest.config.mts).
+            additionalAliases: [{ find: /^psio\/pql-runtime$/, replacement: path.resolve(appDirectory, "../../../../external/psio/js/src/pql-runtime.ts") }],
+        }),
         {
             // The frame loads what the sign-in page asks of it by address
             // (frame.ts PASSKEY_OPS), so that the frame itself is one small

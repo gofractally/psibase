@@ -5,7 +5,8 @@
 // bytes, read here as values: beside every key, `checker` is the hash of the code that checks the key's signatures,
 // all 32 bytes of it, and `key` the key's DER bytes. Neither is text, and nothing here makes text of a hash.
 //
-// THE ONE READER OF THE RECORD IN THE PAGES. The page host (packages/user/Supervisor/ui) imports this file by its
+// THE ONE READER OF THE RECORD IN THE PAGES. The vault's own pages read the record through their own host with it
+// (./cli-login/chain-record.ts, at `/proxy/auth-sig/pql`). The page host (packages/user/Supervisor/ui) imports this file by its
 // path and has no reader of its own: every reader of the record there asks through here (the host's check:
 // src/host/key-ids.ts; the key directory's doors: src/host/publish-roots-doors.ts; the sign-in pages:
 // src/sign-in/device.ts), so the bytes of packages/system/AuthSig/test/vectors/record-pql.json hold all of them

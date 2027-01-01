@@ -403,13 +403,16 @@ class TestProxy(unittest.TestCase):
             with a.get(path, 'bar', headers=IMG) as reply:
                 assertNotServed(reply, 'as a picture: ' + path)
 
-        # The vault's pages ask one thing through their host, and the vault's
-        # host answers that and nothing else there
-        with a.post('/proxy/auth-sig/graphql', 'vault', headers={'Content-Type': 'application/graphql'}, data='{ __typename }') as reply:
-            assertData(reply, 'application/json')
-            self.assertNotIn('errors', reply.json())
-        for path in ['/proxy/foo/data.json', '/proxy/foo/pic.png', '/proxy/foo/', '/proxy/auth-sig/graphql/x',
-                     '/proxy/auth-sig/', '/proxy/explorer/graphql']:
+        # The vault's pages ask one thing through their host (a prepared query,
+        # of the signing service), and the vault's host answers that and
+        # nothing else there. The service's door for a prepared query answers
+        # every body in its own bytes: one that is no query, as the empty one
+        # here, with 1 and its reason. (No query is made up here.)
+        with a.post('/proxy/auth-sig/pql', 'vault', headers={'Content-Type': 'application/x-pql'}, data=b'') as reply:
+            assertData(reply, 'application/octet-stream')
+            self.assertEqual(reply.content[:1], b'\x01', reply.content)
+        for path in ['/proxy/foo/data.json', '/proxy/foo/pic.png', '/proxy/foo/', '/proxy/auth-sig/pql/x',
+                     '/proxy/auth-sig/', '/proxy/auth-sig/graphql', '/proxy/explorer/graphql']:
             with a.get(path, 'vault') as reply:
                 assertNotServed(reply, 'vault' + path, status=404)
         with a.post('/proxy/explorer/graphql', 'vault', headers={'Content-Type': 'application/graphql'}, data='{ __typename }') as reply:
