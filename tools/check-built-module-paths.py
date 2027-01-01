@@ -21,7 +21,8 @@ one with cargo-psibase, which only packs, so it is read with the `brotli`
 program (--brotli, or the one on PATH) or else with Node's zlib (--node, or
 the node on PATH: every build of the tree's pages needs Node). A member
 that cannot be read FAILS the check: a module that was not read has not
-passed.
+passed. So does one whose bytes do not begin as a module's do (`\0asm`):
+an answer's text saved under a module's name is no module.
 
 LET THROUGH, and nothing else: a path that begins with one of three
 strings. Each is under the account a public build service gives every
@@ -51,8 +52,9 @@ usage: check-built-module-paths.py DIR [--declared FILE] [--brotli PROGRAM] [--n
        check-built-module-paths.py --self-test
            the rule, on modules and packages made here
 
-Exit 1: a module holds such a path, a module could not be read, a declared
-package is not there, or no module was found (nothing was checked then).
+Exit 1: a module holds such a path, a module could not be read or is no
+module, a declared package is not there, or no module was found (nothing
+was checked then).
 
 Python's standard library only (run it with -I).
 """
@@ -66,6 +68,8 @@ import zipfile
 
 # Every place is looked at, also one that begins inside another.
 FIND = re.compile(rb'(?=/(?:Users|home)/[A-Za-z0-9._-]+/)')
+
+MAGIC = b'\0asm'
 
 SERVICE = 'runner'
 LET_THROUGH = [
@@ -145,6 +149,9 @@ class Findings:
         self.modules += 1
         if data is None:
             self.unread.append('%s: not read: %s' % (where, why))
+            return
+        if not data.startswith(MAGIC):
+            self.unread.append('%s: not read: it does not begin as a module does' % where)
             return
         refused, passed = places(data)
         if refused:
@@ -346,6 +353,11 @@ def self_test():
     code, found, lines = run(clean + [('site/made/plugin.wasm.br', stored(module(*renamed)))], Unpacker(None, None))
     case('a packed module that nothing here can unpack is not passed',
          code == 1 and not found.refused and len(found.unread) == 1 and 'plugin.wasm.br: not read' in found.unread[0])
+    code, found, lines = run(clean + [('site/made/plugin.wasm', b'This file is stored compressed.'),
+                                      ('site/made/client/client-plugin.wasm.br', stored(planted.encode()))])
+    case('a member named as a module whose bytes are no module is not passed, packed or not',
+         code == 1 and not found.refused and len(found.unread) == 2
+         and all('not read: it does not begin as a module does' in line for line in found.unread))
     code, found, lines = run([('site/made/index.html', b'<html>')])
     case('a package with no module: nothing was checked, and that is no pass', code == 1 and found.modules == 0)
     found, lines = Findings(), []
