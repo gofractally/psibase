@@ -7,6 +7,7 @@ mod billing;
 mod demo;
 mod invites;
 mod owner;
+mod owner_change;
 mod queries;
 mod site;
 mod story;
@@ -88,6 +89,17 @@ pub fn push_claimed(
 ) -> TransactionTrace {
     // (A new block: the same actions pushed again are another transaction.)
     chain.start_block();
+    push_in_block(chain, actions, claims, keys)
+}
+
+/// `push_claimed` in the block that is being built: for two transactions
+/// of one block.
+pub fn push_in_block(
+    chain: &Chain,
+    actions: Vec<Action>,
+    claims: Vec<Claim>,
+    keys: &[&SigningKey],
+) -> TransactionTrace {
     let mut tx = Transaction {
         tapos: Default::default(),
         actions,

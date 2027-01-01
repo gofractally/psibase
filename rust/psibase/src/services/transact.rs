@@ -584,7 +584,10 @@ mod service {
     ///
     /// The answer is by the service that asks, not by the call: a
     /// service that lets itself be called again while such an action
-    /// runs in it is answered the same in the deeper call.
+    /// runs in it is answered the same in the deeper call. So a service
+    /// does not call this itself: it asks `psibase_service::call_frame`,
+    /// which answers this for the service's outermost running action
+    /// and neither for a deeper one.
     #[action]
     fn callFrame() -> CallFrame {
         unimplemented!()

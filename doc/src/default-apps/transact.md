@@ -404,6 +404,11 @@ the owner of its sender, and returns what it returns.
   wherever the account's own number moves, so at a change of the account's code and at
   `accounts::incAuthSeq` too. Taking an owner moves no number and ends none
   ([accounts](accounts.md#an-accounts-owner)).
+- An owner's entry is judged when its turn comes, by the owner the account has then; the
+  first action of a transaction is also judged before any of it runs. So where a
+  transaction changes an account's owner (`accounts::settle`) and holds an entry of the new
+  owner, the settle goes first
+  ([accounts](accounts.md#an-accounts-owner), "How an owner is changed").
 
 `callFrame()` tells the service that asks what runs in it: with `top`, an action that the
 transaction lists; with `owner`, the action of an owner's entry, and of which account.
@@ -413,6 +418,13 @@ an action that a sub-account sent as its base account (`accounts::setActAs`) the
 that a sub-account sent the action. The answer is by the service that asks and not by the
 call: a service that lets itself be called again while its action runs is answered the same
 in that call, so such a service must not take the answer for its caller's.
+
+So a Rust service does not call `callFrame` itself. It asks the service library,
+`psibase_service::call_frame()`, which gives this answer for the outermost action of the
+service that is running, the one this service called, and neither for an action entered
+while another action of the service runs. Called raw, `callFrame` answers by the service,
+as above: that is what a C++ service is told, and anything else that calls it without the
+library.
 
 The Rust build of this service has both. The C++ build does not yet
 (`doc/consensus/cpp-follows.md`).

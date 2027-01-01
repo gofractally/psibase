@@ -10,13 +10,15 @@
 //! the key the accounts service keeps for it.
 
 use super::*;
-use psibase::services::accounts::{NewAccountMode, Owner, Ownership, OWNER_CLAIMED, OWNER_CREATED};
+use psibase::services::accounts::{
+    NewAccountMode, Owner, Ownership, Request, OWNER_CLAIMED, OWNER_CREATED,
+};
 use psibase::services::setcode;
 use psibase::services::transact::{CallFrame, ServiceMethod};
 use t_definer::Relayed;
 
 /// A second account that runs the test service's code.
-const RELAY: AccountNumber = account!("t-relay");
+pub(super) const RELAY: AccountNumber = account!("t-relay");
 
 const NOBODY: Ownership = Ownership {
     owner: None,
@@ -31,22 +33,22 @@ const NOT_CALLED: &str = "asOwner is an action of a transaction itself";
 
 /// What a key is refused with as an owner where its claim names other
 /// code than a checker of its type holds now.
-const NOT_A_CHECKER: &str =
+pub(super) const NOT_A_CHECKER: &str =
     "the owner's key must name the code a verifier allowed for its type holds now";
 
 /// The owner's key of these tests: no account's manager has it.
-fn owner_key() -> SigningKey {
+pub(super) fn owner_key() -> SigningKey {
     key(9)
 }
 
-fn owner_of(chain: &Chain, account: AccountNumber) -> Ownership {
+pub(super) fn owner_of(chain: &Chain, account: AccountNumber) -> Ownership {
     accounts::Wrapper::push_from(chain, ASKER)
         .ownerOf(account)
         .get()
         .unwrap()
 }
 
-fn owned_by(chain: &Chain, key: &SigningKey, sequence: u64) -> Ownership {
+pub(super) fn owned_by(chain: &Chain, key: &SigningKey, sequence: u64) -> Ownership {
     Ownership {
         owner: Some(Owner::Key(claim(chain, key))),
         ownerSequence: sequence,
@@ -55,18 +57,23 @@ fn owned_by(chain: &Chain, key: &SigningKey, sequence: u64) -> Ownership {
 
 /// What the owner's entry of `account` is refused with while the
 /// transaction does not carry the owner's claim.
-fn no_claim(account: AccountNumber) -> String {
+pub(super) fn no_claim(account: AccountNumber) -> String {
     format!("the transaction does not carry the claim of the owner's key of {account}")
 }
 
 /// `action` through the owner's entry of its sender.
-fn as_owner(action: Action) -> Action {
+pub(super) fn as_owner(action: Action) -> Action {
     transact::Wrapper::pack_from(action.sender).asOwner(action)
 }
 
 /// `account`, which has no owner, takes `key` as its owner: signed by its
 /// manager's key and by `key`.
-fn take_owner(chain: &Chain, account: AccountNumber, manager: &SigningKey, key: &SigningKey) {
+pub(super) fn take_owner(
+    chain: &Chain,
+    account: AccountNumber,
+    manager: &SigningKey,
+    key: &SigningKey,
+) {
     ok(push(
         chain,
         vec![accounts::Wrapper::pack_from(account).claimOwner(claim(chain, key))],
@@ -91,7 +98,7 @@ fn two_keyed(chain: &Chain, name: AccountNumber, control: &SigningKey, daily: &S
     ));
 }
 
-fn auth_service_of(chain: &Chain, account: AccountNumber) -> AccountNumber {
+pub(super) fn auth_service_of(chain: &Chain, account: AccountNumber) -> AccountNumber {
     accounts::Wrapper::push_from(chain, ASKER)
         .getAuthOf(account)
         .get()
@@ -108,7 +115,7 @@ fn about(service: AccountNumber, method: &str) -> Option<ServiceMethod> {
 
 /// How many holders the `setcode` service counts for `code`: the accounts
 /// that run it and the services that hold it.
-fn holders_of(chain: &Chain, code: &CodeRow) -> u32 {
+pub(super) fn holders_of(chain: &Chain, code: &CodeRow) -> u32 {
     let mut key = psio::to_key(&(setcode::SERVICE, 0u16, 0u8));
     key.extend_from_slice(&psio::to_key(&(
         code.codeHash.clone(),
@@ -124,7 +131,7 @@ fn holders_of(chain: &Chain, code: &CodeRow) -> u32 {
 
 /// What action `index` of a transaction returned, packed.
 #[track_caller]
-fn returned(trace: &TransactionTrace, index: usize) -> Vec<u8> {
+pub(super) fn returned(trace: &TransactionTrace, index: usize) -> Vec<u8> {
     assert_eq!(trace.error_text(), None);
     let root = trace.action_traces.last().expect("the transaction ran");
     let mut results: Vec<Vec<u8>> = psio::from_pssz(&root.raw_retval).unwrap();
@@ -134,21 +141,21 @@ fn returned(trace: &TransactionTrace, index: usize) -> Vec<u8> {
 /// What the action the owner's entry ran returned, where the entry is
 /// action `index` of a transaction: the entry returns those bytes.
 #[track_caller]
-fn returned_inside(trace: &TransactionTrace, index: usize) -> Vec<u8> {
+pub(super) fn returned_inside(trace: &TransactionTrace, index: usize) -> Vec<u8> {
     psio::from_pssz(&returned(trace, index)).unwrap()
 }
 
-fn frame_in(bytes: &[u8]) -> CallFrame {
+pub(super) fn frame_in(bytes: &[u8]) -> CallFrame {
     psio::from_pssz(bytes).unwrap()
 }
 
-fn relayed_in(bytes: &[u8]) -> (CallFrame, CallFrame) {
+pub(super) fn relayed_in(bytes: &[u8]) -> (CallFrame, CallFrame) {
     let relayed: Relayed = psio::from_pssz(bytes).unwrap();
     (frame_in(&relayed.returned), relayed.after)
 }
 
 /// The module `service` runs.
-fn module_of(chain: &Chain, service: AccountNumber) -> Vec<u8> {
+pub(super) fn module_of(chain: &Chain, service: AccountNumber) -> Vec<u8> {
     let row = chain
         .kv_get::<CodeRow, _>(CodeRow::DB, &code_key(service))
         .unwrap()
@@ -255,11 +262,22 @@ fn an_account_with_no_owner_is_as_it_was(chain: psibase::Chain) -> Result<(), ps
         "ownerOf",
         "ownerAuth",
         "ownerChanged",
+        "changeOwner",
+        "acceptOwner",
+        "cancelRequest",
+        "settle",
+        "recoveryOf",
+        "requestsOf",
+        "requestMade",
+        "requestAccepted",
+        "requestEnded",
         "asOwner",
         "callFrame",
         "watchCheck",
         "seenInCheck",
         "frame",
+        "frameOfCall",
+        "sendInUserCheck",
         "relay",
     ] {
         assert_eq!(
@@ -420,12 +438,18 @@ fn an_account_with_no_owner_takes_one_under_its_manager(
         ))
     );
     // THE ROW, as it lies in the service's database: table 2, by the
-    // account.
+    // account. No request was ever made for her, and none is pending.
     let row = |account: AccountNumber| {
         let key = psio::to_key(&(accounts::SERVICE, 2u16, 0u8, account));
         chain.kv_get_bytes(DbId::Service, &key)
     };
-    let kept = (ALICE, 1u64, Owner::Key(claim(&chain, &owner)));
+    let kept = (
+        ALICE,
+        1u64,
+        Owner::Key(claim(&chain, &owner)),
+        0u32,
+        Vec::<Request>::new(),
+    );
     assert_eq!(row(ALICE), Some(psio::to_pssz(&kept)));
     assert_eq!(row(BOB), None);
 
@@ -1083,6 +1107,16 @@ fn the_owner_writes_the_keys_of_an_account_under_auth_sig(
 // action is still given when it has returned, to an auth check of the
 // next; or an owner's entry is answered as an ordinary action (no service
 // can tell the owner from the manager).
+//
+// `transact` answers BY THE SERVICE THAT ASKS, so a service that lets
+// itself be called while its action runs is answered in that deeper call
+// what is true of the action around it. A SERVICE THEREFORE ASKS ITS
+// LIBRARY (`psibase_service::call_frame`, the test service's
+// `frameOfCall`), which answers as `transact` does for the outermost
+// action of the service that runs and NEITHER for a deeper one. FAULT:
+// the library's question answers a deeper call as the outermost (whatever an
+// owner's action calls, and calls the service back, acts there as the
+// owner).
 #[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
 fn a_service_is_told_what_runs_in_it(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let [a, ..] = four_keyed(&chain);
@@ -1173,6 +1207,30 @@ fn a_service_is_told_what_runs_in_it(chain: psibase::Chain) -> Result<(), psibas
         relayed_in(&returned_inside(&trace, 0)),
         (owners.clone(), owners.clone())
     );
+
+    // THE LIBRARY'S QUESTION: as `transact` answers for an action of the
+    // transaction and for the action of an owner's entry; neither for a
+    // call from another service; and NEITHER IN THE SERVICE'S OWN DEEPER
+    // CALL, where the raw question above answers as the action around it.
+    let of_call = |sender| t_definer::Wrapper::pack_from(sender).frameOfCall();
+    let relay_of_call =
+        |sender, at| t_definer::Wrapper::pack_from_to(sender, at).relay(of_call(sender), false);
+    let trace = push(&chain, vec![of_call(ASKER)], &[]);
+    assert_eq!(frame_in(&returned(&trace, 0)), own);
+    let trace = push(&chain, vec![as_owner(of_call(ALICE))], &[&owner]);
+    assert_eq!(frame_in(&returned_inside(&trace, 0)), owners);
+    for at in [RELAY, DEFINER] {
+        let trace = push(&chain, vec![relay_of_call(ASKER, at)], &[]);
+        assert_eq!(
+            relayed_in(&returned(&trace, 0)),
+            (neither.clone(), own.clone())
+        );
+        let trace = push(&chain, vec![as_owner(relay_of_call(ALICE, at))], &[&owner]);
+        assert_eq!(
+            relayed_in(&returned_inside(&trace, 0)),
+            (neither.clone(), owners.clone())
+        );
+    }
 
     // INSIDE AN AUTH CHECK: neither, after an action of the transaction
     // and after an owner's entry that ran in the service that is asked.

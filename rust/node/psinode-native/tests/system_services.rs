@@ -7142,6 +7142,311 @@ fn who_lets_a_sub_account_act_as_an_account_is_who_controls_the_account() {
     assert_eq!((taken, refused, left_staged), (2, 2, 1));
 }
 
+/// A CHANGE OF OWNER ENDS NOTHING BUT THE OLD OWNER'S ENTRY, on the stored
+/// modules of `accounts`, `transact` and `auth-sig`.
+///
+/// An account's owner asks for another key as its owner
+/// (`accounts::changeOwner`, through `transact::asOwner`), and seven days
+/// on anybody puts the change in force (`accounts::settle`). The settle
+/// writes the new owner and moves the owner's own number. It does not move
+/// the account's `authSequence`, does not take the account from its auth
+/// service, and takes the bit from no sub-account that acts as it: whether
+/// what the old owner left in place goes on is for the owners to say, and
+/// the accounts service does not say it for them. A new owner that wants
+/// it ended ends it, and to leave no gap does so in the transaction that
+/// settles.
+///
+/// Three accounts, each under `auth-sig` with a key of its own, each with
+/// an owner's key (`claimOwner`, signed by both), and each with a
+/// sub-account `+2` under a stand-in that takes it that it acts as its
+/// primary and says yes to every send, to which the primary gave the bit
+/// (`setActAs`). For each the owner asks for a new key, which signs with
+/// it. A settle sent at once is refused, and nothing has changed.
+///
+/// `guardian`: THE SETTLE ALONE, a week on, unsigned, sent by an account
+/// that is nothing to it. The new key is the owner: its entry runs and the
+/// old key's does not. The primary's row and the sub-account's are what
+/// they were, the key at `auth-sig` sends as the primary as before, and
+/// what the sub-account sends is run as the primary as before.
+///
+/// `watchman`: ONE TRANSACTION the new key alone signs: the settle, and
+/// after it the new owner's `asOwner(accounts::signOut())`. An owner's
+/// entry is judged when its turn comes, and by then the key is the owner.
+/// The primary's number moved, so the sub-account has the bit no more and
+/// what it sends is run as itself; the key at `auth-sig` still sends, for
+/// a sign-out replaces no auth service. THE OTHER ORDER is refused whole,
+/// before it: the entry is judged while the old key is the owner.
+///
+/// `sentinel`: the same with THE TAKE-BACK after the settle, each step the
+/// new owner's entry: the account to `auth-any`, its record at `auth-sig`
+/// with a key the owner chose, and the account back to `auth-sig`. The key
+/// that was at `auth-sig` sends no more, the one the owner wrote does, and
+/// what the sub-account sends is run as itself.
+#[test]
+fn a_change_of_owner_ends_nothing_but_the_old_owners_entry() {
+    use psibase::services::accounts::{Owner, Ownership};
+    const WEEK: i64 = 7 * 24 * 60 * 60;
+    const NOT_THE_OWNER: &str = "does not carry the claim of the owner's key";
+    let k1 = genesis_hash(VERIFY_K1_WASM);
+    let (mut chain, mut now) = multi_chain(
+        "owner-change-ends-nothing-else",
+        vec![
+            ("events", 0, answers(None)),
+            ("who", 0, tells_its_sender()),
+            ("policy", 0, policy("canActAsSys", 1, None)),
+        ],
+    );
+    let mut nonce = 0u32;
+    plain_account(&mut chain, &mut now, "passerby");
+    let seen = |by: AccountNumber| by.value.to_le_bytes().to_vec();
+    let tell = |sender: &str| action(sender, "who", "tell", Vec::new());
+    let claim_of = |key: &Key| Claim {
+        verifier: k1,
+        rawData: key.spki.clone().into(),
+    };
+
+    for (name, seed, after_it) in [
+        ("guardian", 80u8, "nothing"),
+        ("watchman", 90, "a sign-out"),
+        ("sentinel", 100, "the take-back"),
+    ] {
+        let sub_name = format!("{name}+2");
+        let (primary, sub) = (account(name), account(&sub_name));
+        let (its_own, owner) = (k1_key(seed), k1_key(seed + 1));
+        let (next, fresh) = (k1_key(seed + 2), k1_key(seed + 3));
+        sig_account(&mut chain, &mut now, name, &its_own.spki);
+        let takes = action(
+            name,
+            "accounts",
+            "claimOwner",
+            psio::to_pssz(&(claim_of(&owner),)),
+        );
+        let made = action(
+            name,
+            "accounts",
+            "newAccount",
+            psio::to_pssz(&(sub, account("policy"), NewAccountMode::RequireNew)),
+        );
+        for (sent, keys, answer) in [
+            (takes, vec![&its_own, &owner], Vec::new()),
+            (made, vec![&its_own], psio::to_pssz(&true)),
+        ] {
+            assert_eq!(
+                run_naming(&mut chain, &mut now, &mut nonce, k1, sent, &keys),
+                (Ok(()), Ok(answer)),
+                "{name}"
+            );
+        }
+        let given = stored_account_row(&chain, sub).unwrap().authSequence;
+        let lets = action(
+            name,
+            "accounts",
+            "setActAs",
+            psio::to_pssz(&(sub, true, account("policy"), given)),
+        );
+        assert_eq!(
+            run_naming(&mut chain, &mut now, &mut nonce, k1, lets, &[&its_own]),
+            (Ok(()), Ok(Vec::new())),
+            "{name}"
+        );
+
+        let row_of = |chain: &Chain, id: AccountNumber| {
+            let row = stored_account_row(chain, id).unwrap();
+            (row.authService, row.authSequence, row.state)
+        };
+        let rows = |chain: &Chain| {
+            (
+                psio::to_pssz(&stored_account_row(chain, primary).unwrap()),
+                psio::to_pssz(&stored_account_row(chain, sub).unwrap()),
+            )
+        };
+        let owner_is = |chain: &mut Chain, now: &mut i64| {
+            let asked = action(
+                "passerby",
+                "accounts",
+                "ownerOf",
+                psio::to_pssz(&(primary,)),
+            );
+            by_itself(chain, now, asked)
+        };
+        let owned_by = |key: &Key, sequence: u64| {
+            Ok(psio::to_pssz(&Ownership {
+                owner: Some(Owner::Key(claim_of(key))),
+                ownerSequence: sequence,
+            }))
+        };
+        let as_owner = |act: Action| action(name, "transact", "asOwner", psio::to_pssz(&(act,)));
+        let settles = || {
+            action(
+                "passerby",
+                "accounts",
+                "settle",
+                psio::to_pssz(&(primary, 1u32)),
+            )
+        };
+        let (number, subs_number) = (row_of(&chain, primary).1, row_of(&chain, sub).1);
+        assert_eq!(row_of(&chain, sub).2, 2, "{name}");
+        assert_eq!(
+            run_naming(&mut chain, &mut now, &mut nonce, k1, tell(&sub_name), &[]),
+            (Ok(()), Ok(seen(primary))),
+            "{name}"
+        );
+
+        // THE REQUEST, and a settle before its time
+        let asks = as_owner(action(
+            name,
+            "accounts",
+            "changeOwner",
+            psio::to_pssz(&(Owner::Key(claim_of(&next)),)),
+        ));
+        let (proofs, answer) =
+            run_naming(&mut chain, &mut now, &mut nonce, k1, asks, &[&owner, &next]);
+        assert_eq!((proofs, answer.map(|_| ())), (Ok(()), Ok(())), "{name}");
+        let before = rows(&chain);
+        let (_, early) = run_naming(&mut chain, &mut now, &mut nonce, k1, settles(), &[]);
+        assert!(
+            early
+                .as_ref()
+                .is_err_and(|words| words.contains("is not due yet")),
+            "{name}: {early:?}"
+        );
+        assert_eq!(
+            owner_is(&mut chain, &mut now),
+            owned_by(&owner, 1),
+            "{name}"
+        );
+        now += WEEK;
+
+        let entry_to = |service: &str| {
+            as_owner(action(
+                name,
+                "accounts",
+                "setAuthServ",
+                psio::to_pssz(&(account(service),)),
+            ))
+        };
+        let ends: Vec<Action> = match after_it {
+            "nothing" => Vec::new(),
+            // (no arguments: the packed empty list)
+            "a sign-out" => vec![as_owner(action(
+                name,
+                "accounts",
+                "signOut",
+                psio::to_pssz(&()),
+            ))],
+            _ => vec![
+                entry_to("auth-any"),
+                as_owner(action(
+                    name,
+                    "auth-sig",
+                    "setKeys",
+                    psio::to_pssz(&(fresh.spec(), fresh.spec())),
+                )),
+                entry_to("auth-sig"),
+            ],
+        };
+        let signers: Vec<&Key> = if ends.is_empty() { vec![] } else { vec![&next] };
+        if !ends.is_empty() {
+            // THE OTHER ORDER: the new owner's entries, and then the settle
+            let mut entries_first = ends.clone();
+            entries_first.push(settles());
+            let (proofs, answers, _) = run_all_emitting(
+                &mut chain,
+                &mut now,
+                &mut nonce,
+                k1,
+                entries_first,
+                &signers,
+            );
+            assert_eq!(proofs, Ok(()), "{name}");
+            assert!(
+                answers
+                    .as_ref()
+                    .is_err_and(|words| words.contains(NOT_THE_OWNER)),
+                "{name}: {answers:?}"
+            );
+            assert_eq!(
+                owner_is(&mut chain, &mut now),
+                owned_by(&owner, 1),
+                "{name}"
+            );
+            assert_eq!(rows(&chain), before, "{name}");
+        }
+        let mut settle_first = vec![settles()];
+        settle_first.extend(ends);
+        let (proofs, answers, _) =
+            run_all_emitting(&mut chain, &mut now, &mut nonce, k1, settle_first, &signers);
+        assert_eq!((proofs, answers.map(|_| ())), (Ok(()), Ok(())), "{name}");
+
+        // THE NEW KEY IS THE OWNER, and the old one is not
+        assert_eq!(owner_is(&mut chain, &mut now), owned_by(&next, 2), "{name}");
+        let (_, old) = run_naming(
+            &mut chain,
+            &mut now,
+            &mut nonce,
+            k1,
+            as_owner(tell(name)),
+            &[&owner],
+        );
+        assert!(
+            old.as_ref()
+                .is_err_and(|words| words.contains(NOT_THE_OWNER)),
+            "{name}: {old:?}"
+        );
+        assert_eq!(
+            run_naming(
+                &mut chain,
+                &mut now,
+                &mut nonce,
+                k1,
+                as_owner(tell(name)),
+                &[&next]
+            ),
+            (Ok(()), Ok(psio::to_pssz(&seen(primary)))),
+            "{name}"
+        );
+
+        // WHAT THE OLD OWNER LEFT IN PLACE
+        let mut sends = |sender: &str, keys: &[&Key]| {
+            run_naming(&mut chain, &mut now, &mut nonce, k1, tell(sender), keys).1
+        };
+        let by_its_own = sends(name, &[&its_own]);
+        let by_fresh = sends(name, &[&fresh]);
+        let by_the_sub = sends(&sub_name, &[]);
+        let auth_sig = account("auth-sig");
+        match after_it {
+            "nothing" => {
+                assert_eq!(rows(&chain), before, "{name}");
+                assert_eq!(by_its_own, Ok(seen(primary)), "{name}");
+                assert!(by_fresh.is_err(), "{name}");
+                assert_eq!(by_the_sub, Ok(seen(primary)), "{name}");
+            }
+            "a sign-out" => {
+                assert_eq!(row_of(&chain, primary), (auth_sig, number + 1, 0), "{name}");
+                assert_eq!(
+                    row_of(&chain, sub),
+                    (account("policy"), subs_number + 1, 0),
+                    "{name}"
+                );
+                assert_eq!(by_its_own, Ok(seen(primary)), "{name}");
+                assert!(by_fresh.is_err(), "{name}");
+                assert_eq!(by_the_sub, Ok(seen(sub)), "{name}");
+            }
+            _ => {
+                assert_eq!(row_of(&chain, primary), (auth_sig, number + 2, 0), "{name}");
+                assert_eq!(
+                    row_of(&chain, sub),
+                    (account("policy"), subs_number + 1, 0),
+                    "{name}"
+                );
+                assert!(by_its_own.is_err(), "{name}");
+                assert_eq!(by_fresh, Ok(seen(primary)), "{name}");
+                assert_eq!(by_the_sub, Ok(seen(sub)), "{name}");
+            }
+        }
+    }
+}
+
 /// EVERY CASE OF THE VECTOR FILE'S `setActAsByOwner`
 /// (doc/consensus/vectors/sub-accounts.json), on the stored modules of
 /// `accounts`, `transact` and `auth-sig`: THE OWNER'S ENTRY IS NO WAY ROUND
