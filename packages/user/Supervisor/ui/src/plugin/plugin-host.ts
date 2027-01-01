@@ -330,6 +330,9 @@ export class PluginHost implements HostInterface {
         );
         // A client plugin's transaction was pushed: the block the node says it is in (Supervisor.hostSubmit).
         this.supervisor.pushAnswered(req, response);
+        // The key store set an app's session: the sign-in pages' record gets its line (Supervisor.sessionAnswered;
+        // host/session-line.ts). (`?.`: a supervisor that keeps no such record.)
+        this.supervisor.sessionAnswered?.(req, response);
         if (cacheKey && response.status === 200) keepAnswer(cacheKey, response);
         return remember(response);
     }
