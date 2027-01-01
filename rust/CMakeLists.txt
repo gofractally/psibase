@@ -130,9 +130,12 @@ set_tests_properties(secret-text-vectors-current wif-vectors-current PROPERTIES 
 # that this build declares, which the root CMakeLists.txt lists in
 # declared-packages.txt, and what a package's own chain test wrote under
 # client-state/), so it needs the packages built, as every test of a build
-# does; it builds nothing and takes about a second. A package's site files
-# are brotli-compressed: with no `brotli` program the checks that read a
-# plugin's wasm are shown as not run, never as passed.
+# does; it builds nothing and takes about a second. A .psi of the directory
+# that this build does not declare is not read and fails the entry: the
+# file of a package that left the tree, which cmake/RetiredPackages.cmake
+# removes at a configure once the package is in its list. A package's site
+# files are brotli-compressed: with no `brotli` program the checks that
+# read a plugin's wasm are shown as not run, never as passed.
 # -unit is the tool's own tests, on made-up artefacts: it needs no build.
 find_program(PSIBASE_BROTLI brotli)
 set(CLIENT_STATE_AUDIT_BROTLI)

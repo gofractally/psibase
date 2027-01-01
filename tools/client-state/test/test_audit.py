@@ -355,15 +355,22 @@ class Run(unittest.TestCase):
         self.assertEqual(row[2], "picture")
         self.assertEqual(row[8], "n")
 
-    def test_a_package_file_the_build_does_not_declare_is_named_and_left_out_of_the_result(self):
+    def test_a_package_file_the_build_does_not_declare_fails_by_name_with_its_cure_and_is_not_read(self):
         build = Build().package("Typed", "typed", "typed.json").package("TextAmt", "textamt", "amount-as-text.json")
         code, said = self.run_tool(build)
         self.assertEqual(code, 1, said)
         self.assertIn("textamt is a new plugin (on neither list) and fails S1", said)
-        code, said = self.run_tool(build, extra=("--declared", build.declared("Typed.psi\n")))
+        declared = build.declared("Typed.psi\n")
+        code, said = self.run_tool(build, extra=("--declared", declared))
+        self.assertEqual(code, 1, said)
+        self.assertIn("RESULT: 1 thing(s) break the result rule", said)
+        self.assertIn(
+            "TextAmt.psi is in the packages folder and this build does not declare it. A package that left the tree is "
+            "added to cmake/RetiredPackages.cmake, which removes the file at the next configure.", said)
+        self.assertNotIn("textamt", said)
+        os.remove(os.path.join(build.packages, "TextAmt.psi"))
+        code, said = self.run_tool(build, extra=("--declared", declared))
         self.assertEqual(code, 0, said)
-        self.assertIn("TextAmt.psi is not declared by this build and was left out", said)
-        self.assertEqual([line.split()[0] for line in said.splitlines() if line.startswith(("typed ", "textamt "))], ["typed"])
 
     def test_exit_1_and_the_name_for_a_declared_package_file_the_build_did_not_make(self):
         build = Build().package("Typed", "typed", "typed.json")

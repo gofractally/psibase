@@ -43,18 +43,26 @@ size are `-`: not run, never passed.
 Without `--declared`, every `.psi` file of the packages directory.
 
 A build folder that is used again keeps the file of a package that has since left the tree. That
-file is not this build's, and its plugin is on neither list. So the build writes, when it is
-configured, `<build-dir>/declared-packages.txt`: the name of every package file it declares in
-the packages directory (`Accounts.psi`), one a line, sorted. The ctest entry gives that file as
-`--declared FILE`, and by hand:
+file is not this build's, and every tool that lists the folder reads it: this audit, other ctest
+entries, `.github/scripts/publish.sh`. So the file has to go, and is not passed over by the one
+check that noticed it. `cmake/RetiredPackages.cmake` removes it when the build is configured,
+once the package is in that file's list: a package that leaves the tree is added there in the
+change that removes it.
+
+To tell such a file, the build writes, when it is configured, `<build-dir>/declared-packages.txt`:
+the name of every package file it declares in the packages directory (`Accounts.psi`), one a
+line, sorted. The ctest entry gives that file as `--declared FILE`, and by hand:
 
     tools/client-state-audit <build-dir> --declared <build-dir>/declared-packages.txt
 
 With the option the audit
 
 - reads only the package files the list names;
-- prints, for any other `.psi` file of the directory, one line that names it and says it is not
-  declared by this build and was left out. Such a file never changes the result;
+- FAILS for any other `.psi` file of the directory, with one line that names the file and its
+  cure: "`<Name>.psi` is in the packages folder and this build does not declare it. A package
+  that left the tree is added to cmake/RetiredPackages.cmake, which removes the file at the next
+  configure." The file is not read, so its plugin has no row and no line of its own (such as "a
+  new plugin ... fails S1");
 - FAILS when the list names a file the directory does not hold, with a line that names it. Every
   package the build declares there is built by the default target, so a missing one is a build
   that did not make what it declares.

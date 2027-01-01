@@ -5,8 +5,10 @@
                        [--write-known FILE]
       --declared FILE  audit only the package files FILE names, a file name a line (the build
                        writes the list, <build-dir>/declared-packages.txt, when it is configured).
-                       Any other .psi of the packages directory is named as not declared by this
-                       build and left out; a named file that is not there fails the audit.
+                       Any other .psi of the packages directory is not read and FAILS the audit:
+                       it is named, with its cure (the file of a package that left the tree is
+                       removed by cmake/RetiredPackages.cmake at the next configure, once the
+                       package is in that list). A named file that is not there fails it too.
                        Without the option every .psi of the directory is audited.
 
 Reads BUILT ARTEFACTS ONLY: the packages of the build (<build-dir>/share/psibase/packages/*.psi; with
@@ -430,8 +432,8 @@ def read_declared(path):
 
 
 def package_files(directory, declared=None):
-    """(audited, left out, missing): the .psi files of a packages directory that are audited. All of
-    them; or, given the names a build declares, only those: `left out` is then the .psi files of the
+    """(audited, undeclared, missing): the .psi files of a packages directory that are audited. All of
+    them; or, given the names a build declares, only those: `undeclared` is then the .psi files of the
     directory the build does not declare, and `missing` the declared names the directory does not hold."""
     present = sorted(file for file in os.listdir(directory) if file.endswith(".psi"))
     if declared is None:
@@ -756,13 +758,11 @@ def main(argv):
         print(str(e), file=sys.stderr)
         return 2
 
-    files, left_out, missing = package_files(packages, declared)
+    files, undeclared, missing = package_files(packages, declared)
     plugins, legacy = read_packages(packages, brotli, files)
     context = Context(build, allowed)
     cells = audit(plugins, context)
     lines = report(plugins, cells, legacy, compliant)
-    if left_out:
-        lines += [""] + ["%s is not declared by this build and was left out of the audit" % file for file in left_out]
 
     if "--write-known" in options:
         # The first list, for a person to review: every plugin that fails something, with what it fails.
@@ -773,6 +773,9 @@ def main(argv):
                     f.write("%s: %s\n" % (plugin.account, " ".join(failed)))
 
     broken = ["%s is declared by this build and is not in %s: the build did not make it" % (file, packages) for file in missing]
+    broken += [
+        "%s is in the packages folder and this build does not declare it. A package that left the tree is added to "
+        "cmake/RetiredPackages.cmake, which removes the file at the next configure." % file for file in undeclared]
     broken += judge({name: {c: v[0] for c, v in row.items()} for name, row in cells.items()}, compliant, known, CEILING, base)
     lines += ["", "only shrink: within the audit's CEILING; " + ("within the base given" if base is not None else "NOT CHECKED AGAINST A BASE (no --base)")]
     lines += ["", "RESULT: " + ("the result rule holds" if not broken else "%d thing(s) break the result rule:" % len(broken))] + ["  " + b for b in broken]
