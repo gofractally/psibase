@@ -924,31 +924,45 @@ describe("A ROW'S FRAME: the word of its one load, its page's hello and height, 
 });
 
 describe("WHERE THE KEYBOARD GOES when a draw takes away what held it (keysGoTo)", () => {
-    /** A page's rows as they are drawn: each one's turn; undefined: the row opens nothing, and is no button. */
+    /** A page's rows as they are drawn, with the tickets 1, 2, 3 in that order: each one's turn; undefined: the row opens nothing, and is no button. */
     const drawn = (...turns: RowPicture["at"][]): RowPicture[] => turns.map((at, i) => ({ ticket: BigInt(i + 1), app: "accounts", line: `row ${i + 1}`, ...(at ? { at } : {}) }));
+    /** A page's rows as they are drawn, each a closed button: the ticket of each, in their order. */
+    const buttons = (...tickets: number[]): RowPicture[] => tickets.map((ticket, i) => ({ ticket: BigInt(ticket), app: "accounts", line: `row ${i + 1}`, at: "closed" }));
 
-    it("A ROW'S BUTTON HELD IT, AND THE ROW AT ITS PLACE IS A BUTTON AGAIN: that row's button takes it, whatever its turn", () => {
-        expect([keysGoTo(drawn("closed", "closed"), 0, "line"), keysGoTo(drawn("closed", "shown", "closed"), 1, "line"), keysGoTo(drawn("failed"), 0, "line")]).toEqual([0, 1, 0]);
+    it("A ROW'S BUTTON HELD IT, AND THE SAME ROW STANDS AT ITS PLACE, A BUTTON AGAIN: the button at that place takes it, whatever its turn", () => {
+        expect([keysGoTo(drawn("closed", "closed"), 0, "line", 1n), keysGoTo(drawn("closed", "shown", "closed"), 1, "line", 2n), keysGoTo(drawn("failed"), 0, "line", 1n)]).toEqual([0, 1, 0]);
+    });
+
+    it("A ROW'S BUTTON HELD IT, AND ANOTHER ROW STANDS AT ITS PLACE NOW, A BUTTON: the button at that place takes it all the same (a button hands the keyboard on by its place, whichever row is there)", () => {
+        expect([keysGoTo(buttons(1, 3), 1, "line", 2n), keysGoTo(buttons(2, 3), 0, "line", 1n)]).toEqual([1, 0]);
     });
 
     it("A ROW'S BUTTON HELD IT, AND THE ROW AT ITS PLACE OPENS NOTHING NOW: the next row that is a button takes it, and no row before it", () => {
-        expect([keysGoTo(drawn(undefined, "shown", undefined, "closed"), 0, "line"), keysGoTo(drawn("closed", undefined, undefined, "closed"), 1, "line")]).toEqual([1, 3]);
+        expect([keysGoTo(drawn(undefined, "shown", undefined, "closed"), 0, "line", 1n), keysGoTo(drawn("closed", undefined, undefined, "closed"), 1, "line", 2n)]).toEqual([1, 3]);
     });
 
     it("and no row after it is a button: nothing takes it, though a row before it is one", () => {
-        expect([keysGoTo(drawn("closed", undefined, undefined), 1, "line"), keysGoTo(drawn("closed", undefined), 1, "line")]).toEqual([undefined, undefined]);
+        expect([keysGoTo(drawn("closed", undefined, undefined), 1, "line", 2n), keysGoTo(drawn("closed", undefined), 1, "line", 2n)]).toEqual([undefined, undefined]);
     });
 
-    it("THE OWNER'S PAGE UNDER A ROW'S LINE HELD IT, AND ITS FRAME WAS TAKEN: that row's button takes it", () => {
-        expect([keysGoTo(drawn("closed"), 0, "page"), keysGoTo(drawn("closed", "failed", "closed"), 1, "page")]).toEqual([0, 1]);
+    it("THE OWNER'S PAGE UNDER A ROW'S LINE HELD IT, ITS FRAME WAS TAKEN, AND ITS OWN ROW STANDS AT THAT PLACE STILL, A BUTTON: its own row's button takes it, whatever its turn", () => {
+        expect([keysGoTo(drawn("closed"), 0, "page", 1n), keysGoTo(drawn("closed", "failed", "closed"), 1, "page", 2n)]).toEqual([0, 1]);
     });
 
-    it("and that row opens nothing now: nothing takes it, though the row after it is a button", () => {
-        expect(keysGoTo(drawn(undefined, "closed"), 0, "page")).toBeUndefined();
+    it("AN OWNER'S PAGE HELD IT, AND ANOTHER ROW STANDS AT ITS PLACE NOW, A BUTTON (the page that asked shows again without the action that page was for): NOTHING takes it, not that button and not the next", () => {
+        expect([keysGoTo(buttons(1, 3), 1, "page", 2n), keysGoTo(buttons(2, 3), 0, "page", 1n)]).toEqual([undefined, undefined]);
+    });
+
+    it("AN OWNER'S PAGE HELD IT, AND ITS OWN ROW STANDS AT ANOTHER PLACE NOW (a row before it is gone, or one came before it): nothing takes it either, the rule looks at that one place", () => {
+        expect([keysGoTo(buttons(2, 3), 1, "page", 2n), keysGoTo(buttons(1, 9, 2), 1, "page", 2n)]).toEqual([undefined, undefined]);
+    });
+
+    it("and its own row, at that place still, opens nothing now: nothing takes it, though the row after it is a button", () => {
+        expect(keysGoTo(drawn(undefined, "closed"), 0, "page", 1n)).toBeUndefined();
     });
 
     it("THE PLACE THAT HELD IT HAS NO ROW NOW (the page shows fewer): nothing takes it", () => {
-        expect([keysGoTo(drawn("closed"), 3, "line"), keysGoTo(drawn("closed"), 3, "page"), keysGoTo([], 0, "line")]).toEqual([undefined, undefined, undefined]);
+        expect([keysGoTo(drawn("closed"), 3, "line", 4n), keysGoTo(drawn("closed"), 3, "page", 4n), keysGoTo([], 0, "line", 1n)]).toEqual([undefined, undefined, undefined]);
     });
 });
 

@@ -20,12 +20,12 @@
 // A PRESS ONLY ON WHAT IS IN SIGHT (launcher-steps.mjs `seen`; in a frame, `pressIn` below): a row, a press of the
 // strip (the mock's own: "Show again", "Later", "Page says hello", "Wait runs out", "Show nothing", "Page goes",
 // "Page says 200 tall", "Other page in front", "Hello from elsewhere", "An app is removed", "It can be checked now",
-// "The show is over", "Removed, nobody told"), a press of a stand-in page's own. THE KEYBOARD IS BROUGHT TO A CONTROL
-// BY ITS OWN KEY, the one that goes from a control to the next (`keysTo`), or is where a press of a stand-in page's
-// own left it; a press of the strip leaves it where it is. NO SLEEP ANYWHERE:
-// the mock's clock stands still until "Later", Home's wait runs out at "Wait runs out", and the walk waits on what
-// the page shows. Parts at 1280 wide (light) and at 390 wide (dark, touch), with short and with long names. THE
-// SENTENCES ARE WRITTEN HERE, not read from the page.
+// "The show is over", "Removed, nobody told", "One fewer"), a press of a stand-in page's own. THE KEYBOARD IS BROUGHT
+// TO A CONTROL BY ITS OWN KEY, the one that goes from a control to the next (`keysTo`), or is where a press of a
+// stand-in page's own left it; a press of the strip leaves it where it is. NO SLEEP ANYWHERE: the mock's clock
+// stands still until "Later", Home's wait runs out at "Wait runs out", and the walk waits on what the page shows.
+// Parts at 1280 wide (light) and at 390 wide (dark, touch), with short and with long names. THE SENTENCES ARE
+// WRITTEN HERE, not read from the page.
 // WebKit here is Playwright's WebKit: NOT Safari. PLAYWRIGHT_CORE: a folder that holds node_modules/playwright-core.
 // The checks are held against planted faults by show-rows-faults.mjs (a check goes on after one that failed;
 // WALK_STOP=1: a part ends at its first red).
@@ -121,6 +121,7 @@ const REMOVED = ["#mock-show-removed", `"An app is removed", in the strip,`];
 const CHECKED = ["#mock-show-checked", `"It can be checked now", in the strip,`];
 const OVER = ["#mock-show-over", `"The show is over", in the strip,`];
 const UNTOLD = ["#mock-show-untold", `"Removed, nobody told", in the strip,`];
+const FEWER = ["#mock-show-fewer", `"One fewer", in the strip,`];
 /** A row of a page that is not in front. */
 const BACK = (n) => `#shows > .shows-of[hidden] > .show-row:nth-child(${n})`;
 
@@ -550,6 +551,24 @@ const changes =
         );
     };
 
+/** The same four, and the page that asked shows them again without the first while the keyboard is in the first one's page: another row's button stands at that page's place. */
+const fewer = async ({ page, check, press, row, inFrame, picture }) => {
+    // ---- row 1 open, and the keyboard in its owner's page: where its own press left it, or brought there by the key ----
+    if (!(await row(1, "row 1"))) return;
+    if (!(await at(page, 1, "shown")) || !(await asTall(page, 1))) throw new Error("row 1's page did not come up");
+    if (!(await inFrame(FRAME(1), "#more", "the owner's page's own press"))) return;
+    if (!(await until(page, (selector) => document.querySelector(selector)?.contentDocument?.getElementById("key")?.hidden === false, FRAME(1)))) throw new Error("the owner's page did not take its own press");
+    if (!(await keysTo(page, "page 1"))) throw new Error(`the keyboard could not be brought into row 1's page (it is on ${await keysOn(page)})`);
+
+    // ---- the same stored actions are shown again, without the first ----
+    if (!(await press(FEWER))) return;
+    const left = await keysOn(page);
+    const after = await now(page);
+    await picture("another-row-at-its-place");
+    if (after.rows.length !== 3 || after.rows[0].ticket !== "2" || !after.rows[0].button || after.frames !== 0) throw new Error("the second stored action's row is not a button at the first place, with no owner's page in the document");
+    check(!/^(row|page) /.test(left), "shown again without the first stored action while the keyboard is in that one's page: another row's button stands at its place now, and no row takes the keyboard", left);
+};
+
 /** One stored action, whose owner's page opens: open from the start; the two-second rule; a show of nothing; the page gone. */
 const one =
     (cast) =>
@@ -831,6 +850,8 @@ try {
     await part(browser, "phone dark, mixed, long", { ...PHONE, state: "#show-mixed-long" }, mixed(LONG));
     await part(browser, "wide light, mixed, what Home may frame changes", { ...WIDE, state: "#show-mixed" }, changes(SHORT));
     await part(browser, "phone dark, mixed, long, what Home may frame changes", { ...PHONE, state: "#show-mixed-long" }, changes(LONG));
+    await part(browser, "wide light, mixed, shown again without the first", { ...WIDE, state: "#show-mixed" }, fewer);
+    await part(browser, "phone dark, mixed, long, shown again without the first", { ...PHONE, state: "#show-mixed-long" }, fewer);
     await part(browser, "wide light, one", { ...WIDE, state: "#show-one" }, one(SHORT));
     await part(browser, "phone dark, one, long", { ...PHONE, state: "#show-one-long" }, one(LONG));
     await part(browser, "wide light, loading", { ...WIDE, state: "#show-loading" }, loading(SHORT));

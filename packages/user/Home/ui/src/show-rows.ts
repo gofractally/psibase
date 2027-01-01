@@ -351,18 +351,28 @@ export const elementOf = (row: RowPicture): string => `${row.ticket}:${row.app}:
 
 /**
  * WHERE THE KEYBOARD GOES WHEN A DRAW TAKES AWAY WHAT HELD IT. `rows`: the page's rows as they are drawn now. `at`:
- * the place in them, from 0, of the row that held it. `held`: that row's button ("line": the row's element was made
- * again, `elementOf`), or the owner's page under its line ("page": its frame was taken).
- * THE BUTTON OF THE ROW THAT IS AT THAT PLACE NOW, where that row is a button. Where it is none and a button held
- * the keyboard: THE NEXT ROW THAT IS A BUTTON. Else NOTHING (undefined): the keyboard is left where the browser
- * puts it. A row that opens nothing is never made to take the keyboard, and no row before that place takes it.
- * WHY THE TWO DIFFER. An owner's page whose row opens nothing now hands the keyboard to NO other row: what a person
- * types into one owner's page must never press another row (Space and Enter press the button that holds the
- * keyboard). A button hands it FORWARD, to the next row that is a button and to no row before that place: that is
- * where the key that goes from one control to the next would take it from there, within these rows.
+ * the place in them, from 0, where the row that held it stood. `held`: that row's button ("line": the row's element
+ * was made again, `elementOf`, or is gone), or the owner's page under its line ("page": its frame was taken).
+ * `ticket`: the ticket of the row that held it.
+ * A BUTTON HELD IT: the button at that place now, WHICHEVER ROW STANDS THERE; where the row there is no button, THE
+ * NEXT ROW THAT IS A BUTTON.
+ * AN OWNER'S PAGE HELD IT: the button at that place ONLY WHERE THE ROW THERE IS THAT PAGE'S OWN ROW, the row of the
+ * same ticket, and a button. THE RULE LOOKS AT THAT ONE PLACE: the page's own row at another place takes nothing.
+ * Else NOTHING (undefined): the keyboard is left where the browser puts it. A row that opens nothing is never made
+ * to take the keyboard, and no row before that place takes it.
+ * WHY THE TWO DIFFER. Space and Enter press the button that holds the keyboard, and a row's button opens that row's
+ * page. From an owner's page the keyboard therefore goes to the one button that opens the page of the same stored
+ * action again, or to no row: the keyboard is never handed from the page of one stored action to the row of
+ * another, where the next Space or Enter would open a page nobody asked for. A button hands it FORWARD by its place,
+ * to the row there or the next row that is a button, and to no row before that place: that is where the key that
+ * goes from one control to the next would take it from there, within these rows.
+ * WHY THE TICKET says which row it is: a row is known by its ticket (`rowsRead`: no ticket is in a record twice, and
+ * `rowPressed` finds a row by it), and an owner's page is started for one ticket (`showPath`). `elementOf`'s word is
+ * not what is compared: it says which ELEMENT a row is, and the same row is another element where its kind is
+ * another.
  */
-export const keysGoTo = (rows: RowPicture[], at: number, held: "line" | "page"): number | undefined => {
-    if (rows[at]?.at) return at;
+export const keysGoTo = (rows: RowPicture[], at: number, held: "line" | "page", ticket: bigint): number | undefined => {
+    if (rows[at]?.at && (held === "line" || rows[at].ticket === ticket)) return at;
     const next = held === "line" ? rows.findIndex((row, i) => i > at && !!row.at) : -1;
     return next < 0 ? undefined : next;
 };

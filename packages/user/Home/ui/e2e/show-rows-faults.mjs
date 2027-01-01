@@ -49,6 +49,7 @@ const PLACED = "        for (const one of fresh) one.placed = listOf(one)?.scrol
 const KEYS_GONE = "const to = keys && !keys.node.isConnected ? keysGoTo(";
 const KEYS_PUT = "        if (keys && to !== undefined) (keys.list.children[to]?.firstElementChild as HTMLElement | null)?.focus({ preventScroll: true });\n";
 const KEYS_STILL = "?.focus({ preventScroll: true });";
+const KEYS_TICKET = "keys.at, keys.held, keys.ticket)";
 const IN_FRONT = "list.hidden = shown.page !== front;";
 const POSTED_FOR = `deps.post(one.frame, { dock: 1, type: "word", word: what.word }, deps.origin(one.made.app));`;
 const HEARD_AS = "did(one, frameSaid(one.slot, origin, deps.origin(one.made.app), said));";
@@ -79,7 +80,7 @@ const FAILED_ROW = `line, at: "failed", under: ROW_WORDS.failed(row.app) };`;
 const FAILED_WORDS = "failed: (app: string): string => `@${app} could not show this here.`,";
 const ASKED_WORD = "return word === undefined ? { slot } : { slot, word };";
 const MOVES_ROWS = "did.first === true && page === front && place.was === place.is;";
-const KEYS_SAME = "    if (rows[at]?.at) return at;\n";
+const KEYS_SAME = `    if (rows[at]?.at && (held === "line" || rows[at].ticket === ticket)) return at;\n`;
 const KEYS_NEXT = `const next = held === "line" ? rows.findIndex((row, i) => i > at && !!row.at) : -1;`;
 const STAYS_OPEN = "row.open && !frameGoes(row.app, now.known) ? row : ";
 const CLOSED_THEN = "{ ...closed(row), is: isOf(row, knows) }";
@@ -148,6 +149,8 @@ const FAULTS = [
     { name: "mount: the keyboard is put nowhere when what held it is taken out of the document", file: MOUNT, find: KEYS_PUT, put: "" },
     { name: "mount: the keyboard is put on a row's button at every draw, from an owner's page that stays too", file: MOUNT, find: KEYS_GONE, put: "const to = keys ? keysGoTo(" },
     { name: "mount: the browser is left to bring the button that takes the keyboard into sight: the list is moved to it", file: MOUNT, find: KEYS_STILL, put: "?.focus();" },
+    // (The row that stands at that place now is then always the row the rule is asked about: an owner's page hands the keyboard to whichever row's button is there.)
+    { name: "mount: the rule is handed the ticket of the row at the keyboard's place now, not of the row that held the keyboard", file: MOUNT, find: KEYS_TICKET, put: `keys.at, keys.held, BigInt((keys.list.children[keys.at] as HTMLElement | undefined)?.dataset.ticket ?? ""))` },
     { name: "mount: the word of a load is posted for any origin", file: MOUNT, find: POSTED_FOR, put: `deps.post(one.frame, { dock: 1, type: "word", word: what.word }, "*");` },
     { name: "mount: what a frame's window says is taken as said by its owner's origin, whoever said it", file: MOUNT, find: HEARD_AS, put: "did(one, frameSaid(one.slot, deps.origin(one.made.app), deps.origin(one.made.app), said));" },
     // (A row that opened when the mount last asked what Home knows then opens at a press, whatever Home knows now.)
@@ -194,7 +197,7 @@ const FAULTS = [
     { name: "rule: a height that a page says moves the rows (and the mount moves the list that is shown)", file: RULE, find: MOVES_ROWS, put: "(did.first === true && page === front && place.was === place.is) || did.tall !== undefined;", also: [{ file: MOUNT, find: IN_SIGHT, put: MOVES_SHOWN }] },
     { name: "rule: a page first shown moves its list though the person scrolled on while it was waited for", file: RULE, find: MOVES_ROWS, put: "did.first === true && page === front && place.was >= 0;" },
     { name: "rule: the keyboard is not put on the row at the place that held it", file: RULE, find: KEYS_SAME, put: "" },
-    { name: "rule: the keyboard goes to no other row when the row that held it opens nothing now", file: RULE, find: KEYS_NEXT, put: "const next = -1;" },
+    { name: "rule: the keyboard goes to no other row when the row at the place that held it opens nothing now", file: RULE, find: KEYS_NEXT, put: "const next = -1;" },
     { name: "rule: the keyboard in an owner's page whose row opens nothing now goes to the next row that opens", file: RULE, find: KEYS_NEXT, put: "const next = rows.findIndex((row, i) => i > at && !!row.at);" },
     { name: "rule: what Home may frame changed, and every open row is closed", file: RULE, find: STAYS_OPEN, put: "row.open && !row.app ? row : " },
     { name: "rule: a row that stops opening keeps its opening: its frame is not taken", file: RULE, find: CLOSED_THEN, put: "{ ...row, is: isOf(row, knows) }" },

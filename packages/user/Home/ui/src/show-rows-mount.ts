@@ -123,14 +123,15 @@ export const mountShowRows = (deps: ShowRowsDeps) => {
     const listOf = (one: Framed) => one.holder.parentElement?.parentElement;
 
     /**
-     * What of the rows holds the keyboard: the element, its row's list and the row's place in it, and whether the
-     * row's button holds it ("line") or the owner's page under its line ("page"). Undefined: nothing of the rows.
+     * What of the rows holds the keyboard: the element, its row's list, the row's place in it and the row's ticket,
+     * and whether the row's button holds it ("line") or the owner's page under its line ("page"). Undefined: nothing
+     * of the rows.
      */
     const keysAt = () => {
         const node = on.ownerDocument.activeElement;
-        const row = node?.closest(".show-row");
+        const row = node?.closest<HTMLElement>(".show-row");
         const list = row?.parentElement;
-        return node && row && list ? { node, list, at: [...list.children].indexOf(row), held: node.matches("iframe") ? ("page" as const) : ("line" as const) } : undefined;
+        return node && row && list ? { node, list, at: [...list.children].indexOf(row), ticket: BigInt(row.dataset.ticket ?? ""), held: node.matches("iframe") ? ("page" as const) : ("line" as const) } : undefined;
     };
 
     /** The document is made to say what the rule says now. */
@@ -181,7 +182,7 @@ export const mountShowRows = (deps: ShowRowsDeps) => {
         // (What held the keyboard is out of the document now, a row's button made again or an owner's page taken:
         // the rule says which row's button takes the keyboard, if any. The list is not moved to that button: where the
         // person scrolled to is theirs also when the keyboard is handed over at an event that is not theirs.)
-        const to = keys && !keys.node.isConnected ? keysGoTo(pictureOf(state, Number(keys.list.dataset.page), deps.name), keys.at, keys.held) : undefined;
+        const to = keys && !keys.node.isConnected ? keysGoTo(pictureOf(state, Number(keys.list.dataset.page), deps.name), keys.at, keys.held, keys.ticket) : undefined;
         if (keys && to !== undefined) (keys.list.children[to]?.firstElementChild as HTMLElement | null)?.focus({ preventScroll: true });
         // (Where its list stands as a row is opened, once all of this is drawn: the rule moves the list to that row at
         // its page's first showing only where the list stands there still.)

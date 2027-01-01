@@ -32,6 +32,8 @@
 //       "Removed, nobody told" the second sample app whose page opens is no longer one of the person's apps, and
 //                              Home's mount is NOT told: its rows stay as they were drawn until it next asks what
 //                              Home knows (at a press of a row, at a show that comes, or when it is told of a change)
+//       "One fewer"            the page that asked shows the same stored actions again without the first: each of
+//                              the others stands one place before where it stood
 // Noted on the page (`data-shows`), for whoever counts: the frames the mount made and has not taken away; the origin
 // each word of a load was posted for; how many hellos were handed over as said by another origin.
 //
@@ -95,16 +97,17 @@ const PRESSES: [id: string, label: string][] = [
     ["mock-show-checked", "It can be checked now"],
     ["mock-show-over", "The show is over"],
     ["mock-show-untold", "Removed, nobody told"],
+    ["mock-show-fewer", "One fewer"],
 ];
 /**
  * THE STRIP OF EACH STATE: a state with one page that asked has the first six presses; the others are in the states
- * they are for. "mixed" has the last four and none of the six: a phone's strip has two lines.
+ * they are for. "mixed" has the last five and none of the six: a phone's strip has two lines.
  */
 const ONE_PAGE = ["mock-show-again", "mock-show-later", "mock-show-hello", "mock-show-wait", "mock-show-nothing", "mock-show-goes"];
 const STRIP: Record<string, string[]> = {
     one: ONE_PAGE,
     three: ONE_PAGE,
-    mixed: ["mock-show-removed", "mock-show-checked", "mock-show-over", "mock-show-untold"],
+    mixed: ["mock-show-removed", "mock-show-checked", "mock-show-over", "mock-show-untold", "mock-show-fewer"],
     loading: [...ONE_PAGE, "mock-show-elsewhere"],
     sixteen: [...ONE_PAGE, "mock-show-tall"],
     two: ["mock-show-hello", "mock-show-tall", "mock-show-other"],
@@ -349,6 +352,7 @@ export const showRowsState = (hash: string, el: El, mark: Mark, inFront: (app: {
         "mock-show-over": () => rows?.over(PAGE, channelOf(PAGE)),
         // (What Home knows is another thing now, and the mount is not told: it hears of it when it next asks.)
         "mock-show-untold": () => void (changed.untold = true),
+        "mock-show-fewer": () => rows?.came(show(PAGE, shown[state[1]].slice(1))),
     };
     const strip = document.getElementById("mock-foot");
     const before = strip?.querySelector(".grow") ?? null;
