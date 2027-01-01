@@ -153,7 +153,8 @@ psibase_service_form(Accounts DEFAULT rust CRATE accounts-service PACKAGE Accoun
             "form has the owners, and it has no action changeOwner, acceptOwner,"
             "cancelRequest or settle, by which the owner of an account hands the account to"
             "another key after a wait, and neither read of such a request (recoveryOf,"
-            "requestsOf)")
+            "requestsOf), and it has no action ownerFreeze, by which the owner of an account"
+            "freezes it so that nothing is sent as it with any key")
 
 psibase_service_form(AuthAny DEFAULT cpp CRATE auth-any-service PACKAGE AuthAny)
 
