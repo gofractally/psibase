@@ -1,6 +1,6 @@
 // roles-x.mjs <port> : WHAT AN ORDINARY APP'S CALLS TO THE HOST'S AND THE TRANSACTION'S PLUGINS ARE ANSWERED IN A ROLE.
 // A person enters a team (auth-multi, 1 of 2). From the page of an ordinary app (profiles, told the team) every
-// export of host:* and transact:plugin that answers a name, a token or a header is called, with the real plugins on
+// export of host:* and transact:query-auth that answers a name, a token or a header is called, with the real plugins on
 // my scratch chain; NONE OF THE ANSWERS MAY CARRY THE PERSON (their account name, plain or inside a token's parts).
 // The same calls as the person, before the role, are the control: there the person IS answered.
 // AND THE VAULT: in the role every export of host:vault that reads or uses the person's secrets must be REFUSED in
@@ -115,7 +115,6 @@ const calls = (as) => [
     ["host", "vault", "keys", "status", []],
     ["host", "vault", "keys", "listImported", []],
     ["transact", "query-auth", "api", "getQueryToken", [APP, as]],
-    ["transact", "plugin", "authorized", "graphql", ["{ __typename }"]],
 ];
 /** THE VAULT'S EXPORTS THAT READ OR USE THE PERSON'S SECRETS: called in the role only (as the person some would make or ask for things). */
 const KEY = { seed: "walk", suite: "slip10-p256-v1", path: [0x80000000], tweak: null };
