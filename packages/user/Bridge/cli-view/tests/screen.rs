@@ -3858,6 +3858,10 @@ fn a_links_field_left_while_the_link_is_opened_opens_no_screen_and_moves_no_mark
         played.screen
     );
     assert_eq!(played.green, "");
+    // It is shown all the same, under the transfers listed, when the
+    // person opens the list.
+    played.key("w");
+    assert_eq!(given(&played.screen), ["4", "5", "9", "10", "11"]);
 }
 
 /// AND FOR THE FIRST READ: it opens the screen of what arrived only
