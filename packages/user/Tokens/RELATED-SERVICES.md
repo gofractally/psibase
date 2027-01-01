@@ -94,7 +94,6 @@ Packages with Rust code that calls the service, uses its types or calls its clie
 |---|---|
 | VirtualServer (system) | Billing in the network's token: each account's prepaid fuel is an escrow it holds for the account |
 | MultiAuth (system) | Its billing tests |
-| Credentials (system) | Its C++ test sets a fuel token up (`setTokenConf`) |
 | Genesis | Creates the network's token as `psi`, holds and releases it (above) |
 | Invite | Paying for an invited account |
 | Favor | Its invite tests |
