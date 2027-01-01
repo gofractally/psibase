@@ -312,6 +312,39 @@ fn a_module_carries_each_part_in_the_section_of_its_name() {
 }
 
 #[test]
+fn a_part_that_is_not_its_services_is_refused() {
+    let refused = |psif: &Psif| Psif::from_pssz(&psif.to_pssz()).unwrap_err().to_string();
+    let taken = |psif: &Psif| Psif::from_pssz(&psif.to_pssz()).as_ref() == Ok(psif);
+    let as_it_is = ModuleInterface::of::<AsItIs>();
+
+    let long_name = "abcdefghijklmnopqrstuvwx";
+    let mut long = as_it_is.service.clone();
+    long.schema.service = long_name.parse::<psibase::AccountName>().unwrap().number();
+    assert!(long.schema.service.is_hashed());
+    assert!(refused(&Psif::Service(long.clone()))
+        .ends_with("is the hash of a long name, and \"svc\" is not that name"));
+    long.name = long_name.to_string();
+    assert!(taken(&Psif::Service(long)));
+
+    let events_of = |service: &str| psibase::UiEventsSchema {
+        service: psibase::AccountNumber::from_exact(service).unwrap(),
+        types: psio::pssz::schema_ir::SchemaBuilder::new().finish(),
+        events: Vec::new(),
+    };
+    let mut with_events = as_it_is.service.clone();
+    with_events.ui_events = Some(events_of("another"));
+    assert!(refused(&Psif::Service(with_events.clone()))
+        .ends_with("the UI events are those of the account another, not of svc"));
+    with_events.ui_events = Some(events_of("svc"));
+    assert!(taken(&Psif::Service(with_events)));
+
+    let mut tables = as_it_is.table.clone().unwrap();
+    assert!(taken(&Psif::Table(tables.clone())));
+    tables.database.clear();
+    assert!(refused(&Psif::Table(tables)).ends_with("it names no table"));
+}
+
+#[test]
 fn the_query_schema_is_the_packed_one_and_holds_no_description() {
     type Packed = asked_packed::service::Wrapper;
     type Root = asked_packed::service::Query;
