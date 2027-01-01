@@ -1810,13 +1810,13 @@ impl Host {
     }
 
     fn sent(&mut self) -> Vec<Progress> {
-        let page: Connection<Progress> = psio::from_pssz(
-            &self
-                .view("sent", psio::to_pssz(&(Page::first(20),)))
-                .unwrap(),
-        )
-        .unwrap();
+        let page = self.sent_page(Page::first(20));
         page.edges.into_iter().map(|e| e.node).collect()
+    }
+
+    /// One page of what was sent, as the plugin answers it.
+    fn sent_page(&mut self, page: Page) -> Connection<Progress> {
+        psio::from_pssz(&self.view("sent", psio::to_pssz(&(page,))).unwrap()).unwrap()
     }
 
     fn status(&mut self, to: &str, seq: u64) -> Result<Progress, String> {
@@ -2347,6 +2347,76 @@ fn a_send_whose_number_cannot_be_read_yet_says_so() {
         host.sent().is_empty(),
         "without its number and its body nothing is kept of it on this device"
     );
+}
+
+/// WHAT WAS SENT IS LISTED THE NEWEST FIRST, by when this device sent
+/// it, a page at a time. It is kept by chain and number, and that is no
+/// order of time across two chains: the list is not read in that order,
+/// and no page reads the whole of it.
+#[test]
+fn what_was_sent_is_listed_the_newest_first_a_page_at_a_time() {
+    let at: u64 = 1_797_000_000;
+    let mut host = Host::start();
+    host.endorsed.push(third());
+    // Four transfers, each a minute after the one before: to the one
+    // chain, to the other, and to the first again, twice in one second.
+    broker::set_now(at * 1000);
+    host.sends("cfe", 7, "10", 1000, &there(), "bob", 7);
+    broker::set_now((at + 60) * 1000);
+    host.sends("cfe", 7, "10", 1000, &third(), "bob", 7);
+    broker::set_now((at + 120) * 1000);
+    host.sends("cfe", 7, "10", 1000, &there(), "bob", 7);
+    host.sends("cfe", 7, "10", 1000, &there(), "bob", 7);
+    let named = |page: &Connection<Progress>| -> Vec<(String, u64)> {
+        page.edges
+            .iter()
+            .map(|edge| (edge.node.to_chain.clone(), edge.node.seq))
+            .collect()
+    };
+    // The first page: the newest two. More follow, none come before.
+    let first = host.sent_page(Page::first(2));
+    assert_eq!(named(&first), [(there(), 2), (there(), 1)]);
+    assert_eq!(
+        (
+            first.page_info.has_next_page,
+            first.page_info.has_previous_page
+        ),
+        (true, false)
+    );
+    // The page after it: the older two, and the list ends.
+    let next = host.sent_page(Page::after(2, first.page_info.end_cursor.clone()));
+    assert_eq!(named(&next), [(third(), 0), (there(), 0)]);
+    assert_eq!(
+        (
+            next.page_info.has_next_page,
+            next.page_info.has_previous_page
+        ),
+        (false, true)
+    );
+    // From the other end: the oldest, and what is newer than it. (A
+    // page is in the list's order whichever end it is asked from.)
+    let last = host.sent_page(Page::last(1));
+    assert_eq!(named(&last), [(there(), 0)]);
+    assert_eq!(
+        (
+            last.page_info.has_next_page,
+            last.page_info.has_previous_page
+        ),
+        (false, true)
+    );
+    let before = host.sent_page(Page::before(2, last.page_info.start_cursor.clone()));
+    assert_eq!(named(&before), [(there(), 1), (third(), 0)]);
+    // A transfer is still found by its chain and number, and marked as
+    // arrived in its place.
+    assert_eq!(host.status(&third(), 0).unwrap().seq, 0);
+    host.view("arrived", psio::to_pssz(&(there(), 0u64, String::new())))
+        .unwrap();
+    let all: Vec<(u64, bool)> = host
+        .sent()
+        .iter()
+        .map(|row| (row.seq, row.arrived))
+        .collect();
+    assert_eq!(all, [(2, false), (1, false), (0, false), (0, true)]);
 }
 
 /// ONCE THE TRANSACTION IS APPLIED THE ANSWER IS NEVER A REFUSAL. A
@@ -3850,14 +3920,15 @@ fn a_transfer_sent_says_until_when_it_can_be_received_and_whether_that_has_passe
     host.sends("cfe", 7, "10", 1000, &there(), "bob", 3);
     host.sends("cfe", 7, "5", 500, &there(), "bob", 22);
     // UNTIL: when this device sent it, plus the days it was given.
+    // (The newest first: of two sent in one second, the later number.)
     let rows = host.sent();
     assert_eq!(
         rows.iter()
             .map(|row| (row.seq, row.expires, row.expired))
             .collect::<Vec<_>>(),
         [
-            (0, (sent_at + 3 * DAY) as i64, false),
-            (1, (sent_at + 22 * DAY) as i64, false)
+            (1, (sent_at + 22 * DAY) as i64, false),
+            (0, (sent_at + 3 * DAY) as i64, false)
         ]
     );
     // One second before the first's time: not yet. At it: expired; the other not.

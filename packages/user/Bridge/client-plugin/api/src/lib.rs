@@ -553,8 +553,11 @@ interface! {
         /// the bridge already holds for the user is sent as it is, and
         /// the wallet is not asked.
         fn send(token: String, amount: String, to_chain: String, receiver: String, days: u16, from: PaidFrom) -> SendReceipt;
-        /// The transfers the user sent from this device, by the chain
-        /// they are for and their number, each with how far it is.
+        /// The transfers the user sent from this device, THE NEWEST
+        /// FIRST, by when this device sent them, each with how far it
+        /// is. `first` rows from the newest, or from after the cursor
+        /// `after`, which are older ones; `last` and `before` read the
+        /// list from its other end, the oldest.
         fn sent(page: Page) -> Connection<Progress>;
         /// One transfer the user sent from this device, by the chain it
         /// is for and its number.

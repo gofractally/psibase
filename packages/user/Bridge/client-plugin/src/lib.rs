@@ -19,10 +19,11 @@
 //!   void of an expired one, which is relay's own action.
 //!
 //! WHAT IT KEEPS, on this device, for the signed-in account: the
-//! transfers it sent from here WITH THEIR BODIES (`Sent`), and the
-//! transfers it was given a link to, with theirs (`Given`). Neither is on
-//! a chain. A body is what a transfer is received with, and what it is
-//! taken back with if it is voided: the chains prove only its hash.
+//! transfers it sent from here WITH THEIR BODIES (`Sent`; and when each
+//! was sent, `SentAt`, which they are listed by), and the transfers it
+//! was given a link to, with theirs (`Given`). Neither is on a chain. A
+//! body is what a transfer is received with, and what it is taken back
+//! with if it is voided: the chains prove only its hash.
 //!
 //! Which actions a command is, in what order and in how many
 //! transactions, is `logic`: the same lists the service's chain tests
@@ -39,8 +40,8 @@ use api::{
 };
 use psibase::AccountNumber;
 use psibase_client_plugin::{
-    self as pcp, envelope, host, interface, kind, table, Connection, Edge, Error, Notify, Page,
-    PageInfo, Remote, Result, Table,
+    self as pcp, envelope, host, interface, kind, table, Batch, Connection, Edge, Error, Notify,
+    Page, PageInfo, Remote, Result, Table,
 };
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use relay_client_api as carrier;
@@ -70,6 +71,25 @@ pub struct Sent {
     pub by: Option<String>,
 }
 table!(Sent, persistent, (String, u64), |row| (
+    row.to_chain.clone(),
+    row.seq
+));
+
+/// WHEN EACH TRANSFER OF [`Sent`] WAS SENT: the same transfers in the
+/// order of time, which is the order `sent` lists them in, the newest
+/// first. `Sent` is kept by chain and number, which is what a transfer
+/// is looked up by, and that is no order of time across chains. A row
+/// here is written with its transfer's, as one group, and neither is
+/// ever erased. (A transfer kept before this table was is not listed.)
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct SentAt {
+    /// The transfer's `sent_at`: seconds since 1970.
+    pub at: u64,
+    pub to_chain: String,
+    pub seq: u64,
+}
+table!(SentAt, persistent, (u64, String, u64), |row| (
+    row.at,
     row.to_chain.clone(),
     row.seq
 ));
@@ -1218,20 +1238,29 @@ impl ApiHandler for Bridge {
         match found {
             Some((seq, body)) => {
                 receipt.link = logic::link(&logic::hex(&here_id), seq, &body);
-                let kept = Table::<Sent>::new()
-                    .put(&Sent {
-                        to_chain,
+                let row = Sent {
+                    to_chain,
+                    seq,
+                    token: info.id,
+                    units,
+                    receiver: receiver_name,
+                    locked: !wrapped,
+                    sent_at: pcp::now_ms() / 1000,
+                    body,
+                    days,
+                    arrived: None,
+                    by: None,
+                };
+                // (With when it was sent, which `sent` lists it by: both
+                // rows, or neither.)
+                let kept = Batch::new()
+                    .put(&SentAt {
+                        at: row.sent_at,
+                        to_chain: row.to_chain.clone(),
                         seq,
-                        token: info.id,
-                        units,
-                        receiver: receiver_name,
-                        locked: !wrapped,
-                        sent_at: pcp::now_ms() / 1000,
-                        body,
-                        days,
-                        arrived: None,
-                        by: None,
                     })
+                    .put(&row)
+                    .commit()
                     .await;
                 text.push_str(&format!(
                     " It is on its way, as number {seq}, and can be received there for {days} {}.",
@@ -1241,9 +1270,12 @@ impl ApiHandler for Bridge {
                     text.push_str(" Keep the link: it is what the transfer is received with.");
                 }
                 // (Sent, and not kept here: said, never a refusal.)
-                if let Err(error) = kept {
+                if !matches!(kept, Ok(true)) {
+                    let why = kept
+                        .err()
+                        .map_or("not written".to_string(), |e| e.to_string());
                     pcp::log(&format!(
-                        "bridge: the transfer just sent was not kept: {error}"
+                        "bridge: the transfer just sent was not kept: {why}"
                     ));
                     text.push_str(NOT_KEPT);
                 }
@@ -1258,17 +1290,44 @@ impl ApiHandler for Bridge {
 
     async fn sent(&self, page: Page) -> Result<Connection<Progress>> {
         mine()?;
-        let rows = Table::<Sent>::new().range(page).await?;
-        let mut edges = Vec::with_capacity(rows.edges.len());
-        for edge in rows.edges {
-            edges.push(Edge {
-                node: progress(&edge.node).await?,
-                cursor: edge.cursor,
-            });
+        // THE NEWEST FIRST. The list is the table of when each was sent,
+        // read from its end: the page asked for is that table's page the
+        // other way round (`first` and `after` here are its `last` and
+        // `before`), and its rows are turned. One page of it is read,
+        // and each of its transfers by its key: never the whole table.
+        let times = Table::<SentAt>::new()
+            .range(Page {
+                first: page.last,
+                after: page.before,
+                last: page.first,
+                before: page.after,
+            })
+            .await?;
+        let mut edges = Vec::with_capacity(times.edges.len());
+        for edge in times.edges.into_iter().rev() {
+            // (Written together and never erased: the transfer is there.)
+            let key = (edge.node.to_chain, edge.node.seq);
+            if let Some(row) = Table::<Sent>::new().get(&key).await? {
+                edges.push(Edge {
+                    node: progress(&row).await?,
+                    cursor: edge.cursor,
+                });
+            }
         }
         Ok(Connection {
+            page_info: PageInfo {
+                has_next_page: times.page_info.has_previous_page,
+                has_previous_page: times.page_info.has_next_page,
+                start_cursor: edges
+                    .first()
+                    .map(|edge| edge.cursor.clone())
+                    .unwrap_or_default(),
+                end_cursor: edges
+                    .last()
+                    .map(|edge| edge.cursor.clone())
+                    .unwrap_or_default(),
+            },
             edges,
-            page_info: rows.page_info,
             block: 0,
         })
     }
@@ -2087,7 +2146,7 @@ impl ApiHandler for Bridge {
 
 psibase_client_plugin::export! {
     interfaces: [api::api::Tag, api::events::api::Tag],
-    tables: [Sent, Given, Used, Site],
+    tables: [Sent, SentAt, Given, Used, Site],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
         api::api_dispatch(&Bridge, &m.method, &m.body).await
     },
