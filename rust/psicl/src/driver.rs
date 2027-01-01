@@ -10044,8 +10044,8 @@ pub(crate) mod tests {
         let (mut driver, shop, _one, _two, home) = two_terminals("unasked-left");
         let mall = a_mall(&mut driver);
         let fuel = Fake::default();
-        assert!(driver.broker.add_plugin("vserver", Box::new(fuel.clone())));
-        driver.broker.set_fuel_app("vserver");
+        assert!(driver.broker.add_plugin("bank", Box::new(fuel.clone())));
+        driver.broker.set_fuel_app("bank");
         driver.settle();
         alice_can_sign(&mut driver, &home);
         let at_shop = the_mall_asks_the_shop(&mut driver, &mall, &shop, 1, 5);
@@ -10110,7 +10110,7 @@ pub(crate) mod tests {
             method: OK.to_string(),
             ..Envelope::default()
         });
-        driver.broker.notify("vserver", "poke", vec![]);
+        driver.broker.notify("bank", "poke", vec![]);
         driver.settle();
         assert_eq!(refusal(&mall, 13), NO_LONGER_OPEN);
         nothing_was_signed(&driver);
@@ -10736,18 +10736,18 @@ pub(crate) mod tests {
         switches(&driver).set(EX, true, Some(REASON), 1).unwrap();
         assert_eq!(judged(&driver, &with_fuel(0), &[EX]), Ok(1));
         assert_eq!(
-            judged(&driver, &with_fuel(2), &["tokens", "vserver", EX]),
+            judged(&driver, &with_fuel(2), &["tokens", "bank", EX]),
             Err(needs_fuel.to_string())
         );
         assert_eq!(
-            judged(&driver, &with_fuel(1), &["vserver", EX]),
+            judged(&driver, &with_fuel(1), &["bank", EX]),
             Err(needs_fuel.to_string())
         );
         // Said from the broker's count alone, before the switch is read: with the switch off it is still
         // what the plugin is told.
         switches(&driver).set(EX, false, None, 2).unwrap();
         assert_eq!(
-            tried(&mut driver, with_fuel(2), &["tokens", "vserver", EX]),
+            tried(&mut driver, with_fuel(2), &["tokens", "bank", EX]),
             not_sent(needs_fuel)
         );
     }

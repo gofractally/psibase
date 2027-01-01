@@ -182,7 +182,6 @@ cd rust && cargo test -p psicl -p psibase_client_plugin -p psibase_broker -p psi
 # Under packages/ a native test NEEDS the host as its target: packages/.cargo/config.toml
 # builds for wasm by default, and without --target the tests are built as wasm and do not run.
 cd packages/user && cargo test -p tokens-client-plugin -p tokens-cli-view --target "$(rustc -vV | sed -n 's/host: //p')"   # the plugin and the view against a scripted host
-cd packages/system/VirtualServer/client-plugin && cargo test --target "$(rustc -vV | sed -n 's/host: //p')"   # the fuel plugin's rule (a workspace of its own)
 rust/psicl/tests/wallet_test.py [--tcp]                    # against a real node; see its header
 rust/psicl/tests/pty_test.py                               # the interactive terminal in a real pseudo-terminal, against a real node; see its header
 ```
@@ -552,8 +551,9 @@ request waits in the other app.
 
 `psicl` with no app opens its home screen: the apps that have a terminal
 view (asked of each candidate's site: those named with `--dev`, and
-tokens, ipfs, vserver, accounts, auth-sig; the chain keeps no list of such
-apps yet), and the accounts whose keys the vault holds. Any other app is
+tokens, ipfs, accounts, auth-sig; the chain keeps no list of such apps
+yet, and no name is fixed here for the account that bills), and the
+accounts whose keys the vault holds. Any other app is
 opened by naming it (`psicl <app>`), or listed where it is named with
 `--dev`: that is the road meanwhile. A row reads the name a person knows
 the app by, where the one list of names has one

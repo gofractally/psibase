@@ -10017,7 +10017,7 @@ mod tests {
     // The fuel app's plugin, asked for by the broker's loader
     // ([`crate::driver::loads`])
 
-    /// SHOP'S PLUGIN SENDS TWO TRANSACTIONS WHILE THE FUEL APP `vserver`
+    /// SHOP'S PLUGIN SENDS TWO TRANSACTIONS WHILE THE FUEL APP `bank`
     /// HAS NO PLUGIN STARTED: before each is handed out the broker asks its
     /// loader for that plugin, and the loader asks the app's site. `said`:
     /// how the test's node answers the requests for that file, the loader
@@ -10038,11 +10038,11 @@ mod tests {
             driver.broker.set_loader(crate::driver::loads(apps));
         }
         let serving = a_view_asked(&mut driver, &plugin);
-        driver.broker.set_fuel_app("vserver");
+        driver.broker.set_fuel_app("bank");
         [5, 6].map(|number| {
             sends(&mut driver, &plugin, serving, number);
             (
-                driver.broker.fuel_app() == Some("vserver"),
+                driver.broker.fuel_app() == Some("bank"),
                 count(&played.lines, FILE_LINE),
             )
         })
