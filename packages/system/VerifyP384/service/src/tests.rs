@@ -44,7 +44,7 @@ fn verify(chain: &psibase::Chain, id: &[u8; 32], key: &[u8], proof: &[u8]) -> Op
     let trace = chain.run_action(
         RunMode::VERIFY,
         true,
-        psibase::make_verify(id, &claim, proof),
+        psibase::make_verify(&(*id).into(), &claim, proof),
     );
     trace
         .error
@@ -129,7 +129,7 @@ fn time_of_a_verification(chain: psibase::Chain) -> Result<(), psibase::Error> {
         let checker = chain
             .code_hash_of(service)
             .expect("the verify service holds code on this chain");
-        let action = || psibase::make_verify(&ID, &psibase::key_claim(&checker, key), proof);
+        let action = || psibase::make_verify(&ID.into(), &psibase::key_claim(&checker, key), proof);
         // (the first run compiles or loads the module)
         assert!(chain
             .run_action(RunMode::VERIFY, true, action())

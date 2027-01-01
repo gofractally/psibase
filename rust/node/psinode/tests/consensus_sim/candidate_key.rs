@@ -22,10 +22,10 @@ fn hex(bytes: &[u8]) -> String {
 /// doc/consensus/vectors/checkers.json gives the account `verify-k1`. (A
 /// claim is the chain's, and whoever forms one reads the hash there; the
 /// vector has one that does not move with a build.)
-const K1_CODE: psibase::Checksum256 = [
+const K1_CODE: psibase::Checksum256 = psibase::Checksum256([
     0x93, 0xa4, 0x4b, 0xbb, 0x96, 0xc7, 0x51, 0x21, 0x8e, 0x4c, 0x00, 0xd4, 0x79, 0xe4, 0xc1, 0x43,
     0x58, 0x12, 0x2a, 0x38, 0x9a, 0xcc, 0xa1, 0x62, 0x05, 0xb1, 0xe4, 0xd0, 0xdc, 0x5f, 0x94, 0x76,
-];
+]);
 
 /// The claim for the key `prover` holds, under the code of this hash.
 fn claim_of(prover: &SoftwareProver, code: psibase::Checksum256) -> Claim {
@@ -297,7 +297,7 @@ fn the_proof_of_a_candidate_key_is_as_the_vector_says_and_verify_k1_takes_it() {
         "tag": "psibase:candidate-key:v1",
         "account": alice.to_string(),
         "accountBytes": hex(&alice.value.to_le_bytes()),
-        "claim": {"verifier": hex(&claim.verifier), "rawData": hex(&claim.rawData)},
+        "claim": {"verifier": hex(&claim.verifier[..]), "rawData": hex(&claim.rawData)},
         "claimPacked": hex(&psio::to_pssz(&claim)),
         "preimage": hex(&preimage),
         "digest": hex(digest.as_ref()),

@@ -1489,7 +1489,7 @@ pub fn check_push_reply_proof(id: &Checksum256, reply: &PushReply) -> Result<(),
         return refused("the node's reply has a proof and names no block for it".to_string());
     };
     let number = block.number;
-    let Ok(block_id) = psio::from_hex_array::<32>(&block.id) else {
+    let Ok(block_id) = psio::from_hex_array::<32>(&block.id).map(Checksum256::from) else {
         return refused(format!(
             "the node's reply names block {number} by an id that is not 64 hex digits, \
              so its proof shows the transaction in no block that is named"
@@ -1757,7 +1757,7 @@ mod tapos_tests {
             headTime: "2027-01-15T08:00:00Z".parse().unwrap(),
             refBlockIndex: 3,
             refBlockNum: 387,
-            refBlockId: id,
+            refBlockId: id.into(),
             isFinal: true,
             claimGasLimit: crate::claim_gas::DEFAULT_LIMIT,
             claimGasSetup: crate::claim_gas::DEFAULT_SETUP,
@@ -1775,7 +1775,10 @@ mod tapos_tests {
             (own.headNum, own.refBlockNum, own.refBlockIndex, own.isFinal),
             (387, 387, 3, false)
         );
-        assert_eq!(own.signed_hash(&[7; 32]), head.signed_hash(&[7; 32]));
+        assert_eq!(
+            own.signed_hash(&[7; 32].into()),
+            head.signed_hash(&[7; 32].into())
+        );
     }
 
     #[test]
@@ -2051,7 +2054,7 @@ mod claim_hash_tests {
             hash[i] = first[i];
             i += 1;
         }
-        hash
+        Checksum256(hash)
     }
 
     // `OLD` and `NEW` begin with the same eight bytes: whatever reads
@@ -2168,7 +2171,7 @@ mod claim_hash_tests {
             headTime: "2027-01-15T08:00:00Z".parse().unwrap(),
             refBlockIndex: 3,
             refBlockNum: 387,
-            refBlockId: id,
+            refBlockId: id.into(),
             isFinal: true,
             claimGasLimit: PLAYED_PAIR.limit,
             claimGasSetup: PLAYED_PAIR.setup,
@@ -3039,7 +3042,7 @@ mod claim_hash_tests {
         let Ok(signature) = secp256k1::ecdsa::Signature::from_compact(proof) else {
             return false;
         };
-        let message = secp256k1::Message::from_slice(hash).unwrap();
+        let message = secp256k1::Message::from_slice(&hash[..]).unwrap();
         secp256k1::SECP256K1
             .verify_ecdsa(&message, &signature, &public)
             .is_ok()
@@ -3407,7 +3410,7 @@ mod claim_hash_tests {
             pub fn holding(records: &[StoredKeys]) -> Self {
                 let key = |stored: &StoredKey| AuthKey {
                     key: Bytes(stored.key.clone()),
-                    checker: Hash(stored.checker),
+                    checker: Hash(stored.checker.into()),
                 };
                 let status = |record: &StoredKeys| AccountStatus {
                     owner: key(&record.owner),

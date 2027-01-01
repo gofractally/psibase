@@ -117,7 +117,7 @@ fn hash(text: &str) -> Option<psibase::Checksum256> {
     for (i, byte) in bytes.iter_mut().enumerate() {
         *byte = u8::from_str_radix(text.get(2 * i..2 * i + 2)?, 16).ok()?;
     }
-    Some(bytes)
+    Some(bytes.into())
 }
 
 /// A leading `[peer <n>] `: the number and the rest.
@@ -536,7 +536,7 @@ mod tests {
             cause: Some(12),
         };
         {
-            let _block = scope::block(&header, &id);
+            let _block = scope::block(&header, &id.into());
             let _trace = scope::scoped("Trace", Value::Trace(std::sync::Arc::new(trace)));
             let r = record(Level::Info, "block", "Accepted block");
             assert!(

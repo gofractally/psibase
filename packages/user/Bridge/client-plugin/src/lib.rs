@@ -19,10 +19,11 @@
 //!   void of an expired one, which is relay's own action.
 //!
 //! WHAT IT KEEPS, on this device, for the signed-in account: the
-//! transfers it sent from here WITH THEIR BODIES (`Sent`), and the
-//! transfers it was given a link to, with theirs (`Given`). Neither is on
-//! a chain. A body is what a transfer is received with, and what it is
-//! taken back with if it is voided: the chains prove only its hash.
+//! transfers it sent from here WITH THEIR BODIES (`Sent`; and when each
+//! was sent, `SentAt`, which they are listed by), and the transfers it
+//! was given a link to, with theirs (`Given`). Neither is on a chain. A
+//! body is what a transfer is received with, and what it is taken back
+//! with if it is voided: the chains prove only its hash.
 //!
 //! Which actions a command is, in what order and in how many
 //! transactions, is `logic`: the same lists the service's chain tests
@@ -39,11 +40,12 @@ use api::{
 };
 use psibase::AccountNumber;
 use psibase_client_plugin::{
-    self as pcp, envelope, host, interface, kind, table, Connection, Edge, Error, Notify, Page,
-    Remote, Result, Table,
+    self as pcp, envelope, host, interface, kind, table, Batch, Connection, Edge, Error, Notify,
+    Page, PageInfo, Remote, Result, Table,
 };
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use relay_client_api as carrier;
+use std::collections::BTreeMap;
 use tokens_client_api::TokenInfo;
 
 /// A transfer the user sent from this chain, on this device.
@@ -69,6 +71,25 @@ pub struct Sent {
     pub by: Option<String>,
 }
 table!(Sent, persistent, (String, u64), |row| (
+    row.to_chain.clone(),
+    row.seq
+));
+
+/// WHEN EACH TRANSFER OF [`Sent`] WAS SENT: the same transfers in the
+/// order of time, which is the order `sent` lists them in, the newest
+/// first. `Sent` is kept by chain and number, which is what a transfer
+/// is looked up by, and that is no order of time across chains. A row
+/// here is written with its transfer's, as one group, and neither is
+/// ever erased. (A transfer kept before this table was is not listed.)
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct SentAt {
+    /// The transfer's `sent_at`: seconds since 1970.
+    pub at: u64,
+    pub to_chain: String,
+    pub seq: u64,
+}
+table!(SentAt, persistent, (u64, String, u64), |row| (
+    row.at,
     row.to_chain.clone(),
     row.seq
 ));
@@ -133,10 +154,37 @@ fn site_of(text: &str) -> Result<String> {
     }
 }
 
+/// A PAGE OF A LIST THIS DEVICE KEEPS (`sent`, `waiting`), as the library
+/// reads one: a cursor is what an earlier answer handed out, the hex of
+/// a row's key. No text at all, text that is no key's hex, and a key
+/// longer than the library takes (1024 bytes) name no place in the list:
+/// refused here in this plugin's words, and the host is asked nothing.
+///
+/// (The keys this plugin itself writes are far inside that bound, and
+/// each is checked before it is one: a chain's id is 64 hex digits
+/// ([`chain_of`]), a network's address at most 253 characters
+/// ([`provider_of`]), a site that and `https://` ([`site_of`]).)
+fn kept_page(page: Page) -> Result<Page> {
+    for cursor in [&page.after, &page.before].into_iter().flatten() {
+        let fine =
+            pcp::page::key_of(cursor).is_ok_and(|key| pcp::page::key_out_of_bounds(&key).is_none());
+        if !fine {
+            return Err(Error::new("not a cursor of this list"));
+        }
+    }
+    Ok(page)
+}
+
 /// How many of the user's newest `sent` events are read to find the
 /// number of the transfer just sent.
 const NEWEST_SENT: u32 = 10;
-/// The most tokens `deposits` asks about, and the most vaults `holdings`.
+/// Said with a send's receipt where the transfer was sent and this device
+/// could not keep it: what it sent is what `sent` lists, and a transfer
+/// is taken back from the device that kept it.
+const NOT_KEPT: &str =
+    " This device could not keep it in its list of what you sent, so it is not shown there.";
+/// The most networks a card is drawn for, the most chains `chains` shows,
+/// the most tokens `sendable` asks about, and the most vaults `holdings`.
 const MAX_ASKED: usize = 32;
 
 // The wallet's plugin's methods this one calls, declared here so that
@@ -366,10 +414,101 @@ async fn typed_token(text: &str) -> Result<Option<TokenInfo>> {
 /// person writes it. A token the wallet does not know is shown by its
 /// number, the amount in its smallest unit.
 async fn shown(token: u32, units: u64) -> Result<(String, String)> {
-    Ok(match the_wallet().token(token).await? {
-        Some(info) => (name_of(&info), decimal(units, info.precision)),
+    Ok(shown_as(
+        the_wallet().token(token).await?.as_ref(),
+        token,
+        units,
+    ))
+}
+
+/// The same, from what the wallet said of the token (none: it knows no
+/// such token).
+fn shown_as(info: Option<&TokenInfo>, token: u32, units: u64) -> (String, String) {
+    match info {
+        Some(info) => (name_of(info), decimal(units, info.precision)),
         None => (format!("#{token}"), units.to_string()),
-    })
+    }
+}
+
+/// WHAT THE WALLET SAID OF EACH TOKEN OF ONE ANSWER. A list's rows are
+/// shown through this: the wallet's plugin is asked ONCE FOR A TOKEN, and
+/// the rows of the answer that name the same token share what it said.
+/// (It lives for one call: nothing the wallet said is kept after it.)
+#[derive(Default)]
+struct Known(BTreeMap<u32, Option<TokenInfo>>);
+
+impl Known {
+    /// As [`shown`].
+    async fn shown(&mut self, token: u32, units: u64) -> Result<(String, String)> {
+        if !self.0.contains_key(&token) {
+            let info = the_wallet().token(token).await?;
+            self.0.insert(token, info);
+        }
+        Ok(shown_as(
+            self.0.get(&token).and_then(Option::as_ref),
+            token,
+            units,
+        ))
+    }
+}
+
+/// THE PAGE A LIST OF THE CHAIN'S IS READ BY: how many rows, and the token
+/// they come after. Such a list is read forward only, from its start
+/// (`first`, `after`). A page that names no size is the first rows, as
+/// many as one page holds at most: never the whole list. A page of no
+/// rows (`first: 0`) is read as a page of one: the service reads it so
+/// too. A cursor is the `end_cursor` an earlier answer handed out: a
+/// token's number.
+fn forward(page: &Page) -> Result<(usize, Option<u32>)> {
+    if page.last.is_some() || page.before.is_some() {
+        return Err(Error::new(
+            "this list is read from its start: `first` and `after`",
+        ));
+    }
+    let size = page
+        .first
+        .unwrap_or(pcp::page::MAX_PAGE)
+        .clamp(1, pcp::page::MAX_PAGE) as usize;
+    let after = match page.after.as_deref().filter(|cursor| !cursor.is_empty()) {
+        Some(cursor) => Some(
+            cursor
+                .parse::<u32>()
+                .map_err(|_| Error::new("not a cursor of this list"))?,
+        ),
+        None => None,
+    };
+    Ok((size, after))
+}
+
+/// A page read forward from the chain, as a connection: where it says
+/// more follow, the next page is asked with `after: end_cursor`.
+fn forward_page<T>(
+    edges: Vec<Edge<T>>,
+    more: bool,
+    end: Option<u32>,
+    after: Option<u32>,
+) -> Connection<T> {
+    // Where more follow: where the service stopped, which need not be a
+    // row (it asks about so many tokens a page). Else the last row's.
+    let last = edges.last().map(|edge| edge.cursor.clone());
+    let end_cursor = match (more, end) {
+        (true, Some(token)) => Some(token.to_string()),
+        _ => last,
+    };
+    Connection {
+        page_info: PageInfo {
+            // (With nowhere to go on from, a caller would ask the same page again.)
+            has_next_page: more && end_cursor.is_some(),
+            has_previous_page: after.is_some(),
+            start_cursor: edges
+                .first()
+                .map(|edge| edge.cursor.clone())
+                .unwrap_or_default(),
+            end_cursor: end_cursor.unwrap_or_default(),
+        },
+        edges,
+        block: 0,
+    }
 }
 
 /// The transaction's id as a receipt shows it (hex; nothing where the
@@ -1064,6 +1203,10 @@ impl ApiHandler for Bridge {
             }
         }
         let applied = tx.submit().await?;
+        // IT IS SENT. From here on nothing that fails makes the answer a
+        // refusal: a person told that it was refused sends again, and the
+        // first transfer is on its way all the same. The receipt comes
+        // back, and what could not be done after the send is said in it.
         let (id, block) = receipt_of(&applied);
         let amount = decimal(units, info.precision);
         let name = name_of(&info);
@@ -1083,13 +1226,21 @@ impl ApiHandler for Bridge {
                         && row.units == units
                         && row.receiver == receiver_name
                 }) {
-                    if Table::<Sent>::new()
-                        .get(&(to_chain.clone(), row.seq))
-                        .await?
-                        .is_none()
-                    {
-                        found = Some((row.seq, row.body));
-                        break;
+                    match Table::<Sent>::new().get(&(to_chain.clone(), row.seq)).await {
+                        // (An older transfer alike, kept here already.)
+                        Ok(Some(_)) => {}
+                        Ok(None) => {
+                            found = Some((row.seq, row.body));
+                            break;
+                        }
+                        // (What this device keeps cannot be read: which of
+                        // the like transfers this one is cannot be told.)
+                        Err(error) => {
+                            pcp::log(&format!(
+                                "bridge: the number of the transfer just sent was not read: {error}"
+                            ));
+                            break;
+                        }
                     }
                 }
             }
@@ -1101,26 +1252,37 @@ impl ApiHandler for Bridge {
             id,
             block,
             seq: found.as_ref().map(|(seq, _)| *seq),
+            // (With the number: what names the transfer, as its row.)
+            to_chain: to_chain.clone(),
             ..SendReceipt::default()
         };
         match found {
             Some((seq, body)) => {
-                receipt.link = logic::link(&here_hex()?, seq, &body);
-                Table::<Sent>::new()
-                    .put(&Sent {
-                        to_chain,
+                receipt.link = logic::link(&logic::hex(&here_id), seq, &body);
+                let row = Sent {
+                    to_chain,
+                    seq,
+                    token: info.id,
+                    units,
+                    receiver: receiver_name,
+                    locked: !wrapped,
+                    sent_at: pcp::now_ms() / 1000,
+                    body,
+                    days,
+                    arrived: None,
+                    by: None,
+                };
+                // (With when it was sent, which `sent` lists it by: both
+                // rows, or neither.)
+                let kept = Batch::new()
+                    .put(&SentAt {
+                        at: row.sent_at,
+                        to_chain: row.to_chain.clone(),
                         seq,
-                        token: info.id,
-                        units,
-                        receiver: receiver_name,
-                        locked: !wrapped,
-                        sent_at: pcp::now_ms() / 1000,
-                        body,
-                        days,
-                        arrived: None,
-                        by: None,
                     })
-                    .await?;
+                    .put(&row)
+                    .commit()
+                    .await;
                 text.push_str(&format!(
                     " It is on its way, as number {seq}, and can be received there for {days} {}.",
                     if days == 1 { "day" } else { "days" }
@@ -1128,8 +1290,23 @@ impl ApiHandler for Bridge {
                 if !receipt.link.ends_with('=') {
                     text.push_str(" Keep the link: it is what the transfer is received with.");
                 }
+                // (Sent, and not kept here: said, never a refusal.)
+                if !matches!(kept, Ok(true)) {
+                    let why = kept
+                        .err()
+                        .map_or("not written".to_string(), |e| e.to_string());
+                    pcp::log(&format!(
+                        "bridge: the transfer just sent was not kept: {why}"
+                    ));
+                    text.push_str(NOT_KEPT);
+                }
             }
-            None => text.push_str(" It is on its way; its number could not be read yet."),
+            // (Without its number nothing names it here: no row of it
+            // is kept either, and that is said with it.)
+            None => {
+                text.push_str(" It is on its way; its number could not be read yet.");
+                text.push_str(NOT_KEPT);
+            }
         }
         receipt.text = text;
         receipt.token_name = name;
@@ -1139,17 +1316,45 @@ impl ApiHandler for Bridge {
 
     async fn sent(&self, page: Page) -> Result<Connection<Progress>> {
         mine()?;
-        let rows = Table::<Sent>::new().range(page).await?;
-        let mut edges = Vec::with_capacity(rows.edges.len());
-        for edge in rows.edges {
-            edges.push(Edge {
-                node: progress(&edge.node).await?,
-                cursor: edge.cursor,
-            });
+        let page = kept_page(page)?;
+        // THE NEWEST FIRST. The list is the table of when each was sent,
+        // read from its end: the page asked for is that table's page the
+        // other way round (`first` and `after` here are its `last` and
+        // `before`), and its rows are turned. One page of it is read,
+        // and each of its transfers by its key: never the whole table.
+        let times = Table::<SentAt>::new()
+            .range(Page {
+                first: page.last,
+                after: page.before,
+                last: page.first,
+                before: page.after,
+            })
+            .await?;
+        let mut edges = Vec::with_capacity(times.edges.len());
+        for edge in times.edges.into_iter().rev() {
+            // (Written together and never erased: the transfer is there.)
+            let key = (edge.node.to_chain, edge.node.seq);
+            if let Some(row) = Table::<Sent>::new().get(&key).await? {
+                edges.push(Edge {
+                    node: progress(&row).await?,
+                    cursor: edge.cursor,
+                });
+            }
         }
         Ok(Connection {
+            page_info: PageInfo {
+                has_next_page: times.page_info.has_previous_page,
+                has_previous_page: times.page_info.has_next_page,
+                start_cursor: edges
+                    .first()
+                    .map(|edge| edge.cursor.clone())
+                    .unwrap_or_default(),
+                end_cursor: edges
+                    .last()
+                    .map(|edge| edge.cursor.clone())
+                    .unwrap_or_default(),
+            },
             edges,
-            page_info: rows.page_info,
             block: 0,
         })
     }
@@ -1223,7 +1428,7 @@ impl ApiHandler for Bridge {
 
     async fn waiting(&self, page: Page) -> Result<Connection<Waiting>> {
         mine()?;
-        let rows = Table::<Given>::new().range(page).await?;
+        let rows = Table::<Given>::new().range(kept_page(page)?).await?;
         let mut edges = Vec::with_capacity(rows.edges.len());
         for edge in rows.edges {
             edges.push(Edge {
@@ -1836,21 +2041,27 @@ impl ApiHandler for Bridge {
         Ok(chains)
     }
 
-    async fn deposits(&self) -> Result<Vec<Deposit>> {
+    async fn deposits(&self, page: Page) -> Result<Connection<Deposit>> {
         let user = mine()?;
-        // Everything the bridge holds for this account, as the chain says
-        // it: whoever sent it, from whatever device.
-        let mut deposits = Vec::new();
-        for (token, _wrapped, units) in query::all_deposits(&user.to_string()).await? {
-            let (token_name, amount) = shown(token, units).await?;
-            deposits.push(Deposit {
-                token,
-                token_name,
-                amount,
-                units,
+        let (size, after) = forward(&page)?;
+        // ONE PAGE of what the bridge holds for this account, as the
+        // chain says it: whoever sent it, from whatever device.
+        let held = query::deposits_page(&user.to_string(), size, after).await?;
+        let mut known = Known::default();
+        let mut edges = Vec::with_capacity(held.rows.len());
+        for (token, _wrapped, units) in held.rows {
+            let (token_name, amount) = known.shown(token, units).await?;
+            edges.push(Edge {
+                node: Deposit {
+                    token,
+                    token_name,
+                    amount,
+                    units,
+                },
+                cursor: token.to_string(),
             });
         }
-        Ok(deposits)
+        Ok(forward_page(edges, held.more, held.end, after))
     }
 
     async fn take(&self, token: u32) -> Result<Receipt> {
@@ -1884,19 +2095,33 @@ impl ApiHandler for Bridge {
         })
     }
 
-    async fn holdings(&self) -> Result<Holdings> {
+    async fn holdings(&self, page: Page) -> Result<Holdings> {
         own()?;
-        let mut holdings = Holdings::default();
-        for wrapped in query::wrapped_tokens().await? {
-            let (token_name, _) = shown(wrapped.token, 0).await?;
-            holdings.wrapped.push(WrappedToken {
-                token: wrapped.token,
-                token_name,
-                home_chain: logic::hex(&wrapped.chain),
-                home_token: wrapped.home_token,
+        let (size, after) = forward(&page)?;
+        // ONE PAGE of the wrapped tokens here.
+        let listed = query::wrapped_tokens(size, after).await?;
+        // (The wallet is asked once for a token, for the whole answer.)
+        let mut known = Known::default();
+        let mut edges = Vec::with_capacity(listed.rows.len());
+        for wrapped in listed.rows {
+            let (token_name, _) = known.shown(wrapped.token, 0).await?;
+            edges.push(Edge {
+                cursor: wrapped.token.to_string(),
+                node: WrappedToken {
+                    token: wrapped.token,
+                    token_name,
+                    home_chain: logic::hex(&wrapped.chain),
+                    home_token: wrapped.home_token,
+                },
             });
         }
-        if host::user().is_empty() {
+        let mut holdings = Holdings {
+            wrapped: forward_page(edges, listed.more, listed.end, after),
+            locked: Vec::new(),
+        };
+        // What is locked comes with the first page: whoever asks for a
+        // later page of the wrapped tokens has it.
+        if after.is_some() || host::user().is_empty() {
             return Ok(holdings);
         }
         // What is locked: asked for the tokens and chains this account
@@ -1915,7 +2140,7 @@ impl ApiHandler for Bridge {
         asked.truncate(MAX_ASKED);
         let held = query::vaults(&asked).await?;
         for ((token, chain), units) in asked.into_iter().zip(held) {
-            let (token_name, amount) = shown(token, units).await?;
+            let (token_name, amount) = known.shown(token, units).await?;
             holdings.locked.push(Locked {
                 token,
                 token_name,
@@ -1948,7 +2173,7 @@ impl ApiHandler for Bridge {
 
 psibase_client_plugin::export! {
     interfaces: [api::api::Tag, api::events::api::Tag],
-    tables: [Sent, Given, Used, Site],
+    tables: [Sent, SentAt, Given, Used, Site],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
         api::api_dispatch(&Bridge, &m.method, &m.body).await
     },

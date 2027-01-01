@@ -289,7 +289,12 @@ fn signed_preimages_are_the_type_byte_and_the_unsigned_message() {
         let (carried, packed, signer, signature) = preimages(&frame);
         assert_eq!(carried, preimage, "{}: data as carried", name);
         assert_eq!(packed, preimage, "{}: the message packed", name);
-        assert_eq!(hex(&sha256(&preimage)), text(&vector, "sha256"), "{}", name);
+        assert_eq!(
+            hex(&sha256(&preimage)[..]),
+            text(&vector, "sha256"),
+            "{}",
+            name
+        );
         assert_eq!(signer, claim(&vector["signer"]), "{}", name);
         assert_eq!(signature, bytes(&vector, "signature"), "{}", name);
         assert_eq!(
@@ -347,12 +352,12 @@ fn block_signature_preimage() {
         assert_eq!(header.blockNum as u64, vector["blockNum"].as_u64().unwrap());
         assert_eq!(header.producer.to_string(), text(&vector, "producer"));
         let id = block_id(&header);
-        assert_eq!(hex(&id), text(&vector, "blockId"), "{}", name);
+        assert_eq!(hex(&id[..]), text(&vector, "blockId"), "{}", name);
         let preimage = BlockSignatureInfo::new(&id);
         assert_eq!(preimage.as_ref(), bytes(&vector, "preimage"), "{}", name);
         assert_eq!(&preimage.as_ref()[..4], &[0x00, 0xce, 0xa8, b'B']);
         assert_eq!(
-            hex(&sha256(preimage.as_ref())),
+            hex(&sha256(preimage.as_ref())[..]),
             text(&vector, "sha256"),
             "{}",
             name
@@ -385,7 +390,12 @@ fn state_signature_preimage() {
         let Ok(Frame::Native(Message::StateChecksum(message))) = decode_frame(&frame) else {
             panic!("{}: not a StateChecksumMessage", name);
         };
-        assert_eq!(hex(&message.blockId), text(&vector, "blockId"), "{}", name);
+        assert_eq!(
+            hex(&message.blockId[..]),
+            text(&vector, "blockId"),
+            "{}",
+            name
+        );
         let state = StateChecksum {
             serviceRoot: bytes(&vector, "serviceRoot").try_into().unwrap(),
             nativeRoot: bytes(&vector, "nativeRoot").try_into().unwrap(),
@@ -403,7 +413,7 @@ fn state_signature_preimage() {
         let packed = psio::to_pssz(&state);
         assert_eq!(packed, bytes(&vector, "state"), "{}", name);
         assert_eq!(
-            hex(&sha256(&packed)),
+            hex(&sha256(&packed)[..]),
             text(&vector, "stateSha256"),
             "{}",
             name
@@ -412,7 +422,7 @@ fn state_signature_preimage() {
         assert_eq!(preimage.as_ref(), bytes(&vector, "preimage"), "{}", name);
         assert_eq!(&preimage.as_ref()[..4], &[0x00, 0xce, 0xa8, b'C']);
         assert_eq!(
-            hex(&sha256(preimage.as_ref())),
+            hex(&sha256(preimage.as_ref())[..]),
             text(&vector, "sha256"),
             "{}",
             name
@@ -471,7 +481,7 @@ fn bft_proof_commits() {
         let header: BlockHeader = psio::from_pssz(&packed).unwrap();
         assert_eq!(header.blockNum, proof.blockNum, "{}", name);
         let id = block_id(&header);
-        assert_eq!(hex(&id), text(&vector, "blockId"), "{}", name);
+        assert_eq!(hex(&id[..]), text(&vector, "blockId"), "{}", name);
         let check = |confirms: &[ProducerConfirm], expected: &Value| {
             let expected = expected.as_array().unwrap();
             assert_eq!(confirms.len(), expected.len(), "{}", name);
@@ -495,7 +505,7 @@ fn bft_proof_commits() {
                 assert_eq!(preimage, bytes(expected, "preimage"), "{}", name);
                 assert_eq!(preimage[0], 39);
                 assert_eq!(
-                    hex(&sha256(&preimage)),
+                    hex(&sha256(&preimage)[..]),
                     text(expected, "sha256"),
                     "{}",
                     name
@@ -542,12 +552,12 @@ fn bft_proof_aggregate() {
         let header: BlockHeader = psio::from_pssz(&packed).unwrap();
         assert_eq!(header.blockNum, proof.blockNum, "{}", name);
         let id = block_id(&header);
-        assert_eq!(hex(&id), text(&vector, "blockId"), "{}", name);
+        assert_eq!(hex(&id[..]), text(&vector, "blockId"), "{}", name);
         let preimage = aggregate_commit_preimage(&id);
         assert_eq!(preimage.to_vec(), bytes(&vector, "preimage"), "{}", name);
         assert_eq!(preimage[..4], [0x00, 0xce, 0xa8, b'F']);
         let hash = sha256(&preimage);
-        assert_eq!(hex(&hash), text(&vector, "sha256"), "{}", name);
+        assert_eq!(hex(&hash[..]), text(&vector, "sha256"), "{}", name);
         assert_eq!(
             proof.commits.len() as u64,
             vector["commits"].as_u64().unwrap(),
@@ -597,7 +607,7 @@ fn bft_proof_aggregate() {
                 assert_eq!(finality.verifier, vectors::bls_code(), "{}", name);
                 // Each producer's own signature of the common bytes
                 assert!(
-                    bls::verify(&finality.rawData, &hash, &bytes(producer, "signature")),
+                    bls::verify(&finality.rawData, &hash[..], &bytes(producer, "signature")),
                     "{}: {}",
                     name,
                     producer["producer"]
@@ -607,7 +617,7 @@ fn bft_proof_aggregate() {
                 }
             }
             assert!(
-                bls::verify_aggregate(&keys, &hash, &confirm.signature),
+                bls::verify_aggregate(&keys, &hash[..], &confirm.signature),
                 "{}",
                 name
             );
@@ -618,7 +628,7 @@ fn bft_proof_aggregate() {
                     .map(|p| claim(&p["finality"]).rawData.to_vec())
                     .collect();
                 assert!(
-                    !bls::verify_aggregate(&all, &hash, &confirm.signature),
+                    !bls::verify_aggregate(&all, &hash[..], &confirm.signature),
                     "{}",
                     name
                 );
@@ -657,7 +667,7 @@ fn every_native_type_is_covered() {
         .filter(|t| NATIVE_MESSAGE_TYPES.contains(t))
         .collect();
     let part = Message::SnapshotPart(SnapshotPartMessage {
-        blockId: [7; 32],
+        blockId: [7; 32].into(),
         db: 2,
         lowKey: vec![0, 1],
         highKey: vec![],
@@ -720,7 +730,7 @@ fn simplest_frames_by_hand() {
     // A node with no chain says hello with a zero id and block number 1.
     let hello = Message::Hello(HelloRequest {
         xid: ExtendedBlockId {
-            _id: [0; 32],
+            _id: [0; 32].into(),
             _num: 1,
         },
         committed: true,
@@ -764,7 +774,8 @@ fn the_leave_message_is_as_the_vectors_say() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../doc/consensus/vectors/leaving.json");
     let secret =
-        secp256k1::SecretKey::from_slice(&psibase::sha256(b"psibase leave vector key")).unwrap();
+        secp256k1::SecretKey::from_slice(&psibase::sha256(b"psibase leave vector key")[..])
+            .unwrap();
     let public = secp256k1::PublicKey::from_secret_key(secp256k1::SECP256K1, &secret);
     let mut spki = unhex("3036301006072a8648ce3d020106052b8104000a032200");
     spki.extend_from_slice(&public.serialize());
@@ -786,7 +797,10 @@ fn the_leave_message_is_as_the_vectors_say() {
     let preimage = signature_preimage(&message);
     let digest = psibase::sha256(&preimage);
     let signature = secp256k1::SECP256K1
-        .sign_ecdsa(&secp256k1::Message::from_slice(&digest).unwrap(), &secret)
+        .sign_ecdsa(
+            &secp256k1::Message::from_slice(&digest[..]).unwrap(),
+            &secret,
+        )
         .serialize_compact()
         .to_vec();
     assert_eq!(verify_k1(&signer, &preimage, &signature), Some(true));
@@ -806,7 +820,7 @@ fn the_leave_message_is_as_the_vectors_say() {
     assert!(signed.is_signed());
     let log = format!(
         "leave: term=7 producer=prod head={}",
-        hex(&head).to_uppercase()
+        hex(&head[..]).to_uppercase()
     );
     assert_eq!(signed.to_log_string(), log);
     let decoded = vectors::decode(&frame, false);
@@ -826,7 +840,7 @@ fn the_leave_message_is_as_the_vectors_say() {
         ("log", J::str(log)),
         ("fields", decoded.fields),
         ("preimage", J::hex(&preimage)),
-        ("sha256", J::hex(&digest)),
+        ("sha256", J::hex(&digest[..])),
         ("signer", claim(&signer)),
         ("signature", J::hex(&signature)),
         ("envelopeTo", J::str("other")),
@@ -858,7 +872,10 @@ fn the_leave_message_is_as_the_vectors_say() {
         value.producer.to_string(),
         vector["fields"]["producer"].as_str().unwrap()
     );
-    assert_eq!(hex(&value.head), vector["fields"]["head"].as_str().unwrap());
+    assert_eq!(
+        hex(&value.head[..]),
+        vector["fields"]["head"].as_str().unwrap()
+    );
     assert_eq!(read.signed_bytes(), bytes(vector, "preimage"));
     assert_eq!(read.signature, bytes(vector, "signature"));
     assert_eq!(

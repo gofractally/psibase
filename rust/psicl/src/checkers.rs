@@ -389,7 +389,7 @@ pub(crate) mod tests {
                             .iter()
                             .map(|entry| Entry {
                                 account: entry.account.value.to_string(),
-                                codeHash: hex(&entry.code_hash),
+                                codeHash: hex(&entry.code_hash[..]),
                             })
                             .collect(),
                     ),
@@ -682,7 +682,7 @@ pub(crate) mod tests {
         let r1 = holds(VERIFY_R1, K1_HOLDS);
         let zero = Listed {
             account: VERIFY_K1,
-            codeHash: [0; 32],
+            codeHash: [0; 32].into(),
         };
         assert_eq!(
             [

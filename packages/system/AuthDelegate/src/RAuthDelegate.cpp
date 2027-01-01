@@ -1,5 +1,6 @@
 #include <psibase/dispatch.hpp>
 #include <psibase/serveGraphQL.hpp>
+#include <psibase/servePql.hpp>
 #include <psibase/serveSimpleUI.hpp>
 #include <services/system/Accounts.hpp>
 #include <services/system/AuthDelegate.hpp>
@@ -57,6 +58,10 @@ namespace SystemService
 
    std::optional<HttpReply> RAuthDelegate::serveSys(HttpRequest request)
    {
+      // pql in front of the text, with the same reflected root
+      if (auto result = servePql(request, Query{}))
+         return result;
+
       if (auto result = serveGraphQL(request, Query{}))
          return result;
 

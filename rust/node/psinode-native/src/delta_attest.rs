@@ -592,7 +592,7 @@ mod tests {
         list.iter().map(|n| account(n)).collect()
     }
     fn id(n: u8) -> Checksum256 {
-        [n; 32]
+        [n; 32].into()
     }
     fn commit(who: &str, through: BlockNum, set: u8) -> DeltaCommit {
         make_commit(account(who), through, &id(set), Vec::new())
@@ -1053,6 +1053,6 @@ mod tests {
         let signed = psibase::delta_commit_signed(account("a"), 15, &hash);
         assert_eq!(signed.len(), 60);
         assert_eq!(&signed[..16], b"psibase.dcommit\0");
-        assert_eq!(signed[28..], hash);
+        assert_eq!(signed[28..], hash[..]);
     }
 }

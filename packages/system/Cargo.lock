@@ -268,22 +268,8 @@ name = "auth-dyn-pkg"
 version = "0.29.0"
 dependencies = [
  "auth-dyn",
- "auth-dyn-plugin",
  "psibase-system-workspace-hack",
  "r-auth-dyn",
-]
-
-[[package]]
-name = "auth-dyn-plugin"
-version = "0.29.0"
-dependencies = [
- "auth-dyn",
- "psibase",
- "psibase-system-workspace-hack",
- "psio",
- "serde",
- "serde_json",
- "wit-bindgen-rt",
 ]
 
 [[package]]

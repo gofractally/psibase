@@ -29,7 +29,7 @@ fn config(max_bytes: u64) -> DatabaseConfig {
 fn block_id(num: u32) -> Checksum256 {
     let mut id = [0x5a; 32];
     id[..4].copy_from_slice(&num.to_be_bytes());
-    id
+    id.into()
 }
 
 /// One "block": a row of a mebibyte and the status row, stored as the

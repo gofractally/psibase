@@ -116,7 +116,7 @@ fn keyed_candidate(chain: &Chain, account: AccountNumber, key: &SigningKey) -> C
     // on the chain: the code the key type's checker account holds.)
     let claim = chain.key_claim(&public);
     let signature: Signature = key
-        .sign_prehash(&candidate_key_digest(account, &claim))
+        .sign_prehash(&candidate_key_digest(account, &claim)[..])
         .unwrap();
     // The verifiers only accept the low-S form.
     let proof = signature
@@ -690,7 +690,7 @@ fn the_network_is_the_set_in_force_and_the_pending_one(
     candidate(&chain, C);
     let keyed_seat = json!({
         "account": B.to_string(),
-        "keyVerifier": bytes(&claim.verifier),
+        "keyVerifier": bytes(&claim.verifier[..]),
         "keyId": key_id(&claim),
         "key": bytes(&claim.rawData),
     });
@@ -758,7 +758,7 @@ fn a_candidate_is_answered_whole(chain: psibase::Chain) -> Result<(), psibase::E
         json!({
             "account": B.to_string(),
             "endpoint": address(B),
-            "keyVerifier": bytes(&claim.verifier),
+            "keyVerifier": bytes(&claim.verifier[..]),
             "keyId": key_id(&claim),
             "key": bytes(&claim.rawData),
             "proven": true,
@@ -992,11 +992,11 @@ fn a_script_asks_in_text(chain: psibase::Chain) -> Result<(), psibase::Error> {
         text(KEYS, Some(B))["data"]["network"]["producers"],
         json!([
             {"account": A.to_string(), "keyVerifier": bytes(&[0; 32])},
-            {"account": B.to_string(), "keyVerifier": bytes(&claim.verifier)},
+            {"account": B.to_string(), "keyVerifier": bytes(&claim.verifier[..])},
         ])
     );
     assert_eq!(
-        text(&code_account(&claim.verifier), Some(B))["data"],
+        text(&code_account(&claim.verifier[..]), Some(B))["data"],
         json!({"codeAccount": verifier_for(&claim.rawData).unwrap().to_string()})
     );
 
@@ -1068,7 +1068,7 @@ fn the_trees_readers_ask_in_text(chain: psibase::Chain) -> Result<(), psibase::E
         text(KEYS, Some(B))["data"],
         json!({"network": {"producers": [
             {"account": A.to_string(), "keyVerifier": bytes(&[0; 32]), "key": []},
-            {"account": B.to_string(), "keyVerifier": bytes(&claim.verifier), "key": bytes(&claim.rawData)},
+            {"account": B.to_string(), "keyVerifier": bytes(&claim.verifier[..]), "key": bytes(&claim.rawData)},
         ]}})
     );
 
@@ -1112,7 +1112,7 @@ fn name_release(chain: &Chain, sender: AccountNumber, release: &Release) -> [u8;
         .get()
         .unwrap();
     chain.start_block();
-    id
+    id.into()
 }
 
 /// A release of `accounts`, each with one code file of `mark`ed code,
@@ -1547,10 +1547,10 @@ fn the_account_of_a_keys_code_is_the_records_at_the_time(
         answer(&chain, Some(STRANGER), &query)["candidate"].clone()
     };
     let registered = key_of_b();
-    assert_eq!(registered["keyVerifier"], bytes(&claim.verifier));
+    assert_eq!(registered["keyVerifier"], bytes(&claim.verifier[..]));
 
     assert_eq!(
-        account_of(&claim.verifier)["data"],
+        account_of(&claim.verifier[..])["data"],
         json!({"codeAccount": checker.to_string()})
     );
     assert_eq!(account_of(&[9; 32])["data"], json!({"codeAccount": null}));
@@ -1558,7 +1558,10 @@ fn the_account_of_a_keys_code_is_the_records_at_the_time(
         account_of(&claim.verifier[..31]),
         "the hash of code is 32 bytes",
     );
-    let query = format!("{{ codeAccount(hash: {}) }}", bytes_arg(&claim.verifier));
+    let query = format!(
+        "{{ codeAccount(hash: {}) }}",
+        bytes_arg(&claim.verifier[..])
+    );
     refused(ask(&chain, None, &query), SIGN_IN);
 
     // THE LISTING CHANGES AFTER THE REGISTRATION: the checker's account
@@ -1570,7 +1573,7 @@ fn the_account_of_a_keys_code_is_the_records_at_the_time(
     settle(&chain);
     settle(&chain);
     assert_eq!(
-        account_of(&claim.verifier)["data"],
+        account_of(&claim.verifier[..])["data"],
         json!({"codeAccount": null})
     );
     assert_eq!(key_of_b(), registered, "what is answered of the key");

@@ -1,14 +1,16 @@
 // HOME'S "SIGN OUT" ENDS THE ACCOUNT'S SESSION AT EVERY APP (host/sign-out.ts), walked on a node as a person does
 // it: one browser, two people one after the other. Headless, one window size (1280x800).
 //
-//   1. ONE signs up by passkey from Home (the bar's "Sign in", and "New here?" on the sign-in page).
+//   1. ONE signs up by passkey from Home: the bar's "Sign in", the provider's button on the sign-in page's first
+//      screen, the sign-up service's page, and the name chosen on the invitation's own page.
 //   2. ONE opens the wallet and Profile AT THEIR OWN ADDRESSES, in a tab, as a bookmark or a link from outside Home
 //      opens them (an app shown inside Home takes no session of its own; one opened at its own address does). WHICH
 //      HOSTS THEN HOLD A SESSION AS ONE is read from the browser's own cookies and written down: Home's, the
 //      wallet's and Profile's. Each is asked who it takes the browser for, and says ONE.
 //   3. ONE presses Home's "Sign out", in the account's menu. Home is nobody's, and the sign-in page asked nothing.
-//      WHAT IS IN TRANSIT AT THE VAULT'S HOST ENDS WITH IT (gofractally/psibase#3641; 3a and 3b, NOT RUN YET: written
-//      by reading). 3a, before the press: a note is left in transit at the vault's host, as the vault's frame in the
+//      WHAT IS IN TRANSIT AT THE VAULT'S HOST ENDS WITH IT (gofractally/psibase#3641; 3a and 3b: SEEN TO HOLD IN
+//      BOTH ENGINES, in Chromium and in Playwright's WebKit, each with the node's identity gate on: WHAT WAS SEEN,
+//      below). 3a, before the press: a note is left in transit at the vault's host, as the vault's frame in the
 //      sign-in page leaves one (which account was chosen for an app: no key), and the browser then holds the cookie
 //      of that slot. 3b, after it: the vault's host was asked to end its session; the cookie of the slot is gone
 //      long before its own two minutes are up, which only the node's answer to a request that carried it does (no
@@ -73,10 +75,33 @@
 // (WALK_BROWSER=webkit) is Playwright's WebKit, which is not Safari, with a software passkey
 // (Vault e2e/soft-passkey.mjs), because it has no passkey device to drive.
 //
-// THE CHAIN is any whose sign-up is open with a way that asks nothing of a person (the development sign-in). The one
-// this was written on: packages/local/XAdmin/ui/e2e/production-walk.mjs with OPEN_SIGNUP=1 HAND_OVER=1
-// KEEP_RUNNING=1, which leaves a node running that was started with no test flag. One invitation of its sign-up
-// service is used for each account made: two by the walk, one by the other walk.
+// THE CHAIN is any whose sign-up is open with a way that asks nothing of a person but a name: the first provider on
+// the sign-in page's first screen, and the first on the sign-up service's page, lead to an invitation's page. One
+// invitation of the sign-up service is used for each account made: two by the walk, one by the other walk.
+// ITS NODE'S IDENTITY GATE MUST REQUIRE A SESSION (x-http's `identity_gate`; packages/local/XHttp/src/XHttp.cpp,
+// `identityGate`): an app's own address, opened by a browser with no session there, is then answered with the way
+// to the sign-in page before any page is served, which is the road step 2 takes and step 4 judges. A test node has
+// the gate off unless an admin set it. With it off the wallet's own address serves its page to nobody, Profile's
+// has nothing to press that leads to sign-in, and step 2 fails (that was seen on one chain: step 2 failed where
+// the wallet's own address served its page to nobody; with the gate set on, every step ran).
+// IN WEBKIT THE CHAIN'S NAME DECIDES TOO. To WebKit every *.localhost host is a site of its own, and the sign-up's
+// last step, from the vault's window into Home, does not end there (Home ui/e2e/figures.mjs, its header): the
+// account is made, the window rests at the sign-in page's form, and step 1 fails. That was seen, on such a name.
+// On a name under one registered name the walk was seen to run to its end in WebKit.
+//
+// WHAT WAS SEEN, each time on a node whose identity gate requires a session and whose Home is not this tree's:
+//   - Chromium, on a name under .localhost: every step ok, 3a, 3b and all of 4 among them, and one RED: in 7b,
+//     with two accounts on the device, that Home's "Sign out" row is drawn past the window's lower edge. It was
+//     brought into view and pressed, and 7b held. With REFUSE: every step ok, no RED.
+//   - WebKit (Playwright's), on a name under one registered name: every step ok, 3a, 3b and all of 4 among them,
+//     and the same one RED, at the same row. On a name under .localhost: step 1 failed, as said above.
+//   - WebKit with REFUSE, on a name under one registered name: NOT RUN GREEN. R1 and R2 were ok; R3's first line
+//     failed (the app still noted for the sign-in pages); R3's three things of that host were ok, and no session
+//     was left. WHY, AS READ AND NOT SEEN: R3 reads the note the moment the refusing app's session cookie is gone,
+//     and in WebKit that cookie was gone at R2 already, so the note is read before the sign-in page has had its
+//     turn. The walk's route refused 2 requests there against 3 in Chromium. NOT SETTLED: why the planted refusal
+//     meets one request fewer in WebKit. So the walk with REFUSE says nothing either way of the product in WebKit.
+//   - NOT RUN: Safari itself; the iPhone simulator; Chromium on a name under one registered name.
 //
 //   PSIBASE_HOST=<host> PSIBASE_CA=<the CA's directory> [WALK_BROWSER=webkit] [APPS=tokens,profiles] [SHOTS=<dir>]
 //   [REFUSE=profiles] [PLAYWRIGHT_CORE=<a directory that holds node_modules/playwright-core>]
@@ -538,7 +563,7 @@ await step(`1. ${ONE} signs up by passkey from Home's "Sign in": in Home as ${ON
     await page.goto(`${HOME}/`);
     await press(page, page.getByText("Sign in", { exact: true }).first(), "Home, signed out");
     await page.waitForURL((u) => u.host === `supervisor.${root}`, { timeout: T });
-    await press(page, "#view-welcome:not([hidden]) #start-providers button >> nth=0", "the sign-in page, New here?");
+    await press(page, "#view-welcome:not([hidden]) #start-providers button >> nth=0", "the sign-in page's first screen, the provider's button");
     const home = await signUp(page, ONE);
     // (The invite's page, which says the account is made, is closed: the person goes on in the window that is Home.)
     if (home !== page) await page.close().catch(() => {});

@@ -195,8 +195,8 @@ mod tests {
                     db: SNAPSHOT_FOOTER_ID,
                     key: vec![0, 0, 0],
                     value: psio::to_pssz(&StateChecksum {
-                        serviceRoot: [1; 32],
-                        nativeRoot: [2; 32],
+                        serviceRoot: [1; 32].into(),
+                        nativeRoot: [2; 32].into(),
                         eventsRoots: None,
                         headDelta: None,
                     }),

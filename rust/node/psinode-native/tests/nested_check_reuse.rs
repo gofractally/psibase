@@ -990,7 +990,7 @@ fn a_grow_the_budget_cannot_pay(path: Path) {
             Ok::<_, psinode_native::Error>(rows.iter().any(|row| row.codeHash == *hash))
         };
         assert_eq!(
-            claim_memory::recall(&token, held)
+            claim_memory::recall(&token.into(), held)
                 .unwrap()
                 .map(|kept| kept.run),
             Some(large),
@@ -1148,7 +1148,7 @@ fn what_a_pre_check_remembers_of_a_run_is_what_a_run_at_a_block_leaves() {
             "{shape}"
         );
         assert_eq!(
-            claim_memory::recall(&token, held).unwrap(),
+            claim_memory::recall(&token.into(), held).unwrap(),
             Some(Remembered {
                 run: at_a_block,
                 called
@@ -1315,7 +1315,7 @@ fn the_relays_shape(path: Path) {
         assert!(without_units >= run.counted, "{without_units} of {run:?}");
         // What the pre-check left to be taken
         assert_eq!(
-            claim_memory::recall(&token, |_| Ok::<_, psinode_native::Error>(true)).unwrap(),
+            claim_memory::recall(&token.into(), |_| Ok::<_, psinode_native::Error>(true)).unwrap(),
             Some(Remembered {
                 run,
                 called: Some(vec![called]),
@@ -1455,7 +1455,7 @@ fn a_run_the_memory_dropped_is_run_again_where_it_is_checked() {
 
     // More runs than the memory holds, of pre-checks of other claims
     for n in 0..=(1u64 << 16) {
-        remember_claim_run(&no_runs_token(n), Run::default());
+        remember_claim_run(&no_runs_token(n).into(), Run::default());
     }
     for (trx, token) in [(&calls_nothing, direct_token), (&calling, calling_token)] {
         let [with, without] = pair.checks(trx, token);
@@ -1554,7 +1554,7 @@ struct TokenData {
     success: bool,
     mode: psibase::RunMode,
     action: Action,
-    context: [u8; 32],
+    context: psibase::Checksum256,
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -1611,7 +1611,7 @@ fn a_checker_that_calls_nothing_leaves_the_token_it_leaves_today() {
 
         // THE RULE
         let limits = psibase::sha256(&psio::to_pssz(&None::<Vec<u8>>));
-        let token_of = |action: Action, code_hash: [u8; 32]| {
+        let token_of = |action: Action, code_hash: psibase::Checksum256| {
             psibase::sha256(&psio::to_pssz(&TokenData {
                 success: true,
                 mode: psibase::RunMode::VERIFY,
@@ -1620,7 +1620,7 @@ fn a_checker_that_calls_nothing_leaves_the_token_it_leaves_today() {
             }))
         };
         let action = pair.with.verify_action(&pair.with.head(), &trx);
-        assert_eq!(hex(&token), hex(&token_of(action, direct.codeHash)));
+        assert_eq!(hex(&token), hex(&token_of(action, direct.codeHash)[..]));
 
         // ONE TOKEN'S BYTES
         let made_up = psibase::action_by_hash(
@@ -1630,7 +1630,7 @@ fn a_checker_that_calls_nothing_leaves_the_token_it_leaves_today() {
         );
         let (pinned, ended) = pair.with.run_verify(&pair.with.head(), made_up.clone());
         assert_eq!(ended, None);
-        assert_eq!(hex(&pinned), hex(&token_of(made_up, plain.codeHash)));
+        assert_eq!(hex(&pinned), hex(&token_of(made_up, plain.codeHash)[..]));
         assert_eq!(hex(&pinned), PINNED);
 
         // TAKEN AS BEFORE, the limit of open calls changed in between

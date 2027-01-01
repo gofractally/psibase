@@ -528,9 +528,9 @@ export class Supervisor implements AppInterface {
      * Every call of the legacy kind runs between `start-tx` and `finish-tx`, and what a plugin adds to the open
      * transaction meanwhile is signed as the signed-in person and pushed: a plugin that is merely asked to describe
      * an action could so send one of its own, with no press of the person's. WHILE THIS IS SET:
-     *   - of the transaction plugin only what a reader needs is reached, the token its queries are made with and a
-     *     query made with it (`call`); every other function of it (an action added, a signature, evidence, a
-     *     proposal, a hook on what is sent) is refused before the plugin is called;
+     *   - of the transaction plugin NOTHING is reached (`call`): every function of it (an action added, a signature,
+     *     evidence, a proposal, a hook on what is sent) is refused before the plugin is called. The token a reader's
+     *     queries are made with is the plugin `query-auth`'s, which is not that plugin, and is reached as ever;
      *   - NO TRANSACTION PASSES THE DOOR to the node (`checkOutgoing`), whoever built or signed it.
      * Both in the host's words (host/failure.ts `MAY_ONLY_READ`). What the bottom layer signs (`rolesSend`) and a
      * page's own call (`entry`) never set it. (`sign` is not closed: a reader's token is had by a signature.)
@@ -1000,9 +1000,10 @@ export class Supervisor implements AppInterface {
             }
         }
         // A CALL OF THIS FRAME'S OWN THAT ONLY ASKS (`ownReads`): THE OPEN TRANSACTION IS NOBODY'S TO CHANGE. Of the
-        // transaction plugin a reader reaches its token (`auth`) and a query made with it (`authorized`), and
-        // nothing else: whatever else it has, now or later, is refused here, before the plugin is called.
-        if (this.ownReads && service === "transact" && plugin === "plugin" && intf !== "auth" && intf !== "authorized") throw new Error(`host: ${MAY_ONLY_READ}`);
+        // transaction plugin such a call reaches NOTHING: whatever it has, now or later, is refused here, before the
+        // plugin is called. (The token a plugin's queries are made with is the plugin `query-auth`'s, which is not
+        // that plugin: it is reached as ever.)
+        if (this.ownReads && service === "transact" && plugin === "plugin") throw new Error(`host: ${MAY_ONLY_READ}`);
         // (IN A ROLE, `roleCapture`: an action a plugin adds is noted, as its own service's. It is still added, so that
         // the plugins go on as ever up to the signature, which is where it ends.)
         if (this.roleCapture && service === "transact" && method === "add-action-to-transaction") {

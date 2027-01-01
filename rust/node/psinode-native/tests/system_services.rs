@@ -2199,7 +2199,7 @@ fn a_sub_accounts_label_is_as_the_vectors_say() {
             ("codeChanged", Wrapper::pack().codeChanged(account("bob+2"))),
             (
                 "setCodeByHash",
-                SetCode::pack().setCodeByHash(account("bob+2"), [0x11; 32], 0, 1),
+                SetCode::pack().setCodeByHash(account("bob+2"), [0x11; 32].into(), 0, 1),
             ),
             (
                 "setActAs",
@@ -3522,23 +3522,23 @@ fn setcode_gives_an_account_stored_code_by_its_hash() {
     // no hash; a sender that is not the account and has no consent of it;
     // code that is not stored.
     no(
-        act(&mut chain, by_hash(bob, alice, [0u8; 32], 1, 1)),
+        act(&mut chain, by_hash(bob, alice, [0u8; 32].into(), 1, 1)),
         UNSUPPORTED,
     );
     no(
-        act(&mut chain, by_hash(bob, alice, [0u8; 32], 0, 3)),
+        act(&mut chain, by_hash(bob, alice, [0u8; 32].into(), 0, 3)),
         UNSUPPORTED,
     );
     no(
-        act(&mut chain, by_hash(bob, alice, [0u8; 32], 0, 1)),
+        act(&mut chain, by_hash(bob, alice, [0u8; 32].into(), 0, 1)),
         &empty_hash,
     );
     no(
-        act(&mut chain, by_hash(bob, alice, [0x77; 32], 0, 1)),
+        act(&mut chain, by_hash(bob, alice, [0x77; 32].into(), 0, 1)),
         CODE_NOT_AUTHORISED,
     );
     no(
-        act(&mut chain, by_hash(alice, alice, [0x77; 32], 0, 1)),
+        act(&mut chain, by_hash(alice, alice, [0x77; 32].into(), 0, 1)),
         &not_stored,
     );
     // THE VERSION IS THE ONE THE CODE IS STORED UNDER, EXACTLY: the code
@@ -4173,7 +4173,7 @@ fn check_auth_args(
 ) -> Vec<u8> {
     let claims = if more {
         vec![Claim {
-            verifier: [7u8; 32],
+            verifier: [7u8; 32].into(),
             rawData: vec![1, 2, 3].into(),
         }]
     } else {
@@ -9337,7 +9337,7 @@ fn setcode_its_rows_checks_and_texts() {
     );
     assert_eq!(
         code_of(&chain, "erin").map(|row| (row.flags, row.codeHash)),
-        Some((4, [0u8; 32]))
+        Some((4, psibase::Checksum256([0u8; 32])))
     );
     assert_eq!(
         sc(
@@ -9677,7 +9677,7 @@ fn the_node_stores_no_verify_code_under_version_2() {
             differing.push(what.to_string());
         }
     };
-    let unset = Some((VERIFY, [0u8; 32], 0));
+    let unset = Some((VERIFY, psibase::Checksum256([0u8; 32]), 0));
 
     // alice is flagged for verify mode and has no code
     hold(
@@ -9782,7 +9782,7 @@ fn the_node_stores_no_verify_code_under_version_2() {
     let named = sc(&mut chain, "alice", "setCode", remove("alice", 1));
     hold(
         &format!("no code, naming version 1: {named:?}"),
-        named == nothing && row_of(&chain, "alice") == Some((VERIFY, [0u8; 32], 1)),
+        named == nothing && row_of(&chain, "alice") == Some((VERIFY, [0u8; 32].into(), 1)),
     );
 
     // 6. on the chain whose default is 2, a flagged account's code that
@@ -10031,7 +10031,7 @@ fn producers_its_rows_checks_and_texts() {
     let key = move |service: &str| Claim {
         verifier: match service {
             "auth-any" => any_code,
-            "nobody" => [9; 32],
+            "nobody" => [9; 32].into(),
             other => panic!("{other}"),
         },
         rawData: vec![1, 2, 3],
@@ -11524,7 +11524,7 @@ fn a_seated_producer_does_not_stop_the_set_by_its_finality_key() {
             ProducersSaid::CandidateSet(
                 bob,
                 psio::pssz::BoundedString("x:1".into()),
-                yes_code(),
+                yes_code().into(),
                 key_id,
                 true,
                 false
@@ -11536,7 +11536,7 @@ fn a_seated_producer_does_not_stop_the_set_by_its_finality_key() {
     assert!(
         did.said.contains(&(
             None,
-            ProducersSaid::KeyTaken(bob, yes_code(), key_id, did.block)
+            ProducersSaid::KeyTaken(bob, yes_code().into(), key_id, did.block)
         )),
         "{:?}",
         did.said
@@ -12777,8 +12777,10 @@ fn a_first_block_names_two_producers_and_the_next_block_is_signed_under_them() {
 
     /// The key's signature of what a block's producer signs
     fn signature(key: &Key, data: &[u8]) -> Vec<u8> {
-        let signature: k256::ecdsa::Signature =
-            key.signing.sign_prehash(&psibase::sha256(data)).unwrap();
+        let signature: k256::ecdsa::Signature = key
+            .signing
+            .sign_prehash(&psibase::sha256(data)[..])
+            .unwrap();
         signature
             .normalize_s()
             .unwrap_or(signature)
@@ -16555,7 +16557,7 @@ fn entry_events(bc: &BlockContext) -> Vec<EntryEvent> {
             let mut bytes = vec![41u8];
             bytes.extend_from_slice(&said.0.value.to_le_bytes());
             bytes.push(said.1);
-            bytes.extend_from_slice(&said.2);
+            bytes.extend_from_slice(&said.2[..]);
             assert_eq!(event.data, bytes);
             Some(said)
         })
@@ -16658,7 +16660,8 @@ fn counted_from(before: u64, after: u64) -> psibase::StorageUsage {
 #[test]
 fn setcode_an_account_sets_changes_and_removes_its_code_entries() {
     let mut chain = Chain::new("setcode-entries");
-    let (h1, h2, h3, h4) = ([0x11u8; 32], [0x22u8; 32], [0x33u8; 32], [0x44u8; 32]);
+    let [h1, h2, h3, h4] =
+        [[0x11u8; 32], [0x22u8; 32], [0x33u8; 32], [0x44u8; 32]].map(psibase::Checksum256);
     let alice = account("alice");
     let site = psibase::SITE_KIND;
     assert_eq!(site, 1);
@@ -16716,7 +16719,7 @@ fn setcode_an_account_sets_changes_and_removes_its_code_entries() {
 
     // THE HASH OF ALL ZEROS REMOVES the entry of that kind: from the
     // middle, from the end, from the start
-    let zero = [0u8; 32];
+    let zero = psibase::Checksum256([0u8; 32]);
     let did = set_entry(&mut chain, "alice", "alice", 3, zero);
     assert_eq!(did.answer, Ok(Vec::new()));
     assert_eq!(
@@ -16765,8 +16768,8 @@ fn setcode_an_account_sets_changes_and_removes_its_code_entries() {
 #[test]
 fn setcode_a_write_that_leaves_the_entries_as_they_are_writes_nothing() {
     let mut chain = Chain::new("setcode-entries-same");
-    let (h1, h2) = ([0x11u8; 32], [0x22u8; 32]);
-    let zero = [0u8; 32];
+    let [h1, h2] = [[0x11u8; 32], [0x22u8; 32]].map(psibase::Checksum256);
+    let zero = psibase::Checksum256([0u8; 32]);
     let site = psibase::SITE_KIND;
     let did = set_entry(&mut chain, "alice", "alice", site, h1);
     assert_eq!(did.answer, Ok(Vec::new()));
@@ -16827,8 +16830,8 @@ fn setcode_a_write_that_leaves_the_entries_as_they_are_writes_nothing() {
 #[test]
 fn setcode_another_account_sets_no_entry_of_an_account() {
     let mut chain = Chain::new("setcode-entries-who");
-    let (h1, h2) = ([0x11u8; 32], [0x22u8; 32]);
-    let zero = [0u8; 32];
+    let [h1, h2] = [[0x11u8; 32], [0x22u8; 32]].map(psibase::Checksum256);
+    let zero = psibase::Checksum256([0u8; 32]);
     let site = psibase::SITE_KIND;
     let nothing: Result<Vec<u8>, String> = Ok(Vec::new());
     let no = |result: Result<Vec<u8>, String>, text: &str| refused_by("setcode", result, text);
@@ -16944,7 +16947,7 @@ fn setcode_another_account_sets_no_entry_of_an_account() {
 #[test]
 fn setcode_sets_no_entry_of_an_account_whose_primary_is_0() {
     let mut chain = Chain::new("setcode-entries-no-account");
-    let (h1, zero) = ([0x11u8; 32], [0u8; 32]);
+    let [h1, zero] = [[0x11u8; 32], [0u8; 32]].map(psibase::Checksum256);
     let site = psibase::SITE_KIND;
     assert_eq!(NO_ACCOUNTS.map(|name| account(name).value), [0, 1, 7, 255]);
     for name in NO_ACCOUNTS {
@@ -16979,7 +16982,7 @@ fn setcode_sets_no_entry_of_an_account_whose_primary_is_0() {
 #[test]
 fn setcode_takes_no_consent_for_an_account_whose_primary_is_0() {
     let mut chain = Chain::new("setcode-entries-consent-no-account");
-    let (h1, zero) = ([0x11u8; 32], [0u8; 32]);
+    let [h1, zero] = [[0x11u8; 32], [0u8; 32]].map(psibase::Checksum256);
     let site = psibase::SITE_KIND;
     for name in NO_ACCOUNTS {
         for sender in ["", name, "alice", "setcode"] {
@@ -17096,8 +17099,8 @@ fn entries_chain(name: &str, more: Vec<(&str, u64, Vec<u8>)>) -> Chain {
 #[test]
 fn setcode_a_consent_lets_exactly_that_one_write_of_an_entry_through() {
     let mut chain = entries_chain("setcode-entries-consent", Vec::new());
-    let (h1, h2, h3) = ([0x11u8; 32], [0x22u8; 32], [0x33u8; 32]);
-    let zero = [0u8; 32];
+    let [h1, h2, h3] = [[0x11u8; 32], [0x22u8; 32], [0x33u8; 32]].map(psibase::Checksum256);
+    let zero = psibase::Checksum256([0u8; 32]);
     let site = psibase::SITE_KIND;
     let alice = account("alice");
     let auth = |giver: &str, name: &str, kind: u8, hash: psibase::Checksum256| {
@@ -17399,7 +17402,7 @@ fn setcode_takes_a_services_write_of_an_entry_as_that_services_own() {
         "setcode-entries-nested",
         vec![(RELAY, 0, asks_the_same_of(RELAY, "setcode"))],
     );
-    let (h1, h2, h3) = ([0x11u8; 32], [0x22u8; 32], [0x33u8; 32]);
+    let [h1, h2, h3] = [[0x11u8; 32], [0x22u8; 32], [0x33u8; 32]].map(psibase::Checksum256);
     let site = psibase::SITE_KIND;
     let alice = account("alice");
     let auth = |giver: &str, name: &str, kind: u8, hash: psibase::Checksum256| {
@@ -17536,7 +17539,7 @@ fn setcode_writes_a_row_of_every_kind_and_no_entry_more() {
     let of = |kind: u8, rest: u8| -> psibase::Checksum256 {
         let mut hash = [rest; 32];
         hash[0] = kind;
-        hash
+        hash.into()
     };
     // the even kinds rising, then the odd ones falling
     let order: Vec<u8> = (1..=255u8)
@@ -17574,7 +17577,7 @@ fn setcode_writes_a_row_of_every_kind_and_no_entry_more() {
     }
     assert_eq!(entries_of(&chain, "alice"), Some(all(2)));
     // the full row is shortened and filled again as any other
-    let did = set_entry(&mut chain, "alice", "alice", 128, [0u8; 32]);
+    let did = set_entry(&mut chain, "alice", "alice", 128, [0u8; 32].into());
     assert_eq!(did.answer, Ok(Vec::new()));
     assert_eq!(did.usage, counted_from(255, 254));
     assert_eq!(stored(&chain), Some(9706 - 38));
@@ -17636,7 +17639,7 @@ fn setcode_builds_on_no_row_of_entries_that_is_not_in_canonical_form() {
         let row = chain.block().db.kv_get_raw(DbId::Native, key).unwrap();
         row.map(|row| row.to_vec())
     };
-    let (new, zero) = ([0x5au8; 32], [0u8; 32]);
+    let [new, zero] = [[0x5au8; 32], [0u8; 32]].map(psibase::Checksum256);
     let site = psibase::SITE_KIND;
     let mut built_on = 0;
     let mut refused_for = std::collections::BTreeMap::<String, usize>::new();
@@ -17822,7 +17825,7 @@ fn the_verify_services_accept_and_refuse_by_their_vectors() {
             chain.act(
                 DbMode::verify(),
                 psibase::make_verify(
-                    hash,
+                    &(*hash).into(),
                     &Claim {
                         verifier: named,
                         rawData: key,
@@ -18009,7 +18012,7 @@ fn checker(module: &[u8]) -> psibase::Checksum256 {
 fn number_as_hash(account: AccountNumber) -> psibase::Checksum256 {
     let mut hash = [0u8; 32];
     hash[..8].copy_from_slice(&account.value.to_le_bytes());
-    hash
+    hash.into()
 }
 
 /// A hash no code has that begins like `hash`: its first 8 bytes, and
@@ -18017,7 +18020,7 @@ fn number_as_hash(account: AccountNumber) -> psibase::Checksum256 {
 fn look_alike(hash: &psibase::Checksum256) -> psibase::Checksum256 {
     let mut like = [0u8; 32];
     like[..8].copy_from_slice(&hash[..8]);
-    like
+    like.into()
 }
 
 /// A transaction with a claim and a proof for each key, signed for the
@@ -18060,7 +18063,7 @@ fn signed_naming(
     let proofs = keys
         .iter()
         .map(|key| {
-            let signature: k256::ecdsa::Signature = key.signing.sign_prehash(&signed).unwrap();
+            let signature: k256::ecdsa::Signature = key.signing.sign_prehash(&signed[..]).unwrap();
             signature
                 .normalize_s()
                 .unwrap_or(signature)
@@ -18286,7 +18289,7 @@ fn auth_sig_stores_a_key_with_the_hash_of_its_checkers_code() {
             "getRecord",
             psio::to_pssz(&(account(USER),)),
         );
-        let (_, answer) = run_naming(chain, now, nonce, [0; 32], get, &[]);
+        let (_, answer) = run_naming(chain, now, nonce, [0; 32].into(), get, &[]);
         psio::from_pssz::<Option<AuthRecord>>(&answer.unwrap())
             .unwrap()
             .unwrap()
@@ -18768,7 +18771,7 @@ fn run_claiming(
     let signed = psibase::signed_hash(&head.blockId, &psibase::sha256(transaction.bytes()));
     let trx = Rc::new(SignedTransaction {
         transaction,
-        proofs: vec![Signs::P256(key).proof(&signed).into()],
+        proofs: vec![Signs::P256(key).proof(&signed[..]).into()],
         subjectiveData: None,
     });
     let checked = proofs_checked(&bc, &trx);
@@ -19038,7 +19041,14 @@ fn a_credential_is_active_only_by_a_claim_that_names_its_keys_checker() {
 
     // No claim: none is active
     assert_eq!(
-        run_naming(&mut chain, &mut now, &mut nonce, [0; 32], active(), &[]),
+        run_naming(
+            &mut chain,
+            &mut now,
+            &mut nonce,
+            [0; 32].into(),
+            active(),
+            &[]
+        ),
         (Ok(()), answer(None))
     );
     // The key's claim names the code its checker's account holds: active
@@ -21871,7 +21881,7 @@ fn sdk_conform_script(code: &[u8], round: u32) -> Vec<String> {
             Ok(bytes) => format!(
                 "big {n}: ok {} bytes, sha256 {}",
                 bytes.len(),
-                hex(&psibase::sha256(&bytes))
+                hex(&psibase::sha256(&bytes)[..])
             ),
             Err(error) => format!("big {n}: refused {error}"),
         };
@@ -22599,7 +22609,7 @@ fn a_proof_is_checked_against_the_block_the_transaction_names() {
         use k256::ecdsa::signature::hazmat::PrehashSigner;
         let mut trx = signed_by(&head.blockId, tapos(index), vec![act()], &[&key]);
         let id = psibase::sha256(trx.transaction.bytes());
-        let signature: k256::ecdsa::Signature = key.signing.sign_prehash(&id).unwrap();
+        let signature: k256::ecdsa::Signature = key.signing.sign_prehash(&id[..]).unwrap();
         trx.proofs = vec![signature
             .normalize_s()
             .unwrap_or(signature)
@@ -25566,7 +25576,7 @@ fn auth_multi_refuses_a_new_key_that_names_no_current_checker_of_its_type() {
         ),
         (
             "32 zero bytes, which name no code",
-            key_member([0; 32], &b.spki),
+            key_member([0; 32].into(), &b.spki),
         ),
         // (The service asks this one twice over: the library's test of a
         // current checker, and then the code row to hold, found by the
@@ -26722,7 +26732,7 @@ fn run_all_claims_traced(
     let signed = psibase::signed_hash(&head.blockId, &psibase::sha256(transaction.bytes()));
     let proofs = claimed
         .iter()
-        .map(|(_, key)| key.proof(&signed).into())
+        .map(|(_, key)| key.proof(&signed[..]).into())
         .collect();
     let trx = Rc::new(SignedTransaction {
         transaction,
@@ -27108,10 +27118,10 @@ fn the_library_asks_a_code_and_takes_only_true() {
             question.1.clone(),
         ))
     };
-    let mark: psibase::Checksum256 = std::array::from_fn(|i| 0xa0 + i as u8);
+    let mark = psibase::Checksum256(std::array::from_fn(|i| 0xa0 + i as u8));
     let marked = claim_names(mark);
     let places: Vec<usize> = (0..marked.len() - 31)
-        .filter(|at| marked[*at..*at + 32] == mark)
+        .filter(|at| marked[*at..*at + 32] == mark[..])
         .collect();
     assert_eq!(places.len(), 1);
     let named_itself = wat::parse_str(format!(
@@ -27268,7 +27278,7 @@ fn the_library_asks_a_code_and_takes_only_true() {
     // WHAT THE NODE REFUSES IS NO `false`: the service's run ends. (A hash
     // no code of the chain has.)
     refused(
-        accepts(&mut chain, [7; 32]),
+        accepts(&mut chain, [7; 32].into()),
         "the claim names code this chain does not hold",
     );
 

@@ -1240,7 +1240,7 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 }
 
 fn scan(args: ScanArgs) -> Result<serde_json::Value, anyhow::Error> {
-    let mut seen = std::collections::HashSet::<[u8; 32]>::new();
+    let mut seen = std::collections::HashSet::<psibase::Checksum256>::new();
     let mut repeated = 0u64;
     let mut listed = String::new();
     let needle: Vec<u8> = if args.run_id == 0 {

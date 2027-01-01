@@ -71,7 +71,7 @@ pub fn transaction(
 /// What the proof of a sign-in is over: the hash a key signs for a
 /// transaction that names no block. Not the transaction's id.
 pub fn proof_input(transaction: &Transaction) -> [u8; 32] {
-    psibase::signed_hash(&NO_BLOCK_ID, &psibase::sha256(&psio::to_pssz(transaction)))
+    psibase::signed_hash(&NO_BLOCK_ID, &psibase::sha256(&psio::to_pssz(transaction))).into()
 }
 
 #[cfg(test)]

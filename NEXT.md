@@ -119,7 +119,7 @@ hash" (H.2 to H.5). What a builder meets:
 - A record is read by a prepared query at `POST /pql` (`application/x-pql`): by the
   browser's host, by the terminal client and by the key service's two plugins (the http
   plugin has `post-pql`). Hashes travel as bytes there. The service's text door (`/graphql`)
-  still answers; it writes a hash as a list of 32 numbers (#3368): build nothing on that.
+  still answers; it writes a hash as its 64 hex digits, in capitals (#3610).
 - The key service's two plugins read ONE account's record and a recovery partner's two
   lists (the accounts it stands for, the accounts that wait on it), each list whole, page
   by page, or not at all. Added after the package set of this tip was built: a set built

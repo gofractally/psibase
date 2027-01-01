@@ -37,8 +37,12 @@
 //! LOCK. Held: `vault stop`, `vault lock`, `vault status` and `vault
 //! reset` say so, and none says that no process runs or that the vault is
 //! locked. Free: they say what they say of a home with no vault process,
-//! and the look leaves no file. Where the process answers, the lock is
-//! not looked at.
+//! and the look leaves no file. NOT TO BE LOOKED AT (the lock's file
+//! cannot be opened): the four say that in one sentence, with the failure
+//! as the system gave it, and none says that no process runs or that the
+//! vault is locked. Where the process answers, what psicl says does not
+//! follow the lock. And straight after a `vault stop` that said the
+//! process ended, the commands that follow say that no vault process runs.
 //!
 //! It needs `vault.wasm` beside the psicl that cargo built, or named by
 //! `PSICL_VAULT_WASM` (rust/psicl/dev-build.sh makes it).
@@ -126,6 +130,8 @@ impl Drop for Home {
         ] {
             let _ = std::fs::remove_file(self.0.join(name));
         }
+        // (One test puts a folder at the lock's name.)
+        let _ = std::fs::remove_dir(self.0.join("vault.process.lock"));
         let _ = std::fs::remove_dir(self.0.join("keys"));
         let _ = std::fs::remove_dir(&self.0);
     }
@@ -352,21 +358,22 @@ fn ended(psicl: &std::process::Output) -> (Option<i32>, String, String) {
 }
 
 /// What a vault process says that is not given its home's lock, whole.
-const NOT_GIVEN: &str = "psicl: another vault process of this home holds the home's lock (it runs, is starting, or is ending), so this one ends. Where nothing answers at the home's socket, that process has to be ended before a new one of this psicl can serve.\n";
+const NOT_GIVEN: &str = "psicl: the home's lock (`vault.process.lock`) is held by something else, so this vault process ends. It may be a vault process of this home that runs, is starting or is ending, or a psicl looking at the lock this moment. Run the command again; if it ends the same way, `psicl vault status` says what answers at the home's socket\n";
 
 /// A VAULT PROCESS THAT IS NOT GIVEN ITS HOME'S LOCK SAYS SO AND ENDS, here
 /// where the holder does not answer at the socket. This test holds the
-/// lock itself (it stands for a vault process that lives), and a plain
-/// file is at the socket's path, which answers no connect. The process
-/// that is started ends with status 0, says the one line on its standard
-/// error and touches nothing: the file at the socket's path is as it was,
-/// and no `vault.pid` is written. (It needs no module: it ends before it
+/// lock itself (it stands for whatever holds it), and a plain file is at
+/// the socket's path, which answers no connect. The process that is
+/// started ends with status 0, says the one line on its standard error
+/// and touches nothing: the file at the socket's path is as it was, and
+/// no `vault.pid` is written. (It needs no module: it ends before it
 /// loads one.)
 /// FAULTS CAUGHT: the line left out (a person who runs `psicl vault serve`
 /// in a terminal, as psicl's last words say to, is told nothing); the
-/// file at the socket's path removed though another holds the home; the
-/// lock not honoured (the process then serves: a failure after the
-/// wait's last moment, and the process is ended with the test).
+/// line in the words it had before these; the file at the socket's path
+/// removed though another holds the home; the lock not honoured (the
+/// process then serves: a failure after the wait's last moment, and the
+/// process is ended with the test).
 #[test]
 fn a_vault_process_that_is_not_given_its_homes_lock_says_so_and_ends() {
     let made = Home::made(PathBuf::from(format!(
@@ -546,15 +553,73 @@ fn where_the_homes_lock_is_free_and_nothing_answers_psicl_says_no_vault_process_
     );
 }
 
-/// AND WHERE THE VAULT PROCESS ANSWERS, ITS HOME'S LOCK IS NOT LOOKED AT.
-/// The real process holds the lock as long as it lives, and answers:
-/// `vault lock`, `vault status` and `vault stop` say of it what they say
-/// of a process that answers, whole.
+/// AND WHERE NOTHING ANSWERS AND THE HOME'S LOCK CANNOT BE LOOKED AT,
+/// psicl SAYS THAT, IN ONE SENTENCE, and says of no process that it is not
+/// there and of no key that it is locked. A FOLDER stands at the lock's
+/// name: the open of the lock's file fails there whoever runs the test,
+/// and nobody's rights are changed to play it. (A vault process that
+/// starts in such a home goes on with no lock, so one may live there.) A
+/// plain file is at the socket's path, which answers no connect. Each
+/// command compared whole:
+///
+/// - `vault stop`: status 1, the sentence;
+/// - `vault lock`: status 1, the sentence; "the vault is locked" is not
+///   printed;
+/// - `vault status`: status 0, the sentence on standard output;
+/// - `vault reset`: status 1, the sentence after its own words, and
+///   nothing is dropped: the `vault.lock` this test wrote is as it was.
+///
+/// The file at the socket's path is as it was.
+/// FAULTS CAUGHT: a lock that could not be looked at taken for one that
+/// is not held (the four say what they say of a home with no vault
+/// process, and the reset drops the password's file); `vault lock`
+/// printing that the vault is locked there; `vault status` failing there;
+/// a reset that drops the password's file there.
+#[test]
+fn where_the_homes_lock_cannot_be_looked_at_and_nothing_answers_psicl_says_it_is_not_known() {
+    let made = Home::made(PathBuf::from(format!(
+        "/tmp/psicl-vp-unlooked-{}",
+        std::process::id()
+    )));
+    let home = &made.0;
+    std::fs::create_dir(home.join("vault.process.lock")).unwrap();
+    for name in ["vault.sock", "vault.lock"] {
+        std::fs::write(home.join(name), "as it is").unwrap();
+    }
+    let as_it_is = |name: &str| std::fs::read_to_string(home.join(name)).ok();
+    let not_known = "the home's lock (`vault.process.lock`) could not be looked at (\"Is a directory (os error 21)\"), so whether a vault process holds a key open is not known\n";
+    assert_eq!(
+        (
+            vault_commands(home, ["stop", "lock", "status", "reset"]),
+            as_it_is("vault.sock"),
+            as_it_is("vault.lock")
+        ),
+        (
+            [
+                (Some(1), String::new(), format!("psicl: {not_known}")),
+                (Some(1), String::new(), format!("psicl: {not_known}")),
+                (Some(0), not_known.to_string(), String::new()),
+                (
+                    Some(1),
+                    String::new(),
+                    format!("psicl: nothing was dropped, and the vault's password is as it was: {not_known}")
+                ),
+            ],
+            Some("as it is".to_string()),
+            Some("as it is".to_string())
+        )
+    );
+}
+
+/// AND WHERE THE VAULT PROCESS ANSWERS, WHAT psicl SAYS DOES NOT FOLLOW
+/// ITS HOME'S LOCK. The real process holds the lock as long as it serves,
+/// and answers: `vault lock`, `vault status` and `vault stop` say of it
+/// what they say of a process that answers, whole.
 /// FAULT CAUGHT: the lock asked whether or not the connect was taken (a
 /// home whose vault process runs is said to be held, and the process is
 /// told nothing).
 #[test]
-fn where_the_vault_process_answers_its_homes_lock_is_not_looked_at() {
+fn where_the_vault_process_answers_what_psicl_says_does_not_follow_its_homes_lock() {
     let made = Home::made(PathBuf::from(format!(
         "/tmp/psicl-vp-reached-{}",
         std::process::id()
@@ -574,6 +639,52 @@ fn where_the_vault_process_answers_its_homes_lock_is_not_looked_at() {
             (
                 Some(0),
                 "the vault process ended: its keys are locked\n".to_string(),
+                String::new()
+            ),
+        ]
+    );
+}
+
+/// AND STRAIGHT AFTER A STOP OF WHICH psicl SAID THAT THE PROCESS ENDED,
+/// THE COMMANDS THAT FOLLOW FIND NO VAULT PROCESS. `vault stop` of the
+/// real process and, with nothing between, `vault status`, `vault lock`
+/// and a second `vault stop`, each compared whole: none of them says that
+/// the home's lock is held. The process lets the lock go before it
+/// answers the stop.
+///
+/// THIS IS THE ROAD A PERSON WALKS, AND THE ORDER ALONE DOES NOT FAIL IT
+/// FOR CERTAIN: a process that answers first and lets the lock go an
+/// instant later is mostly gone by the time the next psicl looks. The
+/// order itself is held by a unit test of the process's own code
+/// (`src/vaultd.rs`), with a lock whose letting go that test holds back.
+/// FAULT CAUGHT: the stop answered first and the lock let go a while
+/// after it (`vault status` says that the lock is held, and `vault lock`
+/// and the second `vault stop` fail with the same).
+#[test]
+fn straight_after_a_vault_stop_that_ended_the_process_psicl_finds_no_vault_process() {
+    let made = Home::made(PathBuf::from(format!(
+        "/tmp/psicl-vp-stopped-{}",
+        std::process::id()
+    )));
+    let home = made.0.clone();
+    let _served = Served::started(made, None);
+    assert_eq!(
+        vault_commands(&home, ["stop", "status", "lock", "stop"]),
+        [
+            (
+                Some(0),
+                "the vault process ended: its keys are locked\n".to_string(),
+                String::new()
+            ),
+            (
+                Some(0),
+                "no vault process runs (one starts locked when a key is needed)\n".to_string(),
+                String::new()
+            ),
+            (Some(0), "the vault is locked\n".to_string(), String::new()),
+            (
+                Some(0),
+                "no vault process runs\n".to_string(),
                 String::new()
             ),
         ]
@@ -779,8 +890,8 @@ fn the_vault_process_refuses_a_program_that_is_not_psicl_and_answers_psicl() {
     // (The process is waited for by its `vault.pid`, not by a connection: this program connects EXACTLY ONCE.)
     let _served = Served::started(made, Some(&log));
 
-    // ONE VAULT PROCESS A HOME: the process holds its home's lock (`vault.process.lock`) as long as it lives,
-    // so this program, which asks for that lock without waiting, is not given it.
+    // ONE VAULT PROCESS A HOME: the process holds its home's lock (`vault.process.lock`) as long as
+    // it serves, so this program, which asks for that lock without waiting, is not given it.
     // FAULT CAUGHT (planted, seen to fail here, taken out): the lock given back once the start is over.
     let lock = std::fs::OpenOptions::new()
         .write(true)

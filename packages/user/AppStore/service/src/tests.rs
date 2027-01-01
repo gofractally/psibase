@@ -58,7 +58,7 @@ fn store(chain: &Chain, who: AccountNumber, bytes: &[u8]) -> Cid {
         ipfs::Wrapper::push_from(chain, who)
             .putChunks(
                 vec![ipfs::ChunkIn {
-                    hash: *hash,
+                    hash: (*hash).into(),
                     data: data.to_vec(),
                 }],
                 core::REPLICATED,
@@ -70,7 +70,11 @@ fn store(chain: &Chain, who: AccountNumber, bytes: &[u8]) -> Cid {
     let (cid, nodes) = core::build_tree(&chunks);
     for node in nodes {
         ipfs::Wrapper::push_from(chain, who)
-            .mkNode(node.digest, node.depth, node.children)
+            .mkNode(
+                node.digest.into(),
+                node.depth,
+                node.children.into_iter().map(Into::into).collect(),
+            )
             .get()
             .unwrap();
     }

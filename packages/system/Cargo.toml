@@ -4,7 +4,6 @@ members = [
     "AuthDyn",
     "AuthDyn/service",
     "AuthDyn/query-service",
-    "AuthDyn/plugin",
     "Credentials",
     "Credentials/service",
     "Credentials/plugin",

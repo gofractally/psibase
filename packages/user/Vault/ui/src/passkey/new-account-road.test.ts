@@ -19,7 +19,7 @@
 import { bytesToHex, randomBytes } from "@noble/hashes/utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { type Jar, fakeIndexedDBOver, fakeJar } from "../browser.testkit";
+import { type Jar, RAISED_FIRST, fakeIndexedDBOver, fakeJar } from "../browser.testkit";
 import type { VaultRecord } from "../store";
 import { HOST_CHECKERS, packCheckers } from "./new-form.testkit";
 import { exportedSecretKey } from "./secret-key";
@@ -321,7 +321,9 @@ describe("a NEW account (`new=1`), and nothing of the name in this browser", () 
     });
 
     it("THE MAKING FAILS (alice is signed out of this browser while the device's sheet is up): no address carries a handle, nothing is held, and the tab goes back once with the failure mark and the making's own words", { timeout: 60_000 }, async () => {
-        whileAsked = () => jar.rewrite(EPOCH, "2");
+        // (What a sign-out leaves where she had no epoch: an odd number, one above the clock's. ../enter/epoch.ts
+        // `raiseEpoch`.)
+        whileAsked = () => jar.rewrite(EPOCH, String(RAISED_FIRST));
         await visit(true);
         // (`prompts`: the device WAS asked. This is the making's end, not the look before it.)
         expect({ left: left(), prompts, holds: holds() }).toEqual({

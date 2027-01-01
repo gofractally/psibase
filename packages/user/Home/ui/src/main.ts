@@ -55,8 +55,9 @@ import { type AskedFrom, type Carried, accountControl, knownWho, welcomeShown, a
 import { askWaits } from "./ask-waits";
 import { type Goes, type Known, blockAsker, carrying as carryingFor, whatGoes } from "./what-goes";
 import { type Entered, type Relay, proposedWords,  roleWordFor, sendHold, roleLeftWords, confirmDown, saysUnread, cantConfirmWords, readThrough, askTillAnswered, oneAnswer, rolesAsked, rolesDrawn, ROLES_AGAIN, ROLE_KEY, stackOnStart, stackFor, notEnteredWords, type RoleNote, roleNoteOf, roleNoteAfter, sendAfterConfirm, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, roleRowLabel, rowsListed, MORE_WORDS, enteredFrom, mustApprove, approvalOf, keysAfterApproval, relayAnswerAsked, type ApprovalSheet } from "./roles-core";
-import { type Action, type Role, type Standing, connectRoles, connectRolesSend, makeAccountWays, makeWaysAsker, menuOffers, roles, tellRole } from "./roles-hooks";
+import { type Action, type Role, type Standing, connectAuths, connectRoles, connectRolesSend, makeAccountWays, makeWaysAsker, menuOffers, roles, tellRole } from "./roles-hooks";
 import { accountWayRows } from "./account-ways";
+import { ownPicture, ownProfile } from "./own-picture";
 import { ACCOUNT_ROW, KIND_ROOTS, KeyRowsChanged, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, pressedRow, startCarrier } from "./carry";
 import { PROFILE_APP, dockMayAsk, mayAskApps, throughHome } from "./asks";
 // (What the dock shows of another app's state, and what it does there: asked of the one hooks module, whichever the build has.)
@@ -684,6 +685,8 @@ const tell = (app: string, message: object) => frames.get(app)?.contentWindow?.p
 let carry: Carrier | undefined;
 // (The hooks of roles ask the registry's own client plugin, as its view, through the one supervisor: the dock's hooks.)
 connectRoles((of) => hooks.rolesOf(of), () => knownWho(answered, who));
+// (And whom an account's signing is done by, of the accounts app's own client plugin, the same way.)
+connectAuths((accounts) => hooks.authServices(accounts));
 connectRolesSend((action, payload) => (carry && who ? carry.roles(action, who, payload) : Promise.reject(new Error("no supervisor yet"))));
 
 // ---------------------------------------------------------------------
@@ -1235,6 +1238,32 @@ const mark = (name: string, label: string, cls = "mark") => {
 
 /** An account's name as the dock says it, everywhere it says one: the mark in front, whole. ONE FUNCTION. */
 const acct = (name: string) => el("span", { class: "acct" }, `@${name}`);
+
+/**
+ * THE SIGNED-IN PERSON'S OWN PICTURE AND DISPLAY NAME (own-picture.ts): what Profiles' plugin answers the dock of the
+ * account that is signed in, and of no other. Drawn in the bar's button (`fillTop`) and at the head of the account's
+ * panel (`mePanel`); every other account's mark (a crumb, a row of "Switch account") is its letter, as it was.
+ */
+const myPicture = ownPicture(el, location.origin);
+/** The signed-in person's mark: their picture where their profile names one, else their letter. */
+const myMark = (person: string, cls: string) => myPicture.mark(person, cls, () => mark(person, person, cls));
+/** The way to let go of the watch of the signed-in account's own profile, while it is open. */
+let myProfileWatch: (() => void) | undefined;
+/**
+ * THE SIGNED-IN ACCOUNT'S OWN PROFILE IS WATCHED from when the dock has its supervisor for the account (`start`), and
+ * let go of when the account changes (`stopWatches`). For nobody there is no watch and nothing is asked
+ * (own-picture.ts `ownProfile`). An answer that changes what is drawn has the bar and the open panel drawn again.
+ * Nothing is asked a second time and nothing runs on a clock: the plugin answers again by itself.
+ */
+const watchMyProfile = () => {
+    const as = who;
+    myProfileWatch?.();
+    myProfileWatch = ownProfile(hooks, as)?.((now) => {
+        if (who !== as || !as || !myPicture.heard(as, now)) return;
+        drawTop();
+        drawPanels();
+    });
+};
 
 // ---------------------------------------------------------------------
 // SETTINGS: a full frame of the dock's own on the stage (settings.ts; the rules: settings-core.ts). Never in the
@@ -2094,8 +2123,8 @@ const addRow = mountAddField(
     {
         // (A name the list can hold, and that the chain's rule lets an account have: nothing is asked about another.)
         isAccount: (text) => isApp(text) && mayBeAccount(text, accountNumber),
-        // WHERE THE ACCOUNT STANDS, the dock's own question of the chain through its own host (roles-hooks.ts
-        // `standingOf`). ONE ASKING FOR A PRESS: where the chain cannot be asked the line says so, and the person's
+        // WHERE THE ACCOUNT STANDS, the dock's own question of the chain (roles-hooks.ts `standingOf`: the accounts
+        // app's plugin, then the owners' service through the dock's own host). ONE ASKING FOR A PRESS: where the chain cannot be asked the line says so, and the person's
         // next press is the "again"; no clock is set for it. A press joins an asking about the same account that is
         // still in the air (`standingFlights`: the same question, still open); A KEPT ANSWER IS NEVER USED IN ITS
         // PLACE. What is answered is kept where `show` keeps it (`standings`), and WHAT WAITS FOR THAT ACCOUNT'S
@@ -2771,9 +2800,9 @@ const fillTop = () => {
     me.title = said || `Signed in as ${who}`;
     me.replaceChildren(
         ...(said ? [el("span", { class: "dot notice", "aria-hidden": "true" })] : []),
-        mark(who, who, "avatar"),
+        myMark(who, "avatar"),
         el("span", { class: "who" }, acct(who), ...(off ? [el("small", { class: "off", id: "me-off" }, off)] : [])),
-        el("span", { class: "ava" }, mark(who, who, "avatar")),
+        el("span", { class: "ava" }, myMark(who, "avatar")),
         el("span", { class: "caret", "aria-hidden": "true" }, "▾"),
     );
 };
@@ -3672,7 +3701,8 @@ const mePanel = (): (Node | string)[] => {
     const off = networkWords(link.down);
     return [
         ...(off ? [el("p", { class: "said", id: "panel-off", role: "status" }, off)] : []),
-        el("div", { class: "item", id: "me-who" }, mark(who, who, "avatar big"), el("div", {}, el("b", {}, acct(who)), el("small", {}, "Signed in, for every app here"))),
+        // (Who is signed in: their picture and the name they show, where their profile has them. own-picture.ts `head`.)
+        myPicture.head(who, myMark(who, "avatar big"), acct(who)),
         el("div", { class: "rule" }),
         ...(rest.length ? [el("div", { class: "head" }, el("span", {}, "Switch account"))] : []),
         ...rest.map((name) => el("button", { class: "item", type: "button", "data-switch": name }, mark(name, name, "avatar"), acct(name))),
@@ -5597,8 +5627,10 @@ const fromOutside = (id: number, data: unknown) => {
 
 /** Nothing of another app's state is watched any longer (the account changes), and whoever waited for some of it is answered that it was not said. */
 const stopWatches = () => {
-    for (const stop of [listWatch, featuredWatch, changedWatch, ...membersHeard.values()]) stop?.();
-    listWatch = featuredWatch = changedWatch = undefined;
+    for (const stop of [listWatch, featuredWatch, changedWatch, myProfileWatch, ...membersHeard.values()]) stop?.();
+    listWatch = featuredWatch = changedWatch = myProfileWatch = undefined;
+    // (The picture and the name held were the account before's.)
+    myPicture.forget();
     listAgain = featuredAgain = undefined;
     storeCant = undefined;
     membersHeard.clear();
@@ -5758,9 +5790,9 @@ const start = (account_: string | null) => {
         parted: () => apart !== undefined,
         // THE DOCK'S OWN QUESTIONS go to any app the store lists (the store itself), to the
         // dock's own plugin, to an auth service on the stack in use (listened to for a change of members,
-        // `hearMembers`), and to four of the network's own, listed or not. WHICH, AND WHY EACH, is asks.ts
+        // `hearMembers`), and to five of the network's own, listed or not. WHICH, AND WHY EACH, is asks.ts
         // `dockMayAsk`: the rule is there, with its test; here it is handed what this page knows of the app.
-        // (The Hosts registry among the four was found on a live chain, where Hosts was installed and not listed:
+        // (The Hosts registry among the five was found on a live chain, where Hosts was installed and not listed:
         // the question about a host is put only after the registry is read, `askHost`.)
         asks: (app) => apart === undefined && dockMayAsk(app, { listed: isListed(app), dock: app === DOCK_APP, onStack: rolePath.length > 0 && roleAuth.includes(app) }),
         device: onDevice,
@@ -5771,6 +5803,8 @@ const start = (account_: string | null) => {
     // THE DOCK'S HOOKS ask through this one supervisor. (What a plugin tells of by itself - a listing changed, an
     // account named another node - comes with what is watched: hooks-live.ts.)
     hooks.connect(carry);
+    // (What the account shows of itself in Profile: watched from here on, for the bar's button and the panel's head.)
+    watchMyProfile();
     // (A stack kept from before this page was loaded: the frame is told it, and confirms it or it is left.)
     if (rolePath.length) {
         const as = who;

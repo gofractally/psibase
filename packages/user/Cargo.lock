@@ -40,6 +40,7 @@ dependencies = [
  "psibase",
  "psibase_client_plugin",
  "psio",
+ "psio-pql-macros",
  "serde_json",
  "wasmparser",
 ]

@@ -56,12 +56,12 @@ fn memo(text: &str) -> Memo {
 /// The id a test gives chain `n`, and the id of the channel chain `on`
 /// holds for chain `of` (variant 0: the one its producers endorse).
 fn id(n: usize) -> Checksum256 {
-    [n as u8 + 1; 32]
+    [n as u8 + 1; 32].into()
 }
 fn ch(on: usize, of: usize, variant: u8) -> Checksum256 {
     let mut channel = [0u8; 32];
     channel[..4].copy_from_slice(&[0xc0, on as u8, of as u8, variant]);
-    channel
+    channel.into()
 }
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -264,7 +264,7 @@ impl Net {
     fn locked(&self, on: usize, token: u32, of: usize) -> u64 {
         let data = self.query(
             on,
-            &format!(r#"vault(token: {token}, chain: "{}")"#, hex(&id(of))),
+            &format!(r#"vault(token: {token}, chain: "{}")"#, hex(&id(of)[..])),
         );
         data["vault"].as_str().unwrap().parse().unwrap()
     }
@@ -273,7 +273,7 @@ impl Net {
             on,
             &format!(
                 r#"wrapped(homeChain: "{}", homeToken: {token})"#,
-                hex(&id(home))
+                hex(&id(home)[..])
             ),
         );
         data["wrapped"].as_u64().map(|token| token as u32)
@@ -308,7 +308,10 @@ impl Net {
     fn body(&self, from: usize, to: usize, seq: u64) -> Vec<u8> {
         let data = self.query(
             from,
-            &format!(r#"relayBody(toChain: "{}", seq: "{seq}")"#, hex(&id(to))),
+            &format!(
+                r#"relayBody(toChain: "{}", seq: "{seq}")"#,
+                hex(&id(to)[..])
+            ),
         );
         unhex(
             data["relayBody"]
@@ -638,7 +641,7 @@ fn lock_of(
 ) -> Lock {
     Lock {
         token: TokenRef {
-            home: id(home),
+            home: id(home).into(),
             token,
         },
         precision: 2,
@@ -680,7 +683,7 @@ fn return_body(
 ) -> Vec<u8> {
     payload::pack(&BridgePayload::Return(Return {
         token: TokenRef {
-            home: id(home),
+            home: id(home).into(),
             token,
         },
         amount,
@@ -695,7 +698,7 @@ fn return_body(
 fn notice_body(seq: u64, body_hash: Checksum256) -> Vec<u8> {
     payload::pack_voided(&payload::Voided {
         seq,
-        bodyHash: body_hash,
+        bodyHash: body_hash.into(),
     })
 }
 
@@ -763,7 +766,7 @@ fn there_and_back_with_the_body_from_the_sent_event(
     assert_eq!(body, lock_body(A, t, 1000, bob(), alice()));
     // (The digest is SHA-256 and no other: of a known input.)
     assert_eq!(
-        hex(&sha256(b"abc")),
+        hex(&sha256(b"abc")[..]),
         "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     );
 
@@ -1269,7 +1272,7 @@ fn a_lock_not_received_in_time_is_voided_and_refunded_from_the_vault_once(
     // notice records nothing.
     for other in [
         self::notice_body(1, record.bodyHash),
-        self::notice_body(0, [7; 32]),
+        self::notice_body(0, [7; 32].into()),
     ] {
         assert_eq!(net.receive(A, on_a, &n, &other), no(reason::NOT_THE_BODY));
     }
@@ -1598,12 +1601,171 @@ fn the_notices_bytes_are_relays_own(_chain: psibase::Chain) -> Result<(), psibas
         assert_eq!(
             hex(&relay::Voided {
                 seq,
-                bodyHash: hash
+                bodyHash: hash.into()
             }
             .body()),
             hex(&ours),
             "relay's bytes (left) are not the bridge's (right)"
         );
     }
+    Ok(())
+}
+
+// ---- the two lists, by pages ----
+
+/// One field of the bridge's queries, as it is answered on the bridge's
+/// own host to the account whose session this is (`Chain::login`); "":
+/// to nobody. The whole reply, with its refusal where it has one.
+fn asked_with(chain: &Chain, session: &str, body: &str) -> serde_json::Value {
+    chain
+        .graphql_auth(BRIDGE, &format!("query {{ {body} }}"), session)
+        .unwrap()
+}
+
+/// The two paged queries as the real query service answers them. NO ROW
+/// OF `deposits` WITH `wrapped: true` IS HELD HERE: `deposits` is asked
+/// on chain A, where what is held is of A's own tokens; the wrapped
+/// tokens are held on B, which is a fork, and no case signs in on one.
+#[psibase::test_case(packages("Tokens", "BridgeTest", "Bridge"))]
+fn what_is_held_and_the_wrapped_tokens_are_answered_by_pages(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let mut net = Net::new(chain, 2, true)?;
+    // THREE TOKENS OF A go to bob on B, where each arrives as a wrapped
+    // token. Of the first and of the third bob sends a part home: that
+    // is held for alice on A. Of the second nothing is held for her.
+    let home = [net.home_token(A), net.home_token(A), net.home_token(A)];
+    let mut wrapped = Vec::new();
+    for (&token, back) in home.iter().zip([100u64, 0, 300]) {
+        let seq = net
+            .deposit_and_send(A, alice(), token, 1000, B, bob())
+            .unwrap();
+        assert_eq!(net.carry(A, seq, B), Ok(true));
+        let here = net.wrapped(B, A, token).unwrap();
+        if back > 0 {
+            let seq = net.send(B, bob(), here, back, A, alice()).unwrap();
+            assert_eq!(net.carry(B, seq, A), Ok(true));
+        }
+        wrapped.push(here);
+    }
+    net.check();
+    assert_eq!(
+        (
+            net.in_deposit(A, alice(), home[0]),
+            net.in_deposit(A, alice(), home[1]),
+            net.in_deposit(A, alice(), home[2])
+        ),
+        (100, 0, 300)
+    );
+    // (Each list is in the order of the tokens' numbers, and tokens are
+    // numbered in the order they are made.)
+    assert!(home[0] < home[1] && home[1] < home[2], "{home:?}");
+    assert!(
+        wrapped[0] < wrapped[1] && wrapped[1] < wrapped[2],
+        "{wrapped:?}"
+    );
+
+    // WHAT IS HELD FOR ALICE ON A (`deposits`), asked by alice on the
+    // bridge's own host.
+    let a = &net.chains[A];
+    let hers = a.login(alice(), BRIDGE).unwrap();
+    let his = a.login(bob(), BRIDGE).unwrap();
+    let page = |args: &str| {
+        let reply = asked_with(
+            a,
+            &hers,
+            &format!(
+                r#"deposits(user: "alice"{args}) {{ rows {{ token amount wrapped }} hasNextPage endCursor }}"#
+            ),
+        );
+        assert!(reply.get("errors").is_none(), "{args}: {reply}");
+        reply["data"]["deposits"].clone()
+    };
+    let row = |token: u32, amount: &str| serde_json::json!({ "token": token, "amount": amount, "wrapped": false });
+    // No `first`: all of it, and no next page. The token with nothing
+    // is no row.
+    assert_eq!(
+        page(""),
+        serde_json::json!({
+            "rows": [row(home[0], "100"), row(home[2], "300")],
+            "hasNextPage": false,
+            "endCursor": home[2]
+        })
+    );
+    // `first: 1`: the first row, and there is a next page. THE CURSOR IS
+    // A NUMBER, that of the last token the page settled: here the token
+    // with nothing, which is no row's.
+    let first = page(", first: 1");
+    assert_eq!(
+        first,
+        serde_json::json!({
+            "rows": [row(home[0], "100")],
+            "hasNextPage": true,
+            "endCursor": home[1]
+        })
+    );
+    assert!(first["endCursor"].is_u64(), "{first}");
+    // The next page is asked `after` that cursor, and is read from the
+    // token after it: the third token's row, and the list ends.
+    let last = serde_json::json!({
+        "rows": [row(home[2], "300")],
+        "hasNextPage": false,
+        "endCursor": home[2]
+    });
+    assert_eq!(page(&format!(", first: 1, after: {}", home[1])), last);
+    // After the first row's own token: that row is not given again.
+    assert_eq!(page(&format!(", first: 1, after: {}", home[0])), last);
+    // `first: 0` is read as 1.
+    assert_eq!(page(", first: 0"), first);
+    // After the last token: no row, no next page, and no cursor.
+    assert_eq!(
+        page(&format!(", after: {}", home[2])),
+        serde_json::json!({ "rows": [], "hasNextPage": false, "endCursor": null })
+    );
+
+    // THE ACCOUNT CHECK: what is held for alice is answered to alice.
+    // Bob, signed in on the same host, is refused; so is nobody.
+    for (who, session) in [("bob", his.as_str()), ("nobody", "")] {
+        let reply = asked_with(a, session, r#"deposits(user: "alice") { rows { token } }"#);
+        assert_eq!(
+            reply["errors"][0]["message"].as_str(),
+            Some("permission denied: these are alice's own, answered to alice on the bridge's own host"),
+            "{who}: {reply}"
+        );
+    }
+
+    // THE WRAPPED TOKENS ON B (`wrappedTokens`), as anybody reads them:
+    // each with where it comes from, in the order of their numbers.
+    let from_a = hex(&id(A)[..]);
+    let comes_from = |i: usize| serde_json::json!({ "token": wrapped[i], "homeChain": from_a, "homeToken": home[i] });
+    assert_eq!(
+        net.query(B, "wrappedTokens { token homeChain homeToken }")["wrappedTokens"],
+        serde_json::json!([comes_from(0), comes_from(1), comes_from(2)])
+    );
+    let tokens = |args: &str| -> Vec<u32> {
+        net.query(B, &format!("wrappedTokens{args} {{ token }}"))["wrappedTokens"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["token"].as_u64().unwrap() as u32)
+            .collect()
+    };
+    // `first` of them at most; `after` a token, those after it.
+    assert_eq!(tokens("(first: 2)"), wrapped[..2].to_vec());
+    assert_eq!(
+        tokens(&format!("(first: 2, after: {})", wrapped[0])),
+        wrapped[1..].to_vec()
+    );
+    // Fewer rows than were asked for: the end of the list.
+    assert_eq!(
+        tokens(&format!("(first: 2, after: {})", wrapped[1])),
+        vec![wrapped[2]]
+    );
+    assert_eq!(
+        tokens(&format!("(after: {})", wrapped[2])),
+        Vec::<u32>::new()
+    );
+    // `first: 0` is read as 1.
+    assert_eq!(tokens("(first: 0)"), vec![wrapped[0]]);
     Ok(())
 }

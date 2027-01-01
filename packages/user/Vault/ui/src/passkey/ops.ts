@@ -20,7 +20,7 @@ import { KEPT_CHANGED, KEY_REQUEST, KeptMeanwhile, NotAKey, dropBroughtKey, keep
 import { idOf, openWith } from "../session";
 import { noteEntered } from "../enter/again";
 import { noteChosen } from "../enter/chosen";
-import { epochs, presentEpoch, raiseEpoch } from "../enter/epoch";
+import { epochs, madeWhereNone, presentEpoch, raiseEpoch } from "../enter/epoch";
 import { digestOf, encodeStatement, statedBytes, transitOf } from "../enter/statement";
 import {
     CARRIED_KEY,
@@ -196,8 +196,8 @@ export interface UnlockBegun extends Begun {
 /**
  * WHETHER THE ACCOUNT WAS SIGNED OUT OF THIS BROWSER SINCE THE UNLOCK BEGAN, as far as its epoch says: the epoch is
  * not the one read then. (One that was there and cannot be read now counts as moved: missing is behind, as for a kept
- * key. One that was not there and is 1 now did not move: a reader made it so meanwhile, `presentEpoch`, and a raise
- * from none makes it 2.)
+ * key. One that was not there and is EVEN now did not move: it was begun meanwhile, `presentEpoch`, and no raise
+ * came since, for a raise leaves an odd one whatever it found. enter/epoch.ts `madeWhereNone`.)
  *
  * ASKED right before the vault is opened or made and right after (`openVaultWith`), and before the account's signing
  * key is kept and right after (`keepActiveKey`). NOTHING IS ATOMIC ACROSS A COOKIE AND A DATABASE: the ask after a
@@ -208,7 +208,7 @@ export interface UnlockBegun extends Begun {
  */
 const signedOutSince = (account: string, begun: UnlockBegun): boolean => {
     const now = epochs()[account];
-    return now !== begun.epoch && !(begun.epoch === undefined && now === 1);
+    return now !== begun.epoch && !(begun.epoch === undefined && madeWhereNone(now));
 };
 
 /**
@@ -250,8 +250,8 @@ const givesUpSignedOut = async (account: string): Promise<never> => {
  * epoch read before its keep; a carried key's: the epoch it was kept at in the vault's own storage). WHAT THE KEY
  * STORE DOES WITH IT AT A REQUEST TO SIGN DEPENDS ON WHOSE STORAGE THIS IS (keystore.ts `ks/sign`, `signWithKept`):
  * - IN A FRAME WHOSE STORAGE IS KEPT APART the key store is handed the accounts' epochs with the request and asks
- *   the record's stamp of them: where the account's epoch was raised past the stamp or cannot be read, the record
- *   is deleted and nothing is signed with it.
+ *   the record's stamp of them: where the account's epoch is not the stamp's very number, above it or under it, or
+ *   cannot be read, the record is deleted and nothing is signed with it.
  * - IN THE VAULT'S OWN STORAGE (a frame that shares it) no stamp is asked at a request to sign: THE RECORD SIGNS BY
  *   ITS PUBLIC KEY UNTIL A PAGE OF THE VAULT STARTS, which takes away each record whose stamp no longer stands
  *   (keystore.ts `forgetStaleKeys`). An account's own key signs nothing there meanwhile where a vault of the account
@@ -283,25 +283,29 @@ type KeyThen = "taken-out" | "still-kept" | "not-known";
  * opening of the account's vault (`openVaultWith`; gofractally/psibase#3475). ONE RULE FOR BOTH, and both are judged by
  * the one question (keystore.ts `keptStands`).
  *
- * THE EPOCH READ WHERE THE UNLOCK BEGAN (none then: 1, what a first reader makes it), NEVER ONE READ HERE: a raise that
- * lands between an ask and the write after it leaves a stamp that does not stand, whatever else becomes of the write.
+ * THE EPOCH READ WHERE THE UNLOCK BEGAN, NEVER ONE READ HERE: a raise that lands between an ask and the write after it
+ * leaves a stamp that does not stand, whatever else becomes of the write. WHERE THE ACCOUNT HAD NONE THEN, the epoch it
+ * was begun at since: the one the cookie has here where that is even, and the even number under it where it is odd.
+ * (An odd one is a raise's, and a raise leaves the epoch above what it found: enter/epoch.ts `raiseEpoch`. The stamp
+ * under it does not stand either.)
  *
- * THE COOKIE IS WRITTEN HERE, where a key is kept or an opening is written, and not where the unlock began: made 1
- * where the account has none, and read back (`presentEpoch`). Only once a passkey opened or made the account's vault
- * or made its key: a page's address alone leaves no cookie for the name in it, nor does a passkey that opened
- * nothing (store.ts `Opens.stamp`).
+ * THE COOKIE IS WRITTEN HERE, where a key is kept or an opening is written, and not where the unlock began: begun at
+ * the clock where the account has none, and read back (`presentEpoch`). Only once a passkey opened or made the
+ * account's vault or made its key: a page's address alone leaves no cookie for the name in it, nor does a passkey
+ * that opened nothing (store.ts `Opens.stamp`).
  *
  * A BROWSER THAT DOES NOT KEEP THE COOKIE HAS NO EPOCH TO STAMP WITH: the answer is none. NO OPENING OF A VAULT IS
  * WRITTEN THEN (`openVaultWith` refuses, in words: `notKept`). A key is still kept with no stamp, and does not stand
  * at the next page's start (the vault's own page hands no such key on: enter/page.ts).
  */
 const stampOf = (account: string, begun: UnlockBegun): number | undefined => {
+    let now: number;
     try {
-        presentEpoch(account);
+        now = presentEpoch(account);
     } catch {
         return undefined;
     }
-    return begun.epoch ?? 1;
+    return begun.epoch ?? (madeWhereNone(now) ? now : now - 1);
 };
 
 /**
@@ -337,14 +341,14 @@ const KEY_NOT_OUT = {
  * named the account at before:
  * - WHERE THE ACCOUNT'S EPOCH WAS ANOTHER NUMBER after the write, at that number as it is then.
  * - WHERE IT COULD NOT BE READ after the write: the first look read it a moment before, so its cookie went since.
- *   The first look of the keep asked again makes the epoch 1 anew (enter/epoch.ts `presentEpoch`), and the key is kept
- *   at that epoch. THAT IS SO WHERE THE COOKIE ONLY WENT. Where the browser keeps no cookie of the vault's any more,
- *   the keep asked again ends at its first look, with the sentence that look has (`UNTIL_KEPT`). No code here tells
- *   the two apart: the place a sentence is said at does.
+ *   The first look of the keep asked again begins the epoch anew, at the clock (enter/epoch.ts `presentEpoch`), and
+ *   the key is kept at that epoch. THAT IS SO WHERE THE COOKIE ONLY WENT. Where the browser keeps no cookie of the
+ *   vault's any more, the keep asked again ends at its first look, with the sentence that look has (`UNTIL_KEPT`). No
+ *   code here tells the two apart: the place a sentence is said at does.
  * NOT SO WHERE THE RECORD UNDER THE KEY'S ID IS THE ACCOUNT'S OWN (the key file's key is the one its passkey made, kept
  * here already): that record gains nothing and keeps the stamp it had (`keepBroughtKey`). The keep then answers the
- * key's name all the same, and a stamp the epoch has moved past stays so; a use of the account's passkey keeps that
- * key anew (`keepActiveKey`).
+ * key's name all the same, and a stamp that is not the account's epoch stays so; a use of the account's passkey keeps
+ * that key anew (`keepActiveKey`).
  */
 const TRY_AGAIN = " Try again.";
 /**
@@ -650,7 +654,7 @@ export const activeKeyOf = (kept: Unlocked, account: string, ownerSeq: bigint, a
  * THE ACCOUNT'S EPOCH AS IT READ THEN (gofractally/psibase#3462): a sign-out removes keys, and one made in a place
  * whose storage is kept apart from this one removes nothing here and raises the epoch.
  *   - ASKED BEFORE THE KEY IS KEPT: the epoch moved since the unlock began, and no key is kept.
- *   - THE KEY IS STAMPED WITH THE EPOCH READ THEN (`stampOf`: none then: 1, what a first reader makes it), NEVER WITH
+ *   - THE KEY IS STAMPED WITH THE EPOCH READ THEN (`stampOf`: none then: the one it was begun at since), NEVER WITH
  *     ONE READ HERE: a raise that lands between this ask and the write leaves a key that does not stand (keystore.ts
  *     `keptStands`), whatever else becomes of it.
  *   - ASKED AGAIN RIGHT AFTER THE WRITE: the epoch moved meanwhile, and the key just kept is taken away again.
@@ -928,8 +932,8 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
             // fails at a step here must not leave those standing, nor leave the request or what is in transit.
             // The person's "Try again" does every step again, and each is safe to do twice: a key, a grant or a
             // request that is gone is not deleted again, a locked vault stays locked (its count of locks goes up
-            // by one more: store.ts `lock`), the epoch goes up by one more, and the node ends a session that is
-            // ended already.
+            // by one more: store.ts `lock`), the epoch goes up again, and the node ends a session that is ended
+            // already.
             const failures: unknown[] = [];
             const tried = (step: () => Promise<unknown>) => step().catch((e: unknown) => void failures.push(e));
             // (The account's signing key and its grants kept here go, its vault here is locked, AND THE REQUEST THIS

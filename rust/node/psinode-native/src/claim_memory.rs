@@ -513,11 +513,11 @@ mod tests {
     fn token(n: u64) -> Checksum256 {
         let mut token = [0x5a; 32];
         token[..8].copy_from_slice(&n.to_le_bytes());
-        token
+        token.into()
     }
 
     fn code(n: u8) -> Called {
-        [n.wrapping_add(100); 32]
+        [n.wrapping_add(100); 32].into()
     }
 
     fn run(counted: u64, called: u64) -> Run {
@@ -588,7 +588,7 @@ mod tests {
             })
         );
         assert_eq!(memory.holds().bytes, bytes_of(2));
-        let (hash, limits) = ([7; 32], [8; 32]);
+        let (hash, limits) = (Checksum256([7; 32]), Checksum256([8; 32]));
         assert_eq!(
             calling_context(&hash, &limits, 14, &[b, a, b]),
             calling_context(&hash, &limits, 14, &[a, b])
@@ -842,14 +842,14 @@ mod tests {
     /// token of a run that made no call commits to.
     #[test]
     fn a_calling_runs_context_changes_with_each_thing_the_run_hangs_on() {
-        let (hash, limits) = ([7u8; 32], [8u8; 32]);
+        let (hash, limits) = (Checksum256([7; 32]), Checksum256([8; 32]));
         let (a, b) = (code(1), code(2));
         let context = calling_context(&hash, &limits, 14, &[a, b]);
         let others = [
-            calling_context(&[9; 32], &limits, 14, &[a, b]),
-            calling_context(&hash, &[9; 32], 14, &[a, b]),
+            calling_context(&[9; 32].into(), &limits, 14, &[a, b]),
+            calling_context(&hash, &[9; 32].into(), 14, &[a, b]),
             calling_context(&hash, &limits, 8, &[a, b]),
-            calling_context(&hash, &limits, 14, &[a, [0xee; 32]]),
+            calling_context(&hash, &limits, 14, &[a, [0xee; 32].into()]),
             calling_context(&hash, &limits, 14, &[a]),
             calling_context(&hash, &limits, 14, &[a, b, code(3)]),
             calling_context(&hash, &limits, 14, &[]),

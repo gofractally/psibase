@@ -34,7 +34,7 @@ pub fn verify_k1(claim: &Claim, data: &[u8], signature: &[u8]) -> Verdict {
         return Verdict::Invalid;
     };
     let digest = sha256(data);
-    let message = secp256k1::Message::from_slice(&digest).unwrap();
+    let message = secp256k1::Message::from_slice(&digest[..]).unwrap();
     match secp256k1::SECP256K1.verify_ecdsa(&message, &sig, &key) {
         Ok(()) => Verdict::Valid,
         Err(_) => Verdict::Invalid,

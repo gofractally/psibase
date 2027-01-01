@@ -17,7 +17,7 @@
 //! The C++ node has its twin. The vectors both nodes read are
 //! `doc/consensus/vectors/state-deltas.json`.
 
-use psibase::{Checksum256, DbId, StateDeltaRef};
+use psibase::{DbId, StateDeltaRef};
 
 /// The first four bytes of a delta: `PSSD`.
 pub const MAGIC: [u8; 4] = *b"PSSD";
@@ -574,13 +574,13 @@ use psibase::files_format;
 pub const CHUNK: usize = files_format::CHUNK;
 
 /// The sha256 and the length of each block of the file of `bytes`.
-pub fn chunks_of(bytes: &[u8]) -> Vec<(Checksum256, u32)> {
+pub fn chunks_of(bytes: &[u8]) -> Vec<(files_format::Digest, u32)> {
     if bytes.is_empty() {
-        return vec![(psibase::sha256(&[]), 0)];
+        return vec![(psibase::sha256(&[]).into(), 0)];
     }
     bytes
         .chunks(CHUNK)
-        .map(|c| (psibase::sha256(c), c.len() as u32))
+        .map(|c| (psibase::sha256(c).into(), c.len() as u32))
         .collect()
 }
 
@@ -589,7 +589,7 @@ pub fn chunks_of(bytes: &[u8]) -> Vec<(Checksum256, u32)> {
 /// block, and its id is the sha256 of its bytes.
 pub fn reference(bytes: &[u8]) -> StateDeltaRef {
     StateDeltaRef {
-        id: files_format::build_tree(&chunks_of(bytes)).0.digest,
+        id: files_format::build_tree(&chunks_of(bytes)).0.digest.into(),
         size: bytes.len() as u64,
     }
 }
@@ -599,9 +599,9 @@ pub fn reference(bytes: &[u8]) -> StateDeltaRef {
 /// size: a delta of one block is a raw leaf, a larger one a dag-pb node.
 pub fn cid_text(reference: &StateDeltaRef) -> String {
     if reference.size as usize <= CHUNK {
-        files_format::Cid::raw(reference.id).to_string()
+        files_format::Cid::raw(reference.id.into()).to_string()
     } else {
-        files_format::Cid::node(reference.id).to_string()
+        files_format::Cid::node(reference.id.into()).to_string()
     }
 }
 
@@ -650,7 +650,7 @@ mod tests {
             );
             assert_eq!(reference.size, size as u64);
             if case["chunks"].as_u64().unwrap() == 1 {
-                assert_eq!(hex(&reference.id), case["sha256"].as_str().unwrap());
+                assert_eq!(hex(&reference.id[..]), case["sha256"].as_str().unwrap());
             }
             checked += 1;
         }
@@ -749,7 +749,10 @@ mod tests {
         let mut reader = Reader::new(&bytes).unwrap();
         assert_eq!((reader.first_block, reader.last_block), (7, 7));
         assert_eq!(reader.next(), Ok(None));
-        assert_eq!(hex(&reference(&bytes).id), hex(&psibase::sha256(&bytes)));
+        assert_eq!(
+            hex(&reference(&bytes).id[..]),
+            hex(&psibase::sha256(&bytes)[..])
+        );
     }
 
     #[test]
@@ -974,7 +977,11 @@ mod tests {
             let bytes = writer.finish();
             assert_eq!(hex(&bytes), case["delta"].as_str().unwrap(), "{name}");
             let reference = reference(&bytes);
-            assert_eq!(hex(&reference.id), case["id"].as_str().unwrap(), "{name}");
+            assert_eq!(
+                hex(&reference.id[..]),
+                case["id"].as_str().unwrap(),
+                "{name}"
+            );
             assert_eq!(reference.size, case["size"].as_u64().unwrap(), "{name}");
             assert_eq!(
                 cid_text(&reference),
@@ -1225,7 +1232,7 @@ mod tests {
             out.push_str(&format!("      \"records\": [{}],\n", kinds.join(", ")));
             out.push_str(&format!("      \"delta\": \"{}\",\n", hex(&bytes)));
             out.push_str(&format!("      \"size\": {},\n", reference.size));
-            out.push_str(&format!("      \"id\": \"{}\",\n", hex(&reference.id)));
+            out.push_str(&format!("      \"id\": \"{}\",\n", hex(&reference.id[..])));
             out.push_str(&format!("      \"cid\": \"{}\"\n", cid_text(&reference)));
             out.push_str(if i + 1 == cases.len() {
                 "    }\n"
@@ -1299,7 +1306,7 @@ mod tests {
             out.push_str("\n      ],\n");
             out.push_str(&format!("      \"delta\": \"{}\",\n", hex(&bytes)));
             out.push_str(&format!("      \"size\": {},\n", reference.size));
-            out.push_str(&format!("      \"id\": \"{}\",\n", hex(&reference.id)));
+            out.push_str(&format!("      \"id\": \"{}\",\n", hex(&reference.id[..])));
             out.push_str("      \"applied\": \"refused\"\n");
             out.push_str(if i + 1 == refused.len() {
                 "    }\n"

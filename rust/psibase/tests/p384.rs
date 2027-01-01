@@ -75,7 +75,7 @@ fn a_head() -> SigningHead {
     id[..4].copy_from_slice(&387u32.to_be_bytes());
     SigningHead::of_block(
         387,
-        &id,
+        &id.into(),
         TimePointSec::from_ticks(1_800_000_000),
         claim_gas::DEFAULT_PAIR,
     )
@@ -83,10 +83,10 @@ fn a_head() -> SigningHead {
 
 /// The hash these tests give a key's claim: what the chain's list says
 /// verify-384 holds (tests/claim_hashes.rs has the reading).
-const CHECKER: Checksum256 = [
+const CHECKER: Checksum256 = Checksum256([
     0x19, 0x1c, 0x49, 0xb6, 0x48, 0x64, 0xb6, 0xba, 0xe3, 0x7c, 0x2a, 0x7f, 0xbb, 0x02, 0x51, 0x43,
     0x1b, 0x9f, 0x43, 0x0d, 0x6b, 0x72, 0x96, 0x97, 0xef, 0x69, 0x0b, 0x03, 0x68, 0x98, 0xe7, 0xad,
-];
+]);
 
 /// The claim, the 32 bytes the service is given, and the proof.
 fn signed(key: &AnyPrivateKey) -> (Claim, [u8; 32], Vec<u8>) {
@@ -108,7 +108,7 @@ fn signed(key: &AnyPrivateKey) -> (Claim, [u8; 32], Vec<u8>) {
     let id: [u8; 32] = Sha256::digest(&transaction).into();
     (
         claim,
-        head.signed_hash(&id),
+        head.signed_hash(&id.into()).into(),
         signed.proofs[0].clone().into(),
     )
 }
@@ -204,7 +204,7 @@ fn a_fixed_key_in_both_forms_of_its_point() {
         let id: [u8; 32] = Sha256::digest(signed.transaction.bytes()).into();
         let proof: Vec<u8> = signed.proofs[0].clone().into();
         assert!(
-            verifies(&key.public_key(), &head.signed_hash(&id), &proof),
+            verifies(&key.public_key(), &head.signed_hash(&id.into()), &proof),
             "message {i}"
         );
     }

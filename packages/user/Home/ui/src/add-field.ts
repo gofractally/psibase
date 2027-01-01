@@ -17,8 +17,8 @@
 //     (`addText`), so the person reads the name before they press. An answer for a text that is no longer in the
 //     field, or that was in it before the account in use changed, adds nothing.
 //   - NOTHING IS FETCHED FROM THE ACCOUNT'S HOST AND NOTHING IS FRAMED BY AN ADD: the row can ask where an account
-//     stands (the dock's own question, through the dock's own host: roles-hooks.ts `standingOf`) and add a name to the
-//     list, and can do nothing else (`AddDoings`). The app's page is opened by the person, from the home screen.
+//     stands (the dock's own question, of the accounts app's plugin and, through the dock's own host, of the owners'
+//     service: roles-hooks.ts `standingOf`) and add a name to the list, and can do nothing else (`AddDoings`). The app's page is opened by the person, from the home screen.
 //   - WHAT AN ADD WRITES IS THE ACCOUNT'S OWN LIST AND NOTHING ELSE (grid.ts `added`).
 //
 // "Add" is not offered (the button's own `disabled`) wherever the press would fail by what this device knows, and

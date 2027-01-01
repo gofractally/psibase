@@ -19,8 +19,8 @@ impl Deployment {
         let mut data = [0u8; 75];
         data[0] = 0x40;
         data[1..9].copy_from_slice(&self.account.to_le_bytes());
-        data[9..41].copy_from_slice(&self.site);
-        data[41..73].copy_from_slice(&self.code);
+        data[9..41].copy_from_slice(&self.site[..]);
+        data[41..73].copy_from_slice(&self.code[..]);
         data[73..].copy_from_slice(&self.vm);
         sha256(&data)
     }
@@ -80,8 +80,8 @@ impl Leaf {
         }
         let mut leaf = Leaf {
             account: account.value,
-            site: [0; 32],
-            code: [0; 32],
+            site: [0; 32].into(),
+            code: [0; 32].into(),
             vm: [0; 2],
             further: Vec::new(),
         };
@@ -110,12 +110,12 @@ impl Leaf {
     /// and its hash (33 bytes each).
     pub fn row(&self) -> Vec<u8> {
         let mut row = Vec::with_capacity(66 + 33 * self.further.len());
-        row.extend_from_slice(&self.site);
-        row.extend_from_slice(&self.code);
+        row.extend_from_slice(&self.site[..]);
+        row.extend_from_slice(&self.code[..]);
         row.extend_from_slice(&self.vm);
         for (kind, hash) in &self.further {
             row.push(*kind);
-            row.extend_from_slice(hash);
+            row.extend_from_slice(&hash[..]);
         }
         row
     }
@@ -199,8 +199,8 @@ pub fn branch(bit: u8, left: &Hash, right: &Hash) -> Hash {
     let mut bytes = [0; 66];
     bytes[0] = 0x41;
     bytes[1] = bit;
-    bytes[2..34].copy_from_slice(left);
-    bytes[34..].copy_from_slice(right);
+    bytes[2..34].copy_from_slice(&left[..]);
+    bytes[34..].copy_from_slice(&right[..]);
     sha256(&bytes)
 }
 pub fn empty() -> Hash {
@@ -278,7 +278,7 @@ impl TransitionWriter {
             return None;
         }
         self.0.push(SHARED);
-        self.0.extend_from_slice(hash);
+        self.0.extend_from_slice(&hash[..]);
         Some(())
     }
 
@@ -297,11 +297,11 @@ impl TransitionWriter {
             }
             if d.site != [0; 32] {
                 self.0[tag] |= bit;
-                self.0.extend_from_slice(&d.site);
+                self.0.extend_from_slice(&d.site[..]);
             }
             if d.code != [0; 32] {
                 self.0[tag] |= bit << 1;
-                self.0.extend_from_slice(&d.code);
+                self.0.extend_from_slice(&d.code[..]);
                 self.0.extend_from_slice(&d.vm);
             } else if d.vm != [0; 2] {
                 return None;
@@ -344,13 +344,13 @@ impl TransitionReader<'_> {
             ..Default::default()
         };
         if flags & 1 != 0 {
-            d.site = self.take()?;
+            d.site = Hash(self.take()?);
             if d.site == [0; 32] {
                 return None;
             }
         }
         if flags & 2 != 0 {
-            d.code = self.take()?;
+            d.code = Hash(self.take()?);
             if d.code == [0; 32] {
                 return None;
             }
@@ -362,7 +362,7 @@ impl TransitionReader<'_> {
     fn visit(&mut self, limit: u8, mask: u64, path: u64) -> Option<(Option<Hash>, Option<Hash>)> {
         let [tag] = self.take()?;
         if tag == SHARED {
-            let hash = Some(self.take()?);
+            let hash = Some(Hash(self.take()?));
             return Some((hash, hash));
         }
         let (old, new) = if tag < limit {
@@ -428,7 +428,7 @@ mod tests {
     fn account_branch_position_and_vm_are_bound() {
         let d = Deployment {
             account: 7,
-            site: [3; 32],
+            site: [3; 32].into(),
             ..Default::default()
         };
         let e = Deployment { account: 11, ..d };
@@ -553,10 +553,10 @@ mod tests {
         const ALICE: u64 = 0x700;
         let leaf = Leaf {
             account: ALICE,
-            site: [1; 32],
-            code: [2; 32],
+            site: [1; 32].into(),
+            code: [2; 32].into(),
             vm: [0, 1],
-            further: vec![(2, [3; 32]), (7, [4; 32])],
+            further: vec![(2, [3; 32].into()), (7, [4; 32].into())],
         };
         let row = leaf.row();
         assert_eq!(row.len(), 132);
@@ -602,13 +602,39 @@ mod tests {
         );
         // a further entry alone is a leaf
         let alone = Leaf {
-            site: [0; 32],
-            code: [0; 32],
+            site: [0; 32].into(),
+            code: [0; 32].into(),
             vm: [0; 2],
-            further: vec![(255, [5; 32])],
+            further: vec![(255, [5; 32].into())],
             ..leaf
         };
         assert_eq!(Leaf::of_row(ALICE, &alone.row()), Ok(alone.clone()));
         assert_eq!(alone.deployment(), None);
+    }
+
+    #[test]
+    fn a_proof_in_json_has_its_hashes_as_64_hex_digits() {
+        let proof = Proof {
+            deployment: Deployment {
+                account: 7,
+                site: std::array::from_fn(|i| 0xf0u8.wrapping_add(7 * i as u8)).into(),
+                code: [0xab; 32].into(),
+                vm: [1, 2],
+            },
+            mask: 5,
+            siblings: vec![[0x01; 32].into(), [0xfe; 32].into()],
+        };
+        let json = format!(
+            r#"{{"deployment":{{"account":7,"site":"F0F7FE050C131A21282F363D444B525960676E757C838A91989FA6ADB4BBC2C9","code":"{}","vm":[1,2]}},"mask":5,"siblings":["{}","{}"]}}"#,
+            "AB".repeat(32),
+            "01".repeat(32),
+            "FE".repeat(32)
+        );
+        assert_eq!(serde_json::to_string(&proof).unwrap(), json);
+        assert_eq!(serde_json::from_str::<Proof>(&json).unwrap(), proof);
+        assert_eq!(
+            serde_json::from_str::<Proof>(&json.to_lowercase()).unwrap(),
+            proof
+        );
     }
 }

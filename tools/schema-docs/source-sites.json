@@ -216,7 +216,7 @@
   "service": "producers",
   "what": "who is sent an open decision and its votes (`Proposed`, `Voted`): the producers in force and, for an admission, its candidate; every other event is said to everybody",
   "path": "packages/system/Producers/service-rs/src/lib.rs",
-  "line": 1504,
+  "line": 1507,
   "symbol": "fn readers(change: &Change, now: &InForce)",
   "before": 4,
   "calls": "\\.emit(_public)?\\("

@@ -214,7 +214,7 @@ fn init() -> Vec<u8> {
 fn hello(num: u32) -> Message {
     Message::Hello(HelloRequest {
         xid: ExtendedBlockId {
-            _id: [num as u8; 32],
+            _id: [num as u8; 32].into(),
             _num: num,
         },
         committed: true,

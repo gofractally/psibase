@@ -5,8 +5,131 @@ use async_graphql::{InputObject, SimpleObject, Union};
 use std::collections::BTreeSet;
 
 // TODO: move
-/// A SHA-256 digest: 32 bytes, hex in JSON (C++ `psibase::Checksum256`).
-pub type Checksum256 = [u8; 32];
+/// A hash of 32 bytes: a SHA-256, and so the id of a block or of a
+/// transaction, the hash of a service's code, the root of a Merkle tree
+/// (C++ `psibase::Checksum256`).
+///
+/// In every binary format, and as a key, it is its 32 bytes, as the array
+/// of 32 bytes is. As text (JSON, plain or I-JSON, and GraphQL written as
+/// text) it is 64 hex digits in a string: capitals when written, either
+/// case when read, and text of any other length is not a value. In a
+/// schema it is the custom type `Checksum256` over those bytes.
+///
+/// It dereferences to the array and converts to and from it.
+#[derive(
+    Default,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::Key,
+    psio::Serde,
+)]
+#[psio(transparent, custom = "Checksum256")]
+pub struct Checksum256(pub [u8; 32]);
+
+impl psio::json::TextForm for Checksum256 {
+    fn to_text(&self, out: &mut String) {
+        psio::to_hex_into(self.0, out);
+    }
+    fn from_text(text: &str) -> Option<Self> {
+        psio::from_hex_array::<32>(text).ok().map(Checksum256)
+    }
+}
+psio::json_text_form!(Checksum256);
+psio::async_graphql_scalar!(Checksum256, "Checksum256", pql);
+
+/// Prints as the array of 32 bytes does.
+impl std::fmt::Debug for Checksum256 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl std::ops::Deref for Checksum256 {
+    type Target = [u8; 32];
+    fn deref(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+impl std::ops::DerefMut for Checksum256 {
+    fn deref_mut(&mut self) -> &mut [u8; 32] {
+        &mut self.0
+    }
+}
+impl From<[u8; 32]> for Checksum256 {
+    fn from(bytes: [u8; 32]) -> Self {
+        Checksum256(bytes)
+    }
+}
+impl From<Checksum256> for [u8; 32] {
+    fn from(hash: Checksum256) -> Self {
+        hash.0
+    }
+}
+/// What a SHA-256 hasher gives (`Sha256::finalize`), as the array takes it.
+impl From<sha2::digest::Output<sha2::Sha256>> for Checksum256 {
+    fn from(digest: sha2::digest::Output<sha2::Sha256>) -> Self {
+        Checksum256(digest.into())
+    }
+}
+impl AsRef<[u8]> for Checksum256 {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+impl AsMut<[u8]> for Checksum256 {
+    fn as_mut(&mut self) -> &mut [u8] {
+        &mut self.0
+    }
+}
+impl std::borrow::Borrow<[u8]> for Checksum256 {
+    fn borrow(&self) -> &[u8] {
+        &self.0
+    }
+}
+impl PartialEq<[u8; 32]> for Checksum256 {
+    fn eq(&self, other: &[u8; 32]) -> bool {
+        self.0 == *other
+    }
+}
+impl PartialEq<Checksum256> for [u8; 32] {
+    fn eq(&self, other: &Checksum256) -> bool {
+        *self == other.0
+    }
+}
+impl TryFrom<&[u8]> for Checksum256 {
+    type Error = std::array::TryFromSliceError;
+    fn try_from(bytes: &[u8]) -> Result<Self, Self::Error> {
+        <[u8; 32]>::try_from(bytes).map(Checksum256)
+    }
+}
+impl TryFrom<Vec<u8>> for Checksum256 {
+    type Error = Vec<u8>;
+    fn try_from(bytes: Vec<u8>) -> Result<Self, Self::Error> {
+        <[u8; 32]>::try_from(bytes).map(Checksum256)
+    }
+}
+impl IntoIterator for Checksum256 {
+    type Item = u8;
+    type IntoIter = std::array::IntoIter<u8, 32>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
+    }
+}
+impl<'a> IntoIterator for &'a Checksum256 {
+    type Item = &'a u8;
+    type IntoIter = std::slice::Iter<'a, u8>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
 
 pub type BlockNum = u32;
 pub type BlockTime = TimePointSec32;
@@ -1043,7 +1166,7 @@ pub fn delta_commit_hash(
     through: BlockNum,
 ) -> Checksum256 {
     let mut bytes = [0u8; 44];
-    bytes[..32].copy_from_slice(set);
+    bytes[..32].copy_from_slice(&set[..]);
     bytes[32..40].copy_from_slice(&producer.value.to_le_bytes());
     bytes[40..].copy_from_slice(&through.to_le_bytes());
     crate::sha256(&bytes)
@@ -1062,7 +1185,7 @@ pub fn delta_commit_signed(
     bytes.extend_from_slice(b"psibase.dcommit\0");
     bytes.extend_from_slice(&producer.value.to_le_bytes());
     bytes.extend_from_slice(&through.to_le_bytes());
-    bytes.extend_from_slice(commit);
+    bytes.extend_from_slice(&commit[..]);
     bytes
 }
 
@@ -1301,16 +1424,16 @@ mod listed_tests {
     /// would take this hash for none.
     fn eight_zeros_then(rest: u8) -> Checksum256 {
         assert_ne!(rest, 0);
-        std::array::from_fn(|i| if i < 8 { 0 } else { rest })
+        Checksum256(std::array::from_fn(|i| if i < 8 { 0 } else { rest }))
     }
 
     /// doc/consensus/claims-build.md, 5.10, test 1.
     #[test]
     fn listed_finds_an_entry_by_its_hash() {
-        let k1: Checksum256 = std::array::from_fn(|i| i as u8 + 1);
-        let r1: Checksum256 = std::array::from_fn(|i| 0x80 + i as u8);
-        let other_vm: Checksum256 = [5; 32];
-        let both_vms: Checksum256 = [6; 32];
+        let k1: Checksum256 = Checksum256(std::array::from_fn(|i| i as u8 + 1));
+        let r1: Checksum256 = Checksum256(std::array::from_fn(|i| 0x80 + i as u8));
+        let other_vm: Checksum256 = [5; 32].into();
+        let both_vms: Checksum256 = [6; 32].into();
         let services = vec![
             entry("verify-k1", k1, 0),
             entry("verify-r1", r1, 0),
@@ -1321,7 +1444,7 @@ mod listed_tests {
             entry("verify-two", both_vms, 1),
             entry("verify-two", both_vms, 0),
             // 32 zero bytes name no code, though an entry has them
-            entry("verify-zero", [0; 32], 0),
+            entry("verify-zero", [0; 32].into(), 0),
             // A hash that begins with eight zero bytes names code
             entry("verify-lead0", eight_zeros_then(0x11), 0),
         ];
@@ -1330,10 +1453,10 @@ mod listed_tests {
         let cases: [(&str, Checksum256, Option<usize>); 10] = [
             ("the first entry's hash", k1, Some(0)),
             ("the second entry's hash", r1, Some(1)),
-            ("a hash no entry has", [9; 32], None),
+            ("a hash no entry has", [9; 32].into(), None),
             ("an entry's first 8 bytes, then others", first_8, None),
             ("an entry's first 31 bytes, then another", first_31, None),
-            ("32 zero bytes", [0; 32], None),
+            ("32 zero bytes", [0; 32].into(), None),
             ("the hash of an entry of another vmType", other_vm, None),
             ("a hash under both kinds of machine", both_vms, Some(4)),
             (
@@ -1385,15 +1508,15 @@ mod listed_tests {
     /// zero bytes, or ends with 31, names code.
     #[test]
     fn a_claim_names_no_code_by_all_32_bytes() {
-        assert!(claim([0; 32]).names_no_code());
+        assert!(claim([0; 32].into()).names_no_code());
         assert!(Claim::default().names_no_code());
-        let last_alone: Checksum256 = std::array::from_fn(|i| (i == 31) as u8);
-        let first_alone: Checksum256 = std::array::from_fn(|i| (i == 0) as u8);
+        let last_alone: Checksum256 = Checksum256(std::array::from_fn(|i| (i == 31) as u8));
+        let first_alone: Checksum256 = Checksum256(std::array::from_fn(|i| (i == 0) as u8));
         for (what, hash) in [
             ("eight zero bytes, then others", eight_zeros_then(0x11)),
             ("31 zero bytes, then one that is not", last_alone),
             ("one byte that is not zero, then 31 that are", first_alone),
-            ("no zero byte", [7; 32]),
+            ("no zero byte", [7; 32].into()),
         ] {
             assert!(!claim(hash).names_no_code(), "{what}");
         }
@@ -1404,11 +1527,11 @@ mod listed_tests {
     /// the record's own list, or names no code.
     #[test]
     fn the_claims_rule_is_the_librarys() {
-        const NONE: Checksum256 = [0; 32];
-        let k1: Checksum256 = std::array::from_fn(|i| i as u8 + 1);
-        let bls: Checksum256 = std::array::from_fn(|i| 0x80 + i as u8);
-        let other_vm: Checksum256 = [5; 32];
-        let unlisted: Checksum256 = [9; 32];
+        const NONE: Checksum256 = Checksum256([0; 32]);
+        let k1: Checksum256 = Checksum256(std::array::from_fn(|i| i as u8 + 1));
+        let bls: Checksum256 = Checksum256(std::array::from_fn(|i| 0x80 + i as u8));
+        let other_vm: Checksum256 = [5; 32].into();
+        let unlisted: Checksum256 = [9; 32].into();
         let lead0 = eight_zeros_then(0x11);
         let lead0_unlisted = eight_zeros_then(0x12);
         let services = vec![
@@ -1555,7 +1678,7 @@ mod listed_tests {
         let hash = |n: u32| -> Checksum256 {
             let mut hash = [0x5a; 32];
             hash[28..].copy_from_slice(&n.to_be_bytes());
-            hash
+            hash.into()
         };
         let producers: Vec<Producer> = (0..PRODUCERS)
             .map(|i| Producer {

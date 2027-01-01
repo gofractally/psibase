@@ -5,10 +5,12 @@ import {
     SIGN_IN,
     allowCommand,
     chainNameWords,
+    couldNotLoadMore,
     dayOf,
     hostsToAllow,
     kindOf,
     linkParts,
+    noRowCame,
     notAllowed,
     openedBy,
     providerKept,
@@ -185,6 +187,12 @@ describe("a refusal", () => {
         expect(why(refusal)).toBe("relay.chain-b.example is not on your list of outside hosts for bridge");
         expect(notAllowed(new Error("chain: not-allowed: no"))).toBe(false);
     });
+    it("of a press for more is given a full stop only where the reason does not end its own sentence", () => {
+        expect(couldNotLoadMore("the node did not answer")).toBe("Could not load more: the node did not answer.");
+        expect(couldNotLoadMore("the node did not answer.")).toBe("Could not load more: the node did not answer.");
+        expect(couldNotLoadMore("is the node still there?")).toBe("Could not load more: is the node still there?");
+        expect(couldNotLoadMore("the node is gone! ")).toBe("Could not load more: the node is gone!");
+    });
 });
 
 describe("when the wallet needs the person", () => {
@@ -242,5 +250,12 @@ describe("what this browser cannot sign yet", () => {
     it("is said plainly, with where it does work", () => {
         expect(APPROVED_NOT_SIGNED).toBe("Your wallet approved it, but this browser cannot sign it yet: a transaction that two apps add to. It works in the terminal client today.");
         expect(NOT_SIGNED).toBe("This browser cannot sign it yet: a transaction that two apps add to. It works in the terminal client today.");
+    });
+});
+
+describe("a press for more that brought no row", () => {
+    it("is said by the rows shown: no more just now where rows are shown, none so far where none is", () => {
+        expect(noRowCame(100)).toBe("No more among the tokens looked at just now. There may be more than these 100: press Show more again.");
+        expect(noRowCame(0)).toBe("None among the tokens looked at so far. There may be more: press Show more again.");
     });
 });

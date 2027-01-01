@@ -2645,7 +2645,7 @@ psibase_package(
         # tools/basesdk/removed-paths.txt). No package serves it now, and the name stays held
         # for as long as a caller of it is let through by the plugins at
         #   packages/system/Accounts/plugin/accounts/src/interfaces/admin.rs:94
-        #   packages/system/Transact/plugin/transact/src/lib.rs:301
+        #   packages/system/Transact/plugin/transact/src/lib.rs:300
         #   packages/user/Branding/plugin/src/lib.rs:38
         #   packages/user/Packages/plugin/src/lib.rs:211
         config
@@ -2655,18 +2655,18 @@ psibase_package(
         #   packages/system/MultiAuth/plugin/src/lib.rs:129
         # and the broker's name for the dock, rust/psibase_broker/src/broker.rs:255
         home
-        # Let through by the plugins at
-        #   packages/system/SetCode/plugin/src/lib.rs:90
+        # No plugin of this tree lets a caller through by this name now. Two did: SetCode's, in
+        # a function that has left, and the billing app's, which has left the tree.
         explorer
-        # Let through by packages/user/Sites/plugin/src/lib.rs:68; named by the dock's page,
+        # Let through by packages/user/Sites/plugin/src/lib.rs:66; named by the dock's page,
         #   packages/user/Home/ui/src/asks.ts:20
         profiles
-        # Let through by packages/user/Sites/plugin/src/lib.rs:68
+        # Let through by packages/user/Sites/plugin/src/lib.rs:66
         branding
         # Let through by the plugins at
-        #   packages/system/SetCode/plugin/src/lib.rs:52
-        #   packages/system/Transact/plugin/transact/src/lib.rs:281
-        #   packages/user/Sites/plugin/src/lib.rs:68
+        #   packages/system/SetCode/plugin/src/lib.rs:48
+        #   packages/system/Transact/plugin/transact/src/lib.rs:280
+        #   packages/user/Sites/plugin/src/lib.rs:66
         # (made by Packages, which is in this set: none of the three packages names it)
         packages
         # Let through by the plugins at

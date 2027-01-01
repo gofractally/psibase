@@ -1066,7 +1066,8 @@ fn rust_callers_pack_what_cpp_packs() {
         0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e,
         0x0f, 0xf0, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9, 0xfa, 0xfb, 0xfc, 0xfd,
         0xfe, 0xff,
-    ];
+    ]
+    .into();
     let bytes = vec![0x00u8, 0x01, 0x7f, 0x80, 0xff];
     let alice = account!("alice");
     let producer = Producer {
@@ -1078,7 +1079,7 @@ fn rust_callers_pack_what_cpp_packs() {
         finality: None,
     };
 
-    let start_boot = transact::Wrapper::pack().startBoot(vec![digest, [0; 32]]);
+    let start_boot = transact::Wrapper::pack().startBoot(vec![digest, [0; 32].into()]);
     assert_eq!(
         hex(&start_boot.rawData),
         hex(&call("transact", "startBoot"))
@@ -1208,18 +1209,18 @@ fn rust_callers_pack_what_cpp_packs() {
             "{name}: bytes"
         );
         assert_eq!(
-            hex(&sha256(signed.transaction.bytes())),
+            hex(&sha256(signed.transaction.bytes())[..]),
             hex(&vector.id),
             "{name}: id"
         );
         // The node's id function (block_id.rs) is the same hash.
         assert_eq!(
-            hex(&transaction_id(&signed)),
+            hex(&transaction_id(&signed)[..]),
             hex(&vector.id),
             "{name}: transaction_id"
         );
         assert_eq!(
-            hex(&sha256(&psio::to_pssz(&trx))),
+            hex(&sha256(&psio::to_pssz(&trx))[..]),
             hex(&vector.id),
             "{name}: id"
         );

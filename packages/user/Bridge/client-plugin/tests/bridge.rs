@@ -240,6 +240,10 @@ enum Pays {
 
 struct Host {
     store: Store,
+    /// What this device keeps cannot be read, or cannot be written: every
+    /// `table_get`, or every `table_apply`, is refused with these words.
+    gets_fail: Option<String>,
+    writes_fail: Option<String>,
     user: String,
     // ---- the wallet ----
     tokens: Vec<TokenInfo>,
@@ -260,6 +264,9 @@ struct Host {
     finds: Vec<String>,
     balances_asked: usize,
     read_asked: usize,
+    /// Every token the wallet's `token` was asked about, in order: one
+    /// entry a call.
+    tokens_asked: Vec<u32>,
     // ---- the bridge's query service ----
     /// (home chain, home token, the wrapped token here).
     wrapped: Vec<(String, u32, u32)>,
@@ -278,7 +285,17 @@ struct Host {
     relay_logo_asked: Vec<Vec<u8>>,
     opened: Vec<u32>,
     endorsed: Vec<String>,
+    /// What the bridge holds for the signed-in account, by token. A
+    /// token here with nothing is one the bridge can hold and the
+    /// account has none of: the service asks about it and passes it over.
     deposits: BTreeMap<u32, u64>,
+    /// The most tokens one page of `deposits` asks about (the service's
+    /// `MAX_SCAN`).
+    scan_most: usize,
+    /// Tokens a page of `deposits` names on TWO rows: a service that
+    /// reads the wrapped tokens and those opened to deposits as two
+    /// lists, with a token in both, answers so.
+    twice: Vec<u32>,
     vaults: BTreeMap<(u32, String), u64>,
     /// The `sent` events, the oldest first.
     sent_events: Vec<SentEvent>,
@@ -359,6 +376,8 @@ impl Host {
         broker::reset();
         let mut host = Host {
             store: Store::default(),
+            gets_fail: None,
+            writes_fail: None,
             user: user.to_string(),
             tokens: vec![
                 token(7, "cfe", true, true),
@@ -377,6 +396,7 @@ impl Host {
             finds: Vec::new(),
             balances_asked: 0,
             read_asked: 0,
+            tokens_asked: Vec::new(),
             wrapped: Vec::new(),
             same_name: BTreeMap::new(),
             take_memos: Vec::new(),
@@ -388,6 +408,8 @@ impl Host {
             opened: Vec::new(),
             endorsed: vec![there(), third()],
             deposits: BTreeMap::new(),
+            scan_most: PLAYED_MAX_SCAN,
+            twice: Vec::new(),
             vaults: BTreeMap::new(),
             sent_events: Vec::new(),
             voids: Vec::new(),
@@ -442,8 +464,8 @@ impl Host {
     /// The same, sent by any service of that chain (`relay`: a notice).
     fn arriving_from(&mut self, from: &str, seq: u64, service: &str, body: &[u8]) -> Record {
         let record = Record {
-            fromChain: logic::chain_id(from).unwrap(),
-            toChain: logic::chain_id(&here()).unwrap(),
+            fromChain: logic::chain_id(from).unwrap().into(),
+            toChain: logic::chain_id(&here()).unwrap().into(),
             seq,
             fromService: account(service),
             toService: account("bridge"),
@@ -488,11 +510,11 @@ impl Host {
         let chain = incoming.record.fromChain;
         let range_root = sha256(&seq.to_le_bytes());
         logic::Proven {
-            channel: channel_bytes(from),
+            channel: channel_bytes(from).into(),
             checkpoint: incoming.with_checkpoint.then(|| CheckpointClaim {
                 chain,
-                fromConsensus: [1; 32],
-                toConsensus: [1; 32],
+                fromConsensus: [1; 32].into(),
+                toConsensus: [1; 32].into(),
                 changes: 0,
                 checkpoint: 40,
                 rangeRoot: range_root,
@@ -700,11 +722,20 @@ impl Host {
                 .unwrap_or("null".to_string());
             fields.push(format!(r#""n{i}":{row}"#));
         }
+        // The wrapped tokens, as the service gives them: in the order of
+        // their numbers here, after `after`, as many as `first` is read as.
         if query.contains("wrappedTokens") {
+            let asked = query
+                .split_once("wrappedTokens(")
+                .map_or("", |(_, rest)| rest.split(')').next().unwrap());
+            let (first, after) = page_asked(asked);
+            let mut rows: Vec<&(String, u32, u32)> = self.wrapped.iter().collect();
+            rows.sort_by_key(|row| row.2);
             fields.push(format!(
                 r#""wrappedTokens":[{}]"#,
-                self.wrapped
-                    .iter()
+                rows.into_iter()
+                    .filter(|row| after.map_or(true, |after| row.2 > after))
+                    .take(played_rows(first, PLAYED_MAX_WRAPPED))
                     .map(|row| self.home_json(row))
                     .collect::<Vec<_>>()
                     .join(",")
@@ -732,18 +763,52 @@ impl Host {
             if quoted(query, " deposits(user: \"") != self.user {
                 return r#"{"errors":[{"message":"permission denied: these are another account's own"}]}"#.to_string();
             }
-            let rows: Vec<String> = self
+            // ONE PAGE, by the service's rule: the tokens after `after`
+            // in the order of their numbers, one with nothing passed
+            // over; it stops at the row after the page's last (a next
+            // page), at the end (none), or at the most tokens one page
+            // asks about (there may be one), and says where it stopped.
+            let asked = query
+                .split_once(" deposits(")
+                .unwrap()
+                .1
+                .split(')')
+                .next()
+                .unwrap();
+            let (first, after) = page_asked(asked);
+            let first = played_rows(first, PLAYED_MAX_PAGE);
+            let (mut rows, mut more, mut end, mut looked) = (Vec::new(), false, None, 0);
+            for (token, units) in self
                 .deposits
                 .iter()
-                .filter(|(_, units)| **units > 0)
-                .map(|(token, units)| {
-                    format!(
+                .filter(|(token, _)| after.map_or(true, |after| **token > after))
+            {
+                if looked == self.scan_most {
+                    more = true;
+                    break;
+                }
+                looked += 1;
+                if *units > 0 {
+                    if rows.len() == first {
+                        more = true;
+                        break;
+                    }
+                    let row = format!(
                         r#"{{"token":{token},"amount":"{units}","wrapped":{}}}"#,
                         self.wrapped.iter().any(|row| row.2 == *token)
-                    )
-                })
-                .collect();
-            fields.push(format!(r#""deposits":[{}]"#, rows.join(",")));
+                    );
+                    if self.twice.contains(token) {
+                        rows.push(row.clone());
+                    }
+                    rows.push(row);
+                }
+                end = Some(*token);
+            }
+            fields.push(format!(
+                r#""deposits":{{"rows":[{}],"hasNextPage":{more},"endCursor":{}}}"#,
+                rows.join(","),
+                end.map_or("null".to_string(), |token| token.to_string())
+            ));
         }
         if query.contains("sentBy(user: \"") {
             let first = number(query, "first: ") as usize;
@@ -799,6 +864,7 @@ impl Host {
             }
             "token" => {
                 let a: w::token = psio::from_pssz(&envelope.body).unwrap();
+                self.tokens_asked.push(a.id);
                 (
                     OK,
                     psio::to_pssz(&self.tokens.iter().find(|t| t.id == a.id).cloned()),
@@ -1485,7 +1551,7 @@ impl Host {
                         Record,
                         Vec<u8>,
                     ) = psio::from_pssz(&action.data).unwrap();
-                    let from = logic::hex(&record.fromChain);
+                    let from = logic::hex(&record.fromChain[..]);
                     // The bridge's `receive` declares the endorsed channel
                     // for that chain to relay before it accepts.
                     if !self.channels.contains(&from) {
@@ -1523,7 +1589,7 @@ impl Host {
                     let at = self
                         .voids
                         .iter()
-                        .position(|row| row.channel == logic::hex(&channel) && row.seq == seq)
+                        .position(|row| row.channel == logic::hex(&channel[..]) && row.seq == seq)
                         .expect("the plugin asks a refund only of what was voided");
                     assert_eq!(
                         sha256(&body),
@@ -1586,10 +1652,15 @@ impl Host {
                     HOST => match envelope.method.as_str() {
                         "table_get" => {
                             let a: args::table_get = psio::from_pssz(&envelope.body).unwrap();
-                            (
-                                OK,
-                                psio::to_pssz(&self.store.get(&a.table, &a.key).unwrap()),
-                            )
+                            // (What this device keeps cannot be read,
+                            // where a test says so.)
+                            match &self.gets_fail {
+                                Some(why) => (ERROR, psio::to_pssz(why)),
+                                None => (
+                                    OK,
+                                    psio::to_pssz(&self.store.get(&a.table, &a.key).unwrap()),
+                                ),
+                            }
                         }
                         "table_scan" => {
                             let a: args::table_scan = psio::from_pssz(&envelope.body).unwrap();
@@ -1600,7 +1671,11 @@ impl Host {
                         }
                         "table_apply" => {
                             let a: args::table_apply = psio::from_pssz(&envelope.body).unwrap();
-                            (OK, psio::to_pssz(&self.store.apply(&a.writes).unwrap()))
+                            // (Nor written, where a test says so.)
+                            match &self.writes_fail {
+                                Some(why) => (ERROR, psio::to_pssz(why)),
+                                None => (OK, psio::to_pssz(&self.store.apply(&a.writes).unwrap())),
+                            }
                         }
                         "query" => {
                             let a: args::query = psio::from_pssz(&envelope.body).unwrap();
@@ -1741,13 +1816,13 @@ impl Host {
     }
 
     fn sent(&mut self) -> Vec<Progress> {
-        let page: Connection<Progress> = psio::from_pssz(
-            &self
-                .view("sent", psio::to_pssz(&(Page::first(20),)))
-                .unwrap(),
-        )
-        .unwrap();
+        let page = self.sent_page(Page::first(20));
         page.edges.into_iter().map(|e| e.node).collect()
+    }
+
+    /// One page of what was sent, as the plugin answers it.
+    fn sent_page(&mut self, page: Page) -> Connection<Progress> {
+        psio::from_pssz(&self.view("sent", psio::to_pssz(&(page,))).unwrap()).unwrap()
     }
 
     fn status(&mut self, to: &str, seq: u64) -> Result<Progress, String> {
@@ -1850,8 +1925,15 @@ impl Host {
             .map(|bytes| psio::from_pssz(&bytes).unwrap())
     }
 
+    /// What is in the deposit: the first page of it.
     fn deposits(&mut self) -> Vec<Deposit> {
-        psio::from_pssz(&self.view("deposits", psio::to_pssz(&())).unwrap()).unwrap()
+        let page = self.deposits_page(Page::first(100)).unwrap();
+        page.edges.into_iter().map(|e| e.node).collect()
+    }
+
+    fn deposits_page(&mut self, page: Page) -> Result<Connection<Deposit>, String> {
+        self.view("deposits", psio::to_pssz(&(page,)))
+            .map(|bytes| psio::from_pssz(&bytes).unwrap())
     }
 
     fn take(&mut self, token: u32) -> Result<Receipt, String> {
@@ -1859,8 +1941,14 @@ impl Host {
             .map(|bytes| psio::from_pssz(&bytes).unwrap())
     }
 
+    /// The first page of the wrapped tokens, and what is locked.
     fn holdings(&mut self) -> Holdings {
-        psio::from_pssz(&self.view("holdings", psio::to_pssz(&())).unwrap()).unwrap()
+        self.holdings_page(Page::first(100)).unwrap()
+    }
+
+    fn holdings_page(&mut self, page: Page) -> Result<Holdings, String> {
+        self.view("holdings", psio::to_pssz(&(page,)))
+            .map(|bytes| psio::from_pssz(&bytes).unwrap())
     }
 
     /// THE BODY THE BRIDGE'S SERVICE GIVES a transfer the signed-in
@@ -1894,6 +1982,22 @@ impl Host {
         receiver: &str,
         days: u16,
     ) -> SendReceipt {
+        self.tries(token, id, amount, units, to, receiver, days)
+            .unwrap()
+    }
+
+    /// The same, with what the plugin answers: a send the chain applies,
+    /// which the plugin may still answer with a refusal.
+    fn tries(
+        &mut self,
+        token: &str,
+        id: u32,
+        amount: &str,
+        units: u64,
+        to: &str,
+        receiver: &str,
+        days: u16,
+    ) -> Result<SendReceipt, String> {
         let seq = self
             .sent_events
             .iter()
@@ -1910,7 +2014,7 @@ impl Host {
             locked,
             body,
         });
-        self.send(token, amount, to, receiver, days).unwrap()
+        self.send(token, amount, to, receiver, days)
     }
 
     /// What the actions of each transaction applied are called.
@@ -1961,6 +2065,38 @@ impl Host {
             "a refused receive left a transaction open"
         );
     }
+}
+
+/// THE PLAYED SERVICE'S BOUNDS, as the bridge's query service has them
+/// (its `MAX_PAGE`, `MAX_WRAPPED` and `MAX_SCAN`): the most rows of a
+/// page of deposits, the most wrapped tokens of one answer, and the most
+/// tokens one page of deposits asks about. The service is played here, not
+/// run: a test below holds each figure to the service's own source.
+const PLAYED_MAX_PAGE: usize = 100;
+const PLAYED_MAX_WRAPPED: usize = 101;
+const PLAYED_MAX_SCAN: usize = 400;
+
+/// How many rows a played field gives at most for the `first` it was
+/// asked with, by the service's rule (its `rows_asked`): its most where
+/// none or more is named, one where 0 is.
+fn played_rows(first: Option<usize>, most: usize) -> usize {
+    first.map_or(most, |n| n.clamp(1, most))
+}
+
+/// A paged field's `first` and `after`, read out of its arguments.
+fn page_asked(arguments: &str) -> (Option<usize>, Option<u32>) {
+    let number = |name: &str| {
+        arguments.split_once(name).map(|(_, rest)| {
+            rest.split(|c: char| !c.is_ascii_digit())
+                .next()
+                .unwrap()
+                .to_string()
+        })
+    };
+    (
+        number("first: ").map(|text| text.parse().unwrap()),
+        number("after: ").map(|text| text.parse().unwrap()),
+    )
 }
 
 const NOT_YET: &str = "That transfer cannot be taken back yet: it has not been voided on the other chain, or this chain has not been told. Until it expires it can still be received there.";
@@ -2042,6 +2178,12 @@ fn a_token_never_sent_before_is_opened_deposited_and_sent_in_one_transaction_and
             row.has_body
         ),
         (state::SENT, "", receipt.link.as_str(), true)
+    );
+    // THE RECEIPT NAMES THE TRANSFER AS ITS ROW DOES: by the chain it
+    // went to and its number there.
+    assert_eq!(
+        (receipt.to_chain.as_str(), receipt.seq),
+        (row.to_chain.as_str(), Some(row.seq))
     );
 }
 
@@ -2203,13 +2345,178 @@ fn a_send_whose_number_cannot_be_read_yet_says_so() {
     // Applied, and the service's event of it is not in the history yet.
     let receipt = host.send("cfe", "10", &there(), "bob", 7).unwrap();
     assert_eq!(receipt.seq, None);
+    assert_eq!(receipt.to_chain, there());
     assert!(receipt.link.is_empty());
-    assert!(receipt.text.ends_with("which can be sent back at any time. It is on its way; its number could not be read yet."), "{}", receipt.text);
+    assert!(receipt.text.ends_with("which can be sent back at any time. It is on its way; its number could not be read yet. This device could not keep it in its list of what you sent, so it is not shown there."), "{}", receipt.text);
     assert_eq!(host.applied.len(), 1);
     assert!(
         host.sent().is_empty(),
         "without its number and its body nothing is kept of it on this device"
     );
+}
+
+/// WHAT WAS SENT IS LISTED THE NEWEST FIRST, by when this device sent
+/// it, a page at a time. It is kept by chain and number, and that is no
+/// order of time across two chains: the list is not read in that order,
+/// and no page reads the whole of it.
+#[test]
+fn what_was_sent_is_listed_the_newest_first_a_page_at_a_time() {
+    let at: u64 = 1_797_000_000;
+    let mut host = Host::start();
+    host.endorsed.push(third());
+    // Four transfers, each a minute after the one before: to the one
+    // chain, to the other, and to the first again, twice in one second.
+    broker::set_now(at * 1000);
+    host.sends("cfe", 7, "10", 1000, &there(), "bob", 7);
+    broker::set_now((at + 60) * 1000);
+    host.sends("cfe", 7, "10", 1000, &third(), "bob", 7);
+    broker::set_now((at + 120) * 1000);
+    host.sends("cfe", 7, "10", 1000, &there(), "bob", 7);
+    host.sends("cfe", 7, "10", 1000, &there(), "bob", 7);
+    let named = |page: &Connection<Progress>| -> Vec<(String, u64)> {
+        page.edges
+            .iter()
+            .map(|edge| (edge.node.to_chain.clone(), edge.node.seq))
+            .collect()
+    };
+    // The first page: the newest two. More follow, none come before.
+    let first = host.sent_page(Page::first(2));
+    assert_eq!(named(&first), [(there(), 2), (there(), 1)]);
+    assert_eq!(
+        (
+            first.page_info.has_next_page,
+            first.page_info.has_previous_page
+        ),
+        (true, false)
+    );
+    // The page after it: the older two, and the list ends.
+    let next = host.sent_page(Page::after(2, first.page_info.end_cursor.clone()));
+    assert_eq!(named(&next), [(third(), 0), (there(), 0)]);
+    assert_eq!(
+        (
+            next.page_info.has_next_page,
+            next.page_info.has_previous_page
+        ),
+        (false, true)
+    );
+    // From the other end: the oldest, and what is newer than it. (A
+    // page is in the list's order whichever end it is asked from.)
+    let last = host.sent_page(Page::last(1));
+    assert_eq!(named(&last), [(there(), 0)]);
+    assert_eq!(
+        (
+            last.page_info.has_next_page,
+            last.page_info.has_previous_page
+        ),
+        (false, true)
+    );
+    let before = host.sent_page(Page::before(2, last.page_info.start_cursor.clone()));
+    assert_eq!(named(&before), [(there(), 1), (third(), 0)]);
+    // A transfer is still found by its chain and number, and marked as
+    // arrived in its place.
+    assert_eq!(host.status(&third(), 0).unwrap().seq, 0);
+    host.view("arrived", psio::to_pssz(&(there(), 0u64, String::new())))
+        .unwrap();
+    let all: Vec<(u64, bool)> = host
+        .sent()
+        .iter()
+        .map(|row| (row.seq, row.arrived))
+        .collect();
+    assert_eq!(all, [(2, false), (1, false), (0, false), (0, true)]);
+}
+
+/// A CURSOR IS WHAT AN EARLIER ANSWER HANDED OUT: the hex of a row's
+/// key. Anything else handed to a list this device keeps names no place
+/// in it, and is refused in this plugin's words: no text at all, text
+/// that is no key's hex, and a key longer than a table takes (1024
+/// bytes; the keys this plugin writes are far shorter).
+#[test]
+fn what_is_no_cursor_of_a_list_this_device_keeps_is_refused_in_words() {
+    let mut host = Host::start();
+    host.sends("cfe", 7, "10", 1000, &there(), "bob", 7);
+    host.sends("cfe", 7, "10", 1000, &there(), "bob", 7);
+    let too_long = "ab".repeat(1025);
+    for cursor in ["", "zz", "0", "AB", too_long.as_str()] {
+        for (list, page) in [
+            ("sent", Page::after(2, cursor)),
+            ("sent", Page::before(2, cursor)),
+            ("waiting", Page::after(2, cursor)),
+            ("waiting", Page::before(2, cursor)),
+        ] {
+            assert_eq!(
+                host.view(list, psio::to_pssz(&(page,))),
+                Err("not a cursor of this list".to_string()),
+                "{list}, the cursor “{}”",
+                &cursor[..cursor.len().min(8)]
+            );
+        }
+    }
+    // A key of the most bytes a table takes is a cursor. This one
+    // stands before the newest: nothing comes before it, and the list
+    // follows it.
+    let longest = "ff".repeat(1024);
+    assert!(host
+        .sent_page(Page::before(2, longest.clone()))
+        .edges
+        .is_empty());
+    assert_eq!(host.sent_page(Page::after(2, longest)).edges.len(), 2);
+    // And what an answer handed out is taken: the older of the two.
+    let first = host.sent_page(Page::first(1));
+    let next = host.sent_page(Page::after(1, first.page_info.end_cursor.clone()));
+    assert_eq!(
+        (first.edges[0].node.seq, next.edges[0].node.seq),
+        (1, 0),
+        "the newest, then the one before it"
+    );
+}
+
+/// ONCE THE TRANSACTION IS APPLIED THE ANSWER IS NEVER A REFUSAL. A
+/// person told that a send was refused sends again, and the first
+/// transfer is on its way all the same. Where this device cannot keep
+/// the transfer, the receipt comes back with its number and its link,
+/// and says in a sentence what could not be done.
+#[test]
+fn a_send_that_was_applied_is_not_refused_where_this_device_cannot_keep_it() {
+    const NOT_KEPT: &str =
+        " This device could not keep it in its list of what you sent, so it is not shown there.";
+    let mut host = Host::start();
+    // What this device keeps cannot be written.
+    host.writes_fail = Some("the store is full".to_string());
+    let answer = host.tries("cfe", 7, "10", 1000, &there(), "bob", 7);
+    assert_eq!(host.applied.len(), 1, "it was sent");
+    let receipt = answer.expect("a send that was applied is not answered with a refusal");
+    let body = host.sent_events[0].body.clone();
+    assert_eq!(
+        (receipt.to_chain.clone(), receipt.seq, receipt.link.clone()),
+        (
+            there(),
+            Some(0),
+            format!("/receive?from={}&n=0&body={}", here(), text(&body))
+        )
+    );
+    assert_eq!(
+        receipt.text,
+        format!("10.00 cfe is held here. bob receives the same amount on the other network, which can be sent back at any time. It is on its way, as number 0, and can be received there for 7 days. Keep the link: it is what the transfer is received with.{NOT_KEPT}")
+    );
+    // (The views are told that something changed, as after any send.)
+    assert_eq!(host.events, ["transfers_changed"]);
+    host.writes_fail = None;
+    assert!(
+        host.sent().is_empty(),
+        "it was not kept, as the receipt says"
+    );
+
+    // What this device keeps cannot be READ: whether a like transfer
+    // is kept here already cannot be told, so neither can this one's
+    // number. Sent all the same, and said so.
+    host.gets_fail = Some("the store cannot be read".to_string());
+    let answer = host.tries("cfe", 7, "10", 1000, &there(), "bob", 7);
+    assert_eq!(host.applied.len(), 2, "it was sent");
+    let receipt = answer.expect("a send that was applied is not answered with a refusal");
+    assert_eq!((receipt.seq, receipt.link.as_str()), (None, ""));
+    assert!(receipt.text.ends_with("which can be sent back at any time. It is on its way; its number could not be read yet. This device could not keep it in its list of what you sent, so it is not shown there."), "{}", receipt.text);
+    host.gets_fail = None;
+    assert!(host.sent().is_empty());
 }
 
 // ---- the body as a link carries it ----
@@ -2328,7 +2635,12 @@ fn commands_are_the_apps_own_views_and_need_somebody_signed_in() {
         not_ours
     );
     assert_eq!(
-        host.call_on("shop", "shop/view", "holdings", psio::to_pssz(&())),
+        host.call_on(
+            "shop",
+            "shop/view",
+            "holdings",
+            psio::to_pssz(&(Page::first(20),))
+        ),
         not_ours
     );
     host.nothing_signed();
@@ -2341,7 +2653,10 @@ fn commands_are_the_apps_own_views_and_need_somebody_signed_in() {
     assert_eq!(host.view("add_link", with_body.clone()), sign_in);
     assert_eq!(host.view("take_back", named.clone()), sign_in);
     assert_eq!(host.view("void", named), sign_in);
-    assert_eq!(host.view("deposits", psio::to_pssz(&())), sign_in);
+    assert_eq!(
+        host.view("deposits", psio::to_pssz(&(Page::first(20),))),
+        sign_in
+    );
     assert_eq!(host.view("take", psio::to_pssz(&(7u32,))), sign_in);
     assert_eq!(
         host.view("sent", psio::to_pssz(&(Page::first(20),))),
@@ -2370,7 +2685,7 @@ fn commands_are_the_apps_own_views_and_need_somebody_signed_in() {
         }
     );
     // And the wrapped tokens here are shown to anybody.
-    assert_eq!(host.holdings().wrapped.len(), 1);
+    assert_eq!(host.holdings().wrapped.edges.len(), 1);
     host.nothing_signed();
     assert!(host.proofs_asked.is_empty());
 }
@@ -2776,7 +3091,7 @@ fn receiving_ones_own_transfer_is_one_transaction_into_what_the_bridge_holds_and
     assert_eq!(
         (channel, checkpoint, events, read, bytes),
         (
-            channel_bytes(&there()),
+            channel_bytes(&there()).into(),
             proof.checkpoint.clone(),
             proof.events.clone(),
             record,
@@ -3236,7 +3551,7 @@ fn a_notice_is_received_by_its_number_and_the_transfer_is_then_taken_back_once()
         [VoidRow {
             channel: channel_of(&there()),
             seq: 0,
-            body_hash: sha256(&body),
+            body_hash: sha256(&body).into(),
             refunded: false
         }]
     );
@@ -3265,7 +3580,7 @@ fn a_notice_is_received_by_its_number_and_the_transfer_is_then_taken_back_once()
     assert_eq!(host.carried_proof, [false, true, false]);
     let (channel, seq, bytes): (Checksum256, u64, Vec<u8>) =
         psio::from_pssz(&host.applied[2][0].data).unwrap();
-    assert_eq!((channel, seq, bytes), (on_there, 0, body.clone()));
+    assert_eq!((channel, seq, bytes), (on_there.into(), 0, body.clone()));
     assert_eq!(taken.text, "Given back: 10.00 cfe is held for you by the bridge. Take it into your balance under “Received, not yet in your balance”.");
     assert_eq!(
         host.deposits(),
@@ -3312,7 +3627,7 @@ fn take_back_refuses_before_anything_is_signed_what_cannot_be_taken_back() {
     host.voids.push(VoidRow {
         channel: channel_of(&there()),
         seq: 0,
-        body_hash: sha256(&body),
+        body_hash: sha256(&body).into(),
         refunded: false,
     });
     host.endorsed.clear();
@@ -3656,14 +3971,15 @@ fn a_transfer_sent_says_until_when_it_can_be_received_and_whether_that_has_passe
     host.sends("cfe", 7, "10", 1000, &there(), "bob", 3);
     host.sends("cfe", 7, "5", 500, &there(), "bob", 22);
     // UNTIL: when this device sent it, plus the days it was given.
+    // (The newest first: of two sent in one second, the later number.)
     let rows = host.sent();
     assert_eq!(
         rows.iter()
             .map(|row| (row.seq, row.expires, row.expired))
             .collect::<Vec<_>>(),
         [
-            (0, (sent_at + 3 * DAY) as i64, false),
-            (1, (sent_at + 22 * DAY) as i64, false)
+            (1, (sent_at + 22 * DAY) as i64, false),
+            (0, (sent_at + 3 * DAY) as i64, false)
         ]
     );
     // One second before the first's time: not yet. At it: expired; the other not.
@@ -3683,7 +3999,7 @@ fn a_transfer_sent_says_until_when_it_can_be_received_and_whether_that_has_passe
     host.voids.push(VoidRow {
         channel: channel_of(&there()),
         seq: 0,
-        body_hash: sha256(&body),
+        body_hash: sha256(&body).into(),
         refunded: false,
     });
     let voided = host.status(&there(), 0).unwrap();
@@ -4128,7 +4444,7 @@ fn take_back_gives_a_voided_transfer_back_into_what_the_bridge_holds_with_the_br
     host.voids.push(VoidRow {
         channel: channel_of(&there()),
         seq: 0,
-        body_hash: sha256(&body),
+        body_hash: sha256(&body).into(),
         refunded: false,
     });
     // ONE transaction: the bridge's `refund` ALONE, with the transfer's
@@ -4804,10 +5120,11 @@ fn holdings_are_the_wrapped_tokens_here_and_what_is_locked_for_the_chains_sent_t
     host.sends("12", 12, "1", 100, &there(), "bob", 7);
     host.vaults.insert((7, there()), 124_000);
     let holdings = host.holdings();
+    // (In the order of their numbers here, as the service lists them.)
     assert_eq!(
         holdings
             .wrapped
-            .iter()
+            .nodes()
             .map(|w| (
                 w.token,
                 w.token_name.as_str(),
@@ -4815,7 +5132,7 @@ fn holdings_are_the_wrapped_tokens_here_and_what_is_locked_for_the_chains_sent_t
                 w.home_token
             ))
             .collect::<Vec<_>>(),
-        [(12, "#12", there(), 3), (8, "tea", third(), 1)]
+        [(8, "tea", third(), 1), (12, "#12", there(), 3)]
     );
     assert_eq!(
         holdings.locked,
@@ -4835,6 +5152,467 @@ fn holdings_are_the_wrapped_tokens_here_and_what_is_locked_for_the_chains_sent_t
     )
     .unwrap();
     assert_eq!((locked.amount.as_str(), locked.units), ("0.00", 0));
+}
+
+// ---- the chain's two lists, by pages ----
+
+const FORWARD_ONLY: &str = "this list is read from its start: `first` and `after`";
+const NOT_A_CURSOR: &str = "not a cursor of this list";
+
+impl Host {
+    /// The tokens the wallet's `token` was asked about since the last
+    /// look: one entry a call.
+    fn wallet_asked(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.tokens_asked)
+    }
+    /// The queries made of the bridge's service since the last look.
+    fn chain_asked(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.queries)
+    }
+}
+
+fn tokens_of(page: &Connection<Deposit>) -> Vec<u32> {
+    page.nodes().map(|deposit| deposit.token).collect()
+}
+
+#[test]
+fn deposits_come_a_page_at_a_time_and_the_next_page_goes_on_with_no_gap_and_no_repeat() {
+    let mut host = Host::start_as("bob");
+    // Something of 250 tokens is held for him: more than two pages.
+    for token in 1001..=1250u32 {
+        host.deposits.insert(token, token as u64);
+    }
+    host.chain_asked();
+    host.wallet_asked();
+    // NO PAGE NAMED: the first page, of the most one page holds. Never
+    // the whole list.
+    let first = host.deposits_page(Page::default()).unwrap();
+    assert_eq!(first.edges.len(), 100);
+    assert!(first.page_info.has_next_page && !first.page_info.has_previous_page);
+    // The chain was asked once, for one page; the wallet once a row.
+    let asked = host.chain_asked();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert!(
+        asked[0].contains(r#" deposits(user: "bob", first: 100) "#),
+        "{}",
+        asked[0]
+    );
+    assert_eq!(host.wallet_asked().len(), 100);
+    // More than a page holds is not given, however many are asked for.
+    assert_eq!(host.deposits_page(Page::first(100_000)).unwrap(), first);
+    assert!(host.chain_asked()[0].contains(" first: 100) "));
+    // THE NEXT PAGE is asked after the cursor the page before gave.
+    let second = host
+        .deposits_page(Page::after(100, &first.page_info.end_cursor))
+        .unwrap();
+    assert_eq!(second.edges.len(), 100);
+    assert!(second.page_info.has_next_page && second.page_info.has_previous_page);
+    let asked = host.chain_asked();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert!(
+        asked[0].contains(r#" deposits(user: "bob", first: 100, after: 1100) "#),
+        "{}",
+        asked[0]
+    );
+    let third = host
+        .deposits_page(Page::after(100, &second.page_info.end_cursor))
+        .unwrap();
+    assert_eq!(third.edges.len(), 50);
+    assert!(
+        !third.page_info.has_next_page,
+        "the last page says there is no next"
+    );
+    // Every deposit once, in the order of the tokens.
+    let all: Vec<u32> = [&first, &second, &third]
+        .into_iter()
+        .flat_map(tokens_of)
+        .collect();
+    assert_eq!(all, (1001..=1250).collect::<Vec<_>>());
+    // (A row's own cursor goes on after that row.)
+    let after_a_row = host
+        .deposits_page(Page::after(2, &first.edges[0].cursor))
+        .unwrap();
+    assert_eq!(tokens_of(&after_a_row), [1002, 1003]);
+    assert!(after_a_row.page_info.has_next_page);
+    // A row is what it was: the wallet's name of the token (it knows
+    // none of these) and the amount.
+    assert_eq!(
+        second.edges[0].node,
+        Deposit {
+            token: 1101,
+            token_name: "#1101".to_string(),
+            amount: "1101".to_string(),
+            units: 1101
+        }
+    );
+    host.nothing_signed();
+}
+
+#[test]
+fn the_wrapped_tokens_come_a_page_at_a_time_and_what_is_locked_comes_with_the_first_page() {
+    let mut host = Host::start();
+    host.sends("cfe", 7, "10", 1000, &there(), "bob", 7);
+    host.vaults.insert((7, there()), 1000);
+    // 250 tokens of another network have arrived here: more than two pages.
+    for n in 0..250u32 {
+        host.wrapped.push((there(), 500 + n, 2000 + n));
+    }
+    host.chain_asked();
+    host.wallet_asked();
+    // NO PAGE NAMED: the first page, and with it what is locked.
+    let first = host.holdings_page(Page::default()).unwrap();
+    assert_eq!(first.wrapped.edges.len(), 100);
+    assert!(first.wrapped.page_info.has_next_page);
+    assert_eq!(first.locked.len(), 1);
+    // The chain was asked for one page of the tokens (one row more than
+    // the page: that row says there is a next), and for the one vault.
+    let asked = host.chain_asked();
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert!(
+        asked[0].contains(" wrappedTokens(first: 101) "),
+        "{}",
+        asked[0]
+    );
+    // The wallet: once for each token of the page, once for the locked one.
+    assert_eq!(host.wallet_asked().len(), 101);
+    assert_eq!(
+        host.holdings_page(Page::first(100_000)).unwrap(),
+        first,
+        "more than a page holds is not given"
+    );
+    host.chain_asked();
+    host.wallet_asked();
+    // THE NEXT PAGE: the wrapped tokens only. What is locked came with
+    // the first, and nothing is asked about it again.
+    let second = host
+        .holdings_page(Page::after(100, &first.wrapped.page_info.end_cursor))
+        .unwrap();
+    assert_eq!(second.wrapped.edges.len(), 100);
+    assert!(second.wrapped.page_info.has_next_page);
+    assert!(second.locked.is_empty());
+    let asked = host.chain_asked();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert!(
+        asked[0].contains(" wrappedTokens(first: 101, after: 2099) "),
+        "{}",
+        asked[0]
+    );
+    assert_eq!(host.wallet_asked().len(), 100);
+    let third = host
+        .holdings_page(Page::after(100, &second.wrapped.page_info.end_cursor))
+        .unwrap();
+    assert_eq!(third.wrapped.edges.len(), 50);
+    assert!(
+        !third.wrapped.page_info.has_next_page,
+        "the last page says there is no next"
+    );
+    // Every wrapped token once, in the order of their numbers here.
+    let all: Vec<u32> = [&first, &second, &third]
+        .into_iter()
+        .flat_map(|page| page.wrapped.nodes().map(|wrapped| wrapped.token))
+        .collect();
+    assert_eq!(all, (2000..2250).collect::<Vec<_>>());
+    assert_eq!(
+        third.wrapped.edges[49].node,
+        bridge_client_plugin::api::WrappedToken {
+            token: 2249,
+            token_name: "#2249".to_string(),
+            home_chain: there(),
+            home_token: 749
+        }
+    );
+}
+
+#[test]
+fn the_wallet_is_asked_once_for_each_token_of_an_answer_however_many_rows_name_it() {
+    let mut host = Host::start();
+    // ONE TOKEN, TWO ROWS: cfe is held here for two networks.
+    host.sends("cfe", 7, "10", 1000, &there(), "bob", 7);
+    host.sends("cfe", 7, "5", 500, &third(), "bob", 7);
+    host.vaults.insert((7, there()), 1000);
+    host.vaults.insert((7, third()), 500);
+    host.wallet_asked();
+    let holdings = host.holdings();
+    assert_eq!(
+        holdings
+            .locked
+            .iter()
+            .map(|locked| (
+                locked.token,
+                locked.token_name.as_str(),
+                locked.chain.clone(),
+                locked.amount.as_str()
+            ))
+            .collect::<Vec<_>>(),
+        [(7, "cfe", there(), "10.00"), (7, "cfe", third(), "5.00")]
+    );
+    assert_eq!(host.wallet_asked(), [7], "two rows of one token: one call");
+    // N TOKENS, N CALLS: three wrapped tokens, and the one held twice.
+    host.wrapped.push((there(), 3, 12));
+    host.wrapped.push((third(), 1, 8));
+    host.wrapped.push((there(), 4, 31));
+    let holdings = host.holdings();
+    assert_eq!(
+        (holdings.wrapped.edges.len(), holdings.locked.len()),
+        (3, 2)
+    );
+    assert_eq!(host.wallet_asked(), [8, 12, 31, 7]);
+    // A page of deposits: five tokens, five calls.
+    let mut host = Host::start_as("bob");
+    for token in [7, 8, 12, 40, 41] {
+        host.deposits.insert(token, 100);
+    }
+    host.wallet_asked();
+    assert_eq!(host.deposits().len(), 5);
+    assert_eq!(host.wallet_asked(), [7, 8, 12, 40, 41]);
+    // A page of deposits that names a token on two rows: six rows, and
+    // still one call for each of the five tokens.
+    host.twice = vec![12];
+    assert_eq!(
+        host.deposits()
+            .iter()
+            .map(|deposit| deposit.token)
+            .collect::<Vec<_>>(),
+        [7, 8, 12, 12, 40, 41]
+    );
+    assert_eq!(host.wallet_asked(), [7, 8, 12, 40, 41]);
+}
+
+#[test]
+fn an_empty_list_is_one_empty_last_page_and_a_list_that_ends_with_its_page_has_no_next() {
+    let mut host = Host::start_as("bob");
+    host.chain_asked();
+    host.wallet_asked();
+    // NOTHING HELD, and no token of another network here.
+    assert_eq!(
+        host.deposits_page(Page::first(100)).unwrap(),
+        Connection::default()
+    );
+    assert_eq!(
+        host.holdings_page(Page::first(100)).unwrap(),
+        Holdings::default()
+    );
+    // (Each asked the chain once, and the wallet about nothing.)
+    assert_eq!(host.chain_asked().len(), 2);
+    assert!(host.wallet_asked().is_empty());
+    // EXACTLY A PAGE of each: the page is the last.
+    for n in 1..=100u32 {
+        host.deposits.insert(5000 + n, 1);
+        host.wrapped.push((there(), n, 7000 + n));
+    }
+    let deposits = host.deposits_page(Page::first(100)).unwrap();
+    assert_eq!(deposits.edges.len(), 100);
+    assert!(!deposits.page_info.has_next_page);
+    assert_eq!(deposits.page_info.end_cursor, "5100");
+    let holdings = host.holdings_page(Page::first(100)).unwrap();
+    assert_eq!(holdings.wrapped.edges.len(), 100);
+    assert!(!holdings.wrapped.page_info.has_next_page);
+    // One more of each, and it is not.
+    host.deposits.insert(5101, 1);
+    host.wrapped.push((there(), 101, 7101));
+    let deposits = host.deposits_page(Page::first(100)).unwrap();
+    assert_eq!(deposits.edges.len(), 100);
+    assert!(deposits.page_info.has_next_page);
+    let holdings = host.holdings_page(Page::first(100)).unwrap();
+    assert_eq!(holdings.wrapped.edges.len(), 100);
+    assert!(holdings.wrapped.page_info.has_next_page);
+}
+
+#[test]
+fn a_page_the_service_cut_short_says_more_may_follow_and_the_next_goes_on_where_it_stopped() {
+    let mut host = Host::start_as("bob");
+    // Six tokens the bridge can hold. He has something of the fifth
+    // only, and one page asks about four.
+    for token in 21..=26u32 {
+        host.deposits.insert(token, 0);
+    }
+    host.deposits.insert(25, 700);
+    host.tokens.push(token(25, "ore", true, true));
+    host.scan_most = 4;
+    let first = host.deposits_page(Page::first(100)).unwrap();
+    assert!(first.edges.is_empty(), "no row among the first four");
+    assert!(first.page_info.has_next_page, "and more may follow");
+    assert_eq!(
+        first.page_info.end_cursor, "24",
+        "after the last token asked about"
+    );
+    let second = host
+        .deposits_page(Page::after(100, &first.page_info.end_cursor))
+        .unwrap();
+    assert_eq!(
+        second
+            .nodes()
+            .map(|deposit| (
+                deposit.token,
+                deposit.token_name.as_str(),
+                deposit.amount.as_str()
+            ))
+            .collect::<Vec<_>>(),
+        [(25, "ore", "7.00")]
+    );
+    assert!(!second.page_info.has_next_page);
+    assert_eq!(second.page_info.end_cursor, "25");
+}
+
+#[test]
+fn the_chains_lists_are_read_forward_only_and_a_cursor_is_one_they_handed_out() {
+    let mut host = Host::start_as("bob");
+    host.deposits.insert(7, 40);
+    host.wrapped.push((there(), 3, 12));
+    host.chain_asked();
+    host.wallet_asked();
+    // From the back, or before a cursor: refused.
+    assert_eq!(
+        host.deposits_page(Page::last(10)).unwrap_err(),
+        FORWARD_ONLY
+    );
+    assert_eq!(
+        host.deposits_page(Page::before(10, "7")).unwrap_err(),
+        FORWARD_ONLY
+    );
+    assert_eq!(
+        host.holdings_page(Page::last(10)).unwrap_err(),
+        FORWARD_ONLY
+    );
+    // A cursor is a token's number, as an answer gave it: anything else
+    // is refused, and none of it reaches the query's text.
+    let not_one = r#"7) { rows { token } } more: deposits(user: "alice""#;
+    assert_eq!(
+        host.deposits_page(Page::after(10, not_one)).unwrap_err(),
+        NOT_A_CURSOR
+    );
+    assert_eq!(
+        host.holdings_page(Page::after(10, "seven")).unwrap_err(),
+        NOT_A_CURSOR
+    );
+    assert!(
+        host.chain_asked().is_empty(),
+        "nothing was asked of the chain"
+    );
+    assert!(host.wallet_asked().is_empty());
+    // No rows asked for is one row: a page goes on.
+    let one = host.deposits_page(Page::first(0)).unwrap();
+    assert_eq!(tokens_of(&one), [7]);
+}
+
+/// The bridge's query service, as it is written: the plugin's tests play
+/// it, and this is where the played one is held to the real one.
+const SERVICE_SOURCE: &str = include_str!("../../query-service/src/lib.rs");
+
+/// A bound the query service declares, by its constant's name.
+fn service_bound(name: &str) -> usize {
+    let declared = format!("pub const {name}: usize = ");
+    let Some((_, rest)) = SERVICE_SOURCE.split_once(&declared) else {
+        panic!("the query service declares no `{name}` as a `pub const … : usize`");
+    };
+    assert!(
+        !rest.contains(&declared),
+        "the query service declares `{name}` twice"
+    );
+    let figure = rest.split(';').next().unwrap().trim();
+    figure
+        .parse()
+        .unwrap_or_else(|_| panic!("`{name}` is not a plain number there: {figure}"))
+}
+
+#[test]
+fn the_played_service_and_the_plugin_keep_the_real_services_bounds() {
+    // THE REAL SERVICE'S FIGURES, read from its source by their names.
+    let page = service_bound("MAX_PAGE");
+    let wrapped = service_bound("MAX_WRAPPED");
+    let scan = service_bound("MAX_SCAN");
+    // THE PLAYED SERVICE has the same three.
+    assert_eq!(PLAYED_MAX_PAGE, page, "the most rows of a page of deposits");
+    assert_eq!(
+        PLAYED_MAX_WRAPPED, wrapped,
+        "the most wrapped tokens of one answer"
+    );
+    assert_eq!(
+        (PLAYED_MAX_SCAN, Host::start().scan_most),
+        (scan, scan),
+        "the most tokens one page of deposits asks about"
+    );
+    // (And one rule for the rows asked for, as the service's `rows_asked`.)
+    assert!(
+        SERVICE_SOURCE.contains("first.map_or(most, |n| (n as usize).clamp(1, most))"),
+        "the service's rule for `first` is no longer the one played here"
+    );
+    // THE PLUGIN'S OWN, as it asks: the most it ever asks the service for
+    // is what the service gives. A page of deposits is the service's
+    // page; a page of the wrapped tokens is asked with one row more, and
+    // the service gives that row (without it no page would say that
+    // another follows).
+    let mut host = Host::start_as("bob");
+    host.chain_asked();
+    host.deposits_page(Page::first(100_000)).unwrap();
+    let asked = host.chain_asked();
+    assert!(
+        asked[0].contains(&format!(" first: {page}) ")),
+        "{}",
+        asked[0]
+    );
+    host.holdings_page(Page::first(100_000)).unwrap();
+    let asked = host.chain_asked();
+    assert!(
+        asked[0].contains(&format!(" wrappedTokens(first: {wrapped}) ")),
+        "{}",
+        asked[0]
+    );
+    assert_eq!(
+        wrapped,
+        psibase_client_plugin::page::MAX_PAGE as usize + 1,
+        "the plugin's page and the one row more"
+    );
+}
+
+#[test]
+fn a_call_that_names_no_page_is_refused_in_words_and_a_page_with_nothing_in_it_is_the_first() {
+    // AS A HAND CALL, A SCRIPT OR A PAGE PACKS IT: the arguments are JSON,
+    // read by the plugin's own schema with the reader every caller's
+    // side uses.
+    let schema: psio::pssz::schema_ir::Schema =
+        psio::from_pssz(&bridge_client_plugin::__schema()).unwrap();
+    let packed = |method: &str, json: &str| {
+        let arguments = schema
+            .get(&format!("bridge.{method}"))
+            .expect("the schema has the method's arguments");
+        psio::pssz_dynamic::json::json_to_pssz::<psio::IJson>(&schema, arguments, json.as_bytes())
+            .map_err(|refusal| refusal.to_string())
+    };
+    let mut host = Host::start_as("bob");
+    for token in 1..=120u32 {
+        host.deposits.insert(token, 5);
+        host.wrapped.push((there(), token, 3000 + token));
+    }
+    for method in ["deposits", "holdings"] {
+        // NO `page` AT ALL (`deposits '{}'`): refused where the call is
+        // packed, in words. Nothing reaches the plugin.
+        let refused = packed(method, "{}").unwrap_err();
+        assert!(
+            refused.contains(r#"missing required member "page""#),
+            "{method}: {refused}"
+        );
+        // Bytes that are no arguments at all, whoever packed them: the
+        // plugin refuses in words.
+        let refused = host.view(method, Vec::new()).unwrap_err();
+        assert!(
+            refused.starts_with(&format!("{method}: bad arguments: ")),
+            "{refused}"
+        );
+    }
+    // A PAGE WITH NOTHING IN IT (`'{"page":{}}'`): the first page, of the
+    // most one page holds.
+    let bytes = packed("deposits", r#"{"page":{}}"#).unwrap();
+    let first: Connection<Deposit> =
+        psio::from_pssz(&host.view("deposits", bytes).unwrap()).unwrap();
+    assert_eq!(first.edges.len(), 100);
+    assert!(first.page_info.has_next_page);
+    assert_eq!(first, host.deposits_page(Page::first(100)).unwrap());
+    let bytes = packed("holdings", r#"{"page":{}}"#).unwrap();
+    let first: Holdings = psio::from_pssz(&host.view("holdings", bytes).unwrap()).unwrap();
+    assert_eq!(first.wrapped.edges.len(), 100);
+    assert!(first.wrapped.page_info.has_next_page);
+    assert_eq!(first, host.holdings_page(Page::first(100)).unwrap());
 }
 
 // ---- a page of this chain and a window of the other ----
