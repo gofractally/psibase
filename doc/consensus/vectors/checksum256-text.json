@@ -160,6 +160,58 @@
   {
    "name": "an Arabic-Indic digit after 62 digits: 64 bytes of UTF-8",
    "text": "F0F7FE050C131A21282F363D444B525960676E757C838A91989FA6ADB4BBC2\u0660"
+  },
+  {
+   "name": "a NUL after 32 of the 64 digits",
+   "text": "F0F7FE050C131A21282F363D444B5259\u000060676E757C838A91989FA6ADB4BBC2C9"
+  },
+  {
+   "name": "a NUL in place of the 33rd digit",
+   "text": "F0F7FE050C131A21282F363D444B5259\u00000676E757C838A91989FA6ADB4BBC2C9"
+  },
+  {
+   "name": "a NUL after the 64 digits",
+   "text": "F0F7FE050C131A21282F363D444B525960676E757C838A91989FA6ADB4BBC2C9\u0000"
+  },
+  {
+   "name": "a tab before the 64 digits",
+   "text": "\tF0F7FE050C131A21282F363D444B525960676E757C838A91989FA6ADB4BBC2C9"
+  },
+  {
+   "name": "a tab after 32 of the 64 digits",
+   "text": "F0F7FE050C131A21282F363D444B5259\t60676E757C838A91989FA6ADB4BBC2C9"
+  },
+  {
+   "name": "a tab after the 64 digits",
+   "text": "F0F7FE050C131A21282F363D444B525960676E757C838A91989FA6ADB4BBC2C9\t"
+  },
+  {
+   "name": "a carriage return before the 64 digits",
+   "text": "\rF0F7FE050C131A21282F363D444B525960676E757C838A91989FA6ADB4BBC2C9"
+  },
+  {
+   "name": "a carriage return after 32 of the 64 digits",
+   "text": "F0F7FE050C131A21282F363D444B5259\r60676E757C838A91989FA6ADB4BBC2C9"
+  },
+  {
+   "name": "a carriage return after the 64 digits",
+   "text": "F0F7FE050C131A21282F363D444B525960676E757C838A91989FA6ADB4BBC2C9\r"
+  },
+  {
+   "name": "a line end before the 64 digits",
+   "text": "\nF0F7FE050C131A21282F363D444B525960676E757C838A91989FA6ADB4BBC2C9"
+  },
+  {
+   "name": "a line end after 32 of the 64 digits",
+   "text": "F0F7FE050C131A21282F363D444B5259\n60676E757C838A91989FA6ADB4BBC2C9"
+  },
+  {
+   "name": "0X before the 64 digits",
+   "text": "0XF0F7FE050C131A21282F363D444B525960676E757C838A91989FA6ADB4BBC2C9"
+  },
+  {
+   "name": "0X in place of the first two digits",
+   "text": "0XF7FE050C131A21282F363D444B525960676E757C838A91989FA6ADB4BBC2C9"
   }
  ]
 }

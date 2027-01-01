@@ -603,9 +603,11 @@ async fn open_there(
 /// side's token BEFORE THE SIDE MAKES A REQUEST, for a session beside the
 /// home's own: it says how the sign-ins made for the side stand, whenever
 /// it is asked ([`last_sign_in`]). THAT IS WHAT A CARRY'S RECORD IS
-/// COUNTED BY ([`finish`]), AND NOTHING HERE IS SAID BY IT. (The home's
-/// own holder is the living session's, and what was signed for that is
-/// not a carry's: not handed out.)
+/// COUNTED BY ([`finish`]), AND NOTHING HERE IS SAID BY IT. (None is
+/// handed out for the home's own session, since no such record is kept
+/// for it: not where a living session of the home opens the side, and
+/// not in a run of its own, as a send from a session beside the home's
+/// to the home's network.)
 ///
 /// WHERE THE SIDE COULD NOT BE OPENED, what is said, and that it waits
 /// there (`link`: what it arrives by). THE SENTENCE GOES BY HOW THE OPEN
@@ -1953,5 +1955,32 @@ mod tests {
                 "{call:?}"
             );
         }
+    }
+
+    /// THE SESSION THERE COULD NOT BE BEGUN ([`open_there`]'s own arm). The
+    /// place names no node, so the open ends where its node would be named
+    /// ([`Side::args`]): before a driver is made, and before anybody is
+    /// asked anything. What is said is that the network could not be
+    /// reached, with the link it arrives by, and the open's own words are
+    /// kept for `--details`.
+    #[tokio::test]
+    async fn a_session_that_could_not_be_begun_there_is_a_network_that_could_not_be_reached() {
+        let setup = Setup {
+            home: home(),
+            dev: HashMap::new(),
+            local: false,
+            own: None,
+        };
+        let mut there = place(THERE, "alicia", false);
+        there.session.api = None;
+        let mut holder = None;
+        let ended = open_there(&setup, &there, THERE, ITS_LINK, &mut holder).await;
+        assert_eq!(
+            ended.err(),
+            Some(waits_there(
+                "closed.localhost:8843 could not be reached, so it waits there.",
+                "no node"
+            ))
+        );
     }
 }

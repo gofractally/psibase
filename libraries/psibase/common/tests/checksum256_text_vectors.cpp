@@ -185,7 +185,7 @@ TEST_CASE("Checksum256 text: every text of the vectors that is no value is refus
 {
    const auto  doc     = loadVectors();
    const auto& refused = doc["refused"];
-   REQUIRE(refused.Size() >= 22);
+   REQUIRE(refused.Size() >= 35);
    for (const auto& one : refused.GetArray())
    {
       INFO(textOf(one["name"]));

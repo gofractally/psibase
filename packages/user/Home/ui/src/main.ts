@@ -57,6 +57,7 @@ import { type Goes, type Known, blockAsker, carrying as carryingFor, whatGoes } 
 import { type Entered, type Relay, proposedWords,  roleWordFor, sendHold, roleLeftWords, confirmDown, saysUnread, cantConfirmWords, readThrough, askTillAnswered, oneAnswer, rolesAsked, rolesDrawn, ROLES_AGAIN, ROLE_KEY, stackOnStart, stackFor, notEnteredWords, type RoleNote, roleNoteOf, roleNoteAfter, sendAfterConfirm, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, roleRowLabel, rowsListed, MORE_WORDS, enteredFrom, mustApprove, approvalOf, keysAfterApproval, relayAnswerAsked, type ApprovalSheet } from "./roles-core";
 import { type Action, type Role, type Standing, CHAIN_ASK_MS, connectAuths, connectRoles, connectRolesSend, makeAccountWays, makeWaysAsker, menuOffers, roles, tellRole } from "./roles-hooks";
 import { accountWayRows } from "./account-ways";
+import { ownPicture, ownProfile } from "./own-picture";
 import { ACCOUNT_ROW, KIND_ROOTS, KeyRowsChanged, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, pressedRow, startCarrier } from "./carry";
 import { PROFILE_APP, dockMayAsk, mayAskApps, throughHome } from "./asks";
 // (What the dock shows of another app's state, and what it does there: asked of the one hooks module, whichever the build has.)
@@ -1234,6 +1235,32 @@ const mark = (name: string, label: string, cls = "mark") => {
 
 /** An account's name as the dock says it, everywhere it says one: the mark in front, whole. ONE FUNCTION. */
 const acct = (name: string) => el("span", { class: "acct" }, `@${name}`);
+
+/**
+ * THE SIGNED-IN PERSON'S OWN PICTURE AND DISPLAY NAME (own-picture.ts): what Profiles' plugin answers the dock of the
+ * account that is signed in, and of no other. Drawn in the bar's button (`fillTop`) and at the head of the account's
+ * panel (`mePanel`); every other account's mark (a crumb, a row of "Switch account") is its letter, as it was.
+ */
+const myPicture = ownPicture(el, location.origin);
+/** The signed-in person's mark: their picture where their profile names one, else their letter. */
+const myMark = (person: string, cls: string) => myPicture.mark(person, cls, () => mark(person, person, cls));
+/** The way to let go of the watch of the signed-in account's own profile, while it is open. */
+let myProfileWatch: (() => void) | undefined;
+/**
+ * THE SIGNED-IN ACCOUNT'S OWN PROFILE IS WATCHED from when the dock has its supervisor for the account (`start`), and
+ * let go of when the account changes (`stopWatches`). For nobody there is no watch and nothing is asked
+ * (own-picture.ts `ownProfile`). An answer that changes what is drawn has the bar and the open panel drawn again.
+ * Nothing is asked a second time and nothing runs on a clock: the plugin answers again by itself.
+ */
+const watchMyProfile = () => {
+    const as = who;
+    myProfileWatch?.();
+    myProfileWatch = ownProfile(hooks, as)?.((now) => {
+        if (who !== as || !as || !myPicture.heard(as, now)) return;
+        drawTop();
+        drawPanels();
+    });
+};
 
 // ---------------------------------------------------------------------
 // SETTINGS: a full frame of the dock's own on the stage (settings.ts; the rules: settings-core.ts). Never in the
@@ -2770,9 +2797,9 @@ const fillTop = () => {
     me.title = said || `Signed in as ${who}`;
     me.replaceChildren(
         ...(said ? [el("span", { class: "dot notice", "aria-hidden": "true" })] : []),
-        mark(who, who, "avatar"),
+        myMark(who, "avatar"),
         el("span", { class: "who" }, acct(who), ...(off ? [el("small", { class: "off", id: "me-off" }, off)] : [])),
-        el("span", { class: "ava" }, mark(who, who, "avatar")),
+        el("span", { class: "ava" }, myMark(who, "avatar")),
         el("span", { class: "caret", "aria-hidden": "true" }, "▾"),
     );
 };
@@ -3671,7 +3698,8 @@ const mePanel = (): (Node | string)[] => {
     const off = networkWords(link.down);
     return [
         ...(off ? [el("p", { class: "said", id: "panel-off", role: "status" }, off)] : []),
-        el("div", { class: "item", id: "me-who" }, mark(who, who, "avatar big"), el("div", {}, el("b", {}, acct(who)), el("small", {}, "Signed in, for every app here"))),
+        // (Who is signed in: their picture and the name they show, where their profile has them. own-picture.ts `head`.)
+        myPicture.head(who, myMark(who, "avatar big"), acct(who)),
         el("div", { class: "rule" }),
         ...(rest.length ? [el("div", { class: "head" }, el("span", {}, "Switch account"))] : []),
         ...rest.map((name) => el("button", { class: "item", type: "button", "data-switch": name }, mark(name, name, "avatar"), acct(name))),
@@ -5596,8 +5624,10 @@ const fromOutside = (id: number, data: unknown) => {
 
 /** Nothing of another app's state is watched any longer (the account changes), and whoever waited for some of it is answered that it was not said. */
 const stopWatches = () => {
-    for (const stop of [listWatch, featuredWatch, changedWatch, ...membersHeard.values()]) stop?.();
-    listWatch = featuredWatch = changedWatch = undefined;
+    for (const stop of [listWatch, featuredWatch, changedWatch, myProfileWatch, ...membersHeard.values()]) stop?.();
+    listWatch = featuredWatch = changedWatch = myProfileWatch = undefined;
+    // (The picture and the name held were the account before's.)
+    myPicture.forget();
     listAgain = featuredAgain = undefined;
     storeCant = undefined;
     membersHeard.clear();
@@ -5770,6 +5800,8 @@ const start = (account_: string | null) => {
     // THE DOCK'S HOOKS ask through this one supervisor. (What a plugin tells of by itself - a listing changed, an
     // account named another node - comes with what is watched: hooks-live.ts.)
     hooks.connect(carry);
+    // (What the account shows of itself in Profile: watched from here on, for the bar's button and the panel's head.)
+    watchMyProfile();
     // (A stack kept from before this page was loaded: the frame is told it, and confirms it or it is left.)
     if (rolePath.length) {
         const as = who;

@@ -16,7 +16,6 @@
 #   <out>/nft|sites|profiles/client/client-plugin.wasm   packages/user/<App>/client-plugin   (wasm32-wasip1)
 #   <out>/profiles/cli/cli.wasm       packages/user/Profiles/cli-view      (wasm32-unknown-unknown)
 #   <out>/ipfs/client/client-plugin.wasm, cli/cli.wasm   packages/user/Ipfs/client-plugin (wasm32-wasip1), cli-view (wasm32-unknown-unknown)
-#   <out>/vserver/client/client-plugin.wasm, cli/cli.wasm   packages/system/VirtualServer/client-plugin, cli-view   (wasm32-unknown-unknown)
 #   <out>/supervisor.wasm              rust/psibase_broker                  (wasm32-unknown-unknown)
 #   <out>/vault.wasm                   rust/psibase_vault                   (wasm32-unknown-unknown; also beside psicl)
 #
@@ -26,6 +25,11 @@
 # wallet_test.py and pty_test.py refuse to start without its two modules,
 # and landing_many_apps.py is given its view. What this lays out does not
 # serve them; the head of each says what else it needs.
+#
+# NOR A MODULE OF THE ACCOUNT THAT BILLS: none is built here. Which account
+# that is, is the chain's answer; wallet_test.py's fuel phases are given
+# that app's modules with `--dev`, from a folder of its name under <out>
+# that this script does not make.
 #
 #   dev-build.sh [out]        (default $TMPDIR/psicl-dev; /tmp where TMPDIR is not set)
 #
@@ -57,9 +61,6 @@ cp "$TARGET/rust/wasm32-unknown-unknown/release/psibase_vault.wasm" "$TARGET/rus
     cargo build --release -p tokens-cli-view -p profiles-cli-view -p ipfs-cli-view --target wasm32-unknown-unknown)
 (cd "$HERE/tests/echo-plugin" && CARGO_TARGET_DIR="$TARGET/echo" \
     cargo build --release --target wasm32-unknown-unknown)
-# The resource service's client plugin (a workspace of its own): fuel.
-(cd "$ROOT/packages/system/VirtualServer/client-plugin" && CARGO_TARGET_DIR="$TARGET/vserver" \
-    cargo build --release --target wasm32-unknown-unknown)
 (cd "$HERE/tests/echo-view" && CARGO_TARGET_DIR="$TARGET/echo" \
     cargo build --release --target wasm32-unknown-unknown)
 # The view of the echo plugin as an app that sends in the background.
@@ -86,11 +87,6 @@ put "$TARGET/user/wasm32-wasip1/release/ipfs_client_plugin.wasm" "$OUT/ipfs/clie
 put "$TARGET/user/wasm32-unknown-unknown/release/ipfs_cli_view.wasm" "$OUT/ipfs/cli/cli.wasm"
 put "$TARGET/user/wasm32-unknown-unknown/release/profiles_cli_view.wasm" "$OUT/profiles/cli/cli.wasm"
 put "$TARGET/echo/wasm32-unknown-unknown/release/echo_plugin.wasm" "$OUT/echo/client/client-plugin.wasm"
-(cd "$ROOT/packages/system/VirtualServer/cli-view" && CARGO_TARGET_DIR="$TARGET/vserver" \
-    cargo build --release --target wasm32-unknown-unknown)
-mkdir -p "$OUT/vserver"
-put "$TARGET/vserver/wasm32-unknown-unknown/release/vserver_cli_view.wasm" "$OUT/vserver/cli/cli.wasm"
-put "$TARGET/vserver/wasm32-unknown-unknown/release/vserver_client_plugin.wasm" "$OUT/vserver/client/client-plugin.wasm"
 put "$TARGET/echo/wasm32-unknown-unknown/release/echo_plugin.wasm" "$OUT/shop/client/client-plugin.wasm"
 put "$TARGET/echo/wasm32-unknown-unknown/release/echo_view.wasm" "$OUT/shop/cli/cli.wasm"
 put "$TARGET/echo/wasm32-unknown-unknown/release/echo_plugin.wasm" "$OUT/background/client/client-plugin.wasm"

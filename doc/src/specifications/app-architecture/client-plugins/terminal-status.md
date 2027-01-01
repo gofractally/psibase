@@ -400,13 +400,19 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
 
 ## Fuel and assembly
 
-- Fuel: `packages/system/VirtualServer/client-plugin` (`fuel()`, `top_up()`), tokens'
-  `refuel`, the broker's question to the fuel app before a transaction is signed
-  (`Broker::set_fuel_app`), and the failure kind `out-of-fuel`. On a chain with billing an
-  account whose fuel is below its threshold has it refilled in the same transaction, whatever
-  app the transaction is of. What is put first holds no account-control service's action:
-  where the fuel app's plugins added one, none of what they added is put first, the log
-  names the service, and the transaction goes on as it was.
+- Fuel: tokens' `refuel`, the broker's question to the fuel app's plugin (`top_up`) before a
+  transaction is signed, and the failure kind `out-of-fuel`. Which app is asked is the chain's
+  answer, and the host names none: a transaction that comes to the fuel step with no answer
+  kept has the broker ask the host (`who_bills`), which reads `billingService` of
+  `transact`'s query service (`who_bills_of`) and tells the broker the account or nobody
+  (`Broker::who_bills_said`), or that it was not said (`Broker::who_bills_not_said`). Where
+  the chain names nobody, nobody is asked. Where it could not be read, the transaction goes
+  on with nobody asked for fuel, and the next one asks the chain again. The broker keeps the
+  first answer for the life of the process that runs it. On a chain with billing an account
+  whose fuel is below its threshold has it refilled in the same transaction, whatever app
+  the transaction is of. What is put first holds no account-control service's action: where
+  the fuel app's plugins added one, none of what they added is put first, the log names the
+  service, and the transaction goes on as it was.
 
 - Resources (`vserver`'s client plugin: `fuel`, `card`, `fill`, `set_auto_fill`; its terminal
   view; a card on the landing page). It is NOT live: `vserver` emits no event when fuel is

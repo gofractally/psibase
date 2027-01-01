@@ -20,13 +20,13 @@
 // (`eraseTakes`), a failure, or nothing yet (`eraseSays`: an erasing that runs).
 import { accountName, accountNumber } from "../../../../shared-ui/lib/account-codec.ts";
 import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
-import type { BackgroundActed, BackgroundAsked, BackgroundOver, BackgroundRow, BackgroundWhy, ChangedKey, ErasedSaid, HomeHooks, Receipt, SignedAsked, SignedElsewhere, SignedLine, SignedMissed, SignedOver, SignedRow, SignedWhy, Watch } from "./hooks";
+import type { BackgroundActed, BackgroundAsked, BackgroundOver, BackgroundRow, BackgroundWhy, ChangedKey, ErasedSaid, HomeHooks, Profile, Receipt, SignedAsked, SignedElsewhere, SignedLine, SignedMissed, SignedOver, SignedRow, SignedWhy, Watch } from "./hooks";
 import type { Role } from "./roles-hooks";
 import { elsewhereOf } from "./signed-wire";
 import type { StoreCard } from "./store";
 
 /** Everything watched, by its name in `HomeHooks`. */
-export type Watched = "changedKeys" | "rolesOf" | "apps" | "featured" | "app" | "settingsFile" | "provider" | "authServices" | "accountNames" | "backgroundList" | "signedList";
+export type Watched = "changedKeys" | "rolesOf" | "apps" | "featured" | "app" | "settingsFile" | "provider" | "profile" | "authServices" | "accountNames" | "backgroundList" | "signedList";
 /** What is read once. */
 export type ReadOnce = "categories" | "claimants" | "myHosts";
 /** What the person does. */
@@ -70,6 +70,8 @@ const sample = () => ({
     roles: { alice1: [role("bakery5", "approve", { waiting: 2 }), role("choir7", "propose"), role("street-news3", "view", { public: true })] } as Record<string, Role[]>,
     /** Where an account is reached, if not here. */
     providers: { dave4: "https://other.example" } as Record<string, string>,
+    /** What an account shows of itself in Profile. The person has given a name and no picture (a picture's path would be asked of a node, and the sample has none). */
+    profiles: { alice1: { displayName: "Alice", picture: "", pictureBlock: 0 } } as Record<string, Profile>,
     /** Whom each account's signing is done by (its auth service). A name that is not here is no account's. */
     authServices: { alice1: "auth-sig", bob22: "auth-sig", bakery5: "auth-multi", choir7: "auth-multi", "street-news3": "auth-multi" } as Record<string, string>,
     /** The names registered that their account's number does not give back (long ones). A number of that kind with no name here has none. */
@@ -232,6 +234,7 @@ export const hooksDummy = () => {
         categories: () => once("categories", () => [...data.categories]),
         settingsFile: watch("settingsFile", () => data.settingsFile),
         provider: (account) => watch("provider", () => data.providers[account] ?? ""),
+        profile: (account) => watch("profile", () => (data.profiles[account] ? { ...data.profiles[account] } : null)),
         // (One entry for each name, in the order given; null at the place of a name no account of the sample has.)
         authServices: (accounts) =>
             watch("authServices", () =>

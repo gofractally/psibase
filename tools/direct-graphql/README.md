@@ -249,9 +249,11 @@ on for their callers (those of Accounts, Registry, SetCode, Sites and Transact, 
 place, and its file): 43, 42 and 5, 90 in all, in 47 files; and again when Home's page stopped
 asking the accounts service itself whom an account's signing is done by (two calls of `asked` in
 `packages/user/Home/ui/src/roles-hooks.ts`; the accounts client plugin reads it): 41, 42 and 5, 88
-in all, in 47 files; and again when Home's page stopped asking the accounts service itself what an
-account given by a hashed number is called (the one place of `packages/user/Home/ui/src/main.ts`;
-the accounts client plugin asks its host): 40, 42 and 5 now, 87 in all, in 46 files.
+in all, in 47 files. And again when the old plugin of Packages left whole (three places, in its one
+file): 41, 39 and 5, 85 in all, in 46 files; and again when Home's page stopped asking the accounts
+service itself what an account given by a hashed number is called (the one place of
+`packages/user/Home/ui/src/main.ts`; the accounts client plugin asks its host): 40, 39 and 5 now,
+84 in all, in 45 files.
 
 **`--base FILE`**, an older list. A line that is not in the base, or is higher than in the base,
 fails. To hold a change to the list it started from:
