@@ -160,7 +160,7 @@ impl Growing {
             return;
         }
         // zero[k]: the root of a full tree of 2^k zero leaves.
-        let mut zero = vec![[0u8; 32]];
+        let mut zero: Vec<Checksum256> = vec![[0u8; 32].into()];
         while self.count < target {
             let room = (target - self.count).ilog2();
             let level = if self.count == 0 {
@@ -179,7 +179,7 @@ impl Growing {
     /// The root, once `count` is the range length (a power of two): the
     /// one subtree left.
     pub fn root(&self) -> Checksum256 {
-        self.stack.first().copied().unwrap_or([0u8; 32])
+        self.stack.first().copied().unwrap_or([0u8; 32].into())
     }
 }
 
@@ -200,7 +200,7 @@ mod tests {
                 if with.contains(&block) {
                     event_root(block)
                 } else {
-                    [0u8; 32]
+                    [0u8; 32].into()
                 }
             })
             .collect()
@@ -304,10 +304,10 @@ mod tests {
                 "what": what,
                 "length": length,
                 "checkpoint": checkpoint,
-                "eventRoots": with.iter().map(|block| serde_json::json!({ "block": block, "root": hex(&all[(block - (checkpoint - length)) as usize]) })).collect::<Vec<_>>(),
-                "rangeRoot": hex(&root),
-                "path": { "block": proven, "place": place, "siblings": range_path(&all, place).unwrap().iter().map(|h| hex(h)).collect::<Vec<_>>() },
-                "rangeRootLeaf": { "emitter": leaf.emitter.to_string(), "key": hex(&leaf.key), "value": hex(&leaf.value), "packed": hex(&psio::to_pssz(&leaf)), "hash": hex(&leaf_hash(&leaf)) },
+                "eventRoots": with.iter().map(|block| serde_json::json!({ "block": block, "root": hex(&all[(block - (checkpoint - length)) as usize][..]) })).collect::<Vec<_>>(),
+                "rangeRoot": hex(&root[..]),
+                "path": { "block": proven, "place": place, "siblings": range_path(&all, place).unwrap().iter().map(|h| hex(&h[..])).collect::<Vec<_>>() },
+                "rangeRootLeaf": { "emitter": leaf.emitter.to_string(), "key": hex(&leaf.key), "value": hex(&leaf.value), "packed": hex(&psio::to_pssz(&leaf)), "hash": hex(&leaf_hash(&leaf)[..]) },
             })
         };
         let vectors = serde_json::json!({
@@ -350,7 +350,7 @@ mod tests {
                 .unwrap()
                 .iter()
                 .find(|e| e["block"] == block)
-                .map_or([0u8; 32], |e| unhex32(&e["root"]));
+                .map_or([0u8; 32].into(), |e| unhex32(&e["root"]));
             let siblings: Vec<Checksum256> = range["path"]["siblings"]
                 .as_array()
                 .unwrap()

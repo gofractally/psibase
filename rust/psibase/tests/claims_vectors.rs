@@ -1932,7 +1932,7 @@ fn a_signing_is_for_the_block_the_head_names_and_a_sign_in_for_none() {
         SignFor::sign_in(head.pair()),
         SignFor {
             ref_block_index: 0,
-            block_id: [0; 32],
+            block_id: [0; 32].into(),
             pair: head.pair(),
         }
     );
@@ -1945,7 +1945,7 @@ fn more_claims_than_the_chains_limit_pays_for_are_not_signed() {
     let two: Transaction = psio::from_pssz(&hex(&file["transactions"][3]["transaction"])).unwrap();
     let under = |limit: u64| SignFor {
         ref_block_index: two.tapos.refBlockIndex,
-        block_id: [7; 32],
+        block_id: [7; 32].into(),
         pair: Pair { limit, setup: 1 },
     };
     // What became of it: the budget its header states, or why nothing

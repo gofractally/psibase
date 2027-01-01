@@ -237,7 +237,7 @@ fn a_variant_is_an_object_of_one_member() {
         producers: vec![Producer {
             name: account("prod"),
             auth: psibase::Claim {
-                verifier: [0xc5; 32],
+                verifier: [0xc5; 32].into(),
                 rawData: vec![0x30],
             },
             finality: None,
@@ -266,7 +266,7 @@ fn an_accounts_owner_and_a_call_frame() {
     // one with no owner.
     let owned = Ownership {
         owner: Some(Owner::Key(psibase::Claim {
-            verifier: [0xab; 32],
+            verifier: [0xab; 32].into(),
             rawData: vec![1, 2, 0xab],
         })),
         ownerSequence: 1,
@@ -306,7 +306,7 @@ fn a_request_for_an_account_and_its_terms() {
         id: 3,
         kind: REQUEST_OWNER_CHANGE,
         newOwner: Owner::Key(psibase::Claim {
-            verifier: [0xab; 32],
+            verifier: [0xab; 32].into(),
             rawData: vec![1, 2, 0xab],
         }),
         due: TimePointSec::from_ticks(1795342530),

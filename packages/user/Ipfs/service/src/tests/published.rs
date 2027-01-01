@@ -79,7 +79,7 @@ fn follow(chain: &Chain, sender: AccountNumber, account: AccountNumber) -> Chain
 /// The account's own `setEntry` for its pages with any 32 bytes.
 fn name_hash(chain: &Chain, who: AccountNumber, hash: [u8; 32]) {
     setcode::Wrapper::push_from(chain, who)
-        .setEntry(who, psibase::SITE_KIND, hash)
+        .setEntry(who, psibase::SITE_KIND, hash.into())
         .get()
         .unwrap();
 }
@@ -127,7 +127,7 @@ fn an_accounts_pages_are_served_only_while_the_store_holds_as_published_what_its
     // for it. (That entry stays for the rest of this test, beside the one
     // of her pages and after that one is removed.)
     setcode::Wrapper::push_from(&chain, alice)
-        .setEntry(alice, psibase::SITE_KIND + 1, one.digest)
+        .setEntry(alice, psibase::SITE_KIND + 1, one.digest.into())
         .get()?;
     chain.finish_block();
     no_pages(&chain, "alice", "an entry of another kind names the folder");
@@ -353,7 +353,11 @@ fn the_published_folder_stays_whole_whatever_the_accounts_files_become_and_is_re
         in_one_transaction(
             &chain,
             vec![
-                setcode::Wrapper::pack_from(alice).setEntry(alice, psibase::SITE_KIND, [0u8; 32]),
+                setcode::Wrapper::pack_from(alice).setEntry(
+                    alice,
+                    psibase::SITE_KIND,
+                    [0u8; 32].into()
+                ),
                 Wrapper::pack_from(alice).followEntry(alice),
             ]
         ),

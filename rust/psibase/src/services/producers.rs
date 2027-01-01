@@ -305,7 +305,7 @@ impl Release {
     /// THE ID OF A RELEASE: the SHA-256 of its packing. A vote for a
     /// release is for exactly these bytes.
     pub fn id(&self) -> [u8; 32] {
-        crate::sha256(&psio::to_pssz(self))
+        crate::sha256(&psio::to_pssz(self)).into()
     }
 
     /// Why this is no release the service takes, if it is none. The one

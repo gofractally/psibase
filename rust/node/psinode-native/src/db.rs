@@ -522,7 +522,7 @@ fn link_revision_parts<const N: usize>(
 /// The value of `BlockPart::DeltaRef`: the id, then the size.
 fn delta_ref_bytes(delta: &psibase::StateDeltaRef) -> [u8; 40] {
     let mut bytes = [0u8; 40];
-    bytes[..32].copy_from_slice(&delta.id);
+    bytes[..32].copy_from_slice(&delta.id[..]);
     bytes[32..].copy_from_slice(&delta.size.to_le_bytes());
     bytes
 }
@@ -542,7 +542,7 @@ fn load_delta_reference(
         return fail("the reference of a block's state delta in the fork database is not 40 bytes");
     };
     Ok(Some(psibase::StateDeltaRef {
-        id,
+        id: id.into(),
         size: u64::from_le_bytes(size),
     }))
 }
@@ -952,7 +952,7 @@ impl SharedDatabaseImpl {
                     }
                 }
             }
-            Ok::<(), Error>(session.upsert(top, &layout::HEAD_KEY, &block_id)?)
+            Ok::<(), Error>(session.upsert(top, &layout::HEAD_KEY, &block_id[..])?)
         })?;
         session.set_head_cache(&r.trees[OBJECTIVE_TREE])?;
         self.head.publish(r);

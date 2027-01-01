@@ -78,7 +78,7 @@ fn store_in(chain: &Chain, who: AccountNumber, bytes: &[u8], tier: u8) -> Cid {
         let chunks = group
             .iter()
             .map(|p| ChunkIn {
-                hash: core::sha256(p),
+                hash: core::sha256(p).into(),
                 data: p.to_vec(),
             })
             .collect();
@@ -90,11 +90,15 @@ fn store_in(chain: &Chain, who: AccountNumber, bytes: &[u8], tier: u8) -> Cid {
     let (root, nodes) = core::build_tree(&list);
     for node in nodes {
         Wrapper::push_from(chain, who)
-            .mkNode(node.digest, node.depth, node.children)
+            .mkNode(node.digest.into(), node.depth, as_hashes(&node.children))
             .get()
             .unwrap();
     }
     root
+}
+
+fn as_hashes(of: &[[u8; 32]]) -> Vec<Checksum256> {
+    of.iter().copied().map(Into::into).collect()
 }
 
 /// A row of content as it is in a database, read from outside any service.
@@ -181,18 +185,21 @@ fn chunk(chain: &Chain, bytes: &[u8]) -> Option<Chunk> {
     chain
         .open::<_, ChunkTable>()
         .get_index_pk()
-        .get(&core::sha256(bytes))
+        .get(&core::sha256(bytes).into())
 }
 
 fn node(chain: &Chain, cid: &Cid) -> Option<Node> {
-    chain.open::<_, NodeTable>().get_index_pk().get(&cid.digest)
+    chain
+        .open::<_, NodeTable>()
+        .get_index_pk()
+        .get(&cid.digest.into())
 }
 
 fn folder(chain: &Chain, cid: &Cid) -> Option<Folder> {
     chain
         .open::<_, FolderTable>()
         .get_index_pk()
-        .get(&cid.digest)
+        .get(&cid.digest.into())
 }
 
 fn entries_of(chain: &Chain, hash: &[u8; 32]) -> Vec<Entry> {
@@ -206,7 +213,7 @@ fn root_of(chain: &Chain, who: AccountNumber) -> Option<Cid> {
         .open::<_, RootTable>()
         .get_index_pk()
         .get(&who)
-        .map(|root| Cid::node(root.folder))
+        .map(|root| Cid::node(root.folder.into()))
 }
 
 fn entry_at(chain: &Chain, who: AccountNumber, path: &str) -> Option<Entry> {
@@ -254,7 +261,7 @@ fn site_entry(chain: &Chain, account: AccountNumber) -> Option<Cid> {
     psibase::CodeEntriesRow::canonical(&key, &row)
         .expect("a row of code entries is in its canonical form")
         .entry(psibase::SITE_KIND)
-        .map(|hash| Cid::node(*hash))
+        .map(|hash| Cid::node((*hash).into()))
 }
 
 /// The folder the store holds as `account`'s published pages (its row).
@@ -263,7 +270,7 @@ fn published(chain: &Chain, account: AccountNumber) -> Option<Cid> {
         .open::<_, PublishedTable>()
         .get_index_pk()
         .get(&account)
-        .map(|row: Published| Cid::node(row.folder))
+        .map(|row: Published| Cid::node(row.folder.into()))
 }
 
 /// The account's own `setcode.setEntry` for its pages, alone in a
@@ -273,7 +280,7 @@ fn set_entry(chain: &Chain, who: AccountNumber, folder: Option<&Cid>) {
         .setEntry(
             who,
             psibase::SITE_KIND,
-            folder.map_or([0u8; 32], |cid| cid.digest),
+            folder.map_or([0u8; 32].into(), |cid| cid.digest.into()),
         )
         .get()
         .unwrap();
@@ -410,7 +417,7 @@ fn everything_named_is_whole(chain: &Chain, when: &str) -> usize {
             let chunk = chain
                 .open::<_, ChunkTable>()
                 .get_index_pk()
-                .get(&cid.digest);
+                .get(&cid.digest.into());
             assert!(
                 chunk.is_some_and(|c| c.refs > 0),
                 "{when}: chunk {cid}, named by {by}, is missing"
@@ -448,7 +455,10 @@ fn everything_named_is_whole(chain: &Chain, when: &str) -> usize {
             "{when}: a folder's entries hash to its id"
         );
         for entry in &entries {
-            held(&entry.cid, &format!("the folder {}", Cid::node(row.hash)));
+            held(
+                &entry.cid,
+                &format!("the folder {}", Cid::node(row.hash.into())),
+            );
         }
         looked += 1;
     }
@@ -471,7 +481,7 @@ fn everything_named_is_whole(chain: &Chain, when: &str) -> usize {
                 } else {
                     Cid::node(child)
                 },
-                &format!("the node {}", Cid::node(row.hash)),
+                &format!("the node {}", Cid::node(row.hash.into())),
             );
         }
     }
@@ -494,14 +504,14 @@ fn everything_named_is_whole(chain: &Chain, when: &str) -> usize {
     for root in chain.open::<_, RootTable>().get_index_pk().iter() {
         let root: Root = root;
         held(
-            &Cid::node(root.folder),
+            &Cid::node(root.folder.into()),
             &format!("{}'s top row", root.account),
         );
     }
     for row in chain.open::<_, PublishedTable>().get_index_pk().iter() {
         let row: Published = row;
         held(
-            &Cid::node(row.folder),
+            &Cid::node(row.folder.into()),
             &format!("{}'s published row", row.account),
         );
     }
@@ -539,29 +549,29 @@ fn every_count_is_exact(chain: &Chain, when: &str) {
     }
     for root in chain.open::<_, RootTable>().get_index_pk().iter() {
         let root: Root = root;
-        *named.entry(Cid::node(root.folder)).or_default() += 1;
+        *named.entry(Cid::node(root.folder.into())).or_default() += 1;
     }
     for hold in chain.open::<_, HoldTable>().get_index_pk().iter() {
         let hold: Hold = hold;
         *named
             .entry(Cid {
                 codec: hold.codec,
-                digest: hold.hash,
+                digest: hold.hash.into(),
             })
             .or_default() += 1;
     }
     for row in chain.open::<_, PublishedTable>().get_index_pk().iter() {
         let row: Published = row;
-        *named.entry(Cid::node(row.folder)).or_default() += 1;
+        *named.entry(Cid::node(row.folder.into())).or_default() += 1;
     }
     let mut counted = 0;
     for row in chain.open::<_, ChunkTable>().get_index_pk().iter() {
         let row: Chunk = row;
         assert_eq!(
             Some(&row.refs),
-            named.get(&Cid::raw(row.hash)),
+            named.get(&Cid::raw(row.hash.into())),
             "{when}: the count of chunk {}",
-            Cid::raw(row.hash)
+            Cid::raw(row.hash.into())
         );
         counted += 1;
     }
@@ -569,9 +579,9 @@ fn every_count_is_exact(chain: &Chain, when: &str) {
         let row: Node = row;
         assert_eq!(
             Some(&row.refs),
-            named.get(&Cid::node(row.hash)),
+            named.get(&Cid::node(row.hash.into())),
             "{when}: the count of node {}",
-            Cid::node(row.hash)
+            Cid::node(row.hash.into())
         );
         counted += 1;
     }
@@ -579,9 +589,9 @@ fn every_count_is_exact(chain: &Chain, when: &str) {
         let row: Folder = row;
         assert_eq!(
             Some(&row.refs),
-            named.get(&Cid::node(row.hash)),
+            named.get(&Cid::node(row.hash.into())),
             "{when}: the count of folder {}",
-            Cid::node(row.hash)
+            Cid::node(row.hash.into())
         );
         counted += 1;
     }
@@ -625,9 +635,9 @@ fn a_files_handle_is_the_content_id_the_ipfs_tools_compute(
         .collect();
     let (first, _) = core::build_tree(&list[..174]);
     a.mkNode(
-        first.digest,
+        first.digest.into(),
         1,
-        list[..174].iter().map(|(hash, _)| *hash).collect(),
+        list[..174].iter().map(|(hash, _)| (*hash).into()).collect(),
     )
     .get()?;
     assert_eq!(
@@ -636,7 +646,8 @@ fn a_files_handle_is_the_content_id_the_ipfs_tools_compute(
     );
     let link = |cid: Cid, size: u64, tsize: u64| core::Link { cid, size, tsize };
     let one = core::file_node(&[link(Cid::raw(list[174].0), CHUNK as u64, CHUNK as u64)]);
-    a.mkNode(core::sha256(&one), 1, vec![list[174].0]).get()?;
+    a.mkNode(core::sha256(&one).into(), 1, vec![list[174].0.into()])
+        .get()?;
     let of_174 = node(&chain, &first).unwrap();
     let old_root = core::file_node(&[
         link(first, of_174.size, of_174.tsize),
@@ -647,9 +658,9 @@ fn a_files_handle_is_the_content_id_the_ipfs_tools_compute(
         ),
     ]);
     assert!(refused(a.mkNode(
-        core::sha256(&old_root),
+        core::sha256(&old_root).into(),
         2,
-        vec![first.digest, core::sha256(&one)]
+        vec![first.digest.into(), core::sha256(&one).into()]
     ))
     .contains("every child but the last is full"));
     a.unhold(vec![
@@ -877,7 +888,7 @@ fn only_what_hashes_to_its_name_is_stored_and_a_folder_names_only_what_is_stored
     let a = Wrapper::push_from(&chain, alice);
     let good = b"the bytes".to_vec();
     let wrong = ChunkIn {
-        hash: core::sha256(b"other bytes"),
+        hash: core::sha256(b"other bytes").into(),
         data: good.clone(),
     };
     assert!(refused(a.putChunks(vec![wrong], 0)).contains("do not have the hash"));
@@ -885,7 +896,7 @@ fn only_what_hashes_to_its_name_is_stored_and_a_folder_names_only_what_is_stored
     let big = vec![7u8; CHUNK + 1];
     assert!(refused(a.putChunks(
         vec![ChunkIn {
-            hash: core::sha256(&big),
+            hash: core::sha256(&big).into(),
             data: big
         }],
         0
@@ -893,7 +904,7 @@ fn only_what_hashes_to_its_name_is_stored_and_a_folder_names_only_what_is_stored
     .contains("at most 1048576"));
     let nine: Vec<ChunkIn> = (0..3u8)
         .map(|i| ChunkIn {
-            hash: core::sha256(&[i]),
+            hash: core::sha256(&[i]).into(),
             data: vec![i],
         })
         .collect();
@@ -906,11 +917,11 @@ fn only_what_hashes_to_its_name_is_stored_and_a_folder_names_only_what_is_stored
     a.putChunks(
         vec![
             ChunkIn {
-                hash: core::sha256(&full),
+                hash: core::sha256(&full).into(),
                 data: full.clone(),
             },
             ChunkIn {
-                hash: core::sha256(&short),
+                hash: core::sha256(&short).into(),
                 data: short.clone(),
             },
         ],
@@ -922,20 +933,25 @@ fn only_what_hashes_to_its_name_is_stored_and_a_folder_names_only_what_is_stored
         (core::sha256(&short), 4),
     ]);
     assert!(
-        refused(a.mkNode([9; 32], 1, nodes[0].children.clone())).contains("does not have the hash")
+        refused(a.mkNode([9; 32].into(), 1, as_hashes(&nodes[0].children)))
+            .contains("does not have the hash")
     );
-    assert!(
-        refused(a.mkNode(nodes[0].digest, 1, vec![core::sha256(&full), [1; 32]]))
-            .contains("not stored")
-    );
+    assert!(refused(a.mkNode(
+        nodes[0].digest.into(),
+        1,
+        vec![core::sha256(&full).into(), [1; 32].into()]
+    ))
+    .contains("not stored"));
     let (_, backwards) = core::build_tree(&[
         (core::sha256(&short), 4),
         (core::sha256(&full), CHUNK as u32),
     ]);
-    assert!(
-        refused(a.mkNode(backwards[0].digest, 1, backwards[0].children.clone()))
-            .contains("every child but the last is full")
-    );
+    assert!(refused(a.mkNode(
+        backwards[0].digest.into(),
+        1,
+        as_hashes(&backwards[0].children)
+    ))
+    .contains("every child but the last is full"));
     // A file whose parts are not stored cannot be put at a path or in a folder.
     assert!(refused(a.setPath("/x".into(), root.to_string())).contains("not stored"));
     let named = |name: &str, cid: &Cid| EntryIn {
@@ -948,7 +964,7 @@ fn only_what_hashes_to_its_name_is_stored_and_a_folder_names_only_what_is_stored
         .error_text()
         .unwrap()
         .contains("only what is stored"));
-    a.mkNode(nodes[0].digest, 1, nodes[0].children.clone())
+    a.mkNode(nodes[0].digest.into(), 1, as_hashes(&nodes[0].children))
         .get()?;
     a.setPath("/x".into(), root.to_string()).get()?;
     assert_eq!(
@@ -962,7 +978,7 @@ fn only_what_hashes_to_its_name_is_stored_and_a_folder_names_only_what_is_stored
     let x = Cid::raw(core::sha256(&short));
     a.putChunks(
         vec![ChunkIn {
-            hash: x.digest,
+            hash: x.digest.into(),
             data: short.clone(),
         }],
         0,
@@ -1352,7 +1368,7 @@ fn a_replicated_file_is_named_counted_and_released_like_any_other_and_only_queri
     let row = chain
         .open::<_, ChunkTable>()
         .get_index_pk()
-        .get(&first)
+        .get(&first.into())
         .unwrap();
     assert_eq!(
         (row.tier, row.size, row.refs),
@@ -1370,7 +1386,7 @@ fn a_replicated_file_is_named_counted_and_released_like_any_other_and_only_queri
     // A wrong hash is refused here too, before anything is written.
     assert!(refused(b.putChunks(
         vec![ChunkIn {
-            hash: [3; 32],
+            hash: [3; 32].into(),
             data: b"x".to_vec()
         }],
         core::REPLICATED
@@ -1378,7 +1394,7 @@ fn a_replicated_file_is_named_counted_and_released_like_any_other_and_only_queri
     .contains("do not have the hash"));
     assert!(refused(b.putChunks(
         vec![ChunkIn {
-            hash: core::sha256(b"x"),
+            hash: core::sha256(b"x").into(),
             data: b"x".to_vec()
         }],
         2
@@ -1435,7 +1451,7 @@ fn a_replicated_file_is_named_counted_and_released_like_any_other_and_only_queri
     // Put as objective, a replicated chunk becomes objective (the reverse changes nothing).
     a.putChunks(
         vec![ChunkIn {
-            hash: tail,
+            hash: tail.into(),
             data: wasm[CHUNK..].to_vec(),
         }],
         core::OBJECTIVE,
@@ -1445,7 +1461,7 @@ fn a_replicated_file_is_named_counted_and_released_like_any_other_and_only_queri
         chain
             .open::<_, ChunkTable>()
             .get_index_pk()
-            .get(&tail)
+            .get(&tail.into())
             .unwrap()
             .tier,
         core::OBJECTIVE
@@ -1457,7 +1473,7 @@ fn a_replicated_file_is_named_counted_and_released_like_any_other_and_only_queri
     assert!(bytes_in(&chain, DbId::WriteOnly, &tail).is_none());
     a.putChunks(
         vec![ChunkIn {
-            hash: tail,
+            hash: tail.into(),
             data: wasm[CHUNK..].to_vec(),
         }],
         core::REPLICATED,
@@ -1467,7 +1483,7 @@ fn a_replicated_file_is_named_counted_and_released_like_any_other_and_only_queri
         chain
             .open::<_, ChunkTable>()
             .get_index_pk()
-            .get(&tail)
+            .get(&tail.into())
             .unwrap()
             .tier,
         core::OBJECTIVE
@@ -1477,7 +1493,7 @@ fn a_replicated_file_is_named_counted_and_released_like_any_other_and_only_queri
         chain
             .open::<_, ChunkTable>()
             .get_index_pk()
-            .get(&tail)
+            .get(&tail.into())
             .unwrap()
             .refs,
         1,
@@ -1524,7 +1540,7 @@ fn the_store_says_which_database_and_whole_key_hold_a_chunks_bytes_and_the_row_t
     let replicated = core::pattern(CHUNK);
     a.putChunks(
         vec![ChunkIn {
-            hash: core::sha256(&objective),
+            hash: core::sha256(&objective).into(),
             data: objective.clone(),
         }],
         core::OBJECTIVE,
@@ -1532,7 +1548,7 @@ fn the_store_says_which_database_and_whole_key_hold_a_chunks_bytes_and_the_row_t
     .get()?;
     a.putChunks(
         vec![ChunkIn {
-            hash: core::sha256(&replicated),
+            hash: core::sha256(&replicated).into(),
             data: replicated.clone(),
         }],
         core::REPLICATED,
@@ -1547,7 +1563,7 @@ fn the_store_says_which_database_and_whole_key_hold_a_chunks_bytes_and_the_row_t
     ] {
         let hash = core::sha256(bytes);
         let (said, key, size) =
-            crate::store::chunk_row(IPFS, &hash).expect("a stored chunk has a row of bytes");
+            crate::store::chunk_row(IPFS, &hash.into()).expect("a stored chunk has a row of bytes");
         assert_eq!(
             (said as u32, size as usize),
             (db as u32, bytes.len()),
@@ -1581,7 +1597,7 @@ fn the_store_says_which_database_and_whole_key_hold_a_chunks_bytes_and_the_row_t
     let hash = core::sha256(&replicated);
     a.putChunks(
         vec![ChunkIn {
-            hash,
+            hash: hash.into(),
             data: replicated.clone(),
         }],
         core::OBJECTIVE,
@@ -1589,7 +1605,7 @@ fn the_store_says_which_database_and_whole_key_hold_a_chunks_bytes_and_the_row_t
     .get()?;
     chain.finish_block();
     chain.select_chain();
-    let (said, key, _) = crate::store::chunk_row(IPFS, &hash).unwrap();
+    let (said, key, _) = crate::store::chunk_row(IPFS, &hash.into()).unwrap();
     assert_eq!(
         (said as u32, &key),
         (DbId::Service as u32, &chunk_key_spelled_out(&hash))
@@ -1601,11 +1617,11 @@ fn the_store_says_which_database_and_whole_key_hold_a_chunks_bytes_and_the_row_t
             && chain.kv_get_bytes(DbId::WriteOnly, &key).is_none()
     );
     // What is not stored has no row; nor has what nothing holds any more.
-    assert!(crate::store::chunk_row(IPFS, &core::sha256(b"never stored")).is_none());
+    assert!(crate::store::chunk_row(IPFS, &core::sha256(b"never stored").into()).is_none());
     a.unhold(vec![Cid::raw(hash).to_string()]).get()?;
     chain.finish_block();
     chain.select_chain();
-    assert!(crate::store::chunk_row(IPFS, &hash).is_none());
+    assert!(crate::store::chunk_row(IPFS, &hash.into()).is_none());
     Ok(())
 }
 
@@ -1647,7 +1663,7 @@ fn a_chunks_two_rows_are_at_the_keys_the_format_gives_its_small_row_reads_as_siz
             Wrapper::push_from(&chain, who)
                 .putChunks(
                     vec![ChunkIn {
-                        hash,
+                        hash: hash.into(),
                         data: bytes.clone(),
                     }],
                     tier,
@@ -1697,7 +1713,7 @@ fn a_chunks_two_rows_are_at_the_keys_the_format_gives_its_small_row_reads_as_siz
         );
         assert_eq!(
             (read.hash, read.size, read.refs, read.tier),
-            (own.hash, own.size, own.refs, own.tier),
+            (own.hash.into(), own.size, own.refs, own.tier),
             "{name}"
         );
         // A row cut short, or with a byte more, is not read as one.
@@ -1760,7 +1776,7 @@ fn a_chunks_two_rows_are_at_the_keys_the_format_gives_its_small_row_reads_as_siz
         for tier in [core::OBJECTIVE, core::REPLICATED] {
             let said = refused(Wrapper::push_from(&chain, alice).putChunks(
                 vec![ChunkIn {
-                    hash,
+                    hash: hash.into(),
                     data: bytes.clone(),
                 }],
                 tier,
@@ -1889,7 +1905,7 @@ fn a_file_of_more_than_one_chunk_is_answered_with_the_rows_of_its_chunks_in_orde
         let part = &mixed[i * CHUNK..(i + 1) * CHUNK];
         a.putChunks(
             vec![ChunkIn {
-                hash: core::sha256(part),
+                hash: core::sha256(part).into(),
                 data: part.to_vec(),
             }],
             core::OBJECTIVE,
@@ -1911,7 +1927,7 @@ fn a_file_of_more_than_one_chunk_is_answered_with_the_rows_of_its_chunks_in_orde
     let part = &mixed[CHUNK..2 * CHUNK];
     a.putChunks(
         vec![ChunkIn {
-            hash: core::sha256(part),
+            hash: core::sha256(part).into(),
             data: part.to_vec(),
         }],
         core::OBJECTIVE,
@@ -1982,7 +1998,7 @@ fn a_file_of_1025_chunks_a_tree_two_nodes_deep_is_answered_with_all_its_rows_in_
             group
                 .iter()
                 .map(|p| ChunkIn {
-                    hash: core::sha256(p),
+                    hash: core::sha256(p).into(),
                     data: p.to_vec(),
                 })
                 .collect(),
@@ -1991,9 +2007,12 @@ fn a_file_of_1025_chunks_a_tree_two_nodes_deep_is_answered_with_all_its_rows_in_
         .get()?;
     }
     // A node has at most 1,024 children: one over all 1,025 chunks is refused.
-    let hashes: Vec<[u8; 32]> = list.iter().map(|(hash, _)| *hash).collect();
-    assert!(refused(a.mkNode([7; 32], 1, hashes.clone())).contains("a node has 1 to 1024 children"));
-    assert!(refused(a.mkNode([7; 32], 1, Vec::new())).contains("a node has 1 to 1024 children"));
+    let hashes: Vec<Checksum256> = list.iter().map(|(hash, _)| (*hash).into()).collect();
+    assert!(refused(a.mkNode([7; 32].into(), 1, hashes.clone()))
+        .contains("a node has 1 to 1024 children"));
+    assert!(
+        refused(a.mkNode([7; 32].into(), 1, Vec::new())).contains("a node has 1 to 1024 children")
+    );
     let (cid, nodes) = core::build_tree(&list);
     assert_eq!(
         nodes
@@ -2004,12 +2023,13 @@ fn a_file_of_1025_chunks_a_tree_two_nodes_deep_is_answered_with_all_its_rows_in_
     );
     // The root before its nodes: its children are not stored.
     assert!(
-        refused(a.mkNode(nodes[2].digest, 2, nodes[2].children.clone())).contains("not stored")
+        refused(a.mkNode(nodes[2].digest.into(), 2, as_hashes(&nodes[2].children)))
+            .contains("not stored")
     );
     // The node of one chunk before the full one under the same root: refused (only the last may be short).
-    a.mkNode(nodes[0].digest, 1, nodes[0].children.clone())
+    a.mkNode(nodes[0].digest.into(), 1, as_hashes(&nodes[0].children))
         .get()?;
-    a.mkNode(nodes[1].digest, 1, nodes[1].children.clone())
+    a.mkNode(nodes[1].digest.into(), 1, as_hashes(&nodes[1].children))
         .get()?;
     assert_eq!(
         node(&chain, &Cid::node(nodes[0].digest)).map(|row| (row.children, row.full)),
@@ -2035,12 +2055,12 @@ fn a_file_of_1025_chunks_a_tree_two_nodes_deep_is_answered_with_all_its_rows_in_
         },
     ]);
     assert!(refused(a.mkNode(
-        core::sha256(&backwards),
+        core::sha256(&backwards).into(),
         2,
-        vec![nodes[1].digest, nodes[0].digest]
+        vec![nodes[1].digest.into(), nodes[0].digest.into()]
     ))
     .contains("every child but the last is full"));
-    a.mkNode(nodes[2].digest, 2, nodes[2].children.clone())
+    a.mkNode(nodes[2].digest.into(), 2, as_hashes(&nodes[2].children))
         .get()?;
     a.setPath("/large.bin".into(), cid.to_string()).get()?;
     assert_eq!(cid.to_string(), id);
@@ -2317,7 +2337,7 @@ fn what_a_folder_names_is_stored_whole_whatever_is_released_around_it(
         .map(|hold: Hold| {
             Cid {
                 codec: hold.codec,
-                digest: hold.hash,
+                digest: hold.hash.into(),
             }
             .to_string()
         })
@@ -2356,7 +2376,8 @@ fn what_a_folder_names_is_stored_whole_whatever_is_released_around_it(
             .collect::<Vec<_>>(),
     );
     assert!(
-        refused(a.mkNode(nodes[0].digest, 1, nodes[0].children.clone())).contains("being released")
+        refused(a.mkNode(nodes[0].digest.into(), 1, as_hashes(&nodes[0].children)))
+            .contains("being released")
     );
     assert!(entry_at(&chain, alice, "/late").is_none());
     while a.collect(50).get()? {}

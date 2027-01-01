@@ -79,7 +79,7 @@ fn asked(answer: &[u8], aborts: bool, hash: &[u8; 32], account: &str, key: &[u8]
         node.answer = answer.to_vec();
         node.aborts = aborts;
     });
-    checker_accepts_possession(hash, named(account), key, b"a proof")
+    checker_accepts_possession(&(*hash).into(), named(account), key, b"a proof")
 }
 
 fn named(account: &str) -> AccountNumber {

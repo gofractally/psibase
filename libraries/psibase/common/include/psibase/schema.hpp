@@ -359,6 +359,7 @@ namespace psibase
    /// The handlers of the custom types every psibase schema may name:
    /// `AccountNumber`, `MethodNumber`, a token's `TokenName`, a
    /// `ContentId`, the token ledger's `Amount`, `Volume`, `Tag` and `Seq`,
+   /// a `Checksum256` (a hash of 32 bytes, as its 64 hex digits),
    /// and a `Decimal` (an amount with its decimal places, as its decimal
    /// number: "12.50")
    /// (their text form and invariant). The same ids, with the same texts,

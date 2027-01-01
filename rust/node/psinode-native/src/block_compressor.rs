@@ -445,10 +445,10 @@ mod tests {
         let ours = block(7, 1);
         let plain = Arc::new(psibase::to_stored_with(&ours, None));
         for num in 0..MAX_PENDING_BLOCKS as u32 {
-            assert!(compressor.submit(num, [num as u8; 32], plain.clone()));
+            assert!(compressor.submit(num, [num as u8; 32].into(), plain.clone()));
         }
         // One more than the bound: refused, and it stays as it is.
-        assert!(!compressor.submit(999, [250; 32], plain.clone()));
+        assert!(!compressor.submit(999, [250; 32].into(), plain.clone()));
         assert_eq!(compressor.pending(), MAX_PENDING_BLOCKS);
         let mut got = Vec::new();
         while got.len() < MAX_PENDING_BLOCKS {
@@ -469,7 +469,7 @@ mod tests {
             ours
         );
         // Room again.
-        assert!(compressor.submit(1000, [200; 32], plain));
+        assert!(compressor.submit(1000, [200; 32].into(), plain));
     }
 
     #[test]
@@ -512,8 +512,8 @@ mod tests {
 
         // A row that came from a peer is kept as it came.
         let theirs = Arc::new(psibase::to_stored_with(&block(9, 1), Some(1)));
-        compressor.keep([9; 32], theirs.clone());
-        let Wanted::Ready(row) = compressor.want(9, [9; 32], || panic!("it is kept")) else {
+        compressor.keep([9; 32].into(), theirs.clone());
+        let Wanted::Ready(row) = compressor.want(9, [9; 32].into(), || panic!("it is kept")) else {
             panic!("kept")
         };
         assert!(Arc::ptr_eq(&row, &theirs));

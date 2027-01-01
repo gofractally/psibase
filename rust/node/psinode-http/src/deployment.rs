@@ -62,7 +62,7 @@ fn signed_head(db: &Database) -> Result<(Envelope, Checksum256, StatusRow)> {
     let header = to_pssz(&head.header);
     Ok((
         Envelope {
-            chain: status.chainId,
+            chain: status.chainId.into(),
             header,
             signature,
             proof: None,
@@ -185,7 +185,7 @@ fn frame(head: &Envelope, transition: Option<(Checksum256, Vec<u8>)>) -> Bytes {
     };
     to_pssz(&Update {
         head: head.clone(),
-        before,
+        before: before.map(Into::into),
         transition: proof,
     })
     .into()
@@ -368,7 +368,10 @@ mod tests {
     fn reset_is_distinct_from_unchanged() {
         let head = sample();
         let first = frame(&head, None);
-        let huge = frame(&head, Some(([2; 32], vec![5; MAX_TRANSITION_BYTES + 1])));
+        let huge = frame(
+            &head,
+            Some(([2; 32].into(), vec![5; MAX_TRANSITION_BYTES + 1])),
+        );
         assert_eq!(first, huge);
         assert_eq!(
             psibase::exact_pssz::<Update>(&first).unwrap(),
@@ -378,7 +381,7 @@ mod tests {
                 transition: vec![]
             }
         );
-        let quiet = frame(&head, Some(([2; 32], vec![])));
+        let quiet = frame(&head, Some(([2; 32].into(), vec![])));
         assert_eq!(
             psibase::exact_pssz::<Update>(&quiet).unwrap(),
             Update {
@@ -441,7 +444,7 @@ mod tests {
             previous: Some(Published {
                 version: 7,
                 revision,
-                root: [3; 32],
+                root: [3; 32].into(),
                 head: sample(),
             }),
             ..Default::default()

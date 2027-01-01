@@ -3254,7 +3254,7 @@ impl Host for NativeFunctions {
         // One tree, one root: the chain's root service's. What another
         // service reports is not kept.
         if tc.block_context.index_root_service.get() == Some(host.code.codeNum) {
-            tc.block_context.index_root.set(Some(value));
+            tc.block_context.index_root.set(Some(value.into()));
         }
         Ok(())
     }

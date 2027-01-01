@@ -117,7 +117,7 @@ impl J {
 /// checks it, 64 hex digits, and its data.
 pub fn claim(claim: &Claim) -> J {
     J::Obj(vec![
-        ("verifier", J::hex(&claim.verifier)),
+        ("verifier", J::hex(&claim.verifier[..])),
         ("rawData", J::hex(&claim.rawData)),
     ])
 }
@@ -126,10 +126,10 @@ pub fn claim(claim: &Claim) -> J {
 /// hash doc/consensus/vectors/checkers.json gives the account `verify-k1`.
 /// (A claim is a chain's, and whoever forms one reads the hash there; a
 /// vector has one that does not move with a build.)
-pub const K1_CODE: Checksum256 = [
+pub const K1_CODE: Checksum256 = Checksum256([
     0x93, 0xa4, 0x4b, 0xbb, 0x96, 0xc7, 0x51, 0x21, 0x8e, 0x4c, 0x00, 0xd4, 0x79, 0xe4, 0xc1, 0x43,
     0x58, 0x12, 0x2a, 0x38, 0x9a, 0xcc, 0xa1, 0x62, 0x05, 0xb1, 0xe4, 0xd0, 0xdc, 0x5f, 0x94, 0x76,
-];
+]);
 
 fn confirms(list: &[ProducerConfirm]) -> J {
     J::Arr(
@@ -156,8 +156,8 @@ fn block(block: &psio::pssz::Nested<SignedBlock>) -> J {
     let signed = block.decode().unwrap();
     let header = &signed.block.header;
     J::Obj(vec![
-        ("blockId", J::hex(&psibase::block_id(header))),
-        ("previous", J::hex(&header.previous)),
+        ("blockId", J::hex(&psibase::block_id(header)[..])),
+        ("previous", J::hex(&header.previous[..])),
         ("blockNum", J::Num(header.blockNum as u64)),
         ("producer", J::account(header.producer)),
         ("term", J::Num(header.term as u64)),
@@ -238,7 +238,7 @@ fn native_fields(message: &Message) -> (J, Option<Signed>) {
         Message::RequestRoutes(_) | Message::RequestView(_) => (J::Obj(vec![]), None),
         Message::Hello(m) => (
             J::Obj(vec![
-                ("id", J::hex(&m.xid._id)),
+                ("id", J::hex(&m.xid._id[..])),
                 ("num", J::Num(m.xid._num as u64)),
                 ("committed", J::Bool(m.committed)),
             ]),
@@ -303,7 +303,7 @@ fn native_fields(message: &Message) -> (J, Option<Signed>) {
             );
             (
                 J::Obj(vec![
-                    ("block_id", J::hex(&v.block_id)),
+                    ("block_id", J::hex(&v.block_id[..])),
                     ("producer", J::account(v.producer)),
                     ("signer", claim(&v.signer)),
                 ]),
@@ -318,7 +318,7 @@ fn native_fields(message: &Message) -> (J, Option<Signed>) {
             );
             (
                 J::Obj(vec![
-                    ("block_id", J::hex(&v.block_id)),
+                    ("block_id", J::hex(&v.block_id[..])),
                     ("producer", J::account(v.producer)),
                     ("signer", claim(&v.signer)),
                 ]),
@@ -332,7 +332,7 @@ fn native_fields(message: &Message) -> (J, Option<Signed>) {
                     ("term", J::Num(v.term as u64)),
                     ("producer", J::account(v.producer)),
                     ("signer", claim(&v.signer)),
-                    ("best_prepared", J::hex(&v.best_prepared)),
+                    ("best_prepared", J::hex(&v.best_prepared[..])),
                     ("best_prepared_term", J::Num(v.best_prepared_term as u64)),
                     ("prepares", confirms(&v.prepares)),
                     (
@@ -349,7 +349,7 @@ fn native_fields(message: &Message) -> (J, Option<Signed>) {
                 J::Obj(vec![
                     ("term", J::Num(v.term as u64)),
                     ("producer", J::account(v.producer)),
-                    ("head", J::hex(&v.head)),
+                    ("head", J::hex(&v.head[..])),
                     ("signer", claim(&v.signer)),
                 ]),
                 s,
@@ -359,7 +359,7 @@ fn native_fields(message: &Message) -> (J, Option<Signed>) {
             J::Obj(vec![
                 ("producer", J::account(m.commit.producer)),
                 ("through", J::Num(m.commit.through as u64)),
-                ("commit", J::hex(&m.commit.commit)),
+                ("commit", J::hex(&m.commit.commit[..])),
                 ("proof", J::hex(&m.commit.proof)),
             ]),
             None,
@@ -367,15 +367,15 @@ fn native_fields(message: &Message) -> (J, Option<Signed>) {
         Message::DeltaReveal(m) => (
             J::Obj(vec![
                 ("through", J::Num(m.through as u64)),
-                ("id", J::hex(&m.id)),
+                ("id", J::hex(&m.id[..])),
             ]),
             None,
         ),
         Message::StateChecksum(m) => (
             J::Obj(vec![
-                ("blockId", J::hex(&m.blockId)),
-                ("serviceRoot", J::hex(&m.state.serviceRoot)),
-                ("nativeRoot", J::hex(&m.state.nativeRoot)),
+                ("blockId", J::hex(&m.blockId[..])),
+                ("serviceRoot", J::hex(&m.state.serviceRoot[..])),
+                ("nativeRoot", J::hex(&m.state.nativeRoot[..])),
                 state_checksum_extras(&m.state)[0].clone(),
                 state_checksum_extras(&m.state)[1].clone(),
                 ("signature", state_signature(&m.signature)),
@@ -384,7 +384,7 @@ fn native_fields(message: &Message) -> (J, Option<Signed>) {
         ),
         Message::SnapshotPart(m) => (
             J::Obj(vec![
-                ("blockId", J::hex(&m.blockId)),
+                ("blockId", J::hex(&m.blockId[..])),
                 ("db", J::Num(m.db as u64)),
                 ("lowKey", J::hex(&m.lowKey)),
                 ("highKey", J::hex(&m.highKey)),
@@ -394,9 +394,9 @@ fn native_fields(message: &Message) -> (J, Option<Signed>) {
         ),
         Message::SnapshotVerify(m) => (
             J::Obj(vec![
-                ("blockId", J::hex(&m.blockId)),
-                ("serviceRoot", J::hex(&m.hash.serviceRoot)),
-                ("nativeRoot", J::hex(&m.hash.nativeRoot)),
+                ("blockId", J::hex(&m.blockId[..])),
+                ("serviceRoot", J::hex(&m.hash.serviceRoot[..])),
+                ("nativeRoot", J::hex(&m.hash.nativeRoot[..])),
                 state_checksum_extras(&m.hash)[0].clone(),
                 state_checksum_extras(&m.hash)[1].clone(),
                 (
@@ -451,16 +451,16 @@ pub fn state_checksum_extras(state: &psibase::StateChecksum) -> [(&'static str, 
             "eventsRoots",
             state.eventsRoots.as_ref().map_or(J::Null, |r| {
                 J::Obj(vec![
-                    ("events1", J::hex(&r.events1)),
-                    ("events2", J::hex(&r.events2)),
-                    ("events3", J::hex(&r.events3)),
+                    ("events1", J::hex(&r.events1[..])),
+                    ("events2", J::hex(&r.events2[..])),
+                    ("events3", J::hex(&r.events3[..])),
                 ])
             }),
         ),
         (
             "headDelta",
             state.headDelta.as_ref().map_or(J::Null, |d| {
-                J::Obj(vec![("id", J::hex(&d.id)), ("size", J::Num(d.size))])
+                J::Obj(vec![("id", J::hex(&d.id[..])), ("size", J::Num(d.size))])
             }),
         ),
     ]
@@ -528,7 +528,7 @@ pub fn verify_k1(claim: &Claim, data: &[u8], signature: &[u8]) -> Option<bool> {
         return Some(false);
     };
     let digest: Checksum256 = sha256(data);
-    let message = secp256k1::Message::from_slice(&digest).unwrap();
+    let message = secp256k1::Message::from_slice(&digest[..]).unwrap();
     Some(
         secp256k1::SECP256K1
             .verify_ecdsa(&message, &sig, &key)

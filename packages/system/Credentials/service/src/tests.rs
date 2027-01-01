@@ -280,7 +280,9 @@ mod tests {
         let verifier = psibase::verifier_for(public).expect("a key of a known type");
         transaction.tapos.claimBudget = chain.signature_budget(&[verifier]);
         let packed = psio::to_pssz(&transaction);
-        let signature: Signature = signing.sign_prehash(&chain.signed_hash(&packed)).unwrap();
+        let signature: Signature = signing
+            .sign_prehash(&chain.signed_hash(&packed)[..])
+            .unwrap();
         // (The verifiers take the low-S form only.)
         let proof = signature
             .normalize_s()

@@ -1027,7 +1027,7 @@ impl TransactionContext {
                 let account = CodeRow {
                     codeNum: service.service,
                     flags: service.flags,
-                    codeHash: [0u8; 32],
+                    codeHash: [0u8; 32].into(),
                     vmType: 0,
                     vmVersion: 0,
                 };
@@ -1930,7 +1930,7 @@ impl TransactionContext {
         // (as exec_serve prepares: the node's own bound, not a consensus count)
         self.prepare(nt::TRANSACTION_WASM_CONFIG_TABLE, ServiceCount::Node)?;
         let options = vm_options(&self.imp.wasm_config.borrow().vmOptions);
-        let key = psizam::engine::CodeKey::new(*hash, &options, vm_version);
+        let key = psizam::engine::CodeKey::new((*hash).into(), &options, vm_version);
         let cache = &self.block_context.system_context.wasm_cache;
         if cache.get(&key).is_some() || cache.defers() {
             // (`defers` marks the run as one for another thread; this is

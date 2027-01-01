@@ -1740,13 +1740,18 @@ enum Look {
 ///   process that it is not there.
 ///
 /// THE FILE IS NEVER MADE HERE: a home that had no lock's file has none
-/// after this.
-/// (While this function has its shared lock, a vault process that starts is not given the whole lock, and ends.)
+/// after this. IT IS OPENED FOR READING AND FOR WRITING
+/// ([`lock_opened_for_a_look`]): for reading, because a file system that
+/// gives these locks as byte-range locks gives a shared one only on a
+/// file that is open for reading; for writing, so that a folder at the
+/// lock's name does not open.
+///
+/// (While this function has its shared lock, a vault process that starts
+/// is not given the whole lock, and ends. A shared lock that STAYS, held
+/// by something that is no look, is "not held" to this look and "held" to
+/// every start.)
 fn lock_looked_at(home: &Home) -> Look {
-    let lock = std::fs::OpenOptions::new()
-        .write(true)
-        .open(home.path(PROCESS_LOCK));
-    match lock.map(|file| file.try_lock_shared()) {
+    match lock_opened_for_a_look(home).map(|file| file.try_lock_shared()) {
         Ok(Ok(())) => Look::NotHeld,
         Ok(Err(std::fs::TryLockError::WouldBlock)) => Look::Held,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Look::NotHeld,
@@ -1754,6 +1759,16 @@ fn lock_looked_at(home: &Home) -> Look {
             Look::NotKnown(error.to_string())
         }
     }
+}
+
+/// THE OPEN OF THE HOME'S LOCK FOR A LOOK ([`lock_looked_at`], which says
+/// why it is for both): the file that is there, for reading and for
+/// writing. It makes no file.
+fn lock_opened_for_a_look(home: &Home) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(home.path(PROCESS_LOCK))
 }
 
 /// What a psicl finds that looks for its home's vault process and asks
@@ -7059,6 +7074,25 @@ pub(crate) mod tests {
         let home = Starting::made("look-two");
         let _another = home.looked_at_by_another();
         assert_eq!(looked(&home), (Found::Nothing, Stopped::NoProcess));
+    }
+
+    /// AND WHAT THE LOOK OPENS IS OPEN FOR READING
+    /// ([`super::lock_opened_for_a_look`]): it can be read. (Where a file
+    /// system gives these locks as byte-range locks, a shared one is given
+    /// only on such a file.) The lock's file here is empty, as a start
+    /// makes it: read to its end it gives no bytes, and no error.
+    /// FAULT CAUGHT: the file opened for writing alone (the read fails).
+    #[test]
+    fn what_the_look_at_the_homes_lock_opens_is_open_for_reading() {
+        use std::io::Read;
+        let home = Starting::made("look-reads");
+        drop(home.held_by_another());
+        let mut lock = super::lock_opened_for_a_look(&home.0).unwrap();
+        assert_eq!(
+            lock.read_to_end(&mut Vec::new())
+                .map_err(|error| error.to_string()),
+            Ok(0)
+        );
     }
 
     /// AND WHERE A PROCESS ANSWERS, WHAT psicl FINDS DOES NOT FOLLOW THE

@@ -48,7 +48,7 @@ fn rows() -> Vec<(Chunk, stored_chunk::Row)> {
         let hash = core::sha256(bytes);
         (
             Chunk {
-                hash,
+                hash: hash.into(),
                 size,
                 refs,
                 tier,
@@ -76,7 +76,7 @@ fn a_row_the_table_packs_is_the_row_the_format_reads_member_for_member_and_the_o
             .expect("the format reads the row the table packs");
         assert_eq!(
             (read.hash, read.size, read.refs, read.tier),
-            (chunk.hash, chunk.size, chunk.refs, chunk.tier),
+            (chunk.hash.into(), chunk.size, chunk.refs, chunk.tier),
             "the format's reading of the table's row"
         );
         let by_the_format = psio::to_pssz(&row);
@@ -84,7 +84,7 @@ fn a_row_the_table_packs_is_the_row_the_format_reads_member_for_member_and_the_o
             psio::from_pssz(&by_the_format).expect("the table reads the row the format packs");
         assert_eq!(
             (back.hash, back.size, back.refs, back.tier),
-            (row.hash, row.size, row.refs, row.tier),
+            (row.hash.into(), row.size, row.refs, row.tier),
             "the table's reading of the format's row"
         );
         assert_eq!(by_the_table, by_the_format);
@@ -121,7 +121,7 @@ fn the_keys_the_service_keeps_a_chunks_two_rows_under_are_the_formats() {
         // The bytes. The service opens a handle under the format's prefix
         // (`store::chunk_data`) and gives the hash as the key under it.
         let mut key = stored_chunk::data_prefix(IPFS.value);
-        key.extend_from_slice(&chunk.hash);
+        key.extend_from_slice(&chunk.hash[..]);
         assert_eq!(
             core::hex(&key),
             core::hex(&stored_chunk::data_key(IPFS.value, &chunk.hash)),

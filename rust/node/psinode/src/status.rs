@@ -333,7 +333,8 @@ pub fn dump_state(
                 log_rows.1 += u64::from(parts[..2].iter().any(|p| p.0 == psibase::PART_DEFLATE));
                 log_rows.2 += kv.value.len() as u64;
                 rows_hash =
-                    psibase::sha256(&[&rows_hash[..], &psibase::sha256(&kv.value)[..]].concat());
+                    psibase::sha256(&[&rows_hash[..], &psibase::sha256(&kv.value)[..]].concat())
+                        .into();
                 log_rows.3 += block.len() as u64;
                 block
             } else {

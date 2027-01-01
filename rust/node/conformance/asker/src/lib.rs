@@ -46,7 +46,7 @@ pub mod service {
             get_service(),
             AccountNumber::default(),
             MethodNumber::from("verifySys"),
-            &code,
+            &code[..],
             3,
         );
         answer == Ok(vec![1])
@@ -60,7 +60,7 @@ pub mod service {
             get_service(),
             AccountNumber::default(),
             MethodNumber::from("verifySys"),
-            &code,
+            &code[..],
             3,
             &mut answer,
         );
