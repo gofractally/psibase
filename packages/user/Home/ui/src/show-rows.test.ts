@@ -908,7 +908,7 @@ describe("A ROW'S FRAME: the word of its one load, its page's hello and height, 
     /** The list stands where it stood when the row was opened. */
     const STILL = { was: 40, is: 40 };
 
-    it("THE ROWS' PLACE IS MOVED TO A ROW when its page is first shown, AND ONLY UNDER THE PAGE IN FRONT: not for a page that is not in front, nor while no app's page is", () => {
+    it("A PAGE'S LIST IS MOVED TO A ROW OF IT when that row's page is first shown, AND ONLY WHERE THAT PAGE IS IN FRONT: not for a page that is not in front, nor while no app's page is", () => {
         const first = frameSaid(loaded(), OWN, OWN, hello());
         expect([bringsToSight(first, 1, 1, STILL), bringsToSight(first, 1, 2, STILL), bringsToSight(first, 1, undefined, STILL)]).toEqual([true, false, false]);
     });

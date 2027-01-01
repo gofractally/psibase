@@ -9,13 +9,14 @@
 //
 // WHAT IS DRAWN, in the element handed in (dock.css, "stored actions"): one list for each page that has rows, and
 // only the list of the page in front is shown. EACH LIST SCROLLS BY ITSELF: where a page's rows were scrolled to is
-// that page's own while another page's list is the one shown. A row is ONE LINE: the owner's picture, the rule's
-// line, and on a row that opens the turn that says so. A row that opens is one button, the whole line; a row that
-// opens nothing is no button. Under the line of an open row: a bar while its page has not said hello; the rule's
-// sentence where its page failed; else the owner's own page in its frame. A FRAME IS NEVER MOVED IN THE DOCUMENT (a
-// frame that is moved loads again): a row's element stays where it is while the rule calls it the same one
-// (show-rows.ts `elementOf`: its ticket, its owner and its kind), and a row whose kind is another is made again in
-// its place.
+// that page's own while another page's list is the one shown. THAT IS THE BROWSER'S DOING, not this file's: a list
+// that is not displayed is given its place back when it is shown again, and nothing here notes or restores it; it
+// is so in the two engines the walk runs in. A row is ONE LINE: the owner's picture, the rule's line, and on a row
+// that opens the turn that says so. A row that opens is one button, the whole line; a row that opens nothing is no
+// button. Under the line of an open row: a bar while its page has not said hello; the rule's sentence where its
+// page failed; else the owner's own page in its frame. A FRAME IS NEVER MOVED IN THE DOCUMENT (a frame that is
+// moved loads again): a row's element stays where it is while the rule calls it the same one (show-rows.ts
+// `elementOf`: its ticket, its owner and its kind), and a row whose kind is another is made again in its place.
 import {
     type FrameDid,
     ROW_FRAME,

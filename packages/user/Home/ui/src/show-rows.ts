@@ -171,7 +171,8 @@ export const showCame = (state: ShowRows, show: ShowCame, now: { knows: (app: st
 
 /**
  * A ROW IS PRESSED. `now`: what Home knows AT THE PRESS, as `knowsOf` is handed it. A PRESS OPENS BY THAT, not by
- * what the row was before: whether the press or `ruledAgain` came first decides nothing.
+ * what the row was before: whether the press or `ruledAgain` came first decides nothing, FOR A ROW THAT WAS RULED
+ * ONE THAT OPENS; a row ruled one that opens nothing takes no press, whatever Home knows now.
  * A row that does not open: nothing. The open row: closed. A closed row whose owner Home may frame now: it is open,
  * as a new load, AND THE ROW THAT WAS OPEN IS CLOSED. A closed row whose owner Home may not frame now, or does not
  * know: nothing opens, no frame is made, and no other row changes.
@@ -266,6 +267,10 @@ export type FrameDid = { slot: Slot; word?: string; tall?: number; now?: "greete
  * ROW WAS OPENED (`place`: how far the list was scrolled then, and is now). WHERE THE PERSON SCROLLED TO IS THEIRS:
  * whoever scrolled on while the page was waited for is left there, and a height, a hello said again, a page that
  * failed, and anything of a list that is not in front move nothing.
+ * THE ONE MOVE BELONGS TO THE FIRST SHOWING, AND THAT IS A CHOICE: a row whose page is first shown while its list is
+ * not the one drawn is NOT brought into sight when its page comes to the front later; where the person left that
+ * list is theirs. WHAT IS COMPARED is how far the list is scrolled at two moments, not what the person did: a place
+ * the browser changed between them reads as the person's, and the list is left.
  */
 export const bringsToSight = (did: FrameDid, page: number, front: number | undefined, place: { was: number; is: number }): boolean => did.first === true && page === front && place.was === place.is;
 
@@ -351,6 +356,10 @@ export const elementOf = (row: RowPicture): string => `${row.ticket}:${row.app}:
  * THE BUTTON OF THE ROW THAT IS AT THAT PLACE NOW, where that row is a button. Where it is none and a button held
  * the keyboard: THE NEXT ROW THAT IS A BUTTON. Else NOTHING (undefined): the keyboard is left where the browser
  * puts it. A row that opens nothing is never made to take the keyboard, and no row before that place takes it.
+ * WHY THE TWO DIFFER. An owner's page whose row opens nothing now hands the keyboard to NO other row: what a person
+ * types into one owner's page must never press another row (Space and Enter press the button that holds the
+ * keyboard). A button hands it FORWARD, to the next row that is a button and to no row before that place: that is
+ * where the key that goes from one control to the next would take it from there, within these rows.
  */
 export const keysGoTo = (rows: RowPicture[], at: number, held: "line" | "page"): number | undefined => {
     if (rows[at]?.at) return at;
