@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 # THIS SCRIPT IS HEAD'S (the line that carries every app). ON THIS LINE, THE
-# BASE, IT CANNOT RUN, and no line below was turned for this line: nothing
-# is turned by reading. WHY, by reading (it was not run here), three things
-# this tree does not carry:
+# BASE, IT CANNOT RUN. ONE THING BELOW WAS TURNED FOR THIS LINE, BY READING,
+# NOT RUN: the script names no billing account, and sets no variable of
+# psicl's that names one (psicl has none any more). Wherever it wrote the
+# account's name it takes the chain's answer (`bills`, below `push`): one
+# read of transact's query service, once a run. NOTHING OF THAT IS CLAIMED
+# AS RUN, and nothing else is turned by reading. WHY it cannot run, by
+# reading (it was not run here), three things this tree does not carry:
 #  1. www's two modules. It refuses to start without them, and
 #     rust/psicl/dev-build.sh cannot make them here (no www crates).
 #  2. MONEY. An account it makes with `create` is funded by
@@ -24,6 +28,24 @@
 # the wallet's account's name (`F1 back to tokens`). So do psicl's notices
 # about an app, where this script waits for that account's name too
 # (`tokens was updated on the network`).
+# AND, SINCE THE SCRIPT NAMES NO BILLING ACCOUNT (turned by reading, not
+# run), two more things wait for a run:
+#  - C11's "dry" loop ("With nobody keeping fuel up ... dry runs dry") and
+#    its one check. It had a psicl that asks nobody for fuel, by a
+#    variable of psicl's that named who bills, set empty. psicl has no
+#    such variable and nothing does that now: as written, the billing
+#    app's plugin is asked there and refills, and the check does not hold.
+#    The loop stands as it was, less the line that set the variable. How
+#    that part is walked, or that it leaves and what the figures of the
+#    checks after it then are, is settled with a run and not by reading.
+#  - The fuel phases (C15, C17, the last part of C16, C11) drive the
+#    billing app's OWN plugin and view by the names the app that billed
+#    had when they were written: its calls `fuel`, `auto_fill`,
+#    `set_auto_fill` and `fill`, its card and page "Resources", its action
+#    `refresh_res`, the kind 31 its fuel is held under, and its modules,
+#    given with `--dev <account>=$PSICL_APPS/<account>`. Only the
+#    account's name is the chain's answer now; the rest is as it was, and
+#    rust/psicl/dev-build.sh lays out no such modules.
 """psicl against a real node, with nobody at the keyboard.
 
 Boots a chain from a built tree's runtime pieces, makes and funds two
@@ -97,11 +119,13 @@ certificate is the one the boot script was given: PSIBASE_CA, its
 directory (ca.pem in it). It has no default: without it --tcp is refused
 before anything is booted.
 """
+import http.client
 import json
 import os
 import re
 import select
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -269,6 +293,42 @@ def push(actions):
     psibase('push', '-', stdin=json.dumps(actions))
 
 
+_BILLS = []
+
+
+def bills():
+    """The account the chain names as billing: ASKED OF THE CHAIN, once a run, by a read of transact's query
+    service over the node's socket (`query { billingService }`: the answer psicl's own read takes). This script
+    names no billing account. What comes here needs one: where the chain names none, or does not say, the run ends
+    saying so. TURNED BY READING, NOT RUN (the head of this file)."""
+    if not _BILLS:
+        link = http.client.HTTPConnection('localhost', timeout=30)
+        link.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        link.sock.settimeout(30)
+        link.sock.connect(CHAIN + '/socket')
+        try:
+            link.request('POST', '/graphql', body=b'query { billingService }',
+                         headers={'Host': 'transact.' + HOSTNAME, 'Content-Type': 'application/graphql'})
+            answer = link.getresponse().read()
+        finally:
+            link.close()
+        try:
+            said = json.loads(answer)
+            named = None if said.get('errors') else said['data']['billingService']
+        except (ValueError, KeyError, TypeError, AttributeError):
+            named = None
+        if not isinstance(named, str) or not named:
+            raise AssertionError('the chain names no billing account, or did not say (transact answered %s): what '
+                                 'this script does with fuel needs one' % answer.decode(errors='replace').strip()[:200])
+        _BILLS.append(named)
+    return _BILLS[0]
+
+
+def bills_dev():
+    """`--dev` for the billing app's modules: a folder of the account's name under $PSICL_APPS."""
+    return ['--dev', '%s=%s/%s' % (bills(), APPS, bills())]
+
+
 def boot():
     stop()
     if os.path.exists(CHAIN):
@@ -291,7 +351,7 @@ def welcome(name):
     accepts PSI and claims them (`User.claim_welcome`)."""
     push([{'sender': 'prod', 'service': 'tokens', 'method': 'transfer',
            'data': {'token_id': 1, 'from': {'trustee': 'prod', 'beneficiary': 'prod', 'kind': 0, 'tag': '0'},
-                    'to': {'trustee': 'vserver', 'beneficiary': name, 'kind': 31, 'tag': '0'},
+                    'to': {'trustee': bills(), 'beneficiary': name, 'kind': 31, 'tag': '0'},
                     'amount': {'value': 1000000}, 'memo': 'fuel', 'data': '', 'flags': 0, 'terms': 0}},
           {'sender': 'prod', 'service': 'genesis', 'method': 'release',
            'data': {'to': name, 'amount': {'value': 1000000}}}])
@@ -847,8 +907,8 @@ def m4_terminal(alice, bob):
     # (Headed by the token's label, as the plugin gives it.)
     check(any(line.strip() == net_label() for line in parts[1].splitlines()) and 'YOURS' in parts[1] and 'HELD FOR YOU  (yours, kept by someone else)' in parts[1]
           and 'HELD BY YOU FOR OTHERS  (theirs, kept by you)' in parts[1], 'a token\'s screen: its balances in three groups')
-    fuel = [l for l in parts[1].splitlines() if '@vserver' in l and 'Fuel' in l]
-    check(len(fuel) == 1 and 'only @vserver moves it' in fuel[0], 'fuel is a row under HELD FOR YOU: its trustee, its name, who moves it')
+    fuel = [l for l in parts[1].splitlines() if '@' + bills() in l and 'Fuel' in l]
+    check(len(fuel) == 1 and 'only @%s moves it' % bills() in fuel[0], 'fuel is a row under HELD FOR YOU: its trustee, its name, who moves it')
     check('name          %s   (token #1)' % net_label() in parts[2] and 'decimals      4' in parts[2], 'a token\'s facts, under i: its name, its number')
 
     # The send form. Nothing is asked per transaction; the vault's
@@ -1021,8 +1081,8 @@ def c4_issuer(alice, bob):
           'the failure has a kind: refused by the chain, with the service\'s sentence: ' + failed['error'][:50])
 
     b.drain()
-    a.call('deposit_for', {'token': 1, 'custodian': 'vserver', 'beneficiary': 'bob', 'kind': 31, 'amount': '1', 'memo': 'fuel'})
-    check(n('deposit 1 PSI with vserver for bob') in a.call('requests', {'page': {'first': 1}})['edges'][0]['node']['what'], 'deposit_for: fuel for bob')
+    a.call('deposit_for', {'token': 1, 'custodian': bills(), 'beneficiary': 'bob', 'kind': 31, 'amount': '1', 'memo': 'fuel'})
+    check(n('deposit 1 PSI with %s for bob' % bills()) in a.call('requests', {'page': {'first': 1}})['edges'][0]['node']['what'], 'deposit_for: fuel for bob')
 
     # The issuer is the account that created the token, for good: bob
     # makes one, letting its issuer see all (said at creation or never).
@@ -2315,52 +2375,52 @@ def auto_fill(on, percent, top_up=''):
 def c15_resources(alice, bob):
     print('C15: Resources: the user\'s fuel, filling it, and the auto-fill setting, which is this device\'s and no transaction')
     dev = alice.dev
-    vserver = ['--dev', 'www=' + APPS + '/www', '--dev', 'vserver=' + APPS + '/vserver']
-    alice.dev = dev + vserver
+    billing = ['--dev', 'www=' + APPS + '/www'] + bills_dev()
+    alice.dev = dev + billing
     others = bob.dev
-    bob.dev = others + vserver
+    bob.dev = others + billing
     try:
-        fuel = alice.call('vserver', 'fuel')
+        fuel = alice.call(bills(), 'fuel')
         check(fuel['enabled'] and int(fuel['capacity']) > 0 and int(fuel['initial']) >= int(fuel['least']) > 0,
               'fuel(): %s of %s, refilled below %s%%; the initial amount is %s, the least a level may be %s'
               % (fuel['balance_text'], fuel['capacity_text'], fuel['threshold_percent'], fuel['initial_text'], fuel['least_text']))
-        bobs = bob.call('vserver', 'auto_fill')
+        bobs = bob.call(bills(), 'auto_fill')
         sent = pushed(alice)
         # A level 7 PSI above the initial amount, filled below 35%: each call
         # is a process of its own, with no memory of the one before, so what
         # the next one reads is what the device keeps.
         level = int(fuel['initial']) + 70000
         change = auto_fill(True, 35, level)
-        answer, block = alice.call_applied('vserver', 'set_auto_fill', change)
+        answer, block = alice.call_applied(bills(), 'set_auto_fill', change)
         check(answer is None and block == 0 and pushed(alice) == sent,
               'set_auto_fill answers nothing and sends NO transaction: psicl names no block, and its log has no transaction more')
-        kept = alice.call('vserver', 'auto_fill')
+        kept = alice.call(bills(), 'auto_fill')
         check(kept == {'on': True, 'threshold_percent': 35, 'top_up': str(level), 'at': change['at']},
               'another process reads it back from the device: on, below 35%%, up to %d units, changed at %d' % (level, kept['at']))
-        now = alice.call('vserver', 'fuel')
+        now = alice.call(bills(), 'fuel')
         check(int(now['capacity']) == level and now['threshold_percent'] == 35 and now['balance'] == fuel['balance'],
               'fuel() says the level and the percent chosen, and the fuel itself is what it was (%s): nothing was paid' % now['balance_text'])
-        check(bob.call('vserver', 'auto_fill') == bobs, 'it is alice\'s on this device: what bob keeps (another user, another home) is what it was')
+        check(bob.call(bills(), 'auto_fill') == bobs, 'it is alice\'s on this device: what bob keeps (another user, another home) is what it was')
         # What is refused, in words, and leaves what is kept as it was.
         for wrong, words in ((auto_fill(True, 0, level), '1 to 100 percent'), (auto_fill(True, 101, level), '1 to 100 percent'),
                              (auto_fill(True, 35, 0), 'more than nothing'), (auto_fill(True, 35, int(fuel['least']) - 1), 'at least ' + fuel['least_text']),
                              (auto_fill(True, 35, '1.5'), 'a whole number')):
-            refused = alice.psicl('call', 'vserver', 'set_auto_fill', json.dumps(wrong), ok=False)
+            refused = alice.psicl('call', bills(), 'set_auto_fill', json.dumps(wrong), ok=False)
             check(refused.returncode != 0 and words in refused.stderr, 'refused in words (%s, %s): %s' % (wrong['threshold_percent'], wrong['top_up'], words))
-        check(alice.call('vserver', 'auto_fill') == kept, 'and what is kept is what it was')
+        check(alice.call(bills(), 'auto_fill') == kept, 'and what is kept is what it was')
         # Off: the percent and the level are kept for when it is turned on again; fuel() says 0.
-        alice.call('vserver', 'set_auto_fill', dict(change, on=False))
-        off = alice.call('vserver', 'auto_fill')
-        now = alice.call('vserver', 'fuel')
+        alice.call(bills(), 'set_auto_fill', dict(change, on=False))
+        off = alice.call(bills(), 'auto_fill')
+        now = alice.call(bills(), 'fuel')
         check(off['on'] is False and off['threshold_percent'] == 35 and off['top_up'] == str(level) and now['threshold_percent'] == 0
               and int(now['capacity']) == level and pushed(alice) == sent,
               'turned off, with no transaction: the percent and the level are kept, and fuel() says it is not refilled (0%)')
         # Filling by hand is to the level this device keeps.
-        refused = alice.psicl('call', 'vserver', 'fill', '{}', ok=False)
+        refused = alice.psicl('call', bills(), 'fill', '{}', ok=False)
         check(refused.returncode != 0 and 'declined' in refused.stderr, 'fill crosses apps (the wallet\'s transfer): with nobody to approve it, it is not done')
-        filled, block = alice.call_applied('vserver', 'fill', yes=True)
-        check(len(filled) == 64 and block > 0, 'fill, approved: one transaction of the wallet\'s transfer and vserver\'s refresh_res')
-        after = alice.call('vserver', 'fuel', at_least=block)
+        filled, block = alice.call_applied(bills(), 'fill', yes=True)
+        check(len(filled) == 64 and block > 0, 'fill, approved: one transaction of the wallet\'s transfer and the billing app\'s refresh_res')
+        after = alice.call(bills(), 'fuel', at_least=block)
         check(int(now['balance']) + 50000 < int(after['balance']) <= level, 'the fuel is up, to the level chosen and no further: %s -> %s of %s'
               % (now['balance_text'], after['balance_text'], after['capacity_text']))
         # The landing page's card, and the view. (A broker that ran before
@@ -2381,12 +2441,12 @@ def c15_resources(alice, bob):
               'the Resources page shows the fuel as a bar, says auto-fill is off on this device, and offers to fill it and to change the setting')
         check('Kept on this device. No transaction was sent.' in parts[3] and 'Auto-fill is on: below 35%' in parts[3],
               'the terminal view turns it on again: kept on this device, and said so, with the percent that was kept')
-        shown = alice.call('vserver', 'auto_fill')
+        shown = alice.call(bills(), 'auto_fill')
         check(shown['on'] is True and shown['threshold_percent'] == 35 and shown['top_up'] == str(level) and shown['at'] > change['at'],
               'and that is the one row: another process reads on, below 35%%, up to %d' % level)
         # No level of the user's own: the initial amount again.
-        alice.call('vserver', 'set_auto_fill', auto_fill(True, 20))
-        back = alice.call('vserver', 'fuel')
+        alice.call(bills(), 'set_auto_fill', auto_fill(True, 20))
+        back = alice.call(bills(), 'fuel')
         check(back['capacity'] == fuel['initial'] and back['threshold_percent'] == 20, 'with no level of alice\'s own it is the initial amount again: %s, below 20%%' % back['capacity_text'])
     finally:
         alice.dev = dev
@@ -2396,7 +2456,7 @@ def c15_resources(alice, bob):
 def c17_cards_without_polling(alice, bob):
     print('C17: nothing polls: the landing page asks a card when its app says its state changed, and at no other time')
     dev = alice.dev
-    alice.dev = dev + ['--dev', 'www=' + APPS + '/www', '--dev', 'vserver=' + APPS + '/vserver']
+    alice.dev = dev + ['--dev', 'www=' + APPS + '/www'] + bills_dev()
     asks = lambda: log_of(alice).count('www asks tokens for its card')
     everything = lambda: log_of(alice).count('www asks every app for its card')
     samples = {}
@@ -2459,9 +2519,9 @@ def c16_block_tags(alice):
     # transaction: the level set is what a read at once says, and what the
     # device keeps.
     dev = alice.dev
-    alice.dev = dev + ['--dev', 'vserver=' + APPS + '/vserver']
+    alice.dev = dev + bills_dev()
     try:
-        v = alice.session('vserver')
+        v = alice.session(bills())
         fuel = v.call('fuel')
         sent = pushed(alice)
         for extra in (30000, 50000, 0):
@@ -2478,10 +2538,10 @@ def c16_block_tags(alice):
 
 def c11_fuel(alice, bob):
     print('C11: fuel: the broker asks the resource app\'s plugin before a transaction is signed')
-    vserver = ['--dev', 'vserver=' + APPS + '/vserver']
+    billing = bills_dev()
 
     def fuel_of(user):
-        return user.call('vserver', 'fuel')
+        return user.call(bills(), 'fuel')
 
     def made(name, funded):
         user = User(name)
@@ -2495,7 +2555,7 @@ def c11_fuel(alice, bob):
             # Its 100 PSI are its own once it has accepted PSI and claimed
             # them (two transactions, paid from the fuel it was given).
             user.claim_welcome()
-        user.dev = user.dev + vserver
+        user.dev = user.dev + billing
         return user
 
     send = {'token': 1, 'to': 'alice', 'amount': '0.0001', 'memo': 'fuel test', 'require_ack': False}
@@ -2507,12 +2567,12 @@ def c11_fuel(alice, bob):
     wet = made('wet' + tail, True)
     before = fuel_of(wet)
     check(before['enabled'] and before['token'] == 1 and int(before['balance']) > 0,
-          'vserver\'s plugin says what fuel the user has: %s of %s PSI, refilled below %d%%'
+          'the billing app\'s plugin says what fuel the user has: %s of %s PSI, refilled below %d%%'
           % (before['balance_text'], before['capacity_text'], before['threshold_percent']))
     # NOTHING IS KEPT ON THIS DEVICE for an account just made: on, below
     # 20%, up to the initial amount (the fuel the account was made with,
     # which the wallet's plugin reads from the token service's history).
-    kept = wet.call('vserver', 'auto_fill')
+    kept = wet.call(bills(), 'auto_fill')
     check(kept == {'on': True, 'threshold_percent': 20, 'top_up': '', 'at': 0},
           'with nothing kept on the device: auto-fill is on, below 20%, with no level of the user\'s own')
     check(before['threshold_percent'] == 20 and int(before['initial']) > 0 and before['capacity'] == before['initial']
@@ -2525,7 +2585,7 @@ def c11_fuel(alice, bob):
     # transaction. The fuel is far below the threshold, and nothing is added.
     level = int(before['initial']) + 180000
     sent = pushed(wet)
-    _, block = wet.call_applied('vserver', 'set_auto_fill', auto_fill(False, 99, level))
+    _, block = wet.call_applied(bills(), 'set_auto_fill', auto_fill(False, 99, level))
     check(block == 0 and pushed(wet) == sent, 'wet sets a higher level and a threshold of 99%, auto-fill off: no transaction is sent for it')
     low = fuel_of(wet)
     check(int(low['balance']) < level * 99 // 100 and int(low['capacity']) == level and low['threshold_percent'] == 0,
@@ -2535,12 +2595,12 @@ def c11_fuel(alice, bob):
     check(len(receipt['transaction']) == 64 and 'fuel: ' not in log_of(wet)
           and transactions(wet)[sent:] == ['transaction for tokens (origin tokens): tokens.transfer'],
           'OFF: the next transaction is applied with its one action; no refill is added though the fuel is below the threshold')
-    unfilled = wet.call('vserver', 'fuel', at_least=applied_in)
+    unfilled = wet.call(bills(), 'fuel', at_least=applied_in)
     check(int(unfilled['balance']) <= int(low['balance']), 'and the fuel did not rise: %s -> %s' % (low['balance_text'], unfilled['balance_text']))
     # ON, the same percent and level: again no transaction for the change.
     sent = pushed(wet)
-    wet.call('vserver', 'set_auto_fill', auto_fill(True, 99, level))
-    low = wet.call('vserver', 'fuel', at_least=applied_in)
+    wet.call(bills(), 'set_auto_fill', auto_fill(True, 99, level))
+    low = wet.call(bills(), 'fuel', at_least=applied_in)
     check(pushed(wet) == sent and low['threshold_percent'] == 99 and int(low['capacity']) == level and int(low['balance']) < level * 99 // 100,
           'wet turns auto-fill on (no transaction): the fuel is below the threshold now')
     units = lambda amount: int(amount.replace('.', ''))
@@ -2549,15 +2609,15 @@ def c11_fuel(alice, bob):
     receipt, applied_in = wet.call_applied('tokens', 'send', send)
     check(len(receipt['transaction']) == 64, 'the next transaction is applied')
     log = log_of(wet)
-    check('fuel: tokens.transfer + vserver.refresh_res added before tokens\'s transaction' in log,
-          'ON: with a refill in the SAME transaction, first: the wallet\'s transfer into the fuel, and vserver\'s refresh_res')
+    check('fuel: tokens.transfer + %s.refresh_res added before tokens\'s transaction' % bills() in log,
+          'ON: with a refill in the SAME transaction, first: the wallet\'s transfer into the fuel, and the billing app\'s refresh_res')
     # (The log writes a method as its number reads: `refresh_res` comes out as `refreshqres`.)
-    check(any(line.startswith('transaction for tokens (origin tokens): tokens.transfer + vserver.refresh') and line.endswith(' + tokens.transfer')
+    check(any(line.startswith('transaction for tokens (origin tokens): tokens.transfer + %s.refresh' % bills()) and line.endswith(' + tokens.transfer')
               for line in log.splitlines()),
           'one transaction of three actions, and the user is not asked about what was added for fuel')
     # (Another process reads this one's write: no earlier than the block
     # the transaction was applied in.)
-    full = wet.call('vserver', 'fuel', at_least=applied_in)
+    full = wet.call(bills(), 'fuel', at_least=applied_in)
     after = units(wet.call('tokens', 'balances', PAGE, at_least=applied_in)['edges'][0]['node']['amount'])
     missing = level - int(low['balance'])
     check(psi - after == missing + 1, 'paid from wet\'s balance: exactly what was missing to the level chosen (%d units), and the 1 unit sent' % missing)
@@ -2583,7 +2643,7 @@ def c11_fuel(alice, bob):
     # bob buys dry a little fuel (anybody may, for anybody) and sends
     # tokens, which wait for dry to accept: that takes one transaction,
     # which the little fuel pays for.
-    bob.call('tokens', 'deposit_for', {'token': 1, 'custodian': 'vserver', 'beneficiary': dry.name, 'kind': 31, 'amount': '0.3', 'memo': 'a little fuel'})
+    bob.call('tokens', 'deposit_for', {'token': 1, 'custodian': bills(), 'beneficiary': dry.name, 'kind': 31, 'amount': '0.3', 'memo': 'a little fuel'})
     bob.call('tokens', 'send', {'token': 1, 'to': dry.name, 'amount': '40', 'memo': 'to buy fuel with', 'require_ack': False})
     d = dry.session('tokens')
     # (bob's transfer is applied; dry's wallet shows it when its block's
@@ -2598,11 +2658,14 @@ def c11_fuel(alice, bob):
             d.call('accept', {'token': node['token_id'], 'creditor': node['creditor'], 'tag': node['tag'], 'memo': ''})
     until(d, '40.0000', 'dry has 40 PSI, and next to no fuel')
     d.close()
-    # With nobody keeping fuel up ($PSICL_FUEL_APP empty) dry runs dry
-    # within a few transactions...
+    # THIS LOOP AND ITS ONE CHECK WAIT FOR A RUN (the head of this file).
+    # It was: with nobody keeping fuel up, dry runs dry within a few
+    # transactions. What had a psicl ask nobody was a variable psicl no
+    # longer has, set here in one line, which is gone. As the loop stands
+    # the billing app's plugin is asked and refills: the check after it
+    # does not hold. Nothing here was guessed at: it is as it was, less
+    # that line and the two that kept and gave back dry's environment.
     profile = json.dumps({'profile': {'display_name': 'Dry', 'bio': ''}, 'provider': None})
-    env = dry.env
-    dry.env = dict(env, PSICL_FUEL_APP='')
     # Each of these is a process of its own that knows nothing of the one
     # before, and psicl pushes ONCE: so each says the block it reads from
     # and is to be tried after, one later than the transaction before it.
@@ -2619,7 +2682,6 @@ def c11_fuel(alice, bob):
         if off.returncode != 0:
             break
         last, went = applied_block(off.stderr) or last + 1, went + 1
-    dry.env = env
     check(off.returncode != 0 and 'out-of-fuel' in off.stderr,
           'with nobody keeping fuel up: out of fuel after a few transactions (%d applied): %s' % (went, off.stderr.strip()[:60]))
     # dry's initial amount is the little bob bought (the first fuel the
@@ -2627,13 +2689,13 @@ def c11_fuel(alice, bob):
     # that is all a refill would fill to. dry chooses 30 PSI instead, below
     # half: with NO FUEL AT ALL, because the setting is no transaction.
     dry.new_session()
-    mine = dry.call('vserver', 'fuel')
+    mine = dry.call(bills(), 'fuel')
     check(mine['initial'] == '3000' and mine['capacity'] == mine['initial'] and mine['threshold_percent'] == 20
-          and dry.call('vserver', 'auto_fill')['at'] == 0,
+          and dry.call(bills(), 'auto_fill')['at'] == 0,
           'dry\'s initial amount is the 0.3 PSI of fuel bob bought it; nothing is kept on the device, so that is the level: %s' % mine['capacity_text'])
     sent = pushed(dry)
-    _, block = dry.call_applied('vserver', 'set_auto_fill', auto_fill(True, 50, 300000))
-    chosen = dry.call('vserver', 'fuel')
+    _, block = dry.call_applied(bills(), 'set_auto_fill', auto_fill(True, 50, 300000))
+    chosen = dry.call(bills(), 'fuel')
     check(block == 0 and pushed(dry) == sent and chosen['capacity'] == '300000' and chosen['threshold_percent'] == 50,
           'out of fuel, dry still sets its own level (%s, below 50%%): it costs nothing, and no transaction is sent' % chosen['capacity_text'])
     # A refill travels IN the transaction that needs it, and the network
@@ -2642,17 +2704,17 @@ def c11_fuel(alice, bob):
     # (a byte cost 0.0001) the transaction with the refill in it was refused
     # as the one without: "insufficient resource balance". So bob buys dry
     # a little fuel once more; it is far below half of dry's level.
-    _, bought = bob.call_applied('tokens', 'deposit_for', {'token': 1, 'custodian': 'vserver', 'beneficiary': dry.name, 'kind': 31, 'amount': '0.3', 'memo': 'a little more fuel'})
+    _, bought = bob.call_applied('tokens', 'deposit_for', {'token': 1, 'custodian': bills(), 'beneficiary': dry.name, 'kind': 31, 'amount': '0.3', 'memo': 'a little more fuel'})
     # ...and with the resource app's plugin asked, the same transaction is
     # applied: the fuel is bought in it, from what dry holds, up to that level.
     _, applied_in = dry.call_applied('profiles', 'save', {'profile': {'display_name': 'Dry', 'bio': ''}, 'provider': None}, at_least=max(last + 1, bought))
-    got = dry.call('vserver', 'fuel', at_least=applied_in)
+    got = dry.call(bills(), 'fuel', at_least=applied_in)
     held = dry.call('tokens', 'balances', PAGE, at_least=applied_in)['edges']
     left = float(held[0]['node']['amount']) if held else 0.0
     check(270000 < int(got['balance']) <= 300000 and 9.9 < left < 10.4,
           'asked, the plugin refills in the same transaction and it is applied: dry has %s PSI of fuel, the level it chose '
           '(and %.4f PSI left of 40)' % (got['balance_text'], left))
-    check('fuel: tokens.transfer + vserver.refresh_res added before profiles\'s transaction' in log_of(dry),
+    check('fuel: tokens.transfer + %s.refresh_res added before profiles\'s transaction' % bills() in log_of(dry),
           'whatever app the transaction is of: here Profiles\', which knows nothing of fuel')
     # In the terminal wallet the failure is shown as what it is.
     parched = made('arid' + tail, False)
@@ -3465,7 +3527,7 @@ def main():
     for path in [PSICL, os.path.join(os.path.dirname(PSICL), 'vault.wasm'), PSIBASE, DEV + '/client/client-plugin.wasm', DEV + '/cli/cli.wasm', ECHO + '/client/client-plugin.wasm',
                  APPS + '/nft/client/client-plugin.wasm', APPS + '/sites/client/client-plugin.wasm',
                  APPS + '/profiles/client/client-plugin.wasm', APPS + '/profiles/cli/cli.wasm',
-                 APPS + '/shop/client/client-plugin.wasm', APPS + '/shop/cli/cli.wasm', APPS + '/vserver/client/client-plugin.wasm',
+                 APPS + '/shop/client/client-plugin.wasm', APPS + '/shop/cli/cli.wasm',
                  APPS + '/www/client/client-plugin.wasm', APPS + '/www/cli/cli.wasm']:
         if not os.path.exists(path):
             sys.exit('missing: %s (see rust/psicl/README.md for the build)' % path)

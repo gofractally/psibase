@@ -300,6 +300,9 @@ pub enum Msg {
         app: String,
         list: Result<Vec<AccountNumber>>,
     },
+    /// Who bills on this network, as the chain says ([`who_bills_of`]): an
+    /// account, nobody, or why that could not be read.
+    WhoBills(Result<Option<AccountNumber>>),
     /// A transfer being finished on another network ([`crate::across`]).
     Across(crate::across::Event),
     /// The moment a view asked to be woken at ([`Driver::wake`]): the
@@ -605,6 +608,53 @@ pub fn owners_in_control(
         })
         .copied()
         .collect()
+}
+
+/// Where the chain says who bills, and what it is asked there: the host of
+/// `transact`, whose query service answers the field `billingService` of
+/// its query root.
+const WHO_BILLS_AT: &str = "transact";
+const WHO_BILLS_ASKED: &str = "query { billingService }";
+
+/// WHO BILLS ON THIS NETWORK, AS THE CHAIN SAYS IT NOW: the account that
+/// `transact`'s one row for the billing service names (its action
+/// `setBillingService` alone writes that row). ONE read of that service's
+/// query side, made as the signed-in user and as every read of this
+/// host's own is ([`Node::query`]): where the service publishes a pql
+/// schema the text is compiled here and posted to its `/pql`; where it
+/// publishes none the text is posted to its `/graphql`. Nothing of the
+/// answer comes from a plugin, and nothing of it is kept here: the broker
+/// keeps what it is told ([`Broker::who_bills_said`]).
+///
+/// `Some(account)`: the chain names it. `None`: the chain names nobody (no
+/// row, or the account with no name). An error: it could not be read (the
+/// node gave no answer or refused, or [`who_bills_in`] says why).
+async fn who_bills_of(node: &Node) -> Result<Option<AccountNumber>> {
+    let asked = WHO_BILLS_ASKED.as_bytes().to_vec();
+    let answer = node.query(WHO_BILLS_AT, host::GRAPHQL, asked).await?;
+    who_bills_in(&answer)
+}
+
+/// What an answer to [`WHO_BILLS_ASKED`] says. NOT READ IS NOT "NOBODY":
+/// only the field itself, answered as nothing or as the empty name, says
+/// that nobody bills. An answer with errors, one without the field, a
+/// value that is no text, and text that is no account's name are each an
+/// error: nothing is kept of it, and the chain is asked again at the next
+/// transaction.
+fn who_bills_in(answer: &[u8]) -> Result<Option<AccountNumber>> {
+    let answer: serde_json::Value = serde_json::from_slice(answer)?;
+    if let Some(errors) = answer.get("errors").filter(|e| !e.is_null()) {
+        return Err(anyhow!("{WHO_BILLS_AT} refused the query: {errors}"));
+    }
+    let data = answer.get("data");
+    match data.and_then(|data| data.get("billingService")) {
+        Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::String(name)) if name.is_empty() => Ok(None),
+        Some(serde_json::Value::String(name)) => account_said(name)
+            .map(Some)
+            .ok_or_else(|| anyhow!("{name:?} is not an account's name")),
+        _ => Err(anyhow!("the answer does not say who bills")),
+    }
 }
 
 /// Reads what [`allowed_verifiers`] needs from the chain: the app's owner
@@ -2965,13 +3015,13 @@ impl Driver {
         let (tx, rx) = mpsc::unbounded_channel();
         let mut broker = Broker::new(user, chain);
         broker.set_loader(loads(apps.clone()));
-        // Who keeps a payer's fuel up: the network's resource app, unless
-        // `$PSICL_FUEL_APP` names another (empty: nobody is asked). Its
-        // client plugin is asked before every transaction is signed.
+        // Who keeps a payer's fuel up is the chain's to say: no account is
+        // named here, and this host reads it from the chain when a
+        // transaction first needs it ([`who_bills_of`]). Where the chain
+        // names an account, that app's client plugin is asked before
+        // every transaction is signed; where it names nobody, nobody is.
         if !user.is_empty() {
-            broker.set_fuel_app(
-                &std::env::var("PSICL_FUEL_APP").unwrap_or_else(|_| "vserver".to_string()),
-            );
+            broker.set_host_says_who_bills(true);
         }
         // Which verify services an app's plugin may name in evidence is
         // read from the chain when a transaction first needs it.
@@ -3588,6 +3638,19 @@ impl Driver {
                     self.broker.set_allowed_verifiers(&app, Vec::new());
                     self.broker.forget_allowed_verifiers(&app);
                 }
+            },
+            // The chain's word on who bills goes to the broker as it is.
+            // An account, or nobody: the broker keeps that for its life
+            // and does not ask again. NOT READ IS NOT "NOBODY": the
+            // broker is told that it was not said, so that what waited
+            // goes on with nobody asked for fuel and the next transaction
+            // asks the chain again. NOTHING IS SAID TO THE PERSON on any of
+            // the three, and this host logs nothing of its own: where it
+            // was not read, the broker's log has its one line, once.
+            Msg::WhoBills(said) => match said {
+                Ok(Some(account)) => self.broker.who_bills_said(&account.to_string()),
+                Ok(None) => self.broker.who_bills_said(""),
+                Err(_) => self.broker.who_bills_not_said(),
             },
             Msg::SigningHead { id, result } => match result {
                 Ok((head, read, codes)) => self.push(id, head, read, codes),
@@ -4412,6 +4475,18 @@ impl Driver {
                 tokio::spawn(async move {
                     let list = verifiers_of(&node, &app).await;
                     let _ = tx.send(Msg::Verifiers { app, list });
+                });
+            }
+            // From the broker: who bills on this network? The chain says
+            // (see `who_bills_of`); nothing of the answer comes from a
+            // plugin. Asked ONLY HERE, when the broker asks: at the first
+            // transaction that comes to the fuel step, and at each one
+            // after it for as long as the chain has not said. No clock
+            // asks, and a read that failed is not made again by itself.
+            psibase_broker::broker::WHO_BILLS => {
+                let (node, tx) = (self.node.clone(), self.tx.clone());
+                tokio::spawn(async move {
+                    let _ = tx.send(Msg::WhoBills(who_bills_of(&node).await));
                 });
             }
             // SENDING IN THE BACKGROUND ([`crate::background`]): the three
@@ -9969,8 +10044,8 @@ pub(crate) mod tests {
         let (mut driver, shop, _one, _two, home) = two_terminals("unasked-left");
         let mall = a_mall(&mut driver);
         let fuel = Fake::default();
-        assert!(driver.broker.add_plugin("vserver", Box::new(fuel.clone())));
-        driver.broker.set_fuel_app("vserver");
+        assert!(driver.broker.add_plugin("bank", Box::new(fuel.clone())));
+        driver.broker.set_fuel_app("bank");
         driver.settle();
         alice_can_sign(&mut driver, &home);
         let at_shop = the_mall_asks_the_shop(&mut driver, &mall, &shop, 1, 5);
@@ -10035,7 +10110,7 @@ pub(crate) mod tests {
             method: OK.to_string(),
             ..Envelope::default()
         });
-        driver.broker.notify("vserver", "poke", vec![]);
+        driver.broker.notify("bank", "poke", vec![]);
         driver.settle();
         assert_eq!(refusal(&mall, 13), NO_LONGER_OPEN);
         nothing_was_signed(&driver);
@@ -10661,18 +10736,18 @@ pub(crate) mod tests {
         switches(&driver).set(EX, true, Some(REASON), 1).unwrap();
         assert_eq!(judged(&driver, &with_fuel(0), &[EX]), Ok(1));
         assert_eq!(
-            judged(&driver, &with_fuel(2), &["tokens", "vserver", EX]),
+            judged(&driver, &with_fuel(2), &["tokens", "bank", EX]),
             Err(needs_fuel.to_string())
         );
         assert_eq!(
-            judged(&driver, &with_fuel(1), &["vserver", EX]),
+            judged(&driver, &with_fuel(1), &["bank", EX]),
             Err(needs_fuel.to_string())
         );
         // Said from the broker's count alone, before the switch is read: with the switch off it is still
         // what the plugin is told.
         switches(&driver).set(EX, false, None, 2).unwrap();
         assert_eq!(
-            tried(&mut driver, with_fuel(2), &["tokens", "vserver", EX]),
+            tried(&mut driver, with_fuel(2), &["tokens", "bank", EX]),
             not_sent(needs_fuel)
         );
     }

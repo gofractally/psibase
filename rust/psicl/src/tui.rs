@@ -3248,22 +3248,21 @@ mod tests {
 
     /// ON PSICL'S OWN LIST AN APP READS BY THE NAME A PERSON KNOWS IT BY,
     /// which the one list of names gives (psibase_client_plugin's apps.txt),
-    /// never by its account's name where it has one there: the five apps
+    /// never by its account's name where it has one there: the four apps
     /// psicl looks at unasked, handed over as an open hands them, read
-    /// Wallet, Files, Resources, Accounts, Sign-in & security. THE FAULT:
-    /// a row drawn by the account's name.
+    /// Wallet, Files, Accounts, Sign-in & security. THE FAULT: a row drawn
+    /// by the account's name.
     #[test]
     fn on_psicls_own_list_an_app_reads_by_the_name_a_person_knows_it_by() {
-        let listed = ["tokens", "ipfs", "vserver", "accounts", "auth-sig"];
+        let listed = ["tokens", "ipfs", "accounts", "auth-sig"];
         let (driver, _home, app) = at_a_list_of("tui-rows-named", &listed, &[]);
         assert_eq!(
             rows_read(&app, &driver),
             [
                 "  ▸ 1  Wallet",
                 "    2  Files",
-                "    3  Resources",
-                "    4  Accounts",
-                "    5  Sign-in & security",
+                "    3  Accounts",
+                "    4  Sign-in & security",
             ]
         );
     }

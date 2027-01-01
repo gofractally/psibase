@@ -609,7 +609,7 @@ export const SPEC: SpecRow[] = [
             at("packages/system/AuthDelegate/ui/index.html", ["The page of the account in use at auth-delg"]),
             at("packages/system/AuthAny/plugin/wit/impl.wit", [], "no roles hook"),
             at("packages/system/AuthNone/plugin/wit/impl.wit", [], "no roles hook"),
-            at("packages/system/AuthDyn/plugin/wit/impl.wit", [], "no roles hook"),
+            at("packages/system/AuthDyn/service/Cargo.toml", [], "no plugin, so no roles hook"),
         ],
     },
     {
