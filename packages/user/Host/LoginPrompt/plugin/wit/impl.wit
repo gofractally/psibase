@@ -9,8 +9,6 @@ world impl {
     include permissions:plugin/imports;
     include auth-sig:plugin/imports;
 
-    import accounts:plugin/api;
-
     export api;
     export admin;
 }
