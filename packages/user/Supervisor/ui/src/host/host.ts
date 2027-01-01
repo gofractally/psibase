@@ -680,7 +680,7 @@ export const tellsOf = (sub: { told: number }, block: number, events: number): b
 type Open = { channel: Channel; id: number; live?: true };
 /** The most live queries one page may have open. */
 export const MAX_LIVE_PER_PAGE = 64;
-/** An app's client plugin file being asked for again (`ClientHost.fresh`): the block the answer must be of at least, the pages whose connect waits for it, and when it is over. */
+/** An app's client plugin file being asked for again (`ClientHost.fresh`): the block the answer must be of at least, the pages whose connect waits for it (a channel that shows a stored action among them, where it waits), and when it is over. */
 type Check = { need: number; pages: Set<Channel>; done: Promise<void> };
 /** What a page whose app's plugin was replaced by a newer one is told, and every call of it is refused with. */
 export const reloadWords = (app: string) => `${app} was updated on the network: reload this page`;
@@ -741,7 +741,7 @@ export class ClientHost {
      * are refused with: a page that was open when its app's plugin was replaced by a newer one (it was built for
      * the one before, and is to be loaded again), and a page that connected when the app's new plugin did not
      * start. Until the page goes. (With the pages of the first kind, the app's channels that show a stored action:
-     * `leftBehind`.)
+     * `leftBehind`. With those of the second, one that waited for the same answer: `fresh`.)
      */
     private apart = new Map<Channel, string>();
     /**
@@ -1547,9 +1547,13 @@ export class ClientHost {
      * for again and the channel waits for the node's word, as a page does. THE DOCK'S OWN CHANNEL to the plugin does
      * not keep it from that (it is the dock's code, and goes on with the plugin that runs: `leftBehind`), and neither
      * does a channel that was set apart (the plugin answers it no more). Where the plugin does answer another,
-     * nothing is asked for the app and the channel is answered by the plugin that runs: a frame another app had put
-     * up replaces nothing under a document that is answered. So A CONNECT REPLACES AN APP'S PLUGIN ONLY WHERE IT IS A
-     * PAGE OF THAT APP, OR THE PLUGIN ANSWERS NO OTHER DOCUMENT OF THE APP'S OWN SITE HERE.
+     * the channel asks nothing for the app: a frame another app had put up replaces nothing under a document that
+     * is answered. So A CONNECT REPLACES AN APP'S PLUGIN ONLY WHERE IT IS A PAGE OF THAT APP, OR THE PLUGIN ANSWERS NO
+     * OTHER DOCUMENT OF THE APP'S OWN SITE HERE. Such a channel is answered by the plugin that runs, UNLESS THE APP'S
+     * FILE IS BEING ASKED FOR AGAIN AS IT CONNECTS, whichever channel's connect asked: its document is as new as
+     * that one's, so IT JOINS THE ASKING UNDER WAY AND WAITS WITH WHOEVER ASKED, as a second page does. It starts no
+     * asking of its own; it is answered by the plugin that starts, and is not set apart; and where the new file does
+     * not start it is told why with the others that waited (`askAgain`).
      * TWO PAGES THAT CONNECT AT ONCE ASK ONCE: the answer on its way is the second page's too, unless the node told
      * of a later change after it was asked for.
      */
@@ -1558,8 +1562,9 @@ export class ClientHost {
         const waits: Promise<void>[] = [];
         // (A channel that shows: only where the app's plugin answers no other document of the app's site here. It is attached by now, and is not counted.)
         const moment = channel.ticket === undefined || this.uses(channel.app).every((other) => other === channel);
-        if (moment && this.mayHaveChanged(channel.app)) {
-            const own = this.check(channel.app);
+        // (No moment: the asking that is under way for its app, if one is.)
+        const own = !moment ? this.checks.get(channel.app) : this.mayHaveChanged(channel.app) ? this.check(channel.app) : undefined;
+        if (own) {
             own.pages.add(channel);
             this.checked.set(channel, own);
             waits.push(own.done);
@@ -1623,7 +1628,8 @@ export class ClientHost {
      *   - ANOTHER FILE: it is started in the place of the one that runs (`run`). The pages that connected are
      *     answered by it; every other page of the app is told to load again and is refused from then on
      *     (`leftBehind`). If it does NOT START, the one that runs keeps running for the pages it has, and the pages
-     *     that connected are told why and are answered by neither.
+     *     that connected are told why and are answered by neither; a channel that shows a stored action and waited
+     *     for this answer (`fresh`) is one of them.
      *   - NONE where one runs: `gone`.
      *   - THE NODE COULD NOT BE ASKED: nothing is known, so nothing changes, and the next page that connects asks.
      * An answer that is not known to be of the block that was needed (the node did not get there in the time it
@@ -1656,10 +1662,10 @@ export class ClientHost {
      * the answer): each was built for the plugin before. It is told so, once, in a state that says to load the page
      * again, and from then on its calls and live queries are refused in those words (`apart`): it is NOT answered by
      * a plugin it was not built for. Only what comes from the app's own site (`uses`): its pages, AND ITS CHANNELS
-     * THAT SHOW ONE STORED ACTION (`shows`). The frame that shows is a document of the app's own site too, loaded for
-     * the plugin before, so THIS ONE WALK TAKES IT WITH THE PAGES: it is told once, in the same state, and refused
-     * from then on in the same words. (One whose own connect asked for the file waited for the answer as a page does
-     * and is answered by the new plugin: `fresh`.)
+     * THAT SHOW ONE STORED ACTION (`shows`). The frame that shows is a document of the app's own site too, and the
+     * plugin before answered it, so THIS ONE WALK TAKES IT WITH THE PAGES: it is told once, in the same state, and
+     * refused from then on in the same words. (One whose connect waited for the answer, its own asking or one under
+     * way that it joined, is answered by the new plugin as a page that waited is: `fresh`.)
      * THE DOCK'S OWN CHANNEL to an app's plugin is the dock's code, which an app's upgrade does
      * not replace and loading the dock again would not change: it goes on with the plugin that runs.
      */
