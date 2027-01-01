@@ -1201,12 +1201,12 @@ The vault's pages ask their own host for these things, and nothing else:
      vault is kept, `restoreVault`; the check at the unlock is made again
      whatever that page found.) The page then says what it says where
      nothing was held, that the vault was not opened, and nothing of the
-     file. After a passkey it offers the vault's backup file once more, at
-     the vault's own page, where the record it read as the unlock began
-     keeps a check value, and only the way back, where its address
-     carries one, where the record keeps none; after a typed secret key it
-     offers the next try at once (`ui/src/opened-with-words.ts`
-     `ownUnlockSays`).
+     file that was given. After a passkey it offers the vault's backup
+     file once more, at the vault's own page, where the record it read as
+     the unlock began keeps a check value, and only the way back, where
+     its address carries one, where the record keeps none; after a typed
+     secret key it offers the next try at once
+     (`ui/src/opened-with-words.ts` `ownUnlockSays`).
      On the fourth road, what does not say the account takes nothing, what
      is held stays, and the page says that no key controls the name; a
      secret key typed in a passkey's place says no account at this unlock.
