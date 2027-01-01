@@ -46,6 +46,9 @@ set(PSIBASE_RETIRED_PACKAGES
     VirtualServer
     TestStorage
     Config
+    # The old price adjuster, and the mining app's name before PowerPlay
+    DiffAdjust
+    LuckyBlock
 )
 
 if(NOT DEFINED SERVICE_DIR OR SERVICE_DIR STREQUAL "")
