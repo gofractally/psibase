@@ -1264,7 +1264,7 @@ export class ClientHost {
         if (!mine) this.lives.set(channel, (mine = new Map()));
         mine.set(id, undefined);
         this.momentOn(channel);
-        /** Whether the page still wants it: not stopped, not gone, and the host not over (`end` answered it), while its plugin was started. */
+        /** Whether the page still wants it: not stopped, not gone, and the host not over (`end` answered it), while it waited for its plugin (`pluginFor`). */
         const wanted = () => this.lives.get(channel) === mine && mine!.has(id) && mine!.get(id) === undefined;
         const fail = (message: string) => {
             if (!wanted()) return;
@@ -1354,7 +1354,7 @@ export class ClientHost {
         }
     }
 
-    /** The host is over (another account): what was open is answered so, and a live query that still waited for its plugin. */
+    /** The host is over (its session is over, or no frame is on it any more: remote.ts `signOut`, `lastGone`): what was open is answered so, and a live query that still waited for its plugin. */
     end() {
         this.ended = true;
         this.socket?.stop();
@@ -1366,8 +1366,10 @@ export class ClientHost {
         for (const { channel, id, live } of this.open.values())
             channel.send(live ? { kind: "live-end", id, message: SESSION_ENDED } : { kind: "reply", id, ok: false, source: "host", code: "session-ended", message: SESSION_ENDED });
         this.open.clear();
-        // A LIVE QUERY WHOSE PLUGIN IS STILL BEING STARTED is in no plugin's hands and was not among those: it is
-        // answered here, once. When the start comes back it is wanted no more (`live`: its table is empty by then).
+        // A LIVE QUERY THAT STILL WAITS FOR ITS PLUGIN (`pluginFor`: the plugin is being started, or the channel's
+        // connect still waits for a file that is asked for again) has no number at the broker yet and was not among
+        // those: it is answered here, once. When what it waited for comes back it is wanted no more (`live`: its
+        // table is empty by then).
         for (const [channel, mine] of this.lives) for (const [id, request] of mine) if (request === undefined) channel.send({ kind: "live-end", id, message: SESSION_ENDED });
         this.callOver();
         for (const wake of this.wakes.values()) this.deps.clearTimeout(wake.timer);
@@ -1550,12 +1552,14 @@ export class ClientHost {
      * not keep it from that (it is the dock's code, and goes on with the plugin that runs: `leftBehind`), and neither
      * does a channel that was set apart (the plugin answers it no more). Where the plugin does answer another,
      * the channel asks nothing for the app: a frame another app had put up replaces nothing under a document that
-     * is answered. So A CONNECT REPLACES AN APP'S PLUGIN ONLY WHERE IT IS A PAGE OF THAT APP, OR THE PLUGIN ANSWERS NO
-     * OTHER DOCUMENT OF THE APP'S OWN SITE HERE. Such a channel is answered by the plugin that runs, UNLESS THE APP'S
-     * FILE IS BEING ASKED FOR AGAIN AS IT CONNECTS, whichever channel's connect asked: its document is as new as
-     * that one's, so IT JOINS THE ASKING UNDER WAY AND WAITS WITH WHOEVER ASKED, as a second page does. It starts no
-     * asking of its own; it is answered by the plugin that starts, and is not set apart; and where the new file does
-     * not start it is told why with the others that waited (`askAgain`).
+     * is answered. So A CONNECT REPLACES AN APP'S PLUGIN ONLY WHERE IT IS A CHANNEL OF THAT APP WITH NO TICKET (a page
+     * of it; the dock's own channel to its plugin is one too, and its connect is a moment as a page's is), OR THE
+     * PLUGIN ANSWERS NO OTHER DOCUMENT OF THE APP'S OWN SITE HERE. A channel that shows and is no moment is answered by
+     * the plugin that runs, UNLESS THE APP'S FILE IS BEING ASKED FOR AGAIN AS IT CONNECTS, whichever channel's connect
+     * asked: IT JOINS THE ASKING UNDER WAY AND WAITS WITH WHOEVER ASKED. IT STARTS NO ASKING OF ITS OWN, also where
+     * the one under way was begun before the node told of a later change (a second page starts one more then:
+     * `check`): it is answered by what that asking brings, which can then be older than its document. It is not
+     * set apart; and where the new file does not start it is told why with the others that waited (`askAgain`).
      * TWO PAGES THAT CONNECT AT ONCE ASK ONCE: the answer on its way is the second page's too, unless the node told
      * of a later change after it was asked for.
      */

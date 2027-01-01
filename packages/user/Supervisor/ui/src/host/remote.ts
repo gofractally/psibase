@@ -475,7 +475,9 @@ export const serveHost = (
         // such a channel later (this again at the next host, `signed-out` when the session is over) is dropped there.
         // What the channel asks after that its frame answers itself, and no ask reaches this side; one that was on
         // its way is refused by the host made now, which never attached the channel (host.ts `call`, `live`,
-        // `networkName`), or by this side where that host could not be made.
+        // `networkName`). WHERE THAT HOST CANNOT BE MADE such an ask is answered as any ask is then: by this side
+        // while the making that failed is still the host it has, and once that is cleared it is held, until the
+        // next host is made (which refuses it) or the session is over (this side answers it).
         for (const frame of frames)
             frame.channels.forEach((c) => {
                 if (c.ticket === undefined) return;

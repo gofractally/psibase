@@ -800,7 +800,7 @@ describe("a page of a marked app connects: the file is asked for again, conditio
         expect([h.node.asked, h.starts, shows.states(), await shows.call()]).toEqual([['shop if not "file-1" at 12'], ["shop v1", "shop v2"], ["starting", "live"], '1 ok "v2"']);
     });
 
-    it("TWO CHANNELS THAT SHOW, of one app, connect at once after its file changed, and nothing else of the app is attached: the file is asked for once, and both are answered by the new plugin", async () => {
+    it("TWO CHANNELS THAT SHOW, of one app, connect at once after its file changed, and no document of the app's own site is attached beside them (only the dock's own channel, which started the plugin): the file is asked for once, and both are answered by the new plugin", async () => {
         const h = made();
         h.node.serves.set("shop", 1);
         const dock = h.page("shop", { shell: "home" });

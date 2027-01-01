@@ -210,11 +210,16 @@ const ANSWERS: ReadonlySet<Payload["kind"]> = new Set(["reply", "live-end", "net
  * THE DOOR OF A CHANNEL THAT SHOWS ONE STORED ACTION: its `send`. Everything its host, the shared host's side
  * (remote.ts) and this frame's own tellers send on such a channel passes here on its way to the frame's window (`post`).
  * ONCE THE STATE THAT SAYS ITS SESSION ENDED HAS PASSED (./host-number.ts `saysSessionEnded`), THE CHANNEL IS OVER
- * (`Page.over`) AND NOTHING MORE IS POSTED TO IT BUT THE ANSWER TO AN ASK (`ANSWERS`): an ask that was on its way to a
- * host when the state passed is still answered by that host, which refuses it. Everything else is dropped, whatever
- * its kind and whoever sends it: that state a second time, `signed-out` when the session is over, an item of a live
- * query, and any kind this list does not name. So "told once, and nothing after" is held here and nowhere else: no
- * teller keeps a list of its own.
+ * (`Page.over`) AND NOTHING MORE THAT IS SENT ON IT IS POSTED BUT THE ANSWER TO AN ASK (`ANSWERS`): an ask that was
+ * on its way to a host when the state passed is still answered by that host. A call and a live query are refused
+ * then. THE NETWORK'S NAME CAN STILL BE ANSWERED WITH THE NAME: a host that had the node asked for it sends what the
+ * node answers, whatever ended meanwhile (host.ts `networkName`), and the door looks at an answer's kind, not at
+ * what it says. Everything else is dropped, whatever its kind and whoever sends it: that state a second time,
+ * `signed-out` when the session is over, an item of a live query, and any kind this list does not name. So "told
+ * once, and nothing after" is held here for all that is SENT on the channel, and no teller keeps a list of its own.
+ * WHAT THIS FRAME ANSWERS AN ASK WITH ITSELF DOES NOT PASS HERE: it goes by that request's own `post` (`shows`: the
+ * refusals of `seal`, `unseal` and `signed`, which the list does not name; `overSays`; `asksHost`'s own refusals).
+ * Each is the answer to an ask, so for those the rule is kept by what `shows` posts, not by this door.
  */
 const showDoor = (page: Page, post: (payload: Payload) => void) => (payload: Payload) => {
     if (page.over && !ANSWERS.has(payload.kind)) return;
@@ -1256,11 +1261,13 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         hosts.leave(page);
         page.host = undefined;
         page.user = undefined;
-        // A CHANNEL THAT SHOWS A STORED ACTION IS NEVER ENTERED A SECOND TIME: its ticket was said on the host it has
-        // just left, and the host of the account now in front numbers its own tickets. Its session ended: it is told
-        // so, and what it asks of a host from here on is answered so (`shows`). ONE THAT WAS TOLD SO BEFORE (by its
-        // host, or by the shared host's side) LEAVES THAT HOST HERE ALL THE SAME, and is told nothing: its door posts
-        // that state once (`showDoor`).
+        // A CHANNEL THAT SHOWS A STORED ACTION IS ENTERED ONCE, AT ITS OPEN, AND NEVER HERE. A ticket is good on the host
+        // it was said on and on no other (host.ts `attach`), and the host of the account now in front numbers its own.
+        // ONE THAT IS ON NO HOST WHEN IT COMES HERE (its host could not start, or it passed here before) left none, and
+        // is entered on none either: nothing here asks whether a host that can be made now is the one its ticket was
+        // said on. Its session ended: it is told so, and what it asks of a host from here on is answered so (`shows`).
+        // ONE THAT WAS TOLD SO BEFORE (by its host, or by the shared host's side) LEAVES THAT HOST HERE ALL THE SAME,
+        // and is told nothing: its door posts that state once (`showDoor`).
         if (!pageSide(page.channel)) return tellSessionEnded(page.channel);
         page.channel.send({
             kind: "state",
