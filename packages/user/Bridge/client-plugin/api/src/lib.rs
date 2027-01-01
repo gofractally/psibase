@@ -88,7 +88,8 @@ pub struct SendReceipt {
     /// `/receive?from=<this chain>&n=<seq>&body=<the body>`. Empty
     /// without a number.
     pub link: String,
-    /// What happened, for the user.
+    /// What happened, for the user: a sentence a person reads. Nothing
+    /// chooses by it, and nothing parses it.
     pub text: String,
     /// THE TOKEN THAT WAS SENT, as it is shown: its own label
     /// ("bridge.open-gold"), never the text that was typed for it.

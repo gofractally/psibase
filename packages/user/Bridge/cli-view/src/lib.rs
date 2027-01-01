@@ -236,12 +236,11 @@ struct Ui {
     /// A TRANSFER JUST SENT, the same way, on the screen of what is on
     /// its way: by the chain it went to and its number.
     wanted_sent: Option<WantedSent>,
-    /// THE TRANSFER JUST SENT IS NOT AMONG THOSE LISTED: its number and
-    /// the network it went to, as the person typed it. The read that
-    /// began after the send did not show it. The screen of what is on
-    /// its way says so under its heading, for as long as that screen is
-    /// shown ([`enter`] ends it).
-    not_listed: Option<(u64, String)>,
+    /// THE TRANSFER JUST SENT IS NOT AMONG THOSE LISTED: the read that
+    /// began after the send did not show it ([`NotListed`]). The screen
+    /// of what is on its way says so under its heading, and shows the
+    /// transfer's link there, until that screen is left ([`enter`]).
+    not_listed: Option<NotListed>,
     /// The other chains this device knows, as they are shown.
     chains: Vec<api::ChainSeen>,
     holdings: Held,
@@ -266,11 +265,34 @@ struct Wanted {
 /// transfers alike, to two networks, with like numbers have one link.)
 /// `network`: that network as the person typed it after the @, which is
 /// how "Sent …" names it. `asked`: as [`Wanted`]'s.
+/// `mark`: its screen was opened for it (the form was still the one
+/// shown when the send was answered), so the read that shows it marks
+/// it. `link`: the receipt's, which the screen shows where no row of the
+/// transfer is listed to show it. `said`: the view's line after the
+/// send, once it is said, and with it the line that says where the
+/// transfer is finished, where the client did not finish it itself
+/// (see [`load`]).
 struct WantedSent {
     chain: String,
     seq: u64,
     network: String,
     asked: bool,
+    mark: bool,
+    link: String,
+    said: Option<(String, Option<String>)>,
+}
+
+/// A transfer just sent that no row lists: what the screen of what is on
+/// its way says of it, by its chain and number, with the network as the
+/// person typed it. `link`: the receipt's, the one thing the transfer is
+/// received with on the other network, which no row is there to show.
+/// Empty where the client said that the transfer arrived: nothing is
+/// received with it any more.
+struct NotListed {
+    chain: String,
+    seq: u64,
+    network: String,
+    link: String,
 }
 
 /// Said where the read that began after a link was kept does not show
@@ -288,6 +310,21 @@ const KEPT_NOT_LISTED: &str = "Kept. It is not among the transfers listed here."
 fn sent_not_listed(seq: u64, network: &str) -> String {
     format!("Number {seq} to {network} is not among the transfers listed here.")
 }
+
+/// Said under it, over the receipt's link: no row shows that link, and
+/// the transfer is received with nothing else.
+const ITS_LINK: &str = "Anyone can receive it on the other network with this link. Keep the link: the transfer is not received without it.";
+
+/// Said after "Sent …" where the transfer is not among those listed and
+/// another screen is the one shown (the form was left while the send was
+/// out): where the link is.
+const LINK_THERE: &str =
+    "It is not among the transfers listed here. Its link is shown under \"On its way\".";
+
+/// Said of a send whose receipt has no number: the plugin keeps no row
+/// of such a transfer, and the receipt has no link. Nothing is said of
+/// finishing it anywhere: no place lists it.
+const NO_NUMBER: &str = ". Its number could not be read: it is not listed on this device.";
 
 /// What is here for anybody, as the screen holds it: the wrapped tokens
 /// read so far, where they go on, and what is locked.
@@ -316,7 +353,7 @@ fn with<R>(f: impl FnOnce(&mut Ui) -> R) -> R {
 /// the transfer there as the person's own account, or says what stands in
 /// the way). None: this client has no such request (the browser's
 /// terminal), or could not be asked.
-async fn carried(network: &str, seq: Option<u64>, link: &str) -> Option<String> {
+async fn carried(network: &str, seq: Option<u64>, link: &str) -> Option<(bool, String)> {
     let body = link
         .split(['?', '&'])
         .find_map(|part| part.strip_prefix("body="))
@@ -330,8 +367,7 @@ async fn carried(network: &str, seq: Option<u64>, link: &str) -> Option<String> 
     // (`Carried { arrived: bool, text: String }`, read as its two members.)
     psio::from_pssz::<(bool, String)>(&answer)
         .ok()
-        .map(|(_, text)| text)
-        .filter(|text| !text.is_empty())
+        .filter(|(_, text)| !text.is_empty())
 }
 
 /// The bridge's page on this network, as a person opens it: `network` is
@@ -455,9 +491,14 @@ fn show_hint(always: bool) {
 
 fn enter(mode: Mode) {
     with(|ui| {
+        // (That the transfer just sent is not listed, and its link, are
+        // shown on the screen of what is on its way: leaving that screen
+        // ends them. Until it was shown they are kept.)
+        if matches!(ui.mode, Mode::Sent(_)) {
+            ui.not_listed = None;
+        }
         ui.mode = mode;
         ui.entered += 1;
-        ui.not_listed = None;
     });
     show_hint(true);
 }
@@ -880,9 +921,18 @@ fn redraw() {
                 Mode::Sent(selected) => {
                     lines.push(Line::styled("On its way", head));
                     said(&mut lines);
-                    // (And that the transfer just sent is not among those listed.)
-                    if let Some((seq, network)) = &ui.not_listed {
-                        note(&mut lines, &sent_not_listed(*seq, network), Style::new().fg(Color::Green));
+                    // (And that the transfer just sent is not among those listed: with ITS LINK, which the receipt
+                    // had and no row is there to show.)
+                    if let Some(not) = &ui.not_listed {
+                        note(&mut lines, &sent_not_listed(not.seq, &not.network), Style::new().fg(Color::Green));
+                        if !not.link.is_empty() {
+                            note(&mut lines, ITS_LINK, Style::new().fg(Color::Green));
+                            let letters: Vec<char> = not.link.chars().collect();
+                            for part in letters.chunks((area.width as usize).max(1)) {
+                                lines.push(Line::from(part.iter().collect::<String>()));
+                            }
+                            lines.push(Line::from(""));
+                        }
                     }
                     // (Where older ones follow: the line of a list that goes on, as on the first screen.)
                     if ui.more_sent.is_some() {
@@ -1231,15 +1281,49 @@ async fn load() -> Result<()> {
                         .sent
                         .iter()
                         .position(|row| row.seq == wanted.seq && row.to_chain == wanted.chain);
+                    // WHAT THE VIEW SAID AFTER THE SEND, if that line
+                    // still stands, is said on by the read that tells:
+                    // WHERE THE TRANSFER IS FINISHED (on the bridge's
+                    // page, which lists what this device kept, as this
+                    // view does) only by a read that lists it; and where
+                    // the first read that began after the send does not
+                    // list it, and another screen is shown, where its
+                    // link is.
+                    let stands = |ui: &Ui, said: &str| !ui.failed && ui.message == said;
+                    match (&wanted.said, shown) {
+                        (Some((said, Some(then))), Some(_)) if stands(ui, said) => {
+                            ui.message = then.clone()
+                        }
+                        (Some((said, _)), None)
+                            if wanted.asked
+                                && !wanted.link.is_empty()
+                                && !matches!(ui.mode, Mode::Sent(_))
+                                && stands(ui, said) =>
+                        {
+                            ui.message = format!("{said} {LINK_THERE}")
+                        }
+                        _ => {}
+                    }
                     match shown {
                         Some(place) if unmarked && matches!(ui.mode, Mode::Sent(NO_ROW)) => {
-                            ui.mode = Mode::Sent(place)
+                            // (Only on the screen that was opened for
+                            // it: not one the person opened since.)
+                            if wanted.mark {
+                                ui.mode = Mode::Sent(place)
+                            }
                         }
                         Some(_) => {}
                         None if !wanted.asked => ui.wanted_sent = Some(wanted),
-                        // (Said on that screen only, and for as long as
-                        // it is shown: a screen entered ends it.)
-                        None => ui.not_listed = Some((wanted.seq, wanted.network)),
+                        // (Said on that screen, with the transfer's
+                        // link, until that screen is left.)
+                        None => {
+                            ui.not_listed = Some(NotListed {
+                                chain: wanted.chain,
+                                seq: wanted.seq,
+                                network: wanted.network,
+                                link: wanted.link,
+                            })
+                        }
                     }
                 }
             });
@@ -1572,16 +1656,28 @@ impl ViewHandler for View {
                             // transfer: none is wanted, none is marked.)
                             // (No row went away: no place is known
                             // for ↑ and ↓.)
-                            if entered() == form {
-                                with(|ui| {
+                            // (Where the form was left, the transfer
+                            // is wanted all the same, to be told of,
+                            // not to be marked: its link is shown with
+                            // no row only where a read says that none
+                            // lists it. Another transfer wanted by then
+                            // stays the one wanted.)
+                            let here = entered() == form;
+                            with(|ui| {
+                                if here || ui.wanted_sent.is_none() {
                                     ui.wanted_sent = receipt.seq.map(|seq| WantedSent {
                                         chain: receipt.to_chain.clone(),
                                         seq,
                                         network: network.clone(),
                                         asked: false,
+                                        mark: here,
+                                        link: receipt.link.clone(),
+                                        said: None,
                                     });
-                                    ui.gone = None;
-                                });
+                                }
+                            });
+                            if here {
+                                with(|ui| ui.gone = None);
                                 enter(Mode::Sent(NO_ROW));
                             }
                             reload().await;
@@ -1597,28 +1693,82 @@ impl ViewHandler for View {
                                 fields[TO].trim(),
                                 match receipt.seq {
                                     Some(seq) => format!(", as number {seq}."),
-                                    None => ". Its number could not be read yet.".to_string(),
+                                    None => NO_NUMBER.to_string(),
                                 }
                             );
+                            // (Without a number there is nothing to
+                            // finish it by, and no place lists it.)
+                            let Some(seq) = receipt.seq else {
+                                say(Ok(sent_words));
+                                answered(form);
+                                return Ok(());
+                            };
+                            let named = |chain: &str, number: u64| {
+                                number == seq && chain == receipt.to_chain
+                            };
                             say(Ok(format!("{sent_words} Finishing it on {network}…")));
                             // THE CLIENT FINISHES IT ON THE OTHER NETWORK, where it can (the terminal client, as the
-                            // person's account there): what it says is shown. A client that cannot (the browser's
-                            // terminal: one network a page) is told where it is finished: on the bridge's page.
-                            let then = match carried(&network, receipt.seq, &receipt.link).await {
-                                Some(said) => said,
-                                None => format!(
-                                    "It is on its way. Finish it on the bridge's page: {}",
-                                    page_of(
-                                        &term::ask_client()
-                                            .identity()
-                                            .await
-                                            .map(|who| who.network)
-                                            .unwrap_or_default(),
-                                        ""
-                                    )
+                            // person's account there): what it says is shown. Where it says that the transfer ARRIVED,
+                            // nothing is received with the link any more, and the view shows it with no row no longer.
+                            // A client that cannot (the browser's terminal: one network a page) is told where it is
+                            // finished, on the bridge's page: ONLY OF A TRANSFER THAT IS LISTED. That page lists what
+                            // this device kept, as this view does: a transfer the device could not keep is not there.
+                            let (line, then) = match carried(&network, Some(seq), &receipt.link).await {
+                                Some((arrived, said)) => {
+                                    if arrived {
+                                        with(|ui| {
+                                            if let Some(wanted) = ui.wanted_sent.as_mut().filter(|wanted| named(&wanted.chain, wanted.seq)) {
+                                                wanted.link.clear();
+                                            }
+                                            if let Some(not) = ui.not_listed.as_mut().filter(|not| named(&not.chain, not.seq)) {
+                                                not.link.clear();
+                                            }
+                                        });
+                                    }
+                                    (format!("{sent_words} {said}"), None)
+                                }
+                                None => (
+                                    sent_words.clone(),
+                                    Some(format!(
+                                        "{sent_words} It is on its way. Finish it on the bridge's page: {}",
+                                        page_of(
+                                            &term::ask_client()
+                                                .identity()
+                                                .await
+                                                .map(|who| who.network)
+                                                .unwrap_or_default(),
+                                            ""
+                                        )
+                                    )),
                                 ),
                             };
-                            say(Ok(format!("{sent_words} {then}")));
+                            let line = with(|ui| {
+                                let listed =
+                                    ui.sent.iter().any(|row| named(&row.to_chain, row.seq));
+                                match (&mut ui.wanted_sent, &ui.not_listed, then) {
+                                    // (Listed: where it is finished is
+                                    // said now.)
+                                    (_, _, Some(then)) if listed => then,
+                                    // (The read that began after the send
+                                    // is not in: it says the rest.)
+                                    (Some(wanted), _, then) if named(&wanted.chain, wanted.seq) => {
+                                        wanted.said = Some((line.clone(), then));
+                                        line
+                                    }
+                                    // (That read is in, and does not list
+                                    // it: where its screen is not the one
+                                    // shown, where its link is.)
+                                    (_, Some(not), _)
+                                        if named(&not.chain, not.seq)
+                                            && !not.link.is_empty()
+                                            && !matches!(ui.mode, Mode::Sent(_)) =>
+                                    {
+                                        format!("{line} {LINK_THERE}")
+                                    }
+                                    _ => line,
+                                }
+                            });
+                            say(Ok(line));
                         }
                         // NOT SENT TO BEFORE: the network is shown first (its address, and the name it has confirmed
                         // here); nothing is sent until the person presses Enter again.

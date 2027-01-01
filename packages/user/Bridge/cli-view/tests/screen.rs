@@ -119,6 +119,9 @@ struct Played {
     kept: Vec<String>,
     /// What the client's `carry` answers; None: this client has no such request.
     carries: Option<String>,
+    /// With it: the client says that the transfer did NOT arrive (it
+    /// could not finish it), where it otherwise says that it arrived.
+    not_arrived: bool,
     /// `meet` fails: a browser page may not contact a host the person has not listed.
     cannot_meet: bool,
     /// The provider kept for each chain (the relay app's plugin keeps
@@ -252,7 +255,7 @@ impl Played {
                                     view,
                                     envelope.request,
                                     OK,
-                                    psio::to_pssz(&(true, text.clone())),
+                                    psio::to_pssz(&(!self.not_arrived, text.clone())),
                                 ),
                                 None => client::reply(
                                     view,
@@ -1239,13 +1242,45 @@ fn link_shown(screen: &str) -> String {
     rows.concat()
 }
 
+/// EVERY link the screen shows, from its top: each one's rows joined.
+/// (The link of a transfer just sent that no row lists stands over the
+/// list; a marked row's stands under it.)
+fn links_shown(screen: &str) -> Vec<String> {
+    let mut links: Vec<String> = Vec::new();
+    let mut within = false;
+    for line in screen.lines() {
+        match (line.starts_with("/receive?"), within) {
+            (true, _) => {
+                links.push(line.to_string());
+                within = true;
+            }
+            (false, true) if !line.is_empty() => {
+                links.last_mut().expect("a link began").push_str(line)
+            }
+            _ => within = false,
+        }
+    }
+    links
+}
+
 const SENT_KEYS: &str =
     "↑↓ a transfer   t take back one that was not received   r read again   Esc back";
 const SENT_KEYS_NO_ROW: &str = "↑↓ a transfer   r read again   Esc back";
-/// What is said after a send, with the transfer's number.
+/// What is said after a send, with the transfer's number, ONCE A READ
+/// LISTS THE TRANSFER: where it is finished, on the bridge's page, which
+/// lists what this device kept.
 fn sent_10(seq: u64) -> String {
-    format!("Sent 10 cfe to bob@chain-b.example, as number {seq}. It is on its way. Finish it on the bridge's page: https://home.chain-a.example/@bridge/")
+    format!("{} It is on its way. Finish it on the bridge's page: https://home.chain-a.example/@bridge/", sent_only(seq))
 }
+
+/// What is said of it until then, and of a transfer no read lists: that
+/// it was sent, and its number. Nothing of a place to finish it at.
+fn sent_only(seq: u64) -> String {
+    format!("Sent 10 cfe to bob@chain-b.example, as number {seq}.")
+}
+
+/// What stands over the link of a transfer just sent that no row lists.
+const ITS_LINK: &str = "Anyone can receive it on the other network with this link. Keep the link: the transfer is not received without it.";
 
 /// What the send form shows in one of its fields.
 #[track_caller]
@@ -1290,14 +1325,17 @@ fn after_a_send_the_mark_is_on_the_transfer_that_was_sent() {
     // It is said that it was sent, and its screen is shown. The lists
     // are from before the send: the new transfer is not on it. NOTHING
     // IS MARKED, and no other transfer's details or link are shown as
-    // if they were its own.
+    // if they were its own. WHERE IT IS FINISHED IS NOT SAID YET: the
+    // bridge's page lists what this device kept, and no read has shown
+    // that this transfer is among it.
     assert!(played.screen.starts_with("On its way"), "{}", played.screen);
-    assert_eq!(played.green, sent_10(2));
+    assert_eq!(played.green, sent_only(2));
     assert_eq!(marked(&played.screen), Vec::<String>::new());
     assert_eq!(link_shown(&played.screen), "");
     assert_eq!(played.hint, SENT_KEYS_NO_ROW);
     // The read comes, and the one after it: the mark is on the transfer
-    // sent, and the link shown is its link.
+    // sent, the link shown is its link, and now it is said where it is
+    // finished.
     played.let_go();
     assert_eq!(
         marked(&played.screen),
@@ -1337,6 +1375,10 @@ fn a_second_send_marks_the_second_transfer_not_the_first() {
 /// nothing is marked. Not the first row, whose link would stand under
 /// "Sent …". "Sent …" names its number and its network, and the screen
 /// says that this number to that network is not among those listed.
+/// ITS LINK IS SHOWN THERE, over the list: the receipt had it, no row
+/// is there to show it, and the transfer is received with nothing else.
+/// AND NOTHING SENDS THE PERSON TO THE BRIDGE'S PAGE to finish it: that
+/// page lists what this device kept, and this transfer is not there.
 #[test]
 fn a_send_whose_transfer_is_not_among_those_listed_marks_nothing() {
     let mut played = Played {
@@ -1349,10 +1391,27 @@ fn a_send_whose_transfer_is_not_among_those_listed_marks_nothing() {
     form_filled(&mut played);
     played.key("Enter");
     assert!(played.screen.starts_with("On its way"), "{}", played.screen);
-    assert_eq!(played.green, format!("{} {NOT_LISTED}", sent_10(20)));
+    let not_listed = format!("{} {NOT_LISTED} {ITS_LINK}", sent_only(20));
+    assert_eq!(played.green, not_listed);
+    assert!(
+        !played.screen.contains("bridge's page"),
+        "{}",
+        played.screen
+    );
     assert_eq!(sent_rows(&played.screen).len(), 20);
     assert_eq!(marked(&played.screen), Vec::<String>::new());
-    assert_eq!(link_shown(&played.screen), "");
+    // (The one link shown is the transfer's own, as the receipt had it:
+    // it stands over the rows, under the words that name the transfer.)
+    assert_eq!(links_shown(&played.screen), [link_of(&here(), 20)]);
+    let line_of = |what: &str| {
+        played
+            .screen
+            .lines()
+            .position(|line| line.contains(what))
+            .unwrap_or_else(|| panic!("no line with “{what}”:\n{}", played.screen))
+    };
+    assert!(line_of(NOT_LISTED) < line_of("/receive?"));
+    assert!(line_of("/receive?") < line_of("number 19"));
     assert_eq!(played.hint, SENT_KEYS_NO_ROW);
     // t takes nothing back.
     played.asked();
@@ -1362,20 +1421,224 @@ fn a_send_whose_transfer_is_not_among_those_listed_marks_nothing() {
     // it is still said.
     played.key("r");
     assert_eq!(marked(&played.screen), Vec::<String>::new());
-    assert_eq!(played.green, format!("{} {NOT_LISTED}", sent_10(20)));
-    // ↓ marks the first row, for everyone to see, and its link is shown.
-    // The screen still says that number 20 is not listed: the details
-    // are not taken for those of the transfer just sent.
+    assert_eq!(played.green, not_listed);
+    assert_eq!(links_shown(&played.screen), [link_of(&here(), 20)]);
+    // ↓ marks the first row, for everyone to see, and its link is shown
+    // under the rows. The screen still says that number 20 is not
+    // listed, with that transfer's link over the rows: the details are
+    // not taken for those of the transfer just sent.
     played.key("Down");
     assert_eq!(marked(&played.screen), ["▸ 10.00 cfe to bob number 0"]);
-    assert_eq!(link_shown(&played.screen), link_of(&here(), 0));
+    assert_eq!(
+        links_shown(&played.screen),
+        [link_of(&here(), 20), link_of(&here(), 0)]
+    );
     assert_eq!(played.hint, SENT_KEYS);
-    assert!(played.green.ends_with(NOT_LISTED), "{}", played.green);
+    assert_eq!(played.green, not_listed);
     // The screen left and opened again says nothing of it.
     played.key("Esc");
     played.key("o");
     assert!(played.screen.starts_with("On its way"), "{}", played.screen);
     assert!(!played.screen.contains(NOT_LISTED), "{}", played.screen);
+    assert!(!played.screen.contains(ITS_LINK), "{}", played.screen);
+    assert_eq!(links_shown(&played.screen), [link_of(&here(), 0)]);
+}
+
+/// What the screen of what is on its way says of number 2 to
+/// chain-b.example where no row lists it.
+const NUMBER_2_NOT_LISTED: &str =
+    "Number 2 to chain-b.example is not among the transfers listed here.";
+/// What is said after "Sent …" on another screen: where its link is.
+const LINK_THERE: &str =
+    "It is not among the transfers listed here. Its link is shown under \"On its way\".";
+
+/// THE FORM WAS LEFT WHILE THE SEND WAS OUT, and this device could not
+/// keep the transfer: no screen opens, and no row lists it. ITS LINK IS
+/// NOT LOST. It is said where it is shown; the screen of what is on its
+/// way shows it when it is opened, with the words that name the
+/// transfer, and leaving that screen ends them.
+#[test]
+fn the_link_of_a_transfer_not_listed_is_kept_for_its_screen_where_the_form_was_left() {
+    let mut played = Played {
+        sent: sent_of(2),
+        not_kept: true,
+        ..Default::default()
+    }
+    .open_at(120, 60);
+    form_filled(&mut played);
+    played.hold = Some("send_to");
+    played.key("Enter");
+    played.key("Esc");
+    played.let_go();
+    // The menu stays. It is said that it was sent, that it is not
+    // listed, and where its link is: nothing of the bridge's page.
+    assert!(played.screen.starts_with("Bridge"), "{}", played.screen);
+    assert_eq!(played.green, format!("{} {LINK_THERE}", sent_only(2)));
+    assert_eq!(links_shown(&played.screen), Vec::<String>::new());
+    // Another screen opened and left first does not end it.
+    played.key("w");
+    played.key("Esc");
+    // ITS SCREEN: the words that name it and its link stand over the
+    // rows. The first row is marked, as ever, with its own link under
+    // the rows.
+    played.key("o");
+    assert!(played.screen.starts_with("On its way"), "{}", played.screen);
+    assert_eq!(played.green, format!("{NUMBER_2_NOT_LISTED} {ITS_LINK}"));
+    assert_eq!(sent_marked(&played.screen), [1]);
+    assert_eq!(
+        links_shown(&played.screen),
+        [link_of(&here(), 2), link_of(&here(), 1)]
+    );
+    // That screen left: it was shown, and is not shown again.
+    played.key("Esc");
+    played.key("o");
+    assert_eq!(played.green, "", "{}", played.screen);
+    assert_eq!(links_shown(&played.screen), [link_of(&here(), 1)]);
+}
+
+/// THE SAME, WHERE THE READ THAT TELLS COMES AFTER "Sent …" WAS SAID:
+/// until it is in, only that it was sent is said; the read that began
+/// after the send does not list the transfer, and says the rest.
+#[test]
+fn a_read_that_does_not_list_a_transfer_sent_from_a_form_left_says_where_its_link_is() {
+    let mut played = Played {
+        sent: sent_of(2),
+        not_kept: true,
+        announce: true,
+        ..Default::default()
+    }
+    .open_at(120, 60);
+    form_filled(&mut played);
+    // The send's answer is held back, and so is the read on the
+    // plugin's word. Esc leaves the form.
+    played.hold = Some("send_to");
+    played.hold_load = Some(played.loads + 1);
+    played.key("Enter");
+    played.key("Esc");
+    // Both come; the read that began after the send is held in its turn.
+    let after = played.loads + 1;
+    played.let_go_until(after);
+    assert!(played.screen.starts_with("Bridge"), "{}", played.screen);
+    assert_eq!(played.green, sent_only(2));
+    // It comes, and does not list the transfer.
+    played.let_go();
+    assert!(played.screen.starts_with("Bridge"), "{}", played.screen);
+    assert_eq!(played.green, format!("{} {LINK_THERE}", sent_only(2)));
+    played.key("o");
+    assert_eq!(played.green, format!("{NUMBER_2_NOT_LISTED} {ITS_LINK}"));
+    assert_eq!(
+        links_shown(&played.screen),
+        [link_of(&here(), 2), link_of(&here(), 1)]
+    );
+}
+
+/// THE CLIENT FINISHED IT ON THE OTHER NETWORK (the terminal client: it
+/// says that the transfer arrived), and this device could not keep it:
+/// it is said that it is not listed, and ITS LINK IS NOT SHOWN as what
+/// it is received with: it was received.
+#[test]
+fn a_transfer_not_listed_that_the_client_says_arrived_is_shown_with_no_link() {
+    let mut played = Played {
+        sent: sent_of(2),
+        not_kept: true,
+        carries: Some("Arrived on chain-b.example.".to_string()),
+        ..Default::default()
+    }
+    .open_at(120, 60);
+    form_filled(&mut played);
+    played.key("Enter");
+    assert!(played.screen.starts_with("On its way"), "{}", played.screen);
+    assert_eq!(
+        played.green,
+        format!(
+            "{} Arrived on chain-b.example. {NUMBER_2_NOT_LISTED}",
+            sent_only(2)
+        )
+    );
+    assert_eq!(links_shown(&played.screen), Vec::<String>::new());
+    assert_eq!(marked(&played.screen), Vec::<String>::new());
+}
+
+/// THE CLIENT COULD NOT FINISH IT (it says what stands in the way, and
+/// that the transfer did not arrive), and this device could not keep
+/// it: the link is shown, over the rows. Here the read that tells comes
+/// after the client's words.
+#[test]
+fn a_transfer_not_listed_that_the_client_could_not_finish_is_shown_with_its_link() {
+    const IN_THE_WAY: &str = "Not received on chain-b.example: nobody is signed in there.";
+    let mut played = Played {
+        sent: sent_of(2),
+        not_kept: true,
+        announce: true,
+        carries: Some(IN_THE_WAY.to_string()),
+        not_arrived: true,
+        ..Default::default()
+    }
+    .open_at(120, 60);
+    form_filled(&mut played);
+    played.hold_load = Some(played.loads + 1);
+    played.key("Enter");
+    assert_eq!(played.green, format!("{} {IN_THE_WAY}", sent_only(2)));
+    assert_eq!(links_shown(&played.screen), Vec::<String>::new());
+    played.let_go();
+    assert_eq!(
+        played.green,
+        format!(
+            "{} {IN_THE_WAY} {NUMBER_2_NOT_LISTED} {ITS_LINK}",
+            sent_only(2)
+        )
+    );
+    assert_eq!(links_shown(&played.screen), [link_of(&here(), 2)]);
+    assert_eq!(marked(&played.screen), Vec::<String>::new());
+}
+
+/// AND WHERE THE CLIENT SAYS THAT IT ARRIVED before the read that tells
+/// is in: that read shows no link either.
+#[test]
+fn a_read_that_does_not_list_a_transfer_the_client_says_arrived_shows_no_link() {
+    let mut played = Played {
+        sent: sent_of(2),
+        not_kept: true,
+        announce: true,
+        carries: Some("Arrived on chain-b.example.".to_string()),
+        ..Default::default()
+    }
+    .open_at(120, 60);
+    form_filled(&mut played);
+    played.hold_load = Some(played.loads + 1);
+    played.key("Enter");
+    played.let_go();
+    assert_eq!(
+        played.green,
+        format!(
+            "{} Arrived on chain-b.example. {NUMBER_2_NOT_LISTED}",
+            sent_only(2)
+        )
+    );
+    assert_eq!(links_shown(&played.screen), Vec::<String>::new());
+}
+
+/// WHERE IT IS FINISHED IS SAID IN THE PLACE OF "Sent …" ONLY WHILE THAT
+/// LINE STANDS. The person ended what the view said (the screen's key,
+/// pressed on it) before the read that lists the transfer is in: that
+/// read says nothing again.
+#[test]
+fn a_read_that_lists_a_transfer_sent_says_nothing_over_a_line_that_was_ended() {
+    let mut played = Played {
+        sent: sent_of(2),
+        announce: true,
+        ..Default::default()
+    }
+    .open_at(120, 60);
+    form_filled(&mut played);
+    played.hold_load = Some(played.loads + 1);
+    played.key("Enter");
+    assert_eq!(played.green, sent_only(2));
+    played.key("o");
+    assert_eq!(played.green, "", "{}", played.screen);
+    played.let_go();
+    assert_eq!(sent_numbers(&played.screen), [2, 1, 0]);
+    assert_eq!(played.green, "", "{}", played.screen);
 }
 
 /// A READ THAT WAS OUT WHEN THE TRANSFER WAS SENT holds a list older than
@@ -1402,14 +1665,16 @@ fn a_read_that_was_out_when_a_transfer_was_sent_leaves_it_wanted() {
     assert_eq!(marked(&played.screen), Vec::<String>::new());
     // IT COMES, with the list as it was before the send, and the read
     // that began after the send is held back in its turn. Nothing is
-    // marked, and nothing is said of a transfer not listed: this read
-    // cannot tell.
+    // marked, and nothing is said of a transfer not listed, nor of
+    // where it is finished: this read cannot tell.
     played.let_go_until(out + 1);
     assert_eq!(played.loads, out + 1);
     assert_eq!(sent_rows(&played.screen).len(), 2);
     assert_eq!(marked(&played.screen), Vec::<String>::new());
-    assert_eq!(played.green, sent_10(2));
-    // THE READ THAT BEGAN AFTER THE SEND shows it, and marks it.
+    assert_eq!(played.green, sent_only(2));
+    assert_eq!(links_shown(&played.screen), Vec::<String>::new());
+    // THE READ THAT BEGAN AFTER THE SEND shows it, and marks it: and it
+    // is said where it is finished.
     played.let_go();
     assert_eq!(marked(&played.screen), ["▸ 10.00 cfe to bob number 2"]);
     assert_eq!(link_shown(&played.screen), link_of(&here(), 2));
@@ -1575,7 +1840,7 @@ fn a_number_not_listed_is_said_with_its_network_over_a_like_number_of_another() 
     assert!(played.screen.starts_with("On its way"), "{}", played.screen);
     assert_eq!(
         played.green,
-        "Sent 10 cfe to bob@new.example, as number 0. It is on its way. Finish it on the bridge's page: https://home.chain-a.example/@bridge/ Number 0 to new.example is not among the transfers listed here."
+        format!("Sent 10 cfe to bob@new.example, as number 0. Number 0 to new.example is not among the transfers listed here. {ITS_LINK}")
     );
     assert_eq!(
         sent_rows(&played.screen),
@@ -1588,7 +1853,9 @@ fn a_number_not_listed_is_said_with_its_network_over_a_like_number_of_another() 
         played.screen
     );
     assert_eq!(marked(&played.screen), Vec::<String>::new());
-    assert_eq!(link_shown(&played.screen), "");
+    // (The link shown is its own: number 0 from here, as the receipt
+    // had it. No row's.)
+    assert_eq!(links_shown(&played.screen), [link_of(&here(), 0)]);
 }
 
 /// WHERE THIS DEVICE KNOWS NO ADDRESS of a transfer's network, or the
@@ -1716,7 +1983,9 @@ fn a_screens_key_pressed_on_a_list_screen_ends_what_the_view_said() {
 
 /// A SEND WHOSE NUMBER COULD NOT BE READ YET names no transfer: none is
 /// marked by the read that follows, and no other's details or link
-/// stand under the list.
+/// stand under the list. The plugin keeps no row of it and its receipt
+/// has no link: IT IS SAID THAT IT WAS SENT AND IS NOT LISTED ON THIS
+/// DEVICE, and nothing of finishing it anywhere.
 #[test]
 fn a_send_without_a_number_marks_no_transfer() {
     let mut played = Played {
@@ -1731,12 +2000,9 @@ fn a_send_without_a_number_marks_no_transfer() {
     assert!(played.screen.starts_with("On its way"), "{}", played.screen);
     assert_eq!(marked(&played.screen), Vec::<String>::new());
     assert_eq!(link_shown(&played.screen), "");
-    assert!(
-        played
-            .green
-            .starts_with("Sent 10 cfe to bob@chain-b.example. Its number could not be read yet. "),
-        "{}",
-        played.green
+    assert_eq!(
+        played.green,
+        "Sent 10 cfe to bob@chain-b.example. Its number could not be read: it is not listed on this device."
     );
     // (The client is not asked to finish a transfer with no number.)
     assert_eq!(
