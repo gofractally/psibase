@@ -997,16 +997,25 @@ The vault's pages ask their own host for these things, and nothing else:
 
 1. `/common/chainid`, the chain's id (the keys are derived for one chain).
 
-2. `/proxy/auth-sig/pql`, **by the terminal hand-off only**
-   (`/cli-login.html`; `ui/src/cli-login/chain-record.ts`). Before it hands a
-   key to a terminal, the page reads what the chain says of the account now,
+2. `/proxy/auth-sig/pql`: what the chain says of an account now, its state
+   and its two keys with their numbers. One function asks for it
+   (`ui/src/cli-login/chain-record.ts` `readRecord`), and **four places call
+   it**: the terminal hand-off (`/cli-login.html`,
+   `ui/src/cli-login/page.ts`), which this item is about; the page on the
+   way into an app (`/grant.html`, `ui/src/enter/page.ts`); the vault's own
+   unlock and a sign-up's passkey (`/passkey.html`,
+   `ui/src/passkey/page.ts`); and the vault's worker where it works from
+   the dock's grant (`ui/src/keystore.ts` `chainKeyOf`). The last three are
+   item 5.
+
+   Before it hands a key to a terminal, the hand-off page reads the record,
    so that the key handed over is the one the chain names and not whatever
    this browser happens to keep. It asks a prepared query: the text
    `ui/src/queries/record.graphql`, compiled when the page is built against
    the schema the service publishes (`packages/system/AuthSig/schema.bin`),
    with the account's number after it. The text asks the whole record (it is
-   the one text of the record the pages have); this page uses the state and
-   the two keys with their numbers:
+   the one text of the record the pages have); the hand-off uses the state
+   and the two keys with their numbers:
 
    ```graphql
    query ($name: AccountNumber!) { account(name: $name) { … } }
@@ -1018,17 +1027,18 @@ The vault's pages ask their own host for these things, and nothing else:
    read by the one reader of the record the pages have
    (`ui/src/auth-record.ts`).
 
-   The hand-off depends on that query being **readable without a session**
-   through the proxy on the vault's host. The node hands a proxied request to
-   the other service as from nobody, and it takes a proxied request only from
-   a browser that carries the network's visitor cookie (`__Secure-VISITOR`,
-   which a browser has once it has signed in to anything on the network); a
-   browser without it is answered 401.
+   Every one of the four depends on that query being **readable without a
+   session** through the proxy on the vault's host. The node hands a proxied
+   request to the other service as from nobody, and it takes a proxied
+   request only from a browser that carries the network's visitor cookie
+   (`__Secure-VISITOR`, which a browser has once it has signed in to
+   anything on the network); a browser without it is answered 401.
 
    **This is a present fact, not a promise.** The chain's content is private
    by default, and what auth-sig answers a reader with no session may be
    narrowed. If it is, the hand-off stops working until it is given another
-   way to learn the account's present key. It does not become unsafe: if the
+   way to learn the account's present key, and the other three do what item
+   5 says of a read that fails. The hand-off does not become unsafe: if the
    read is refused or fails in any way (401, 403, a server error, the request
    not arriving, the service refusing the question, bytes that are no answer
    to it), the page says so in words, asks for no passkey and hands over
@@ -1068,8 +1078,44 @@ The vault's pages ask their own host for these things, and nothing else:
    psibase#2380), which frames `/enter.html` and speaks the messages written
    at the top of `ui/src/enter/frame.ts`.
 
-5. `/proxy/auth-sig/pql` once more, from `/grant.html`, only when it is
-   opened without the account's key numbers (the sign-in page passes them).
+5. `/proxy/auth-sig/pql` again (item 2), from three more places. None of
+   them takes a key from the answer: each compares what is kept or given
+   here with the keys the record names.
+
+   - **`/grant.html`** (`ui/src/enter/page.ts` `ownCopy`), in the first step
+     of every visit on the way into an app. A signing key kept here that is
+     not the one the record names is forgotten, and the page goes on by the
+     passkey. A vault that carries the mark of a new account's making gives
+     its secret only once the record names the key kept beside it. Where no
+     vault of the account is kept here, one is made only with a passkey that
+     makes the signing key the record names. Where the record cannot be
+     read: a vault and a key of the account's own are used as they are kept,
+     and the key numbers the sign-in page passed in the address stand in for
+     the record's; at a marked vault the page says that the account could
+     not be checked and asks for no passkey; and where no vault is kept and
+     the node refused the read, the page says so before a passkey is asked
+     for.
+   - **`/passkey.html`** (`ui/src/passkey/page.ts`). The vault's own unlock
+     reads it once before anything is asked of the person, where this
+     browser keeps no vault of the account and holds nothing from its backup
+     file: a refusal is said at once. It reads it again with what was used
+     in hand (`ui/src/passkey/ops.ts` `openOwnWith`) wherever the opening
+     needs the chain's word on whose that is: no vault is kept here; the
+     vault carries the mark of a new account's making; or what was used
+     opens none of the wrappers of a vault that is open, or whose secret is
+     held from its backup file. Where that read fails nothing is opened or
+     made by the chain's word; what is still taken is a secret held from the
+     vault's backup file, by a passkey that says the account. And a
+     sign-up's passkey reads it (`mayStartAgain`) where a marked vault and a
+     signing key of the name are kept here already: that vault is started
+     again only if the record was read and there is no such account.
+   - **the vault's worker** (`ui/src/keystore.ts` `chainKeyOf`;
+     `ui/src/enter/kept.ts` `vaultSecretKept`), under the dock's pages in a
+     browser that keeps the vault's storage apart under each site: before
+     the vault secret in the dock's grant is used, the account's present
+     signing key is read, and asked again after a minute. A grant whose key
+     the record no longer names is deleted; where the record cannot be read,
+     nothing is answered.
 
 Kept in a cookie by script, **provisionally**: an account's epoch
 (`__Host-VE-<account>`, `ui/src/enter/epoch.ts`). It is not secret, and a
