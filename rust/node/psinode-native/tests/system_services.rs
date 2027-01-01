@@ -7341,6 +7341,355 @@ fn the_owners_entry_is_no_way_round_what_set_act_as_asks() {
     assert_eq!((taken, refused, failed), (1, 1, 1));
 }
 
+/// A SUB-ACCOUNT THAT ACTS AS ITS PRIMARY TAKES NO OWNER FOR THE PRIMARY,
+/// on the stored modules of `accounts`, `transact` and `auth-any`.
+///
+/// An account's owner is a key the accounts service keeps for it, and what
+/// that key signs through `transact::asOwner` is run as the account with
+/// no auth service asked. An account that has no owner takes one by a send
+/// of its own (`accounts::claimOwner`). A sub-account that acts as its
+/// primary has its actions run as the primary, so a `claimOwner` of its
+/// own would leave a key of its choosing as the primary's owner, for good:
+/// no action changes an owner or removes one. The floor of `transact` is
+/// what stands between: an action a sub-account sends as its primary never
+/// reaches the accounts service, nor a service that can itself act as
+/// another account, and `transact` is one.
+///
+/// The primary `guardian` is under `auth-any`, which lets the primary's
+/// own word do every action: no list of an auth service stands behind this
+/// case, the floor alone does. Its sub-account `guardian+2` is under a
+/// stand-in that takes it that it acts as its primary (`canActAsSys`) and
+/// says yes to every send, and the primary gives it the bit (`setActAs`).
+/// That the bit is one `transact` goes by is seen first: an ordinary
+/// action the sub-account sends is run as the primary.
+///
+/// Then the sub-account sends, each in a transaction of its own that the
+/// key it means to leave signs: `transact::asOwner` around the primary's
+/// `claimOwner`; `accounts::newOwned` for the primary's name with that
+/// key; and `accounts::claimOwner` for that key. Each is refused in the
+/// words of the floor, and after each the primary has no owner and both
+/// rows are what they were. Every send that is not so is named, not the
+/// first alone.
+///
+/// LAST, THE PRIMARY ITSELF SENDS THE SAME `claimOwner`, under the same
+/// signature, and it is taken: what was refused above was refused for who
+/// sent it. Taking an owner moves no number of the primary, so the
+/// sub-account acts as it afterwards as before.
+#[test]
+fn a_sub_account_that_acts_as_its_primary_takes_no_owner_for_the_primary() {
+    use psibase::services::accounts::Ownership;
+    let file = sub_account_vectors();
+    let floor = file["texts"]["notForOneThatActs"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let k1 = genesis_hash(VERIFY_K1_WASM);
+    const NAME: &str = "guardian";
+    const SUB: &str = "guardian+2";
+    let (primary, sub) = (account(NAME), account(SUB));
+    let (mut chain, mut now) = multi_chain(
+        "no-owner-for-the-primary",
+        vec![
+            ("events", 0, answers(None)),
+            ("who", 0, tells_its_sender()),
+            ("policy", 0, policy("canActAsSys", 1, None)),
+        ],
+    );
+    let mut nonce = 0u32;
+    plain_account(&mut chain, &mut now, NAME);
+    let made = action(
+        NAME,
+        "accounts",
+        "newAccount",
+        psio::to_pssz(&(sub, account("policy"), NewAccountMode::RequireNew)),
+    );
+    assert_eq!(
+        by_itself(&mut chain, &mut now, made),
+        Ok(psio::to_pssz(&true))
+    );
+    let first = stored_account_row(&chain, sub).unwrap().authSequence;
+    let lets = action(
+        NAME,
+        "accounts",
+        "setActAs",
+        psio::to_pssz(&(sub, true, account("policy"), first)),
+    );
+    assert_eq!(by_itself(&mut chain, &mut now, lets), Ok(Vec::new()));
+
+    let seen = |by: AccountNumber| by.value.to_le_bytes().to_vec();
+    let tell = || action(SUB, "who", "tell", Vec::new());
+    let rows = |chain: &Chain| {
+        (
+            psio::to_pssz(&stored_account_row(chain, sub).unwrap()),
+            psio::to_pssz(&stored_account_row(chain, primary).unwrap()),
+        )
+    };
+    let owner_of = |chain: &mut Chain, now: &mut i64| {
+        let asked = action(NAME, "accounts", "ownerOf", psio::to_pssz(&(primary,)));
+        by_itself(chain, now, asked)
+    };
+    let no_owner = psio::to_pssz(&Ownership {
+        owner: None,
+        ownerSequence: 0,
+    });
+    assert_eq!(stored_account_row(&chain, sub).unwrap().state, 2);
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, k1, tell(), &[]),
+        (Ok(()), Ok(seen(primary)))
+    );
+    assert_eq!(owner_of(&mut chain, &mut now), Ok(no_owner.clone()));
+
+    // The key the sub-account means to leave as the primary's owner
+    let key = k1_key(65);
+    let claim = Claim {
+        verifier: k1,
+        rawData: key.spki.clone().into(),
+    };
+    let takes = |sender: &str| {
+        action(
+            sender,
+            "accounts",
+            "claimOwner",
+            psio::to_pssz(&(claim.clone(),)),
+        )
+    };
+    let sends = [
+        (
+            "asOwner",
+            action(SUB, "transact", "asOwner", psio::to_pssz(&(takes(NAME),))),
+        ),
+        (
+            "newOwned",
+            action(
+                SUB,
+                "accounts",
+                "newOwned",
+                psio::to_pssz(&(
+                    primary,
+                    account("auth-any"),
+                    NewAccountMode::MatchExisting,
+                    claim.clone(),
+                )),
+            ),
+        ),
+        ("claimOwner", takes(SUB)),
+    ];
+    let before = rows(&chain);
+    let mut wrong: Vec<String> = Vec::new();
+    for (what, sent) in sends {
+        let (proofs, answer) = run_naming(&mut chain, &mut now, &mut nonce, k1, sent, &[&key]);
+        assert_eq!(proofs, Ok(()), "{what}");
+        let has_owner = owner_of(&mut chain, &mut now) != Ok(no_owner.clone());
+        if answer != Err(floor.clone()) || has_owner || rows(&chain) != before {
+            let owner = if has_owner {
+                ", and the primary has an owner"
+            } else {
+                ""
+            };
+            wrong.push(format!("{what}: {answer:?}{owner}"));
+        }
+    }
+    assert!(wrong.is_empty(), "not refused by the floor: {wrong:#?}");
+
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, k1, takes(NAME), &[&key]),
+        (Ok(()), Ok(Vec::new()))
+    );
+    assert_ne!(owner_of(&mut chain, &mut now), Ok(no_owner));
+    assert_eq!(rows(&chain), before);
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, k1, tell(), &[]),
+        (Ok(()), Ok(seen(primary)))
+    );
+}
+
+/// AN OWNER'S TAKE-BACK ENDS WHAT ACTED AS THE ACCOUNT, on the stored
+/// modules of `accounts`, `transact`, `setcode` and `auth-sig`.
+///
+/// Whoever came to send as a primary account can have let a sub-account
+/// act as it (`setActAs`), under an auth service of their choosing: a way
+/// back into the account that is neither its auth service nor its code.
+/// The primary's owner takes the account back through `transact::asOwner`,
+/// in one transaction its key alone signs: the record at the auth service
+/// the account moves to (`auth-sig::setKeys`), the code the account runs
+/// removed (`setcode::setCode`), and the switch (`accounts::setAuthServ`).
+/// The switch moves the primary's own number, and so does the removal of
+/// code it ran; at such a move the accounts service takes the bit from
+/// every sub-account that has it. So after the take-back nothing acts as
+/// the primary by an older word.
+///
+/// Two accounts, each under `auth-sig` with one key, each taking another
+/// key as its owner (`claimOwner`, signed by both), and each then lost:
+/// the key of `guardian` gives it code and puts it under `auth-any`; the
+/// key of `watchman` only puts it under `auth-any`. Whoever sends as the
+/// account now makes its sub-account `+2`, under a stand-in that takes it
+/// that it acts as its primary and says yes to every send, and gives it
+/// the bit. An action the sub-account sends is run as the primary.
+///
+/// THE TAKE-BACK, the same three actions for both, the owner's key alone.
+/// For `watchman` the second removes nothing, so THE SWITCH ALONE,
+/// `asOwner(accounts::setAuthServ(..))`, is what ends the bit there; for
+/// `guardian` the removal of the code ends it and the switch finds none.
+/// After it the sub-account's row has the bit no more and its number
+/// moved by one; an action the sub-account sends is run as the
+/// sub-account; and the primary is under `auth-sig`, runs no code, and
+/// answers to the key the owner wrote and to nothing unsigned.
+#[test]
+fn an_owners_take_back_ends_what_acted_as_the_account() {
+    let k1 = genesis_hash(VERIFY_K1_WASM);
+    let (mut chain, mut now) = multi_chain(
+        "take-back-ends-acting-as",
+        vec![
+            ("events", 0, answers(None)),
+            ("who", 0, tells_its_sender()),
+            ("policy", 0, policy("canActAsSys", 1, None)),
+        ],
+    );
+    let mut nonce = 0u32;
+    let code = module(1);
+    let seen = |by: AccountNumber| by.value.to_le_bytes().to_vec();
+    let tell = |sender: &str| action(sender, "who", "tell", Vec::new());
+
+    for (name, runs_code, seed) in [("guardian", true, 66u8), ("watchman", false, 76u8)] {
+        let sub_name = format!("{name}+2");
+        let (primary, sub) = (account(name), account(&sub_name));
+        let (its_own, owner, fresh) = (k1_key(seed), k1_key(seed + 1), k1_key(seed + 2));
+        sig_account(&mut chain, &mut now, name, &its_own.spki);
+        let claim = Claim {
+            verifier: k1,
+            rawData: owner.spki.clone().into(),
+        };
+        let takes = action(name, "accounts", "claimOwner", psio::to_pssz(&(claim,)));
+        assert_eq!(
+            run_naming(
+                &mut chain,
+                &mut now,
+                &mut nonce,
+                k1,
+                takes,
+                &[&its_own, &owner]
+            ),
+            (Ok(()), Ok(Vec::new())),
+            "{name}"
+        );
+
+        // LOST: the account's key puts it under an auth service that asks
+        // nothing, and for the one gives it code first
+        let mut lost = vec![action(
+            name,
+            "accounts",
+            "setAuthServ",
+            psio::to_pssz(&(account("auth-any"),)),
+        )];
+        if runs_code {
+            lost.insert(
+                0,
+                action(
+                    name,
+                    "setcode",
+                    "setCode",
+                    psio::to_pssz(&(
+                        primary,
+                        0u8,
+                        0u8,
+                        code.len() as u32,
+                        psibase::compress_code(&code).to_vec(),
+                    )),
+                ),
+            );
+        }
+        let (proofs, answers, _) =
+            run_all_emitting(&mut chain, &mut now, &mut nonce, k1, lost, &[&its_own]);
+        assert_eq!((proofs, answers.map(|_| ())), (Ok(()), Ok(())), "{name}");
+        assert_eq!(code_tuple(&chain, primary).is_some(), runs_code, "{name}");
+
+        // Whoever sends as it now lets a sub-account act as it
+        let made = action(
+            name,
+            "accounts",
+            "newAccount",
+            psio::to_pssz(&(sub, account("policy"), NewAccountMode::RequireNew)),
+        );
+        assert_eq!(
+            run_naming(&mut chain, &mut now, &mut nonce, k1, made, &[]),
+            (Ok(()), Ok(psio::to_pssz(&true))),
+            "{name}"
+        );
+        let given = stored_account_row(&chain, sub).unwrap().authSequence;
+        let lets = action(
+            name,
+            "accounts",
+            "setActAs",
+            psio::to_pssz(&(sub, true, account("policy"), given)),
+        );
+        assert_eq!(
+            run_naming(&mut chain, &mut now, &mut nonce, k1, lets, &[]),
+            (Ok(()), Ok(Vec::new())),
+            "{name}"
+        );
+        let row_of = |chain: &Chain| {
+            let row = stored_account_row(chain, sub).unwrap();
+            (row.authService, row.authSequence, row.state)
+        };
+        assert_eq!(row_of(&chain), (account("policy"), given + 1, 2), "{name}");
+        assert_eq!(
+            run_naming(&mut chain, &mut now, &mut nonce, k1, tell(&sub_name), &[]),
+            (Ok(()), Ok(seen(primary))),
+            "{name}"
+        );
+
+        // THE TAKE-BACK: the record, the code, the switch
+        let as_owner = |act: Action| action(name, "transact", "asOwner", psio::to_pssz(&(act,)));
+        let take_back = vec![
+            as_owner(action(
+                name,
+                "auth-sig",
+                "setKeys",
+                psio::to_pssz(&(fresh.spec(), fresh.spec())),
+            )),
+            as_owner(action(
+                name,
+                "setcode",
+                "setCode",
+                psio::to_pssz(&(primary, 0u8, 0u8, 0u32, Vec::<u8>::new())),
+            )),
+            as_owner(action(
+                name,
+                "accounts",
+                "setAuthServ",
+                psio::to_pssz(&(account("auth-sig"),)),
+            )),
+        ];
+        let (proofs, answers, _) =
+            run_all_emitting(&mut chain, &mut now, &mut nonce, k1, take_back, &[&owner]);
+        assert_eq!((proofs, answers.map(|_| ())), (Ok(()), Ok(())), "{name}");
+
+        assert_eq!(row_of(&chain), (account("policy"), given + 2, 0), "{name}");
+        assert_eq!(
+            run_naming(&mut chain, &mut now, &mut nonce, k1, tell(&sub_name), &[]),
+            (Ok(()), Ok(seen(sub))),
+            "{name}"
+        );
+        assert_eq!(
+            stored_account_row(&chain, primary).unwrap().authService,
+            account("auth-sig"),
+            "{name}"
+        );
+        assert_eq!(code_tuple(&chain, primary), None, "{name}");
+        assert_eq!(
+            run_naming(&mut chain, &mut now, &mut nonce, k1, tell(name), &[&fresh]),
+            (Ok(()), Ok(seen(primary))),
+            "{name}"
+        );
+        assert!(
+            run_naming(&mut chain, &mut now, &mut nonce, k1, tell(name), &[])
+                .1
+                .is_err(),
+            "{name}"
+        );
+    }
+}
+
 /// EVERY CASE OF THE VECTOR FILE'S `inWaitBy`
 /// (doc/consensus/vectors/sub-accounts.json), on the stored modules of
 /// `auth-sig`, `auth-multi`, `auth-dyn`, `auth-delg`, `accounts` and
