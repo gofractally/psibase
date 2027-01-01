@@ -28,7 +28,7 @@ set(ROLES_UI_ROLES_CLIENT ${ROLES_UI_SYSTEM}/Roles/client-plugin/dist/client/cli
 set(ROLES_UI_AUTH_SIG_CLIENT ${ROLES_UI_SYSTEM}/AuthSig/client-plugin/dist/client/client-plugin.wasm)
 set(ROLES_UI_AUTH_SIG_CLI ${ROLES_UI_SYSTEM}/AuthSig/client-plugin/dist/cli/cli.wasm)
 
-set(ROLES_UI_CARGO cargo build -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET})
+set(ROLES_UI_CARGO ${PSIBASE_WITHOUT_MACHINE_PATHS} cargo build -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET})
 ExternalProject_Add(RolesUiClientPlugins
     SOURCE_DIR          ${CMAKE_CURRENT_SOURCE_DIR}/packages/user
     CONFIGURE_COMMAND   ""

@@ -1,4 +1,6 @@
 # A function that can be used to add a new target that builds a wasm component from rust
+# (PSIBASE_WITHOUT_MACHINE_PATHS goes before each cargo command where the project sets it: the tree's top
+# CMakeLists.txt does, and says why.)
 set(COMPONENT_BIN_DIR ${CMAKE_CURRENT_BINARY_DIR}/components)
 function(add_rs_component TARGET_TUPLE OUTPUT_FILE TARGET_ARCH)
     cmake_parse_arguments(ARG "" "SHARED_TARGET_DIR" "" ${ARGN})
@@ -17,7 +19,7 @@ function(add_rs_component TARGET_TUPLE OUTPUT_FILE TARGET_ARCH)
         SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/${PATH}
         BUILD_BYPRODUCTS ${OUTPUT_FILEPATH}
         CONFIGURE_COMMAND ""
-        BUILD_COMMAND cargo component build -r
+        BUILD_COMMAND ${PSIBASE_WITHOUT_MACHINE_PATHS} cargo component build -r
             --target ${TARGET_ARCH}
             --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/${PATH}/Cargo.toml 
             --target-dir    ${TARGET_DIR}
@@ -69,7 +71,7 @@ function(add_rs_component_workspace TARGET_TUPLE)
         SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/${PATH}
         BUILD_BYPRODUCTS ${OUTPUT_FILEPATHS}
         CONFIGURE_COMMAND ""
-        BUILD_COMMAND cargo component build -r
+        BUILD_COMMAND ${PSIBASE_WITHOUT_MACHINE_PATHS} cargo component build -r
             --target ${TARGET_ARCH}
             --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/${PATH}/Cargo.toml 
             --target-dir    ${TARGET_DIR}

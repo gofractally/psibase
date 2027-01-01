@@ -70,6 +70,11 @@ endif()
 set(USER_WORKSPACE_TARGET ${CMAKE_CURRENT_BINARY_DIR}/packages/user/target)
 set(SYSTEM_WORKSPACE_TARGET ${CMAKE_CURRENT_BINARY_DIR}/packages/system/target)
 
+# Goes before every command that builds a Rust module a chain sends to its
+# clients: the module then names no folder of this machine
+# (gofractally/psibase#3752; the script says how).
+set(PSIBASE_WITHOUT_MACHINE_PATHS ${CMAKE_CURRENT_SOURCE_DIR}/tools/without-machine-paths.sh ${CMAKE_BINARY_DIR})
+
 # The names of the node and of the tester. A program is named by the
 # language it is written in: psinoder and psitestr are written in Rust
 # (rust/node), psinodec and psitestc in C++ (programs/psinode,
@@ -923,7 +928,7 @@ ExternalProject_Add(SupervisorWasm
     # settings are given to THIS command only. Without them the module is
     # cargo's default release build and carries its name section:
     # 836,685 bytes (187,570 brotli -q 11) against 656,801 (162,289).
-    BUILD_COMMAND       cargo build -r -p psibase_broker --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/rust/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/rust
+    BUILD_COMMAND       ${PSIBASE_WITHOUT_MACHINE_PATHS} cargo build -r -p psibase_broker --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/rust/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/rust
                         --config "profile.release.opt-level=\"s\"" --config profile.release.lto=true --config profile.release.strip=true --config profile.release.codegen-units=1
     COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_BINARY_DIR}/rust/wasm32-unknown-unknown/release/psibase_broker.wasm ${SUPERVISOR_WASM}
     BUILD_BYPRODUCTS    ${SUPERVISOR_WASM}
@@ -968,7 +973,7 @@ ExternalProject_Add(VerifyP384Signer
 # crate needs it) and put where the app's package takes its site's files
 # from, `<App>/client-plugin/dist/client/client-plugin.wasm`.
 set(CLIENT_PLUGIN_APPS Tokens:tokens Nft:nft Sites:sites Profiles:profiles Ipfs:ipfs AppStore:appstore Relay:relay Bridge:bridge Home:home Hosts:hosts KeyRoots:key-roots Explorer:explorer ../system/Accounts:accounts ../system/Producers:producers)
-set(CLIENT_PLUGIN_BUILD cargo build -r --target wasm32-wasip1 --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET})
+set(CLIENT_PLUGIN_BUILD ${PSIBASE_WITHOUT_MACHINE_PATHS} cargo build -r --target wasm32-wasip1 --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET})
 set(CLIENT_PLUGIN_COPIES "")
 set(CLIENT_PLUGIN_FILES "")
 foreach(APP_TUPLE ${CLIENT_PLUGIN_APPS})
@@ -992,7 +997,7 @@ set(IPFS_CLI_VIEW_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Ipfs/client-plu
 # no page of the base runs one. Each goes beside its app's client
 # plugin (gofractally/psibase#2439).
 set(CLI_VIEW_APPS Tokens:tokens Profiles:profiles Bridge:bridge Hosts:hosts ../system/Accounts:accounts)
-set(CLI_VIEW_BUILD cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET})
+set(CLI_VIEW_BUILD ${PSIBASE_WITHOUT_MACHINE_PATHS} cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET})
 set(CLI_VIEW_COPIES "")
 set(CLI_VIEW_FILES "")
 foreach(APP_TUPLE ${CLI_VIEW_APPS})
@@ -1008,7 +1013,7 @@ ExternalProject_Add(ClientPlugins
     CONFIGURE_COMMAND   ""
     BUILD_COMMAND       ${CLIENT_PLUGIN_BUILD}
     ${CLIENT_PLUGIN_COPIES}
-    COMMAND             cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} -p ipfs-cli-view
+    COMMAND             ${PSIBASE_WITHOUT_MACHINE_PATHS} cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} -p ipfs-cli-view
     COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/ipfs_cli_view.wasm ${IPFS_CLI_VIEW_FILE}
     COMMAND             ${CLI_VIEW_BUILD}
     ${CLI_VIEW_COPIES}
@@ -1066,7 +1071,7 @@ set(AUTH_DELG_CLIENT_PLUGIN_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/Aut
 ExternalProject_Add(AuthDelegateClientPlugin
     SOURCE_DIR          ${CMAKE_CURRENT_SOURCE_DIR}/packages/user
     CONFIGURE_COMMAND   ""
-    BUILD_COMMAND       cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} -p auth-delg-client-plugin
+    BUILD_COMMAND       ${PSIBASE_WITHOUT_MACHINE_PATHS} cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} -p auth-delg-client-plugin
     COMMAND             ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthDelegate/client-plugin/dist/client
     COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/auth_delg_client_plugin.wasm ${AUTH_DELG_CLIENT_PLUGIN_FILE}
     BUILD_BYPRODUCTS    ${AUTH_DELG_CLIENT_PLUGIN_FILE}
@@ -1084,7 +1089,7 @@ set(TRANSACTION_MAKER_WASM ${COMPONENT_BIN_DIR}/transaction-maker.wasm)
 ExternalProject_Add(TransactionMakerWasm
     SOURCE_DIR          ${CMAKE_CURRENT_SOURCE_DIR}/packages/user
     CONFIGURE_COMMAND   ""
-    BUILD_COMMAND       cargo build -r --target wasm32-wasip1 --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} -p transaction-maker
+    BUILD_COMMAND       ${PSIBASE_WITHOUT_MACHINE_PATHS} cargo build -r --target wasm32-wasip1 --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} -p transaction-maker
     COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-wasip1/release/transaction_maker.wasm ${TRANSACTION_MAKER_WASM}
     BUILD_BYPRODUCTS    ${TRANSACTION_MAKER_WASM}
     BUILD_ALWAYS        1
