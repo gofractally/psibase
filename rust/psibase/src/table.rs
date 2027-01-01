@@ -11,7 +11,7 @@ use psio::Pssz;
 
 use crate::{
     kv_get_bytes, kv_greater_equal_bytes, kv_less_than_bytes, kv_max_bytes, kv_put, kv_put_bytes,
-    kv_remove, kv_remove_bytes, AccountNumber, DbId, KvHandle, KvMode, RawKey,
+    kv_remove, kv_remove_bytes, AccountNumber, DbId, KvHandle, KvMode, RawKey, TableRow,
 };
 
 custom_error! {
@@ -66,7 +66,7 @@ pub(crate) fn is_own_table(db: DbId, service: AccountNumber) -> bool {
 /// as it was written. A row of any other table (another service's, a native
 /// table, a table opened from a handle or a prefix, any table read outside
 /// a service) is validated (`psio::from_pssz`).
-pub(crate) fn decode_row<Record: TableRecord>(own: bool, bytes: &[u8]) -> Record {
+pub(crate) fn decode_row<Record: TableRow>(own: bool, bytes: &[u8]) -> Record {
     if own {
         psio::from_pssz_trusted::<Record>(bytes)
     } else {
@@ -316,7 +316,7 @@ impl KeyPack for SingletonKey {
     fn key_pack(&self, _out: &mut Vec<u8>) {}
 }
 
-pub struct TableIndex<Key: KeyPack, Record: TableRecord> {
+pub struct TableIndex<Key: KeyPack, Record: TableRow> {
     pub db: KvHandle,
     pub prefix: Vec<u8>,
     pub is_secondary: bool,
@@ -327,7 +327,7 @@ pub struct TableIndex<Key: KeyPack, Record: TableRecord> {
     pub record_type: PhantomData<Record>,
 }
 
-impl<Key: KeyPack, Record: TableRecord> TableIndex<Key, Record> {
+impl<Key: KeyPack, Record: TableRow> TableIndex<Key, Record> {
     /// Instantiate a new Table Index (Primary or Secondary)
     pub fn new(
         db: &KvHandle,
@@ -427,7 +427,7 @@ impl<Key: KeyPack, Record: TableRecord> TableIndex<Key, Record> {
     }
 }
 
-impl<'a, Key: KeyPack, Record: TableRecord> IntoIterator for &'a TableIndex<Key, Record> {
+impl<'a, Key: KeyPack, Record: TableRow> IntoIterator for &'a TableIndex<Key, Record> {
     type Item = Record;
     type IntoIter = TableIter<'a, Key, Record>;
 
@@ -436,14 +436,14 @@ impl<'a, Key: KeyPack, Record: TableRecord> IntoIterator for &'a TableIndex<Key,
     }
 }
 
-pub struct TableIter<'a, Key: KeyPack, Record: TableRecord> {
+pub struct TableIter<'a, Key: KeyPack, Record: TableRow> {
     table_index: &'a TableIndex<Key, Record>,
     front_key: Option<RawKey>,
     back_key: Option<RawKey>,
     is_end: bool,
 }
 
-impl<'a, Key: KeyPack, Record: TableRecord> Iterator for TableIter<'a, Key, Record> {
+impl<'a, Key: KeyPack, Record: TableRow> Iterator for TableIter<'a, Key, Record> {
     type Item = Record;
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -498,7 +498,7 @@ impl<'a, Key: KeyPack, Record: TableRecord> Iterator for TableIter<'a, Key, Reco
     }
 }
 
-impl<'a, Key: KeyPack, Record: TableRecord> DoubleEndedIterator for TableIter<'a, Key, Record> {
+impl<'a, Key: KeyPack, Record: TableRow> DoubleEndedIterator for TableIter<'a, Key, Record> {
     fn next_back(&mut self) -> Option<Self::Item> {
         if self.is_end {
             return None;

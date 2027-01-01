@@ -27,14 +27,19 @@ impl Default for TableOptions {
     }
 }
 
+enum KeyMember {
+    Index(u32),
+    Name(String),
+}
+
 struct KeySchemaData {
-    fields: Vec<Vec<u32>>,
+    fields: Vec<Vec<KeyMember>>,
 }
 
 impl KeySchemaData {
     fn from_field(index: u32) -> Self {
         KeySchemaData {
-            fields: vec![vec![index]],
+            fields: vec![vec![KeyMember::Index(index)]],
         }
     }
     fn empty() -> Self {
@@ -46,12 +51,21 @@ impl KeySchemaData {
             fields: vec![Vec::new()],
         }
     }
-    fn schema(&self, psibase_mod: &proc_macro2::TokenStream) -> proc_macro2::TokenStream {
+    fn schema(
+        &self,
+        psibase_mod: &proc_macro2::TokenStream,
+        record: &proc_macro2::TokenStream,
+    ) -> proc_macro2::TokenStream {
         let mut result = quote! {};
         for field in &self.fields {
             let mut path = quote! {};
-            for idx in field {
-                path = quote! { #path #idx, }
+            for member in field {
+                path = match member {
+                    KeyMember::Index(idx) => quote! { #path #idx, },
+                    KeyMember::Name(name) => {
+                        quote! { #path #psibase_mod::member_index::<#record>(#name), }
+                    }
+                }
             }
             result = quote! { #result #psibase_mod::FieldId { path: vec![ #path ], transform: None, r#type: None }, }
         }
@@ -118,18 +132,24 @@ pub fn is_table_attr(attr: &Attribute) -> bool {
     false
 }
 
+pub struct TableName {
+    pub table: proc_macro2::TokenStream,
+    pub record: proc_macro2::TokenStream,
+    pub keys_on_table: bool,
+}
+
 pub fn process_service_tables(
     psibase_mod: &proc_macro2::TokenStream,
     table_record_struct_name: &Ident,
     items: &mut Vec<Item>,
     table_idxs: &Vec<usize>,
-    table_names: &mut Vec<(proc_macro2::TokenStream, proc_macro2::TokenStream)>,
+    table_names: &mut Vec<TableName>,
 ) -> Result<u16, ()> {
     let mut pk_data: Option<PkIdentData> = None;
     let mut secondary_keys = Vec::new();
     let mut table_options: Option<TableOptions> = None;
     let mut table_vis = None;
-    let mut preset_table_record: Option<String> = None;
+    let mut preset_table_record: Option<syn::Type> = None;
 
     let mut field_names: Vec<String> = Vec::new();
 
@@ -137,22 +157,35 @@ pub fn process_service_tables(
         match &mut items[*idx] {
             Item::Struct(s) => {
                 process_table_attrs(s, &mut table_options)?;
-                preset_table_record = table_options
-                    .as_ref()
-                    .and_then(|opts| opts.record.to_owned());
-                if preset_table_record.is_none() {
-                    process_table_fields(s, &mut pk_data, &mut field_names)?;
-                } else {
-                    let fields_named: syn::FieldsNamed =
-                        parse_quote! {{ db_id: #psibase_mod::DbId, prefix: Vec<u8> }};
+                let record = table_options.as_ref().and_then(|opts| opts.record.as_ref());
+                if let Some(record) = record {
+                    match syn::parse_str::<syn::Type>(record) {
+                        Ok(record) => preset_table_record = Some(record),
+                        Err(_) => {
+                            emit_error!(s.ident, "`record` names the type of the table's rows");
+                            return Err(());
+                        }
+                    }
+                    let fields_named: syn::FieldsNamed = parse_quote! {{
+                        db: #psibase_mod::KvHandle,
+                        prefix: Vec<u8>,
+                        own: bool
+                    }};
                     s.fields = syn::Fields::Named(fields_named);
+                    s.semi_token = None;
+                } else {
+                    process_table_fields(s, &mut pk_data, &mut field_names)?;
                 }
                 table_vis = Some(s.vis.clone());
                 Ok(())
             }
-            Item::Impl(i) => {
-                process_table_impls(i, &mut pk_data, &mut secondary_keys, &field_names)
-            }
+            Item::Impl(i) => process_table_impls(
+                i,
+                &mut pk_data,
+                &mut secondary_keys,
+                &field_names,
+                preset_table_record.is_some(),
+            ),
             item => {
                 emit_error!(item, "Unknown table item to be processed");
                 Ok(())
@@ -166,7 +199,7 @@ pub fn process_service_tables(
     }
     let table_options = table_options.unwrap();
 
-    if pk_data.is_none() && preset_table_record.is_none() {
+    if pk_data.is_none() {
         emit_error!(
             table_record_struct_name,
             "Table record has not defined a primary key"
@@ -179,6 +212,10 @@ pub fn process_service_tables(
     let mut sks_fns = quote! {};
     let mut sks = quote! {};
     let sks_len = secondary_keys.len() as u8;
+    let index_record = match &preset_table_record {
+        Some(record) => quote! { #record },
+        None => quote! { #table_record_struct_name },
+    };
     for (idx, secondary_key) in secondary_keys.iter().enumerate() {
         let sk_ident = &secondary_key.ident;
         let sk_idx = secondary_key.idx;
@@ -189,71 +226,106 @@ pub fn process_service_tables(
             emit_error!(sk_ident, format!("Missing expected secondary index {}; indexes may not have gaps and may not be removed or reordered", expected_idx));
         }
 
-        sks = quote! { #sks #psibase_mod::RawKey::new(#psio::to_key(&self.#sk_ident())), };
+        sks = if preset_table_record.is_some() {
+            quote! { #sks #psibase_mod::RawKey::new(#psio::to_key(&#table_record_struct_name::#sk_ident(record))), }
+        } else {
+            quote! { #sks #psibase_mod::RawKey::new(#psio::to_key(&self.#sk_ident())), }
+        };
 
         let sk_fn_name = Ident::new(&format!("get_index_{}", sk_ident), Span::call_site());
 
-        sks_fns = quote! {
-            #sks_fns
-            pub fn #sk_fn_name(&self) -> #psibase_mod::TableIndex<#sk_ty, #table_record_struct_name> {
-                use #psibase_mod::Table;
-                self.get_index(#sk_idx)
+        sks_fns = if preset_table_record.is_some() {
+            quote! {
+                #sks_fns
+                pub fn #sk_fn_name(&self) -> #psibase_mod::TableIndex<#sk_ty, #index_record> {
+                    self.get_index(#sk_idx)
+                }
+            }
+        } else {
+            quote! {
+                #sks_fns
+                pub fn #sk_fn_name(&self) -> #psibase_mod::TableIndex<#sk_ty, #index_record> {
+                    use #psibase_mod::Table;
+                    self.get_index(#sk_idx)
+                }
             }
         }
     }
 
-    if preset_table_record.is_none() {
-        let pk_data = pk_data.unwrap();
-        let pk_ty = pk_data.ty;
-        let pk_call_ident = pk_data.call_ident;
-        let db = Ident::new(&table_options.db, Span::mixed_site());
+    let pk_data = pk_data.unwrap();
+    let pk_ty = &pk_data.ty;
+    let db = Ident::new(&table_options.db, Span::mixed_site());
+    let (table_record_impl, indexed) = match &preset_table_record {
+        Some(record) => {
+            let table = table_record_struct_name;
+            let pk_ident = &pk_data.ident;
+            (
+                quote! {
+                    impl #psibase_mod::RecordKeys for #table {
+                        type Record = #record;
+                        type PrimaryKey = #pk_ty;
+                        const SECONDARY_KEYS: u8 = #sks_len;
+                        const DB: #psibase_mod::DbId = #psibase_mod::DbId::#db;
 
-        let table_record_impl = quote! {
-            impl #psibase_mod::TableRecord for #table_record_struct_name {
-                type PrimaryKey = #pk_ty;
-                const SECONDARY_KEYS: u8 = #sks_len;
-                const DB: #psibase_mod::DbId = #psibase_mod::DbId::#db;
+                        fn get_primary_key(record: &#record) -> #psibase_mod::RawKey {
+                            #psibase_mod::RawKey::new(#psio::to_key(&#table::#pk_ident(record)))
+                        }
 
-                fn get_primary_key(&self) -> #psibase_mod::RawKey {
-                    #psibase_mod::RawKey::new(#psio::to_key(&self.#pk_call_ident))
-                }
-
-                fn get_secondary_keys(&self) -> Vec<#psibase_mod::RawKey> {
-                    vec![#sks]
-                }
-            }
-        };
-
-        items.push(parse_quote! {#table_record_impl});
-
-        let pk_schema = pk_data.schema.schema(psibase_mod);
-        let mut index_schema = quote! { #pk_schema };
-
-        for sk in &secondary_keys {
-            let sk_schema = sk.schema.schema(psibase_mod);
-            index_schema = quote! { #index_schema, #sk_schema };
+                        #[allow(unused_variables)]
+                        fn get_secondary_keys(record: &#record) -> Vec<#psibase_mod::RawKey> {
+                            vec![#sks]
+                        }
+                    }
+                },
+                quote! { #table },
+            )
         }
+        None => {
+            let pk_call_ident = &pk_data.call_ident;
+            (
+                quote! {
+                    impl #psibase_mod::TableRecord for #table_record_struct_name {
+                        type PrimaryKey = #pk_ty;
+                        const SECONDARY_KEYS: u8 = #sks_len;
+                        const DB: #psibase_mod::DbId = #psibase_mod::DbId::#db;
 
-        items.push(parse_quote! {
-            impl #psibase_mod::ToIndexSchema for #table_record_struct_name {
-                fn to_schema(builder: &mut #psio::pssz::schema_ir::SchemaBuilder) -> Vec<#psibase_mod::IndexInfo> {
-                    vec![#index_schema]
-                }
-            }
-        });
+                        fn get_primary_key(&self) -> #psibase_mod::RawKey {
+                            #psibase_mod::RawKey::new(#psio::to_key(&self.#pk_call_ident))
+                        }
+
+                        fn get_secondary_keys(&self) -> Vec<#psibase_mod::RawKey> {
+                            vec![#sks]
+                        }
+                    }
+                },
+                quote! { #table_record_struct_name },
+            )
+        }
+    };
+
+    items.push(parse_quote! {#table_record_impl});
+
+    let pk_schema = pk_data.schema.schema(psibase_mod, &index_record);
+    let mut index_schema = quote! { #pk_schema };
+
+    for sk in &secondary_keys {
+        let sk_schema = sk.schema.schema(psibase_mod, &index_record);
+        index_schema = quote! { #index_schema, #sk_schema };
     }
+
+    items.push(parse_quote! {
+        impl #psibase_mod::ToIndexSchema for #indexed {
+            fn to_schema(builder: &mut #psio::pssz::schema_ir::SchemaBuilder) -> Vec<#psibase_mod::IndexInfo> {
+                vec![#index_schema]
+            }
+        }
+    });
 
     let table_index = table_options.index;
     let table_index = quote! { #table_index };
 
-    let (table_name_id, record_name_id) = if let Some(preset_table_record) = preset_table_record {
-        (
-            table_record_struct_name.clone(),
-            Ident::new(
-                preset_table_record.as_str(),
-                table_record_struct_name.span(),
-            ),
-        )
+    let (table_name_id, record_name_id) = if let Some(record) = &preset_table_record {
+        (table_record_struct_name.clone(), quote! { #record })
     } else {
         let table_name = Ident::new(table_options.name.as_str(), table_record_struct_name.span());
         let table_struct = quote! {
@@ -264,10 +336,14 @@ pub fn process_service_tables(
             }
         };
         items.push(parse_quote! {#table_struct});
-        (table_name, table_record_struct_name.clone())
+        (table_name, quote! { #table_record_struct_name })
     };
 
-    table_names.push((quote! { #table_name_id }, quote! { #record_name_id }));
+    table_names.push(TableName {
+        table: quote! { #table_name_id },
+        record: quote! { #record_name_id },
+        keys_on_table: preset_table_record.is_some(),
+    });
 
     // TODO: This specific naming convention is a bit of a hack. Figure out a way of using an associated type
     let table_record_type_id = Ident::new(
@@ -280,8 +356,13 @@ pub fn process_service_tables(
     };
     items.push(parse_quote! {#table_record_type_impl});
 
+    let table_of = if preset_table_record.is_some() {
+        quote! { #psibase_mod::Table<#psibase_mod::Keyed<#table_name_id>> }
+    } else {
+        quote! { #psibase_mod::Table<#record_name_id> }
+    };
     let table_impl = quote! {
-        impl #psibase_mod::Table<#record_name_id> for #table_name_id {
+        impl #table_of for #table_name_id {
             const TABLE_INDEX: u16 = #table_index;
             const SERVICE: #psibase_mod::AccountNumber = <TablesWrapper as #psibase_mod::ServiceTablesWrapper>::SERVICE;
 
@@ -304,8 +385,38 @@ pub fn process_service_tables(
     };
     items.push(parse_quote! {#table_impl});
 
+    let of_the_record = if preset_table_record.is_some() {
+        let rows = quote! { #psibase_mod::Table<#psibase_mod::Keyed<#table_name_id>> };
+        quote! {
+            /// One of the table's indexes: 0 is the primary key's.
+            pub fn get_index<Key: #psio::key::KeyPack>(
+                &self,
+                idx: u8,
+            ) -> #psibase_mod::TableIndex<Key, #record_name_id> {
+                <Self as #rows>::get_index::<Key>(self, idx).records()
+            }
+
+            /// The index of the primary key.
+            pub fn get_index_pk(&self) -> #psibase_mod::TableIndex<#pk_ty, #record_name_id> {
+                self.get_index(0)
+            }
+
+            /// Puts a record in the table.
+            pub fn put(&self, record: &#record_name_id) -> Result<(), #psibase_mod::TableError> {
+                <Self as #rows>::put(self, #psibase_mod::Keyed::of(record))
+            }
+
+            /// Removes a record from the table.
+            pub fn remove(&self, record: &#record_name_id) {
+                <Self as #rows>::remove(self, #psibase_mod::Keyed::of(record))
+            }
+        }
+    } else {
+        quote! {}
+    };
     let table_struct_impl = quote! {
         impl #table_name_id {
+            #of_the_record
             #sks_fns
         }
     };
@@ -316,19 +427,35 @@ pub fn process_service_tables(
 pub fn process_table_schema_root(
     psibase_mod: &proc_macro2::TokenStream,
     items: &mut Vec<Item>,
-    tables: Vec<(proc_macro2::TokenStream, proc_macro2::TokenStream)>,
+    tables: Vec<TableName>,
 ) {
     let psio = psio_path(psibase_mod);
     let mut schema_init = proc_macro2::TokenStream::new();
-    for (table, record) in tables {
+    for TableName {
+        table,
+        record,
+        keys_on_table,
+    } in tables
+    {
         let name = format!("{}", table);
-        schema_init = quote! {
-            #schema_init
-            let table = <#table as #psibase_mod::Table<#record>>::TABLE_INDEX;
-            let r#type = builder.insert::<#record>().expect("a table row has a schema");
-            let indexes = <#record as #psibase_mod::ToIndexSchema>::to_schema(builder);
-            let info = #psibase_mod::TableInfo{name: Some(#name.to_string()), table, r#type, indexes };
-            result.entry(#psibase_mod::db_name(<#record as #psibase_mod::TableRecord>::DB)).or_insert(Vec::new()).push(info);
+        schema_init = if keys_on_table {
+            quote! {
+                #schema_init
+                let table = <#table as #psibase_mod::Table<#psibase_mod::Keyed<#table>>>::TABLE_INDEX;
+                let r#type = builder.insert::<#record>().expect("a table row has a schema");
+                let indexes = <#table as #psibase_mod::ToIndexSchema>::to_schema(builder);
+                let info = #psibase_mod::TableInfo{name: Some(#name.to_string()), table, r#type, indexes };
+                result.entry(#psibase_mod::db_name(<#table as #psibase_mod::RecordKeys>::DB)).or_insert(Vec::new()).push(info);
+            }
+        } else {
+            quote! {
+                #schema_init
+                let table = <#table as #psibase_mod::Table<#record>>::TABLE_INDEX;
+                let r#type = builder.insert::<#record>().expect("a table row has a schema");
+                let indexes = <#record as #psibase_mod::ToIndexSchema>::to_schema(builder);
+                let info = #psibase_mod::TableInfo{name: Some(#name.to_string()), table, r#type, indexes };
+                result.entry(#psibase_mod::db_name(<#record as #psibase_mod::TableRecord>::DB)).or_insert(Vec::new()).push(info);
+            }
         }
     }
     items.push(parse_quote! {
@@ -407,20 +534,37 @@ fn process_table_fields(
     Ok(())
 }
 
-fn get_field_index(field_names: &Vec<String>, member: &Member) -> Option<u32> {
-    return match member {
-        Member::Named(ident) => {
-            let name = ident.to_string();
-            field_names
-                .iter()
-                .position(|item| item == &name)
-                .map(|idx| idx as u32)
-        }
-        Member::Unnamed(index) => Some(index.index),
-    };
+enum KeyRow<'a> {
+    Receiver(&'a Vec<String>),
+    Parameter(String),
 }
 
-fn make_key_field(expr: &Expr, field_names: &Vec<String>) -> Vec<u32> {
+impl KeyRow<'_> {
+    fn name(&self) -> &str {
+        match self {
+            KeyRow::Receiver(_) => "self",
+            KeyRow::Parameter(name) => name,
+        }
+    }
+
+    fn member(&self, member: &Member) -> Option<KeyMember> {
+        match (self, member) {
+            (KeyRow::Receiver(field_names), Member::Named(ident)) => {
+                let name = ident.to_string();
+                field_names
+                    .iter()
+                    .position(|item| item == &name)
+                    .map(|idx| KeyMember::Index(idx as u32))
+            }
+            (KeyRow::Parameter(_), Member::Named(ident)) => {
+                Some(KeyMember::Name(ident.to_string()))
+            }
+            (_, Member::Unnamed(index)) => Some(KeyMember::Index(index.index)),
+        }
+    }
+}
+
+fn make_key_field(expr: &Expr, row: &KeyRow) -> Vec<KeyMember> {
     let mut names = Vec::new();
     let mut current = expr;
     loop {
@@ -428,7 +572,7 @@ fn make_key_field(expr: &Expr, field_names: &Vec<String>) -> Vec<u32> {
             Expr::Path(expr) => {
                 if expr.path.leading_colon.is_some()
                     || expr.path.segments.len() != 1
-                    || expr.path.segments[0].ident.to_string() != "self"
+                    || expr.path.segments[0].ident.to_string() != row.name()
                 {
                     emit_error!(expr, "Only fields can be used in keys");
                     return Vec::new();
@@ -459,8 +603,8 @@ fn make_key_field(expr: &Expr, field_names: &Vec<String>) -> Vec<u32> {
     }
     let mut result = Vec::new();
     if names.len() == 1 {
-        if let Some(idx) = get_field_index(field_names, &names[0]) {
-            result.push(idx);
+        if let Some(member) = row.member(names[0]) {
+            result.push(member);
         } else {
             emit_error!(&names[0], "Can't find field index");
         }
@@ -468,31 +612,44 @@ fn make_key_field(expr: &Expr, field_names: &Vec<String>) -> Vec<u32> {
     result
 }
 
-fn append_key_field(expr: &Expr, field_names: &Vec<String>, out: &mut Vec<Vec<u32>>) {
+fn append_key_field(expr: &Expr, row: &KeyRow, out: &mut Vec<Vec<KeyMember>>) {
     match expr {
         Expr::Tuple(tuple) => {
             for elem in &tuple.elems {
-                append_key_field(elem, field_names, out)
+                append_key_field(elem, row, out)
             }
         }
-        Expr::Paren(paren) => append_key_field(&*paren.expr, field_names, out),
-        Expr::Reference(reference) => append_key_field(&*reference.expr, field_names, out),
-        _ => out.push(make_key_field(expr, field_names)),
+        Expr::Paren(paren) => append_key_field(&*paren.expr, row, out),
+        Expr::Reference(reference) => append_key_field(&*reference.expr, row, out),
+        _ => out.push(make_key_field(expr, row)),
     }
 }
 
-fn process_key_schema(body: &Block, field_names: &Vec<String>) -> KeySchemaData {
+fn process_key_schema(body: &Block, row: &KeyRow) -> KeySchemaData {
     if body.stmts.len() > 1 {
         emit_error!(body, "Key must not contain multiple statements");
         return KeySchemaData::opaque();
     }
     if let Stmt::Expr(expr, None) = &body.stmts[0] {
         let mut result = KeySchemaData { fields: Vec::new() };
-        append_key_field(expr, field_names, &mut result.fields);
+        append_key_field(expr, row, &mut result.fields);
         result
     } else {
         emit_error!(body, "Key must be a tuple of fields");
         KeySchemaData::opaque()
+    }
+}
+
+fn record_parameter(sig: &syn::Signature) -> Option<String> {
+    if sig.inputs.len() != 1 {
+        return None;
+    }
+    match &sig.inputs[0] {
+        syn::FnArg::Typed(param) => match &*param.pat {
+            syn::Pat::Ident(name) => Some(name.ident.to_string()),
+            _ => None,
+        },
+        syn::FnArg::Receiver(_) => None,
     }
 }
 
@@ -501,10 +658,29 @@ fn process_table_impls(
     pk_data: &mut Option<PkIdentData>,
     secondary_keys: &mut Vec<SkIdentData>,
     field_names: &Vec<String>,
+    keys_on_table: bool,
 ) -> Result<(), ()> {
     for impl_item in table_impl.items.iter_mut() {
         if let ImplItem::Fn(method) = impl_item {
             let mut removable_attr_idxs = Vec::new();
+            let is_key = method.attrs.iter().any(|attr| {
+                attr.style == AttrStyle::Outer
+                    && (attr.meta.path().is_ident("primary_key")
+                        || attr.meta.path().is_ident("secondary_key"))
+            });
+            let row = if !keys_on_table {
+                KeyRow::Receiver(field_names)
+            } else if let Some(name) = record_parameter(&method.sig) {
+                KeyRow::Parameter(name)
+            } else {
+                if is_key {
+                    emit_error!(
+                        method.sig,
+                        "A key of a table declared over a record takes the record alone: `fn key(row: &Record) -> Key`"
+                    );
+                }
+                continue;
+            };
             // `#[computed_key]` beside `#[secondary_key(n)]`: the key is
             // worked out from the row (a hash of a field, a field or a
             // default), not a tuple of its fields. The schema says nothing
@@ -516,7 +692,7 @@ fn process_table_impls(
                 if computed {
                     KeySchemaData::opaque()
                 } else {
-                    process_key_schema(body, field_names)
+                    process_key_schema(body, &row)
                 }
             };
 
@@ -535,7 +711,7 @@ fn process_table_impls(
                                 pk_method.clone(),
                                 pk_type,
                                 pk_call,
-                                process_key_schema(&method.block, field_names),
+                                process_key_schema(&method.block, &row),
                             ));
                         } else {
                             let pk_type = quote! {()};

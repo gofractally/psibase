@@ -38,6 +38,7 @@ sdk   native_tables
 sdk   service
 sdk   service_entry
 sdk   table
+sdk   record_keys
 sdk   db
 sdk   to_key
 sdk   flags

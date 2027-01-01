@@ -830,6 +830,24 @@ pub fn print_ui_events_schema_impl<T: ToServiceSchema>() {
     }
 }
 
+/// The position of the member `name` in the record `Record`: what the
+/// `FieldId` of an index key names. Used by what `#[table(record = "..")]`
+/// generates, where the record is declared in another crate.
+pub fn member_index<Record: psio::pssz::schema_ir::ToPsszSchema>(name: &str) -> u32 {
+    use psio::pssz::schema_ir::{schema_for, AnyValue};
+    let (schema, root) = schema_for::<Record>().expect("a table row has a schema");
+    let row = schema.resolve(&root).expect("a table row has a schema");
+    let members = match &row.value {
+        AnyValue::Object(record) => &record.members,
+        AnyValue::Struct(record) => &record.members,
+        _ => panic!("a table row is a record"),
+    };
+    members
+        .iter()
+        .position(|member| member.name == name)
+        .unwrap_or_else(|| panic!("the row of a table has no member {name}")) as u32
+}
+
 #[cfg(test)]
 mod named_service {
     use super::{schema_with_name, ServiceSchema, ToServiceSchema};

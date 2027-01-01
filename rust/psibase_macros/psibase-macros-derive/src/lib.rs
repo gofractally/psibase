@@ -423,6 +423,59 @@ pub fn ui_events(attr: TokenStream, item: TokenStream) -> TokenStream {
     .into()
 }
 
+/// Declares the tables of a service: each `#[table]` of the module.
+///
+/// ```ignore
+/// #[psibase::service_tables]
+/// mod tables {
+///     #[table(name = "BalanceTable", index = 0)]
+///     #[derive(psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema)]
+///     pub struct Balance {
+///         #[primary_key]
+///         pub owner: AccountNumber,
+///         pub amount: u64,
+///     }
+/// }
+/// ```
+///
+/// # A table over a record of another crate
+///
+/// A record that an action returns is declared in the service's interface
+/// crate. The table that stores it names the record and declares the keys
+/// itself, each as a function of the record:
+///
+/// ```ignore
+/// #[table(index = 1, record = "Nft")]
+/// pub struct NftTable;
+///
+/// impl NftTable {
+///     #[primary_key]
+///     fn by_id(nft: &Nft) -> NID {
+///         nft.id
+///     }
+///
+///     #[secondary_key(1)]
+///     fn by_owner(nft: &Nft) -> (AccountNumber, NID) {
+///         (nft.owner, nft.id)
+///     }
+/// }
+/// ```
+///
+/// The rows, the keys and the schema are those of the same table declared
+/// on the record. The table reads and writes the record itself (`put`,
+/// `remove`, `get_index_pk`, `get_index`, and a `get_index_<key>` for each
+/// secondary key), and is opened like any other (`NftTable::read()`,
+/// `Chain::open`).
+///
+/// # Options
+///
+/// `service = "nft_interface::SERVICE"` names the account whose tables
+/// these are. It is for a tables module in a crate of its own; tables that
+/// a service module of the same crate names with its `tables` option take
+/// the account from that module.
+///
+/// `psibase_mod = "crate"` names the psibase crate where it is not
+/// `psibase`.
 #[proc_macro_error]
 #[proc_macro_attribute]
 pub fn service_tables(attr: TokenStream, item: TokenStream) -> TokenStream {

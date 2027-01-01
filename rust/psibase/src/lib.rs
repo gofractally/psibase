@@ -66,6 +66,7 @@ mod native_tables;
 mod package;
 mod package_handle;
 mod plugin_error;
+mod record_keys;
 #[cfg(not(psibase_sdk))]
 pub mod refusal;
 #[cfg(not(target_family = "wasm"))]
@@ -133,6 +134,7 @@ pub use native_tables::*;
 pub use package::*;
 pub use package_handle::*;
 pub use paste;
+pub use record_keys::*;
 #[cfg(not(psibase_sdk))]
 pub use refusal::{PushRefusal, PushRefusalError};
 #[cfg(not(target_family = "wasm"))]
