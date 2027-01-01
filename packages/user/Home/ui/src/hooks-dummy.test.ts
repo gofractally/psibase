@@ -2,6 +2,7 @@
 // what the person does changes what is watched.
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { accountNumber } from "../../../../shared-ui/lib/account-codec";
 import type { BackgroundActed, BackgroundAsked, BackgroundHooks, BackgroundOver, HomeHooks, Live, SignedAsked, SignedElsewhere, SignedHooks, SignedOver, Watch } from "./hooks";
 import { type ReadOnce, type Shown, type Watched, hooksDummy } from "./hooks-dummy";
 
@@ -19,6 +20,7 @@ const WATCHED: [Watched, (hooks: HomeHooks & BackgroundHooks) => Watch<unknown>]
     ["settingsFile", (h) => h.settingsFile],
     ["provider", (h) => h.provider("dave4")],
     ["authServices", (h) => h.authServices(["bakery5", "nosuch1"])],
+    ["accountNames", (h) => h.accountNames([accountNumber("bakery-on-mill-street-5"), accountNumber("bob22")])],
     ["backgroundList", (h) => h.backgroundList],
     ["signedList", (h) => h.signedList],
 ];
@@ -42,6 +44,9 @@ describe("the dummy's sample: one person's dock", () => {
         expect([got(hooks.provider("dave4"))[0].data, got(hooks.provider("bob22"))[0].data]).toEqual(["https://other.example", ""]);
         // (One entry for each name, in the order given; null at the place of a name no account has, a word every object has among them.)
         expect([got(hooks.authServices(["bakery5", "nosuch1", "alice1", "constructor"]))[0].data, got(hooks.authServices([]))[0].data]).toEqual([["auth-multi", null, "auth-sig", null], []]);
+        // (One entry for each number, in the order given: a name its number gives back; the long name the sample has registered; a long name nobody registered, which is null; and a numbered account of the registered one.)
+        const [short, long, nobodys] = [accountNumber("bob22"), accountNumber("bakery-on-mill-street-5"), accountNumber("zyxwvutsrqponmlkjihgfedc")];
+        expect([got(hooks.accountNames([short, long, nobodys, long | 3n]))[0].data, got(hooks.accountNames([]))[0].data]).toEqual([["bob22", "bakery-on-mill-street-5", null, "bakery-on-mill-street-5+3"], []]);
     });
     it("the store's list is the listing by category and by the start of a name, whatever the capitals", () => {
         const { hooks } = hooksDummy();

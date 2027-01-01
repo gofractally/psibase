@@ -2,8 +2,8 @@
 // supervisor (carry.ts), as that app's own view.
 //
 // AS IT IS ANSWERED TODAY, behind a watch. The values a plugin answers live (the store's lists and cards, where an
-// account is reached, whom an account's signing is done by: `lively`, below) are live queries of that app's
-// own view. Each other value (the keys that changed, the accounts one may act as, the settings file) is a question
+// account is reached, whom an account's signing is done by, what an account given by its number is called:
+// `lively`, below) are live queries of that app's own view. Each other value (the keys that changed, the accounts one may act as, the settings file) is a question
 // put when the watch is opened and put again when whoever watches opens it again, for who is signed in then: such an
 // answer does not say whose it is, and the session does (`read`). No plugin's event has one asked again: an event is
 // handed on to whoever listens for it (`members`). The line marked LIVE over each of those says which live query of
@@ -56,6 +56,8 @@ export type Queries = {
     app: Prepared<{ account: string }, { app: { card?: unknown } | null }>;
     /** accounts' own view (queries/accounts/auth-services.graphql): one entry for each account named; null: no account has the name. The member null: it failed. */
     authServices: Prepared<{ accounts: string[] }, { authServices: (string | null)[] | null }>;
+    /** accounts' own view (queries/accounts/account-names.graphql): one entry for each account number given (a number is handed as `{ value }`); null: no name is registered for it. The member null: it failed. */
+    accountNames: Prepared<{ accounts: { value: bigint }[] }, { accountNames: (string | null)[] | null }>;
 };
 /**
  * THEY ARE FETCHED WHEN THE FIRST OF THEM IS OPENED (prepared.ts, a part of the page by itself): psio's reader of
@@ -533,6 +535,23 @@ export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): HomeHook
                     const said = answer.data?.authServices;
                     if (!Array.isArray(said)) return { reason: answer.errors?.[0]?.message ?? UNREAD };
                     return said.length === names.length && said.every((one) => one === null || typeof one === "string") ? { data: said } : { reason: UNREAD };
+                }),
+            );
+        },
+
+        // LIVE, AND IT IS, THOUGH NOT FOLLOWED: accounts' own view, `accountNames(accounts)`
+        // (queries/accounts/account-names.graphql). The plugin has its host say the names once, when the query is
+        // opened, and says so: its answer is `followed: false`. ONLY A LIST WITH ONE ENTRY FOR EACH NUMBER IS AN
+        // ANSWER: a field that failed (null in the data, its reason among the answer's errors), a list of another
+        // length, or an entry that is neither a name nor null is a failure, never a list made to fit. A NULL ENTRY
+        // IS AN ANSWER (no name is registered for that number); that the names could not be asked is the failure.
+        accountNames: (accounts) => {
+            const numbers = accounts.map((value) => ({ value }));
+            return fetched((queries) =>
+                lively(ACCOUNTS_APP, queries.accountNames, { accounts: numbers }, (answer): Said<readonly (string | null)[]> => {
+                    const said = answer.data?.accountNames;
+                    if (!Array.isArray(said)) return { reason: answer.errors?.[0]?.message ?? UNREAD };
+                    return said.length === numbers.length && said.every((one) => one === null || typeof one === "string") ? { data: said } : { reason: UNREAD };
                 }),
             );
         },
