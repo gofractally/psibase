@@ -396,6 +396,49 @@ describe("the page", () => {
         expect(one("more-deposits-none")).toBeNull();
     });
 
+    it("while a press is out, “Loading…” stands in the place of the sentence above the button", async () => {
+        const plugin = full();
+        // Twice the chain looks at tokens with nothing and stops, before it comes to the one row of the list:
+        // two answers with no row that say more follow.
+        plugin.deposits = deposits(1);
+        plugin.emptyAt.deposits = [0, 0];
+        await show(plugin);
+        // No row: the sentence above the button says to press it.
+        expect(words(one("more-deposits-none", section("received")))).toBe("None among the tokens looked at so far. There may be more: press Show more.");
+        // The plugin's answer to the press is held back.
+        let first = () => {};
+        plugin.waitFor.deposits = new Promise<void>((done) => {
+            first = done;
+        });
+        await press(one("more-deposits"));
+        delete plugin.waitFor.deposits;
+        // THE PRESS IS OUT: the button cannot be pressed, and no sentence says to press it.
+        expect((one("more-deposits") as HTMLButtonElement).disabled).toBe(true);
+        expect(words(one("more-deposits-none", section("received")))).toBe("Loading…");
+        expect(words(section("received"))).not.toContain("press Show more");
+        // Its answer comes, again with no row: the sentence is there again, and says to press again.
+        await act(async () => { first(); });
+        await settle();
+        expect(askedAfter(plugin, "deposits")).toEqual(["C-1x"]);
+        expect(words(one("more-deposits-none", section("received")))).toBe("None among the tokens looked at so far. There may be more: press Show more again.");
+        expect((one("more-deposits") as HTMLButtonElement).disabled).toBe(false);
+        // The next press is out: "Loading…" in the place of that sentence too.
+        let second = () => {};
+        plugin.waitFor.deposits = new Promise<void>((done) => {
+            second = done;
+        });
+        await press(one("more-deposits"));
+        delete plugin.waitFor.deposits;
+        expect(words(one("more-deposits-none", section("received")))).toBe("Loading…");
+        expect(words(section("received"))).not.toContain("press Show more");
+        // It brings the row: the list has ended, and nothing more is said.
+        await act(async () => { second(); });
+        await settle();
+        expect(all("deposit")).toHaveLength(1);
+        expect(one("more-deposits")).toBeNull();
+        expect(one("more-deposits-none")).toBeNull();
+    });
+
     it("where the first part of a list has no row and more may follow, says so above the button, and after a press that brought none says to press again", async () => {
         const plugin = full();
         // Twice the chain looks at tokens with nothing and stops, before it comes to the one row of each list:

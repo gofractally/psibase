@@ -212,10 +212,13 @@ const Quiet = ({ children }: { children: ReactNode }) => <p className="text-mute
  * shown (`shown` of them). Where no row of the list is shown the button
  * does not stand alone: a sentence above it says that none came so far
  * and that there may be more (and, after a press that again brought
- * none, to press again).
+ * none, to press again). WHILE A PRESS IS OUT "Loading…" stands in the
+ * place of either sentence: each tells the person to press the button,
+ * which cannot be pressed then.
  */
 const ShowMore = ({ id, shown, pressed, onMore }: { id: string; shown: number; pressed: Pressed; onMore: () => void }) => {
-    const none = pressed.none ? noRowCame(shown) : shown === 0 ? NONE_SO_FAR_FIRST : null;
+    const said = pressed.none ? noRowCame(shown) : shown === 0 ? NONE_SO_FAR_FIRST : null;
+    const none = said !== null && pressed.loading ? LOADING_MORE : said;
     return (
         <div className="space-y-2">
             {none !== null && (
