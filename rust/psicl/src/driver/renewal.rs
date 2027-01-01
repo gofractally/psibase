@@ -10353,6 +10353,103 @@ mod tests {
         );
     }
 
+    /// WHAT `transact`'S QUERY SERVICE PUBLISHES OF ITSELF IN THIS TREE:
+    /// the schema it gives at its door (`GET /pql-schema`), and its
+    /// vector for the read of who bills: for each case the text asked
+    /// (`query`), what that text compiles to against the schema, as it is
+    /// posted (`request`), the whole answer (`answer`) and the account
+    /// named (`billing`; none: nobody). The running service's own test
+    /// writes both files, and nothing of them is written out here.
+    const TRANSACTS_SCHEMA: &[u8] =
+        include_bytes!("../../../../packages/system/Transact/schema.bin");
+    const TRANSACTS_VECTOR: &str =
+        include_str!("../../../../packages/system/Transact/test/vectors/transact-pql.json");
+
+    /// THE READ OF WHO BILLS IS POSTED AND READ AS `transact`'S OWN VECTOR
+    /// HAS IT. The real read ([`crate::driver::who_bills_of`]) at a node
+    /// on a unix socket whose `transact` gives the schema file at its
+    /// door and answers a compiled query with the `answer` of the case at
+    /// hand, whatever was posted. THE TEXT HELD is this host's own
+    /// ([`crate::driver::WHO_BILLS_ASKED`]): the vector has it, character
+    /// for character, with nobody named and with an account named (its
+    /// other text is not this host's, and nothing is held of it). Each
+    /// row, for each case of that text: its name; every body posted to
+    /// `transact`'s `/pql` (the vector's `request`, byte for byte, once);
+    /// and who was read to bill (the vector's `billing`). NOT HELD HERE:
+    /// the text door and what is asked where
+    /// ([`who_bills_is_asked_of_transact_at_the_door_it_has_and_not_read_is_no_answer`]),
+    /// and that the service answers these bytes (its own test writes
+    /// them). THE FAULTS: another text asked than the vector has (no case
+    /// is of this host's text); one byte more posted than was compiled
+    /// (the bodies are not the vector's, and who bills is read as
+    /// before); an account named read as nobody; nobody named read as no
+    /// answer.
+    #[tokio::test]
+    async fn who_bills_is_posted_and_read_as_transacts_own_vector_has_it() {
+        use crate::checker::tests::{hex, unhex};
+        type Row = (
+            String,
+            Vec<String>,
+            std::result::Result<Option<String>, String>,
+        );
+        let asked = crate::driver::WHO_BILLS_ASKED;
+        let vector: serde_json::Value = serde_json::from_str(TRANSACTS_VECTOR).unwrap();
+        let cases = vector["cases"].as_array().unwrap();
+        let said = |case: &serde_json::Value, member: &str| {
+            case[member].as_str().unwrap_or_default().to_string()
+        };
+        let held: Vec<&serde_json::Value> = cases
+            .iter()
+            .filter(|case| case["query"].as_str() == Some(asked))
+            .collect();
+        let texts: Vec<String> = cases.iter().map(|case| said(case, "query")).collect();
+        assert!(
+            held.iter().any(|case| case["billing"].is_null())
+                && held.iter().any(|case| case["billing"].is_string()),
+            "transact's vector does not have this host's text {asked:?} both with nobody \
+             named and with an account named: its texts are {texts:?}"
+        );
+        let mut found: Vec<Row> = Vec::new();
+        let mut the_vector_has: Vec<Row> = Vec::new();
+        for (at, case) in held.iter().enumerate() {
+            let answer = unhex(&said(case, "answer"));
+            let (home, _proxy) = a_short_home(&format!("wb-vector-{at}"));
+            let play = move |line: &str, request: &[u8]| match line {
+                _ if the_host_of(request) != TRANSACT => {
+                    ("404 Not Found", String::new(), Vec::new())
+                }
+                DOOR_LINE => ("200 OK", String::new(), TRANSACTS_SCHEMA.to_vec()),
+                PQL_LINE => ("200 OK", String::new(), answer.clone()),
+                _ => ("404 Not Found", String::new(), Vec::new()),
+            };
+            let socket = home.0.join("node");
+            let (node, _lines, requests) = node_at_a_unix_socket(&socket, play, None, None);
+            let read = crate::driver::who_bills_of(&node)
+                .await
+                .map(|account| account.map(|account| account.to_string()))
+                .map_err(|why| format!("{why:#}"));
+            let posted = requests
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|request| the_host_of(request) == TRANSACT)
+                .filter(|request| the_line_of(request) == PQL_LINE)
+                .map(|request| hex(&body_of(request)))
+                .collect();
+            found.push((said(case, "name"), posted, read));
+            the_vector_has.push((
+                said(case, "name"),
+                vec![said(case, "request")],
+                Ok(case["billing"].as_str().map(str::to_string)),
+            ));
+        }
+        assert_eq!(
+            found, the_vector_has,
+            "each row: the vector's case; every body posted to transact's /pql (its \
+             `request`); who was read to bill (its `billing`)"
+        );
+    }
+
     /// ONLY THE FIELD ITSELF SAYS THAT NOBODY BILLS
     /// ([`crate::driver::who_bills_in`]): answered as nothing, or as the
     /// empty name. An account's name is that account. Everything else is
