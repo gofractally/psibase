@@ -83,13 +83,10 @@ type Tries = "nothing" | "adds" | "pushes" | "others";
 const OF_TRANSACT: [string, string, unknown[]][] = [
     // (The entry that is the supervisor's alone, called by a plugin: the action by its two numbers.)
     ["supervisor", "add-action", [accountNumber("shop"), 1n, new Uint8Array([1])]],
-    ["api", "add-signature", [{ checker: new Uint8Array(32).fill(0xc7), rawData: new Uint8Array([1]) }]],
     ["api", "add-evidence", [{ checker: new Uint8Array(32).fill(0xc7), rawData: new Uint8Array([1]) }, new Uint8Array([2])]],
     ["api", "set-propose-latch", ["team"]],
     ["api", "propose", [[], true]],
     ["hooks", "register-pre-publish-hook", []],
-    ["hooks", "hook-actions-sender", []],
-    ["hooks", "unhook-actions-sender", []],
     ["network", "set-snapshot-time", [60]],
     ["authorized", "graphql", ["query { a }"]],
     ["auth", "get-query-token", ["shop", "somebody"]],

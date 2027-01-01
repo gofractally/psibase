@@ -1106,7 +1106,7 @@ describe("Supervisor.hostSubmit", () => {
             /^host: the transaction about to be sent is not the one that was checked: this account signs with a claim that is not a key's .*; the host signs for an account that signs with ONE key \(auth-sig, auth-recover\) or with none \(auth-any\), so this account cannot use an app's client plugin here$/,
         );
         expect(other.pushed).toEqual([]);
-        // Two claims of its own (two keys; or a legacy plugin's add-signature beside the key's).
+        // Two claims of its own (two keys).
         const two = supervisorWith("alice", -1, (added, _p, _c, { sign, send }) => {
             const extra: Carried = { claim: { verifier: KEY_CHECKER, data: THIRD_KEY }, proof: sign(THIRD_KEY) };
             send(signedTransaction(added, [extra], KEY, sign()));

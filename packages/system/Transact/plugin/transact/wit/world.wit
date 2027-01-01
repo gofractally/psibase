@@ -36,13 +36,6 @@ interface hooks {
     /// callback for this transaction only. At most 16 services may register;
     /// duplicate registrations are harmless. No caller identity is supplied.
     register-pre-publish-hook: func() -> result<_, error>;
-    /// Allows the caller plugin to manage the sender of any subsequent actions added to this
-    /// transaction.
-    hook-actions-sender: func();
-
-    /// Allows the caller plugin to opt-out of managing the sender of any subsequent actions added
-    /// to this transaction.
-    unhook-actions-sender: func();
 }
 
 interface api {
@@ -59,21 +52,6 @@ interface api {
     /// * `method-name`: The method name of the action being called
     /// * `packed-args`: The arguments for the action, packed as PSSZ
     add-action-to-transaction: func(method-name: string, packed-args: list<u8>) -> result<_, error>;
-
-    /// Append a `claim` to the current transaction. At finish-tx, the transact
-    /// admin driver produces the matching proof by calling `host:crypto/keyvault.sign`
-    /// with `claim.raw-data` (typically a DER-encoded public key); the host
-    /// keystore (persistent or transient — see
-    /// `host:crypto/keyvault.import-key-transient`) must contain the matching
-    /// private key.
-    ///
-    /// May be called any number of times during transaction construction.
-    ///
-    /// `claim.checker` is the whole hash of the code that checks the key's
-    /// proof: 32 bytes, which the caller has read from the chain (see
-    /// `host:types/types.claim`). They go into the transaction as they
-    /// are. Any other length is an error, and nothing is appended.
-    add-signature: func(claim: claim) -> result<_, error>;
 
     /// Append a supplied context-free evidence proof, not a keystore signature.
     /// Account authentication remains first and signs the complete claims/actions.
@@ -171,17 +149,6 @@ world hook-user-auth {
         /// no claim of this plugin's for the transaction; the plugin then
         /// finds what it needs itself.
         on-user-auth-proof: func(account-name: string, transaction-hash: list<u8>, claim: option<claim>) -> result<option<proof>, error>;
-    }
-}
-
-world hook-actions-sender {
-    import hooks;
-    export transact-hook-actions-sender: interface {
-        use host:types/types.{error};
-
-        /// Sets the sender of the specified action when added to this transaction.
-        /// Return `None` if the default sender should be used.
-        on-actions-sender: func(service: string, method: string) -> result<option<string>, error>;
     }
 }
 
