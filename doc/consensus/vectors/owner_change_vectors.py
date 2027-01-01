@@ -210,6 +210,8 @@ TEXTS = {
     "notDue": "is not due yet",
     "notAccepted": "has not accepted it",
     "runsCode": "runs code: remove it first",
+    "notTheAccount": "sender must match service account",
+    "frozenNoCode": "is frozen by its owner: the code it runs is not changed",
 }
 
 # THE ORDER OF THE REFUSALS: where more than one applies, the first of the list is the one
@@ -226,6 +228,7 @@ ORDER = {
     "acceptOwner": ["notCalled", "noRequest", "notSigned"],
     "settle": ["noRequest", "held", "notDue", "notAccepted"],
     "ownerFreeze": ["notTheEntry", "runsCode", "noOwner"],
+    "setCode": ["notTheAccount", "frozenNoCode"],
 }
 # What no case meets: a refusal that no transaction after a chain's boot reaches (the question
 # `transact` asks first refuses before it), or that takes a state no case builds.
@@ -243,6 +246,9 @@ class Chain:
     def __init__(self, first_owner):
         self.state = 0
         self.runs_code = False
+        # Whether the account has consented, in the transaction that is running, to code
+        # that no account has set yet.
+        self.consented = False
         self.row = None
         if first_owner is not None:
             self.row = {"ownerSequence": 1, "owner": first_owner, "requests": 0, "pending": []}
@@ -344,6 +350,21 @@ class Chain:
         self.state |= OWNER_FROZEN
         self.row["pending"] = []
 
+    def set_code(self, by_the_account, code):
+        """`setcode::setCode` for the account: with code, or with none, which removes what it
+        runs. Another account sets code only with the account's consent to that code, given
+        earlier in the same transaction, and uses the consent up. `setcode` writes the change
+        and then tells the accounts service (`codeChanged`), which refuses an account its
+        owner froze: the change is undone with the whole transaction."""
+        if not by_the_account:
+            if not self.consented:
+                raise Refused("notTheAccount")
+            self.consented = False
+        assert self.runs_code != code, "a case changes what the account runs"
+        if self.state & OWNER_FROZEN:
+            raise Refused("frozenNoCode")
+        self.runs_code = code
+
     def act(self, action, signed, at):
         by, name = action["by"], action["action"]
         if by == "entry":
@@ -351,7 +372,7 @@ class Chain:
         elif by == "account":
             self.sender_auth(signed)
         else:
-            assert by == "anybody" and name in ("acceptOwner", "settle")
+            assert by == "anybody" and name in ("acceptOwner", "settle", "giveCode")
         entry = by == "entry"
         if name == "changeOwner":
             self.change_owner(entry, action["to"], action.get("checker", "verify-k1"), signed, at)
@@ -364,10 +385,12 @@ class Chain:
         elif name == "settle":
             self.settle(action["id"], at)
         elif name in ("giveCode", "removeCode"):
-            # (`setcode::setCode` for the account, sent as the account: with code, or with
-            # none, which removes what it runs)
-            assert self.runs_code == (name == "removeCode"), "a case changes what the account runs"
-            self.runs_code = name == "giveCode"
+            self.set_code(by != "anybody", name == "giveCode")
+        elif name == "consentCode":
+            # (`setcode::authCode`, sent as the account: its consent to the code of
+            # "giveCode", kept until the transaction ends or an account sets that code)
+            assert by != "anybody"
+            self.consented = True
         else:
             # (an action of a service that is neither `accounts` nor `setcode`, which leaves
             # the account as it is)
@@ -380,12 +403,15 @@ class Chain:
         its turn comes. The name of the first refusal, which refuses the whole transaction
         and leaves everything as it was; None where it is taken."""
         kept = copy.deepcopy((self.state, self.runs_code, self.row))
+        self.consented = False
         try:
             for action in actions:
                 self.act(action, signed, at)
         except Refused as refusal:
             self.state, self.runs_code, self.row = kept
             return refusal.args[0]
+        finally:
+            self.consented = False
         return None
 
     def hold(self, at):
@@ -589,6 +615,20 @@ CASES = [
          tx(T + WEEK, NEXT, entry("other"), anybody("settle", id=1)),
          tx(T + WEEK + 1, NEXT, anybody("settle", id=1), entry("other")),
      ]),
+    ("C15", "a consent to code given ahead of the freeze gives no code after it: another "
+            "account sets code for the account only with its consent of the same "
+            "transaction, and with the freeze between the consent and the code the whole "
+            "transaction is refused, the freeze with it",
+     "owner", [
+         tx(T, [], anybody("giveCode")),
+         tx(T + 1, OWNER, entry("consentCode"), anybody("giveCode")),
+         tx(T + 2, OWNER, entry("removeCode")),
+         tx(T + 3, OWNER, entry("consentCode"), entry("ownerFreeze"), anybody("giveCode")),
+         tx(T + 4, OWNER, entry("consentCode")),
+         tx(T + 5, [], anybody("giveCode")),
+         tx(T + 6, OWNER, entry("ownerFreeze")),
+         tx(T + 7, [], anybody("giveCode")),
+     ]),
 ]
 
 
@@ -669,7 +709,9 @@ NOTES = [
     "for nothing. `action` is an action of the accounts service, or: \"other\", an action of a "
     "service that is neither accounts nor setcode and holds no privilege, which leaves the "
     "account as it is; \"giveCode\", setcode's setCode for the account with a module; "
-    "\"removeCode\", setCode with no code. changeOwner asks for the key `to`, in a claim that "
+    "\"removeCode\", setCode with no code; \"consentCode\", setcode's authCode, the account's "
+    "consent to the module of \"giveCode\", which setcode keeps until the transaction ends "
+    "and which another account's \"giveCode\" uses up. changeOwner asks for the key `to`, in a claim that "
     "names the checker of `verify-k1`, or, where `checker` is \"none\", `noChecker`, the hash "
     "of no code. An `administration` step is \"hold\" (accounts.freeze of the account, sent as "
     "the accounts service) or \"release\" (accounts.unfreeze); it is always taken.",
@@ -703,8 +745,12 @@ NOTES = [
     "is called, not sent as the account, so no freeze stops it: whoever held a key of the "
     "account before the freeze could have given it code that sends what its caller names, and "
     "would go on acting as the frozen account by calling that code. The owner removes the "
-    "code through the entry ahead of the freeze, in one transaction, and after the freeze "
-    "every way to give the account code is a send as the account, which is refused.",
+    "code through the entry ahead of the freeze, in one transaction. After the freeze a send "
+    "as the account is refused, and so is every change of its code, whoever sends it: "
+    "setcode tells the accounts service of each change of an account's code (codeChanged), "
+    "the accounts service refuses an account whose `state` has bit 2, and the transaction is "
+    "undone whole. That is what refuses code another account sets with a consent the account "
+    "gave ahead of its freeze, in the transaction that freezes it.",
     "`order`: THE ORDER OF THE REFUSALS. Where more than one applies, the first of the list is "
     "the one a case names. `ownerAuth` is what transact asks before an owner's entry; "
     "`checkAuthSys` is what it asks of the accounts service, which decides for an account "

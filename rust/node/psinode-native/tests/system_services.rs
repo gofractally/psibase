@@ -8163,7 +8163,8 @@ fn owner_change_vectors() -> serde_json::Value {
 ///
 /// A case is the account `alice` on a chain of its own, under `auth-sig`
 /// with the file's key `manager`, and with the key `owner` as her owner
-/// where the case says so (`claimOwner`, signed by both). The accounts
+/// where the case says so (`claimOwner`, signed by both). "anybody" is
+/// the account `passerby`, which is asked for no key. The accounts
 /// service makes the account, whose name is too short for `auth-sig` to
 /// make, and the account then takes the key and the service. A step is one
 /// block of the time the file states: a transaction, signed by the keys the
@@ -8252,7 +8253,7 @@ fn a_change_of_owner_and_the_owners_freeze_are_as_the_vectors_say() {
         case_ids,
         [
             "C01", "C02", "C03", "C04", "C05", "C06", "C07", "C08", "C09", "C10", "C11", "C12",
-            "C13", "C14"
+            "C13", "C14", "C15"
         ],
         "the cases this test is known to run"
     );
@@ -8432,8 +8433,18 @@ fn a_change_of_owner_and_the_owners_freeze_are_as_the_vectors_say() {
                         let act = match (args, named_action.as_str()) {
                             (Some(args), _) => action(sender, "accounts", &named_action, args),
                             (None, "other") => action(sender, "who", "tell", psio::to_pssz(&())),
-                            (None, "giveCode") => {
-                                psibase::set_code_action(alice, tells_its_sender())
+                            (None, "giveCode") => Action {
+                                sender: account(sender),
+                                ..psibase::set_code_action(alice, tells_its_sender())
+                            },
+                            (None, "consentCode") => {
+                                let code = psibase::compress_code(&tells_its_sender());
+                                action(
+                                    sender,
+                                    "setcode",
+                                    "authCode",
+                                    psio::to_pssz(&(alice, psibase::sha256(&code), 0u8, 0u8)),
+                                )
                             }
                             (None, "removeCode") => psibase::remove_code_action(alice),
                             (None, other) => panic!("{place}: {other}"),
@@ -8507,7 +8518,7 @@ fn a_change_of_owner_and_the_owners_freeze_are_as_the_vectors_say() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    assert_eq!((taken, refused, moves), (27, 40, 12));
+    assert_eq!((taken, refused, moves), (31, 44, 12));
     assert_eq!(taken + refused + moves, steps.len());
 }
 
