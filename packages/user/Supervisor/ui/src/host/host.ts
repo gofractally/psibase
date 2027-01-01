@@ -680,7 +680,7 @@ export const tellsOf = (sub: { told: number }, block: number, events: number): b
 type Open = { channel: Channel; id: number; live?: true };
 /** The most live queries one page may have open. */
 export const MAX_LIVE_PER_PAGE = 64;
-/** An app's client plugin file being asked for again (`ClientHost.fresh`): the block the answer must be of at least, the pages whose connect waits for it, and when it is over. */
+/** An app's client plugin file being asked for again (`ClientHost.fresh`): the block the answer must be of at least, the pages whose connect waits for it (a channel that shows a stored action among them, where it waits), and when it is over. */
 type Check = { need: number; pages: Set<Channel>; done: Promise<void> };
 /** What a page whose app's plugin was replaced by a newer one is told, and every call of it is refused with. */
 export const reloadWords = (app: string) => `${app} was updated on the network: reload this page`;
@@ -741,7 +741,7 @@ export class ClientHost {
      * are refused with: a page that was open when its app's plugin was replaced by a newer one (it was built for
      * the one before, and is to be loaded again), and a page that connected when the app's new plugin did not
      * start. Until the page goes. (With the pages of the first kind, the app's channels that show a stored action:
-     * `leftBehind`.)
+     * `leftBehind`. With those of the second, one that waited for the same answer: `fresh`.)
      */
     private apart = new Map<Channel, string>();
     /**
@@ -752,14 +752,14 @@ export class ClientHost {
     /**
      * THE ATTACHED CHANNELS THAT SHOW ONE STORED ACTION (`Channel.ticket`), KEPT APART FROM THE PAGES. The dock puts
      * such a frame up at ANOTHER app's asking: nobody opened its app. So it is A PAGE OF ITS APP TO NOTHING THAT
-     * WALKS THE PAGES BUT ONE (`leftBehind`): it is sent no event of its app's plugin, no `present` and no hint that
+     * WALKS THE PAGES BUT ONE (`uses`): it is sent no event of its app's plugin, no `present` and no hint that
      * a request waits, and the dock is not told of a background transaction on it; with only such a channel attached
      * its app HAS NO PAGE here (a `present` of its own finds nobody to decide; any page's moment is its app's:
      * `momentFor`); and nothing on it is a person's moment (`momentOn`, `pageFront`).
      * WHAT IT HAS AS A PAGE HAS (`everyAttached`): its `state` (where it is served, and the socket's word as that
      * changes), the answers to what it asks, a floor, and ITS APP'S PLUGIN LEFT ALONE BY ANOTHER APP'S PAGE THAT
-     * CONNECTS WHILE IT IS ATTACHED: its frame's document was loaded for the plugin that runs, so it is a use of
-     * that plugin, and the app's file is not asked for again at such a connect (`fresh`, `hasAttached`).
+     * CONNECTS WHILE IT IS ATTACHED: the app has a channel here, and its file is not asked for again at such a
+     * connect (`fresh`, `hasAttached`).
      */
     private shows = new Set<Channel>();
     /** Whether `channel` is attached here: a page, or a channel that shows a stored action. */
@@ -1002,7 +1002,11 @@ export class ClientHost {
         if (this.channels.has(channel)) this.moment(channel.app);
     }
 
-    /** A page of `channel.app` is there: its plugin is started if it is not, and its file asked for again first if it may be another by now (`fresh`). */
+    /**
+     * A page of `channel.app` is there, or a channel that shows one stored action of it: the app's plugin is started
+     * if it is not, and its file is asked for again first where this connect is the app's moment and the file may be
+     * another by now (`fresh`).
+     */
     attach(channel: Channel) {
         // A CHANNEL THAT SHOWS A STORED ACTION IS TAKEN ONLY BY THE HOST ITS TICKET WAS SAID ON (`Channel.session`): on
         // another host the same number is another show's ticket, or none. It is not attached, and is told that its
@@ -1260,7 +1264,7 @@ export class ClientHost {
         if (!mine) this.lives.set(channel, (mine = new Map()));
         mine.set(id, undefined);
         this.momentOn(channel);
-        /** Whether the page still wants it: not stopped, and not gone, while its plugin was started. */
+        /** Whether the page still wants it: not stopped, not gone, and the host not over (`end` answered it), while it waited for its plugin (`pluginFor`). */
         const wanted = () => this.lives.get(channel) === mine && mine!.has(id) && mine!.get(id) === undefined;
         const fail = (message: string) => {
             if (!wanted()) return;
@@ -1270,7 +1274,6 @@ export class ClientHost {
         void this.pluginFor(channel).then(
             (there) => {
                 if (!wanted()) return;
-                if (this.ended) return fail(SESSION_ENDED);
                 const apart = this.apart.get(channel);
                 if (apart !== undefined) return fail(apart);
                 if (!there) return fail(`${channel.app} has no client plugin`);
@@ -1351,7 +1354,7 @@ export class ClientHost {
         }
     }
 
-    /** The host is over (another account): what was open is answered so. */
+    /** The host is over (its session is over, or no frame is on it any more: remote.ts `signOut`, `lastGone`): what was open is answered so, and a live query that still waited for its plugin. */
     end() {
         this.ended = true;
         this.socket?.stop();
@@ -1363,6 +1366,11 @@ export class ClientHost {
         for (const { channel, id, live } of this.open.values())
             channel.send(live ? { kind: "live-end", id, message: SESSION_ENDED } : { kind: "reply", id, ok: false, source: "host", code: "session-ended", message: SESSION_ENDED });
         this.open.clear();
+        // A LIVE QUERY THAT STILL WAITS FOR ITS PLUGIN (`pluginFor`: the plugin is being started, or the channel's
+        // connect still waits for a file that is asked for again) has no number at the broker yet and was not among
+        // those: it is answered here, once. When what it waited for comes back it is wanted no more (`live`: this
+        // host's table is empty by then, so the channel's own map, which still holds the query, is in it no more).
+        for (const [channel, mine] of this.lives) for (const [id, request] of mine) if (request === undefined) channel.send({ kind: "live-end", id, message: SESSION_ENDED });
         this.callOver();
         for (const wake of this.wakes.values()) this.deps.clearTimeout(wake.timer);
         this.wakes.clear();
@@ -1533,26 +1541,36 @@ export class ClientHost {
      *   - for every app whose plugin runs here WITH NO PAGE OF ITS OWN (no attached channel is its app's): one that
      *     another app's plugin addressed (`load_plugin`). It has no page that could connect, so any page's connect
      *     is its moment: a person with only one app open has the new plugin of an app it calls after loading the
-     *     open app again. A plugin that HAS a page is left to that page's connect. A CHANNEL THAT SHOWS A STORED
-     *     ACTION COUNTS AS ONE HERE (`hasAttached`): its frame is up and was loaded for the plugin that runs, so
-     *     while it is attached another app's page that connects leaves its app's plugin alone; once it is gone
-     *     and nothing of the app is attached, the next page's connect asks.
+     *     open app again. A plugin that HAS a page is left to that page's connect. EVERY ATTACHED CHANNEL OF THE
+     *     APP COUNTS AS ONE HERE (`hasAttached`): the dock's own channel to its plugin, a channel that shows a
+     *     stored action, and one that was set apart too. While any is attached another app's page that connects
+     *     leaves the app's plugin alone; once nothing of the app is attached, the next page's connect asks.
      * A CHANNEL THAT SHOWS A STORED ACTION CONNECTS (`shows`): the dock put its frame up at another app's asking, so
-     * its connect is its own app's moment ONLY WHERE NO OTHER ATTACHED CHANNEL IS THAT APP'S, a page or another that
-     * shows. It is then the app's only use here: the file is asked for again and the channel waits for the node's
-     * word, as a page does. Where another is attached nothing is asked for its app, and it is answered by the plugin
-     * that runs: a frame another app had put up replaces nothing under a channel that is open. So A CONNECT REPLACES
-     * AN APP'S PLUGIN ONLY WHERE IT IS A PAGE OF THAT APP, OR NO OTHER CHANNEL OF THAT APP IS ATTACHED.
+     * its connect is its own app's moment ONLY WHERE THE APP'S PLUGIN ANSWERS NO OTHER DOCUMENT OF THE APP'S OWN SITE
+     * HERE (`uses`: a page of the app, or another channel that shows, that is not set apart). The file is then asked
+     * for again and the channel waits for the node's word, as a page does. THE DOCK'S OWN CHANNEL to the plugin does
+     * not keep it from that (it is the dock's code, and goes on with the plugin that runs: `leftBehind`), and neither
+     * does a channel that was set apart (the plugin answers it no more). Where the plugin does answer another,
+     * the channel asks nothing for the app: a frame another app had put up replaces nothing under a document that
+     * is answered. So A CONNECT REPLACES AN APP'S PLUGIN ONLY WHERE IT IS A CHANNEL OF THAT APP WITH NO TICKET (a page
+     * of it; the dock's own channel to its plugin is one too, and its connect is a moment as a page's is), OR THE
+     * PLUGIN ANSWERS NO OTHER DOCUMENT OF THE APP'S OWN SITE HERE. A channel that shows and is no moment is answered by
+     * the plugin that runs, UNLESS THE APP'S FILE IS BEING ASKED FOR AGAIN AS IT CONNECTS, whichever channel's connect
+     * asked: IT JOINS THE ASKING UNDER WAY AND WAITS WITH WHOEVER ASKED. IT STARTS NO ASKING OF ITS OWN, also where
+     * the one under way was begun before the node told of a later change (a second page starts one more then:
+     * `check`): it is answered by what that asking brings, which can then be older than its document. It is not
+     * set apart; and where the new file does not start it is told why with the others that waited (`askAgain`).
      * TWO PAGES THAT CONNECT AT ONCE ASK ONCE: the answer on its way is the second page's too, unless the node told
      * of a later change after it was asked for.
      */
     private fresh(channel: Channel) {
         if (this.ended) return;
         const waits: Promise<void>[] = [];
-        // (A channel that shows: only where it is its app's only attached channel. It is attached by now, and is not counted.)
-        const moment = channel.ticket === undefined || !this.hasAttached(channel.app, channel);
-        if (moment && this.mayHaveChanged(channel.app)) {
-            const own = this.check(channel.app);
+        // (A channel that shows: only where the app's plugin answers no other document of the app's site here. It is attached by now, and is not counted.)
+        const moment = channel.ticket === undefined || this.uses(channel.app).every((other) => other === channel);
+        // (No moment: the asking that is under way for its app, if one is.)
+        const own = !moment ? this.checks.get(channel.app) : this.mayHaveChanged(channel.app) ? this.check(channel.app) : undefined;
+        if (own) {
             own.pages.add(channel);
             this.checked.set(channel, own);
             waits.push(own.done);
@@ -1567,10 +1585,21 @@ export class ClientHost {
         });
     }
 
-    /** Whether an attached channel is `app`'s: a page of it, the dock's own channel to its plugin, or one that shows a stored action of it (`shows`). `but`: another than that one. */
-    private hasAttached(app: string, but?: Channel): boolean {
-        for (const channel of this.everyAttached()) if (channel !== but && channel.app === app) return true;
+    /** Whether an attached channel is `app`'s: a page of it, the dock's own channel to its plugin, or one that shows a stored action of it (`shows`); set apart or not. */
+    private hasAttached(app: string): boolean {
+        for (const channel of this.everyAttached()) if (channel.app === app) return true;
         return false;
+    }
+
+    /**
+     * THE DOCUMENTS OF `app`'S OWN SITE THAT ITS PLUGIN ANSWERS HERE: the app's pages (`Channel.page`) and its
+     * channels that show one stored action (`shows`), each while it is not set apart (`apart`). NOT THE DOCK'S OWN
+     * CHANNEL to the plugin: that is the dock's code. ONE LIST FOR TWO QUESTIONS, which so cannot part: whom a
+     * replacement of the plugin leaves behind (`leftBehind`), and who keeps the connect of a channel that shows from
+     * being its app's moment (`fresh`).
+     */
+    private uses(app: string): Channel[] {
+        return this.everyAttached().filter((channel) => channel.app === app && (channel.page === true || channel.ticket !== undefined) && !this.apart.has(channel));
     }
 
     /** `app`'s file is asked for again: the asking that is under way, if what it asked for covers what is needed now; otherwise one more, after it. */
@@ -1605,7 +1634,8 @@ export class ClientHost {
      *   - ANOTHER FILE: it is started in the place of the one that runs (`run`). The pages that connected are
      *     answered by it; every other page of the app is told to load again and is refused from then on
      *     (`leftBehind`). If it does NOT START, the one that runs keeps running for the pages it has, and the pages
-     *     that connected are told why and are answered by neither.
+     *     that connected are told why and are answered by neither; a channel that shows a stored action and waited
+     *     for this answer (`fresh`) is one of them.
      *   - NONE where one runs: `gone`.
      *   - THE NODE COULD NOT BE ASKED: nothing is known, so nothing changes, and the next page that connects asks.
      * An answer that is not known to be of the block that was needed (the node did not get there in the time it
@@ -1637,19 +1667,18 @@ export class ClientHost {
      * THE PAGES OF `app` THAT WERE OPEN BEFORE ITS PLUGIN WAS REPLACED (every one but those whose connect waited for
      * the answer): each was built for the plugin before. It is told so, once, in a state that says to load the page
      * again, and from then on its calls and live queries are refused in those words (`apart`): it is NOT answered by
-     * a plugin it was not built for. Only what comes from the app's own site: its pages, AND ITS CHANNELS THAT SHOW
-     * ONE STORED ACTION (`shows`). The frame that shows is a document of the app's own site too, loaded for the
-     * plugin before, so THIS ONE WALK TAKES IT WITH THE PAGES: it is told once, in the same state, and refused from
-     * then on in the same words. (One whose own connect asked for the file, as its app's only channel, waited for
-     * the answer as a page does and is answered by the new plugin: `fresh`.)
+     * a plugin it was not built for. Only what comes from the app's own site (`uses`): its pages, AND ITS CHANNELS
+     * THAT SHOW ONE STORED ACTION (`shows`). The frame that shows is a document of the app's own site too, and the
+     * plugin before answered it, so THIS ONE WALK TAKES IT WITH THE PAGES: it is told once, in the same state, and
+     * refused from then on in the same words. (One whose connect waited for the answer, its own asking or one under
+     * way that it joined, is answered by the new plugin as a page that waited is: `fresh`.)
      * THE DOCK'S OWN CHANNEL to an app's plugin is the dock's code, which an app's upgrade does
      * not replace and loading the dock again would not change: it goes on with the plugin that runs.
      */
     private leftBehind(app: string) {
         const words = reloadWords(app);
-        const pages = [...this.channels].filter((channel) => channel.page === true);
-        for (const channel of [...pages, ...this.shows]) {
-            if (channel.app !== app || this.checked.has(channel) || this.apart.has(channel)) continue;
+        for (const channel of this.uses(app)) {
+            if (this.checked.has(channel)) continue;
             this.apart.set(channel, words);
             channel.send({ kind: "state", state: { ...this.stateFor(app, false), status: "stale", reason: words } });
         }
