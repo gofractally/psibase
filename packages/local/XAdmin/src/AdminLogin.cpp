@@ -797,12 +797,15 @@ namespace LocalService::AdminLogin
          return found;
       }
 
-      bool tokenIsLive(std::string_view token)
+      bool tokenIsLive(std::string_view                          token,
+                       const std::function<bool(AccountNumber)>& isNodeAdmin)
       {
          auto service = XAdmin{};
          auto row     = service.open<AdminTokenTable>().get(hexOf(hashOf(token)));
          auto now     = nowUs();
          if (!row || row->expires <= now)
+            return false;
+         if (row->account && !isNodeAdmin(*row->account))
             return false;
          if (row->session.empty())
             return true;
@@ -1345,7 +1348,9 @@ namespace LocalService::AdminLogin
          PSIO_REFLECT(TokenReply, token, expires)
       };
 
-      HttpReply issueToken(const HttpRequest& req, const std::function<bool()>& authorized)
+      HttpReply issueToken(const HttpRequest&                                   req,
+                           const std::function<bool()>&                         authorized,
+                           const std::function<std::optional<AccountNumber>()>& signedInAccount)
       {
          // As for any admin route: the reply says nothing about why
          if (!authorized())
@@ -1356,7 +1361,8 @@ namespace LocalService::AdminLogin
          AdminTokenRow row{.id      = hexOf(hashOf(token)),
                            .session = session ? session->id : std::string{},
                            .expires = now + static_cast<std::int64_t>(tokenSeconds) * second,
-                           .created = now};
+                           .created = now,
+                           .account = session ? std::nullopt : signedInAccount()};
          auto          service  = XAdmin{};
          auto          tokens   = service.open<AdminTokenTable>();
          auto          sessions = service.open<AdminSessionTable>();
@@ -1945,7 +1951,8 @@ namespace LocalService::AdminLogin
       return site && iequal(*site, "same-origin");
    }
 
-   bool tokenAuthorizes(const HttpRequest& req)
+   bool tokenAuthorizes(const HttpRequest&                        req,
+                        const std::function<bool(AccountNumber)>& isNodeAdmin)
    {
       // The Origin first: on the admin host, or from any page but the
       // admin host's own, a token is not looked at.
@@ -1953,7 +1960,7 @@ namespace LocalService::AdminLogin
       if (!origin || !isAdminOriginFor(req, *origin))
          return false;
       auto token = presentedToken(req);
-      return token && tokenIsLive(*token);
+      return token && tokenIsLive(*token, isNodeAdmin);
    }
 
    std::optional<Session> sessionOf(const HttpRequest& req)
@@ -2001,7 +2008,10 @@ namespace LocalService::AdminLogin
       retire(retired);
    }
 
-   std::optional<HttpReply> serve(const HttpRequest& req, const std::function<bool()>& authorized)
+   std::optional<HttpReply> serve(
+       const HttpRequest&                                   req,
+       const std::function<bool()>&                         authorized,
+       const std::function<std::optional<AccountNumber>()>& signedInAccount)
    {
       auto rootHost = adminRootHost(req.host);
       if (!rootHost)
@@ -2034,7 +2044,7 @@ namespace LocalService::AdminLogin
       if (path == "/admin-login/finish")
          return signInFinish(req);
       if (path == "/admin-login/token")
-         return issueToken(req, authorized);
+         return issueToken(req, authorized, signedInAccount);
       return signOut(req);
    }
    std::optional<VaultActor> vaultActor(const HttpRequest& req)

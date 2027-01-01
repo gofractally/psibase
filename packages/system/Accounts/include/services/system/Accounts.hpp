@@ -357,8 +357,8 @@ namespace SystemService
    };
    PSIO_REFLECT(Recovery, account, partner, changeDelay, noticeDelay, frozenNoticeDelay, frozen)
 
-   /// What the accounts service answers about an account's owner, for a
-   /// caller in C++: the class above does not declare it yet.
+   /// The accounts service's read of an account's owner terms, for a caller
+   /// in C++ (`psibase::to<AccountOwnerReads>()`).
    struct AccountOwnerReads
    {
       static constexpr auto service = Accounts::service;

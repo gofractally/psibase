@@ -629,12 +629,25 @@ namespace LocalService
          return Auth::Unauthenticated{};
       }
 
-      // SAFETY: asked at each request and never kept with a sign-in, so an
-      // account its owner froze stops being an admin with the freeze.
+      // SAFETY: asked at each request, also for a token the admin page was
+      // given for the account, and kept with neither a sign-in nor a token,
+      // so an account its owner froze stops being an admin with the freeze.
       bool isNodeAdmin(AccountNumber account)
       {
          return XAdmin{}.open<AdminAccountTable>().get(account).has_value() &&
                 !frozenByItsOwner(account);
+      }
+
+      std::optional<AccountNumber> signedInAccount(const HttpRequest&          req,
+                                                   std::optional<std::int32_t> socket)
+      {
+         if (isAdminSocket(socket, !forwardedFor(req).empty()))
+            return {};
+         bool cookieRefused = false;
+         auto signedIn      = checkAuthChain(req, socket, cookieRefused);
+         if (auto account = std::get_if<Auth::Account>(&signedIn))
+            return account->value;
+         return {};
       }
 
       struct Authenticator
@@ -917,7 +930,7 @@ namespace LocalService
       if (AdminLogin::authorizes(req))
          return std::nullopt;
       // And what the admin page presents to the other local services
-      if (AdminLogin::tokenAuthorizes(req))
+      if (AdminLogin::tokenAuthorizes(req, isNodeAdmin))
          return std::nullopt;
 
       auto refusal = std::move(authenticator).getError();
@@ -969,7 +982,9 @@ namespace LocalService
       else if (target.starts_with("/admin-login/"))
       {
          // Open to a visitor with no authority: this is how one is gained.
-         return AdminLogin::serve(req, [&] { return !checkAuth(req, socket).has_value(); });
+         return AdminLogin::serve(
+             req, [&] { return !checkAuth(req, socket).has_value(); },
+             [&] { return signedInAccount(req, socket); });
       }
       else if (target == "/vault" || target.starts_with("/vault/"))
       {

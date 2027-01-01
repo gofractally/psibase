@@ -175,14 +175,18 @@ namespace LocalService
    /// A token the admin page presents to the node's other local services
    /// (`Authorization: Bearer padm.<token>`). The token is not kept: `id`
    /// is the SHA-256 of it, in hex. `session` is the id of the admin
-   /// session it was issued to, or empty if the caller had none.
+   /// session it was issued to, or empty if the caller had none. `account`
+   /// is the chain account it was issued to, where the caller had no such
+   /// session and was an admin by its sign-in as that account: the token
+   /// is then good only while the account is an admin of the node.
    struct AdminTokenRow
    {
-      std::string  id;
-      std::string  session;
-      std::int64_t expires = 0;
-      std::int64_t created = 0;
-      PSIO_REFLECT(AdminTokenRow, id, session, expires, created)
+      std::string                           id;
+      std::string                           session;
+      std::int64_t                          expires = 0;
+      std::int64_t                          created = 0;
+      std::optional<psibase::AccountNumber> account;
+      PSIO_REFLECT(AdminTokenRow, id, session, expires, created, account)
    };
    using AdminTokenTable = psibase::Table<AdminTokenRow, &AdminTokenRow::id>;
    PSIO_REFLECT_TYPENAME(AdminTokenTable)

@@ -1549,6 +1549,36 @@ TEST_CASE("x-admin login: tokens and the chain's own tokens on a node with a cha
    CHECK(f.send("GET", "/config", "", {remote, asAlice}).status == HttpStatus::ok);
 }
 
+TEST_CASE("x-admin login: a token given to an appointed account lasts while it is appointed")
+{
+   DefaultTestChain chain;
+   Fixture          f(chain);
+   f.setPassword(password);
+   auto session = cookieOf(f.enroll());
+   REQUIRE(session.size() == 43);
+   auto alice   = chain.addAccount("alice");
+   auto appoint = [&](bool admin)
+   {
+      auto listing = std::format(R"({{"account":"alice","admin":{}}})", admin);
+      return f.send("POST", "/admin_accounts", listing).status;
+   };
+   REQUIRE(appoint(true) == HttpStatus::ok);
+   const HttpHeader asAlice{"Authorization",
+                            "Bearer " + chain.login(alice, SystemService::Accounts::service)};
+
+   auto givenToAlice      = f.token({remote, asAlice});
+   auto givenToTheSession = f.token({remote, asAlice, cookie(session)});
+   auto givenToTheNode    = f.token({asAlice});
+   CHECK(f.peers(givenToAlice));
+   CHECK(f.peers(givenToTheSession));
+   CHECK(f.peers(givenToTheNode));
+
+   REQUIRE(appoint(false) == HttpStatus::ok);
+   CHECK(!f.peers(givenToAlice));
+   CHECK(f.peers(givenToTheSession));
+   CHECK(f.peers(givenToTheNode));
+}
+
 TEST_CASE("x-admin: an appointed account's session by cookie acts only from the admin's own pages")
 {
    DefaultTestChain chain;

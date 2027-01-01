@@ -74,8 +74,10 @@ namespace LocalService::AdminLogin
    /// True if the request carries a live `Bearer padm.<token>` and may act
    /// on it: it is for a host of the node other than the admin host, and
    /// its Origin is the admin host's own origin. On the admin host a token
-   /// is nothing.
-   bool tokenAuthorizes(const psibase::HttpRequest& req);
+   /// is nothing. A token that was given to a chain account is live only
+   /// while `isNodeAdmin` says that the account is an admin of the node.
+   bool tokenAuthorizes(const psibase::HttpRequest&                        req,
+                        const std::function<bool(psibase::AccountNumber)>& isNodeAdmin);
 
    /// The admin session a request carries, if it is a live one
    struct Session
@@ -134,7 +136,12 @@ namespace LocalService::AdminLogin
    psibase::HttpReply refusal(psibase::HttpStatus status, std::string_view message);
 
    /// The routes under /admin-login/. `authorized` says whether the request
-   /// passes x-admin's admin check; it is asked only by the state route.
-   std::optional<psibase::HttpReply> serve(const psibase::HttpRequest&  req,
-                                           const std::function<bool()>& authorized);
+   /// passes x-admin's admin check; the state and the token routes ask it.
+   /// `signedInAccount` says which chain account the request is signed in
+   /// as, and nothing on the node's own connection: a token asked for with
+   /// no admin session is given to that account.
+   std::optional<psibase::HttpReply> serve(
+       const psibase::HttpRequest&                                   req,
+       const std::function<bool()>&                                  authorized,
+       const std::function<std::optional<psibase::AccountNumber>()>& signedInAccount);
 }  // namespace LocalService::AdminLogin
