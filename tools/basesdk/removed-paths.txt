@@ -174,7 +174,6 @@ packages/psibase_tests/src/MockCpuLimit.cpp
 #     packages/user/Ipfs/live/live.py (in its `billing` part alone, which switches billing
 #       on and compares what was charged with the file store's estimate: it measures
 #       billing, so it is left whole; the first part pays nobody)
-#     packages/local/XSignup/e2e/signup-via-invite.mjs
 #     packages/user/Supervisor/ui/e2e/client-host-chain.mjs
 #     packages/user/Home/ui/e2e/chain-tool.mjs (the fuel that Home's walks give: arrive.mjs,
 #       home.mjs and settings.mjs beside it)
@@ -209,6 +208,10 @@ packages/psibase_tests/src/MockCpuLimit.cpp
 #       network's token, and the package that made the account is not of this tree. (The
 #       ask is let fail and the boot goes on; only the fuel script beside it reads the
 #       answer.)
+#     packages/local/XSignup/e2e/signup-via-invite.mjs: the invite service (its page at
+#       `invite.<network>` and its action `giftInvite`), the network's token, asked of
+#       `genesis`, and an invite that carries fuel, which the walk reads from the sign-up
+#       service and expects on its first page
 #     tools/tokens-demo/fund.sh: it reads the network's token from the file that
 #       tools/tokens-demo/demo-chain.sh writes, and that script stops where `genesis`, which
 #       it asks for the token, is not an account of the chain
