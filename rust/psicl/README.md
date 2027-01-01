@@ -321,7 +321,14 @@ home has one: the process holds a lock on `~/.psicl/vault.process.lock`
 (0600) from its start as long as it lives, and one that is started while
 another holds it says so in one line and ends. Where nothing answers at
 the socket although a process holds the lock, that process has to be
-ended before a new one can serve.
+ended before a new one can serve. `psicl vault stop`, `vault lock` and
+`vault status` say it of such a home (nothing answers at the socket, the
+lock is held): what may hold the lock (a vault process that is starting
+or ending, one that runs without its socket, another program), to do it
+again in a moment, and where it says the same, to end the process that
+holds the file. `stop` and `lock` end with status 1 there, and `lock`
+does not say that the vault is locked; `reset` stops first, so it fails
+the same way and drops nothing.
 
 The process runs the module only if it is this psicl's. The module answers
 which vault it is (its export `form`: `psibase_vault::FORM`, written in that

@@ -1703,6 +1703,84 @@ fn started(home: &Home) -> Result<Start> {
     Ok(Start::Mine(held))
 }
 
+/// WHETHER THE HOME'S LOCK IS HELD, for a psicl that found nothing
+/// answering at the home's socket ([`VaultClient::found`],
+/// [`VaultClient::stop`]). It is asked there and nowhere else.
+///
+/// The lock is asked for as a start asks for it ([`started`]), WITHOUT
+/// WAITING, and given back at once. Not given because it is held: held.
+/// Given: not held. No such file: not held (a start makes it, and is
+/// given the lock). Any other failure: not held (a start goes on there by
+/// the look alone). THE FILE IS NEVER MADE HERE: a home that had no lock's
+/// file has none after this.
+/// (While this function has the lock, a vault process that starts is not given it, and ends.)
+fn lock_is_held(home: &Home) -> bool {
+    let lock = std::fs::OpenOptions::new()
+        .write(true)
+        .open(home.path(PROCESS_LOCK));
+    matches!(
+        lock.map(|file| file.try_lock()),
+        Ok(Err(std::fs::TryLockError::WouldBlock))
+    )
+}
+
+/// What a psicl finds that looks for its home's vault process and asks
+/// nothing of it ([`VaultClient::found`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Found {
+    /// The connect to the home's socket is taken: a process answers. The
+    /// home's lock is not looked at.
+    Answers,
+    /// Nothing answers there, and the home's lock is not held: psicl says
+    /// that no vault process runs.
+    Nothing,
+    /// Nothing answers there, AND THE HOME'S LOCK IS HELD
+    /// ([`lock_is_held`]). What holds it was not reached.
+    LockHeld,
+}
+
+/// The command that says the home's lock is held with nothing answering
+/// ([`lock_held_said`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeldAt {
+    /// `psicl vault stop` (and `vault reset`, which stops first).
+    Stop,
+    /// `psicl vault lock`.
+    Lock,
+    /// `psicl vault status`.
+    Status,
+}
+
+/// WHAT psicl SAYS WHERE NOTHING ANSWERS AT THE HOME'S SOCKET AND THE
+/// HOME'S LOCK IS HELD: ONE BODY in the three commands that find it, each
+/// with its own first words and its own last.
+///
+/// It says what psicl knows, and no more: the connect was not taken, and
+/// the lock was not given. WHAT HOLDS THE LOCK IS NOT KNOWN, so the
+/// sentence lists what it may be, names no process, and points at no
+/// number in a file of the home: the file it names is the lock's. `vault
+/// lock` adds what its not being done can mean: the person asked for a
+/// lock, and a vault process that was not reached may hold a key open.
+pub fn lock_held_said(at: HeldAt) -> String {
+    let (lead, more, again) = match at {
+        HeldAt::Stop => (
+            "nothing was told to stop: nothing answers",
+            "",
+            "Do this again",
+        ),
+        HeldAt::Lock => (
+            "nothing was told to lock: nothing answers",
+            " A vault process that holds it may still hold a key open.",
+            "Do this again",
+        ),
+        HeldAt::Status => ("no vault process answers", "", "Ask again"),
+    };
+    // ("of this psicl": a vault process of a psicl made before there was a lock asks for none, and serves.)
+    format!(
+        "{lead} at the home's socket, and the home's lock (`{PROCESS_LOCK}`) is held. Whatever holds it may be a vault process that is starting or ending, one that runs without its socket, or another program. While it is held no new vault process of this psicl can serve the home.{more} {again} in a moment; where it says the same, end the process that holds that file"
+    )
+}
+
 /// `psicl vault serve`: the vault process. Runs until it is told to stop.
 /// A vault nobody has asked anything for the idle time locks, and the
 /// process goes on waiting.
@@ -2060,13 +2138,18 @@ fn refusal_logged(why: &str) {
 
 pub use psibase::{to_sign, SignFor, ToSign};
 
-/// What came of telling the vault process to stop. Four things, kept
+/// What came of telling the vault process to stop. Five things, kept
 /// apart: a process that runs on is never said to have ended, and one that
 /// may run on is never said to be gone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Stopped {
-    /// Nothing answers at the home's socket.
+    /// Nothing answers at the home's socket, and the home's lock is not
+    /// held.
     NoProcess,
+    /// Nothing answers at the home's socket, AND THE HOME'S LOCK IS HELD
+    /// ([`lock_is_held`]): nothing was told to stop, and what holds the
+    /// lock was not reached.
+    LockHeld,
     /// The process took the stop and answered it with no refusal: it ends
     /// after that answer (`serve`), and its keys are locked.
     Ended,
@@ -2089,6 +2172,9 @@ impl Stopped {
     pub fn said(&self, pid: Option<u32>) -> std::result::Result<&'static str, String> {
         match self {
             Stopped::NoProcess => Ok("no vault process runs"),
+            // (No process number here, whatever `pid` is: the home's `vault.pid` says nothing of what
+            // holds the lock.)
+            Stopped::LockHeld => Err(lock_held_said(HeldAt::Stop)),
             Stopped::Ended => Ok("the vault process ended: its keys are locked"),
             // WHAT IT DID. A turning away psicl knows whole is said as that, in psicl's words for its cause
             // and with what ends such a process ([`Known::turned`], [`Known::ends`]): `serve` turns a peer
@@ -2715,6 +2801,7 @@ impl VaultClient {
     pub fn stop(&self) -> Stopped {
         match UnixStream::connect(socket_path(&self.home)) {
             Ok(mut stream) => told_to_stop(&mut stream),
+            Err(_) if lock_is_held(&self.home) => Stopped::LockHeld,
             Err(_) => Stopped::NoProcess,
         }
     }
@@ -2727,8 +2814,15 @@ impl VaultClient {
             .parse()
             .ok()
     }
-    pub fn is_running(&self) -> bool {
-        UnixStream::connect(socket_path(&self.home)).is_ok()
+    /// What is found of the home's vault process, with nothing asked of
+    /// it. The home's lock is looked at only where the connect is not
+    /// taken.
+    pub fn found(&self) -> Found {
+        match UnixStream::connect(socket_path(&self.home)) {
+            Ok(_) => Found::Answers,
+            Err(_) if lock_is_held(&self.home) => Found::LockHeld,
+            Err(_) => Found::Nothing,
+        }
     }
 
     /// A transaction with this key's claim, as it is signed for `sign_for`
@@ -6739,6 +6833,104 @@ pub(crate) mod tests {
         );
     }
 
+    /// What a psicl finds in this home with nothing asked, and what its
+    /// stop comes to.
+    fn looked(home: &Starting) -> (super::Found, super::Stopped) {
+        let vault = super::VaultClient::new(&home.0);
+        (vault.found(), vault.stop())
+    }
+
+    /// WHERE NOTHING ANSWERS AT THE HOME'S SOCKET, WHAT psicl FINDS AND
+    /// WHAT ITS STOP COMES TO FOLLOW THE HOME'S LOCK. Three homes, a plain
+    /// file at each socket's path:
+    ///
+    /// - the lock held by another (this test holds it): the lock is held,
+    ///   and nothing was told to stop;
+    /// - the lock's file there and nobody holding it, as a vault process
+    ///   that ended leaves it: no process;
+    /// - a folder at the lock's name, so that the lock cannot be asked
+    ///   for: no process, as a start goes on there.
+    ///
+    /// FAULTS CAUGHT: the look left out (a home whose lock is held is said
+    /// to have no process); the file's presence taken for the lock (a home
+    /// whose vault process ended is said to be held).
+    #[test]
+    fn what_psicl_finds_where_nothing_answers_follows_the_homes_lock() {
+        use super::{Found, Stopped};
+        let held = Starting::made("look-held");
+        let _another = held.held_by_another();
+        let free = Starting::made("look-free");
+        drop(free.held_by_another());
+        let not_to_be_had = Starting::made("look-none");
+        std::fs::create_dir(not_to_be_had.0.path("vault.process.lock")).unwrap();
+        for home in [&held, &free, &not_to_be_had] {
+            home.leave_at_the_socket();
+        }
+        assert_eq!(
+            [looked(&held), looked(&free), looked(&not_to_be_had)],
+            [
+                (Found::LockHeld, Stopped::LockHeld),
+                (Found::Nothing, Stopped::NoProcess),
+                (Found::Nothing, Stopped::NoProcess),
+            ]
+        );
+    }
+
+    /// THE LOOK AT THE HOME'S LOCK MAKES NO FILE: in a home that has no
+    /// lock's file (no vault process ever started there) there is none
+    /// after it.
+    /// FAULT CAUGHT: the lock's file made by the look.
+    #[test]
+    fn the_look_at_the_homes_lock_makes_no_file() {
+        use super::{Found, Stopped};
+        let bare = Starting::made("look-bare");
+        assert_eq!(
+            (looked(&bare), bare.0.path("vault.process.lock").exists()),
+            ((Found::Nothing, Stopped::NoProcess), false)
+        );
+    }
+
+    /// AND A LOCK THE LOOK WAS GIVEN IT GIVES BACK: a start that comes
+    /// after it, in this same process, is given the lock.
+    /// FAULT CAUGHT: the lock kept by the look (no vault process of the
+    /// home starts as long as the psicl that looked lives).
+    #[test]
+    fn the_look_at_the_homes_lock_gives_the_lock_back() {
+        use super::{Found, Stopped};
+        let free = Starting::made("look-back");
+        drop(free.held_by_another());
+        assert_eq!(
+            (looked(&free), free.started().0),
+            (
+                (Found::Nothing, Stopped::NoProcess),
+                "this one, with the home's lock"
+            )
+        );
+    }
+
+    /// AND WHERE A PROCESS ANSWERS, THE HOME'S LOCK IS NOT LOOKED AT. This
+    /// test holds the lock, as a vault process that lives does, and
+    /// answers at the socket: what answers is what psicl finds, and the
+    /// stop is told to it.
+    /// FAULT CAUGHT: the lock asked whether or not the connect was taken
+    /// (a home whose vault process answers is said to be held, and the
+    /// process is told nothing).
+    #[test]
+    fn where_a_vault_process_answers_the_homes_lock_is_not_looked_at() {
+        use super::{Found, Stopped};
+        let home = Starting::made("look-answers");
+        let _held = home.held_by_another();
+        let listener = std::os::unix::net::UnixListener::bind(super::socket_path(&home.0)).unwrap();
+        // (Two connections: the look's, which asks nothing, and the stop's.)
+        std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                ends(&mut stream);
+            }
+        });
+        assert_eq!(looked(&home), (Found::Answers, Stopped::Ended));
+    }
+
     /// `reset` REMOVES NOTHING WHERE THE PROCESS DID NOT END: a process
     /// that runs on still answers under the password the reset would drop.
     /// FAULTS CAUGHT: the lock's file removed whatever the stop came to;
@@ -6781,13 +6973,18 @@ pub(crate) mod tests {
     ///   answered a refusal before psicl could send it the stop, and the
     ///   same way on.
     ///
-    /// FAULTS CAUGHT: a process that refused said to hold locked keys; the
-    /// cause of another program file said of every refusal, whatever the
-    /// process wrote; no way on said of a refusal psicl does not know; a
-    /// process that read nothing said to have refused the stop; a process
-    /// that was not written the stop said to have refused it; the psicl
-    /// that started it named as a way on where the reason is not which
-    /// file this psicl is.
+    /// And of a home whose lock is held with nothing answering: a failure,
+    /// in the words psicl has for that ([`super::lock_held_said`]), with no
+    /// process number whatever the home's `vault.pid` holds.
+    ///
+    /// FAULTS CAUGHT: a home whose lock is held with nothing answering said
+    /// to have no vault process; a process that refused said to hold
+    /// locked keys; the cause of another program file said of every
+    /// refusal, whatever the process wrote; no way on said of a refusal
+    /// psicl does not know; a process that read nothing said to have
+    /// refused the stop; a process that was not written the stop said to
+    /// have refused it; the psicl that started it named as a way on where
+    /// the reason is not which file this psicl is.
     #[test]
     fn what_vault_stop_says_of_each_outcome() {
         use super::Stopped;
@@ -6798,6 +6995,7 @@ pub(crate) mod tests {
         assert_eq!(
             [
                 Stopped::NoProcess.said(Some(7)),
+                Stopped::LockHeld.said(Some(7)),
                 Stopped::Ended.said(Some(7)),
                 refused(TURNED_AWAY, true, Some(7)),
                 refused(TURNED_AWAY, false, Some(7)),
@@ -6814,6 +7012,7 @@ pub(crate) mod tests {
             ],
             [
                 Ok("no vault process runs"),
+                Err("nothing was told to stop: nothing answers at the home's socket, and the home's lock (`vault.process.lock`) is held. Whatever holds it may be a vault process that is starting or ending, one that runs without its socket, or another program. While it is held no new vault process of this psicl can serve the home. Do this again in a moment; where it says the same, end the process that holds that file".to_string()),
                 Ok("the vault process ended: its keys are locked"),
                 Err("the vault process did not end: it still runs (the process 7), and its keys are as they were. It turned this psicl away before it read the stop: a vault process answers only the psicl program file that started it, and this psicl is another file (another build, or a psicl that an update put into another folder). End it with the psicl that started it (that file's `psicl vault stop`), or end the process 7 directly. The keys' files stay".to_string()),
                 Err("the vault process did not end: it still runs (the process 7), and its keys are as they were. It turned this psicl away before it read the stop: a vault process answers only the psicl program file that started it, and this psicl is another file (another build, or a psicl that an update put into another folder). End it with the psicl that started it (that file's `psicl vault stop`), or end the process 7 directly. The keys' files stay".to_string()),
