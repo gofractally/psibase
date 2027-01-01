@@ -92,6 +92,35 @@ impl Side {
         approve: bool,
         details: bool,
     ) -> Result<Side> {
+        let mut driver = Side::session(setup, place, approve, details).await?;
+        let bridge = reflect::Plugin::start(&mut driver, BRIDGE)?;
+        Ok(Side {
+            place: place.clone(),
+            driver,
+            bridge,
+        })
+    }
+
+    /// THE SESSION AT `place` AS A SIDE BEGINS WITH IT, before the bridge's
+    /// plugin is asked for: its driver ([`Side::driver`]), reached as
+    /// [`Side::args`] says, at a terminal nobody sits at (`approve`,
+    /// `details`: as [`Side::open_saying`] has them). (The node is asked
+    /// which network it is only where the session's file does not say.)
+    ///
+    /// IT BEGINS WITH THE TOKEN ITS SESSION'S FILE SAYS, AND NOTHING IS
+    /// SIGNED FOR IT HERE, whichever session it is. Where its node no
+    /// longer takes that token, the driver signs in again by the road
+    /// every session has, at the request the node refuses for the sign-in
+    /// (`driver/renewal.rs`; the first a side makes is the one for the
+    /// bridge's plugin), and the token is kept in the session's own file.
+    /// A session whose file says no token makes its requests with none,
+    /// and no sign-in is made for it: `psicl login` is what signs in.
+    pub(crate) async fn session(
+        setup: &Setup,
+        place: &Place,
+        approve: bool,
+        details: bool,
+    ) -> Result<Driver> {
         let args = Side::args(setup, place)?;
         let node = args.node()?;
         let chain = match &place.session.chain {
@@ -101,12 +130,7 @@ impl Side {
         let mut driver = Side::driver(setup, place, args, node, &chain)?;
         driver.terminal(0).unattended = Some(Unattended { approve });
         driver.terminal(0).quiet = !details;
-        let bridge = reflect::Plugin::start(&mut driver, BRIDGE)?;
-        Ok(Side {
-            place: place.clone(),
-            driver,
-            bridge,
-        })
+        Ok(driver)
     }
 
     /// THE DRIVER OF THE SESSION AT `place`, as it is before anything is
@@ -284,62 +308,6 @@ impl Unlock {
         self.prompt
             && rpassword::prompt_password(format!("The passphrase of the key `{key}`: "))
                 .is_ok_and(|passphrase| vault.unlock(key, &passphrase).is_ok())
-    }
-}
-
-/// A session beside the home's own, signed in again with its key (which
-/// is unlocked): the token the node gave days ago may have ended, and
-/// nobody is to be told to sign in again for what the vault can do. The
-/// new token is kept with the session. The home's own session is left as
-/// it is (its terminals watch it). Where it cannot be done, the session
-/// as it was.
-async fn renewed(setup: &Setup, place: &Place) -> Place {
-    let (false, Some(key), Some(chain), Ok(user)) = (
-        place.home,
-        place.session.key.clone(),
-        place.session.chain.clone(),
-        psibase::AccountNumber::from_exact(place.user()),
-    ) else {
-        return place.clone();
-    };
-    let args = NodeArgs {
-        api: place.session.api.clone().unwrap_or_default(),
-        proxy: place.session.proxy.clone(),
-        ca: place.session.ca.clone(),
-        local: setup.local,
-        token: crate::node::Held::default(),
-    };
-    let Ok(node) = args.node() else {
-        return place.clone();
-    };
-    let vault = crate::vaultd::VaultClient::new(&setup.home);
-    let mut broker = psibase_broker::broker::Broker::new(place.user(), &chain);
-    let token = node
-        .login(user, |transaction, sign_for, stored| {
-            let signing = vault.prepare(&key, transaction, sign_for, stored)?;
-            let call = broker
-                .sign_in(signing.signed_hash.to_vec())
-                .map_err(|why| anyhow!("{why}"))?;
-            Ok(crate::vaultd::VaultClient::assemble(
-                signing.packed,
-                vault.sign_digest(&key, &call.digest)?,
-            ))
-        })
-        .await;
-    match token {
-        Ok(token) => {
-            let mut place = place.clone();
-            place.session.token = Some(token);
-            let _ = networks::save_side(&setup.home, &place.address, &place.session);
-            place
-        }
-        Err(error) => {
-            crate::dev_log(&format!(
-                "{}: not signed in again: {error:#}",
-                place.address
-            ));
-            place.clone()
-        }
     }
 }
 
@@ -601,7 +569,6 @@ pub async fn finish(
         return finished;
     }
     said(&format!("Delivering on {network}…"));
-    let there = renewed(setup, &there).await;
     // (There: nothing that crosses apps is approved.)
     let mut there = match Side::open(setup, &there, false).await {
         Ok(side) => side,
@@ -882,9 +849,9 @@ pub async fn send(setup: &Setup, args: SendArgs) -> Ended {
 }
 
 /// A send, with the side it leaves from kept in `leaves_from` from the
-/// moment it is opened. (Where the session beside the home's own is
-/// opened anew, the side before it is let go: only `meet` was called
-/// under it.)
+/// moment it is opened. THAT SIDE IS OPENED ONCE, whichever session it
+/// is: one beside the home's own begins with the token its file says, as
+/// the home's own does ([`Side::session`]).
 async fn sending(setup: &Setup, args: SendArgs, leaves_from: &mut Option<Side>) -> Result<bool> {
     let (name, network) = receiver(&args.to)?;
     let from = source(
@@ -951,10 +918,6 @@ async fn sending(setup: &Setup, args: SendArgs, leaves_from: &mut Option<Side>) 
     let key = from.session.key.clone().unwrap_or_default();
     if !Unlock::own(&setup.home, &key).open(&setup.home, &key) {
         bail!("the key `{key}` stayed locked. Nothing was sent.");
-    }
-    if !from.home {
-        // (A session beside the home's own: its token is renewed, and the plugins there start with it.)
-        *here = Side::open_saying(setup, &renewed(setup, &from).await, true, args.details).await?;
     }
     let to = format!("{name}@{network}");
     let request = json!({ "token": token, "amount": amount, "to": to, "days": args.days.unwrap_or(7), "from": { "trustee": "", "kind": 0, "tag": 0 } });

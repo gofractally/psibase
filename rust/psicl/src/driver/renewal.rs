@@ -1786,7 +1786,9 @@ impl Driver {
     /// its own, as the file itself is: this thread runs the driver's
     /// runtime, and may not wait in it. With it, whether that answer is
     /// THE NODE'S WORD ON THE KEY ([`KeyTrial::Answered`]): a token, or its
-    /// refusal. A sign-in that could not be made is no word of the node's.
+    /// refusal. A sign-in that could not be made is no word of the node's;
+    /// why it could not is for whoever develops, as where a driver's loop
+    /// reads that answer ([`Driver::renewed`]).
     fn file_told(
         &mut self,
         mut told: tokio::sync::mpsc::UnboundedReceiver<Msg>,
@@ -1799,6 +1801,13 @@ impl Driver {
             }
             // Not made: nothing is kept, and the next refused request
             // tries again.
+            Ok(Some(Msg::Renewed(_, Renewed::NotMade(why)))) => {
+                crate::dev_log(&format!(
+                    "{}: the sign-in the network no longer takes was not renewed: {why}",
+                    self.user
+                ));
+                (ended_with(SIGN_IN_NOT_TAKEN), KeyTrial::Due)
+            }
             _ => (ended_with(SIGN_IN_NOT_TAKEN), KeyTrial::Due),
         }
     }
@@ -7127,28 +7136,21 @@ mod tests {
     }
 
     /// THE DRIVER OF ALICE'S SESSION AT `place` OF THE HOME, MADE AS A
-    /// SEND'S SIDE IS ([`crate::across::Side::args`],
-    /// [`crate::across::Side::driver`]), from what that place's file says:
-    /// its node's client, its holder with the file's token, and, for a
-    /// place beside the home's own, that it is one. With shop's plugin;
-    /// alice's key `alice` is in a vault of the test's own, open. THE NODE
-    /// LISTENS AT THE UNIX SOCKET IN THE HOME ([`such_a_node`]): it takes
-    /// the tokens it gives at a sign-in, and no other.
+    /// SEND'S SIDE IS ([`crate::across::Side::session`]), from what that
+    /// place's file says: its node's client, its holder with the file's
+    /// token, and, for a place beside the home's own, that it is one.
+    /// With shop's plugin; alice's key `alice` is in a vault of the test's
+    /// own, open. THE NODE LISTENS AT THE UNIX SOCKET IN THE HOME
+    /// ([`such_a_node`]): it takes the tokens it gives at a sign-in, and
+    /// no other.
     async fn a_session_made_as_a_side(
         home: &OwnHome,
         place: &crate::networks::Place,
         sign_in: SignIn,
     ) -> (Driver, Fake, Played) {
-        let setup = crate::across::Setup {
-            home: Home(home.0.clone()),
-            dev: HashMap::new(),
-            local: false,
-            own: None,
-        };
-        let args = crate::across::Side::args(&setup, place).unwrap();
-        let node = args.node().unwrap();
-        let chain = place.session.chain.clone().unwrap();
-        let mut driver = crate::across::Side::driver(&setup, place, args, node, &chain).unwrap();
+        let mut driver = crate::across::Side::session(&a_runs_setup(home), place, false, false)
+            .await
+            .unwrap();
         let plugin = Fake::default();
         assert!(driver.broker.add_plugin("shop", Box::new(plugin.clone())));
         driver.settle();
@@ -7173,6 +7175,33 @@ mod tests {
         name: &str,
         sign_in: SignIn,
     ) -> (Driver, Fake, OwnHome, Played, (InAFile, InAFile)) {
+        let (home, place, said) = the_homes_session_and_one_beside(name, Some(OLD));
+        let (driver, plugin, played) = a_session_made_as_a_side(&home, &place, sign_in).await;
+        (driver, plugin, home, played, said)
+    }
+
+    /// What a run of its own makes its sides with
+    /// ([`crate::across::Setup`]): the home, and no holder of a living
+    /// session's.
+    fn a_runs_setup(home: &OwnHome) -> crate::across::Setup {
+        crate::across::Setup {
+            home: Home(home.0.clone()),
+            dev: HashMap::new(),
+            local: false,
+            own: None,
+        }
+    }
+
+    /// A HOME WITH ALICE'S OWN SESSION AND ONE BESIDE IT, as
+    /// [`a_session_beside_the_homes`] says the two files: the home's own,
+    /// by the sign-in 4, with a token of its own; the file beside it for
+    /// the test's node, by the sign-in 2, WITH `token` (none: the file
+    /// says no token). With it: that place, as the home says it now, and
+    /// what the two files say, the home's own first.
+    fn the_homes_session_and_one_beside(
+        name: &str,
+        token: Option<&str>,
+    ) -> (OwnHome, crate::networks::Place, (InAFile, InAFile)) {
         let (home, proxy) = a_short_home(name);
         let dir = Home(home.0.clone());
         let homes = alices(
@@ -7183,18 +7212,12 @@ mod tests {
             "the-homes-own",
         );
         homes.save(&dir).unwrap();
-        let beside = alices("http://psibase.localhost/", Some(proxy), "c0ffee", 2, OLD);
+        let mut beside = alices("http://psibase.localhost/", Some(proxy), "c0ffee", 2, OLD);
+        beside.token = token.map(str::to_string);
         crate::networks::save_side(&dir, AT_THE_SOCKET, &beside).unwrap();
         let place =
             crate::networks::on(&dir, AT_THE_SOCKET).expect("a session beside the home's own");
-        let (driver, plugin, played) = a_session_made_as_a_side(&home, &place, sign_in).await;
-        (
-            driver,
-            plugin,
-            home,
-            played,
-            (said_by(&homes), said_by(&beside)),
-        )
+        (home, place, (said_by(&homes), said_by(&beside)))
     }
 
     /// A RENEWAL OF A SESSION BESIDE THE HOME'S OWN IS WRITTEN TO THAT
@@ -7368,6 +7391,318 @@ mod tests {
                 Some("alices-renewed-1".to_string()),
                 homes,
                 Some(said_by(&later))
+            )
+        );
+    }
+
+    // ---------------------------------------------------------------
+    // A session beside the home's own begins with the token its file
+    // says ([`crate::across::Side::session`])
+
+    /// THE HOME'S VAULT PROCESS, PLAYED AS ONE THAT ANSWERS NOTHING: a
+    /// listener at the socket the vault of a home is asked at
+    /// (`vault.sock` in the home: `vaultd.rs`), on a thread of its own,
+    /// which counts each ask that reaches it and ends it unanswered.
+    /// Whatever asks the home's vault with the client a driver is made
+    /// with ([`VaultClient::new`]) reaches it: a signature among it. (An
+    /// ask is counted before it is ended, so one that came back to its
+    /// asker was counted.)
+    struct AVaultThatCounts {
+        asked: std::sync::Arc<AtomicUsize>,
+        over: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        at: std::path::PathBuf,
+        listens: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl AVaultThatCounts {
+        fn in_the_home(home: &OwnHome) -> AVaultThatCounts {
+            let at = home.0.join("vault.sock");
+            let listener = std::os::unix::net::UnixListener::bind(&at).unwrap();
+            let asked = std::sync::Arc::new(AtomicUsize::new(0));
+            let over = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let (counts, ends) = (asked.clone(), over.clone());
+            let listens = std::thread::spawn(move || {
+                for ask in listener.incoming() {
+                    if ends.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    counts.fetch_add(1, Ordering::SeqCst);
+                    drop(ask);
+                }
+            });
+            AVaultThatCounts {
+                asked,
+                over,
+                at,
+                listens: Some(listens),
+            }
+        }
+
+        /// How many asks reached the home's vault so far.
+        fn asked(&self) -> usize {
+            self.asked.load(Ordering::SeqCst)
+        }
+    }
+
+    impl Drop for AVaultThatCounts {
+        /// The listener's thread ends with the test: it is told, and woken
+        /// by one connection more, which it does not count.
+        fn drop(&mut self) {
+            self.over.store(true, Ordering::SeqCst);
+            let _ = std::os::unix::net::UnixStream::connect(&self.at);
+            if let Some(listens) = self.listens.take() {
+                let _ = listens.join();
+            }
+        }
+    }
+
+    /// ALICE'S KEY `alice` IN A VAULT OF THE TEST'S OWN on the home, open:
+    /// what a side's driver of these tests signs with, once the test has
+    /// given it this vault ([`a_side_at`]). It is asked in the test's own
+    /// thread, and never at the home's vault socket.
+    fn alices_vault(home: &OwnHome) -> VaultClient {
+        let vault = VaultClient::of_a_test(&Home(home.0.clone()));
+        vault.generate("alice", "a passphrase").unwrap();
+        vault.lock_now().unwrap();
+        vault.unlock_vault("a test's own password").unwrap();
+        vault.unlock("alice", "a passphrase").unwrap();
+        assert!(vault.is_unlocked("alice"));
+        vault
+    }
+
+    /// THE NODE AT THE UNIX SOCKET IN THE HOME, ON A THREAD OF ITS OWN
+    /// (as [`a_node_apart`], binding no port): it is there before a side
+    /// is made, and it answers while a driver's own thread waits (for an
+    /// app's file, and for the sign-in such a file comes to). A signer is
+    /// given the record of alice's key in `vault`. Otherwise
+    /// [`such_a_node`].
+    fn the_node_in(
+        home: &OwnHome,
+        vault: &VaultClient,
+        sign_in: SignIn,
+        takes: &Takes,
+    ) -> (Played, Apart) {
+        let key = vault.public_key("alice").unwrap();
+        let record = crate::checker::tests::record_holding(&key, "code A");
+        let (at, takes) = (home.0.join("node"), takes.clone());
+        let (made, comes) = std::sync::mpsc::channel();
+        let (apart, ended) = tokio::sync::oneshot::channel::<()>();
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async move {
+                let (_a_client_of_its_own, played) =
+                    such_a_node(Some(at.as_path()), record, sign_in, takes).await;
+                let _ = made.send(played);
+                let _ = ended.await;
+            })
+        });
+        (comes.recv().unwrap(), apart)
+    }
+
+    /// THE DRIVER OF ALICE'S SESSION AT `place`, MADE AS A SIDE IS
+    /// ([`crate::across::Side::session`]), from what that place's file
+    /// says when it is made. With shop's plugin; and FROM THEN ON with
+    /// `vault` as its vault ([`alices_vault`]): whatever is signed while
+    /// the side is made is asked of the home's vault.
+    async fn a_side_at(
+        home: &OwnHome,
+        place: &crate::networks::Place,
+        vault: &VaultClient,
+    ) -> (Driver, Fake) {
+        let mut driver = crate::across::Side::session(&a_runs_setup(home), place, false, false)
+            .await
+            .unwrap();
+        let plugin = Fake::default();
+        assert!(driver.broker.add_plugin("shop", Box::new(plugin.clone())));
+        driver.settle();
+        driver.vault = vault.clone();
+        (driver, plugin)
+    }
+
+    /// Every request line the node got, in the order they came.
+    fn asked_of(played: &Played) -> Vec<String> {
+        played.lines.lock().unwrap().clone()
+    }
+
+    /// A SIDE WHOSE KEPT TOKEN THE NODE TAKES SIGNS NOTHING. The file
+    /// beside the home's own says alice's session there, with a token the
+    /// node takes. The side is made and shop's plugin reads: answered at
+    /// once. THE NODE WAS ASKED FOR THAT READ AND NOTHING ELSE (how shop
+    /// takes a query, [`DOOR_LINE`], and the read), AND NOTHING REACHED
+    /// THE HOME'S VAULT ([`AVaultThatCounts`]; an ask of the test's own,
+    /// made after, does). The side holds the token it began
+    /// with, and both files say what they said. THE FAULTS: a sign-in
+    /// made for a side before it is opened, whatever its token (the node
+    /// is asked for the head and the account's record, and the vault to
+    /// sign); a side begun with no token (its read is told
+    /// `not-signed-in`).
+    #[tokio::test]
+    async fn a_side_whose_kept_token_the_node_takes_signs_nothing() {
+        let (home, place, said) = the_homes_session_and_one_beside("side-taken", Some(OLD));
+        let counts = AVaultThatCounts::in_the_home(&home);
+        let vault = alices_vault(&home);
+        let (played, _apart) = the_node_in(&home, &vault, SignIn::Gives, &Takes::of(&[OLD]));
+        let (mut driver, plugin) = a_side_at(&home, &place, &vault).await;
+        reads(&mut driver, &plugin, 1, "query");
+        let answer = answered_within(&mut driver, &plugin, 1, &played.lines, (0, 1)).await;
+        let signed = counts.asked();
+        let _ = VaultClient::new(&Home(home.0.clone())).is_unlocked("alice");
+        assert_eq!(
+            (
+                answer,
+                asked_of(&played),
+                (signed, counts.asked()),
+                driver.node.token.get(),
+                the_homes_file(&home),
+                the_file_beside(&home, AT_THE_SOCKET)
+            ),
+            (
+                Ok(psio::to_pssz(&ANSWER.to_vec())),
+                vec![DOOR_LINE.to_string(), READ_LINE.to_string()],
+                (0, 1),
+                Some(OLD.to_string()),
+                said.0,
+                Some(said.1)
+            )
+        );
+    }
+
+    /// A SIDE WHOSE KEPT TOKEN THE NODE REFUSES SIGNS IN ONCE, AND THE
+    /// NEXT SIDE SIGNS NOTHING. The file beside the home's own says
+    /// alice's session there, with a token the node no longer takes. The
+    /// side is made and shop's plugin reads: the read is refused, the
+    /// side's driver signs in ONCE (one asking for the account's record,
+    /// and nothing of the sign-in carries a token), and the read, sent
+    /// once more, is answered. THAT NETWORK'S FILE HOLDS THE NEW TOKEN,
+    /// under the sign-in it named. THE NEXT SIDE, made from what that file
+    /// says then, reads and is answered at once: nothing is signed for
+    /// it. Three reads in all: with the kept token, and twice with the
+    /// given one. The home's own file says what it said. THE FAULTS: the
+    /// token not written (the next side begins with the old one and signs
+    /// again); a sign-in made for a side before it is opened (the
+    /// account's record is asked for more than once); a side begun with
+    /// no token (its read is told `not-signed-in`).
+    #[tokio::test]
+    async fn a_side_whose_kept_token_the_node_refuses_signs_in_once_and_the_next_side_signs_nothing(
+    ) {
+        let (home, place, said) = the_homes_session_and_one_beside("side-refused", Some(OLD));
+        let vault = alices_vault(&home);
+        let (played, _apart) = the_node_in(&home, &vault, SignIn::Gives, &Takes::of(&[GIVEN]));
+        let (mut driver, plugin) = a_side_at(&home, &place, &vault).await;
+        reads(&mut driver, &plugin, 1, "query");
+        let first = answered_within(&mut driver, &plugin, 1, &played.lines, (1, 2)).await;
+        let kept = the_file_beside(&home, AT_THE_SOCKET);
+        let next = crate::networks::on(&Home(home.0.clone()), AT_THE_SOCKET)
+            .expect("the session beside the home's own");
+        let (mut second, its_plugin) = a_side_at(&home, &next, &vault).await;
+        reads(&mut second, &its_plugin, 1, "query");
+        let then = answered_within(&mut second, &its_plugin, 1, &played.lines, (1, 3)).await;
+        let answered = Ok(psio::to_pssz(&ANSWER.to_vec()));
+        assert_eq!(
+            (
+                first,
+                kept,
+                then,
+                sign_ins(&played),
+                what_sign_ins_asked(&played),
+                the_tokens_reads_went_with(&played),
+                the_homes_file(&home)
+            ),
+            (
+                answered.clone(),
+                Some((said.1 .0, Some(FIRST_GIVEN.to_string()))),
+                answered,
+                1,
+                (1, vec![]),
+                went_with(&[OLD, FIRST_GIVEN, FIRST_GIVEN]),
+                said.0
+            )
+        );
+    }
+
+    /// THE SAME WHERE THE REFUSED REQUEST IS THE FIRST A SIDE MAKES: THE
+    /// ONE FOR THE BRIDGE'S PLUGIN. The node refuses that file for the
+    /// kept token. The side's driver signs in ONCE and asks for the file
+    /// once more, with the token it was given (the node of these tests
+    /// has no such file: its 404 is what the asker is told, and that is
+    /// not the sign-in's). The side holds the new token and that
+    /// network's file has it, under the sign-in it named; the home's own
+    /// file says what it said. THE FAULTS: the token not written; a side
+    /// begun with no token (the file is asked for once, and nothing is
+    /// signed).
+    #[tokio::test]
+    async fn a_side_whose_plugin_file_is_refused_for_the_kept_token_signs_in_once_and_asks_once_more(
+    ) {
+        let (home, place, said) = the_homes_session_and_one_beside("side-file", Some(OLD));
+        let vault = alices_vault(&home);
+        let takes = Takes::of(&[GIVEN]);
+        takes.the_next_plugin_files_go(&[Then::Refused]);
+        let (played, _apart) = the_node_in(&home, &vault, SignIn::Gives, &takes);
+        let (mut driver, _plugin) = a_side_at(&home, &place, &vault).await;
+        let why = match driver.plugin(crate::across::BRIDGE) {
+            Ok(_) => "it was fetched".to_string(),
+            Err(error) => format!("{error:#}"),
+        };
+        let renewed = Some(FIRST_GIVEN.to_string());
+        assert_eq!(
+            (
+                why.as_str(),
+                the_tokens_files_were_asked_with(&played),
+                sign_ins(&played),
+                driver.node.token.get(),
+                the_file_beside(&home, AT_THE_SOCKET),
+                the_homes_file(&home)
+            ),
+            (
+                "bridge has no client plugin: bridge/client/client-plugin.wasm: 404 Not Found",
+                went_with(&[OLD, FIRST_GIVEN]),
+                1,
+                renewed.clone(),
+                Some((said.1 .0, renewed)),
+                said.0
+            )
+        );
+    }
+
+    /// A SESSION WHOSE FILE SAYS NO TOKEN IS SIGNED FOR BY NOTHING. The
+    /// file beside the home's own says alice, her key and the sign-in 2,
+    /// AND NO TOKEN (no command of psicl's writes such a file). The side
+    /// is made and shop's plugin reads: the read goes with no token, the
+    /// node answers 401, and the plugin is told that the network no
+    /// longer takes the sign-in. NOTHING WAS SIGNED: the node was asked
+    /// for that read alone (how shop takes a query, and the read),
+    /// nothing reached the home's vault, the side holds no token, and the
+    /// file says what it said. THE FAULT: a sign-in
+    /// made for a side before it is opened (it signs for a file with no
+    /// token too).
+    #[tokio::test]
+    async fn a_side_whose_file_says_no_token_is_signed_for_by_nothing() {
+        let (home, place, said) = the_homes_session_and_one_beside("side-no-token", None);
+        let counts = AVaultThatCounts::in_the_home(&home);
+        let vault = alices_vault(&home);
+        let (played, _apart) = the_node_in(&home, &vault, SignIn::Gives, &Takes::of(&[GIVEN]));
+        let (mut driver, plugin) = a_side_at(&home, &place, &vault).await;
+        reads(&mut driver, &plugin, 1, "query");
+        let told = answered_within(&mut driver, &plugin, 1, &played.lines, (0, 1)).await;
+        assert_eq!(
+            (
+                told,
+                asked_of(&played),
+                the_tokens_reads_went_with(&played),
+                counts.asked(),
+                driver.node.token.get(),
+                the_file_beside(&home, AT_THE_SOCKET)
+            ),
+            (
+                Err(NOT_TAKEN.to_string()),
+                vec![DOOR_LINE.to_string(), READ_LINE.to_string()],
+                vec![None],
+                0,
+                None,
+                Some(said.1)
             )
         );
     }
