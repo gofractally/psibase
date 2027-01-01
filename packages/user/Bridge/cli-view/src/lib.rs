@@ -189,6 +189,11 @@ struct Ui {
     loaded: bool,
     sent: Vec<api::Progress>,
     waiting: Vec<api::Waiting>,
+    /// Whether more transfers follow those held here: each of the two
+    /// lists is the first [`PAGE`] of its transfers, and the plugin's
+    /// answer says whether that is all of them. The menu's counts say so.
+    more_sent: bool,
+    more_waiting: bool,
     /// A transfer opened by its link with nobody signed in: shown, not kept.
     shown: Option<api::Waiting>,
     deposits: Vec<api::Deposit>,
@@ -653,9 +658,12 @@ fn redraw() {
                         (_, 1, false) => format!("1 {one}"),
                         (_, n, false) => format!("{n} {many}"),
                     };
-                    let given = match (ui.loaded, ui.waiting.len()) {
-                        (false, _) | (_, 0) => String::new(),
-                        (_, n) => format!("{n} you were given"),
+                    // (The transfers sent and given are the first of each list, as many as one read brings: where
+                    // more follow, their counts say "or more" too, and never a number that is only the page's size.)
+                    let given = match (ui.loaded, ui.waiting.len(), ui.more_waiting) {
+                        (false, _, _) | (_, 0, _) => String::new(),
+                        (_, n, true) => format!("{n} or more you were given"),
+                        (_, n, false) => format!("{n} you were given"),
                     };
                     // A ROW OF THE MENU IS LAID OUT BY THE SCREEN'S WIDTH: its key and its name, then what is said
                     // of its list. What does not fit after the name stands on a line of its own under it, and a
@@ -675,7 +683,7 @@ fn redraw() {
                     };
                     row("w", "Received, not yet in your balance", [count(ui.deposits.len(), ui.more_deposits.is_some(), "to take", "to take"), given]);
                     row("s", "Send to another network", Default::default());
-                    row("o", "On its way", [count(ui.sent.len(), false, "transfer you sent", "transfers you sent"), String::new()]);
+                    row("o", "On its way", [count(ui.sent.len(), ui.more_sent, "transfer you sent", "transfers you sent"), String::new()]);
                     row("h", "Tokens from other networks, and what is held here", [count(ui.holdings.wrapped.len(), ui.holdings.more.is_some(), "token", "tokens"), String::new()]);
                     if ui.loaded && !ui.signed_in {
                         lines.push(Line::from(""));
@@ -918,6 +926,10 @@ async fn load() -> Result<()> {
                 ui.more_deposits = more_deposits;
                 ui.press_deposits = Press::Rest;
                 ui.signed_in = own.is_some();
+                // (Whether more transfers follow the first of each list.)
+                (ui.more_sent, ui.more_waiting) = own.as_ref().map_or((false, false), |own| {
+                    (own.0.page_info.has_next_page, own.1.page_info.has_next_page)
+                });
                 let (sent, waiting, deposits, chains) = own
                     .map(|(s, w, d, c)| (s.edges, w.edges, d.edges, c))
                     .unwrap_or((Vec::new(), Vec::new(), Vec::new(), Vec::new()));

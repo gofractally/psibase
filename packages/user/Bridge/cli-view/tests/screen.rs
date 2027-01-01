@@ -324,12 +324,16 @@ impl Played {
                     ),
                 }
             }
-            "sent" => own(
-                self.signed_out,
-                psio::to_pssz(&connection(self.sent.clone())),
-            ),
-            // (The page that was asked for: the view lists the first
-            // rows of the transfers given, not all of them.)
+            // (The page that was asked for, of either list of transfers:
+            // the view lists the first rows of each, not all of them, and
+            // the answer says whether more follow.)
+            "sent" => {
+                let a: args::sent = psio::from_pssz(&envelope.body).unwrap();
+                own(
+                    self.signed_out,
+                    psio::to_pssz(&page_of(&self.sent, &a.page, &[])),
+                )
+            }
             "waiting" => {
                 let a: args::waiting = psio::from_pssz(&envelope.body).unwrap();
                 own(
@@ -2461,6 +2465,67 @@ fn a_list_that_goes_on_says_so_in_its_count_and_under_its_heading() {
     );
     assert_eq!(played.hint, TOKENS_KEYS_MORE);
     assert!(played.asked().is_empty(), "no further page was asked for");
+}
+
+/// THE MENU'S COUNTS OF THE TRANSFERS SENT AND GIVEN are of the first
+/// twenty of each list, which is what one read brings. Where the plugin's
+/// answer says more follow, the count says "or more"; where it says none
+/// do, the number is the list's own.
+#[test]
+fn the_count_of_twenty_transfers_says_or_more_only_where_more_follow() {
+    // Twenty-one were sent: more follow the twenty read. Twenty were
+    // given: they are all of them.
+    let played = Played {
+        sent: (0..21).map(|seq| progress(seq, state::SENT)).collect(),
+        waiting: (0..20).map(|seq| waiting(seq, state::READY)).collect(),
+        ..Default::default()
+    }
+    .open();
+    assert_eq!(
+        played.row_with("  o   "),
+        "o On its way 20 or more transfers you sent"
+    );
+    assert_eq!(
+        played.row_with("  w   "),
+        "w Received, not yet in your balance 20 you were given"
+    );
+}
+
+#[test]
+fn the_count_of_twenty_transfers_given_says_or_more_where_more_follow() {
+    // The other way round: twenty sent, and no more; twenty-one given.
+    let played = Played {
+        sent: (0..20).map(|seq| progress(seq, state::SENT)).collect(),
+        waiting: (0..21).map(|seq| waiting(seq, state::READY)).collect(),
+        ..Default::default()
+    }
+    .open();
+    assert_eq!(
+        played.row_with("  o   "),
+        "o On its way 20 transfers you sent"
+    );
+    assert_eq!(
+        played.row_with("  w   "),
+        "w Received, not yet in your balance 20 or more you were given"
+    );
+}
+
+#[test]
+fn fewer_transfers_than_a_read_brings_are_counted_as_they_are() {
+    let played = Played {
+        sent: (0..19).map(|seq| progress(seq, state::SENT)).collect(),
+        waiting: (0..3).map(|seq| waiting(seq, state::READY)).collect(),
+        ..Default::default()
+    }
+    .open();
+    assert_eq!(
+        played.row_with("  o   "),
+        "o On its way 19 transfers you sent"
+    );
+    assert_eq!(
+        played.row_with("  w   "),
+        "w Received, not yet in your balance 3 you were given"
+    );
 }
 
 #[test]
