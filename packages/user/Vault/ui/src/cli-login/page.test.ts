@@ -14,10 +14,13 @@
 // way); the account is not in use. There the first screen also offers the one way on, a link to where the account is
 // signed in, where signing in here is what mends it, and no link where it is not; AND THE DEVICE WAS ASKED NOTHING: the
 // page stops before it asks for a passkey. NOR IS A DEVICE ASKED WHERE THE SECRET KEY IS TYPED in a passkey's place:
-// each case that types one and is refused holds that the device was asked nothing. And the other way round, so that
+// each case that types one, refused or taken, holds that the device was asked nothing. And the other way round, so that
 // none of this is held by a page that refuses everything: the passkey that makes both keys is taken, and the terminal
 // opens what was posted to it; once for the account's first keys, and once where the chain's numbers for its two keys
-// are others, and not the same for the two.
+// are others, and not the same for the two. AND WHAT IS TYPED IS TAKEN where it makes both keys: her secret key typed
+// in a passkey's place, and the password her keys are made of, typed for a passkey that gives no secret. Each holds
+// what the terminal opens, what this browser keeps, and the page's words after the hand-over, which call what the
+// terminal was handed by what the approval was given with (words.ts).
 //
 // AND WHAT THE PAGE REFUSES BEFORE AN APPROVAL BEGINS, WHILE IT IS GIVEN, AND AFTER IT HANDED OVER (page.ts `start`,
 // `wire`). IT DOES NOT START, and says why on a screen of its own, with the form not there to press: inside another
@@ -33,7 +36,9 @@
 // second does not happen in them. AN APPROVAL THAT IS NOT GIVEN hands nothing over: the device's prompt is left or
 // fails, the screen that asks for a passkey's password is left by its Cancel (which the page tells from a prompt that
 // was left: there a passkey was used, and no password given), or the screen that asks for the secret key is left by
-// its Back; and a second press while one approval is under way sets nothing off. NOR ONE THAT THE OPENING OF THE VAULT
+// its Back; and a second press while one approval is under way sets nothing off. AN APPROVAL IS UNDER WAY FROM THE
+// PRESS THAT BEGINS IT, before the page compares the code (so a second press with no turn between the two finds it
+// under way), UNTIL IT ENDS: once a code was refused, the next press is taken. NOR ONE THAT THE OPENING OF THE VAULT
 // ENDS: the account's epoch was raised from elsewhere while the device asked (a sign-out made where the vault's own
 // storage is not reached); this browser keeps no cookie of the vault's. AFTER A HAND-OVER the text to paste is shown
 // for the approved account's name and for no other; five minutes on the approval is forgotten, and what sent it and
@@ -748,13 +753,13 @@ describe("THE OPENING OF THE VAULT ENDS THE APPROVAL, though the passkey makes b
     });
 });
 
-describe("THE PASSKEY MAKES BOTH KEYS THE CHAIN NAMES FOR THE ACCOUNT, for the numbers the chain has for them: the terminal is handed her signing key for those numbers", () => {
-    /** The terminal opens what was posted to it, with its own key and for this sign-in: the record, read. */
-    const openedByTerminal = async (b: string) => {
-        const info = new Uint8Array([...new TextEncoder().encode("psibase cli-login v2"), ...terminal.nonce]);
-        return JSON.parse(new TextDecoder().decode(await open(terminal.privateKey, terminal.point, info, fromB64Url(b)))) as unknown;
-    };
+/** The terminal opens what was posted to it, with its own key and for this sign-in: the record, read. */
+const openedByTerminal = async (b: string) => {
+    const info = new Uint8Array([...new TextEncoder().encode("psibase cli-login v2"), ...terminal.nonce]);
+    return JSON.parse(new TextDecoder().decode(await open(terminal.privateKey, terminal.point, info, fromB64Url(b)))) as unknown;
+};
 
+describe("THE PASSKEY MAKES BOTH KEYS THE CHAIN NAMES FOR THE ACCOUNT, for the numbers the chain has for them: the terminal is handed her signing key for those numbers", () => {
     it.each<[string, Seq]>([
         ["HER FIRST KEYS (the numbers 0 and 0)", FIRST],
         ["KEYS OF OTHER NUMBERS, NOT THE SAME FOR THE TWO (the owner key's 3, the signing key's 5)", { owner: 3n, active: 5n }],
@@ -791,6 +796,96 @@ describe("THE PASSKEY MAKES BOTH KEYS THE CHAIN NAMES FOR THE ACCOUNT, for the n
         };
         await approve();
         expect({ posted: posted.length, asked }).toEqual({ posted: 1, asked: 1 });
+    });
+
+    it("THE FIRST SCREEN'S BUTTON IS PRESSED TWICE WITH NO TURN BETWEEN THE TWO PRESSES (the second comes while the page compares the code for the first): the second press sets nothing off: the device is asked once, and one form is posted", { timeout: 60_000 }, async () => {
+        await vaultOfPasskey();
+        chain = keysOf(rootOfPasskey(PASSKEY.answers));
+        await opened();
+        presses();
+        presses();
+        await vi.waitFor(() => expect(screen(), `the page is on "${screen()}" and says "${text("notice")}"`).toBe("send"), WAIT);
+        expect({ posted: posted.length, asked }).toEqual({ posted: 1, asked: 1 });
+    });
+
+    it("A CODE THAT IS NOT THE TERMINAL'S FOR ALICE IS TYPED AND REFUSED, THEN THE TERMINAL'S: the approval that was refused is over, and the next press is taken: the device is asked once, and one form is posted", { timeout: 60_000 }, async () => {
+        await vaultOfPasskey();
+        chain = keysOf(rootOfPasskey(PASSKEY.answers));
+        await opened();
+        presses("button", { code: terminal.codeForBob });
+        await vi.waitFor(() => expect(screen() === "start" && up("notice"), `the page is on "${screen()}"`).toBe(true), WAIT);
+        presses();
+        await vi.waitFor(() => expect(screen(), `the page is on "${screen()}" and says "${text("notice")}"`).toBe("send"), WAIT);
+        expect({ posted: posted.length, asked }).toEqual({ posted: 1, asked: 1 });
+    });
+});
+
+describe("WHAT IS TYPED MAKES BOTH KEYS THE CHAIN NAMES FOR THE ACCOUNT (her first keys): the terminal is handed her signing key and her vault secret as it is by a passkey that answers, and the page says what the terminal was handed in the words of what the approval was given with", () => {
+    /**
+     * WHAT A HAND-OVER COMES TO, once the page is at rest, all that this file looks at: the screen and the first
+     * screen's sentence; how often the device was asked; where the page posted to, and with which nonce; what the
+     * terminal opens that to; which rows this browser gained, whom the signing key's row is for, and the note that a
+     * terminal was handed it; what the window's own storage holds; and WHAT THE PAGE SAYS AFTER IT: the screen's title
+     * and text, and, the text to paste being asked for, what the warning over it begins with.
+     */
+    const handed = async (before: ReturnType<typeof kept>, rest: ReturnType<typeof seen>, keys: Keys) => {
+        const key = `key:${idOfPublic(hexToBytes(keys.active))}`;
+        const [title, says] = [text("send-title"), text("send-text")];
+        byId("cl-paste").fire("click");
+        return {
+            screen: rest.screen,
+            notice: rest.says,
+            asked,
+            posted: posted.map(({ to, fields }) => ({ to, n: fields.n })),
+            opens: posted.length === 1 ? await openedByTerminal(posted[0].fields.b) : "not one form was posted",
+            added: rest.kept.ids.filter((id) => !before.ids.includes(id)),
+            keptFor: (rows.get(key) as { account?: string } | undefined)?.account,
+            note: rows.get(NOTE),
+            local: rest.kept.local,
+            title,
+            says,
+            overText: byId("paste-warning").children[0]?.textContent,
+        };
+    };
+    /**
+     * THE HAND-OVER OF HER FIRST KEYS AS `root` MAKES THEM: one form to the terminal's port on this computer, with the
+     * link's nonce; the terminal opens it to her signing key and her vault secret on this network, good for five minutes;
+     * this browser keeps that signing key for alice, and the note that a terminal was handed it. And the page's words
+     * after it, which call what the terminal was handed `secret`: WRITTEN OUT (words.ts).
+     */
+    const handedOver = (root: Uint8Array, secret: string) => {
+        const keys = keysOf(root);
+        return {
+            screen: "send",
+            notice: "",
+            posted: [{ to: TERMINAL, n: toB64Url(terminal.nonce) }],
+            opens: { v: 3, chain: CHAIN_HEX, account: "alice", keyType: "secp256k1", privateKey: wifEncode(activeSecret(CHAIN, root, N, 0n, 0n)), expires: NOW_S + 300, secret: bytesToHex(vaultSecretOf(CHAIN, root, N)) },
+            added: [`key:${idOfPublic(hexToBytes(keys.active))}`, NOTE],
+            keptFor: "alice",
+            note: { id: NOTE, at: NOW_S, publicKey: keys.active },
+            title: "Look at your terminal",
+            says: `A new tab was opened to tell your terminal. If the terminal now says it is signed in as alice, you can close this page. It can then act as alice until you replace the account's signing key. It will also be able to read everything sealed to alice on this network, in every app, including apps you have not opened yet: what was sealed before today and what is sealed later. It is handed ${secret}: while the terminal's vault is unlocked it can open your apps' sealed data and settings, and your wallets could be derived from that secret. Replacing the signing key does not take that back. The terminal's vault keeps that secret in its memory only, never in a file: it is gone when that vault stops or you sign the terminal out. ("Sign out other devices" in the account's settings replaces the signing key.)`,
+            overText: `This text lets whoever has it act as alice until its signing key is replaced, and read everything sealed to alice, in every app, which cannot be taken back. It carries ${secret}: your apps' sealed data opens with it, and your wallets could be derived from it.`,
+        };
+    };
+
+    it("HER SECRET KEY, TYPED where the vault here is opened with her secret key and the button asks for it: the device is asked nothing, the terminal is handed her keys, and the page calls what it was handed alice's vault secret, with no word of a passkey", { timeout: 60_000 }, async () => {
+        const root = rootOfKey(HERS);
+        await vaultOfKey();
+        chain = keysOf(root);
+        const { before, rest } = await approve("button", typesKey(typed(HERS)));
+        expect(await handed(before, rest, keysOf(root))).toEqual({ ...handedOver(root, "alice's vault secret"), asked: 0, local: before.local });
+    });
+
+    it("A PASSKEY THAT GIVES NO SECRET, AND THE PASSWORD HER KEYS ARE MADE OF, TYPED FOR IT: the device is asked once, the terminal is handed her keys, the page calls what it was handed her passkey's secret, and the window's own storage has the note that this passkey works with a password", { timeout: 60_000 }, async () => {
+        const root = rootOfKey(HERS);
+        await vaultOf(root, new Uint8Array(16).fill(PASSKEY.id));
+        chain = keysOf(root);
+        answers = false;
+        const { before, rest } = await approve("button", typesPassword(typed(HERS)));
+        // (The note's name, and the passkey's id in it: WRITTEN OUT.)
+        const note = { "psibase.passkey-fallback.v1": '{"09090909090909090909090909090909":true}' };
+        expect(await handed(before, rest, keysOf(root))).toEqual({ ...handedOver(root, "your passkey's secret for alice"), asked: 1, local: { ...before.local, ...note } });
     });
 });
 

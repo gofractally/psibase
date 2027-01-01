@@ -497,36 +497,41 @@ const wire = (link: TerminalLink) => {
         }
         // THE TERMINAL'S CODE, before anything else is done and before the passkey or the key is asked for.
         const code = $<HTMLInputElement>("cl-code").value;
-        if (!(await isTheTerminalsCode(link, typed, code))) {
-            notice(code.trim() ? notTheCode(typed) : `Type the code your terminal shows for ${typed}. It shows it under the link, after you told it the account.`);
-            $("cl-code").focus();
-            return;
-        }
+        // (AN APPROVAL IS UNDER WAY FROM HERE, before the first thing it waits for, which is the code's comparison: a
+        // press that comes in that wait sets nothing off, as one that comes later. Until it ends, however it ends.)
         busy = true;
         try {
-            // (The screen as it stands for this very name, before anything is asked: what was pressed means what it says.)
-            await what();
-            approved = await sealFor(link, typed, code, wayPressed(keyFirst, pressed));
-        } catch (err) {
-            show("start");
-            // (The first screen again, in the words of what opens this account's vault.)
-            void what();
-            if (err instanceof WentBack) {
-                // Nothing was asked of anybody, and nothing is said: the first screen is as it was.
-            } else if (err instanceof Cancelled) {
-                // (Which of the two was left. The device's prompt: no passkey was used. Or the screen that asks for a
-                // passkey's password: the passkey was used, gave no secret, and no password was given for it. The
-                // note is of this approval alone: `sealFor` sets it back before it asks for a passkey or a key.)
-                notice(passwordWasUsed ? "No password was given for that passkey, so nothing was handed over." : "No passkey was used, so nothing was handed over.");
-            } else if (err instanceof Refused && err.signIn) {
-                notice(err.message, {
-                    label: `Sign in to ${typed}`,
-                    href: `${window.location.protocol}//supervisor.${root}/sign-in.html`,
-                });
-            } else {
-                notice(err instanceof Error && err.message ? err.message : "Something went wrong. Nothing was handed over.");
+            if (!(await isTheTerminalsCode(link, typed, code))) {
+                notice(code.trim() ? notTheCode(typed) : `Type the code your terminal shows for ${typed}. It shows it under the link, after you told it the account.`);
+                $("cl-code").focus();
+                return;
             }
-            return;
+            try {
+                // (The screen as it stands for this very name, before anything is asked: what was pressed means what it says.)
+                await what();
+                approved = await sealFor(link, typed, code, wayPressed(keyFirst, pressed));
+            } catch (err) {
+                show("start");
+                // (The first screen again, in the words of what opens this account's vault.)
+                void what();
+                if (err instanceof WentBack) {
+                    // Nothing was asked of anybody, and nothing is said: the first screen is as it was.
+                } else if (err instanceof Cancelled) {
+                    // (Which of the two was left. The device's prompt: no passkey was used. Or the screen that asks
+                    // for a passkey's password: the passkey was used, gave no secret, and no password was given for
+                    // it. The note is of this approval alone: `sealFor` sets it back before it asks for a passkey or
+                    // a key.)
+                    notice(passwordWasUsed ? "No password was given for that passkey, so nothing was handed over." : "No passkey was used, so nothing was handed over.");
+                } else if (err instanceof Refused && err.signIn) {
+                    notice(err.message, {
+                        label: `Sign in to ${typed}`,
+                        href: `${window.location.protocol}//supervisor.${root}/sign-in.html`,
+                    });
+                } else {
+                    notice(err instanceof Error && err.message ? err.message : "Something went wrong. Nothing was handed over.");
+                }
+                return;
+            }
         } finally {
             busy = false;
         }
