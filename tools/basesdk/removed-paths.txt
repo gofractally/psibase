@@ -190,7 +190,6 @@ packages/psibase_tests/src/MockCpuLimit.cpp
 #     packages/system/MultiAuth/ui/e2e/shared-account.mjs
 #     packages/user/Supervisor/ui/e2e/client-host.mjs
 #   They give an account fuel through one of the four fuel.sh above:
-#     tools/tokens-demo/fund.sh
 #     rust/psicl/tests/two_networks_test.py
 #     packages/user/Home/ui/e2e/roles.mjs
 #     packages/user/Home/ui/e2e/roles-x.mjs
@@ -210,6 +209,9 @@ packages/psibase_tests/src/MockCpuLimit.cpp
 #       network's token, and the package that made the account is not of this tree. (The
 #       ask is let fail and the boot goes on; only the fuel script beside it reads the
 #       answer.)
+#     tools/tokens-demo/fund.sh: it reads the network's token from the file that
+#       tools/tokens-demo/demo-chain.sh writes, and that script stops where `genesis`, which
+#       it asks for the token, is not an account of the chain
 
 ## own repository: the apps outside the smallest boot
 # Eleven apps, each with its service, plugins and pages. None is among the 40 packages of
