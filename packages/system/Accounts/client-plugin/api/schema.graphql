@@ -1,3 +1,5 @@
+scalar AccountNumber
+
 scalar UInt64
 
 type Query {
@@ -52,6 +54,17 @@ type Query {
   select it; it fails with `not-signed-in` if nobody is signed in.
   """
   authServices(accounts: [String!]!): [String]
+  """
+  What each of the accounts given by its number is called: one entry
+  for each, in the order given. A number whose own text is a name is
+  that name. Any other is the spelling registered for it (with `+N`
+  for a numbered account), or null where none is registered for the
+  number. At most 64 numbers; more is this field's failure, not a
+  shorter answer. It is as the host read it when the query was
+  opened, and is not followed. Only the Accounts app's own view may
+  select it; it fails with `not-signed-in` if nobody is signed in.
+  """
+  accountNames(accounts: [AccountNumber!]!): [String]
 }
 
 """
