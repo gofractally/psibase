@@ -144,9 +144,9 @@ print(json.dumps({'verifier': code_hash.hex(), 'rawData': key['rawData']}))") ||
     }
     # The range length, then BFT with the one producer. Each is an act of an
     # account of the chain's own, which answers to the producer's key.
-    # (Billing is on: a transaction is paid for by the sender of its first
-    # action. The chain's own accounts hold no fuel, so each of these
-    # begins with an action of the producer's account that changes nothing.)
+    # (Each of these begins with an action of the producer's account that
+    # changes nothing: where a chain bills, a transaction is paid for by the
+    # sender of its first action, and the chain's own accounts hold no fuel.)
     local first='{"sender":"prod","service":"relay","method":"chainId","data":{}}'
     echo "[$first,{\"sender\":\"merkle\",\"service\":\"merkle\",\"method\":\"setRange\",\"data\":{\"length\":$RANGE}}]" |
         P push $api - > "$dir/range.log" 2>&1 || { echo "setting the range length on chain $name failed; see $dir/range.log" >&2; }
@@ -159,9 +159,7 @@ print(json.dumps({'verifier': code_hash.hex(), 'rawData': key['rawData']}))") ||
     settled bft
     # An account that carries and sends: it accepts any sender, and signs nothing.
     P create $api -i carrier > "$dir/carrier.log" 2>&1 || { echo "creating the account carrier on chain $name failed; see $dir/carrier.log" >&2; }
-    # Billing is on. The network's token (made by the boot), and fuel for
-    # the carrier from the treasury the boot gave the producer. Another
-    # account is given fuel the same way: live/fuel.sh.
+    # The network's token, where the boot made one.
     echo '[{"sender":"prod","service":"genesis","method":"get_token","data":{}}]' | P push $api --trace json - 2>/dev/null | python3 -c '
 import json, sys
 def walk(x):
@@ -173,7 +171,6 @@ def walk(x):
     elif isinstance(x, list):
         for v in x: walk(v)
 walk(json.load(sys.stdin))' > "$dir/psi-token" || true
-    "$(dirname "$0")/fuel.sh" "$BUILD" "$dir" "$host" carrier || echo "fuel for carrier on chain $name failed" >&2
     echo "chain $name: https://$host:$port  directory $dir  pid $pid"
 }
 
