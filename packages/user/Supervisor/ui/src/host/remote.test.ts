@@ -621,7 +621,7 @@ describe("a frame says what it sent its page itself (the legacy relay of the pag
     });
 });
 
-describe("a call the frame says only reads (frame.ts `onlyReads`; host.ts `Open.reads`): the word crosses to the shared host with the call", () => {
+describe("a call the frame says only reads (frame.ts `onlyReads`; host.ts `ClientHost.call`): the word crosses to the shared host with the call", () => {
     /** A frame with one page attached, and what the host behind the port was handed for each call and live query. */
     const withPage = async () => {
         const s = setup();
@@ -660,5 +660,31 @@ describe("a call the frame says only reads (frame.ts `onlyReads`; host.ts `Open.
                 { id: 2, reads: undefined },
             ]),
         );
+    });
+});
+
+describe("a channel that shows one stored action (host.ts `Channel.ticket`): the frame's word for it crosses to the shared host with the channel", () => {
+    /** A frame that attaches a channel of `shop` for each of `said`, and then a page the dock carries; the shared host's channels once that page is there. */
+    const attached = async (said: Partial<Channel>[]) => {
+        const s = setup();
+        const frame = s.frame(hello("alice", "lock-a"));
+        for (const more of [...said, { shell: "home", page: true }]) frame.host.attach(channelOf({ app: "shop", send: () => undefined, ...more }));
+        // (Until the host behind the port is made and has the page, which was attached last: waited for, not timed.)
+        await vi.waitFor(() => expect(s.made() && s.fake().attached.some((c) => c.page === true)).toBe(true));
+        return s.fake().attached.map((c) => ({ app: c.app, shell: c.shell, page: c.page, ticket: c.ticket }));
+    };
+    const carried = { app: "shop", shell: "home", page: true, ticket: undefined };
+    it("with the dock's mark, the host's channel has the ticket's number, whole, and is no page", async () => {
+        expect(await attached([{ shell: "home", ticket: 7n }, { shell: "home", ticket: 18446744073709551615n }])).toEqual([
+            { app: "shop", shell: "home", page: undefined, ticket: 7n },
+            { app: "shop", shell: "home", page: undefined, ticket: 18446744073709551615n },
+            carried,
+        ]);
+    });
+    it("without the dock's mark, or with a number that is no ticket's, NO CHANNEL IS MADE: not one that shows, and not a page's", async () => {
+        expect(await attached([{ ticket: 7n }, { shell: "home", ticket: 0n }, { shell: "home", ticket: 18446744073709551616n }])).toEqual([carried]);
+    });
+    it("with a page's mark beside the ticket, NO CHANNEL IS MADE either, with the dock's mark or without it: not one that shows, and not a page's", async () => {
+        expect(await attached([{ shell: "home", page: true, ticket: 7n }, { page: true, ticket: 7n }])).toEqual([carried]);
     });
 });

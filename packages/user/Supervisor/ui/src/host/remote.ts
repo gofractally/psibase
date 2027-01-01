@@ -36,6 +36,7 @@ import { type KeyNeeded, type NotEntered, asKeyNeeded, asNotEntered, failure, ke
 import { statedBlock } from "./floor-record";
 import { appOf } from "./origin";
 import { isShell } from "./shell";
+import { ticketOf } from "./show";
 import type { OutsideRequest, OutsideResponse } from "./outside";
 import type { OutsideDoor } from "./outside-client";
 import type { AppKeyDoor, AppKeyRequest, AppKeySaid } from "./app-keys";
@@ -63,11 +64,12 @@ export type ToHost =
       }
     /** `shell`: the frame made this channel as the dock's (./shell.ts), the view of `app`. Said by a frame, which read the page's origin. Any other mark, or a member `terminal` (no frame of this tree says one): no channel is made. */
     /** `page`: the channel is a page of `app` that the person has open (host.ts `Channel.page`), by the frame's word. */
-    | { t: "attach"; ch: string; app: string; shell?: string; page?: boolean }
+    /** `ticket`: the channel is one that shows a stored action of `app` (host.ts `Channel.ticket`), by the frame's word: the ticket's number in digits. Taken only with the dock's mark, only as a ticket's number (./show.ts `ticketOf`) and never beside `page`; said any other way, no channel is made. */
+    | { t: "attach"; ch: string; app: string; shell?: string; page?: boolean; ticket?: string }
     | { t: "detach"; ch: string }
     /**
      * `beside`: the call's byte values, as the page gave them (bytes; host.ts `call`).
-     * `reads`: THE CALL ONLY READS (host.ts `Open.reads`), by the word of the frame that made the channel (frame.ts
+     * `reads`: THE CALL ONLY READS (host.ts `ClientHost.call`), by the word of the frame that made the channel (frame.ts
      * `onlyReads`). A frame is this origin's own code, as the host is: its word for the channel's app is taken the
      * same way. Anything but `true` is no word.
      */
@@ -679,12 +681,18 @@ export const serveHost = (
                 // (./origin.ts `appOf`). A text that is no account's name has no number: no channel is made for it.
                 const app = appOf(message.app);
                 if (!app) return;
+                // A CHANNEL THAT SHOWS A STORED ACTION is the dock's to name, by a ticket's number, and is no page: an
+                // `attach` that says a ticket without the dock's mark, one that is no ticket's number, or a ticket
+                // beside a page's mark, makes NO CHANNEL (not one that shows, and not a page's either).
+                const ticket = message.shell !== undefined ? ticketOf(message.ticket) : undefined;
+                if (message.ticket !== undefined && (ticket === undefined || message.page === true)) return;
                 const ch = message.ch;
                 const channel: Channel = {
                     app: app.name,
                     number: app.number,
                     ...(message.shell !== undefined ? { shell: message.shell } : {}),
                     ...(message.page === true ? { page: true } : {}),
+                    ...(ticket !== undefined ? { ticket } : {}),
                     send: (payload) => port.post({ t: "payload", ch, payload }),
                 };
                 frame.channels.set(ch, channel);
@@ -876,7 +884,14 @@ export const remoteHost = (
             const ch = `${++last}`;
             channels.set(ch, channel);
             names.set(channel, ch);
-            port.post({ t: "attach", ch, app: channel.app, ...(channel.shell ? { shell: channel.shell } : {}), ...(channel.page ? { page: true } : {}) });
+            port.post({
+                t: "attach",
+                ch,
+                app: channel.app,
+                ...(channel.shell ? { shell: channel.shell } : {}),
+                ...(channel.page ? { page: true } : {}),
+                ...(channel.ticket !== undefined ? { ticket: channel.ticket.toString() } : {}),
+            });
         },
         detach(channel) {
             const ch = names.get(channel);

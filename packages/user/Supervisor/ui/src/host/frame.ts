@@ -69,6 +69,7 @@ import { hostSet, onePageEach } from "./host-set";
 import { NOT_SHARED, afterFailure, hostWay, madeHere, sharesHost } from "./one-host";
 import { type Acting, type NotConfirmed, actingOf, hostKey, readOf, stackVerdict, toldAs } from "./acting";
 import { markOf, viewOf } from "./shell";
+import { ticketOfChannel } from "./show";
 import { type VaultSaid, sealAnswer, sealWhose } from "./seal";
 import { askTicket, ticketWhose } from "./intro-ticket";
 import { type KeyRow, type PressedRow, keyRowsFailed, rootsWhose } from "./publish-roots";
@@ -197,7 +198,7 @@ type Page = {
 };
 
 /**
- * WHETHER A CALL OR A LIVE QUERY ONLY READS (host.ts `Open.reads`; ../../../DOCK-APPS.md, section 14). DECIDED HERE AND
+ * WHETHER A CALL OR A LIVE QUERY ONLY READS (host.ts `ClientHost.call`; ../../../DOCK-APPS.md, section 14). DECIDED HERE AND
  * NOWHERE ELSE, where the channel is known: this frame made it, from the origin that posted.
  *   - ON THE DOCK'S OWN CHANNEL TO AN APP'S PLUGIN (`dock/<app>`: the dock's, no page of the app)
  *     the dock's page asks for itself, and the host takes it as that app's own view. THERE A LIVE QUERY
@@ -208,6 +209,9 @@ type Page = {
  *   - EVERYWHERE ELSE the call is the page's own, as ever, whatever the message says: a page of an app (at its own
  *     address, or carried by the dock) and the dock's own page with its own plugin (`dock/home`: a page of `home`).
  * What comes back is the host's word for the call: `true`, or none.
+ * (ON THE CHANNEL OF A FRAME THAT SHOWS ONE STORED ACTION, host.ts `Channel.ticket`, nothing said here decides: the
+ * host enters every call and every live query there under the channel's ticket, and the broker holds those to what
+ * a call that shows may do, which is less.)
  */
 const onlyReads = (channel: Channel, request: { action: string }): true | undefined => {
     const docksOwn = channel.shell === DOCK_APP && channel.page !== true;
@@ -658,13 +662,31 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                 console.error(`client host: a page of ${app} named the app it is a view of: refused (only the dock does)`);
                 return;
             }
+            // THE CHANNEL OF A FRAME THAT SHOWS ONE STORED ACTION (host.ts `Channel.ticket`): one more name of the
+            // dock's own, `show/<ticket>`. The dock names a page's channel after the app and the page it carries, so
+            // no page the dock carries has such a name; and from any other origin, or where what follows is no
+            // ticket's number, a channel named so is REFUSED WHOLE: nothing is opened for it, and no page's channel
+            // is opened in its place.
+            const ticket = ticketOfChannel(request.channel);
+            if (ticket !== undefined && (ticket === null || viewed.shell !== DOCK_APP)) {
+                console.error(`client host: a page of ${app} opened a channel named as one that shows a stored action: refused (only the dock names one, by a ticket's number)`);
+                return;
+            }
             // A PAGE OF THE APP (host.ts `Channel.page`): the app's page at its own address; or, under the dock, a
             // page of the app that the dock carries. Not the dock's own channels to apps' plugins (`dock/<app>`: the
-            // names the dock gives its own and no page's, outside-dock.ts `showsApp`).
-            const isPage = viewed.shell === undefined || (viewed.shell === DOCK_APP && request.channel !== "dock" && !request.channel.startsWith("dock/"));
+            // names the dock gives its own and no page's, outside-dock.ts `showsApp`), and not one that shows a
+            // stored action.
+            const isPage = viewed.shell === undefined || (viewed.shell === DOCK_APP && request.channel !== "dock" && !request.channel.startsWith("dock/") && ticket == null);
             const page: Page = {
                 key,
-                channel: { app: viewed.app.name, number: viewed.app.number, ...(viewed.shell ? { shell: viewed.shell } : {}), ...(isPage ? { page: true } : {}), send: post },
+                channel: {
+                    app: viewed.app.name,
+                    number: viewed.app.number,
+                    ...(viewed.shell ? { shell: viewed.shell } : {}),
+                    ...(isPage ? { page: true } : {}),
+                    ...(ticket != null ? { ticket } : {}),
+                    send: post,
+                },
                 sessionApp: app,
                 origin: event.origin,
                 window: from,
@@ -953,10 +975,10 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         })();
         void proofs.then((entered) => entered(account));
     };
-    /** A page of an app that the dock carries to this frame (not one of the dock's own channels, `dock` and `dock/<app>`). */
+    /** A page of an app that the dock carries to this frame (not one of the dock's own channels: `dock`, `dock/<app>` and one that shows a stored action). */
     const carriedPage = (page: Page): boolean => {
         const name = page.key.slice(page.origin.length + 1);
-        return page.channel.shell === DOCK_APP && name !== "dock" && !name.startsWith("dock/");
+        return page.channel.shell === DOCK_APP && name !== "dock" && !name.startsWith("dock/") && page.channel.ticket === undefined;
     };
     /** The questions "may this app read what you sent?" that are up (./signed-ask.ts). `session`: this frame's number. */
     const asks = signedAsks({
