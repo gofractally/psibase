@@ -1,25 +1,3 @@
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    psio::PsszPack,
-    psio::PsszUnpack,
-    psio::ToPsszSchema,
-    psio::JsonText,
-    psio::Serde,
-)]
-#[psio(transparent)]
-pub struct EventDb(u8);
-
-#[allow(non_upper_case_globals)]
-impl EventDb {
-    pub const HistoryEvent: EventDb = EventDb(0);
-    pub const MerkleEvent: EventDb = EventDb(1);
-    pub fn is_history(&self) -> bool {
-        self.0 == 0
-    }
-}
-
 /// An event as the node's indexer hands it over: who emitted it, its name
 /// and its packed argument list
 #[derive(
@@ -34,8 +12,8 @@ pub struct IndexedEvent {
 #[crate::service(name = "events", dispatch = false, psibase_mod = "crate")]
 #[allow(non_snake_case, unused_variables)]
 mod service {
-    use super::{EventDb, IndexedEvent};
-    use crate::{AccountNumber, Checksum256, MethodNumber};
+    use super::IndexedEvent;
+    use crate::{AccountNumber, Checksum256, EventDb, MethodNumber};
 
     #[action]
     fn init() {
