@@ -140,6 +140,26 @@ pub mod view {
             fn present(route: String, request: String);
         }
     }
+
+    crate::interface! {
+        /// What the client tells the view of an app that OWNS a stored
+        /// action, to have it shown under another app's view (see
+        /// [`crate::host::show`]): one more method of the view contract,
+        /// declared apart so that a view which shows nothing is not
+        /// changed. Such a view answers "no such method", and the client
+        /// says in its own words that the app does not say.
+        ///
+        /// A view that shows takes it in its `dispatch` before
+        /// `view::api_dispatch`: `"show" => view::show_dispatch(..)`.
+        pub trait Show = "view" {
+            /// Show the stored action this call is for in a region of
+            /// this size: ask the app's own plugin, which reads it with
+            /// [`crate::host::shown`], and draw what it answers. The
+            /// view's frame is what the client puts under the asking
+            /// view.
+            fn show(cols: u16, rows: u16);
+        }
+    }
 }
 
 /// What the client says to a view that asked to be woken

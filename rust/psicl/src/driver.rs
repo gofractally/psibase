@@ -2031,6 +2031,13 @@ pub struct Driver {
     /// told of it ([`Driver::session_moved`]).
     session_over: Option<(String, String)>,
     session_over_said: bool,
+    /// THE NETWORK BESIDE THE HOME'S OWN THAT THIS DRIVER'S SESSION IS ON:
+    /// its address, as whoever made the driver for that session said
+    /// ([`Driver::session_beside`]). Its sign-in is kept in that network's
+    /// file of the home ([`crate::networks`]), and the home's own session
+    /// file is none of its ([`renewal`]). None: the session is the home's
+    /// own.
+    beside: Option<String>,
     /// The last transaction of this session that was applied: its block
     /// where the node named it, and what this session reads from since.
     pub last_applied: Option<LastApplied>,
@@ -2252,6 +2259,16 @@ impl Driver {
     pub fn note_session(&mut self) {
         let session = crate::config::Session::load(&self.home);
         self.session_seen = Some((session.which_sign_in(), session.token));
+    }
+
+    /// THIS DRIVER'S SESSION IS THE ONE BESIDE THE HOME'S OWN ON THE
+    /// NETWORK AT `address` ([`crate::networks`]): said by whoever makes
+    /// the driver for that session, before anything is sent with it. From
+    /// then on what is kept of its sign-in is kept in that network's file
+    /// of the home, and the home's own session file is neither read nor
+    /// written for it ([`renewal`]).
+    pub fn session_beside(&mut self, address: &str) {
+        self.beside = Some(address.to_string());
     }
 
     /// A terminal attaches (a broker process): from now on `seat` is one
@@ -2983,6 +3000,7 @@ impl Driver {
             session_seen: None,
             session_over: None,
             session_over_said: false,
+            beside: None,
             last_applied: None,
             told_of: 0,
             break_queries: std::env::var("PSICL_BREAK_QUERY")
@@ -4632,16 +4650,22 @@ impl Driver {
                 });
             }
             "table_get" => {
+                // The broker read and bounded it before handing it out: no bound is repeated here.
                 let a: args::table_get = psio::from_pssz(&call.body).map_err(bad)?;
-                let row = self.tables_of(&call.app).store.get(&a.table, &a.key);
+                // (What the store itself refuses is the call's error.)
+                let row = self
+                    .tables_of(&call.app)
+                    .store
+                    .get(&a.table, &a.key)
+                    .map_err(|e| anyhow!("{e}"))?;
                 self.broker.host_reply(id, OK, psio::to_pssz(&row));
             }
-            "table_range" => {
-                let a: args::table_range = psio::from_pssz(&call.body).map_err(bad)?;
+            "table_scan" => {
+                let a: args::table_scan = psio::from_pssz(&call.body).map_err(bad)?;
                 let page = self
                     .tables_of(&call.app)
                     .store
-                    .range(&a.table, &a.page)
+                    .scan(&a.table, &a.page)
                     .map_err(|e| anyhow!("{e}"))?;
                 self.broker.host_reply(id, OK, psio::to_pssz(&page));
             }
@@ -4653,7 +4677,7 @@ impl Driver {
                 let path = self.tables_of(&call.app).path.clone();
                 let lock = lock_file(&path)?;
                 let tables = self.tables_of(&call.app);
-                let applied = tables.store.apply(&a.writes);
+                let applied = tables.store.apply(&a.writes).map_err(|e| anyhow!("{e}"))?;
                 if applied {
                     write_private(&tables.path, &psio::to_pssz(&tables.store))?;
                 }
@@ -5052,8 +5076,9 @@ impl Driver {
     // is asked for again 300 ms later, up to 34 times ([`ASK_AGAIN`]); and
     // the event socket connects again by itself after a lost connection,
     // on its own pause, and asks for what was subscribed to meanwhile
-    // (`events`: at the drop every subscription it had is over, and one
-    // made during the pause is kept for the next connection).
+    // (`events`: at the drop every subscription it had is over, and of
+    // those made during the pause the newest of each service is kept for
+    // the next connection).
     //
     // WHERE THIS HOST DIFFERS FROM THE BROWSER HOST (each as it is here,
     // and there):
@@ -5083,8 +5108,10 @@ impl Driver {
     //     whether it ends the record, whether it was kept, when the
     //     row's entry is made); there ONE reading judges all three.
     //   - An answer that cannot be read with what its query was compiled
-    //     with is counted ([`Driver::socket_event`]); there the call is
-    //     failed and nothing is counted.
+    //     with is counted, the first such answer too
+    //     ([`Driver::socket_event`]); there the first such answer of an
+    //     app's goes free and the second in a row is counted. Both fail
+    //     that call with the kind `refused` and forget the schema.
     //   - A subscription that ends because the network no longer takes
     //     the sign-in it went with is counted (`renewal`: `ended`); there
     //     a subscription the socket ended counts nothing.
@@ -5143,6 +5170,12 @@ impl Driver {
     //     only a held subscription is left ([`Driver::not_live`]: a
     //     subscription that was sent and not yet answered is waited for;
     //     one that was answered is not); a browser has no such thing.
+    //   - NO MOST OF ITS OWN is kept here: nothing counts what a plugin
+    //     asked of the node with nobody acting, and an app is held only
+    //     by its record ([`Driver::held_now`]). There the subscribe
+    //     queries handed to the socket since the person's last moment
+    //     for the app are counted, and at the figure (`MOST_UNATTENDED`)
+    //     the app is held as after a refusal.
 
     /// Whether a subscription was answered and has been kept for
     /// [`KEPT_MS`] SINCE ITS FIRST ANSWER: it was of use to its plugin.
@@ -14969,6 +15002,193 @@ pub(crate) mod tests {
         assert_eq!(
             (nobody, somebody.is_ok(), lines.lock().unwrap().len()),
             (Err("no answer".to_string()), true, 1)
+        );
+    }
+
+    // -----------------------------------------------------------------
+    // A page of a plugin's table: the host service `table_scan`. THE
+    // PLUGIN'S SIDE IS THE RUNTIME'S OWN BINDING (the proxy of
+    // `psibase_client_plugin::host`: `table_apply`, `table_scan`), run
+    // natively: each call's name and body are what it sends, and what this
+    // host answers is read by it. Neither is written here.
+
+    /// Shop's plugin as the plugins' runtime makes one. `put` writes three
+    /// rows of its table in one group; `page` reads the two rows after a
+    /// key (none: from the table's start) and answers the page as the host
+    /// handed it over.
+    #[allow(dead_code)]
+    mod reads_a_page {
+        use psibase_client_plugin::page::{ScanConnection, ScanPage};
+        use psibase_client_plugin::store::Write;
+        use psibase_client_plugin::{host, interface, Incoming, LocalFuture, Result};
+
+        const TABLE: &str = "Notes";
+
+        interface! {
+            pub trait Api = "shop" {
+                /// Whether the three rows were written.
+                fn put() -> bool;
+                /// The page of two rows after `after`, as the host answered it.
+                fn page(after: Option<Vec<u8>>) -> ScanConnection;
+            }
+        }
+
+        struct Shop;
+
+        impl ApiHandler for Shop {
+            async fn put(&self) -> Result<bool> {
+                let row = |key: &[u8], value: &[u8]| Write {
+                    table: TABLE.to_string(),
+                    key: key.to_vec(),
+                    value: Some(value.to_vec()),
+                    ..Write::default()
+                };
+                // (The first row is under the key of no bytes.)
+                let rows = vec![row(&[], &[1]), row(&[0], &[2]), row(&[0xff, 0], &[3])];
+                host::proxy().table_apply(rows).await
+            }
+            async fn page(&self, after: Option<Vec<u8>>) -> Result<ScanConnection> {
+                let page = ScanPage {
+                    after,
+                    ..ScanPage::first(2)
+                };
+                host::proxy().table_scan(TABLE.to_string(), page).await
+            }
+        }
+
+        pub fn dispatcher(message: Incoming) -> LocalFuture<Result<Vec<u8>>> {
+            Box::pin(async move { api_dispatch(&Shop, &message.method, &message.body).await })
+        }
+    }
+
+    /// Shop's plugin ([`reads_a_page`]) is asked `method` with `body`, as
+    /// the request `number`. The one call its binding then sends is said to
+    /// this driver's broker by the stand-in, under its own instance and the
+    /// same number, and what this host answers is the binding's to read.
+    /// The name of the host call the binding made, and what the plugin then
+    /// answered its own asker: the packed result, or the failure's words.
+    fn the_page_reader_is_asked(
+        driver: &mut Driver,
+        plugin: &Fake,
+        number: u64,
+        method: &str,
+        body: Vec<u8>,
+    ) -> (String, std::result::Result<Vec<u8>, String>) {
+        use psibase_client_plugin::rt::testing as played;
+        played::request(reads_a_page::dispatcher, "shop/view", number, method, body);
+        let mut sent = played::sent();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        let call = sent.remove(0);
+        plugin.will_say(Envelope {
+            instance: plugin.instance(),
+            request: number,
+            to: call.to.clone(),
+            method: call.method.clone(),
+            body: call.body.clone(),
+            on_behalf_of: None,
+            ..Envelope::default()
+        });
+        driver.broker.notify("shop", "poke", vec![]);
+        driver.settle();
+        let mut replies = plugin.replies(number);
+        assert_eq!(replies.len(), 1, "the host answers a table call once");
+        let (how, said) = replies.remove(0);
+        played::reply(reads_a_page::dispatcher, call.request, &how, said);
+        let mut sent = played::sent();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        let answer = sent.remove(0);
+        let result = if answer.method == OK {
+            Ok(answer.body)
+        } else {
+            Err(psio::from_pssz::<String>(&answer.body).unwrap_or_default())
+        };
+        (call.method, result)
+    }
+
+    /// A PAGE OF A PLUGIN'S TABLE IS ANSWERED AS THE LIBRARY'S CONNECTION:
+    /// the rows with their keys, whether rows lie after the page and before
+    /// it, and the keys of its two ends. Three rows written by the plugin's
+    /// own group of writes are read by twos: from the table's start, after
+    /// the first page's end, and after the last key, where the page has no
+    /// rows and so no ends. The binding's page call is named `table_scan`.
+    /// THE FAULT: the host reads the page without its bound `after`, so
+    /// every page is the first.
+    #[tokio::test]
+    async fn a_page_of_a_plugins_table_is_answered_with_its_rows_what_lies_beyond_it_and_its_two_ends(
+    ) {
+        use psibase_client_plugin::page::ScanConnection;
+        use psibase_client_plugin::rt::testing as played;
+        let (mut driver, plugin, _home) = a_driver("table-scan", false);
+        played::reset();
+        played::login(reads_a_page::dispatcher, "alice", "shop", "c0ffee");
+        played::sent();
+        let (put, written) =
+            the_page_reader_is_asked(&mut driver, &plugin, 1, "put", psio::to_pssz(&()));
+        let written = written.map(|said| psio::from_pssz::<bool>(&said).ok());
+        // What a page says: its rows (key, value), whether rows lie after
+        // it and before it, and its two ends.
+        type Said = (
+            Vec<(Vec<u8>, Vec<u8>)>,
+            bool,
+            bool,
+            Option<Vec<u8>>,
+            Option<Vec<u8>>,
+        );
+        let mut calls = vec![put];
+        let mut pages: Vec<std::result::Result<Said, String>> = Vec::new();
+        for (number, after) in [(2, None), (3, Some(vec![0u8])), (4, Some(vec![0xffu8, 0]))] {
+            let (call, said) = the_page_reader_is_asked(
+                &mut driver,
+                &plugin,
+                number,
+                "page",
+                psio::to_pssz(&(after,)),
+            );
+            calls.push(call);
+            pages.push(said.and_then(|said| {
+                let page = psio::from_pssz::<ScanConnection>(&said)
+                    .map_err(|_| "the plugin answered bytes that are no page".to_string())?;
+                Ok((
+                    page.edges
+                        .into_iter()
+                        .map(|edge| (edge.cursor, edge.node))
+                        .collect(),
+                    page.page_info.has_next_page,
+                    page.page_info.has_previous_page,
+                    page.page_info.start_cursor,
+                    page.page_info.end_cursor,
+                ))
+            }));
+        }
+        let expected: Vec<std::result::Result<Said, String>> = vec![
+            Ok((
+                vec![(vec![], vec![1]), (vec![0], vec![2])],
+                true,
+                false,
+                Some(vec![]),
+                Some(vec![0]),
+            )),
+            Ok((
+                vec![(vec![0xff, 0], vec![3])],
+                false,
+                true,
+                Some(vec![0xff, 0]),
+                Some(vec![0xff, 0]),
+            )),
+            Ok((vec![], false, true, None, None)),
+        ];
+        assert_eq!(
+            (calls, written, pages),
+            (
+                vec![
+                    "table_apply".to_string(),
+                    "table_scan".to_string(),
+                    "table_scan".to_string(),
+                    "table_scan".to_string()
+                ],
+                Ok(Some(true)),
+                expected
+            )
         );
     }
 

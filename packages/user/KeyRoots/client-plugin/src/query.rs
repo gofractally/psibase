@@ -80,7 +80,7 @@ impl Root {
     }
 
     /// Every published key row of the signed-in account, as the key
-    /// roots directory holds them: its own row, its key roots, and its
+    /// directory holds them: its own row, its key roots, and its
     /// key for each app. It is answered again when the directory says
     /// one of them was published, replaced or removed. Only the
     /// directory's own view may open a query of it. It fails with
@@ -92,6 +92,6 @@ impl Root {
             return Err(live::NOT_SIGNED_IN.to_string());
         }
         self.published
-            .said("the key roots directory has not answered yet")
+            .said("the key directory has not answered yet")
     }
 }

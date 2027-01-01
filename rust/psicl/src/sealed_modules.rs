@@ -301,10 +301,6 @@ mod tests {
 
     const SITES: [&str; 3] = ["notes", "chat", "tools"];
 
-    /// The accounts whose key a stage's vault is handed: each is a file
-    /// `keys/<account>.key` in the stage's home.
-    const HELD: [&str; 2] = ["alice", "bob"];
-
     /// A home of a test's own, the sites of notes, chat and tools as
     /// `--dev` directories beside it, and a vault of the test's own. ALL
     /// OF IT LIES IN ONE FOLDER OF THE STAGE'S MAKING: a folder that is
@@ -315,6 +311,9 @@ mod tests {
         apps: Apps,
         vault: VaultClient,
         published: Vec<PathBuf>,
+        /// The accounts whose key its vault was handed ([`Stage::takes`]):
+        /// each is a file `keys/<account>.key` in the stage's home.
+        held: Vec<String>,
     }
 
     impl Stage {
@@ -343,15 +342,26 @@ mod tests {
                 vault: VaultClient::of_a_test(&home),
                 dir,
                 published: Vec::new(),
+                held: Vec::new(),
             }
         }
 
-        /// The vault process is handed `account`'s vault secret, `[p; 32]`, as a sign-in hands it.
-        fn holds(self, account: &str, p: u8) -> Stage {
-            let key = crate::vaultd::tests::signing_key(p);
+        /// The stage's vault takes in `account`'s key with what a sign-in
+        /// hands it (`roots`). THE ONE ROAD BY WHICH A STAGE'S VAULT IS
+        /// HANDED A KEY: the account is noted before the vault is asked,
+        /// so the stage's end removes that key's file whatever account
+        /// it is.
+        fn takes(&mut self, account: &str, key: &str, roots: &str) {
+            self.held.push(account.to_string());
             self.vault
-                .take_in(account, &key, "a passphrase", &handed(account, p, &CHAIN))
+                .take_in(account, key, "a passphrase", roots)
                 .unwrap();
+        }
+
+        /// The vault process is handed `account`'s vault secret, `[p; 32]`, as a sign-in hands it.
+        fn holds(mut self, account: &str, p: u8) -> Stage {
+            let key = crate::vaultd::tests::signing_key(p);
+            self.takes(account, &key, &handed(account, p, &CHAIN));
             self
         }
 
@@ -408,7 +418,7 @@ mod tests {
                 let _ = std::fs::remove_file(file);
             }
             let home = self.dir.join("home");
-            for account in HELD {
+            for account in &self.held {
                 let _ = std::fs::remove_file(home.join(format!("keys/{account}.key")));
             }
             let _ = std::fs::remove_file(home.join("vault.lock"));
@@ -502,8 +512,12 @@ mod tests {
             names(&dir.join("home")),
             std::fs::read_to_string(dir.join("home/kept")).ok(),
         );
-        let _ = std::fs::remove_file(dir.join("home/kept"));
-        for made in ["home", ""] {
+        // (Taken away by name before the stage is judged, with what a stage that did not end as it should
+        // leaves of its two keys: a failure here leaves no folder.)
+        for file in ["home/kept", "home/keys/alice.key", "home/keys/bob.key"] {
+            let _ = std::fs::remove_file(dir.join(file));
+        }
+        for made in ["home/keys", "home", ""] {
             let _ = std::fs::remove_dir(dir.join(made));
         }
         assert_eq!(
@@ -1173,10 +1187,7 @@ mod tests {
             assert_eq!(record.account, account);
             let roots = record.roots_for_the_vault().unwrap();
             let key = crate::vaultd::tests::signing_key(seed);
-            stage
-                .vault
-                .take_in(account, &key, "a passphrase", roots.as_str())
-                .unwrap();
+            stage.takes(account, &key, roots.as_str());
         }
         done("the vault process took in the vault secrets of alice and bob from the records a sign-in through the browser hands a terminal");
         stage.publish("notes", "amounts", &module);

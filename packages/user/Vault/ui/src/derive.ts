@@ -161,8 +161,9 @@ export type Suite = (typeof SUITES)[number];
 
 /**
  * WHY `suite` IS NO SUITE; nothing where it is one of the two words. EACH SENTENCE IS TRUE OF WHAT CAME: what names
- * none (no text, or an empty one) is told that a key names its suite; a word that is neither of the two is named, in
- * the words a key's making has for it (core.ts).
+ * none (no text, or an empty one) is told that a key names its suite; any other text that is neither of the two is
+ * named as it came (one blank is such a text, and a text of any length is named whole). THE ONE RULE AND ITS
+ * SENTENCES, for where a request's key is read (answer.ts `refOf`) and for where a key is made (core.ts `secret`).
  */
 export const suiteFault = (suite: unknown): string | undefined => {
     if (typeof suite !== "string" || suite === "") return "a key names its suite";

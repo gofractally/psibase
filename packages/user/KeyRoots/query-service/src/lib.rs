@@ -1,4 +1,4 @@
-//! The key roots directory's queries.
+//! The key directory's queries.
 //!
 //! One GraphQL schema, served as pql and nothing else (`POST /pql`, the
 //! schema at `GET /pql-schema`; the answer is pssz). Anything else is a

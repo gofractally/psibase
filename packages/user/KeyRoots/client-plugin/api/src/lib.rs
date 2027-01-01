@@ -1,4 +1,4 @@
-//! The key roots directory, for an app's client plugin.
+//! The key directory, for an app's client plugin.
 //!
 //! WHAT AN APP DOES WITH IT (`packages/user/Vault/README.md`, "Key roots"):
 //!

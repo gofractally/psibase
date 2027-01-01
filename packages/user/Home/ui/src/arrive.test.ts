@@ -844,6 +844,132 @@ describe("the account's keys were not published with what the person did: what t
     });
 });
 
+/** WHAT THE PERSON READS WHERE IT IS NOT KNOWN WHETHER A PRESS ON A PUBLISHED KEY WAS DONE, whole: after Remove, and after "Publish again". */
+const REMOVAL_NOT_KNOWN = "It is not known yet whether the key was removed: the removal may still happen. Leave Settings and open it again to see how it is listed now.";
+const ALLOWING_NOT_KNOWN = "It is not known yet whether publishing was allowed again: that may still happen. Leave Settings and open it again to see how the key is listed now.";
+
+describe("the dock's sentences under a published key, and for a press of which it is not known whether it was done", () => {
+    it("ANOTHER PASSKEY'S KEY FOR THE ACCOUNT: what it means here, the press and its cost; what follows the Remove is said as what may happen", async () => {
+        const { otherAccountKeyWords } = await import("./arrive");
+        expect(otherAccountKeyWords()).toBe(
+            "The key published for your account was not made by the passkey on this device, so what people seal to you with it cannot be opened here. It may come from another passkey of yours. Press to remove it (one transaction of your account's): this device's key may then be published with something you do on this network. Once it is, devices that use the other passkey are the ones that cannot open what is new.",
+        );
+    });
+    it("ANOTHER PASSKEY'S KEY IN AN APP: the same by the app's account, and the app may then publish this device's key", async () => {
+        const { otherAppKeyWords } = await import("./arrive");
+        expect(otherAppKeyWords("chat")).toBe(
+            "The key published for you in chat was not made by the passkey on this device, so what people seal to you in chat cannot be opened here. It may come from another passkey of yours. Press to remove it (one transaction of your account's): chat may then publish this device's key with something you do there. Once it has, devices that use the other passkey are the ones that cannot open what is new.",
+        );
+    });
+    it("A KEY THE PERSON REMOVED, HELD: the press allows the app to publish again, nothing is sent, and the key coming back is said as what may happen", async () => {
+        const { removedKeyWords } = await import("./arrive");
+        expect(removedKeyWords("notes")).toBe(
+            "You removed your key in notes, and notes is not let publish it again from this device. Press to allow it: nothing is sent now, and notes may then publish the key again with something you do there. (Another device of yours may still publish it.)",
+        );
+    });
+    it.each([
+        ["Remove", false, REMOVAL_NOT_KNOWN],
+        ['"Publish again"', true, ALLOWING_NOT_KNOWN],
+    ])("WHETHER A PRESS WAS DONE IS NOT KNOWN (%s): it may still be, and where the person sees which", async (_press, again, said) => {
+        const { notKnownWords } = await import("./arrive");
+        expect(notKnownWords(again)).toBe(said);
+    });
+    it("A HOLD THAT STANDS BESIDE A PUBLISHED KEY: the sentence whole, with the app as its row names it", async () => {
+        const { holdStandsWords } = await import("./arrive");
+        expect(holdStandsWords("chat")).toBe("This device could not take back its own note that the key is removed, so chat is kept from publishing it here: press Remove again.");
+    });
+});
+
+describe("the line under the published keys for a press that failed (pressFailedWords), by what it failed with", () => {
+    /** The words of an answer under the code `changed` in these cases (they are the frame's to choose). */
+    const CHANGED = "The list changed; look again.";
+    const PRESSES = [
+        ["Remove", false, "Not removed"],
+        ['"Publish again"', true, "Not changed"],
+    ] as const;
+    it.each(PRESSES)("THE LIST CHANGED, the answer's code said (after %s): the frame's sentence is the line AS IT IS, with no lead-in", async (_press, again) => {
+        const { pressFailedWords } = await import("./arrive");
+        const { KeyRowsChanged } = await import("./carry");
+        expect(pressFailedWords(again, new KeyRowsChanged(CHANGED), "chat")).toBe(CHANGED);
+    });
+    it.each(PRESSES)("EVERY OTHER FAILURE KEEPS ITS LEAD-IN (after %s): also one whose words are that sentence, and one that is no Error", async (_press, again, lead) => {
+        const { pressFailedWords } = await import("./arrive");
+        expect([pressFailedWords(again, new Error("vault-locked: nothing was sent"), "chat"), pressFailedWords(again, new Error(CHANGED), "chat"), pressFailedWords(again, "words that are no Error", "chat")]).toEqual([
+            `${lead}: vault-locked: nothing was sent`,
+            `${lead}: ${CHANGED}`,
+            `${lead}: words that are no Error`,
+        ]);
+    });
+    /**
+     * The frame's sentence for a mark of this device's that could not be read or changed, in its longer form: the one
+     * with the three steps after it (the Supervisor's host/publish-roots.ts `unkept`), as an answer carries it under
+     * a code that is a plain failure here.
+     */
+    const MARK_UNKEPT = "host: what this device remembers of that key could not be read or changed just now: nothing was sent. Close the other tabs of this network, load this page again, then press again.";
+    it.each(PRESSES)("THE FRAME'S SENTENCE FOR A MARK THAT COULD NOT BE READ OR CHANGED, IN ITS LONGER FORM (after %s): the line holds it WHOLE after its lead-in, to its last word", async (_press, again, lead) => {
+        const { pressFailedWords } = await import("./arrive");
+        expect(pressFailedWords(again, new Error(MARK_UNKEPT), "chat")).toBe(`${lead}: ${MARK_UNKEPT}`);
+    });
+    it.each([
+        ["Remove", false, REMOVAL_NOT_KNOWN],
+        ['"Publish again"', true, ALLOWING_NOT_KNOWN],
+    ])("THE WAIT ENDED WITH NO ANSWER (after %s): the sentence for what is not known, whole (it passes the line's cut uncut) and with no lead-in", async (_press, again, said) => {
+        const { pressFailedWords } = await import("./arrive");
+        const { KeyRowsUnanswered } = await import("./carry");
+        expect(pressFailedWords(again, new KeyRowsUnanswered(), "chat")).toBe(said);
+    });
+    it.each(PRESSES)("A REMOVE'S OUTCOME IS NOT KNOWN, the answer's code said (after %s): THE SAME SENTENCE as where the wait ended after Remove, whole and with no lead-in; the frame's own words are not shown", async (_press, again) => {
+        const { pressFailedWords } = await import("./arrive");
+        const { KeyRowsNotKnown } = await import("./carry");
+        expect(pressFailedWords(again, new KeyRowsNotKnown("chain: the node answered 502"), "chat")).toBe(REMOVAL_NOT_KNOWN);
+    });
+    /** What follows the failure's words where the hold stands, whole, for the app `notes`. */
+    const HOLD_STANDS = "This device could not take back its own note that the key is removed, so notes is kept from publishing it here: press Remove again.";
+    it("THE HOLD STANDS, the answer's code said: the failure's line as of any failure, then THAT SENTENCE WHOLE with the row's app in it; a full stop between the two where the line does not end a sentence", async () => {
+        const { pressFailedWords } = await import("./arrive");
+        const { KeyRowsHoldStands } = await import("./carry");
+        expect([pressFailedWords(false, new KeyRowsHoldStands("chain: refused"), "notes"), pressFailedWords(false, new KeyRowsHoldStands("chain: the node is busy."), "notes")]).toEqual([
+            `Not removed: chain: refused. ${HOLD_STANDS}`,
+            `Not removed: chain: the node is busy. ${HOLD_STANDS}`,
+        ]);
+    });
+    it("THE HOLD STANDS AFTER A FAILURE OF MANY WORDS: the failure's line is cut at 200 characters FIRST, and the sentence after it is never cut", async () => {
+        const { pressFailedWords } = await import("./arrive");
+        const { KeyRowsHoldStands } = await import("./carry");
+        expect(pressFailedWords(false, new KeyRowsHoldStands("x".repeat(250)), "notes")).toBe(`Not removed: ${"x".repeat(187)}. ${HOLD_STANDS}`);
+    });
+    it("the line is cut at 200 characters, lead-in and all", async () => {
+        const { pressFailedWords } = await import("./arrive");
+        const { KeyRowsChanged } = await import("./carry");
+        expect([pressFailedWords(false, new Error("x".repeat(250)), "chat"), pressFailedWords(true, new KeyRowsChanged("y".repeat(250)), "chat")]).toEqual([`Not removed: ${"x".repeat(187)}`, "y".repeat(200)]);
+    });
+    /**
+     * The frame's sentence for a press that did not say what its row showed (the Supervisor's host/publish-roots.ts),
+     * as an answer carries it under a code that is a plain failure here.
+     */
+    const NOT_SAID = "host: nothing was done, because this page did not say what the list showed when the button was pressed. Load this page again.";
+    it.each(PRESSES)("THE FRAME'S SENTENCE FOR A PRESS THAT DID NOT SAY WHAT THE LIST SHOWED (after %s): the line is its lead-in and that sentence WHOLE, to its last word", async (_press, again, lead) => {
+        const { pressFailedWords } = await import("./arrive");
+        expect(pressFailedWords(again, new Error(NOT_SAID), "chat")).toBe(`${lead}: ${NOT_SAID}`);
+    });
+});
+
+describe("the line under the published keys once a read of the rows is answered (lineOnceRead)", () => {
+    const LINE = "Not removed: chain: refused";
+    it("IT GOES: the rows just read say how the keys are listed now", async () => {
+        const { lineOnceRead } = await import("./arrive");
+        expect(lineOnceRead(LINE, true, false)).toBe("");
+    });
+    it("IT STAYS for a read that was asked before the press of that line ended: its rows are older than the line", async () => {
+        const { lineOnceRead } = await import("./arrive");
+        expect(lineOnceRead(LINE, false, false)).toBe(LINE);
+    });
+    it("IT STAYS for the panel's own look after a press refused because the list changed: the sentence speaks of the list this read draws", async () => {
+        const { lineOnceRead } = await import("./arrive");
+        expect(lineOnceRead("The list changed; look again.", true, true)).toBe("The list changed; look again.");
+    });
+});
+
 describe("the dock's line and press for an address it frames nothing for (strayWords), by what the address names", () => {
     it("A PAGE of an account that is not an app: the person is told where the link they were sent leads, and one press opens it", async () => {
         const { strayWords } = await import("./arrive");

@@ -35,3 +35,22 @@ test("the guard knows no member `terminal`: an `open` that says it goes on to th
     for (const terminal of [true, false, "yes", 1, null, {}]) assert.equal(ask({ action: "open", terminal }), true, JSON.stringify(terminal));
     assert.equal(ask({ action: "open", view: "tokens", terminal: "yes" }), true);
 });
+
+// THE DOCK'S `key-rows`: a press says what its row showed (`shown`) as a number. What is said otherwise is no request:
+// the frame is never handed a text or a truth value to read a row's kind from. A press that says none is still a
+// request, and the frame answers it: dropped here, the dock would wait for an answer nobody gives.
+test("`key-rows`: what the pressed row showed is a number, or is not said; anything else is no request", () => {
+    const rows = (more) => ask({ action: "key-rows", id: 1, as: "alice", press: true, remove: "chat", ...more });
+    for (const shown of [0, 1, 2, 3]) assert.equal(rows({ shown }), true, String(shown));
+    assert.equal(rows({}), true);
+    for (const shown of ["0", "2", true, null, {}, [0]]) assert.equal(rows({ shown }), false, JSON.stringify(shown));
+});
+
+// And whether the row was shown as holding a key that is not this device's (`other`): the one value `true`, or not
+// said. A row's own `other` is `true` or absent, and the request says it the same way.
+test("`key-rows`: that the pressed row was shown as another passkey's key is `true`, or is not said; anything else is no request", () => {
+    const rows = (more) => ask({ action: "key-rows", id: 1, as: "alice", press: true, remove: "chat", shown: 2, ...more });
+    assert.equal(rows({ other: true }), true);
+    assert.equal(rows({}), true);
+    for (const other of [false, "true", 1, null, {}]) assert.equal(rows({ other }), false, JSON.stringify(other));
+});

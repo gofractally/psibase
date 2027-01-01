@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { fakeIndexedDb, fakeKeyRange } from "./idb-fake";
 import { HOST_TABLES_DB } from "./storage-keys";
-import { BytesMap, compareBytes, createTableStore, equalBytes, indexedDbBackend, memoryBackend, pageOf, type Connection, type Write } from "./tables";
+import { BytesMap, MAX_PAGE_BYTES, OpenHeldUp, compareBytes, createTableStore, equalBytes, indexedDbBackend, memoryBackend, pageOf, type Connection, type Page, type Write } from "./tables";
 
 const bytes = (...n: number[]) => new Uint8Array(n);
 const rows = (n: number): [Uint8Array, Uint8Array][] =>
@@ -65,20 +65,119 @@ describe("pageOf", () => {
         expect(nodes(b)).toEqual([bytes(101), bytes(102), bytes(103)]);
         expect([b.pageInfo.hasNextPage, b.pageInfo.hasPreviousPage]).toEqual([true, true]);
     });
-    it("an empty table and a crossed window are an empty page", () => {
-        expect(pageOf([], first(5)).pageInfo).toEqual({
-            hasNextPage: false, hasPreviousPage: false, startCursor: bytes(), endCursor: bytes(),
-        });
-        expect(pageOf(rows(5), { first: 5, after: bytes(10), last: null, before: bytes(2) }).edges).toEqual([]);
+    it("an empty table and a crossed window are a page of no rows, and such a page has no ends: both are null", () => {
+        const none = { hasNextPage: false, hasPreviousPage: false, startCursor: null, endCursor: null };
+        // (The crossed window lies inside the table: rows are on both sides of it, and it says of neither.)
+        const crossed = pageOf(rows(5), { first: 5, after: bytes(3), last: null, before: bytes(2) });
+        expect([pageOf([], first(5)).pageInfo, crossed.edges, crossed.pageInfo]).toEqual([none, [], none]);
+    });
+    it("the ends of a page that holds the empty key's row are that key, of no bytes, and not null", () => {
+        const table: [Uint8Array, Uint8Array][] = [[bytes(), bytes(7)], [bytes(1), bytes(8)]];
+        const { startCursor, endCursor } = pageOf(table, first(1)).pageInfo;
+        expect([startCursor, endCursor]).toEqual([bytes(), bytes()]);
     });
     it("never gives more than 100 rows, whatever is asked", () => {
         expect(pageOf(rows(150), first(1000)).edges.length).toBe(100);
         expect(pageOf(rows(150), first(1000)).pageInfo.hasNextPage).toBe(true);
     });
-    it("refuses what is not a cursor, and first with last", () => {
-        expect(() => pageOf(rows(3), first(1, "00" as unknown as Uint8Array))).toThrow();
-        expect(() => pageOf(rows(3), { first: 1, after: null, last: 1, before: null })).toThrow();
+    it("refuses what is not a cursor; a page with no size and one with both, each in the library's words", () => {
+        const refused = (page: Page) => {
+            try {
+                pageOf(rows(3), page);
+                return "answered";
+            } catch (e) {
+                return (e as Error).message;
+            }
+        };
+        expect([
+            refused(first(1, "00" as unknown as Uint8Array)),
+            refused({ first: null, after: null, last: null, before: null }),
+            refused({ first: 1, after: null, last: 1, before: null }),
+        ]).toEqual(["not a cursor", "a page needs a size: `first` or `last`", "a page is `first` (+ `after`) or `last` (+ `before`), not both"]);
     });
+});
+
+// THE MOST BYTES OF ONE PAGE (tables.ts `MAX_PAGE_BYTES`). A table is stated by its keys and THE LENGTHS OF ITS
+// VALUES, and a case by the page asked of it: the keys of the rows the page holds, and what it says of rows beyond
+// it. The lengths are stated by the most itself (its half, itself, one byte more), so the same cases are walked with
+// a small most over the rows' list and with the store's own figure through each store.
+type Cut = { name: string; table: [key: number, length: number][]; page: Page; rows: number[]; next: boolean; previous: boolean };
+const cuts = (most: number): Cut[] => {
+    const half = most / 2;
+    return [
+        { name: "rows that are together exactly the most are one page", table: [[1, half], [2, half], [3, 1]], page: first(10), rows: [1, 2], next: true, previous: false },
+        { name: "a row that would pass the most by one byte is left to the next page", table: [[1, half], [2, half + 1], [3, 1]], page: first(10), rows: [1], next: true, previous: false },
+        { name: "a first row that is over the most by itself is given, alone", table: [[1, most + 1], [2, 1]], page: first(10), rows: [1], next: true, previous: false },
+        { name: "rows of no bytes do not end a page that is at the most", table: [[1, most], [2, 0], [3, 0], [4, 1]], page: first(10), rows: [1, 2, 3], next: true, previous: false },
+        { name: "a page after a key is counted from its own first row", table: [[1, most], [2, half], [3, half], [4, 1]], page: first(10, bytes(1)), rows: [2, 3], next: true, previous: true },
+        { name: "a page asked from the end ends before the row that would pass, and says a previous page", table: [[1, 1], [2, half + 1], [3, half]], page: last(10), rows: [3], next: false, previous: true },
+        { name: "a page asked from the end holds the rows that are together exactly the most", table: [[1, 1], [2, half], [3, half]], page: last(10), rows: [2, 3], next: false, previous: true },
+        { name: "a page asked from the end gives a last row that is over the most by itself, alone", table: [[1, 1], [2, most + 1]], page: last(10), rows: [2], next: false, previous: true },
+        { name: "a table within the most is one page that says of no other", table: [[1, half], [2, half]], page: first(10), rows: [1, 2], next: false, previous: false },
+    ];
+};
+/** The table of a case: each value of its length, filled with its key. */
+const cutTable = (c: Cut): [Uint8Array, Uint8Array][] => c.table.map(([key, length]) => [bytes(key), new Uint8Array(length).fill(key)]);
+/** What a page says, as a case states it; and that each row it holds has its own length and its own first and last byte. */
+const cutSaid = (c: Cut, page: Connection) => ({
+    rows: page.edges.map((e) => e.cursor[0]),
+    whole: page.edges.every(({ node, cursor: [key] }) => {
+        const length = c.table.find(([k]) => k === key)![1];
+        return node.length === length && (length === 0 || (node[0] === key && node[length - 1] === key));
+    }),
+    next: page.pageInfo.hasNextPage,
+    previous: page.pageInfo.hasPreviousPage,
+    ends: [page.pageInfo.startCursor, page.pageInfo.endCursor],
+});
+const cutStated = (c: Cut) => ({ rows: c.rows, whole: true, next: c.next, previous: c.previous, ends: [bytes(c.rows[0]), bytes(c.rows[c.rows.length - 1])] });
+
+describe("the most bytes of one page", () => {
+    it("the figure is 32 MiB", () => {
+        expect(MAX_PAGE_BYTES).toBe(33554432);
+    });
+
+    it("over a list of rows, with a small most: each case's page holds the rows stated and says what is stated of rows beyond", () => {
+        const all = cuts(8);
+        expect(all.map((c) => [c.name, cutSaid(c, pageOf(cutTable(c), c.page, 8))])).toEqual(all.map((c) => [c.name, cutStated(c)]));
+    });
+
+    it("pages asked one after the other, each from the last one's end, hold every row once, in either direction", () => {
+        // (Values of 3 bytes and a most of 8: two rows a page, though ten are asked for.)
+        const table: [Uint8Array, Uint8Array][] = Array.from({ length: 7 }, (_, i) => [bytes(i), bytes(i, i, i)]);
+        const walked = (forward: boolean) => {
+            const pages: number[][] = [];
+            let end: Uint8Array | null = null;
+            for (;;) {
+                const page = pageOf(table, forward ? first(10, end) : last(10, end), 8);
+                pages.push(page.edges.map((e) => e.cursor[0]));
+                if (!(forward ? page.pageInfo.hasNextPage : page.pageInfo.hasPreviousPage)) return pages;
+                end = forward ? page.pageInfo.endCursor : page.pageInfo.startCursor;
+            }
+        };
+        expect([walked(true), walked(false)]).toEqual([[[0, 1], [2, 3], [4, 5], [6]], [[5, 6], [3, 4], [1, 2], [0]]]);
+    });
+
+    /** A store whose tables only list their rows: the store itself cuts their pages. */
+    const listed = () => {
+        const inner = memoryBackend();
+        return createTableStore("alice", (app, table) => {
+            const { rows, get, put } = inner(app, table);
+            return { rows, get, put };
+        });
+    };
+    it.each([
+        ["the store in memory", () => createTableStore("alice", memoryBackend())],
+        ["a store whose tables only list their rows", listed],
+    ])("through %s, with the store's own most: each case's page holds the rows stated and says what is stated of rows beyond", async (_, made) => {
+        const all = cuts(MAX_PAGE_BYTES);
+        const said: unknown[] = [];
+        for (const c of all) {
+            const store = made();
+            await store.apply("app", cutTable(c).map(([key, value]) => write("T", key, value)));
+            said.push([c.name, cutSaid(c, await store.scan("app", "T", c.page))]);
+        }
+        expect(said).toEqual(all.map((c) => [c.name, cutStated(c)]));
+    }, 120_000);
 });
 
 describe("a table store", () => {
@@ -89,7 +188,7 @@ describe("a table store", () => {
         expect(await store.get("app", "T", bytes(1))).toEqual(bytes(10));
         expect(await store.apply("app", [write("T", bytes(9), bytes(), null), write("U", bytes(2), null, bytes(11))])).toBe(true);
         expect(await store.get("app", "U", bytes(2))).toBe(null);
-        expect(nodes(await store.range("app", "T", first(10)))).toEqual([bytes(10), bytes()]);
+        expect(nodes(await store.scan("app", "T", first(10)))).toEqual([bytes(10), bytes()]);
         expect(await store.apply("app", [write("T", bytes(9), bytes(3), null)])).toBe(false);
         expect(await store.apply("app", [write("T", bytes(9), bytes(4), bytes()), write("T", bytes(9), null, bytes())])).toBe(true);
         expect(await store.get("app", "T", bytes(9))).toBeNull();
@@ -97,11 +196,11 @@ describe("a table store", () => {
     it("preserves empty keys and pages sliced binary cursors in both directions", async () => {
         const store = createTableStore("alice", memoryBackend());
         await store.apply("app", keys.map((k) => write("T", k, k)).reverse());
-        expect(nodes(await store.range("app", "T", first(10)))).toEqual(keys);
-        expect(nodes(await store.range("app", "T", first(3, bytes())))).toEqual(keys.slice(1, 4));
+        expect(nodes(await store.scan("app", "T", first(10)))).toEqual(keys);
+        expect(nodes(await store.scan("app", "T", first(3, bytes())))).toEqual(keys.slice(1, 4));
         const end = bytes(10, 255, 255, 4).subarray(1, 3);
-        expect(nodes(await store.range("app", "T", last(2, end)))).toEqual(keys.slice(-3, -1));
-        const none = await store.range("app", "T", last(2, bytes()));
+        expect(nodes(await store.scan("app", "T", last(2, end)))).toEqual(keys.slice(-3, -1));
+        const none = await store.scan("app", "T", last(2, bytes()));
         expect(none.edges).toHaveLength(0);
         expect(none.pageInfo.hasNextPage).toBe(true);
     });
@@ -117,9 +216,9 @@ describe("a table store", () => {
         give();
         expect(await saved).toBe(true);
         (await store.get("app", "T", bytes(2)))?.fill(1);
-        const page = await store.range("app", "T", first(1));
+        const page = await store.scan("app", "T", first(1));
         page.edges[0].node.fill(2);
-        page.pageInfo.startCursor.fill(3);
+        page.pageInfo.startCursor!.fill(3);
         const [[key, value]] = await backend("app", "T").rows();
         key.fill(4);
         value.fill(5);
@@ -152,11 +251,11 @@ describe("a table store", () => {
         expect(await store.apply("one", [write("Bound", bytes(2), bytes(6), bytes(5)), write("Bound", bytes(10), bytes(), null)])).toBe(true);
         expect([...elsewhere.keys()]).toEqual([bytes(2), bytes(10)]);
         const cursor = bytes(2);
-        const result = store.range("one", "Bound", first(5, cursor));
+        const result = store.scan("one", "Bound", first(5, cursor));
         cursor.fill(10);
         expect(nodes(await result)).toEqual([bytes()]);
         (await store.get("one", "Bound", bytes(2)))!.fill(9);
-        expect(nodes(await store.range("one", "Bound", first(5)))).toEqual([bytes(6), bytes()]);
+        expect(nodes(await store.scan("one", "Bound", first(5)))).toEqual([bytes(6), bytes()]);
     });
 });
 
@@ -223,7 +322,7 @@ describe("IndexedDB binary tables", () => {
             first(2, bytes(2)), first(2, bytes()), first(2, bytes(2)), first(0, bytes(5)),
             { ...first(3, bytes(1)), before: bytes(3) }, first(1, bytes(9)), first(2, bytes(5)),
         ];
-        const results = await Promise.all(pages.map((p) => store.range("app", "T", p)));
+        const results = await Promise.all(pages.map((p) => store.scan("app", "T", p)));
         expect(results).toEqual(pages.map((p) => pageOf(data, p)));
         expect(count("getKey")).toBeLessThanOrEqual(1);
         results[0].edges[0].node.fill(0);
@@ -236,8 +335,8 @@ describe("IndexedDB binary tables", () => {
         const { store, count } = await countReads(data);
         const pages = [last(3, bytes(5)), last(1, bytes(9)), last(0, bytes(1)), last(2, bytes())];
         const results = await Promise.all([
-            ...pages.map((p) => store.range("app", "T", p)),
-            store.range("app", "empty", pages[0]),
+            ...pages.map((p) => store.scan("app", "T", p)),
+            store.scan("app", "empty", pages[0]),
         ]);
         expect(results).toEqual([...pages.map((p) => pageOf(data, p)), pageOf([], pages[0])]);
         expect(count("openKeyCursor")).toBe(2);
@@ -250,9 +349,9 @@ describe("IndexedDB binary tables", () => {
         const other = { ...first(1, bytes(7)), before: bytes(10) };
         const pending = Promise.all([
             store.get("app", "T", bytes(11)),
-            store.range("app", "T", window),
+            store.scan("app", "T", window),
             store.get("app", "T", bytes(1)),
-            store.range("app", "T", other),
+            store.scan("app", "T", other),
         ]);
         const expected = [bytes(111), pageOf(data, window), bytes(101), pageOf(data, other)];
         window.after!.fill(255);
@@ -268,7 +367,7 @@ describe("IndexedDB binary tables", () => {
         expect(await Promise.all([
             store.get("app", "T", bytes(10)),
             store.get("app", "T", bytes(0)),
-            store.range("app", "T", page),
+            store.scan("app", "T", page),
             store.get("app", "T", bytes(3)),
         ])).toEqual([bytes(110), bytes(100), pageOf(data, page), bytes(103)]);
     });
@@ -302,7 +401,7 @@ describe("IndexedDB binary tables", () => {
             return { ...first(2, bytes(i)), before: bytes(i, 3) };
         });
         const { store, count } = await countReads(data);
-        const { result, values } = await valuesRead(() => Promise.all(pages.map((p) => store.range("app", "T", p))));
+        const { result, values } = await valuesRead(() => Promise.all(pages.map((p) => store.scan("app", "T", p))));
         expect(result).toEqual(pages.map((p) => pageOf(data, p)));
         expect(count("getKey")).toBeLessThanOrEqual(1);
         if (!gaps) expect(count()).toBeLessThan(pages.length);
@@ -314,8 +413,8 @@ describe("IndexedDB binary tables", () => {
         const key = bytes(1);
         const reads = Promise.all([
             store.get("app", "T", key),
-            store.range("app", "T", first(1, key)),
-            store.range("app", "T", last(1, key)),
+            store.scan("app", "T", first(1, key)),
+            store.scan("app", "T", last(1, key)),
             store.get("app", "U", key),
         ]);
         key.fill(0);
@@ -360,7 +459,7 @@ describe("IndexedDB binary tables", () => {
         });
         const outcomes = await Promise.allSettled([
             store.get("app", "T", bytes(1)),
-            store.range("app", "T", first(1)),
+            store.scan("app", "T", first(1)),
         ]);
         expect(outcomes.map((o) => o.status)).toEqual(["rejected", "rejected"]);
         expect(await store.get("app", "T", bytes(1))).toEqual(bytes(101));
@@ -394,7 +493,7 @@ describe("IndexedDB binary tables", () => {
         expect(await backend("app", "T").rows()).toEqual(sorted);
         for (const k of [...keys, bytes(0, 4), bytes(1, 255, 3).subarray(1, 2)]) {
             for (const p of [first(2, k), last(2, k), first(0, k), last(0, k), { ...first(3, k), before: bytes(10) }]) {
-                expect(await store.range("app", "T", p)).toEqual(pageOf(sorted, p));
+                expect(await store.scan("app", "T", p)).toEqual(pageOf(sorted, p));
             }
         }
     });
@@ -402,10 +501,31 @@ describe("IndexedDB binary tables", () => {
     it("gives at most 100 rows of a longer table from either end, and says that there are more", async () => {
         const { backend, store } = device();
         await backend("app", "T").put(rows(103));
-        expect([await store.range("app", "T", first(1000)), await store.range("app", "T", last(1000))]).toEqual([
+        expect([await store.scan("app", "T", first(1000)), await store.scan("app", "T", last(1000))]).toEqual([
             pageOf(rows(103), first(100)), pageOf(rows(103), last(100)),
         ]);
     });
+
+    it("the most bytes of one page, with the store's own most: each case's page holds the rows stated and says what is stated of rows beyond", async () => {
+        const all = cuts(MAX_PAGE_BYTES);
+        const said: unknown[] = [];
+        for (const c of all) {
+            const { store } = device();
+            await store.apply("app", cutTable(c).map(([key, value]) => write("T", key, value)));
+            said.push([c.name, cutSaid(c, await store.scan("app", "T", c.page))]);
+        }
+        expect(said).toEqual(all.map((c) => [c.name, cutStated(c)]));
+    }, 120_000);
+
+    it("a page between two keys ends by its bytes as a page with one bound does", async () => {
+        // (A page with both bounds is read by another road of this store than one with a single bound.)
+        const half = MAX_PAGE_BYTES / 2;
+        const table: [Uint8Array, Uint8Array][] = [[bytes(1), bytes(1)], [bytes(2), new Uint8Array(half)], [bytes(3), new Uint8Array(half + 1)], [bytes(4), bytes(4)], [bytes(5), bytes(5)]];
+        const { store } = device();
+        await store.apply("app", table.map(([key, value]) => write("T", key, value)));
+        const page = await store.scan("app", "T", { ...first(10, bytes(1)), before: bytes(5) });
+        expect([page.edges.map((e) => [e.cursor[0], e.node.length]), page.pageInfo.hasNextPage, page.pageInfo.hasPreviousPage]).toEqual([[[2, half]], true, true]);
+    }, 120_000);
 
     it("checks each expected value against the original snapshot, even with duplicate keys", async () => {
         const { store } = device();
@@ -474,7 +594,7 @@ describe("IndexedDB binary tables", () => {
     // AN OPEN THAT IS HELD UP: the database is at an older version, and another connection to it has not closed yet. A
     // browser says `blocked` to such an open and goes on waiting; it ends the open only when that connection closes.
     // THE WORDS SAY WHAT IS KNOWN THEN (still open elsewhere in this browser: where is not known, nor whether it will
-    // close) AND WHAT A PERSON CAN DO, both steps in their order. They name the thing as a person knows it.
+    // close) AND WHAT A PERSON CAN DO, the steps in their order. They name the thing as a person knows it.
     // On the tests' fake of IndexedDB (idb-fake.ts `holdUp`, `connections`).
     it("an open that is held up fails in words that say what is known and what to do, at once, for its call and for one that comes while it is held up, with no second open; the connection that arrives later is closed, and the next call opens the database anew", async () => {
         const { backend, fake } = device();
@@ -505,9 +625,26 @@ describe("IndexedDB binary tables", () => {
         await turns();
         const arrived = [fake.version(HOST_TABLES_DB), fake.connections(HOST_TABLES_DB), opens.mock.calls.length];
         const after = await t.put([[bytes(1), bytes(2)]]).then(() => t.get(bytes(1))).catch((e: Error) => e.message);
-        const words = "what the apps saved on this device could not be opened: it is still open elsewhere in this browser, usually in another tab (close the other tabs, then try again)";
+        const words = "what the apps saved on this device could not be opened: it is still open elsewhere in this browser (close the other tabs of this network and load this page again, then try again)";
         expect([heldUp, arrived, after, opens.mock.calls.length, fake.connections(HOST_TABLES_DB)]).toEqual([
             [[words, words], 1, 1, 1], [2, 0, 1], bytes(2), 2, 1,
         ]);
+    });
+
+    // THAT FAILURE IS OF A KIND OF ITS OWN (`OpenHeldUp`): a caller of the host's tells it by what it is, without
+    // reading its words. TO WHOEVER DOES NOT ASK IT IS AN ERROR LIKE ANY OTHER: what it says of itself as a text is
+    // "Error: " and its words, as of a plain one (a plugin's table call is handed the words alone: host.ts).
+    it("the failure of an open that is held up is of its own kind, and an Error like any other in what it says of itself", async () => {
+        const { backend, fake } = device();
+        // A database as version 1 had it, and a connection to it that stays open.
+        await new Promise<IDBDatabase>((resolve, reject) => {
+            const open = fake.idb.open(HOST_TABLES_DB, 1);
+            open.onupgradeneeded = () => open.result.createObjectStore("rows");
+            open.onerror = () => reject(open.error);
+            open.onsuccess = () => resolve(open.result);
+        });
+        fake.holdUp(HOST_TABLES_DB);
+        const failed: unknown = await backend("app", "T").get(bytes(1)).catch((e: unknown) => e);
+        expect([failed instanceof OpenHeldUp, failed instanceof Error, String(failed)]).toEqual([true, true, `Error: ${(failed as Error).message}`]);
     });
 });

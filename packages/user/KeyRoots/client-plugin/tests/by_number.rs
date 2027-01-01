@@ -281,18 +281,18 @@ impl Host {
                     "table_get" => {
                         let a: args::table_get = psio::from_pssz(&envelope.body).unwrap();
                         self.tables.insert(a.table.clone());
-                        psio::to_pssz(&self.store.get(&a.table, &a.key))
+                        psio::to_pssz(&self.store.get(&a.table, &a.key).unwrap())
                     }
-                    "table_range" => {
-                        let a: args::table_range = psio::from_pssz(&envelope.body).unwrap();
+                    "table_scan" => {
+                        let a: args::table_scan = psio::from_pssz(&envelope.body).unwrap();
                         self.tables.insert(a.table.clone());
-                        psio::to_pssz(&self.store.range(&a.table, &a.page).unwrap())
+                        psio::to_pssz(&self.store.scan(&a.table, &a.page).unwrap())
                     }
                     "table_apply" => {
                         let a: args::table_apply = psio::from_pssz(&envelope.body).unwrap();
                         self.tables
                             .extend(a.writes.iter().map(|write| write.table.clone()));
-                        psio::to_pssz(&self.store.apply(&a.writes))
+                        psio::to_pssz(&self.store.apply(&a.writes).unwrap())
                     }
                     "ask" => {
                         let a: args::ask = psio::from_pssz(&envelope.body).unwrap();
@@ -1340,7 +1340,7 @@ fn noted(host: &mut Host, count: usize, first: &[u8], second: &[u8]) -> Vec<Stri
             app: NO_APP,
         }));
     }
-    host.store.apply(&rows);
+    host.store.apply(&rows).unwrap();
     names
 }
 
@@ -1629,7 +1629,7 @@ fn rows_kept_under_the_tables_old_names_are_not_read_and_not_changed_and_decide_
         });
         planted.push(write);
     }
-    host.store.apply(&planted);
+    host.store.apply(&planted).unwrap();
 
     // THE PANEL LISTS: no key that changed, and no app that is full. The old notes and the old counts are not
     // gone through. (WHAT WAS GONE THROUGH is the table of the notes under its name of now: it was named to the
@@ -1686,7 +1686,7 @@ fn rows_kept_under_the_tables_old_names_are_not_read_and_not_changed_and_decide_
         .collect();
     let touched: Vec<&str> = planted
         .iter()
-        .filter(|write| host.store.get(&write.table, &write.key) != write.value)
+        .filter(|write| host.store.get(&write.table, &write.key).unwrap() != write.value)
         .map(|write| &write.table[..])
         .collect();
     assert_eq!((named, touched), (Vec::<&str>::new(), Vec::<&str>::new()));
@@ -1711,7 +1711,7 @@ fn plant_before(host: &mut Host, held: &[u8], first: &[u8], tables: &[&str]) {
             planted.push(write);
         }
     }
-    host.store.apply(&planted);
+    host.store.apply(&planted).unwrap();
 }
 
 /// What `key_of` says to seal to: the state, the kind of key, and the key.
@@ -1913,12 +1913,14 @@ fn key_reply_refuses_the_directorys_own_view_about_its_own_app_too() {
         .call(PANEL, "key_of", ("bob".to_string(), APP.to_string()))
         .unwrap();
     let made = vec![7u8; 49];
-    host.store.apply(&[kept(&AskMade {
-        account: AccountNumber::from_exact("bob").unwrap(),
-        app: AccountNumber::from_exact(SERVICE).unwrap(),
-        first_contact: first.clone(),
-        ask: made.clone(),
-    })]);
+    host.store
+        .apply(&[kept(&AskMade {
+            account: AccountNumber::from_exact("bob").unwrap(),
+            app: AccountNumber::from_exact(SERVICE).unwrap(),
+            first_contact: first.clone(),
+            ask: made.clone(),
+        })])
+        .unwrap();
     host.opens_as = Some((key_kind::PLAIN, plain(&first, "one")));
     let before = host.store.clone();
     // THE VIEW NAMES THE APP `key-roots`, which is what its own address reads as: once with an ask handed over,

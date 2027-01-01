@@ -528,10 +528,17 @@ pub fn sign_out(keep: &Keep, keys: &dyn Keys, name: &str) -> Vec<String> {
     );
     drop(kept);
     let mut said = Vec::new();
+    // WHAT IS SAID OF A KEY THAT WAS NOT PUT ASIDE. A vault process that answered the putting aside and named
+    // what no file put aside is named may have put the key aside: of that failure its own sentence is said
+    // (`crate::vaultd::NoAsideName`), and not that the key is still in the vault. Any other failure is said
+    // as of a key that stays in the vault's list.
     let put_aside = |said: &mut Vec<String>| match keys.put_aside(name) {
         Ok(aside) => Some(aside),
         Err(error) => {
-            said.push(format!("the key `{name}` could not be put aside ({error:#}): it is still in this terminal's vault (`psicl key list`)"));
+            said.push(match error.downcast_ref::<crate::vaultd::NoAsideName>() {
+                Some(unnamed) => unnamed.to_string(),
+                None => format!("the key `{name}` could not be put aside ({error:#}): it is still in this terminal's vault (`psicl key list`)"),
+            });
             None
         }
     };

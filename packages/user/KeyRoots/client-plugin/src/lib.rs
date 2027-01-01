@@ -1,4 +1,4 @@
-//! The key roots directory's client plugin: `key-roots`'s
+//! The key directory's client plugin: `key-roots`'s
 //! `/client/client-plugin.wasm`.
 //!
 //! For any app's plugin: what to seal to for an account IN ITS OWN APP
@@ -250,7 +250,7 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
 /// The entries of an answer, which must be about exactly `accounts`, in
 /// order. An answer that is anything else is an error: nothing is guessed.
 pub fn read_answer(accounts: &[String], answer: &str) -> Result<Vec<Entry>> {
-    let bad = |what: &str| Error::new(format!("the key roots directory's answer: {what}"));
+    let bad = |what: &str| Error::new(format!("the key directory's answer: {what}"));
     let value: serde_json::Value =
         serde_json::from_str(answer).map_err(|_| bad("not an answer"))?;
     if let Some(errors) = value
@@ -336,7 +336,7 @@ pub fn account_query(account: &str, app: &str) -> Result<String> {
 /// about `account`. Anything else is an error: nothing is guessed.
 /// (The directory's suite is the one there is: it writes no other.)
 pub fn read_account(account: &str, answer: &str, block: u32) -> Result<AccountRead> {
-    let bad = |what: &str| Error::new(format!("the key roots directory's answer: {what}"));
+    let bad = |what: &str| Error::new(format!("the key directory's answer: {what}"));
     let value: serde_json::Value =
         serde_json::from_str(answer).map_err(|_| bad("not an answer"))?;
     if let Some(errors) = value
@@ -469,7 +469,7 @@ fn own_view_only() -> Result<()> {
         Ok(())
     } else {
         Err(Error::new(
-            "only the account's own panel opens a live query of the key roots directory",
+            "only the account's own panel opens a live query of the key directory",
         ))
     }
 }
@@ -1450,7 +1450,7 @@ impl ApiHandler for KeyRoots {
 }
 
 psibase_client_plugin::export! {
-    contract: 4,
+    contract: 6,
     interfaces: [api::api::Tag],
     tables: [Remembered, RememberedApp, api::ChangedSeen, api::AskedBy, api::RememberedAnswer, api::DifferingAnswer, api::AskMade, api::DismissedAnswer],
     dispatch: |m: psibase_client_plugin::Incoming| async move {

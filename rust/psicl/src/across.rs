@@ -92,13 +92,38 @@ impl Side {
         approve: bool,
         details: bool,
     ) -> Result<Side> {
-        let session = &place.session;
         let args = Side::args(setup, place)?;
         let node = args.node()?;
-        let chain = match &session.chain {
+        let chain = match &place.session.chain {
             Some(chain) => chain.clone(),
             None => node.chain_id().await?,
         };
+        let mut driver = Side::driver(setup, place, args, node, &chain)?;
+        driver.terminal(0).unattended = Some(Unattended { approve });
+        driver.terminal(0).quiet = !details;
+        let bridge = reflect::Plugin::start(&mut driver, BRIDGE)?;
+        Ok(Side {
+            place: place.clone(),
+            driver,
+            bridge,
+        })
+    }
+
+    /// THE DRIVER OF THE SESSION AT `place`, as it is before anything is
+    /// sent with it: for the account and with the key that session names,
+    /// on the network `chain`, at `node` (reached with `args`). A SESSION
+    /// BESIDE THE HOME'S OWN IS SAID TO BE ONE
+    /// ([`Driver::session_beside`]): what is kept of its sign-in is kept
+    /// in its own network's file, and the home's own session file is none
+    /// of its. The session on the home's own network is the home's own,
+    /// and nothing is said of it.
+    pub(crate) fn driver(
+        setup: &Setup,
+        place: &Place,
+        args: NodeArgs,
+        node: crate::node::Node,
+        chain: &str,
+    ) -> Result<Driver> {
         let apps = Apps::at(
             crate::wasm::engine()?,
             setup.dev.clone(),
@@ -110,17 +135,13 @@ impl Side {
             node,
             setup.home.clone(),
             place.user(),
-            &chain,
-            session.key.clone(),
+            chain,
+            place.session.key.clone(),
         );
-        driver.terminal(0).unattended = Some(Unattended { approve });
-        driver.terminal(0).quiet = !details;
-        let bridge = reflect::Plugin::start(&mut driver, BRIDGE)?;
-        Ok(Side {
-            place: place.clone(),
-            driver,
-            bridge,
-        })
+        if !place.home {
+            driver.session_beside(&place.address);
+        }
+        Ok(driver)
     }
 
     /// What the node of `place` is reached with. THE HOME'S OWN NETWORK IS

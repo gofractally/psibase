@@ -147,7 +147,10 @@ psibase_service_form(Accounts DEFAULT rust CRATE accounts-service PACKAGE Accoun
             "tells it of every change of the code of an account, and it has no action"
             "setActAs, by which a primary account lets a sub-account act as it, and a move"
             "of the number of a primary account takes that leave from none of its"
-            "sub-accounts, where the Rust form takes it from each that has it")
+            "sub-accounts, where the Rust form takes it from each that has it, and it keeps"
+            "no owner of an account: it has no action newOwned, claimOwner, ownerOf or"
+            "ownerAuth, and its table 2 is the table it keeps a hold in, where the Rust"
+            "form has the owners")
 
 psibase_service_form(AuthAny DEFAULT cpp CRATE auth-any-service PACKAGE AuthAny)
 
@@ -193,7 +196,10 @@ psibase_service_form(Transact DEFAULT rust CRATE transact-service PACKAGE Transa
             "has no row and where it is an action of accounts or of a service whose code"
             "holds the privilege (which can itself act as another account) and"
             "where the auth service of the primary says that the own word of the primary is"
-            "not enough for the action (isAuthSys)")
+            "not enough for the action (isAuthSys), and it has no action asOwner, by which"
+            "the owner of an account acts as the account with no auth service asked, and no"
+            "action callFrame, by which a service learns that the action running in it is"
+            "the own action of a transaction or the action of the entry of an owner")
 
 psibase_service_form(VerifyBls DEFAULT rust CRATE verify-bls-service PACKAGE VerifyBls)
 

@@ -16,6 +16,8 @@ use pcp::{account, method, AccountNumber, MethodNumber};
 use psibase_client_plugin as pcp;
 use psio::JsonText;
 
+mod data_file;
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -343,14 +345,7 @@ const PATH: &str = concat!(
 #[test]
 fn the_vectors_every_host_reads_are_these_bytes() {
     let now = file();
-    if std::env::var("UPDATE_VECTORS").is_ok() {
-        std::fs::write(PATH, &now).unwrap();
-    }
-    assert_eq!(
-        std::fs::read_to_string(PATH).unwrap_or_default(),
-        now,
-        "run once with UPDATE_VECTORS=1 if the change is meant"
-    );
+    data_file::held_to(PATH, &now);
 }
 
 #[derive(Debug, Default, JsonText)]

@@ -414,7 +414,7 @@ fn a_list_fails_in_words_where_the_host_says_another_accounts_name_and_the_note_
     assert_eq!(
         changed.failure(&failed.answer),
         Some(
-            "the key roots directory could not be read: what the host said is not what the account is called"
+            "the key directory could not be read: what the host said is not what the account is called"
                 .to_string()
         )
     );

@@ -316,7 +316,12 @@ runs it in a separate process (`psicl vault serve`, started when a key is
 first needed, found beside the binary or by `$PSICL_VAULT_WASM`) that owns
 the key files and listens on `~/.psicl/vault.sock` (0600; the peer's user
 is checked, and that its program is this psicl, which stops only a casual
-script). The process stays, like an agent, until `psicl vault stop`.
+script). The process stays, like an agent, until `psicl vault stop`. A
+home has one: the process holds a lock on `~/.psicl/vault.process.lock`
+(0600) from its start as long as it lives, and one that is started while
+another holds it says so in one line and ends. Where nothing answers at
+the socket although a process holds the lock, that process has to be
+ended before a new one can serve.
 
 The process runs the module only if it is this psicl's. The module answers
 which vault it is (its export `form`: `psibase_vault::FORM`, written in that

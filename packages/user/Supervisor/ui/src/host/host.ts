@@ -199,7 +199,9 @@ export type Payload =
     | { kind: "intro-ticket"; id: number; ok: false; code: "another-account" | "refused" | "unavailable"; message: string }
     /** The frame's own answer to the dock's `key-rows` (./publish-roots.ts `keyRowsAsked`): the account's own published keys, an app each. */
     | { kind: "key-rows"; id: number; ok: true; rows: { app: string; kind: number; other?: true }[] }
-    | { kind: "key-rows"; id: number; ok: false; code: "another-account" | "refused" | "unavailable"; message: string }
+    // (`changed`: a press was refused because its row is not as the press says it showed; nothing was done. ./publish-roots.ts `ListChanged`)
+    // (`not-known`: a Remove left for the node and its outcome is not known. `hold-stands`: a Remove failed with nothing left for the node, and its own hold could not be taken back. ./publish-roots.ts `keyRowsFailed`)
+    | { kind: "key-rows"; id: number; ok: false; code: "another-account" | "changed" | "hold-stands" | "not-known" | "refused" | "unavailable"; message: string }
     /** The frame's own answer to the dock's `roles-wrap` and `roles-send` (./roles-wire.ts): a send in a role, unwound by the dock. */
     | { kind: "roles"; id: number; ok: true; value: unknown }
     // (`code`: WHY a stack is not confirmed, where the request was `roles-use`: "unread" or "refused". ./acting.ts `stackVerdict`)
@@ -500,6 +502,9 @@ export const fromHex = (hex: string) => {
  * (one operator's node, not the chain): no client plugin is loaded from one.
  */
 export const validApp = (name: string) => appNamePattern.test(name) && !name.startsWith("x-");
+
+/** Why a plugin's table call is refused whose stamp cannot be an app's name (`tableCall`). */
+export const TABLES_ARE_AN_APPS = "only an app has tables, and the call's stamp is no app's name";
 
 /**
  * The page a transaction is signed for: the one whose OWN call, still open,
@@ -1254,13 +1259,18 @@ export class ClientHost {
      * says. Every subscription ends as `lost` and its plugin asks again.
      */
     renewed() {
-        // (Not a loss: the socket tells "connecting", so a page is "starting" until the new connection speaks. events.ts.)
-        this.socket?.reconnect("the sign-in was renewed");
-        // A page whose app's plugin could not be had while the node refused the old token (deps.ts,
-        // `loadPlugin`: that load failed, and a failed load is forgotten) is served again now, with
-        // the new one: it does not stay "stale" until somebody loads the page again. An app that HAS
-        // no plugin (the node said "not there") is not asked about again.
-        for (const channel of this.channels) if (!this.plugins.has(channel.app)) this.serve(channel);
+        try {
+            // (Not a loss: the socket tells "connecting", so a page is "starting" until the new connection speaks. events.ts.)
+            this.socket?.reconnect("the sign-in was renewed");
+        } finally {
+            // A page whose app's plugin could not be had while the node refused the old token (deps.ts,
+            // `loadPlugin`: that load failed, and a failed load is forgotten) is served again now, with
+            // the new one: it does not stay "stale" until somebody loads the page again. An app that HAS
+            // no plugin (the node said "not there") is not asked about again. (WHATEVER THE SOCKET'S MAKING
+            // AGAIN THROWS: it ends every subscription, and whoever is told of one carries out a plugin's
+            // turn, which can throw. The throw comes up after the pages are served.)
+            for (const channel of this.channels) if (!this.plugins.has(channel.app)) this.serve(channel);
+        }
     }
 
     /** The host is over (another account): what was open is answered so. */
@@ -2015,12 +2025,14 @@ export class ClientHost {
     }
 
     /**
-     * A PLUGIN'S TABLE CALL (`table_get`, `table_range`, `table_apply`), answered by the store through the one reader
+     * A PLUGIN'S TABLE CALL (`table_get`, `table_scan`, `table_apply`), answered by the store through the one reader
      * of its packed record (./table-wire.ts `tableRequest`), and answered to the broker AS ONE PACKED RECORD by the
      * one way a table call is (broker.ts `tableReply`): its result, or the packed words of why it failed. The broker
      * takes no JSON for a table call, so a refusal goes this way too: `gone` (the app has no client plugin any more),
-     * a call that cannot be read, and what the store refused. The tables are those of `call.app`, the broker's stamp.
-     * A notification is answered nothing; its write is counted the same (`kept`).
+     * a call that cannot be read, and what the store refused. The tables are those of `call.app`, the broker's stamp,
+     * AND ONLY WHERE THAT TEXT CAN BE AN APP (`validApp`): the host's own rows are kept in the same store under a
+     * name no app has (storage-keys.ts `HOST_OWN_APP`), so a stamp that is no app's name is refused here, before the
+     * store is called. A notification is answered nothing; its write is counted the same (`kept`).
      */
     private tableCall(call: HostCall, method: TableMethod, gone: string | undefined) {
         const id = call.id;
@@ -2028,6 +2040,8 @@ export class ClientHost {
             if (!call.notification) this.answered(id, (broker) => broker.tableReply(id, failed, body, this.deps.now()));
         };
         if (gone !== undefined) return said(true, tableWire.words.encode(gone));
+        if (!validApp(call.app)) return said(true, tableWire.words.encode(failure("host", `${method}: ${TABLES_ARE_AN_APPS}`)));
+        // The broker read and bounded the call before it handed it out: no bound is repeated here.
         void tableRequest(this.deps.tables, call.app, method, call.packed, (write) => this.kept(write)).then(
             (body) => said(false, body),
             (e) => said(true, tableWire.words.encode(String((e as Error)?.message ?? e))),
@@ -2533,7 +2547,7 @@ export class ClientHost {
             // (`key_checkers`, WHICH CODE CHECKS A KEY, is answered above, before the arguments are read: `keyCheckers`.)
             case "sleep":
                 return void this.deps.setTimeout(() => this.reply(id, "ok", null), Math.min(60_000, Number(args.ms) || 0));
-            // (A PLUGIN'S TABLES, `table_get`, `table_range` and `table_apply`, are answered above, before any JSON is read: `tableCall`.)
+            // (A PLUGIN'S TABLES, `table_get`, `table_scan` and `table_apply`, are answered above, before any JSON is read: `tableCall`.)
             case "present": {
                 // INSIDE A CALL THAT ONLY READS (`Open.reads`) NOBODY IS SHOWN ANYTHING AND NOBODY IS TOLD: no page
                 // is put on top, no page of the app is told to show its request or that one waits, and no way to

@@ -429,10 +429,18 @@ fn unlock(vault: &VaultClient, home: &Home, key: &str, prompt: &str) -> Result<(
 /// What was taken in while the vault was locked, SHOWN to whoever just
 /// unlocked it: a sign-in they did not make is seen here.
 fn say_taken(status: &vaultd::Status) {
-    for account in &status.dropped {
+    let (dropped, more) = vaultd::listed(&status.dropped, "accounts whose key roots were dropped,");
+    for account in dropped {
         eprintln!("psicl: the key roots this vault held for the account {account} could not be opened and were dropped. Its signing key is kept. Sign in to it again through the browser (`psicl login`) to have its sealed data readable here.");
     }
-    for taken in &status.taken {
+    if let Some(more) = more {
+        eprintln!("psicl: {more}");
+    }
+    let (taken, more) = vaultd::listed(
+        &status.taken,
+        "accounts for which keys were taken in while the vault was locked,",
+    );
+    for taken in taken {
         let when = chrono::DateTime::from_timestamp(taken.when as i64, 0)
             .map(|at| {
                 at.with_timezone(&chrono::Local)
@@ -441,6 +449,9 @@ fn say_taken(status: &vaultd::Status) {
             })
             .unwrap_or_default();
         eprintln!("psicl: while the vault was locked, keys were taken in for the account {} ({when}). If that was not you, `psicl logout` it and replace that account's key.", taken.account);
+    }
+    if let Some(more) = more {
+        eprintln!("psicl: {more}");
     }
 }
 
@@ -826,12 +837,9 @@ async fn run(cli: Cli) -> Result<()> {
             unlock_vault_here(&vault)?;
             match command {
                 KeyCommand::Generate { name } => {
-                    println!(
-                        "{}",
-                        vault
-                            .generate(&name, &passphrase("A passphrase for the new key: ")?)?
-                            .trim_end()
-                    );
+                    let public =
+                        vault.generate(&name, &passphrase("A passphrase for the new key: ")?)?;
+                    println!("{}", public.printed()?.trim_end());
                 }
                 KeyCommand::Import { file, name } => {
                     let text = std::fs::read_to_string(&file)
@@ -849,6 +857,8 @@ async fn run(cli: Cli) -> Result<()> {
                         &text,
                         &passphrase("A passphrase to keep the key under: ")?,
                     )?;
+                    // (Whether its text is printed is asked BEFORE the line that announces it.)
+                    let public = public.printed()?;
                     eprintln!("the key `{name}` is in the vault; its public key:");
                     println!("{}", public.trim_end());
                 }
@@ -904,10 +914,17 @@ async fn run(cli: Cli) -> Result<()> {
                     }
                     eprintln!("the key `{name}` is under your passphrase now: psicl keeps none for it, and asks for yours when the key is locked");
                 }
-                KeyCommand::Public { name } => println!("{}", vault.public_key(&name)?.trim_end()),
+                KeyCommand::Public { name } => {
+                    println!("{}", vault.public_key(&name)?.printed()?.trim_end())
+                }
                 KeyCommand::List => {
-                    for name in vault.names()? {
+                    let all = vault.names()?;
+                    let (names, more) = vaultd::listed(&all, "keys");
+                    for name in names {
                         println!("{name}");
+                    }
+                    if let Some(more) = more {
+                        eprintln!("psicl: {more}");
                     }
                 }
             }
@@ -1212,11 +1229,16 @@ async fn run(cli: Cli) -> Result<()> {
                     Ok(())
                 }
                 VaultCommand::Status => {
-                    let pid = std::fs::read_to_string(home.path("vault.pid")).unwrap_or_default();
                     let vault = VaultClient::new(&home);
                     match vault.is_running() {
                         true => {
-                            println!("the vault process runs (pid {})", pid.trim());
+                            // The process's number as psicl takes it wherever it reads the home's
+                            // `vault.pid` (`VaultClient::pid`: a number, or none). No text of that file
+                            // is printed.
+                            match vault.pid() {
+                                Some(pid) => println!("the vault process runs (pid {pid})"),
+                                None => println!("the vault process runs"),
+                            }
                             let status = vault.status()?;
                             match (status.password_set, status.locked) {
                                 (false, _) => println!("{}", lock::NO_PASSWORD),
@@ -1229,11 +1251,23 @@ async fn run(cli: Cli) -> Result<()> {
                                     status.wrong
                                 );
                             }
-                            for taken in &status.taken {
+                            let (taken, more) =
+                                vaultd::listed(&status.taken, "taken in while locked,");
+                            for taken in taken {
                                 println!("taken in while locked: {}", taken.account);
                             }
-                            for account in &status.dropped {
+                            if let Some(more) = more {
+                                println!("{more}");
+                            }
+                            let (dropped, more) = vaultd::listed(
+                                &status.dropped,
+                                "key roots dropped at the last unlock,",
+                            );
+                            for account in dropped {
                                 println!("key roots dropped at the last unlock (they did not open): {account}");
+                            }
+                            if let Some(more) = more {
+                                println!("{more}");
                             }
                             if let Some(note) = vaultd::peer_check_note(cfg!(target_os = "linux")) {
                                 println!("{note}");

@@ -233,6 +233,25 @@ async fn put_asked(row: &Asked) -> Result<()> {
     Ok(())
 }
 
+/// EVERY ROW OF ONE OF THE PLUGIN'S TABLES, page after page. Where a page
+/// ends is the host's to say: at the rows asked for, or sooner (a page has
+/// a most of bytes too). So the end of the table is the page's own word
+/// (`has_next_page`) and never how many rows a page has; the next page is
+/// asked from where this one ended.
+async fn every<R: table::Row + Clone>() -> Result<Vec<R>> {
+    let table = Table::<R>::new();
+    let mut rows = Vec::new();
+    let mut page = Page::first(pcp::page::MAX_PAGE);
+    loop {
+        let read = table.range(page).await?;
+        rows.extend(read.nodes().cloned());
+        if !read.page_info.has_next_page {
+            return Ok(rows);
+        }
+        page = Page::after(pcp::page::MAX_PAGE, read.page_info.end_cursor);
+    }
+}
+
 /// The user's decisions: from memory; read from the plugin's rows the first
 /// time, and never again.
 async fn decisions() -> Result<Decisions> {
@@ -241,26 +260,10 @@ async fn decisions() -> Result<Decisions> {
             return Ok(held);
         }
         let at = WRITES.with(Cell::get);
-        let all = Page::first(pcp::page::MAX_PAGE);
         let read = Decisions {
-            granted: Table::<Permission>::new()
-                .range(all.clone())
-                .await?
-                .nodes()
-                .map(granted)
-                .collect(),
-            declined: Table::<Declined>::new()
-                .range(all.clone())
-                .await?
-                .nodes()
-                .map(refused)
-                .collect(),
-            asked: Table::<Asked>::new()
-                .range(all)
-                .await?
-                .nodes()
-                .map(asking)
-                .collect(),
+            granted: every::<Permission>().await?.iter().map(granted).collect(),
+            declined: every::<Declined>().await?.iter().map(refused).collect(),
+            asked: every::<Asked>().await?.iter().map(asking).collect(),
         };
         // (A row written while this was read is in it or not: read again.)
         if WRITES.with(Cell::get) == at {
@@ -402,13 +405,8 @@ async fn request_of(app: &str, origin: &str, account: &str, why: Option<&str>) -
         }
         return Ok(id);
     }
-    let waiting = Table::<Asked>::new()
-        .range(Page::first(pcp::page::MAX_PAGE))
-        .await?;
-    let on_record = waiting
-        .nodes()
-        .find(|row| app_key(&row.app) == key)
-        .cloned();
+    let waiting = every::<Asked>().await?;
+    let on_record = waiting.iter().find(|row| app_key(&row.app) == key).cloned();
     if let (Some(row), Some(why)) = (&on_record, why) {
         if row.why.is_none() {
             put_asked(&Asked {
@@ -600,11 +598,7 @@ impl ApiHandler for Profiles {
                 None => "You have no display name yet".to_string(),
             },
         );
-        let waiting = Table::<Asked>::new()
-            .range(Page::first(pcp::page::MAX_PAGE))
-            .await?
-            .edges
-            .len();
+        let waiting = every::<Asked>().await?.len();
         if waiting > 0 {
             card.notice = format!("{waiting} asking to read profiles: yours to decide");
         }
@@ -971,7 +965,7 @@ async fn evaluate(query: &[u8], caller: &Caller, reader: &picture::Reader) -> Re
 }
 
 psibase_client_plugin::export! {
-    contract: 4,
+    contract: 6,
     interfaces: [api::api::Tag],
     tables: [Permission, Asked, Declined, Raised],
     dispatch: |m: psibase_client_plugin::Incoming| async move {

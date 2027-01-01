@@ -4,7 +4,7 @@
 //! browser host treats pages, and is to the broker an outside requester:
 //!
 //! ```text
-//!   a view's request to its app's plugin   Broker::request_as("<app>/view", ..) -> n
+//!   a view's request to its app's plugin   Broker::request_as_sent("<app>/view", its envelope) -> n
 //!   the reply, each `next` of a stream     Broker::take_outside(), in_reply_to n
 //!   the plugin's events for its views      Broker::listen(app): to every terminal's view of the app
 //!   a view's calls to the host (its screen) answered by the process, per terminal: never in the broker
@@ -420,14 +420,14 @@ impl Views {
                 ));
                 continue;
             }
-            let id = broker.request_as(
-                &view_address(&app),
-                &envelope.to,
-                &envelope.method,
-                envelope.body,
-            );
+            // THE VIEW'S ENVELOPE GOES IN AS THE VIEW SENT IT: what it
+            // carries beside whom it is for, its method and its body (the
+            // accounts it lends) is the broker's to look at, as a member's
+            // is. Nothing of it is judged here.
+            let local = envelope.request;
+            let id = broker.request_as_sent(&view_address(&app), envelope);
             // (A notification is delivered as a request whose answer is nobody's.)
-            match envelope.request {
+            match local {
                 0 => {
                     self.told.insert(id, (seat, app));
                 }
@@ -590,7 +590,7 @@ pub(crate) mod tests {
     }
 
     /// The number the broker gave the one open request of a terminal's
-    /// view (what `request_as` returned: a reply's `in_reply_to`, a host
+    /// view (what `request_as_sent` returned: a reply's `in_reply_to`, a host
     /// call's `root`). The plugin sees another: the broker's own for it.
     fn number_of(views: &Views, seat: SeatId) -> u64 {
         let numbers: Vec<u64> = views
@@ -994,5 +994,68 @@ pub(crate) mod tests {
         poke(&mut broker, &mut views, 0);
         carry(&mut broker, &mut views);
         assert_eq!((one.heard("changed"), two.heard("changed")), (0, 1));
+    }
+
+    /// WHAT A VIEW RUN OUTSIDE THE BROKER LENDS IS THE BROKER'S TO REFUSE,
+    /// as a member's is: the view's envelope goes in as the view sent it.
+    /// Of four messages a terminal's view sends its plugin in one go, two
+    /// requests and two that want no answer, alike in pairs but for the
+    /// list: the request that lends is answered the broker's words, the
+    /// message that lends is answered nothing, and the plugin is handed
+    /// neither; the two that lend nothing are delivered, and what is
+    /// delivered lends nothing.
+    #[test]
+    fn what_a_view_run_outside_the_broker_lends_is_refused_by_the_broker_and_its_plugin_is_handed_none_of_it(
+    ) {
+        let (mut broker, plugin, mut views, one, _two) = two_terminals();
+        let lends = Some(vec![psibase_client_plugin::AccountNumber::from_text(
+            "alice",
+        )
+        .unwrap()]);
+        let sends = |request: u64, method: &str, lends: &Option<Vec<_>>| Envelope {
+            instance: one.instance(),
+            request,
+            to: "shop".to_string(),
+            method: method.to_string(),
+            body: vec![request as u8],
+            lends: lends.clone(),
+            ..Envelope::default()
+        };
+        let before = (plugin.got().len(), broker.counters.refused);
+        one.will_say(sends(7, "buy", &lends));
+        one.will_say(sends(8, "look", &None));
+        one.will_say(sends(0, "note", &lends));
+        one.will_say(sends(0, "heard", &None));
+        poke(&mut broker, &mut views, 1);
+        carry(&mut broker, &mut views);
+        let handed: Vec<(String, Vec<u8>, bool)> = plugin.got()[before.0..]
+            .iter()
+            .map(|e| (e.method.clone(), e.body.clone(), e.lends.is_none()))
+            .collect();
+        let answered: Vec<(String, String)> = one
+            .replies(7)
+            .into_iter()
+            .map(|(how, said)| (how, psio::from_pssz::<String>(&said).unwrap_or_default()))
+            .collect();
+        assert_eq!(
+            (
+                answered,
+                one.replies(8),
+                handed,
+                broker.counters.refused - before.1
+            ),
+            (
+                vec![(
+                    ERROR.to_string(),
+                    psibase_broker::broker::LENDS_NOT_BUILT.to_string()
+                )],
+                vec![],
+                vec![
+                    ("look".to_string(), vec![8], true),
+                    ("heard".to_string(), vec![0], true)
+                ],
+                2
+            )
+        );
     }
 }

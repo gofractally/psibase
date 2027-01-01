@@ -42,6 +42,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Jar, type Stored, fakeIndexedDB, fakeJar, rowsOf } from "./browser.testkit";
 import { accountNumber } from "./derive";
 import { DOCK_APP, leftDockAs } from "./enter/dock";
+import type { KeyStoreOp } from "./keystore";
 import { type PrivateKey, publicSpki, signedBy } from "./keystore-codec";
 import { activeSecret, exportedKeyPem, rootOfSeed, seedOf, vaultSecretOf, vaultWrapKey } from "./passkey/account-keys";
 import type { Adopted } from "./passkey/wire";
@@ -844,13 +845,154 @@ describe("THE DOCK'S SIGN-OUT AS AN ACCOUNT IS ONE ROAD (keystore.ts `leftDockHe
         expect(await leftDockOfAll(DOCK_ROADS[1][1], [OWN_GRANT, KEY])).toEqual({ ended: storeFailed(KEY), keys: 1, grants: [ACCOUNT, "carol"], waits: false, vaultOpen: false });
     });
 
-    it("EVERY OTHER REQUEST IS ENDED BY THAT FAILURE: the dock's Log out that names nobody, the account's own grant standing no longer (its epoch was raised) and the store failing where it is taken out, fails with that failure, and nothing went", async () => {
-        const logOutAfterARaise = (told: Place) => {
-            at(told).epoch.raiseEpoch(ACCOUNT);
-            return dockLogOut(told);
-        };
-        expect(await leftDockOfAll(logOutAfterARaise, [OWN_GRANT])).toEqual({ ended: storeFailed(OWN_GRANT), keys: 1, grants: [ACCOUNT, "bob", "carol", "dave", "erin"], waits: true, vaultOpen: true });
+    // THE STORE FAILS BEFORE THE ROAD AT WHAT IS NOT THE SIGNER'S OWN GRANT, on the worker's road: at ANOTHER ACCOUNT'S
+    // grant that no longer stands and is listed before the signer's, and at the listing of the grants itself. The one
+    // place that keeps the failure serves both (keystore.ts `keyStoreOp`): the sign-out takes its road all the same.
+    it(`IN STORAGE KEPT APART, THE STORE FAILS WHERE ANOTHER ACCOUNT'S GRANT THAT NO LONGER STANDS IS TAKEN OUT, AND THAT GRANT IS LISTED BEFORE THE SIGNER'S OWN, on ${DOCK_ROADS[0][0]}: the signer's key and its own grant are gone, the vault under its name is locked, the request that waits for its key waits no longer and a third account's grant that carries a vault secret is gone all the same; the grant the store failed at stays beside one that stands and carries none, and the sign-out fails with that failure`, async () => {
+        /** Who signs out here: an account whose grant is listed after Bob's, by the grants' ids as a browser lists them and by the order they are kept in below. */
+        const SIGNER = "dave";
+        const frame = await open("frame");
+        // (Bob's carries no vault secret, so that no part of the road itself asks the store for it; his epoch is raised once it is kept.)
+        await dockGrant(frame, "bob", false);
+        frame.epoch.raiseEpoch("bob");
+        await signIn(frame, PASSKEY, SIGNER);
+        const n = accountNumber(SIGNER);
+        const root = rootOfSeed(CHAIN, seedOf(CHAIN, new Uint8Array(32).fill(PASSKEY)));
+        await openVault(frame.session, frame.store, SIGNER, vaultWrapKey(CHAIN, root, n), new Uint8Array(16).fill(PASSKEY), { derived: vaultSecretOf(CHAIN, root, n), foundOwn: true });
+        await dockGrant(frame, "carol", false);
+        for (const account of [SIGNER, "erin"]) await dockGrant(frame, account, true);
+        await at(frame).ops.passkeyOp({ op: "pk/key-begin", account: SIGNER, refused: true });
+        const all = () => ({ ...holds(frame), waits: rows(frame).has(WAITING), vaultOpen: (rows(frame).get(`${bytesToHex(CHAIN)}:${SIGNER}`) as VaultRecord).cache !== undefined });
+        expect(all(), "before it").toEqual({ keys: 1, grants: ["bob", "carol", SIGNER, "erin"], waits: true, vaultOpen: true });
+        failing = [BOBS_GRANT];
+        // (As `dockSignOut`, for this signer: from where the frame's page has raised its epoch.)
+        at(frame).epoch.raiseEpoch(SIGNER);
+        const ended = await host(frame, { op: "ks/left", app: DOCK_APP, account: SIGNER }).catch((e: unknown) => (e instanceof Error ? e.message : String(e)));
+        failing = [];
+        expect({ ended, ...all() }).toEqual({ ended: storeFailed(BOBS_GRANT), keys: 0, grants: ["bob", "carol"], waits: false, vaultOpen: false });
     });
+
+    describe("AND THE STORE FAILS WHERE THE GRANTS KEPT THERE ARE LISTED (store.ts `idsWith`, asked for what begins as a grant's id does)", () => {
+        /** How many of the next listings of the grants fail. */
+        let listings = 0;
+        const LISTING_FAILED = "the store failed: the grants were not listed";
+        beforeEach(() => {
+            listings = 0;
+            vi.doMock("./store", async () => {
+                const real = await vi.importActual<typeof import("./store")>("./store");
+                const idsWith: typeof real.idsWith = async (prefix) => {
+                    if (prefix === "grant:" && listings > 0) {
+                        --listings;
+                        throw new Error(LISTING_FAILED);
+                    }
+                    return real.idsWith(prefix);
+                };
+                return { ...real, idsWith };
+            });
+        });
+        afterEach(() => void vi.doUnmock("./store"));
+        /** The dock's sign-out on the worker's road, WHILE THE NEXT `times` LISTINGS OF THE GRANTS FAIL: the first of them is the worker's own, before the road. */
+        const whileListingFails = (times: number) => (told: Place) => {
+            listings = times;
+            return DOCK_ROADS[0][1](told).finally(() => void (listings = 0));
+        };
+
+        it(`ONCE, BEFORE THE ROAD (the worker drops what no longer stands before any request), on ${DOCK_ROADS[0][0]}: the sign-out takes its road all the same, all that it takes is gone, and it fails with that failure`, async () => {
+            expect(await leftDockOfAll(whileListingFails(1), [])).toEqual({ ended: LISTING_FAILED, keys: 0, grants: ["carol"], waits: false, vaultOpen: false });
+        });
+
+        it(`EVERY TIME, on ${DOCK_ROADS[0][0]}: no grant is taken out; the account's key is gone, the vault under its name is locked and the request that waits for its key waits no longer all the same, and it fails with that failure`, async () => {
+            expect(await leftDockOfAll(whileListingFails(Infinity), [])).toEqual({ ended: LISTING_FAILED, keys: 0, grants: [ACCOUNT, "bob", "carol", "dave", "erin"], waits: false, vaultOpen: false });
+        });
+    });
+
+    /**
+     * EVERY OPERATION THE KEY STORE HAS, by its word (keystore.ts `KeyStoreOp`). A word that is there and not here, or
+     * here and not there, does not pass the type check: so "every" below is every one.
+     */
+    const EVERY_OP: Record<KeyStoreOp["op"], true> = {
+        "ks/sign": true,
+        "ks/held": true,
+        "ks/entered": true,
+        "ks/seal": true,
+        "ks/open": true,
+        "ks/arrived": true,
+        "ks/roots": true,
+        "ks/app-public": true,
+        "ks/app-decap": true,
+        "ks/account-keys": true,
+        "ks/key-ask": true,
+        "ks/key-answer": true,
+        "ks/key-answer-open": true,
+        "ks/app-pub": true,
+        "ks/app-xpub": true,
+        "ks/child-public": true,
+        "ks/app-sign": true,
+        "ks/sealed-run": true,
+        "ks/left": true,
+        "ks/import": true,
+        "ks/delete": true,
+    };
+    /**
+     * EVERY REQUEST OF THE KEY STORE'S THAT IS NOT THE DOCK'S SIGN-OUT AS AN ACCOUNT, each under a name: each operation
+     * with nothing beside its word (what no longer stands is dropped before a member of the request is read), and
+     * `ks/left` in each form that is not that sign-out.
+     */
+    const OTHER_REQUESTS: [name: string, request: Record<string, unknown>][] = [
+        ...Object.keys(EVERY_OP).map((op): [string, Record<string, unknown>] => [op, { op }]),
+        ["ks/left, the dock's that names nobody", { op: "ks/left", app: DOCK_APP }],
+        ["ks/left, the dock's with what is no account's name", { op: "ks/left", app: DOCK_APP, account: "Not An Account" }],
+        ["ks/left, another app's with an account's name", { op: "ks/left", app: "notes", account: ACCOUNT }],
+    ];
+
+    it("EVERY OTHER REQUEST OF THE KEY STORE'S IS ENDED BY THAT FAILURE: each operation it has, asked with nothing beside its word, and `ks/left` in each form that is not that sign-out (the dock's that names nobody, the dock's with what is no account's name, another app's with an account's name). The account's own grant stands no longer (its epoch was raised) and the store fails where it is taken out: each of them fails with that failure, and nothing went", async () => {
+        const eachAfterARaise = async (told: Place) => {
+            at(told).epoch.raiseEpoch(ACCOUNT);
+            const ended: Record<string, string> = {};
+            for (const [name, request] of OTHER_REQUESTS) ended[name] = await ending(at(told).answer.answer("host", "host", request as never, told.epoch.epochs()));
+            return ended;
+        };
+        expect(await leftDockOfAll(eachAfterARaise, [OWN_GRANT])).toEqual({
+            ended: Object.fromEntries(OTHER_REQUESTS.map(([name]) => [name, storeFailed(OWN_GRANT)])),
+            keys: 1,
+            grants: [ACCOUNT, "bob", "carol", "dave", "erin"],
+            waits: true,
+            vaultOpen: true,
+        });
+    });
+
+    // EACH GRANT THAT NO LONGER STANDS IS TRIED WHATEVER BECAME OF THE OTHERS (enter/kept.ts `dropFallen`): before a
+    // request under an app's pages, and as a frame starts there. Held with grants that carry NO vault secret, so that
+    // nothing the request itself takes away is among them.
+    /**
+     * SUCH A FRAME IN STORAGE OF ITS OWN, WHICH KEEPS THE DOCK'S GRANTS OF BOB, DAVE AND ERIN, NONE OF WHICH STANDS ANY
+     * LONGER (each account's epoch was raised since its grant was kept), and Carol's, which stands. None carries a
+     * vault secret. `asked` is asked of it WHILE THE STORE FAILS at `where`. What it ended with, and whose grants the
+     * storage holds after it.
+     */
+    const withThreeFallen = async (asked: (of: Place) => Promise<unknown>, where: readonly Failing[]) => {
+        const frame = await open("frame");
+        for (const account of ["bob", "carol", "dave", "erin"]) await dockGrant(frame, account, false);
+        for (const account of ["bob", "dave", "erin"]) frame.epoch.raiseEpoch(account);
+        expect(holds(frame).grants, "before it").toEqual(["bob", "carol", "dave", "erin"]);
+        failing = [...where];
+        const ended = await asked(frame).catch((e: unknown) => (e instanceof Error ? e.message : String(e)));
+        failing = [];
+        return { ended, grants: holds(frame).grants };
+    };
+    for (const [what, asked] of [
+        ["a request of the key store's that reads no grant itself (what waits for an app's arriving frame, `ks/arrived`)", (of: Place) => host(of, { op: "ks/arrived", app: "notes" })],
+        ["the dock's Log out that names nobody (`ks/left` with no account)", dockLogOut],
+        ["a frame of the vault's as it starts there (`dropFallenApart`)", (of: Place) => at(of).grants.dropFallenApart(of.epoch.epochs())],
+    ] as const) {
+        it(`IN STORAGE KEPT APART, THREE GRANTS NO LONGER STAND AND THE STORE FAILS AT THE SECOND, at ${what}: the first and the third are gone all the same, the second stays beside the one that stands, and it fails with the store's failure`, async () => {
+            expect(await withThreeFallen(asked, [DAVES_GRANT])).toEqual({ ended: storeFailed(DAVES_GRANT), grants: ["carol", "dave"] });
+        });
+
+        it(`AND THE STORE FAILS AT THE FIRST AND AT THE SECOND, at ${what}: the third is gone all the same, and it fails with the failure that came first`, async () => {
+            expect(await withThreeFallen(asked, [BOBS_GRANT, DAVES_GRANT])).toEqual({ ended: storeFailed(BOBS_GRANT), grants: ["bob", "carol", "dave"] });
+        });
+    }
 });
 
 // WHAT IS SO TODAY, AND NO RULE (gofractally/psibase#3454). A frame whose storage the browser keeps apart cannot reach

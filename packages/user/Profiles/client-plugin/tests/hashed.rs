@@ -621,6 +621,7 @@ fn named(text: &str) -> Vec<u8> {
 fn keeps(host: &Host, table: &str, key: &str) -> bool {
     host.store
         .get(table, &psio::to_key(&key.to_string()))
+        .unwrap()
         .is_some()
 }
 
@@ -848,13 +849,16 @@ fn a_request_on_record_is_the_apps_own_each_time_it_asks() {
             asked_at: 7,
             why: None,
         };
-        assert!(host.store.apply(&[Write {
-            table: "Asked".to_string(),
-            key: psio::to_key(&waiting.id),
-            value: Some(psio::to_pssz(&waiting)),
-            check: false,
-            expect: None,
-        }]));
+        assert!(host
+            .store
+            .apply(&[Write {
+                table: "Asked".to_string(),
+                key: psio::to_key(&waiting.id),
+                value: Some(psio::to_pssz(&waiting)),
+                check: false,
+                expect: None,
+            }])
+            .unwrap());
         let first = bob_as_read_by(&mut host, app).expect_err("the user has not said");
         assert_eq!(request_of(&first), "ab", "{app}");
         // Found in the rows once; after that it is held.
