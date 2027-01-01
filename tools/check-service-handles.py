@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""No Rust service or plugin has a database handle as a bare number.
+"""No Rust service or plugin has a database handle as a bare number, and none
+asks `transact` for the frame of a call itself.
 
 A handle the node gives (kvOpen, kvOpenAt, importHandles) is one of the 62 a
 service can have open beside the two it starts with, until it is closed
@@ -31,7 +32,14 @@ Refused, in a file that is looked at:
   the two;
 - any of these names as the string of a link_name
   (`#[link_name = "kvOpen"] fn open_raw(..)`), which is the same import
-  under another name.
+  under another name;
+- `callFrame` named as code: the action of `transact` that says whether the
+  service it answers runs an action of a transaction itself, or one inside
+  an owner's entry. A service asks its library (psibase_service::call_frame),
+  which answers only in the service's outermost running action. The action
+  itself answers whatever action of the service asks it: one that another
+  service called back into the service would be told what is true of the
+  outer one.
 A name in a comment or in any other string is not code.
 
 Looked at: every *.rs file git tracks in the checkout, as it is in the
@@ -60,7 +68,8 @@ import sys
 NODE_CALLS = ('kvOpen', 'kvOpenAt', 'kvClose', 'importHandles')
 BARE_FORMS = ('import_raw', 'psibase_proxy_kv_open', 'psibase_proxy_kv_open_impl')
 STARTING = ('STARTING_OWN', 'STARTING_FAMILY')
-NAMES = NODE_CALLS + BARE_FORMS + STARTING
+FRAME = ('callFrame',)
+NAMES = NODE_CALLS + BARE_FORMS + STARTING + FRAME
 
 # Not looked at, and why. Every other *.rs file git tracks is.
 OUT = {
@@ -87,6 +96,13 @@ ALLOWED = {
         'no_store!(',
         "a test built for the machine it runs on, with no node: stand-ins for "
         "the node's calls, each of which ends the test"),
+    'packages/system/Transact/service-rs/src/lib.rs': (
+        'fn callFrame(',
+        'the action itself'),
+    'packages/system/MultiAuth/test-definer/service/src/lib.rs': (
+        'transact::Wrapper::call().callFrame()',
+        'a service of the tests that keeps what the action itself answers it, at '
+        "every depth: what the library's question is held against"),
 }
 
 FIND = re.compile(r'(?<![A-Za-z0-9_])(?:%s)(?![A-Za-z0-9_])' % '|'.join(NAMES))
@@ -212,6 +228,9 @@ def self_test():
         # the two handles a service starts with, by the library's names
         'let own = psibase::native_raw::KvHandle::STARTING_OWN;',
         'let family = unsafe { KvHandle::from_raw(native_raw::KvHandle::STARTING_FAMILY) };',
+        # the frame of a call, asked of `transact` itself
+        'let frame = psibase::services::transact::Wrapper::call().callFrame();',
+        'if transact::Wrapper::call().callFrame().owner == Some(sender) {}',
     ]
     good = [
         '// kvOpen directly; the handle is the same one',
@@ -241,6 +260,11 @@ def self_test():
         'let text = "#[link_name = \\"kvOpen\\"]";',
         'let name = entry.link_name().into_owned();',
         'let mut link_name = x.replace("::", "");',
+        # the library's question, and the action's name where it is not code
+        'let frame = psibase_service::call_frame();',
+        '/// What `transact::callFrame` answers this service',
+        'let method = MethodNumber::from("callFrame");',
+        'let frames = callFrames(); my_callFrame();',
     ]
     failed = [text for text in bad if len(hits('packages/a/src/lib.rs', text)) != 1]
     failed += [text for text in good if hits('packages/a/src/lib.rs', text)]
@@ -248,6 +272,10 @@ def self_test():
     allowed = 'packages/user/Ipfs/query-service/src/apps.rs'
     if hits(allowed, stand_ins) or len(hits(allowed, bad[1])) != 1:
         failed.append('the allowed line')
+    for allowed, (marker, _) in ALLOWED.items():
+        if 'callFrame' in marker and (
+                hits(allowed, marker) or len(hits('packages/a/src/lib.rs', marker)) != 1):
+            failed.append('the line allowed in %s' % allowed)
     # A hit is reported on the line it is on.
     lines = 'let x = "\n";\n/* \n */ kvClose(h);\n'
     if hits('apps/a/src/lib.rs', lines) != [(4, '*/ kvClose(h);')]:
@@ -328,7 +356,8 @@ def main(argv):
     if count:
         print('check-service-handles: %d line(s) in %d file(s) name %s as code or as a '
               'link_name. A handle is opened through psibase::KvHandle, which closes it '
-              'when it is dropped; see the head of this script.'
+              'when it is dropped, and the frame of a call is asked of '
+              'psibase_service::call_frame; see the head of this script.'
               % (count, len(files), ', '.join(NAMES)))
         return 1
     if not read:

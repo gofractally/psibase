@@ -239,11 +239,11 @@ pub unsafe fn psibase_proxy_kv_open_impl(
 /// and for which account (`owner`), or neither. THE WAY A SERVICE ASKS.
 ///
 /// The answer is `transact::callFrame`'s for the service's outermost
-/// running action, which is the one `transact` called, and neither for
-/// an action entered while another action of the service runs. Asked
-/// raw, `transact::callFrame` answers by the service alone: a service
-/// that lets itself be called again would be told in the deeper action
-/// what is true of the outermost.
+/// running action, and neither for an action entered while another
+/// action of the service runs. (An outermost action that another
+/// service called is told neither by `transact` itself.) Asked raw,
+/// `transact::callFrame` answers by the service alone: a deeper action
+/// of a service would be told what is true of the outermost.
 #[inline]
 pub fn call_frame() -> services::transact::CallFrame {
     if unsafe { DISPATCH_DEPTH } != 1 {

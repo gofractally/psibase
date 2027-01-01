@@ -2800,7 +2800,7 @@ class Live(cc.Capture):
         produces and a C++ node follows.
 
         A service that calls itself until it is stopped (TestService::Nest,
-        the test package `Nest`: one service under eleven names) is pushed
+        the test package `Nest`: one service under thirteen names) is pushed
         over HTTP to the Rust producer and to the C++ follower: the answer
         is a failed transaction that names the limit, the transaction is in
         no block, and the transactions pushed after it are applied and
@@ -2815,7 +2815,13 @@ class Live(cc.Capture):
         ceiling = 14
         depth_text = 'call depth exceeded: at most %d nested calls'
         width_text = 'service limit exceeded: at most %d services in one transaction'
-        peers = 10
+        # How many copies a wide transaction is spread over. 11: at the
+        # least limit, 16, a transaction over them is refused and one over
+        # 10 would be applied. The chain counts 5 names up to the end of
+        # such a transaction's action (transact, db, accounts, auth-any and
+        # the service called) and 1 more after it (events;
+        # doc/consensus/service-count.md, "The usable number").
+        peers = 11
         cluster = self.cluster(scenario)
         b = self.cpp_node(cluster)
         a = self.rs_producer(cluster, 'a', peers=[b.socketpath])

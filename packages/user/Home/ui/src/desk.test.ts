@@ -167,7 +167,7 @@ describe("what each app is called (`appsOf`): the one list every client reads", 
         const apps = appsOf(names);
         expect(apps[0]).toMatchObject({ app: "tokens", name: "Wallet" });
         const called = Object.fromEntries(apps.map((a) => [a.app, a.name]));
-        expect(called).toMatchObject({ bridge: "Token Bridge", relay: "Networks", ipfs: "Files", profiles: "Profile", vserver: "Resources" });
+        expect(called).toMatchObject({ bridge: "Token Bridge", relay: "Networks", ipfs: "Files", profiles: "Profile" });
         for (const app of apps) expect(app.about.length).toBeGreaterThan(10);
     });
 });

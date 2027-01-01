@@ -1,4 +1,0 @@
-query($days: Int!) {
-  user
-  ownBars(days: $days) { time inUse reserved }
-}

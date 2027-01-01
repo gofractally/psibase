@@ -265,7 +265,9 @@ set_tests_properties(session-readers session-readers-unit PROPERTIES TIMEOUT 120
 # that give or close a database handle, or the library's ways to a bare one,
 # as code or as a link_name: a handle is opened through the library's
 # KvHandle, which closes it when it is dropped (gofractally/psibase#2725;
-# the names and the folders left out are in the script). Reads the tracked
+# the names and the folders left out are in the script). Nor does one name
+# `callFrame` as code: a service asks its library for the frame of a call
+# (psibase_service::call_frame), not `transact` itself. Reads the tracked
 # sources, so it needs no build. -unit is the reader's own cases.
 add_test(
     NAME service-handles-close
@@ -741,7 +743,10 @@ add_test(
 # tokens' client plugin with a played host (packages/user/Tokens/client-plugin: its tables kept current by
 # the service's events, the wallet's words and forms, what it packs and sends, who may call each method, and
 # accounts whose names are hashed: tests/long_names.rs) and its terminal view with a played plugin
-# (packages/user/Tokens/cli-view).
+# (packages/user/Tokens/cli-view). The plugin's crate also holds what needs no host, with its tests: the
+# queries' text, the reading of their answers and the fold of events (src/logic.rs, src/logic/tests.rs),
+# the rules of a standing permission (src/standing.rs) and the replay of a recording (tests/replay.rs).
+# These were the older plugin's crate's (tokens-plugin) and ran as OlderPlugins-host-tests.
 add_test(
     NAME Tokens-client-tests
     COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/auth-delg-client-tests -p tokens-client-plugin -p tokens-client-api -p tokens-cli-view
@@ -902,9 +907,7 @@ endif()
 # plugin's, terminal view's or pure crate's own, and a change that broke one was seen only by a hand run.
 #   add_user_workspace_tests(<test name> <crate>...)  crates of the workspace packages/user, in one invocation
 #   add_client_plugin_tests(<Name> <crate>...)        the same, named <Name>-client-tests
-#   add_own_workspace_client_plugin_tests(<Name> <folder under packages/>)
-#                                                     <Name>-client-tests, a crate that is its own workspace
-# The first two build into the cargo target folder the entries above already use for this workspace
+# Both build into the cargo target folder the entries above already use for this workspace
 # (auth-delg-client-tests) and hold its lock, so the workspace's dependencies are built ONCE for all of them
 # and ctest never runs two cargo processes in that folder. A run after the build is seconds; the build is the cost.
 # (--no-fail-fast: one crate's red test does not keep the crates after it from running.)
@@ -925,16 +928,6 @@ endfunction()
 function(add_client_plugin_tests name)
     add_user_workspace_tests(${name}-client-tests ${ARGN})
 endfunction()
-function(add_own_workspace_client_plugin_tests name folder)
-    add_test(
-        NAME ${name}-client-tests
-        COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/${folder}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/client-plugin-tests-${name} --target ${RUST_HOST_TRIPLE}
-    )
-    set_tests_properties(${name}-client-tests PROPERTIES TIMEOUT 1800)
-    if(NPROC)
-        set_tests_properties(${name}-client-tests PROPERTIES PROCESSORS ${NPROC})
-    endif()
-endfunction()
 
 # The client plugins' own tests, each with a played host.
 add_client_plugin_tests(KeyRoots key-roots-client-plugin)
@@ -951,19 +944,12 @@ add_client_plugin_tests(Home home-client-plugin)
 add_client_plugin_tests(Nft nft-client-plugin)
 add_client_plugin_tests(Relay relay-client-plugin)
 if(RUST_HOST_TRIPLE)
-    add_own_workspace_client_plugin_tests(VirtualServer system/VirtualServer/client-plugin)
-    # Two more crates that are their own workspace: VirtualServer's terminal view (in its client plugin's
-    # folder, one at a time there) and the x-admin page's wasm crate.
-    add_test(
-        NAME VirtualServer-cli-view-tests
-        COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/system/VirtualServer/cli-view/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/client-plugin-tests-VirtualServer --target ${RUST_HOST_TRIPLE}
-    )
-    set_tests_properties(VirtualServer-client-tests VirtualServer-cli-view-tests PROPERTIES RESOURCE_LOCK client-plugin-tests-VirtualServer-target)
+    # A crate that is its own workspace: the x-admin page's wasm crate.
     add_test(
         NAME XAdmin-wasm-tests
         COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/local/XAdmin/ui/wasm/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/xadmin-wasm-tests --target ${RUST_HOST_TRIPLE}
     )
-    set_tests_properties(VirtualServer-cli-view-tests XAdmin-wasm-tests PROPERTIES TIMEOUT 1800)
+    set_tests_properties(XAdmin-wasm-tests PROPERTIES TIMEOUT 1800)
 endif()
 
 # The terminal views' own tests (each view with a played client and plugin), in one invocation.
@@ -978,8 +964,6 @@ add_user_workspace_tests(QueryServices-host-tests r-appstore r-bridge r-nft r-to
 # x-files and the node's file store, against stand-ins for the node's calls that can refuse (its chain tests are
 # rs-test-XFiles; a chain test cannot make a node's file store refuse).
 add_user_workspace_tests(XFiles-host-tests x-files)
-# The plugins of the older kind and the miner: their tests that need no host.
-add_user_workspace_tests(OlderPlugins-host-tests tokens-plugin)
 
 # The same for the workspace packages/system (in the target folder of rs-test-p384-signer-vectors): the
 # shared account's rules and the two verify services' published vectors.

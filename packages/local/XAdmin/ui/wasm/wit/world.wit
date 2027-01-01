@@ -71,10 +71,24 @@ interface transactions {
     // hash is used for the one transaction and not kept. Nothing is built
     // from bytes that are not 32, or from 32 zero bytes.
 
+    // THE SIGN-UP ACCOUNT'S FUEL, on a network that bills: `amount` of
+    // `token`, paid into what `billing` holds for the account as fuel.
+    // `billing` is the account the chain names as billing (Transact's
+    // `billingService`), as the page read it for this one transaction: no
+    // billing account is named in the builder.
+    record fuel {
+        billing: string,
+        token: u32,
+        amount: u64,
+    }
+
     // The sign-up account made on the key the node signs as it with, with
-    // the producer's account as its recovery partner, and given fuel. Sent
-    // as `producer`, whose key (PEM) is the transaction's one claim.
-    make-signup-account: func(producer: string, producer-key: string, key-checker: list<u8>, account: string, account-key: string, token: u32, fuel: u64, at: head) -> result<list<u8>, string>;
+    // the producer's account as its recovery partner. `fuel`: what it is
+    // given as fuel, in the same transaction; none on a network that has no
+    // billing service, where the transaction makes the account and pays
+    // nothing. Sent as `producer`, whose key (PEM) is the transaction's
+    // one claim.
+    make-signup-account: func(producer: string, producer-key: string, key-checker: list<u8>, account: string, account-key: string, fuel: option<fuel>, at: head) -> result<list<u8>, string>;
 
     // `amount` of the token paid from the producer's account to `account`.
     pay: func(producer: string, producer-key: string, key-checker: list<u8>, account: string, token: u32, amount: u64, memo: string, at: head) -> result<list<u8>, string>;

@@ -1,68 +1,36 @@
 import { useQuery } from "@tanstack/react-query";
-import { z } from "zod";
 
 import { queryKeys } from "@/lib/query-keys";
 
 import { adminGraphql } from "@/lib/admin-graphql";
-import { understood } from "@/lib/node-answers";
+import { type NodeSpecs, type WhoBillsQuery, nodeSpecs, whoBills } from "@/lib/billing";
 
 import { useChainReady } from "./use-statuses";
 
-interface ServerSpecs {
-    bandwidthBps: number;
-    storageBytes: number;
-    recommendedMinMemoryBytes: number;
-}
+/**
+ * THE PAGE'S ONE QUERY OF WHO BILLS: the key its answer is held under, and
+ * how it is asked (of Transact: src/lib/billing.ts). The hook below reads
+ * through it, and so does the click that opens sign-up, which asks afresh
+ * (src/lib/open-signup.ts, `openSignupAtClick`): the two hold their answer
+ * under the one key.
+ */
+export const billingServiceQuery: WhoBillsQuery = {
+    queryKey: [...queryKeys.billingService],
+    queryFn: () => whoBills((query, options) => adminGraphql<unknown>(query, options)),
+};
 
-const zServerSpecsResponse = z.union([
-    // Standard GraphQL response structure
-    z.object({
-        getServerSpecs: z.object({
-            netBps: z.string().or(z.number()),
-            storageBytes: z.string().or(z.number()),
-            recommendedMinMemoryBytes: z.string().or(z.number()),
-        }),
-    }),
-    // Unwrapped query results
-    z.object({
-        getServerSpecs: z.object({
-            netBps: z.string().or(z.number()),
-            storageBytes: z.string().or(z.number()),
-            recommendedMinMemoryBytes: z.string().or(z.number()),
-        }),
-    }),
-]);
+/** Which account bills, as Transact names it; `null` where the network has no billing service (src/lib/billing.ts). */
+export const useBillingService = () => {
+    const chainReady = useChainReady();
+    return useQuery<string | null>({ ...billingServiceQuery, enabled: chainReady });
+};
 
+/** What a node of the network needs, asked of the account that bills (src/lib/billing.ts). */
 export const useServerSpecs = () => {
     const chainReady = useChainReady();
-    return useQuery<ServerSpecs>({
+    return useQuery<NodeSpecs>({
         queryKey: [...queryKeys.configServerSpecs],
-        queryFn: async () => {
-            const query = `{
-                getServerSpecs {
-                    netBps
-                    storageBytes
-                    recommendedMinMemoryBytes
-                }
-            }`;
-            const res = await adminGraphql(query, { service: "vserver" });
-
-            if (res && typeof res === "object" && "errors" in res) {
-                console.error("GraphQL errors:", res.errors);
-                throw new Error("GraphQL query failed");
-            }
-
-            const response = understood("vserver, getServerSpecs", zServerSpecsResponse, res);
-            const specs = response.getServerSpecs;
-
-            return {
-                bandwidthBps: Number(specs.netBps),
-                storageBytes: Number(specs.storageBytes),
-                recommendedMinMemoryBytes: Number(
-                    specs.recommendedMinMemoryBytes,
-                ),
-            };
-        },
+        queryFn: () => nodeSpecs((query, options) => adminGraphql<unknown>(query, options)),
         enabled: chainReady,
     });
 };

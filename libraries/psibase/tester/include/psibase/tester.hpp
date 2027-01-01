@@ -3,18 +3,23 @@
 #include <iostream>
 #include <map>
 #include <psibase/Actor.hpp>
+#include <psibase/Memo.hpp>
 #include <psibase/Rpc.hpp>
+#include <psibase/Service.hpp>
 #include <psibase/UiEvent.hpp>
 #include <psibase/claims.hpp>
+#include <psibase/crypto.hpp>
 #include <psibase/fileUtil.hpp>
 #include <psibase/nativeTables.hpp>
 #include <psibase/printedBytes.hpp>
 #include <psibase/trace.hpp>
 #include <psio/to_hex.hpp>
 #include <services/system/Accounts.hpp>
+#include <services/system/BillingInterface.hpp>
 #include <services/system/PrivateKeyInfo.hpp>
 #include <services/system/Spki.hpp>
-#include <services/system/VirtualServer.hpp>
+#include <services/user/Tokens.hpp>
+#include <services/user/tokenTypes.hpp>
 #include "services/system/Transact.hpp"
 
 #include <fcntl.h>

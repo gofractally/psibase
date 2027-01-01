@@ -1,8 +1,7 @@
 #!/bin/bash
 # Makes an account the command line acts as (nobody signs for it), with
-# what it needs on the demo chain (see demo-chain.sh): 100.0000 psi of
-# fuel, and 100.0000 psi in its own balance. Billing is on from the boot,
-# so an account without fuel cannot send a transaction.
+# what it needs on the demo chain (see demo-chain.sh): 100.0000 psi in
+# its own balance.
 #
 #   fund.sh <account>
 #
@@ -28,12 +27,11 @@ P() { "$BUILD/rust/release/psibase" "$@" -a "http://${PSIBASE_HOST:-psibase.loca
 P create -i "$WHO" 2>&1 | tail -1
 # Making an account that exists says nothing: a file in the chain's
 # directory records which this has funded.
-[ ! -f "$CHAIN/funded-$WHO" ] || { echo "$WHO was funded already (give.sh sends more psi, fuel.sh more fuel)"; exit 0; }
-CHAIN=$CHAIN BUILD=$BUILD "$HERE/fuel.sh" "$WHO" > /dev/null
+[ ! -f "$CHAIN/funded-$WHO" ] || { echo "$WHO was funded already (give.sh sends more psi)"; exit 0; }
 P push - > /dev/null <<JSON
 [{"sender":"$WHO","service":"tokens","method":"accept","data":{"token_id":$TOKEN}},
  {"sender":"$WHO","service":"tokens","method":"setState","data":{"token_id":$TOKEN,"state":1}}]
 JSON
 CHAIN=$CHAIN BUILD=$BUILD "$HERE/give.sh" "$WHO" > /dev/null
 touch "$CHAIN/funded-$WHO"
-echo "$WHO has accepted psi (its own act, by the command line), and has 100.0000 psi and fuel"
+echo "$WHO has accepted psi (its own act, by the command line), and has 100.0000 psi"

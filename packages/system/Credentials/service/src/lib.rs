@@ -177,8 +177,8 @@ pub mod service {
     // A credential's fuel is the reserve of `cred-sys` named by the
     // credential's id, WITH THE ACCOUNT THAT BILLS: the escrow that account
     // holds for `cred-sys` under the reserve's kind and the tag of the id
-    // in decimal (for the resource service at its own account,
-    // `fuel_address(CRED_SYS, Some(id))` of
+    // in decimal (the kind is `KIND_RESERVE` and the tag
+    // `res_sub_tag` of the id, both of
     // `psibase::services::virtual_server`). Whoever funds a credential
     // transfers into it, in the token resources are billed in; this service
     // takes no part. A transaction signed by the credential is billed to it

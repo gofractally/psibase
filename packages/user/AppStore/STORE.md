@@ -154,11 +154,13 @@ the new site.
 Each of the network's own apps keeps its listing in its package
 (`<package>/listing`: `profile.json` and `appstore/`), carried into its
 site, and lists itself this way: Cli, Contacts, Favor, Forum,
-Invite. Three cannot name AppStore, and for them the call is in the
-AppStore package's own scripts, sent as `tokens`, `ipfs` and `vserver`
+Invite. Two cannot name AppStore, and for them the call is in the
+AppStore package's own scripts, sent as `tokens` and `ipfs`
 beside the store's own (`service/Cargo.toml`); each still carries its
 listing in its own site. Each is a package that AppStore itself depends
-on (the dependency would run both ways): Tokens, Ipfs, VirtualServer.
+on (the dependency would run both ways): Tokens, Ipfs. A billing app is
+not among them: the base has none, and a network's own package for one
+may name AppStore and list itself.
 
 A script names the sender of each of its actions, and nothing ties a
 sender to the package (the build checks only that the service named is an
@@ -166,18 +168,18 @@ account name): a boot sends the actions as whoever they name, and an
 install is signed by an account that may act for them (the producers'
 `root`, which owns every package's accounts).
 
-**What that asks of the three.** `tokens`, `ipfs` and `vserver` are
+**What that asks of the two.** `tokens` and `ipfs` are
 listed by AppStore's own scripts, not by their own, so nothing lists
 one of them again when its package ALONE is installed again. Listed by
 `/site`, the app was then out of the store (and off Home) until AppStore
 was installed again: every new build changes the site, and a row counts
-only while the folder it named is what it was. So each of the three keeps
+only while the folder it named is what it was. So each of the two keeps
 its listing in a folder of its own inside its site, `/site/listing`
 (`profile.json` and `appstore/` under it), and AppStore's scripts list
 that folder: the row stays true while the listing itself is unchanged,
 whatever else of the site changed.
 
-What is left: a CHANGED listing of one of the three (another icon, other
+What is left: a CHANGED listing of one of the two (another icon, other
 words in `listing.md`) is not shown until AppStore is installed again or
 the app's account sends `list`; until then the app is out of the store.
 The six that list themselves do not have this: their own postinstall
@@ -218,8 +220,8 @@ approves (a staged transaction the producers accept).
   says "On every dock".
 - `remove` of a pre-added app writes one row that hides it for that
   account; `add` deletes that row. Nothing else is written.
-- The package's list: `tokens`, `ipfs`, `appstore`, `profiles`, `vserver`.
-  The base system pre-adds no app it does not have: each of the five is
+- The package's list: `tokens`, `ipfs`, `appstore`, `profiles`.
+  The base system pre-adds no app it does not have: each of the four is
   the account of a package the store needs, so it is on every chain that
   has the store. A network with more apps sets its own list
   (`setPreAdded`). Installing the package sends `appstore.initPreAdded(apps)`,
@@ -293,7 +295,8 @@ stands; they go when their author removes or replaces them.
 Measured on a test chain with billing on (2026-12-11, the boot's default
 prices; fuel units, 10,000 to a token; one fresh account for each line;
 `ui/e2e/reviews.mjs` is the walk, the figures are from pushing the
-actions and reading `vserver.get_resources` before and after):
+actions and reading the billing service's `get_resources` before and
+after):
 
 | Text | Post (a new review) | Replace (same length) | Remove |
 |---|---|---|---|
