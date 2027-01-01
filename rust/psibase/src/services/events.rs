@@ -35,7 +35,7 @@ pub struct IndexedEvent {
 #[allow(non_snake_case, unused_variables)]
 mod service {
     use super::{EventDb, IndexedEvent};
-    use crate::{AccountNumber, Checksum256, MethodNumber};
+    use crate::{AccountNumber, MethodNumber};
 
     #[action]
     fn init() {
@@ -82,35 +82,10 @@ mod service {
         unimplemented!()
     }
 
-    /// Appends a leaf to the block's merkle tree and returns its place in
-    /// it. From the merkle service and nobody else.
-    #[action]
-    fn merkleLeaf(leaf: Checksum256) -> u32 {
-        unimplemented!()
-    }
-
-    /// Whether a merkle event can be emitted now: false only in the
-    /// transactions of a boot that come before this service's `init` and
-    /// its first block.
+    /// Not an action of the events service any more: `merkle.merkleOpen`
+    /// is asked.
     #[action]
     fn merkleOpen() -> bool {
-        unimplemented!()
-    }
-
-    #[action]
-    fn saveMerkle() -> Checksum256 {
-        unimplemented!();
-    }
-
-    #[action]
-    fn startBlock() {
-        unimplemented!()
-    }
-
-    /// Asks to be called at the start of each block, or no more. From the
-    /// merkle service and nobody else.
-    #[action]
-    fn callAtBlockStart(enable: bool) {
         unimplemented!()
     }
 
