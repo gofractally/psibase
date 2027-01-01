@@ -28,7 +28,10 @@ use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 use std::cell::RefCell;
 
-/// How many transfers one screen asks for.
+/// How many transfers one call asks for. Those sent come the newest
+/// first: the view reads the first page of them, says where the list
+/// goes on, and asks for the page after it, of older ones, when the
+/// person asks for more (`m`).
 pub const PAGE: u32 = 20;
 /// How many deposits, and how many wrapped tokens, one call asks for:
 /// a page of each, as many as a page holds at most. The view reads the
@@ -201,10 +204,14 @@ struct Ui {
     loaded: bool,
     sent: Vec<api::Progress>,
     waiting: Vec<api::Waiting>,
-    /// Whether more transfers follow those held here: each of the two
-    /// lists is the first [`PAGE`] of its transfers, and the plugin's
-    /// answer says whether that is all of them. The menu's counts say so.
-    more_sent: bool,
+    /// Where the transfers sent go on: the cursor their next page, of
+    /// older ones, is asked after. None: every one is shown.
+    more_sent: Option<String>,
+    /// What became of the last press for more of the transfers sent.
+    press_sent: Press,
+    /// Whether more transfers given follow those held here: the first
+    /// [`PAGE`] of them, and the plugin's answer says whether that is
+    /// all. The menu's count says so.
     more_waiting: bool,
     /// A transfer opened by its link with nobody signed in: shown, not kept.
     shown: Option<api::Waiting>,
@@ -269,9 +276,10 @@ struct WantedSent {
 const KEPT_NOT_LISTED: &str = "Kept. It is not among the transfers listed here.";
 
 /// Its twin on the screen of what is on its way, where the read that
-/// began after a send does not show the transfer sent: the first rows
-/// of what this device sent are listed, and it is not one of them. By
-/// its number, which "Sent …" names too.
+/// began after a send does not show the transfer sent. The newest are
+/// listed first, so a transfer this device kept is there; one it could
+/// not keep is not (the plugin's receipt says so too). By its number,
+/// which "Sent …" names too.
 fn sent_not_listed(seq: u64) -> String {
     format!("Number {seq} is not among the transfers listed here.")
 }
@@ -392,6 +400,7 @@ fn hint_of(ui: &Ui) -> String {
                 *selected < ui.sent.len(),
                 "t take back one that was not received",
             ),
+            (asks(&ui.more_sent, &ui.press_sent), "m more"),
             (true, "r read again   Esc back"),
         ]),
         Mode::Waiting(selected) => {
@@ -622,7 +631,10 @@ enum Marked {
     Transfer(String, u64, usize),
     /// A wrapped token, on the tokens' screen, and its place there.
     Wrapped(u32, usize),
-    /// No row of either of these screens.
+    /// A transfer sent, on the screen of what is on its way: the chain
+    /// it went to and its number, and its place there.
+    Sent(String, u64, usize),
+    /// No row of any of these screens.
     Nothing,
 }
 
@@ -651,6 +663,9 @@ fn marked(ui: &Ui) -> Marked {
             .map_or(Marked::Nothing, |token| {
                 Marked::Wrapped(token.token, *selected)
             }),
+        Mode::Sent(selected) => ui.sent.get(*selected).map_or(Marked::Nothing, |row| {
+            Marked::Sent(row.to_chain.clone(), row.seq, *selected)
+        }),
         _ => Marked::Nothing,
     }
 }
@@ -710,6 +725,12 @@ fn mark_after(ui: &Ui, was: Marked) -> After {
                 .wrapped
                 .iter()
                 .position(|row| row.token == token),
+            place,
+        ),
+        Marked::Sent(chain, seq, place) => kept(
+            ui.sent
+                .iter()
+                .position(|row| row.seq == seq && row.to_chain == chain),
             place,
         ),
         Marked::Nothing => After::NoRow,
@@ -809,7 +830,7 @@ fn redraw() {
                     };
                     row("w", "Received, not yet in your balance", [count(ui.deposits.len(), ui.more_deposits.is_some(), "to take", "to take"), given]);
                     row("s", "Send to another network", Default::default());
-                    row("o", "On its way", [count(ui.sent.len(), ui.more_sent, "transfer you sent", "transfers you sent"), String::new()]);
+                    row("o", "On its way", [count(ui.sent.len(), ui.more_sent.is_some(), "transfer you sent", "transfers you sent"), String::new()]);
                     row("h", "Tokens from other networks, and what is held here", [count(ui.holdings.wrapped.len(), ui.holdings.more.is_some(), "token", "tokens"), String::new()]);
                     if ui.loaded && !ui.signed_in {
                         lines.push(Line::from(""));
@@ -842,7 +863,10 @@ fn redraw() {
                     if let Some(seq) = ui.not_listed {
                         note(&mut lines, &sent_not_listed(seq), Style::new().fg(Color::Green));
                     }
-                    if ui.sent.is_empty() {
+                    // (Where older ones follow: the line of a list that goes on, as on the first screen.)
+                    if ui.more_sent.is_some() {
+                        goes_on_line(&mut lines, &mut hits, ui.sent.len(), &ui.press_sent, true, width);
+                    } else if ui.sent.is_empty() {
                         lines.push(Line::styled(if ui.loaded { "  Nothing you sent from this device is on its way." } else { "  …" }, dim));
                     }
                     for (i, row) in ui.sent.iter().enumerate() {
@@ -1049,6 +1073,9 @@ async fn load() -> Result<()> {
             let more_deposits = own
                 .as_ref()
                 .and_then(|(_, _, deposits, _)| next_of(&deposits.page_info));
+            let more_sent = own
+                .as_ref()
+                .and_then(|(sent, _, _, _)| next_of(&sent.page_info));
             with(|ui| {
                 // (What the mark is on, before the lists are replaced.)
                 let was = marked(ui);
@@ -1064,11 +1091,13 @@ async fn load() -> Result<()> {
                 };
                 ui.more_deposits = more_deposits;
                 ui.press_deposits = Press::Rest;
+                ui.more_sent = more_sent;
+                ui.press_sent = Press::Rest;
                 ui.signed_in = own.is_some();
-                // (Whether more transfers follow the first of each list.)
-                (ui.more_sent, ui.more_waiting) = own.as_ref().map_or((false, false), |own| {
-                    (own.0.page_info.has_next_page, own.1.page_info.has_next_page)
-                });
+                // (Whether more transfers given follow the first of them.)
+                ui.more_waiting = own
+                    .as_ref()
+                    .is_some_and(|own| own.1.page_info.has_next_page);
                 let (sent, waiting, deposits, chains) = own
                     .map(|(s, w, d, c)| (s.edges, w.edges, d.edges, c))
                     .unwrap_or((Vec::new(), Vec::new(), Vec::new(), Vec::new()));
@@ -1099,10 +1128,8 @@ async fn load() -> Result<()> {
                 };
                 let within = |selected: usize| selected.min(rows.saturating_sub(1));
                 match &mut ui.mode {
-                    // (Nothing marked: a transfer just sent is not shown.)
-                    Mode::Sent(NO_ROW) => {}
-                    Mode::Sent(selected) => *selected = within(*selected),
-                    Mode::Waiting(selected)
+                    Mode::Sent(selected)
+                    | Mode::Waiting(selected)
                     | Mode::Link { back: selected, .. }
                     | Mode::Provider { back: selected, .. }
                     | Mode::Holdings(selected) => match after {
@@ -1127,7 +1154,10 @@ async fn load() -> Result<()> {
                 // to show it marks nothing, whatever the person is doing
                 // by then. A read that was out when the link was kept,
                 // and does not show it, leaves it wanted.
-                let nothing = matches!(ui.mode, Mode::Waiting(NO_ROW)) && after == After::NoRow;
+                // (No row was marked before this read either: a mark
+                // this read found gone is not "nothing marked".)
+                let unmarked = after == After::NoRow;
+                let nothing = unmarked && matches!(ui.mode, Mode::Waiting(NO_ROW));
                 if let Some(wanted) = wanted {
                     let shown = ui
                         .waiting
@@ -1161,7 +1191,7 @@ async fn load() -> Result<()> {
                         .iter()
                         .position(|row| row.seq == wanted.seq && row.to_chain == wanted.chain);
                     match shown {
-                        Some(place) if matches!(ui.mode, Mode::Sent(NO_ROW)) => {
+                        Some(place) if unmarked && matches!(ui.mode, Mode::Sent(NO_ROW)) => {
                             ui.mode = Mode::Sent(place)
                         }
                         Some(_) => {}
@@ -1189,26 +1219,38 @@ async fn reload() {
     redraw();
 }
 
-/// The next page of one of the chain's two lists, as it came.
+/// A list the view reads by pages, and `m` brings more of.
+#[derive(Clone, Copy)]
+enum List {
+    /// What is received and not yet in the balance.
+    Deposits,
+    /// The tokens from other networks.
+    Wrapped,
+    /// The transfers sent, the newest first: more of them are older.
+    Sent,
+}
+
+/// The next page of one of these lists, as it came.
 enum Came {
     Deposits(pcp::Connection<api::Deposit>),
     Wrapped(pcp::Connection<api::WrappedToken>),
+    Sent(pcp::Connection<api::Progress>),
 }
 
-/// THE NEXT ROWS of one of the chain's two lists, when the person asks
-/// for more (`m`): one call, for the page after the last one read, and
-/// its rows go under those shown. `deposits`: the deposits; else the
-/// wrapped tokens. ONE CALL AT A TIME for a list: while one is out the
+/// THE NEXT ROWS of a list, when the person asks for more (`m`): one
+/// call, for the page after the last one read, and its rows go under
+/// those shown. ONE CALL AT A TIME for a list: while one is out the
 /// list's line says so, and a press asks nothing. What became of the
 /// press is said on that line (`Press`): that it brought no row where
 /// more still follow, or why it failed; the rows stay as they were, and
 /// the key works again. Where the list has ended, nothing is asked.
-async fn more(deposits: bool) {
+async fn more(list: List) {
     let asked = with(|ui| {
         let reads = ui.reads;
-        let (more, press) = match deposits {
-            true => (&ui.more_deposits, &mut ui.press_deposits),
-            false => (&ui.holdings.more, &mut ui.holdings.press),
+        let (more, press) = match list {
+            List::Deposits => (&ui.more_deposits, &mut ui.press_deposits),
+            List::Wrapped => (&ui.holdings.more, &mut ui.holdings.press),
+            List::Sent => (&ui.more_sent, &mut ui.press_sent),
         };
         if *press == Press::Out {
             return None;
@@ -1223,13 +1265,18 @@ async fn more(deposits: bool) {
     // (The list's line says the call is out while it is.)
     redraw();
     let page = Page::after(LISTED, after.as_str());
-    let came = match deposits {
-        true => plugin().deposits(page).await.map(Came::Deposits),
+    let came = match list {
+        List::Deposits => plugin().deposits(page).await.map(Came::Deposits),
         // (What is locked came with the first page.)
-        false => plugin()
+        List::Wrapped => plugin()
             .holdings(page)
             .await
             .map(|here| Came::Wrapped(here.wrapped)),
+        // (The transfers before these, a screen's worth as the first.)
+        List::Sent => plugin()
+            .sent(Page::after(PAGE, after.as_str()))
+            .await
+            .map(Came::Sent),
     };
     with(|ui| {
         // AN ANSWER THAT COMES BACK AFTER EVERYTHING WAS READ AGAIN belongs
@@ -1277,11 +1324,19 @@ async fn more(deposits: bool) {
                     .extend(next.edges.into_iter().map(|e| e.node));
                 ui.holdings.press = brought(added, ui.holdings.more.is_some());
             }
+            // (Older ones, under those shown: no row changes its place.)
+            Ok(Came::Sent(next)) => {
+                let added = next.edges.len();
+                ui.more_sent = next_of(&next.page_info);
+                ui.sent.extend(next.edges.into_iter().map(|e| e.node));
+                ui.press_sent = brought(added, ui.more_sent.is_some());
+            }
             Err(error) => {
                 let failed = Press::Failed(error.text().to_string());
-                match deposits {
-                    true => ui.press_deposits = failed,
-                    false => ui.holdings.press = failed,
+                match list {
+                    List::Deposits => ui.press_deposits = failed,
+                    List::Wrapped => ui.holdings.press = failed,
+                    List::Sent => ui.press_sent = failed,
                 }
             }
         }
@@ -1466,8 +1521,9 @@ impl ViewHandler for View {
                             // before it answers, so a read is out now and
                             // the one asked for here follows it: these
                             // lists are older than the send. And a read
-                            // lists the first PAGE of what was sent,
-                            // which may not hold it. UNTIL A READ SHOWS IT
+                            // lists what this device kept, the newest
+                            // first: a transfer it could not keep is
+                            // not there. UNTIL A READ SHOWS IT
                             // NOTHING IS MARKED: never the first row,
                             // whose details and link would stand under
                             // "Sent …" as if they were this transfer's.
@@ -1476,13 +1532,16 @@ impl ViewHandler for View {
                             // another form opened since: it is said.)
                             // (Without a number the receipt names no
                             // transfer: none is wanted, none is marked.)
+                            // (No row went away: no place is known
+                            // for ↑ and ↓.)
                             if entered() == form {
                                 with(|ui| {
                                     ui.wanted_sent = receipt.seq.map(|seq| WantedSent {
                                         chain: receipt.to_chain.clone(),
                                         seq,
                                         asked: false,
-                                    })
+                                    });
+                                    ui.gone = None;
                                 });
                                 enter(Mode::Sent(NO_ROW));
                             }
@@ -1589,6 +1648,7 @@ impl ViewHandler for View {
             Mode::Sent(selected) => match code {
                 "Esc" | "q" => enter(Mode::Menu),
                 "r" => reload().await,
+                "m" => more(List::Sent).await,
                 "t" => {
                     if let Some(row) = with(|ui| ui.sent.get(selected).cloned()) {
                         say(Ok("Taking it back: one transaction…".to_string()));
@@ -1598,7 +1658,8 @@ impl ViewHandler for View {
                     }
                 }
                 _ => {
-                    if let Some(row) = moved(code, selected, with(|ui| ui.sent.len()), None) {
+                    let (rows, gone) = with(|ui| (ui.sent.len(), ui.gone));
+                    if let Some(row) = moved(code, selected, rows, gone) {
                         with(|ui| ui.mode = Mode::Sent(row));
                     } else if let Some(screen) = screen_of(code) {
                         enter(screen);
@@ -1619,7 +1680,7 @@ impl ViewHandler for View {
                 match code {
                     "Esc" | "q" => enter(Mode::Menu),
                     "r" => reload().await,
-                    "m" => more(true).await,
+                    "m" => more(List::Deposits).await,
                     // (The field keeps the mark, for Esc.)
                     "l" => enter(Mode::Link {
                         text: String::new(),
@@ -1836,7 +1897,7 @@ impl ViewHandler for View {
             Mode::Holdings(selected) => match code {
                 "Esc" | "q" => enter(Mode::Menu),
                 "r" => reload().await,
-                "m" => more(false).await,
+                "m" => more(List::Wrapped).await,
                 "b" => {
                     // A wrapped token goes only home: the form says where.
                     if let Some(wrapped) = with(|ui| ui.holdings.wrapped.get(selected).cloned()) {

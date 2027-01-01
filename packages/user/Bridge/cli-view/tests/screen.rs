@@ -69,6 +69,8 @@ fn link_of(from: &str, seq: u64) -> String {
 struct Played {
     /// Nobody is signed in: the account's own lists are refused.
     signed_out: bool,
+    /// The transfers sent, THE WHOLE list as the plugin gives it: the
+    /// newest first. It answers them a page at a time.
     sent: Vec<api::Progress>,
     waiting: Vec<api::Waiting>,
     /// What the bridge holds for him, and what is here: THE WHOLE of each
@@ -108,6 +110,9 @@ struct Played {
     /// A send is applied and its number cannot be read yet: the receipt
     /// has none, and no row is kept for the transfer.
     no_number: bool,
+    /// A send is applied and this device cannot keep the transfer: the
+    /// receipt has its number and its link, and no row is kept for it.
+    not_kept: bool,
     /// What `add_link` and `transfer` find for a link.
     found: Option<api::Waiting>,
     /// The networks the view kept with `use_provider`.
@@ -332,13 +337,22 @@ impl Played {
             }
             // (The page that was asked for, of either list of transfers:
             // the view lists the first rows of each, not all of them, and
-            // the answer says whether more follow.)
+            // the answer says whether more follow. Of those sent a page
+            // asked with a cursor, the older ones, is written down.)
             "sent" => {
                 let a: args::sent = psio::from_pssz(&envelope.body).unwrap();
-                own(
-                    self.signed_out,
-                    psio::to_pssz(&page_of(&self.sent, &a.page, &[])),
-                )
+                if let Some(after) = &a.page.after {
+                    self.asked
+                        .push(("sent".to_string(), format!("after {after}")));
+                    further = true;
+                }
+                match (&self.refuse_more, further) {
+                    (Some(why), true) => refused(why),
+                    _ => own(
+                        self.signed_out,
+                        psio::to_pssz(&page_of(&self.sent, &a.page, &[])),
+                    ),
+                }
             }
             "waiting" => {
                 let a: args::waiting = psio::from_pssz(&envelope.body).unwrap();
@@ -365,7 +379,7 @@ impl Played {
             // `send_to`: to a network kept on this device (chain-b.example is, and any the view kept with
             // `use_provider`); another is refused as not seen yet. AS THE PLUGIN KEEPS WHAT WAS SENT: a
             // transfer's number counts those to ITS network, from 0 (chain-b.example is one chain, any other
-            // network here another), and the rows stand in the order of network and number.
+            // network here another), and the newest stands first.
             "send_to" => {
                 let a: args::send_to = psio::from_pssz(&envelope.body).unwrap();
                 self.asked.push((
@@ -390,8 +404,9 @@ impl Played {
                             (OK, psio::to_pssz(&receipt))
                         } else {
                             let seq = self.sent.iter().filter(|row| row.to_chain == to_chain).count() as u64;
-                            self.sent.push(api::Progress { to_chain, ..progress(seq, state::SENT) });
-                            self.sent.sort_by(|a, b| (&a.to_chain, a.seq).cmp(&(&b.to_chain, b.seq)));
+                            if !self.not_kept {
+                                self.sent.insert(0, api::Progress { to_chain, ..progress(seq, state::SENT) });
+                            }
                             (OK, psio::to_pssz(&api::SendReceipt { seq: Some(seq), link: link_of(&here(), seq), ..receipt }))
                         }
                     }
@@ -1162,14 +1177,16 @@ fn a_second_send_marks_the_second_transfer_not_the_first() {
     }
 }
 
-/// THE TRANSFER SENT IS NOT AMONG THOSE LISTED (the first twenty of
-/// what this device sent): nothing is marked. Not the first row, whose
-/// link would stand under "Sent …". "Sent …" names its number, and the
-/// screen says that this number is not among those listed.
+/// THE TRANSFER SENT IS NOT AMONG THOSE LISTED (this device could not
+/// keep it: the newest are listed first, so one it kept is there):
+/// nothing is marked. Not the first row, whose link would stand under
+/// "Sent …". "Sent …" names its number, and the screen says that this
+/// number is not among those listed.
 #[test]
 fn a_send_whose_transfer_is_not_among_those_listed_marks_nothing() {
     let mut played = Played {
         sent: (0..20).map(|seq| progress(seq, state::SENT)).collect(),
+        not_kept: true,
         ..Default::default()
     }
     .open_at(120, 60);
@@ -1326,18 +1343,18 @@ fn a_send_to_a_second_network_marks_its_own_transfer_not_the_others_with_the_lik
     );
     assert_eq!(
         (played.sent[0].to_chain.clone(), played.sent[0].seq),
-        (there(), 0)
+        (third(), 0)
     );
     assert_eq!(
         (played.sent[1].to_chain.clone(), played.sent[1].seq),
-        (third(), 0)
+        (there(), 0)
     );
     assert_eq!(played.sent[0].link, played.sent[1].link);
-    // THE MARK IS ON THE ONE THAT WAS SENT, the second row, and the
-    // details under the list are its own: its network.
+    // THE MARK IS ON THE ONE THAT WAS SENT, the newest and so the first
+    // row, and the details under the list are its own: its network.
     assert_eq!(
         sent_rows(&played.screen),
-        ["10.00 cfe to bob number 0", "▸ 10.00 cfe to bob number 0"],
+        ["▸ 10.00 cfe to bob number 0", "10.00 cfe to bob number 0"],
         "{}",
         played.screen
     );
@@ -1384,6 +1401,252 @@ fn a_send_without_a_number_marks_no_transfer() {
     );
     played.key("r");
     assert_eq!(marked(&played.screen), Vec::<String>::new());
+}
+
+/// The transfers sent as the plugin lists them, the newest first: the
+/// numbers `n - 1` down to 0, all to one network.
+fn sent_of(n: u64) -> Vec<api::Progress> {
+    (0..n).rev().map(|seq| progress(seq, state::SENT)).collect()
+}
+
+/// The number a row of that screen shows for its transfer.
+#[track_caller]
+fn number_of(row: &str) -> u64 {
+    row.split("number ")
+        .nth(1)
+        .and_then(|rest| rest.split(' ').next())
+        .and_then(|number| number.parse().ok())
+        .unwrap_or_else(|| panic!("no number in “{row}”"))
+}
+
+/// The numbers of the transfers that screen lists, in its order.
+#[track_caller]
+fn sent_numbers(screen: &str) -> Vec<u64> {
+    sent_rows(screen).iter().map(|row| number_of(row)).collect()
+}
+
+/// The numbers of those that carry the mark.
+#[track_caller]
+fn sent_marked(screen: &str) -> Vec<u64> {
+    sent_rows(screen)
+        .iter()
+        .filter(|row| row.starts_with('▸'))
+        .map(|row| number_of(row))
+        .collect()
+}
+
+const SENT_KEYS_MORE: &str =
+    "↑↓ a transfer   t take back one that was not received   m more   r read again   Esc back";
+const SENT_KEYS_NO_ROW_MORE: &str = "↑↓ a transfer   m more   r read again   Esc back";
+
+/// WHAT WAS SENT IS LISTED THE NEWEST FIRST, twenty of them, and `m`
+/// brings older ones under those shown, as it does for the other lists.
+#[test]
+fn the_transfers_sent_are_listed_the_newest_first_and_m_brings_older_ones() {
+    let mut played = Played {
+        sent: sent_of(45),
+        ..Default::default()
+    }
+    .open_at(120, 400);
+    played.key("o");
+    // The newest twenty, in the plugin's order. The list's line says
+    // that it goes on, and the keys name m.
+    assert_eq!(
+        sent_numbers(&played.screen),
+        (25..45).rev().collect::<Vec<u64>>()
+    );
+    assert_eq!(
+        played.row_below("On its way"),
+        "There may be more than these 20. m more"
+    );
+    assert_eq!(played.hint, SENT_KEYS_MORE);
+    assert!(played.asked().is_empty(), "opening asks only to read");
+    // ONE PRESS, ONE CALL, for the page after the last row shown: the
+    // twenty before these. The mark stays where it was, on the newest.
+    played.key("m");
+    assert_eq!(played.asked(), [said("sent", "after C19")]);
+    assert_eq!(
+        sent_numbers(&played.screen),
+        (5..45).rev().collect::<Vec<u64>>()
+    );
+    assert_eq!(
+        played.row_below("On its way"),
+        "There may be more than these 40. m more"
+    );
+    assert_eq!(sent_marked(&played.screen), [44]);
+    // Again: the last five, and the list has ended. Its line is gone,
+    // the keys name m no longer, and a press asks nothing.
+    played.key("m");
+    assert_eq!(played.asked(), [said("sent", "after C39")]);
+    assert_eq!(
+        sent_numbers(&played.screen),
+        (0..45).rev().collect::<Vec<u64>>()
+    );
+    assert!(!played.screen.contains("may be more"), "{}", played.screen);
+    assert_eq!(played.hint, SENT_KEYS);
+    played.key("m");
+    assert!(played.asked().is_empty(), "the list has ended");
+    // The menu counts the transfers it holds; after a read, which shows
+    // the newest twenty again, it says that there are more.
+    played.key("Esc");
+    assert_eq!(
+        played.row_with("  o   "),
+        "o On its way 45 transfers you sent"
+    );
+    client::request(view, PLUGIN, 0, "transfers_changed", psio::to_pssz(&()));
+    played.serve();
+    assert_eq!(
+        played.row_with("  o   "),
+        "o On its way 20 or more transfers you sent"
+    );
+}
+
+/// While `m` fetches older transfers the list's line says so, and a
+/// second press asks nothing. A press that failed says why on that line,
+/// the rows stay, and the key works again.
+#[test]
+fn while_m_fetches_older_transfers_the_line_says_so_and_a_failure_is_said_there() {
+    let mut played = Played {
+        sent: sent_of(30),
+        hold_more: true,
+        ..Default::default()
+    }
+    .open_at(120, 400);
+    played.key("o");
+    played.key("m");
+    assert_eq!(played.asked(), [said("sent", "after C19")]);
+    assert_eq!(played.row_below("On its way"), "Loading…");
+    assert_eq!(played.hint, SENT_KEYS, "no m while the call is out");
+    played.key("m");
+    assert!(played.asked().is_empty(), "one call at a time");
+    played.let_go();
+    assert_eq!(sent_numbers(&played.screen).len(), 30);
+    assert!(!played.screen.contains("Loading…"), "{}", played.screen);
+    // Read again: the newest twenty. A press that is refused says why.
+    played.key("r");
+    assert_eq!(sent_numbers(&played.screen).len(), 20);
+    played.refuse_more = Some("this device's store is busy".to_string());
+    played.key("m");
+    assert_eq!(
+        played.row_below("On its way"),
+        "Could not load more: this device's store is busy. m more"
+    );
+    assert_eq!(sent_numbers(&played.screen).len(), 20);
+    assert_eq!(played.hint, SENT_KEYS_MORE);
+    played.refuse_more = None;
+    played.key("m");
+    assert_eq!(sent_numbers(&played.screen).len(), 30);
+}
+
+/// THE MARK OF THAT SCREEN STAYS WITH ITS TRANSFER, by the network it
+/// went to and its number. A transfer sent meanwhile stands first and
+/// moves every row down by one: the mark is on the same transfer, the
+/// link under the list is its own, and `t` acts on it.
+#[test]
+fn the_mark_of_what_is_on_its_way_stays_with_its_transfer_after_a_read() {
+    let mut played = Played {
+        sent: sent_of(5),
+        ..Default::default()
+    }
+    .open_at(120, 60);
+    played.key("o");
+    played.key("Down");
+    played.key("Down");
+    assert_eq!(sent_marked(&played.screen), [2]);
+    // Another transfer was sent from this device: the newest.
+    played.sent.insert(0, progress(5, state::SENT));
+    played.key("r");
+    assert_eq!(sent_numbers(&played.screen), [5, 4, 3, 2, 1, 0]);
+    assert_eq!(sent_marked(&played.screen), [2], "{}", played.screen);
+    assert_eq!(link_shown(&played.screen), link_of(&here(), 2));
+    played.key("t");
+    assert_eq!(
+        played.asked(),
+        [said("take_back", &format!("{}|2", there()))]
+    );
+    // (Taken back, it stays listed, and marked.)
+    assert_eq!(sent_marked(&played.screen), [2]);
+}
+
+/// A TRANSFER THAT `m` BROUGHT is past the first page. After a read,
+/// which shows the newest twenty again, NOTHING IS MARKED: not the
+/// twentieth row, where a mark held to its number would stand. `t`
+/// twice takes back one transfer and asks nothing more.
+#[test]
+fn after_m_and_a_take_back_nothing_is_marked_and_t_again_does_nothing() {
+    let mut played = Played {
+        sent: sent_of(30),
+        ..Default::default()
+    }
+    .open_at(120, 400);
+    played.key("o");
+    played.key("m");
+    played.key("row:25");
+    assert_eq!(sent_marked(&played.screen), [4]);
+    played.asked();
+    played.key("t");
+    assert_eq!(
+        played.asked(),
+        [said("take_back", &format!("{}|4", there()))]
+    );
+    // Everything was read again: the newest twenty, and the transfer
+    // that was marked is not among them.
+    assert_eq!(
+        sent_numbers(&played.screen),
+        (10..30).rev().collect::<Vec<u64>>()
+    );
+    assert_eq!(sent_marked(&played.screen), Vec::<u64>::new());
+    assert_eq!(played.green, TAKEN_BACK_TEXT);
+    assert_eq!(played.hint, SENT_KEYS_NO_ROW_MORE);
+    played.key("t");
+    assert_eq!(played.asked(), Vec::<(String, String)>::new());
+    // ↓ marks a row again, for everyone to see: the place the row had
+    // is past the rows shown, so the last of them.
+    played.key("Down");
+    assert_eq!(sent_marked(&played.screen), [10]);
+}
+
+/// KEYS IN FLIGHT, and the row they marked goes away. A transfer `m`
+/// brought is marked before the read that shows the one just sent, and
+/// that read lists the newest twenty, without it. NOTHING IS MARKED:
+/// the mark does not pass to the transfer just sent, as it would where
+/// nothing had been marked.
+#[test]
+fn a_mark_gone_by_the_read_that_shows_the_transfer_sent_leaves_nothing_marked() {
+    let mut played = Played {
+        sent: sent_of(30),
+        announce: true,
+        ..Default::default()
+    }
+    .open_at(120, 400);
+    // The older ones are brought: the view holds all thirty.
+    played.key("o");
+    played.key("m");
+    played.key("Esc");
+    form_filled(&mut played);
+    played.hold_load = Some(played.loads + 1);
+    played.key("Enter");
+    assert!(played.screen.starts_with("On its way"), "{}", played.screen);
+    assert_eq!(sent_numbers(&played.screen).len(), 30);
+    assert_eq!(sent_marked(&played.screen), Vec::<u64>::new());
+    // ↑ marks the last row: one of those m brought.
+    played.key("Up");
+    assert_eq!(sent_marked(&played.screen), [0]);
+    // The reads come: the newest twenty, the transfer sent first. The
+    // marked row is not among them.
+    played.let_go();
+    assert_eq!(sent_numbers(&played.screen)[..2], [30, 29]);
+    assert_eq!(sent_numbers(&played.screen).len(), 20);
+    assert_eq!(
+        sent_marked(&played.screen),
+        Vec::<u64>::new(),
+        "{}",
+        played.screen
+    );
+    assert_eq!(link_shown(&played.screen), "");
+    played.asked();
+    played.key("t");
+    assert_eq!(played.asked(), Vec::<(String, String)>::new());
 }
 
 #[test]
