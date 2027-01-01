@@ -80,8 +80,9 @@ pub struct SendReceipt {
     pub id: String,
     pub block: u32,
     /// The transfer's number among those from this chain to that chain;
-    /// none: the transaction was applied and the number could not be read
-    /// yet (`sent` shows it once it can).
+    /// none: the transaction was applied and the number could not be
+    /// read. Nothing reads it later: this device keeps no row of such a
+    /// transfer, and `sent` does not list it.
     pub seq: Option<u64>,
     /// What the receiving chain's bridge is opened with:
     /// `/receive?from=<this chain>&n=<seq>&body=<the body>`. Empty

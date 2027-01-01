@@ -1038,6 +1038,73 @@ fn the_first_send_to_a_network_shows_it_and_sends_on_the_second_enter() {
     );
 }
 
+/// WHERE ENTER SENDS WITHOUT ANOTHER LOOK, THE FORM SAYS TO WHAT. The
+/// view's line names the network when it is shown, and gives way to the
+/// next thing that is said, while Enter stays armed for that network.
+/// The form's own line stays as long as Enter is armed, and no longer.
+#[test]
+fn while_enter_sends_to_a_network_just_shown_the_form_says_which() {
+    const ARMED: &str = "Enter sends to the network shown to you: calls itself NewNet, as of 2026-12-11 · new.example.";
+    let mut played = Played::default().open();
+    played.key("s");
+    played.keys("cfe");
+    played.key("Tab");
+    played.keys("10");
+    played.key("Tab");
+    played.keys("bob@new.example");
+    // Before the network is shown, Enter looks at it: no such line.
+    assert!(
+        !played.screen.contains("the network shown to you"),
+        "{}",
+        played.screen
+    );
+    played.key("Enter");
+    assert!(played
+        .green
+        .starts_with("You have not sent to new.example before."));
+    assert_eq!(played.row_with("the network shown to you"), ARMED);
+    played.asked();
+    // THE SEND IS REFUSED. The refusal takes the view's line, and the
+    // network's name goes with it; Enter is armed still (the next one
+    // sends, and looks at nothing), and the form says to what.
+    played.refuse = Some("the wallet has not that much".to_string());
+    played.key("Enter");
+    assert_eq!(
+        played.asked(),
+        [
+            said("use_provider", &format!("new.example|{}", third())),
+            said("send_to", "cfe|10|bob@new.example|7")
+        ]
+    );
+    assert_eq!(played.red, "the wallet has not that much");
+    assert!(
+        !played.screen.contains("You have not sent to"),
+        "{}",
+        played.screen
+    );
+    assert_eq!(played.row_with("the network shown to you"), ARMED);
+    // Another field typed into: To names that network still, and so
+    // does the line.
+    played.key("Up");
+    played.keys("0");
+    assert_eq!(played.row_with("the network shown to you"), ARMED);
+    // THE ADDRESS TYPED OVER: Enter would look again, and the line is
+    // gone.
+    played.key("Down");
+    played.key("Backspace");
+    assert!(
+        !played.screen.contains("the network shown to you"),
+        "{}",
+        played.screen
+    );
+    played.keys("e");
+    assert!(
+        !played.screen.contains("the network shown to you"),
+        "{}",
+        played.screen
+    );
+}
+
 /// WHAT IS TYPED WHILE A NETWORK IS LOOKED AT IS KEPT. The answer puts
 /// nothing back over the form: it only arms Enter for the network that
 /// was shown, where the form's To still names it. An amount corrected

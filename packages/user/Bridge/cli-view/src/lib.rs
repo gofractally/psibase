@@ -852,7 +852,7 @@ fn redraw() {
                         lines.push(Line::styled("  Sign in to send, and to receive what waits for you.", dim));
                     }
                 }
-                Mode::Send { fields, focus, .. } => {
+                Mode::Send { fields, focus, seen } => {
                     lines.push(Line::styled("Send to another network", head));
                     said(&mut lines);
                     lines.push(Line::from(""));
@@ -861,6 +861,12 @@ fn redraw() {
                         lines.push(Line::from(format!("  {label:<28}{}", fields[i])));
                     }
                     cursor = Some((30 + fields[*focus].chars().count() as u16, (first + *focus) as u16));
+                    // WHERE ENTER SENDS WITHOUT ANOTHER LOOK, THE FORM SAYS TO WHAT: the network that was shown, while
+                    // To names it. The view's line named it first, and gives way to whatever is said next (a refusal
+                    // of the send, a read that failed); Enter stays armed meanwhile, and this line stays with it.
+                    if let Some(seen) = seen.as_ref().filter(|seen| seen.provider == network_of(&fields[TO])) {
+                        note(&mut lines, &format!("Enter sends to the network shown to you: {}.", chain_words(Some(seen), &seen.chain)), Style::new());
+                    }
                     lines.push(Line::from(""));
                     for text in [
                         "Token: its name or its number. To: name@network, as in bob@closed.localhost.",
