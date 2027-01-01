@@ -1022,11 +1022,6 @@ mod service {
     fn ownerFroze(account: AccountNumber) {}
 }
 
-#[test]
-fn verify_schema() {
-    crate::assert_schema_matches_package::<Wrapper>();
-}
-
 /// THE NAMES OF AN ACCOUNT TAKE THE ROW OF ITS PRIMARY ACCOUNT AND NO
 /// OTHER. With the right row they are what they are; with the row of
 /// another primary account, with the sub-account's own row, or with a

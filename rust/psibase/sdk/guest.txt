@@ -121,7 +121,7 @@ kept  services::auth_dyn
 kept  services::virtual_server
 
 # --- in by a tie that is still to be cut
-held  package                 <- schema.rs depgraph.rs
+held  package                 <- depgraph.rs
 held  depgraph                <- package.rs
 held  semver                  <- package.rs depgraph.rs
 held  site_files              <- package.rs
@@ -134,7 +134,7 @@ held  services::sites         <- package.rs
 held  services::x_sites       <- package.rs
 
 # --- of Tokens only the value types are held: its actions are out
-less  services::tokens        label_of Service verify_schema issuer
+less  services::tokens        label_of Service issuer
 
 # --- the test part: the chain a test of a service runs on
 test  tester

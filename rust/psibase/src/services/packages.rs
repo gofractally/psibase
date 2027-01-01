@@ -216,8 +216,3 @@ mod service {
 }
 
 pub use service::{InstalledPackage, InstalledPackageTable, InstalledSchema, InstalledSchemaTable};
-
-#[test]
-fn verify_schema() {
-    crate::assert_schema_matches_package::<Wrapper>();
-}

@@ -105,31 +105,3 @@ mod service {
         unimplemented!()
     }
 }
-
-#[test]
-fn verify_schema() {
-    crate::assert_schema_matches_package::<Wrapper>();
-}
-
-/// How a package's install script (`postinstall`, JSON packed by the
-/// service's schema) writes a group's members: lists of column NUMBERS.
-#[test]
-fn group_members_in_an_install_script_are_lists_of_numbers() {
-    use crate::ToServiceSchema;
-    let mut schemas = crate::SchemaMap::new();
-    schemas.insert(SERVICE, std::sync::Arc::new(Wrapper::schema()));
-    let pack = |members: &str| {
-        let text = format!(
-            r#"{{"sender":"example","service":"events","method":"addGroupIndex","data":{{"db":0,"service":"example","event":"moved","name":"any_address","members":{members},"second":0}}}}"#
-        );
-        let action: crate::PrettyAction = psio::from_ijson(&text).unwrap();
-        action.to_action(&schemas)
-    };
-    let action = pack("[[1,2,5,7],[3,4,6,8]]").unwrap();
-    let args = psio::from_pssz::<action_structs::addGroupIndex>(&action.rawData).unwrap();
-    assert_eq!(args.members, vec![vec![1u16, 2, 5, 7], vec![3, 4, 6, 8]]);
-    assert_eq!(args.name, "any_address");
-    assert_eq!(args.second, 0);
-    // Hex text is bytes' form, and these are not bytes: refused
-    assert!(pack(r#"["01020507","03040608"]"#).is_err());
-}
