@@ -1533,13 +1533,21 @@ export class ClientHost {
      *     ACTION COUNTS AS ONE HERE (`hasAttached`): its frame is up and was loaded for the plugin that runs, so
      *     while it is attached another app's page that connects leaves its app's plugin alone; once it is gone
      *     and nothing of the app is attached, the next page's connect asks.
+     * A CHANNEL THAT SHOWS A STORED ACTION CONNECTS (`shows`): the dock put its frame up at another app's asking, so
+     * its connect is its own app's moment ONLY WHERE NO OTHER ATTACHED CHANNEL IS THAT APP'S, a page or another that
+     * shows. It is then the app's only use here: the file is asked for again and the channel waits for the node's
+     * word, as a page does. Where another is attached nothing is asked for its app, and it is answered by the plugin
+     * that runs: a frame another app had put up replaces nothing under a channel that is open. So A CONNECT REPLACES
+     * AN APP'S PLUGIN ONLY WHERE IT IS A PAGE OF THAT APP, OR NO OTHER CHANNEL OF THAT APP IS ATTACHED.
      * TWO PAGES THAT CONNECT AT ONCE ASK ONCE: the answer on its way is the second page's too, unless the node told
      * of a later change after it was asked for.
      */
     private fresh(channel: Channel) {
         if (this.ended) return;
         const waits: Promise<void>[] = [];
-        if (this.mayHaveChanged(channel.app)) {
+        // (A channel that shows: only where it is its app's only attached channel. It is attached by now, and is not counted.)
+        const moment = channel.ticket === undefined || !this.hasAttached(channel.app, channel);
+        if (moment && this.mayHaveChanged(channel.app)) {
             const own = this.check(channel.app);
             own.pages.add(channel);
             this.checked.set(channel, own);
@@ -1555,9 +1563,9 @@ export class ClientHost {
         });
     }
 
-    /** Whether an attached channel is `app`'s: a page of it, the dock's own channel to its plugin, or one that shows a stored action of it (`shows`). */
-    private hasAttached(app: string): boolean {
-        for (const channel of this.everyAttached()) if (channel.app === app) return true;
+    /** Whether an attached channel is `app`'s: a page of it, the dock's own channel to its plugin, or one that shows a stored action of it (`shows`). `but`: another than that one. */
+    private hasAttached(app: string, but?: Channel): boolean {
+        for (const channel of this.everyAttached()) if (channel !== but && channel.app === app) return true;
         return false;
     }
 

@@ -1153,6 +1153,53 @@ describe("a plugin that runs with no page of its own (another app's plugin addre
         expect([h.node.asked, h.starts]).toEqual([['tokens if not "file-1" at 12'], ["exchange v1", "tokens v1", "tokens v2"]]);
     });
 
+    // A CHANNEL THAT SHOWS ONE STORED ACTION CONNECTS (the dock put its frame up at another app's asking): its connect
+    // is its own app's moment only where it is that app's only attached channel.
+    it("A MARKED PLUGIN THAT HAS A PAGE, and a channel that shows one stored action of it connects: the file is not asked for again, the open page is told nothing, and the channel that shows is answered by the plugin that runs", async () => {
+        const { h } = await addressed();
+        const wallet = h.page("tokens");
+        await wallet.connect();
+        wallet.said.length = 0;
+        upgraded(h, "tokens", 12);
+        const shows = h.page("tokens", { shell: "home", ticket: 7n, session: 1 });
+        await shows.connect();
+        expect([h.node.asked, h.starts, wallet.states(), await shows.call()]).toEqual([[], ["exchange v1", "tokens v1"], [], '1 ok "v1"']);
+    });
+
+    it("A MARKED PLUGIN WITH NO CHANNEL OF ITS OWN, and a channel that shows one stored action of it connects: it is the app's only channel, so the file is asked for again, and the channel is told it is live only when the new plugin runs", async () => {
+        const { h } = await addressed();
+        upgraded(h, "tokens", 12);
+        const shows = h.page("tokens", { shell: "home", ticket: 7n, session: 1 });
+        // Which plugin of the wallet runs AT THE MOMENT the channel is told it is live: what it then asks must reach the new one.
+        const wallet: (number | undefined)[] = [];
+        const send = shows.channel.send;
+        shows.channel.send = (payload) => {
+            if (payload.kind === "state" && payload.state.status === "live") wallet.push(h.runs.get("tokens"));
+            send(payload);
+        };
+        await shows.connect();
+        expect([h.node.asked, h.starts, wallet, await shows.call()]).toEqual([['tokens if not "file-1" at 12'], ["exchange v1", "tokens v1", "tokens v2"], [2], '1 ok "v2"']);
+    });
+
+    it("A MARKED PLUGIN WHOSE ONLY CHANNEL SHOWS ONE STORED ACTION, and a second such channel of it connects: the plugin is not replaced under the first; the file is not asked for again, and both are answered by the plugin that runs", async () => {
+        const { h } = await addressed();
+        const first = h.page("tokens", { shell: "home", ticket: 7n, session: 1 });
+        await first.connect();
+        upgraded(h, "tokens", 12);
+        const second = h.page("tokens", { shell: "home", ticket: 8n, session: 1 });
+        await second.connect();
+        expect([h.node.asked, h.starts, await first.call(), await second.call()]).toEqual([[], ["exchange v1", "tokens v1"], '1 ok "v1"', '1 ok "v1"']);
+    });
+
+    it("A MARKED PLUGIN WHOSE ONLY CHANNEL SHOWS ONE STORED ACTION, and a PAGE of it connects: a page's connect is its own app's moment as ever; the file is asked for again, and the page is answered by the new plugin", async () => {
+        const { h } = await addressed();
+        await h.page("tokens", { shell: "home", ticket: 7n, session: 1 }).connect();
+        upgraded(h, "tokens", 12);
+        const wallet = h.page("tokens");
+        await wallet.connect();
+        expect([h.node.asked, h.starts, await wallet.call()]).toEqual([['tokens if not "file-1" at 12'], ["exchange v1", "tokens v1", "tokens v2"], '1 ok "v2"']);
+    });
+
     it("NOTHING MARKED, and the host hears the node: a page's connect asks for no plugin at all, and is made to wait for nothing", async () => {
         const { h } = await addressed();
         await h.page("exchange").connect();
