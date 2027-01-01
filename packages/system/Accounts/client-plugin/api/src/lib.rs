@@ -212,8 +212,11 @@ interface! {
         /// schema this plugin publishes ([`live::SCHEMA`]); it is answered
         /// now and again whenever what it selects changes (the requests
         /// that wait for the person's decision, one of them by its id, the
-        /// apps that are always trusted: see [`live`]). Accounts' own view
-        /// only, as everything below. Nothing of these is read by a call.
+        /// apps that are always trusted: see [`live`]). One field is of
+        /// the chain and is answered as of when the query was opened: whom
+        /// each of the accounts named has its signing done by. Accounts'
+        /// own view only, as everything below. Nothing of these is read by
+        /// a call.
         fn live(query: Vec<u8>) -> psibase_client_plugin::live::Live;
         /// The person's decision about a request, whichever it is about (a
         /// program, or an account's pages). `always` (with `allow`): the
