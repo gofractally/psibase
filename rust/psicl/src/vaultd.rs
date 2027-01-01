@@ -1724,8 +1724,12 @@ enum Look {
 /// at the home's socket ([`VaultClient::found`], [`VaultClient::stop`]).
 /// It is made there and nowhere else.
 ///
-/// The lock is asked for as a start asks for it ([`started`]), WITHOUT
-/// WAITING, and given back at once. THREE ANSWERS:
+/// The lock is asked for WITHOUT WAITING, AS A SHARED LOCK, and given
+/// back at once. A start asks for the whole lock ([`started`]), and a
+/// vault process holds that as long as it lives: it refuses a shared
+/// lock, so the look says "held" of it. Two psicls that look at the same
+/// moment are both given the shared lock, and neither says of the other
+/// that the lock is held. THREE ANSWERS:
 ///
 /// - not given because it is held: held;
 /// - given, or no such file (a start makes it, and is given the lock):
@@ -1737,12 +1741,12 @@ enum Look {
 ///
 /// THE FILE IS NEVER MADE HERE: a home that had no lock's file has none
 /// after this.
-/// (While this function has the lock, a vault process that starts is not given it, and ends.)
+/// (While this function has its shared lock, a vault process that starts is not given the whole lock, and ends.)
 fn lock_looked_at(home: &Home) -> Look {
     let lock = std::fs::OpenOptions::new()
         .write(true)
         .open(home.path(PROCESS_LOCK));
-    match lock.map(|file| file.try_lock()) {
+    match lock.map(|file| file.try_lock_shared()) {
         Ok(Ok(())) => Look::NotHeld,
         Ok(Err(std::fs::TryLockError::WouldBlock)) => Look::Held,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Look::NotHeld,
@@ -6826,6 +6830,19 @@ pub(crate) mod tests {
             lock.try_lock().unwrap();
             lock
         }
+        /// The home's lock, held as a look holds it (a shared lock), by
+        /// the test itself: the test stands for another psicl that looks
+        /// at this moment.
+        fn looked_at_by_another(&self) -> std::fs::File {
+            let lock = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(self.0.path("vault.process.lock"))
+                .unwrap();
+            lock.try_lock_shared().unwrap();
+            lock
+        }
     }
     impl Drop for Starting {
         fn drop(&mut self) {
@@ -7027,6 +7044,21 @@ pub(crate) mod tests {
                 "this one, with the home's lock"
             )
         );
+    }
+
+    /// AND A LOOK IS NOT REFUSED BY ANOTHER LOOK: the look asks for a
+    /// shared lock. This test holds a shared lock on the lock's file, as
+    /// another psicl that looks at this moment holds it, and psicl finds
+    /// what it finds of a home whose lock nobody holds: no process.
+    /// FAULT CAUGHT: the look asking for the whole lock (of two psicls
+    /// that look at once each says that the lock is held, and the stop of
+    /// each fails in a home where nothing runs).
+    #[test]
+    fn a_look_at_the_homes_lock_is_not_refused_by_another_look() {
+        use super::{Found, Stopped};
+        let home = Starting::made("look-two");
+        let _another = home.looked_at_by_another();
+        assert_eq!(looked(&home), (Found::Nothing, Stopped::NoProcess));
     }
 
     /// AND WHERE A PROCESS ANSWERS, WHAT psicl FINDS DOES NOT FOLLOW THE
