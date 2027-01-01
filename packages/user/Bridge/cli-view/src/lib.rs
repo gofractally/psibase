@@ -638,8 +638,10 @@ enum After {
 /// received, forgotten, or gone by another's doing), NOTHING IS MARKED:
 /// the mark does not pass to the row that took its place, in its own list
 /// or in the other. A key pressed twice would else take, receive or
-/// forget the neighbour. The place the row had is given, as the number it
-/// has on the screen now.
+/// forget the neighbour. The same holds for a row that is not gone at
+/// all, only no longer shown: one past a list's first page, which `m`
+/// brought, after a read that shows the first page again. The place the
+/// row had is given, as the number it has on the screen now.
 fn mark_after(ui: &Ui, was: Marked) -> After {
     let kept = |same: Option<usize>, place: usize| match same {
         Some(same) => After::Same(same),
@@ -733,7 +735,8 @@ fn redraw() {
                     };
                     // A ROW OF THE MENU IS LAID OUT BY THE SCREEN'S WIDTH: its key and its name, then what is said
                     // of its list. What does not fit after the name stands on a line of its own under it, and a
-                    // click there is the row's key too. Nothing is cut (a line that fills the width may have been).
+                    // click there is the row's key too. Nothing is cut on a screen of 56 columns or more: a name is not
+                    // broken, and the longest, the fourth row's, makes a line of 55 characters.
                     let mut row = |key: &str, name: &str, said: [String; 2]| {
                         let mut line = format!("  {key}   {name}");
                         for part in said.iter().filter(|part| !part.is_empty()) {
@@ -957,8 +960,8 @@ async fn load() -> Result<()> {
     let watcher = READ.with(Watcher::clone);
     watcher
         .run(|| async {
-            // (This read begins after a link was kept, if one is wanted:
-            // it is the one that ends the want.)
+            // (This read begins after a link was kept, or a transfer
+            // sent, if one is wanted: it is the one that ends the want.)
             with(|ui| {
                 if let Some(wanted) = &mut ui.wanted {
                     wanted.asked = true;
@@ -1025,7 +1028,9 @@ async fn load() -> Result<()> {
                 // WHERE ITS ROW IS GONE NOTHING IS MARKED, and the place
                 // is kept for ↑ and ↓. Where it was on no row, it is held
                 // within the rows as before (and where nothing is marked,
-                // nothing is).
+                // nothing is). So a screen opened with no row, before the
+                // first read is in or with nothing on it, has its first
+                // row marked when rows come, as a screen opened on rows.
                 let after = mark_after(ui, was);
                 let rows = match &ui.mode {
                     Mode::Sent(_) => ui.sent.len(),
