@@ -240,6 +240,10 @@ enum Pays {
 
 struct Host {
     store: Store,
+    /// What this device keeps cannot be read, or cannot be written: every
+    /// `table_get`, or every `table_apply`, is refused with these words.
+    gets_fail: Option<String>,
+    writes_fail: Option<String>,
     user: String,
     // ---- the wallet ----
     tokens: Vec<TokenInfo>,
@@ -372,6 +376,8 @@ impl Host {
         broker::reset();
         let mut host = Host {
             store: Store::default(),
+            gets_fail: None,
+            writes_fail: None,
             user: user.to_string(),
             tokens: vec![
                 token(7, "cfe", true, true),
@@ -1646,7 +1652,10 @@ impl Host {
                     HOST => match envelope.method.as_str() {
                         "table_get" => {
                             let a: args::table_get = psio::from_pssz(&envelope.body).unwrap();
-                            (OK, psio::to_pssz(&self.store.get(&a.table, &a.key)))
+                            match &self.gets_fail {
+                                Some(why) => (ERROR, psio::to_pssz(why)),
+                                None => (OK, psio::to_pssz(&self.store.get(&a.table, &a.key))),
+                            }
                         }
                         "table_range" => {
                             let a: args::table_range = psio::from_pssz(&envelope.body).unwrap();
@@ -1657,7 +1666,10 @@ impl Host {
                         }
                         "table_apply" => {
                             let a: args::table_apply = psio::from_pssz(&envelope.body).unwrap();
-                            (OK, psio::to_pssz(&self.store.apply(&a.writes)))
+                            match &self.writes_fail {
+                                Some(why) => (ERROR, psio::to_pssz(why)),
+                                None => (OK, psio::to_pssz(&self.store.apply(&a.writes))),
+                            }
                         }
                         "query" => {
                             let a: args::query = psio::from_pssz(&envelope.body).unwrap();
@@ -1964,6 +1976,22 @@ impl Host {
         receiver: &str,
         days: u16,
     ) -> SendReceipt {
+        self.tries(token, id, amount, units, to, receiver, days)
+            .unwrap()
+    }
+
+    /// The same, with what the plugin answers: a send the chain applies,
+    /// which the plugin may still answer with a refusal.
+    fn tries(
+        &mut self,
+        token: &str,
+        id: u32,
+        amount: &str,
+        units: u64,
+        to: &str,
+        receiver: &str,
+        days: u16,
+    ) -> Result<SendReceipt, String> {
         let seq = self
             .sent_events
             .iter()
@@ -1980,7 +2008,7 @@ impl Host {
             locked,
             body,
         });
-        self.send(token, amount, to, receiver, days).unwrap()
+        self.send(token, amount, to, receiver, days)
     }
 
     /// What the actions of each transaction applied are called.
@@ -2319,6 +2347,55 @@ fn a_send_whose_number_cannot_be_read_yet_says_so() {
         host.sent().is_empty(),
         "without its number and its body nothing is kept of it on this device"
     );
+}
+
+/// ONCE THE TRANSACTION IS APPLIED THE ANSWER IS NEVER A REFUSAL. A
+/// person told that a send was refused sends again, and the first
+/// transfer is on its way all the same. Where this device cannot keep
+/// the transfer, the receipt comes back with its number and its link,
+/// and says in a sentence what could not be done.
+#[test]
+fn a_send_that_was_applied_is_not_refused_where_this_device_cannot_keep_it() {
+    const NOT_KEPT: &str =
+        " This device could not keep it in its list of what you sent, so it is not shown there.";
+    let mut host = Host::start();
+    // What this device keeps cannot be written.
+    host.writes_fail = Some("the store is full".to_string());
+    let answer = host.tries("cfe", 7, "10", 1000, &there(), "bob", 7);
+    assert_eq!(host.applied.len(), 1, "it was sent");
+    let receipt = answer.expect("a send that was applied is not answered with a refusal");
+    let body = host.sent_events[0].body.clone();
+    assert_eq!(
+        (receipt.to_chain.clone(), receipt.seq, receipt.link.clone()),
+        (
+            there(),
+            Some(0),
+            format!("/receive?from={}&n=0&body={}", here(), text(&body))
+        )
+    );
+    assert_eq!(
+        receipt.text,
+        format!("10.00 cfe is held here. bob receives the same amount on the other network, which can be sent back at any time. It is on its way, as number 0, and can be received there for 7 days. Keep the link: it is what the transfer is received with.{NOT_KEPT}")
+    );
+    // (The views are told that something changed, as after any send.)
+    assert_eq!(host.events, ["transfers_changed"]);
+    host.writes_fail = None;
+    assert!(
+        host.sent().is_empty(),
+        "it was not kept, as the receipt says"
+    );
+
+    // What this device keeps cannot be READ: whether a like transfer
+    // is kept here already cannot be told, so neither can this one's
+    // number. Sent all the same, and said so.
+    host.gets_fail = Some("the store cannot be read".to_string());
+    let answer = host.tries("cfe", 7, "10", 1000, &there(), "bob", 7);
+    assert_eq!(host.applied.len(), 2, "it was sent");
+    let receipt = answer.expect("a send that was applied is not answered with a refusal");
+    assert_eq!((receipt.seq, receipt.link.as_str()), (None, ""));
+    assert!(receipt.text.ends_with("which can be sent back at any time. It is on its way; its number could not be read yet."), "{}", receipt.text);
+    host.gets_fail = None;
+    assert!(host.sent().is_empty());
 }
 
 // ---- the body as a link carries it ----

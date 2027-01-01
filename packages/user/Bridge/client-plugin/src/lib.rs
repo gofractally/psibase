@@ -137,6 +137,11 @@ fn site_of(text: &str) -> Result<String> {
 /// How many of the user's newest `sent` events are read to find the
 /// number of the transfer just sent.
 const NEWEST_SENT: u32 = 10;
+/// Said with a send's receipt where the transfer was sent and this device
+/// could not keep it: what it sent is what `sent` lists, and a transfer
+/// is taken back from the device that kept it.
+const NOT_KEPT: &str =
+    " This device could not keep it in its list of what you sent, so it is not shown there.";
 /// The most networks a card is drawn for, the most chains `chains` shows,
 /// the most tokens `sendable` asks about, and the most vaults `holdings`.
 const MAX_ASKED: usize = 32;
@@ -1157,6 +1162,10 @@ impl ApiHandler for Bridge {
             }
         }
         let applied = tx.submit().await?;
+        // IT IS SENT. From here on nothing that fails makes the answer a
+        // refusal: a person told that it was refused sends again, and the
+        // first transfer is on its way all the same. The receipt comes
+        // back, and what could not be done after the send is said in it.
         let (id, block) = receipt_of(&applied);
         let amount = decimal(units, info.precision);
         let name = name_of(&info);
@@ -1176,13 +1185,21 @@ impl ApiHandler for Bridge {
                         && row.units == units
                         && row.receiver == receiver_name
                 }) {
-                    if Table::<Sent>::new()
-                        .get(&(to_chain.clone(), row.seq))
-                        .await?
-                        .is_none()
-                    {
-                        found = Some((row.seq, row.body));
-                        break;
+                    match Table::<Sent>::new().get(&(to_chain.clone(), row.seq)).await {
+                        // (An older transfer alike, kept here already.)
+                        Ok(Some(_)) => {}
+                        Ok(None) => {
+                            found = Some((row.seq, row.body));
+                            break;
+                        }
+                        // (What this device keeps cannot be read: which of
+                        // the like transfers this one is cannot be told.)
+                        Err(error) => {
+                            pcp::log(&format!(
+                                "bridge: the number of the transfer just sent was not read: {error}"
+                            ));
+                            break;
+                        }
                     }
                 }
             }
@@ -1200,8 +1217,8 @@ impl ApiHandler for Bridge {
         };
         match found {
             Some((seq, body)) => {
-                receipt.link = logic::link(&here_hex()?, seq, &body);
-                Table::<Sent>::new()
+                receipt.link = logic::link(&logic::hex(&here_id), seq, &body);
+                let kept = Table::<Sent>::new()
                     .put(&Sent {
                         to_chain,
                         seq,
@@ -1215,13 +1232,20 @@ impl ApiHandler for Bridge {
                         arrived: None,
                         by: None,
                     })
-                    .await?;
+                    .await;
                 text.push_str(&format!(
                     " It is on its way, as number {seq}, and can be received there for {days} {}.",
                     if days == 1 { "day" } else { "days" }
                 ));
                 if !receipt.link.ends_with('=') {
                     text.push_str(" Keep the link: it is what the transfer is received with.");
+                }
+                // (Sent, and not kept here: said, never a refusal.)
+                if let Err(error) = kept {
+                    pcp::log(&format!(
+                        "bridge: the transfer just sent was not kept: {error}"
+                    ));
+                    text.push_str(NOT_KEPT);
                 }
             }
             None => text.push_str(" It is on its way; its number could not be read yet."),
