@@ -51,10 +51,10 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, Context};
 use psibase::services::token_types::Quantity;
 use psibase::services::tokens::{Address, Wrapper as Tokens};
+// The kind under which the billing service holds an account's fuel
+// (`<billing>.<account>.<KIND_FUEL>`): the wrapper's own constant.
+use psibase::services::virtual_server::KIND_FUEL;
 use psibase::{AccountNumber, AnyPrivateKey, AnyPublicKey, ServiceWrapper};
-
-/// The fuel kind of the billing service's escrows (`<billing>.<account>.31`)
-const FUEL_KIND: u8 = 31;
 
 #[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq)]
 enum Dist {
@@ -783,7 +783,7 @@ async fn setup(args: SetupArgs) -> Result<serde_json::Value, anyhow::Error> {
                         Tokens::pack_from(args.producer).transfer(
                             1,
                             Address::own(args.producer),
-                            Address::held(billing, name.number(), FUEL_KIND),
+                            Address::held(billing, name.number(), KIND_FUEL),
                             Quantity::from(args.fuel + hot),
                             "fuel".to_string().try_into().unwrap(),
                             Vec::new(),

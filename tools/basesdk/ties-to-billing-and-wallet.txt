@@ -98,6 +98,23 @@ cut      c++: packages/local/XSignup/src/XSignup.cpp took "the account `vserver`
          invites all the same, with no fuel, no gift and no token, and asks nothing of
          the inviting account's funds
 
+BY NAME, IN THE NODE'S ADMIN PAGE AND THE BANK LOAD TOOL (not of the closure)
+cut      packages/local/XAdmin/ui (src/lib/billing.ts, wasm/src/lib.rs) and
+         rust/psibase-load/src/bin/psibase-bank.rs asked `vserver` by its name and paid fuel
+         into what `vserver` holds. They ask `transact` which service bills (the field
+         `billingService` of its query side) and ask or pay that account; where it names
+         nobody the page says so in a sentence and nothing is paid. WHAT THEY ASK OF THE
+         NAMED ACCOUNT IS `vserver`'s OWN, not src/services/billing.rs, in three places:
+         - src/lib/billing.ts:73, the Node Specs tab: the field `getServerSpecs { netBps
+           storageBytes recommendedMinMemoryBytes }` of the account's GraphQL query side;
+         - wasm/src/lib.rs:391, the sign-up account's fuel: a `tokens` transfer to what the
+           account holds for the new account under the kind `KIND_FUEL` (31) of
+           rust/psibase/src/services/virtual_server.rs;
+         - psibase-bank.rs:786, `setup --fuel`: the same address, by the same constant.
+         A billing service without that field: the tab says the error in words. One that
+         keeps fuel under another kind: the fuel is paid where it does not read. An open
+         contract: no interface file states it
+
 THE SDK (rust/psibase)
 stays    src/services/tokens.rs, token_types/, nft.rs, appstore.rs: the wrappers
 stays    src/services/virtual_server.rs: `vserver`'s wrapper, for callers on a chain that
