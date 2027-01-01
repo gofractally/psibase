@@ -789,6 +789,10 @@ pub mod service {
         request_ended(account, id, REQUEST_CANCELLED);
     }
 
+    // THE FREEZE IS NOT READ HERE. An account its owner froze has no
+    // request: `ownerFreeze` ends each one, and `changeOwner` refuses a
+    // frozen account. Nothing else keeps a request of a frozen account
+    // from being put in force.
     #[action]
     fn settle(target: AccountNumber, id: u32) {
         let (mut record, at) = request_of(target, id);
@@ -845,7 +849,10 @@ pub mod service {
         let now = current_time();
         for request in &mut record.pending {
             if let Some(since) = request.heldAt.take() {
-                request.due = later(request.due, now.ticks() - since.ticks());
+                let Some(held_for) = now.ticks().checked_sub(since.ticks()) else {
+                    abort_message("a request's mark of a hold is after the time of this block")
+                };
+                request.due = later(request.due, held_for);
             }
         }
         OwnerTable::read_write().put(&record).unwrap();
@@ -1361,6 +1368,13 @@ pub mod service {
     // An account with no row has no number: the services of a chain's
     // first block get their code, and code again, before `init` gives
     // them rows. Nothing is done for one.
+    //
+    // AN ACCOUNT ITS OWNER FROZE IS REFUSED, and `setcode` then undoes the
+    // change whole. This is what keeps a frozen account without code:
+    // `ownerFreeze` looks at the code once, and `setcode` keeps a consent
+    // to code (`authCode`) for its whole transaction, which another
+    // account uses up after the freeze. The bit is in the row, so the
+    // refusal stands after the return for an account that has none.
     #[action]
     fn codeChanged(account: AccountNumber) {
         check(get_sender() == SETCODE, ONLY_SETCODE);
@@ -1368,6 +1382,12 @@ pub mod service {
         let Some(mut row) = rows.get_index_pk().get(&account) else {
             return;
         };
+        if row.state & OWNER_FROZEN != 0 {
+            abort_message(&format!(
+                "{} is frozen by its owner: the code it runs is not changed",
+                account
+            ));
+        }
         advance_auth_seq(&mut row);
         row.state &= !ACTS_AS_PRIMARY;
         rows.put(&row).unwrap();

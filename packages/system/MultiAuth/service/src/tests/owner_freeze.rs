@@ -18,6 +18,7 @@ use super::owner_change::{
 };
 use super::queries::data;
 use super::*;
+use crate::Invite;
 use psibase::services::accounts::{Owner, HELD, OWNER_FROZEN, REQUEST_CANCELLED};
 use psibase::services::setcode;
 
@@ -590,17 +591,17 @@ fn an_account_that_runs_code_is_not_frozen(chain: psibase::Chain) -> Result<(), 
     Ok(())
 }
 
-// NOBODY GIVES A FROZEN ACCOUNT CODE. A frozen account runs no code, and
-// it stays so because every way to give an account code is a send as the
-// account. Bob's owner froze his account. A stranger's `setCode` and
-// `setCodeByHash` for him are refused by `setcode`: they need the
-// account's consent (`authCode`), which is the account's own send in the
-// same transaction. And each send as bob is refused as every send as a
-// frozen account is, under his manager's key and through his owner's
-// entry: the code itself, the consent, and the taking of code somebody
-// staged for him (`setCodeStaged`). FAULT: a frozen account is given code
-// (code that sends what its caller names, and whoever gave it acts as
-// the frozen account for good).
+// NOBODY GIVES A FROZEN ACCOUNT CODE IN A LATER TRANSACTION. Bob's owner
+// froze his account. A stranger's `setCode` and `setCodeByHash` for him
+// are refused by `setcode`: they need the account's consent (`authCode`),
+// which is the account's own send in the same transaction. And each send
+// as bob is refused as every send as a frozen account is, under his
+// manager's key and through his owner's entry: the code itself, the
+// consent, and the taking of code somebody staged for him
+// (`setCodeStaged`). (A consent given ahead of the freeze, in the
+// freeze's own transaction, is the two tests below.) FAULT: a frozen
+// account is given code (code that sends what its caller names, and
+// whoever gave it acts as the frozen account for good).
 #[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
 fn nobody_gives_a_frozen_account_code(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let [_, b, ..] = four_keyed(&chain);
@@ -641,6 +642,517 @@ fn nobody_gives_a_frozen_account_code(chain: psibase::Chain) -> Result<(), psiba
     // The consent, and a stranger's code after it in one transaction.
     refused(push(&chain, vec![consents(), sets(ASKER)], &[&b]), &no);
     assert_eq!(chain.code_hash_of(BOB), None);
+    Ok(())
+}
+
+/// What the accounts service refuses a change of the code of an account
+/// its owner froze with.
+fn no_code_for(account: AccountNumber) -> String {
+    format!("{account} is frozen by its owner: the code it runs is not changed")
+}
+
+// A CONSENT GIVEN AHEAD OF THE FREEZE GIVES NO CODE AFTER IT. `setcode`
+// keeps an account's consent to code (`authCode`) until its transaction
+// ends, and anybody's `setCode` or `setCodeByHash` uses it up. Alice's
+// owner's key consents through the entry and carol sets the code, by its
+// bytes and by the hash of code that is stored: alice runs it each time
+// (the road is real), and her owner removes it again. Then the same
+// actions with the freeze between them, in one transaction signed by the
+// owner's key and by carol's: each is refused whole, by the accounts
+// service, when `setcode` tells it of the change. Alice is not frozen,
+// runs no code, and nothing was told. Then her owner freezes her, and
+// carol's code finds no consent. FAULT: the freeze looks once at whether
+// the account runs code, and code comes after it in the same transaction
+// (whoever holds the owner's key freezes the account and gives it code
+// that sends what its caller names: the thief acts as the frozen account
+// for good by calling that code, and its owner, who holds the same key,
+// removes nothing and undoes nothing).
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn a_consent_given_ahead_of_the_freeze_gives_no_code_after_it(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let ([_, _, c, _], owner) = alice_and_her_owner(&chain);
+    let module = module_of(&chain, DEFINER);
+    let size = module.len() as u32;
+    let code = psibase::compress_code_quick(&module);
+    let hash = psibase::sha256(&code);
+    let stored = chain
+        .kv_get::<CodeRow, _>(CodeRow::DB, &code_key(DEFINER))
+        .unwrap()
+        .expect("the test service runs code");
+    let consents = |hash: &Checksum256, version: u8| {
+        as_owner(setcode::Wrapper::pack_from(ALICE).authCode(ALICE, hash.clone(), 0, version))
+    };
+    let by_bytes = || {
+        vec![
+            consents(&hash, 0),
+            setcode::Wrapper::pack_from(CAROL).setCode(ALICE, 0, 0, size, code.clone().into()),
+        ]
+    };
+    let by_hash = || {
+        vec![
+            consents(&stored.codeHash, stored.vmVersion),
+            setcode::Wrapper::pack_from(CAROL).setCodeByHash(
+                ALICE,
+                stored.codeHash.clone(),
+                0,
+                stored.vmVersion,
+            ),
+        ]
+    };
+
+    // THE ROAD IS REAL: with no freeze, another account uses the consent.
+    for (road, id) in [(by_bytes(), 921), (by_hash(), 922)] {
+        ok(push(&chain, road, &[&owner, &c]));
+        ok(push(&chain, vec![by_its_code(ALICE, mint(ALICE, id))], &[]));
+        assert_eq!(issuer_of(&chain, id), Some(ALICE));
+        ok(push(
+            &chain,
+            vec![as_owner(psibase::remove_code_action(ALICE))],
+            &[&owner],
+        ));
+        assert_eq!(chain.code_hash_of(ALICE), None);
+    }
+    let before = row_of(&chain, ALICE);
+    told(&chain);
+
+    // THE FREEZE BETWEEN THE CONSENT AND THE CODE.
+    let no = no_code_for(ALICE);
+    for road in [by_bytes(), by_hash()] {
+        let [consent, code_by_carol] = <[Action; 2]>::try_from(road).unwrap();
+        refused(
+            push(
+                &chain,
+                vec![consent, as_owner(freeze(ALICE)), code_by_carol],
+                &[&owner, &c],
+            ),
+            &no,
+        );
+        assert!(!is_frozen(&chain, ALICE));
+        assert_eq!(chain.code_hash_of(ALICE), None);
+        assert_eq!(row_of(&chain, ALICE), before);
+        assert_eq!(told(&chain), (vec![], vec![]));
+    }
+
+    // THE FREEZE ALONE, AND NO CONSENT IS LEFT OF IT.
+    ok(push(&chain, vec![as_owner(freeze(ALICE))], &[&owner]));
+    let [_, code_by_carol] = <[Action; 2]>::try_from(by_bytes()).unwrap();
+    refused(push(&chain, vec![code_by_carol], &[&c]), NOT_THE_ACCOUNT);
+    assert!(is_frozen(&chain, ALICE));
+    assert_eq!(chain.code_hash_of(ALICE), None);
+    assert_eq!(row_of(&chain, ALICE), (before.0, before.1, OWNER_FROZEN));
+    refused(
+        push(&chain, vec![by_its_code(ALICE, mint(ALICE, 923))], &[]),
+        NO_CODE,
+    );
+    Ok(())
+}
+
+// THE CODE AN ACCOUNT RAN GIVES IT NO CODE AFTER THE FREEZE. A node keeps
+// the instance of code it ran in a transaction until that transaction
+// ends, whatever becomes of the account's code row meanwhile. Alice runs
+// code that sends what its caller names. In one transaction signed by her
+// owner's key, somebody calls that code, her owner removes it and freezes
+// her, and somebody calls it again to give her code, as her: by its
+// bytes, by the hash of code that is stored, and by taking code that was
+// staged for her (which only the account itself takes: no consent
+// reaches that road). Each is refused whole, by the accounts service,
+// when `setcode` tells it of the change. She is not frozen, runs the code
+// she ran, and nothing was told. FAULT: as the test above, by the
+// instance of the code her owner had just removed.
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn the_code_an_account_ran_gives_it_no_code_after_the_freeze(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let ([a, ..], owner) = alice_and_her_owner(&chain);
+    given_code(&chain, ALICE, &a);
+    let module = module_of(&chain, DEFINER);
+    let size = module.len() as u32;
+    let code = psibase::compress_code_quick(&module);
+    let hash = psibase::sha256(&code);
+    let stored = chain
+        .kv_get::<CodeRow, _>(CodeRow::DB, &code_key(DEFINER))
+        .unwrap()
+        .expect("the test service runs code");
+    let at_setcode = |sender: AccountNumber| setcode::Wrapper::pack_from(sender);
+    let stages = |id: u64| at_setcode(ASKER).stageCode(ALICE, id, 0, 0, size, code.clone().into());
+    ok(push(&chain, vec![stages(7), stages(8)], &[]));
+    let by_bytes = || at_setcode(ALICE).setCode(ALICE, 0, 0, size, code.clone().into());
+    let by_hash =
+        || at_setcode(ALICE).setCodeByHash(ALICE, stored.codeHash.clone(), 0, stored.vmVersion);
+    let staged = |id: u64| at_setcode(ALICE).setCodeStaged(ASKER, id, 0, 0, hash.clone());
+    let remove_code = || as_owner(psibase::remove_code_action(ALICE));
+
+    let roads = [
+        (by_bytes(), by_bytes(), 961),
+        (by_hash(), by_hash(), 963),
+        (staged(7), staged(8), 965),
+    ];
+    for (with_no_freeze, after_the_freeze, id) in roads {
+        // THE ROAD IS REAL: with no freeze the code she ran gives her
+        // code, after its own removal.
+        ok(push(
+            &chain,
+            vec![
+                by_its_code(ALICE, mint(ALICE, id)),
+                remove_code(),
+                by_its_code(ALICE, with_no_freeze),
+            ],
+            &[&owner],
+        ));
+        let ran = chain.code_hash_of(ALICE);
+        assert!(ran.is_some());
+        let before = row_of(&chain, ALICE);
+        told(&chain);
+
+        refused(
+            push(
+                &chain,
+                vec![
+                    by_its_code(ALICE, mint(ALICE, id + 1)),
+                    remove_code(),
+                    as_owner(freeze(ALICE)),
+                    by_its_code(ALICE, after_the_freeze),
+                ],
+                &[&owner],
+            ),
+            &no_code_for(ALICE),
+        );
+        assert!(!is_frozen(&chain, ALICE));
+        assert_eq!(chain.code_hash_of(ALICE), ran);
+        assert_eq!(row_of(&chain, ALICE), before);
+        assert_eq!(issuer_of(&chain, id + 1), None);
+        assert_eq!(told(&chain), (vec![], vec![]));
+    }
+    Ok(())
+}
+
+// THE CODE AN ACCOUNT RAN STILL ACTS UNTIL THE FREEZE'S OWN TRANSACTION
+// ENDS, AND NOT AFTER. What a chain does now, held as it is: a node makes
+// the instance of an account's code at its first call in a transaction
+// and keeps it until that transaction ends, whatever becomes of the code
+// row (`TransactionContext::get_execution_context`). Somebody calls
+// alice's code, her owner removes it and freezes her, and somebody calls
+// it again, all in one transaction signed by her owner's key. What the
+// later call sends is called as her by a service, and `transact`, which
+// refuses every send as a frozen account, is not asked about a call.
+//
+// IT IS NO MORE THAN THE SAME TRANSACTION COULD DO BEFORE THE FREEZE. The
+// instance is there only where the transaction called the code before
+// its removal: with no such call, a call of her is refused. So the first
+// call could have done what the later one does, and the owner's key,
+// which signed every action of the transaction, could have sent the same
+// as her through the entry right before the freeze. What differs for the
+// later call is the bit, and nothing reads the bit to give a frozen
+// account more:
+// - this service refuses a frozen account in `ownerAuth`, `changeOwner`,
+//   `checkAuthSys` asked by `transact` (`neither_held_nor_frozen`) and
+//   `codeChanged`; it answers itself as who decides for one (`decider`,
+//   `useTxSeq`: `decider_of`), and those who ask that, `transact`,
+//   `auth-multi`, `staged-tx`, `auth-delg` and `producers`, refuse such an
+//   account or count it as nobody; `recoveryOf` is read. No other service
+//   reads the bit.
+// - what this service does for the account as the sender is the same
+//   after the freeze as before it: `setAuthServ` (here: the bit stays),
+//   `signOut`, a sub-account made, named, or let act as her (`setActAs`
+//   reads the hold and not the freeze, and what such a sub-account then
+//   sends as her, `transact` refuses).
+// - what the freeze ends is her requests, and the code she ran makes
+//   none: `changeOwner`, `cancelRequest` and `ownerFreeze` are for the
+//   owner's entry (`as_its_owner`), which a service's call is not (here);
+//   `claimOwner` refuses an account that has an owner; `acceptOwner` and
+//   `settle` find no request.
+// - what she allows at another service (here: bob as the one she answers
+//   to under `auth-delg`) stands as what she allowed before the freeze
+//   does, and gives nobody a send as her.
+// When the transaction has ended she is frozen and runs no code: a call
+// of her finds nothing to run, and bob's key sends nothing as her. FAULT:
+// a node that keeps an instance past its transaction, or a reader of the
+// freeze that gives a frozen account something, changes this unseen.
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn the_code_an_account_ran_acts_until_the_freezes_transaction_ends(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let ([a, b, ..], owner) = alice_and_her_owner(&chain);
+    let next = key(5);
+    given_code(&chain, ALICE, &a);
+    let ran = chain.code_hash_of(ALICE);
+    let before = row_of(&chain, ALICE);
+    let remove_code = || as_owner(psibase::remove_code_action(ALICE));
+    let with_the_freeze = |id: u32, then: Vec<Action>| {
+        let mut actions = vec![
+            by_its_code(ALICE, mint(ALICE, id)),
+            remove_code(),
+            as_owner(freeze(ALICE)),
+        ];
+        actions.extend(then.into_iter().map(|action| by_its_code(ALICE, action)));
+        actions
+    };
+    let unchanged = || {
+        assert!(!is_frozen(&chain, ALICE));
+        assert_eq!(chain.code_hash_of(ALICE), ran);
+        assert_eq!(row_of(&chain, ALICE), before);
+        assert_eq!(requests_of(&chain, ALICE), vec![]);
+        assert_eq!(issuer_of(&chain, 970), None);
+    };
+
+    // NO INSTANCE WITHOUT A CALL AHEAD OF THE REMOVAL.
+    refused(
+        push(
+            &chain,
+            vec![remove_code(), by_its_code(ALICE, mint(ALICE, 970))],
+            &[&owner],
+        ),
+        NO_CODE,
+    );
+    unchanged();
+
+    // NOT THE OWNER'S ENTRY: the code she ran asks for no other owner.
+    refused(
+        push(
+            &chain,
+            with_the_freeze(970, vec![change(&chain, ALICE, &next)]),
+            &[&owner, &next],
+        ),
+        &the_owners("changeOwner", ALICE),
+    );
+    unchanged();
+
+    // WHAT IT DOES, AS BEFORE THE FREEZE.
+    let then = vec![
+        mint(ALICE, 972),
+        auth_delegate::Wrapper::pack_from(ALICE).setOwner(BOB),
+        accounts::Wrapper::pack_from(ALICE).setAuthServ(auth_delegate::SERVICE),
+    ];
+    ok(push(&chain, with_the_freeze(971, then), &[&owner]));
+    assert_eq!(issuer_of(&chain, 971), Some(ALICE));
+    assert_eq!(issuer_of(&chain, 972), Some(ALICE));
+    assert!(is_frozen(&chain, ALICE));
+    assert_eq!(chain.code_hash_of(ALICE), None);
+    assert_eq!(
+        row_of(&chain, ALICE),
+        (auth_delegate::SERVICE, before.1 + 2, OWNER_FROZEN)
+    );
+    assert_eq!(decider_of(&chain, ALICE), accounts::SERVICE);
+    assert_eq!(requests_of(&chain, ALICE), vec![]);
+
+    // AND NOT AFTER.
+    refused(
+        push(&chain, vec![by_its_code(ALICE, mint(ALICE, 973))], &[]),
+        NO_CODE,
+    );
+    refused(push(&chain, vec![mint(ALICE, 973)], &[&b]), &frozen(ALICE));
+    assert_eq!(issuer_of(&chain, 973), None);
+    Ok(())
+}
+
+// WHOEVER SENDS AS THE ACCOUNTS SERVICE STILL RUNS AN ACTION AS A FROZEN
+// ACCOUNT. `transact::runAs` asks nobody where the account that asks is
+// the one that decides for the sender, and the accounts service decides
+// for a frozen account as it does for a held one. So what is sent as the
+// accounts service's own account runs an action as alice, whom her owner
+// froze, and as bob, who is held; carol, who decides for neither, is
+// refused. Alice stays frozen. What a chain does now, held as it is: the
+// rule is `transact`'s, and this service's freeze does not change it. By
+// that road too a frozen account is given no code: the change is refused
+// whoever sends it.
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn the_accounts_service_itself_runs_an_action_as_a_frozen_account(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let ([a, b, c, _], owner) = alice_and_her_owner(&chain);
+    ok(push(&chain, vec![as_owner(freeze(ALICE))], &[&owner]));
+    hold(&chain, BOB, true);
+    let frozen_row = row_of(&chain, ALICE);
+    refused(push(&chain, vec![mint(ALICE, 931)], &[&a]), &frozen(ALICE));
+    refused(push(&chain, vec![mint(BOB, 932)], &[&b]), "bob is held");
+    let runs =
+        |by: AccountNumber, action: Action| transact::Wrapper::pack_from(by).runAs(action, vec![]);
+    refused(
+        push(&chain, vec![runs(CAROL, mint(ALICE, 931))], &[&c]),
+        NOT_BY_A_WALK,
+    );
+    assert_eq!(issuer_of(&chain, 931), None);
+
+    ok(push(
+        &chain,
+        vec![runs(accounts::SERVICE, mint(ALICE, 931))],
+        &[],
+    ));
+    ok(push(
+        &chain,
+        vec![runs(accounts::SERVICE, mint(BOB, 932))],
+        &[],
+    ));
+    assert_eq!(issuer_of(&chain, 931), Some(ALICE));
+    assert_eq!(issuer_of(&chain, 932), Some(BOB));
+    assert_eq!(row_of(&chain, ALICE), frozen_row);
+    assert!(is_frozen(&chain, ALICE));
+
+    let module = module_of(&chain, DEFINER);
+    let code = psibase::compress_code_quick(&module);
+    let gives_code =
+        setcode::Wrapper::pack_from(ALICE).setCode(ALICE, 0, 0, module.len() as u32, code.into());
+    refused(
+        push(&chain, vec![runs(accounts::SERVICE, gives_code)], &[]),
+        &no_code_for(ALICE),
+    );
+    assert_eq!(chain.code_hash_of(ALICE), None);
+    assert_eq!(row_of(&chain, ALICE), frozen_row);
+    Ok(())
+}
+
+/// `who` signs in at the node's door with `keys`: the transaction of a
+/// sign-in, which names no block, with the claim and the proof of each
+/// key. The token, or what the door said.
+fn signs_in(chain: &Chain, who: AccountNumber, keys: &[&SigningKey]) -> Result<String, String> {
+    static MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let nonce = 1000 + MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let verifiers: Vec<_> = keys
+        .iter()
+        .map(|k| psibase::verifier_for(&public(k)).unwrap())
+        .collect();
+    let tx = Transaction {
+        tapos: Tapos {
+            expiration: TimePointSec::from_ticks(now + 10 + i64::from(nonce % 400)),
+            flags: Tapos::DO_NOT_BROADCAST_FLAG,
+            refBlockIndex: 0,
+            claimBudget: chain.signature_budget(&verifiers),
+        },
+        actions: vec![psibase::login_action(
+            who,
+            Wrapper::SERVICE,
+            "psibase.io",
+            nonce,
+        )],
+        claims: keys.iter().map(|k| claim(chain, k)).collect(),
+    };
+    let bytes = psio::to_pssz(&tx);
+    let digest = psibase::signed_hash(&psibase::NO_BLOCK_ID, &psibase::sha256(&bytes));
+    let signed = SignedTransaction {
+        transaction: psio::pssz::Nested::unchecked(bytes),
+        proofs: keys.iter().map(|k| sign(k, &digest[..]).into()).collect(),
+        subjectiveData: None,
+    };
+    let reply = chain
+        .post(
+            transact::SERVICE,
+            "/login",
+            HttpBody {
+                contentType: "application/octet-stream".into(),
+                body: psio::to_pssz(&signed).into(),
+            },
+        )
+        .map_err(|why| why.to_string())?;
+    if reply.status != 200 {
+        return Err(format!(
+            "{}: {}",
+            reply.status,
+            String::from_utf8_lossy(&reply.body)
+        ));
+    }
+    let reply: serde_json::Value = reply.json().map_err(|why| why.to_string())?;
+    Ok(reply["access_token"].as_str().unwrap().to_string())
+}
+
+// A FROZEN ACCOUNT UNDER A KEY SIGNS IN WITH THAT KEY, AND READS. Alice
+// is under `auth-sig` with her manager's key and is a member of an
+// account. Before her owner freezes her she signs in with that key and is
+// answered as a member. After the freeze nothing is sent as her under the
+// key; the sign-in from before still reads, and a new sign-in with the
+// key is taken and reads: the door asks her auth service, which knows the
+// key, and not who decides for her. No other key signs in as her: not
+// bob's, and not her owner's, which her auth service does not know. What
+// a chain does now, held as it is: who may sign in is for the sign-in's
+// own rules to say.
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn a_frozen_account_under_a_key_signs_in_with_that_key_and_reads(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let [a, b, ..] = four_keyed(&chain);
+    let owner = owner_key();
+    role(&chain, BOARD, &[ALICE, BOB, CAROL], 2);
+    take_owner(&chain, ALICE, &a, &owner);
+    let standing = |session: &str| {
+        chain.finish_block();
+        let reply: serde_json::Value = chain
+            .graphql_auth(
+                Wrapper::SERVICE,
+                r#"query { standing(account: "board") }"#,
+                session,
+            )
+            .unwrap();
+        data(&reply, "standing")
+    };
+    chain.finish_block();
+    let before = signs_in(&chain, ALICE, &[&a]).unwrap();
+    assert_eq!(standing(&before), "member");
+
+    ok(push(&chain, vec![as_owner(freeze(ALICE))], &[&owner]));
+    refused(push(&chain, vec![mint(ALICE, 941)], &[&a]), &frozen(ALICE));
+    assert_eq!(standing(&before), "member");
+    let after = signs_in(&chain, ALICE, &[&a]).unwrap();
+    assert_eq!(standing(&after), "member");
+
+    for keys in [vec![], vec![&b], vec![&owner]] {
+        let said = signs_in(&chain, ALICE, &keys).unwrap_err();
+        assert!(said.contains("Login failed"), "{said}");
+    }
+    Ok(())
+}
+
+// THE FREEZE OUTLASTS WHAT OTHERS STILL WRITE INTO THE ACCOUNT'S ROW. An
+// account's auth service moves the account's `authSequence` when its own
+// record of the account changes (`incAuthSeq`), and that is not a send as
+// the account. The board is under `auth-multi`, has invited dave, and is
+// frozen by its owner. Dave takes the invitation, his own send: the
+// board's number moves by one and the freeze's bit is where it was.
+// FAULT: a write of the row by another hand drops the bit (whoever is
+// invited to a frozen shared account, or can have its auth service touch
+// it, thaws it).
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn a_frozen_accounts_number_moved_by_its_auth_service_leaves_it_frozen(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let [a, b, _, d] = four_keyed(&chain);
+    let owner = owner_key();
+    role(&chain, BOARD, &[ALICE, BOB, CAROL], 2);
+    ok(push(
+        &chain,
+        vec![accounts::Wrapper::pack_from(BOARD).claimOwner(claim(&chain, &owner))],
+        &[&a, &b, &owner],
+    ));
+    let invites = Wrapper::pack_from(BOARD).inviteMembers(
+        BOARD,
+        vec![Invite {
+            person: DAVE,
+            level: APPROVE,
+            label: "".into(),
+        }],
+    );
+    ok(push(&chain, vec![invites], &[&a, &b]));
+    ok(push(&chain, vec![as_owner(freeze(BOARD))], &[&owner]));
+    let before = row_of(&chain, BOARD);
+    assert_eq!(before.2, OWNER_FROZEN);
+
+    ok(push(
+        &chain,
+        vec![Wrapper::pack_from(DAVE).acceptInvite(BOARD)],
+        &[&d],
+    ));
+    assert_eq!(
+        row_of(&chain, BOARD),
+        (before.0, before.1 + 1, OWNER_FROZEN)
+    );
+    assert!(is_frozen(&chain, BOARD));
+    refused(
+        push(&chain, vec![mint(BOARD, 951)], &[&a, &b]),
+        &frozen(BOARD),
+    );
     Ok(())
 }
 

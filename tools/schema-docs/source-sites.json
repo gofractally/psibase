@@ -247,7 +247,7 @@
   "service": "accounts",
   "what": "the emit site (C++): the one UI event of the C++ build leaves here, to the account alone and never to everybody; it is called by each write that moves the account's `authSequence`",
   "path": "packages/system/Accounts/src/Accounts.cpp",
-  "line": 295,
+  "line": 299,
   "symbol": "void authSeqMoved(AccountNumber account)",
   "before": 2,
   "calls": "\\bauthSeqMoved\\("
@@ -264,7 +264,7 @@
   "service": "accounts",
   "what": "the same emit site in the Rust implementation",
   "path": "packages/system/Accounts/service-rs/src/lib.rs",
-  "line": 930,
+  "line": 937,
   "symbol": "fn auth_seq_moved(account: AccountNumber)",
   "before": 2,
   "calls": "\\bauth_seq_moved\\("
@@ -306,7 +306,7 @@
   "service": "accounts",
   "what": "the emit site of `OwnerFroze` (Rust only): `ownerFreeze`, when it has set the bit of the account's row and ended its requests (each told by `RequestEnded` first); to the account alone, with the history event `ownerFroze` beside it",
   "path": "packages/system/Accounts/service-rs/src/lib.rs",
-  "line": 861,
+  "line": 868,
   "symbol": "fn ownerFreeze()",
   "before": 1
  },

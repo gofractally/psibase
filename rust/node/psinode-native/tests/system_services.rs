@@ -7922,6 +7922,66 @@ fn a_due_time_is_never_moved_past_the_last_time() {
     assert_eq!(stored_owner_row(&chain, lastdue), Some(row));
 }
 
+/// THE TIME SINCE A MARK IS NEVER WRAPPED. A release moves a request's due
+/// time out by the time since the mark of the hold. The row of a held
+/// account is put as it lies, with a request marked ten seconds before the
+/// last time there is: after the time of every block this chain makes (no
+/// action leaves that state: a block's time is later than its parent's).
+/// Its release is refused in words, and the account and the row are what
+/// they were. The time since the mark is not counted round through the end
+/// of 32 bits, which would move the due time out by most of that range
+/// without a word.
+#[test]
+fn a_release_before_the_mark_of_a_hold_is_refused() {
+    use psibase::services::accounts::{Owner, Request};
+    const WEEK: i64 = 7 * 24 * 60 * 60;
+    let k1 = genesis_hash(VERIFY_K1_WASM);
+    let (owner, next) = (k1_key(126), k1_key(127));
+    let claim_of = |key: &Key| Claim {
+        verifier: k1,
+        rawData: key.spki.clone().into(),
+    };
+    let earlymark = account("earlymark");
+    let holds = |on: bool| {
+        action(
+            "accounts",
+            "accounts",
+            if on { "freeze" } else { "unfreeze" },
+            psio::to_pssz(&(vec![earlymark], None::<String>)),
+        )
+    };
+    let (mut chain, mut now) = multi_chain("owner-mark-after", Vec::new());
+    plain_account(&mut chain, &mut now, "earlymark");
+    assert_eq!(by_itself(&mut chain, &mut now, holds(true)), Ok(Vec::new()));
+    let row = psio::to_pssz(&(
+        earlymark,
+        1u64,
+        Owner::Key(claim_of(&owner)),
+        1u32,
+        vec![Request {
+            account: earlymark,
+            id: 1,
+            kind: 0,
+            newOwner: Owner::Key(claim_of(&next)),
+            due: psibase::block_time_from_seconds(now + WEEK).unwrap(),
+            accepted: true,
+            heldAt: psibase::block_time_from_seconds(i64::from(u32::MAX) - 10),
+        }],
+    ));
+    put_owner_row_started(&mut chain, &mut now, earlymark, &row);
+
+    let released = by_itself_at(&mut chain, now + 1000, holds(false));
+    assert!(
+        released
+            .as_ref()
+            .is_err_and(|words| words
+                .contains("a request's mark of a hold is after the time of this block")),
+        "{released:?}"
+    );
+    assert!(is_held_row(&chain, "earlymark"));
+    assert_eq!(stored_owner_row(&chain, earlymark), Some(row));
+}
+
 /// THE OWNER'S FREEZE CLOSES THE ROAD OF A SUB-ACCOUNT THAT ACTS AS THE
 /// ACCOUNT. A primary account under `auth-sig`, with an owner's key, gave
 /// its sub-account `+2` the bit by which what the sub-account sends is run

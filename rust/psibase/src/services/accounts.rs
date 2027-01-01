@@ -90,7 +90,8 @@ pub const ACTS_AS_PRIMARY: u8 = 2;
 /// its auth service or through its owner's entry: `decider` answers
 /// `accounts` for it, as for an account that is held, and `ownerAuth`
 /// refuses it. A frozen account runs no code: one that runs code is not
-/// frozen, and giving an account code is a send as the account. Reading
+/// frozen, and a change of the code of a frozen account is refused
+/// (`codeChanged`), whoever sends it. Reading
 /// stays open, as under [`HELD`]. No action clears the bit: not the
 /// owner's, not the auth service's, and not `unfreeze`, which releases
 /// the hold of administration and nothing else.
@@ -531,14 +532,24 @@ mod service {
     /// ends each request of the account (`requestEnded` with
     /// `REQUEST_CANCELLED`) and emits `ownerFroze`. From here on nothing
     /// is sent as the account, by its auth service or through its
-    /// owner's entry, so no request is made for it and nothing gives it
-    /// code: the freeze closes the account to whoever holds a copy of a
-    /// key of it. Sign-ins made before go on reading: the freeze leaves
+    /// owner's entry, so no request is made for it; and nobody gives it
+    /// code, not by a consent to code the account gave earlier in the
+    /// transaction that freezes it either (`codeChanged` refuses a frozen
+    /// account). The freeze closes the account to whoever holds a copy of
+    /// a key of it. Sign-ins made before go on reading: the freeze leaves
     /// the account's auth service and `authSequence` as they were (the
     /// removal of code ahead of it moves that number, as every change of
     /// an account's code does). The row of each sub-account is left too:
     /// one that had the leave to act as the account is refused as every
     /// other send as it is.
+    ///
+    /// UNTIL THE TRANSACTION THAT FREEZES IT ENDS, code the account ran
+    /// earlier in that transaction still answers a call, though its code
+    /// row is gone: a node keeps a service's instance for its
+    /// transaction. What that code calls is called as the account. It
+    /// gives the account no code and makes no request, and what it does
+    /// besides, the owner's key that signed the transaction could have
+    /// sent through the entry ahead of the freeze.
     ///
     /// NO ACTION UNDOES IT. What the owner could undo, a copy of the
     /// owner's key could undo too.
@@ -672,7 +683,8 @@ mod service {
     /// `unfroze`. The sender must be `accounts`. The due time of each
     /// [`Request`](super::Request) of the account that has a mark moves
     /// out by the time the hold lasted, and the release aborts where
-    /// that is past the last time a block can have. It clears `HELD`
+    /// that is past the last time a block can have, and where a mark is
+    /// after this block's time. It clears `HELD`
     /// and no other bit: an account its owner froze
     /// ([`OWNER_FROZEN`](super::OWNER_FROZEN)) is frozen after the
     /// release as it was before.
@@ -950,8 +962,17 @@ mod service {
     /// first block, before `init`) has no number to move, and nothing is
     /// done.
     ///
-    /// Aborts: `only setcode may report code changes`; `auth sequence
-    /// exhausted`.
+    /// REFUSED FOR AN ACCOUNT ITS OWNER FROZE
+    /// ([`OWNER_FROZEN`](super::OWNER_FROZEN)): `setcode` then undoes the
+    /// change of code whole, whoever sent it and by whichever of its
+    /// actions. So a frozen account is given no code: not by a send as
+    /// the account, which is refused before, and not by another account
+    /// that uses up a consent (`setcode::authCode`) the account gave
+    /// earlier in the transaction that freezes it.
+    ///
+    /// Aborts: `only setcode may report code changes`; `<account> is
+    /// frozen by its owner: the code it runs is not changed`; `auth
+    /// sequence exhausted`.
     #[action]
     fn codeChanged(account: AccountNumber) {
         unimplemented!()

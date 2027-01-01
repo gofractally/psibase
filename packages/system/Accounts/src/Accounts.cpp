@@ -88,7 +88,11 @@
 //   answers `accounts` for a frozen account as for a held one,
 //   `checkAuthSys` and `ownerAuth` refuse it (a held account first), and
 //   `recoveryOf` answers `frozen` from the bit. `unfreeze` clears bit 0
-//   and no other bit. No action clears bit 2.
+//   and no other bit. No action clears bit 2. `codeChanged` refuses an
+//   account whose row has bit 2, after its return for an account that
+//   has no row: `setcode` then undoes the change of code, so a consent
+//   to code given ahead of the freeze in its transaction gives no code
+//   after it. A release refuses a mark that is after its block's time.
 //   doc/consensus/vectors/owner-change.json is the least this form is held
 //   to for the two items above: its cases, step by step, with the owner's
 //   row as bytes.
