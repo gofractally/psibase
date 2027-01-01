@@ -772,7 +772,7 @@ fn asked_with_a_store(
             let packed = match call.method.as_str() {
                 "table_get" => {
                     let get: args::table_get = psio::from_pssz(&call.body).unwrap();
-                    psio::to_pssz(&store.get(&get.table, &get.key))
+                    psio::to_pssz(&store.get(&get.table, &get.key).unwrap())
                 }
                 "table_scan" => {
                     let scan: args::table_scan = psio::from_pssz(&call.body).unwrap();
@@ -782,7 +782,7 @@ fn asked_with_a_store(
                 }
                 "table_apply" => {
                     let apply: args::table_apply = psio::from_pssz(&call.body).unwrap();
-                    psio::to_pssz(&store.apply(&apply.writes))
+                    psio::to_pssz(&store.apply(&apply.writes).unwrap())
                 }
                 other => panic!("the board asked its host {other}"),
             };
