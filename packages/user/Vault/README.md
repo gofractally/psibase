@@ -997,18 +997,26 @@ The vault's pages ask their own host for these things, and nothing else:
 
 1. `/common/chainid`, the chain's id (the keys are derived for one chain).
 
-2. `/proxy/auth-sig/graphql`, **by the terminal hand-off only**
+2. `/proxy/auth-sig/pql`, **by the terminal hand-off only**
    (`/cli-login.html`; `ui/src/cli-login/chain-record.ts`). Before it hands a
    key to a terminal, the page reads what the chain says of the account now,
    so that the key handed over is the one the chain names and not whatever
-   this browser happens to keep:
+   this browser happens to keep. It asks a prepared query: the text
+   `ui/src/queries/record.graphql`, compiled when the page is built against
+   the schema the service publishes (`packages/system/AuthSig/schema.bin`),
+   with the account's number after it. The text asks the whole record (it is
+   the one text of the record the pages have); this page uses the state and
+   the two keys with their numbers:
 
    ```graphql
-   { account(name: "<name>") { state owner { key seq } active { key seq } } }
+   query ($name: AccountNumber!) { account(name: $name) { … } }
    ```
 
    That is the query `account` of auth-sig's query service,
-   `packages/system/AuthSig/src/RAuthSig.cpp`.
+   `packages/system/AuthSig/src/RAuthSig.cpp`, asked at the address the
+   service takes a prepared query (`POST /pql`). The answer is packed bytes,
+   read by the one reader of the record the pages have
+   (`ui/src/auth-record.ts`).
 
    The hand-off depends on that query being **readable without a session**
    through the proxy on the vault's host. The node hands a proxied request to
@@ -1022,13 +1030,16 @@ The vault's pages ask their own host for these things, and nothing else:
    narrowed. If it is, the hand-off stops working until it is given another
    way to learn the account's present key. It does not become unsafe: if the
    read is refused or fails in any way (401, 403, a server error, the request
-   not arriving, an answer that is an error or is not a record, the query
-   answering nothing), the page says so in words, asks for no passkey and
-   hands over **nothing**. It never falls back to the key the vault keeps.
-   The steps "the account's record cannot be read (…)" of
-   `packages/user/Supervisor/ui/e2e/cli-login.mjs` hold this for each of
-   those answers, and `ui/src/cli-login/chain-record.test.ts` holds it for
-   the reader.
+   not arriving, the service refusing the question, bytes that are no answer
+   to it), the page says so in words, asks for no passkey and hands over
+   **nothing**. It never falls back to the key the vault keeps.
+   `ui/src/cli-login/chain-record.test.ts` holds this for the reader, each
+   way, on the service's own bytes
+   (`packages/system/AuthSig/test/vectors/record-pql.json`); the steps "the
+   account's record cannot be read (…)" of
+   `packages/user/Supervisor/ui/e2e/cli-login.mjs` hold it for the page where
+   the node's answer is a status, a request that does not arrive, or a body
+   that is no packed answer.
 
 3. `/common/transit/<slot>` (`ui/src/transit.ts`): a value handed between two
    of the vault's documents that do not share storage. `PUT` leaves it,
@@ -1046,7 +1057,7 @@ The vault's pages ask their own host for these things, and nothing else:
    psibase#2380), which frames `/enter.html` and speaks the messages written
    at the top of `ui/src/enter/frame.ts`.
 
-5. `/proxy/auth-sig/graphql` once more, from `/grant.html`, only when it is
+5. `/proxy/auth-sig/pql` once more, from `/grant.html`, only when it is
    opened without the account's key numbers (the sign-in page passes them).
 
 Kept in a cookie by script, **provisionally**: an account's epoch

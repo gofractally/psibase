@@ -13,7 +13,7 @@ import { type SigningHead, readSigningHead } from "@psibase/common-lib/tapos";
 
 import * as psio from "../../../../../external/psio/js/src/index";
 import { accountNumberFromString } from "../../../CommonApi/common/packages/common-lib/src/account-number";
-import { recordRequest } from "./auth-record";
+import { recordRequest } from "../../../Vault/ui/src/auth-record";
 import { idbBackground } from "./host/background-store";
 import type { Evidence } from "./host/consent";
 import { keyNeededOf } from "./host/failure";

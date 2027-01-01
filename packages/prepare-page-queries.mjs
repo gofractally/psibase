@@ -74,7 +74,13 @@ for (const name of made) {
     const content = fs.readFileSync(path.join(scratch, name));
     const file = path.join(outDir, name);
     if (fs.existsSync(file) && fs.readFileSync(file).equals(content)) continue;
-    fs.writeFileSync(file, content);
+    // Two pages make this folder's modules, each in a process of its own: a
+    // reader meets the old module or the new one, whole. So it is written
+    // beside (under a name of this process alone, which is no generated
+    // file's name: the loop below leaves it) and renamed over.
+    const beside = `${file}.${process.pid}.new`;
+    fs.writeFileSync(beside, content);
+    fs.renameSync(beside, file);
     console.log(`prepared ${path.relative(process.cwd(), file)}`);
 }
 for (const name of fs.readdirSync(outDir)) {

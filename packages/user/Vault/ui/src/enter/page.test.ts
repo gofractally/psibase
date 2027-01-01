@@ -19,8 +19,10 @@
 // a passkey; where the record cannot be read, or names no key, or names another, nothing is made. The last group.
 //
 // THE PAGE ITSELF IS RUN: page.ts and its own modules, over the stand-in for the browser's database that the vault's
-// tests share (browser.testkit.ts), a played document (an element for every id that is asked for), and the node's
-// answers for the chain's id and for the account's record.
+// tests share (browser.testkit.ts), a played document (an element for every id that is asked for), the node's answer
+// for the chain's id, and the account's record as the page's one reader of it ends (../cli-login/chain-record.ts
+// `readRecord`, stood in for here; what the node's answers come to there is held on the service's own bytes in
+// ../cli-login/chain-record.test.ts).
 //
 // WHAT SHOWS THAT THE PAGE HAS THE SECRET IN HAND FOR THE APP. The address carries a request of the app's frame, so
 // the page comes to its question for the app only with the secret in hand. It is a round nobody pressed for
@@ -57,7 +59,7 @@ interface Played {
 }
 
 /**
- * What the node answers of alice's record: it cannot be read (the node fails); the node refuses the read, not knowing
+ * How the read of alice's record ends: it cannot be read (the node fails); the node refuses the read, not knowing
  * this browser; the chain has no such account; or her two keys.
  */
 type Chain = "unread" | "refused" | "no such account" | { owner: string; active: string };
@@ -74,6 +76,18 @@ let went: string[];
 let chain: Chain;
 /** How often the node was asked for alice's record. */
 let chainAsked: number;
+
+vi.mock("../cli-login/chain-record", async (original) => {
+    const real = await original<typeof import("../cli-login/chain-record")>();
+    const readRecord: typeof real.readRecord = async () => {
+        ++chainAsked;
+        if (chain === "unread") throw new Error("the account could not be read");
+        if (chain === "refused") throw new real.NotSignedIn();
+        if (chain === "no such account") return undefined;
+        return { state: "normal", owner: { key: chain.owner, seq: 0n }, active: { key: chain.active, seq: 0n } };
+    };
+    return { ...real, readRecord };
+});
 
 beforeEach(() => {
     vi.resetModules();
@@ -103,12 +117,7 @@ beforeEach(() => {
     );
     vi.stubGlobal("fetch", async (url: string) => {
         if (url === "/common/chainid") return new Response(JSON.stringify(bytesToHex(CHAIN)));
-        if (url !== "/proxy/auth-sig/graphql") return new Response("", { status: 404 });
-        ++chainAsked;
-        if (chain === "unread") return new Response("", { status: 503 });
-        if (chain === "refused") return new Response("", { status: 401 });
-        const account = chain === "no such account" ? null : { state: "Normal", owner: { key: chain.owner, seq: "0" }, active: { key: chain.active, seq: "0" } };
-        return new Response(JSON.stringify({ data: { account } }));
+        return new Response("", { status: 404 });
     });
 });
 afterEach(() => {

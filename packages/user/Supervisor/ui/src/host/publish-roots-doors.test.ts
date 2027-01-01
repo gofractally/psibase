@@ -9,7 +9,7 @@ import { resolve } from "node:path";
 import { sha256 } from "@noble/hashes/sha256";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { recordRequest } from "../auth-record";
+import { recordRequest } from "../../../../Vault/ui/src/auth-record";
 import type { AppKeyRequest, AppKeySaid } from "./app-keys";
 import { fakeIndexedDb, fakeKeyRange } from "./idb-fake";
 import { ACCOUNT_MARK, MARKS_TABLE, MARK_FOR_MS, MAX_ACTIONS, OTHER_PASSKEY, PENDING, PUBLISHED, type PublishKind, Publications, REMOVED, ROOTS_MARK_KEY, accountFailedKey, markBytes, markKey, removedMark, rootsFailedKey } from "./publications";

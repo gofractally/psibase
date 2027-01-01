@@ -1,21 +1,23 @@
 // AN ACCOUNT'S RECORD AS THE AUTH SERVICE HOLDS IT NOW, READ IN ONE PLACE (gofractally/psibase#3275).
 //
-// The record is asked with ONE query, prepared when the page is built (./queries/record.graphql, against the schema
-// the service publishes: packages/system/AuthSig/schema.bin) and POSTed to the service's `/pql`. The answer is packed
+// The record is asked with ONE query, prepared when a page that asks it is built (./queries/record.graphql, against
+// the schema the service publishes: packages/system/AuthSig/schema.bin) and POSTed to the service's `/pql`. The answer is packed
 // bytes, read here as values: beside every key, `checker` is the hash of the code that checks the key's signatures,
 // all 32 bytes of it, and `key` the key's DER bytes. Neither is text, and nothing here makes text of a hash.
 //
-// Every reader of the record in this package asks through here (the host's check: host/key-ids.ts; the key
-// directory's doors: host/publish-roots-doors.ts; the sign-in pages: sign-in/device.ts), so the bytes of
-// packages/system/AuthSig/test/vectors/record-pql.json hold all of them (./auth-record.test.ts). What a checker's
-// bytes are to a claim is said in one other place, ./stored-checker.ts.
+// THE ONE READER OF THE RECORD IN THE PAGES. The vault's own pages read the record through their own host with it
+// (./cli-login/chain-record.ts, at `/proxy/auth-sig/pql`). The page host (packages/user/Supervisor/ui) imports this file by its
+// path and has no reader of its own: every reader of the record there asks through here (the host's check:
+// src/host/key-ids.ts; the key directory's doors: src/host/publish-roots-doors.ts; the sign-in pages:
+// src/sign-in/device.ts), so the bytes of packages/system/AuthSig/test/vectors/record-pql.json hold all of them
+// (./auth-record.test.ts). What a checker's bytes are to a claim is said in one other place, the page host's
+// src/stored-checker.ts.
 //
 // (It imports the account codec's source, the prepared query and its small run time: the sign-in pages take it with
 // them, and none of the compiler.)
 import { accountNumber } from "../../../CommonApi/common/packages/common-lib/src/account-number";
-// (./generated/*.pql are not in the checkout: `yarn queries` makes them (../prepare-queries.mjs), and `yarn test`, `yarn typecheck` and `yarn build` run that first.)
+// (./generated/*.pql are not in the checkout: `yarn queries` makes them (../prepare-queries.mjs), here and in the page host, and `yarn test`, `yarn typecheck` and `yarn build` run that first in both.)
 import { type RecordData, recordQuery } from "./generated/record.pql";
-import { requestsQuery } from "./generated/requests.pql";
 
 /** The record of one account, as the prepared query's answer gives it. */
 export type AuthRecord = NonNullable<RecordData["account"]>;
@@ -44,26 +46,6 @@ export const recordOf = (answer: Uint8Array): AuthRecord | null => {
     if (read.kind === "otherDefinitions") throw new Error("the account's record has another form than this page was built for");
     if (read.data === null || read.errors.length > 0) throw new Error(read.errors[0]?.message ?? "the account's record was not answered");
     return read.data.account;
-};
-
-/**
- * THE RECOVERY REQUESTS THAT WAIT FOR AN ACCOUNT, BY THEIR IDS ALONE (./queries/requests.graphql): a second prepared
- * query, asked at the same door as the record and in the same way. It is asked by a page that shows HOW MANY sets of
- * new keys wait and nothing of them; the keys of a request are not asked for here.
- */
-export const requestsRequest = (name: string): Uint8Array => requestsQuery.request({ name: { value: accountNumber(name) } });
-
-/**
- * What the service answered to `requestsRequest`, read: the id of every request that waits, in the service's order
- * (that of the ids). Null: the service holds no record of the account. Throws as `recordOf` does, and for the same
- * reasons: a failed reading is never "no request waits".
- */
-export const requestsOf = (answer: Uint8Array): { id: number }[] | null => {
-    const read = requestsQuery.read(answer, { copy: true });
-    if (read.kind === "refused") throw new Error(read.reason || "the service refused the question");
-    if (read.kind === "otherDefinitions") throw new Error("the account's recovery requests have another form than this page was built for");
-    if (read.data === null || read.errors.length > 0) throw new Error(read.errors[0]?.message ?? "the account's recovery requests were not answered");
-    return read.data.account === null ? null : read.data.account.recoveryRequests.map(({ id }) => ({ id }));
 };
 
 /**

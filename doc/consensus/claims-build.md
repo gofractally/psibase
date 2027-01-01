@@ -9976,7 +9976,7 @@ reading named were read; the others are listed from the search. BY KEEPER:
   `{service: account, rawData}` and `aggregateFinality` as an optional account, and is
   strict by its own words (read); `inclusion-proof.test.ts`; `consent.ts`,
   `evidence.test.ts` and `transaction.ts` beside it;
-  `packages/user/Supervisor/ui/src/queries/record.graphql`;
+  `packages/user/Vault/ui/src/queries/record.graphql`;
   `packages/user/Host/plugin/types/wit/world.wit`, whose claim has a `checker` of
   "EXACTLY 8 BYTES" (read): what that text says of `checker` after the width is its
   keeper's to write. With them the files of `Supervisor` (7) and `Vault` (6) in the first
@@ -10004,7 +10004,8 @@ reading named were read; the others are listed from the search. BY KEEPER:
       `new/src/account-hooks.js` 1;
     - `packages/user/Home/ui/`: `e2e/roles.mjs` 1, `src/intro-wire.ts` 1,
       `src/roles-core.test.ts` 2, `src/roles-core.ts` 2, `src/roles-hooks.test.ts` 1;
-    - `packages/user/Supervisor/ui/src/`: `auth-record.ts` 2, `auth-record.test.ts` 2,
+    - `packages/user/Supervisor/ui/src/`: `auth-record.ts` 2, `auth-record.test.ts` 2
+      (the two are in `packages/user/Vault/ui/src/` since),
       `host-submit.test.ts` 4, `host/publish-roots.ts` 1, `host/publish-roots.test.ts` 2,
       `host/publish-roots-doors.ts` 1, `host/publish-roots-doors.test.ts` 2,
       `host/roles-wire.ts` 2, `host/roles-wire.test.ts` 1, `sign-in/device.ts` 3,

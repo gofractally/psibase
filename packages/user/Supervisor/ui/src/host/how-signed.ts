@@ -1,11 +1,11 @@
 // HOW AN ACCOUNT SIGNS, read from the chain now, with nothing a plugin said: the accounts service names the
-// account's auth service, and for an account that signs with a key its own record (../auth-record.ts) holds the
-// key its devices sign with and, beside it, the hash of the code that checks it.
+// account's auth service, and for an account that signs with a key its own record (the Vault page's auth-record.ts)
+// holds the key its devices sign with and, beside it, the hash of the code that checks it.
 //
 // It decides who makes a client plugin's transaction (supervisor.ts `hostSubmit`): the host itself, for an account
 // that signs with ONE key its record holds or with none; for an account that signs any other way, the account's
 // own auth service's plugin, as before.
-import { AUTH_SERVICE, type RecordKey, recordOf, recordRequest } from "../auth-record";
+import { AUTH_SERVICE, type RecordKey, recordOf, recordRequest } from "../../../../Vault/ui/src/auth-record";
 import { storedChecker } from "../stored-checker";
 import type { Signer } from "./host-makes";
 import type { Ask, AskPrepared } from "./key-ids";

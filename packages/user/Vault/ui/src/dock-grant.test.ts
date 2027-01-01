@@ -4,7 +4,9 @@
 //
 // The store is the real one over a stand-in for the browser's database (each `browser()` is one place: the vault's
 // own storage, or the frame's storage under some top-level page). The keys are made by the real functions from a
-// passkey's secret; the chain's word on the account's signing key is the node's answer at /proxy/auth-sig/graphql.
+// passkey's secret; the chain's word on the account's signing key is what the vault's one reader of the account's
+// record gives (cli-login/chain-record.ts `readRecord`, stood in for here: what the node's answers come to there is
+// held on the service's own bytes in cli-login/chain-record.test.ts).
 import { secp256k1 } from "@noble/curves/secp256k1";
 import { bytesToHex, randomBytes, utf8ToBytes } from "@noble/hashes/utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -13,7 +15,7 @@ import { accountName } from "../../../../shared-ui/lib/account-codec.ts";
 import { CLOCK_MS, FIRST_EPOCH, RAISED_FIRST, fakeIndexedDBOver, fakeJar } from "./browser.testkit";
 import { accountNumber, serviceSecret, settingsKey } from "./derive";
 import { decodeGrant } from "./enter/grant";
-import { type PrivateKey, publicPem } from "./keystore-codec";
+import { type PrivateKey, publicSpki } from "./keystore-codec";
 import { rootFrom, vaultSecretOf, vaultWrapKey } from "./passkey/account-keys";
 import { openVault } from "./vault.testkit";
 import { overWire } from "./wire.testkit";
@@ -38,10 +40,28 @@ const passkey = (secret: number, account: string) => {
     return { root, key: vaultWrapKey(CHAIN, root, n), p: vaultSecretOf(CHAIN, root, n), credentialId: new Uint8Array(16).fill(secret) };
 };
 
-/** What the node answers about the account's keys: a record naming this signing key, a status, or a failure. */
-let chainSays: { active: PrivateKey } | { status: number } | "unreachable";
+/**
+ * How the read of the account's record ends: a record naming this signing key; the chain has no such account; the
+ * node refuses the read, not knowing this browser; the node fails; or it is not reached.
+ */
+let chainSays: { active: PrivateKey } | "no such account" | "refused" | "failed" | "unreachable";
 let chainAsked = 0;
 const signing = (): PrivateKey => ({ curve: "k1", secret: randomBytes(32) });
+
+vi.mock("./cli-login/chain-record", async (original) => {
+    const real = await original<typeof import("./cli-login/chain-record")>();
+    const readRecord: typeof real.readRecord = async () => {
+        ++chainAsked;
+        if (chainSays === "unreachable") throw new TypeError("Failed to fetch");
+        if (chainSays === "refused") throw new real.NotSignedIn();
+        if (chainSays === "failed") throw new Error("the account could not be read");
+        if (chainSays === "no such account") return undefined;
+        // (The key as the record gives it: the hex of its DER bytes.)
+        const key = hex(publicSpki(chainSays.active));
+        return { state: "normal", owner: { key, seq: 0n }, active: { key, seq: 0n } };
+    };
+    return { ...real, readRecord };
+});
 
 let session: typeof import("./session");
 let store: typeof import("./store");
@@ -51,12 +71,7 @@ const load = async (own: boolean) => {
     vi.resetModules();
     vi.stubGlobal("fetch", async (url: string) => {
         if (url === "/common/chainid") return new Response(JSON.stringify(hex(CHAIN)));
-        if (url !== "/proxy/auth-sig/graphql") return new Response("", { status: 404 });
-        ++chainAsked;
-        if (chainSays === "unreachable") throw new TypeError("Failed to fetch");
-        if ("status" in chainSays) return new Response("", { status: chainSays.status });
-        const key = publicPem(chainSays.active);
-        return new Response(JSON.stringify({ data: { account: { state: "Normal", owner: { key, seq: "0" }, active: { key, seq: "0" } } } }));
+        return new Response("", { status: 404 });
     });
     const w: Record<string, unknown> = {};
     w.top = own ? w : {};
@@ -725,14 +740,14 @@ describe("WHEN IT GOES: the dock's grant, and P with it", () => {
         const k = passkey(0x2a, "bob");
         at(T0 + 60);
         const { place } = await placed(k, "home", true);
-        vi.stubGlobal("fetch", async (url: string) => new Response(JSON.stringify(url === "/common/chainid" ? hex(CHAIN) : { data: { account: null } })));
+        chainSays = "no such account";
         await expect(asked(roots)).rejects.toMatchObject(apart);
         expect(grantRow(place)).toBeUndefined();
     });
     it("WHERE THE CHAIN CANNOT BE ASKED nothing is answered from the grant (it is not taken on trust), and the grant stays for when it can", async () => {
         const k = passkey(0x2a, "bob");
         at(T0 + 60);
-        for (const failure of ["unreachable", { status: 401 }, { status: 500 }] as const) {
+        for (const failure of ["unreachable", "refused", "failed"] as const) {
             const { place, key } = await placed(k, "home", true);
             chainSays = failure;
             for (const ask of asks("bob")) await expect(asked(ask), String(ask.op)).rejects.toMatchObject(apart);
