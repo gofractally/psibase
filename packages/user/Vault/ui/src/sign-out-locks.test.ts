@@ -42,6 +42,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Jar, type Stored, fakeIndexedDB, fakeJar, rowsOf } from "./browser.testkit";
 import { accountNumber } from "./derive";
 import { DOCK_APP, leftDockAs } from "./enter/dock";
+import type { KeyStoreOp } from "./keystore";
 import { type PrivateKey, publicSpki, signedBy } from "./keystore-codec";
 import { activeSecret, exportedKeyPem, rootOfSeed, seedOf, vaultSecretOf, vaultWrapKey } from "./passkey/account-keys";
 import type { Adopted } from "./passkey/wire";
@@ -905,12 +906,59 @@ describe("THE DOCK'S SIGN-OUT AS AN ACCOUNT IS ONE ROAD (keystore.ts `leftDockHe
         });
     });
 
-    it("EVERY OTHER REQUEST IS ENDED BY THAT FAILURE: the dock's Log out that names nobody, the account's own grant standing no longer (its epoch was raised) and the store failing where it is taken out, fails with that failure, and nothing went", async () => {
-        const logOutAfterARaise = (told: Place) => {
+    /**
+     * EVERY OPERATION THE KEY STORE HAS, by its word (keystore.ts `KeyStoreOp`). A word that is there and not here, or
+     * here and not there, does not pass the type check: so "every" below is every one.
+     */
+    const EVERY_OP: Record<KeyStoreOp["op"], true> = {
+        "ks/sign": true,
+        "ks/held": true,
+        "ks/entered": true,
+        "ks/seal": true,
+        "ks/open": true,
+        "ks/arrived": true,
+        "ks/roots": true,
+        "ks/app-public": true,
+        "ks/app-decap": true,
+        "ks/account-keys": true,
+        "ks/key-ask": true,
+        "ks/key-answer": true,
+        "ks/key-answer-open": true,
+        "ks/app-pub": true,
+        "ks/app-xpub": true,
+        "ks/child-public": true,
+        "ks/app-sign": true,
+        "ks/sealed-run": true,
+        "ks/left": true,
+        "ks/import": true,
+        "ks/delete": true,
+    };
+    /**
+     * EVERY REQUEST OF THE KEY STORE'S THAT IS NOT THE DOCK'S SIGN-OUT AS AN ACCOUNT, each under a name: each operation
+     * with nothing beside its word (what no longer stands is dropped before a member of the request is read), and
+     * `ks/left` in each form that is not that sign-out.
+     */
+    const OTHER_REQUESTS: [name: string, request: Record<string, unknown>][] = [
+        ...Object.keys(EVERY_OP).map((op): [string, Record<string, unknown>] => [op, { op }]),
+        ["ks/left, the dock's that names nobody", { op: "ks/left", app: DOCK_APP }],
+        ["ks/left, the dock's with what is no account's name", { op: "ks/left", app: DOCK_APP, account: "Not An Account" }],
+        ["ks/left, another app's with an account's name", { op: "ks/left", app: "notes", account: ACCOUNT }],
+    ];
+
+    it("EVERY OTHER REQUEST OF THE KEY STORE'S IS ENDED BY THAT FAILURE: each operation it has, asked with nothing beside its word, and `ks/left` in each form that is not that sign-out (the dock's that names nobody, the dock's with what is no account's name, another app's with an account's name). The account's own grant stands no longer (its epoch was raised) and the store fails where it is taken out: each of them fails with that failure, and nothing went", async () => {
+        const eachAfterARaise = async (told: Place) => {
             at(told).epoch.raiseEpoch(ACCOUNT);
-            return dockLogOut(told);
+            const ended: Record<string, string> = {};
+            for (const [name, request] of OTHER_REQUESTS) ended[name] = await ending(at(told).answer.answer("host", "host", request as never, told.epoch.epochs()));
+            return ended;
         };
-        expect(await leftDockOfAll(logOutAfterARaise, [OWN_GRANT])).toEqual({ ended: storeFailed(OWN_GRANT), keys: 1, grants: [ACCOUNT, "bob", "carol", "dave", "erin"], waits: true, vaultOpen: true });
+        expect(await leftDockOfAll(eachAfterARaise, [OWN_GRANT])).toEqual({
+            ended: Object.fromEntries(OTHER_REQUESTS.map(([name]) => [name, storeFailed(OWN_GRANT)])),
+            keys: 1,
+            grants: [ACCOUNT, "bob", "carol", "dave", "erin"],
+            waits: true,
+            vaultOpen: true,
+        });
     });
 
     // EACH GRANT THAT NO LONGER STANDS IS TRIED WHATEVER BECAME OF THE OTHERS (enter/kept.ts `dropFallen`): before a
