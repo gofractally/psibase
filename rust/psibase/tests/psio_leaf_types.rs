@@ -4,6 +4,7 @@
 //! the same types (`libraries/psibase/common/tests/leaf_types.cpp`), so the
 //! two languages are checked against one set of vectors.
 
+use async_graphql::{ScalarType, Value};
 use psibase::{AccountNumber, AccountNumberPsszAccessors, Checksum256, MethodNumber};
 use psio::pssz::schema_ir::{schema_for, AnyValue};
 
@@ -674,10 +675,11 @@ fn a_checksum256_is_the_text_the_vectors_say() {
     let values = file["values"].as_array().expect("values");
     let refused = file["refused"].as_array().expect("refused");
     assert!(
-        values.len() >= 9 && refused.len() >= 22,
+        values.len() >= 9 && refused.len() >= 35,
         "the file lacks cases"
     );
     let quoted = |text: &str| serde_json::to_string(text).unwrap();
+    let scalar = |text: &str| <Checksum256 as ScalarType>::parse(Value::String(text.into())).ok();
 
     let mut read_in_another_case = 0;
     for value in values {
@@ -697,11 +699,17 @@ fn a_checksum256_is_the_text_the_vectors_say() {
         assert_eq!(serde_json::to_string(&hash).unwrap(), json, "{name}");
         assert_eq!(checksum256_by_schema::<psio::IJson>(&bytes), json, "{name}");
         assert_eq!(checksum256_by_schema::<psio::Json>(&bytes), json, "{name}");
+        assert_eq!(
+            ScalarType::to_value(&hash),
+            Value::String(value["text"].as_str().unwrap().into()),
+            "{name}"
+        );
 
         let reads = value["reads"].as_array().unwrap();
         read_in_another_case += reads.len();
         for read in std::iter::once(&value["text"]).chain(reads) {
-            let read = quoted(read.as_str().unwrap());
+            let text = read.as_str().unwrap();
+            let read = quoted(text);
             assert_eq!(
                 psio::from_ijson::<Checksum256>(&read).unwrap(),
                 hash,
@@ -732,6 +740,7 @@ fn a_checksum256_is_the_text_the_vectors_say() {
                 Some(&bytes[..]),
                 "{name}: {read}"
             );
+            assert_eq!(scalar(text), Some(hash), "{name}: {read}");
         }
     }
     assert!(
@@ -741,7 +750,8 @@ fn a_checksum256_is_the_text_the_vectors_say() {
 
     for case in refused {
         let name = case["name"].as_str().unwrap();
-        let json = quoted(case["text"].as_str().unwrap());
+        let text = case["text"].as_str().unwrap();
+        let json = quoted(text);
         assert!(psio::from_ijson::<Checksum256>(&json).is_err(), "{name}");
         assert!(psio::from_json::<Checksum256>(&json).is_err(), "{name}");
         assert!(
@@ -757,5 +767,6 @@ fn a_checksum256_is_the_text_the_vectors_say() {
             checksum256_read_by_schema::<psio::Json>(&json).is_none(),
             "{name}"
         );
+        assert!(scalar(text).is_none(), "{name}");
     }
 }

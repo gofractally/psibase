@@ -15,6 +15,7 @@ import {
     type Methods,
     type Network,
     OWN_BALANCE,
+    type Page,
     type Progress,
     STATE,
     type Sendable,
@@ -87,14 +88,52 @@ const connection = <T>(rows: T[]): Connection<T> => ({
     block: 0,
 });
 
+/**
+ * One page of a list the chain gives by pages (`deposits`, the wrapped
+ * tokens of `holdings`), as the plugin answers it: forward only, 100 rows
+ * at most, and where more follow the cursor the next page is asked after.
+ * (A cursor here is a row's place in the list a test put there, `C7`:
+ * after the row at place 7. The page hands a cursor back as it got it,
+ * and reads nothing in it.)
+ *
+ * `emptyAt`: the places at which an answer comes with NO ROW and says
+ * more follow, once for each time the place is named: the chain looked at
+ * tokens with nothing and stopped there. Its cursor (`C7x`, then `C7xx`)
+ * goes on from the same place.
+ */
+const pageOf = <T>(rows: T[], page: Page | undefined, emptyAt: number[] = []): Connection<T> => {
+    const size = Math.min(Math.max(page?.first ?? 100, 1), 100);
+    const after = page?.after ?? "";
+    const from = after ? parseInt(after.slice(1), 10) + 1 : 0;
+    // (How many answers with no row this place has given: an `x` for each.)
+    const given = after.length - after.replace(/x+$/, "").length;
+    if (emptyAt.filter((place) => place === from).length > given) {
+        return { edges: [], pageInfo: { hasNextPage: true, endCursor: `C${from - 1}${"x".repeat(given + 1)}` }, block: 0 };
+    }
+    const edges = rows.slice(from, from + size).map((node, i) => ({ node, cursor: `C${from + i}` }));
+    return {
+        edges,
+        pageInfo: {
+            hasNextPage: from + size < rows.length,
+            endCursor: edges.length ? edges[edges.length - 1].cursor : null,
+        },
+        block: 0,
+    };
+};
+
 const NOT_SIGNED_IN = "not-signed-in: sign in first";
 
 export class FakePlugin implements BridgePlugin {
     calls: Call[] = [];
+    /** What the bridge holds for the person, and what is here: the whole of each. The plugin answers them a page at a time. */
     deposits: Deposit[] = [];
     waitingRows: Waiting[] = [];
     sentRows: Progress[] = [];
     held: Holdings = { wrapped: [], locked: [] };
+    /** The places in each of those two lists at which an answer has no row and says more follow (`pageOf`). */
+    emptyAt: { deposits: number[]; wrapped: number[] } = { deposits: [], wrapped: [] };
+    /** A method whose answer waits for this, where a test holds it back. */
+    waitFor: Partial<Record<keyof Methods, Promise<void>>> = {};
     providers: Record<string, string> = {};
     /** The providers this device has sent to, each with its chain. */
     used: UsedProvider[] = [];
@@ -204,6 +243,9 @@ export class FakePlugin implements BridgePlugin {
 
     async call<K extends keyof Methods>(method: K, args: Methods[K]["args"]): Promise<Methods[K]["result"]> {
         this.calls.push({ method, args: args as Record<string, unknown> });
+        // (A call a test holds back: it is answered, or refused, when the test lets it.)
+        const wait = this.waitFor[method];
+        if (wait) await wait;
         const refusal = this.refuse[method];
         if (refusal) {
             // ANOTHER APP NEEDS THE PERSON: as the library reports it on a page of its own host (`needsUser`). The hop
@@ -217,8 +259,11 @@ export class FakePlugin implements BridgePlugin {
         const a = args as Record<string, unknown>;
         const same = (row: Waiting) => row.from_chain === a.from_chain && Number(row.seq) === a.seq;
         switch (method) {
-            case "holdings":
-                return done(this.held);
+            case "holdings": {
+                // (What is locked comes with the first page only.)
+                const page = a.page as Page | undefined;
+                return done({ wrapped: pageOf(this.held.wrapped, page, this.emptyAt.wrapped), locked: page?.after ? [] : this.held.locked });
+            }
             case "sent":
                 this.own();
                 return done(connection(this.sentRows));
@@ -227,7 +272,7 @@ export class FakePlugin implements BridgePlugin {
                 return done(connection(this.waitingRows));
             case "deposits":
                 this.own();
-                return done(this.deposits);
+                return done(pageOf(this.deposits, a.page as Page | undefined, this.emptyAt.deposits));
             case "take": {
                 this.own();
                 const taken = this.deposits.find((row) => row.token === a.token);
@@ -287,6 +332,7 @@ export class FakePlugin implements BridgePlugin {
                     link: linkOf(HERE, seq),
                     text: `${a.amount} cfe is locked here. ${a.receiver} receives ${a.amount} cfe on chain bbbbbbbb…, which can be sent back at any time. It is on its way, as number ${seq}, and can be received there for ${a.days} days. Keep the link: it is what the transfer is received with.`,
                     token_name: sentAs.token_name,
+                    to_chain: String(a.to_chain).toLowerCase(),
                 });
             }
             case "take_back":

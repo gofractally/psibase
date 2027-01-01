@@ -28,7 +28,7 @@ packages/user/CommonApi/common/resources/useGraphQLQuery.mjs 2
 # packages/user/Home (a page)
 packages/user/Home/ui/src/brand.ts 1
 packages/user/Home/ui/src/main.ts 1
-packages/user/Home/ui/src/roles-hooks.ts 5
+packages/user/Home/ui/src/roles-hooks.ts 3
 # packages/user/Supervisor (a page)
 packages/user/Supervisor/ui/src/host/files-door.ts 1
 packages/user/Supervisor/ui/src/host/frame.ts 1
@@ -66,8 +66,6 @@ packages/system/VirtualServer/plugin/src/query.rs 4
 packages/user/Branding/plugin/src/lib.rs 1
 # packages/user/Host (an old plugin)
 packages/user/Host/plugin/http/src/lib.rs 2
-# packages/user/Packages (an old plugin)
-packages/user/Packages/plugin/src/lib.rs 3
 # packages/user/Tokens (an old plugin)
 packages/user/Tokens/plugin/src/plugin.rs 20
 # rust/psibase_plugin (the old plugin library)

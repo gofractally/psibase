@@ -872,7 +872,10 @@ namespace SystemService
       // hash of that code: a schema is made from the service's types, so
       // it changes when the code does. After the first request, a service
       // with a schema is asked for nothing but the query, and one without
-      // is asked nothing at all before its own `/graphql`. (Should a
+      // is asked nothing at all before its own `/graphql`. A read that
+      // fails (any status but 200 and 404) is not an answer and is not
+      // kept: that request is the service's own, and the next asks again.
+      // (Should a
       // schema ever differ under one code, the service says so when it is
       // sent a query, pql's "compiled for other field definitions", and
       // the schema is fetched again, once.)
@@ -894,14 +897,38 @@ namespace SystemService
                             .body        = std::move(body)};
       }
 
-      // The bytes of the schema the server publishes; empty: none.
-      std::vector<char> publishedSchema(const HttpRequest& req, const AskServer& ask)
+      // The bytes of the schema the server publishes; empty: it says it
+      // has none (no answer, "not found", or an answer that is no schema).
+      // nullopt: the read failed, which says nothing about the service and
+      // is not kept.
+      //
+      // The read is the node's own and carries none of the caller's
+      // headers: with them a conditional request (`If-None-Match`) was
+      // answered without a body, and "no schema" was kept for the code.
+      std::optional<std::vector<char>> publishedSchema(const HttpRequest& req,
+                                                       const AskServer&   ask)
       {
-         auto reply = ask(doorOf(req, "GET", "/pql-schema"));
-         if (!reply || reply->status != HttpStatus::ok ||
-             reply->contentType != "application/octet-stream")
-            return {};
+         auto reply =
+             ask(HttpRequest{.host = req.host, .method = "GET", .target = "/pql-schema"});
+         if (!reply || reply->status == HttpStatus::notFound)
+            return std::vector<char>{};
+         if (reply->status != HttpStatus::ok)
+            return std::nullopt;
+         if (reply->contentType != "application/octet-stream")
+            return std::vector<char>{};
          return std::move(reply->body);
+      }
+
+      // A content type without its parameters: `application/json` of
+      // `application/json; charset=utf-8`.
+      std::string_view mediaType(std::string_view contentType)
+      {
+         auto type = contentType.substr(0, contentType.find(';'));
+         while (!type.empty() && (type.front() == ' ' || type.front() == '\t'))
+            type.remove_prefix(1);
+         while (!type.empty() && (type.back() == ' ' || type.back() == '\t'))
+            type.remove_suffix(1);
+         return type;
       }
 
       HttpReply badGateway(std::string_view message)
@@ -929,8 +956,9 @@ namespace SystemService
          // `application/x-ipfs-chunk`, is one). It is the service's own, as it
          // always was. (Before this, a service that began to publish a pql
          // schema lost every such door: the request was answered 415 here.)
+         const auto posted = mediaType(req.contentType);
          if (req.method == "POST" && req.target.find("?query=") == std::string::npos &&
-             req.contentType != "application/graphql" && req.contentType != "application/json")
+             posted != "application/graphql" && posted != "application/json")
             return std::nullopt;
 
          auto code = Native::tables(KvMode::read).open<CodeTable>().get(server);
@@ -952,7 +980,12 @@ namespace SystemService
             }
          };
          if (!kept || kept->codeHash != code->codeHash)
-            keep(publishedSchema(req, ask));
+         {
+            auto read = publishedSchema(req, ask);
+            if (!read)
+               return std::nullopt;
+            keep(std::move(*read));
+         }
          if (kept->schema.empty())
             return std::nullopt;
          // The compiler, if this chain has it (the two are one package;
@@ -1001,9 +1034,9 @@ namespace SystemService
                if (attempt == 0)
                {
                   auto fresh = publishedSchema(req, ask);
-                  if (!fresh.empty() && fresh != kept->schema)
+                  if (fresh && !fresh->empty() && *fresh != kept->schema)
                   {
-                     keep(std::move(fresh));
+                     keep(std::move(*fresh));
                      continue;
                   }
                }
