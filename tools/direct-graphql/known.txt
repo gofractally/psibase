@@ -50,8 +50,6 @@ packages/system/AuthDelegate/plugin/src/lib.rs 2
 packages/system/AuthSig/plugin/src/helpers.rs 2
 # packages/system/MultiAuth (an old plugin)
 packages/system/MultiAuth/plugin/src/lib.rs 1
-# packages/user/Branding (an old plugin)
-packages/user/Branding/plugin/src/lib.rs 1
 # packages/user/Host (an old plugin)
 packages/user/Host/plugin/http/src/lib.rs 2
 # packages/user/Tokens (an old plugin)

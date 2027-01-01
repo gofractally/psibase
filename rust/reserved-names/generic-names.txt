@@ -64,5 +64,6 @@ psibase
 namemarket
 contacts
 cli
-vserver
+fuel
 tokens
+credential

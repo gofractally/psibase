@@ -49,7 +49,6 @@ vi.mock("./vault-client", () => ({
 /** The record this document sees under the sign-in pages' name, read as the sign-in pages' own code reads it for an app. */
 vi.mock("./sign-in/device", () => ({
     accountFor: (app: string) => (JSON.parse(window.localStorage.getItem("psibase.accounts.v1") ?? "{}") as { apps?: Record<string, string> }).apps?.[app],
-    rememberChoice: () => undefined,
 }));
 
 const SUPERVISOR = "https://supervisor.psibase.example";

@@ -166,7 +166,6 @@ if(DEFINED IS_WASM)
     add_dependencies(wasm-node-tests WSEcho WSEcho-schema MarkedOutletWriter)
 
     add_sys_cargo_psibase_test(AuthDyn)
-    add_sys_cargo_psibase_test(Credentials)
     add_sys_cargo_psibase_test(StagedTx)
     # Shared accounts (gofractally/psibase#2536): the basic auth service
     # (members with levels, proposals, the unsigned send, the definer's
@@ -242,7 +241,6 @@ if(DEFINED IS_WASM)
     install(DIRECTORY system/AuthNone/include/ TYPE INCLUDE FILES_MATCHING PATTERN "*.hpp")
     install(DIRECTORY system/AuthDelegate/include/ TYPE INCLUDE FILES_MATCHING PATTERN "*.hpp")
     install(DIRECTORY system/AuthSig/include/ TYPE INCLUDE FILES_MATCHING PATTERN "*.hpp")
-    install(DIRECTORY system/Credentials/service/cpp/include/ TYPE INCLUDE FILES_MATCHING PATTERN "*.hpp")
     install(DIRECTORY system/HttpServer/include/ TYPE INCLUDE FILES_MATCHING PATTERN "*.hpp")
     install(DIRECTORY system/Producers/include/ TYPE INCLUDE FILES_MATCHING PATTERN "*.hpp")
     install(DIRECTORY system/SetCode/include/ TYPE INCLUDE FILES_MATCHING PATTERN "*.hpp")

@@ -467,8 +467,8 @@ mod service {
         // none, and the logo's address then answers "not found", which
         // every page that shows the network's name logged as an error on
         // every load (seen 2026-12-10). The logo is a file of this
-        // account's site (the plugin's `set_logo`), so whether there is
-        // one is read from the site's records.
+        // account's site, so whether there is one is read from the site's
+        // records.
         fn logo(&self) -> String {
             let path = "/network_logo";
             match psibase::services::sites::Wrapper::call()

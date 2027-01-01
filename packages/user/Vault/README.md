@@ -997,16 +997,25 @@ The vault's pages ask their own host for these things, and nothing else:
 
 1. `/common/chainid`, the chain's id (the keys are derived for one chain).
 
-2. `/proxy/auth-sig/pql`, **by the terminal hand-off only**
-   (`/cli-login.html`; `ui/src/cli-login/chain-record.ts`). Before it hands a
-   key to a terminal, the page reads what the chain says of the account now,
+2. `/proxy/auth-sig/pql`: what the chain says of an account now, its state
+   and its two keys with their numbers. One function asks for it
+   (`ui/src/cli-login/chain-record.ts` `readRecord`), and **four places call
+   it**: the terminal hand-off (`/cli-login.html`,
+   `ui/src/cli-login/page.ts`), which this item is about; the page on the
+   way into an app (`/grant.html`, `ui/src/enter/page.ts`); the vault's own
+   unlock and a sign-up's passkey (`/passkey.html`,
+   `ui/src/passkey/page.ts`); and the vault's worker where it works from
+   the dock's grant (`ui/src/keystore.ts` `chainKeyOf`). The last three are
+   item 5.
+
+   Before it hands a key to a terminal, the hand-off page reads the record,
    so that the key handed over is the one the chain names and not whatever
    this browser happens to keep. It asks a prepared query: the text
    `ui/src/queries/record.graphql`, compiled when the page is built against
    the schema the service publishes (`packages/system/AuthSig/schema.bin`),
    with the account's number after it. The text asks the whole record (it is
-   the one text of the record the pages have); this page uses the state and
-   the two keys with their numbers:
+   the one text of the record the pages have); the hand-off uses the state
+   and the two keys with their numbers:
 
    ```graphql
    query ($name: AccountNumber!) { account(name: $name) { … } }
@@ -1018,21 +1027,38 @@ The vault's pages ask their own host for these things, and nothing else:
    read by the one reader of the record the pages have
    (`ui/src/auth-record.ts`).
 
-   The hand-off depends on that query being **readable without a session**
-   through the proxy on the vault's host. The node hands a proxied request to
-   the other service as from nobody, and it takes a proxied request only from
-   a browser that carries the network's visitor cookie (`__Secure-VISITOR`,
-   which a browser has once it has signed in to anything on the network); a
-   browser without it is answered 401.
+   Every one of the four depends on that query being **readable without a
+   session** through the proxy on the vault's host. The node hands a proxied
+   request to the other service as from nobody, and it takes a proxied
+   request only from a browser that carries the network's visitor cookie
+   (`__Secure-VISITOR`, which a browser has once it has signed in to
+   anything on the network); a browser without it is answered 401.
 
    **This is a present fact, not a promise.** The chain's content is private
    by default, and what auth-sig answers a reader with no session may be
-   narrowed. If it is, the hand-off stops working until it is given another
-   way to learn the account's present key. It does not become unsafe: if the
-   read is refused or fails in any way (401, 403, a server error, the request
-   not arriving, the service refusing the question, bytes that are no answer
-   to it), the page says so in words, asks for no passkey and hands over
-   **nothing**. It never falls back to the key the vault keeps.
+   narrowed. If it is, and what is then answered is a refusal or a failure,
+   the hand-off stops working until it is given another way to learn the
+   account's present key, and the other three do what item 5 says of a read
+   that fails. An answer narrowed to "no such account" is to the one
+   function that asks an answer and no failure: `readRecord` gives nothing
+   for the name and does not throw. The hand-off says that there is no
+   account of that name and hands over nothing. The vault's worker deletes
+   the dock's grant (`ui/src/enter/kept.ts` `vaultSecretKept`). A sign-up's
+   passkey forgets the signing key kept beside a marked vault and starts
+   that vault again (`ui/src/passkey/page.ts` `mayStartAgain`). What
+   `/grant.html` and the vault's own unlock do with that answer differs by
+   road, and is said with each in item 5. Not every road of those two stops
+   on it: `/grant.html` goes on with a vault without the mark and a key
+   that are kept here, and with such a vault that its own passkey opens;
+   and the vault's own unlock, at a locked vault without the mark whose
+   secret is held from its backup file, gives what is held to a passkey
+   that says the account. Each does there what it does where the record
+   could not be read. The hand-off does not
+   become unsafe: if the read is refused or fails in any way (401, 403, a
+   server error, the request not arriving, the service refusing the
+   question, bytes that are no answer to it), the page says so in words,
+   asks for no passkey and hands over **nothing**. It never falls back to
+   the key the vault keeps.
    `ui/src/cli-login/chain-record.test.ts` holds this for the reader, each
    way, on the service's own bytes
    (`packages/system/AuthSig/test/vectors/record-pql.json`); the steps "the
@@ -1040,6 +1066,18 @@ The vault's pages ask their own host for these things, and nothing else:
    `packages/user/Supervisor/ui/e2e/cli-login.mjs` hold it for the page where
    the node's answer is a status, a request that does not arrive, or a body
    that is no packed answer.
+
+   Where the record is read, the page hands over the key only if what the
+   approval is given with (the passkey, or the secret key typed in its place)
+   makes both keys the record names. `ui/src/cli-login/page.test.ts` holds
+   that comparison by running the page with the read stood in for: what
+   makes neither key, or one of the two, is refused in the page's words for
+   it, and so is a name with no record; nothing is posted to the terminal,
+   no signing key is kept, the vault's record is as it was and the note that
+   a terminal was handed the key is not written. And the other way, for the
+   account's first keys and for keys of other numbers: the passkey that
+   makes both keys is taken, and the record posted opens with the
+   terminal's key to the signing key of those numbers.
 
 3. `/common/transit/<slot>` (`ui/src/transit.ts`): a value handed between two
    of the vault's documents that do not share storage. `PUT` leaves it,
@@ -1057,8 +1095,132 @@ The vault's pages ask their own host for these things, and nothing else:
    psibase#2380), which frames `/enter.html` and speaks the messages written
    at the top of `ui/src/enter/frame.ts`.
 
-5. `/proxy/auth-sig/pql` once more, from `/grant.html`, only when it is
-   opened without the account's key numbers (the sign-in page passes them).
+5. `/proxy/auth-sig/pql` again (item 2), from three more places. None of
+   them takes a key from the answer. Where one of them compares a key, it
+   is the **signing** key the record names, with the one kept here or with
+   the one that what was given makes for the record's numbers
+   (`ui/src/passkey/whose.ts` `whoseIs`). None of the three compares the
+   owner key: the hand-off alone compares both (item 2). And two of their
+   reads compare no key: the look before the vault's own unlock asks only
+   whether the node refused the read (`ui/src/passkey/ops.ts` `beginUnlock`,
+   `refusedFirst`), and a sign-up's passkey asks only whether there is a
+   record for the name (`mayStartAgain`).
+
+   "The node refused the read", here and below, is an answer of status 401
+   and no other: what the node answers a browser it does not know (item 2;
+   `ui/src/cli-login/chain-record.ts` `NotSignedIn`, `readEnded`). Any
+   other status that is not a success, a request that does not arrive, and
+   bytes that are no answer to the question are to the three a read that
+   could not be made. `/grant.html` and the vault's own unlock tell the two
+   apart. The vault's worker and a sign-up's passkey do not: a refusal is
+   to them a read that could not be made.
+
+   The status is all that is read of such an answer: `readRecord`, which
+   the hand-off and these three share, looks at no header and no body of
+   it. A 401 is so taken for the node's own, whoever on the way answered
+   it, and what a page then says of this browser not being signed in, and
+   the way on it then offers, rest on that status alone.
+
+   - **`/grant.html`** (`ui/src/enter/page.ts` `ownCopy`), in the first step
+     of every visit on the way into an app. A signing key kept here that is
+     not the one the record names is forgotten, and the vault's secret is
+     then taken in hand only with what the account's passkey unlocked. A
+     vault that carries the mark of a new account's making gives its secret
+     only once the record names the key kept beside it. Where no vault of
+     the account is kept here, one is made only with a passkey that makes
+     the signing key the record names. Where the record cannot be read: a
+     vault and a key of the account's own are used as they are kept, and the
+     key numbers the sign-in page passed in the address stand in for the
+     record's; at a marked vault the page says that the account could not be
+     checked and asks for no passkey; and where no vault is kept and the
+     node refused the read, the page says so before a passkey is asked for.
+     Where the record was read and names no such account, a kept key is not
+     forgotten either, and a vault without the mark is used with it as they
+     are kept. On the way by the passkey that answer says nothing of whose
+     the passkey is, and nothing of that is judged. The key numbers in the
+     address stand in for the record's, as where the record could not be
+     read; where the address does not carry both, the page stops there,
+     takes nothing of the passkey and says that no key controls the name.
+     With both, a vault kept here without the mark is opened by a passkey
+     that opens one of its wrappers, the signing key that passkey makes at
+     those numbers is kept, and the visit goes on (`ui/src/passkey/ops.ts`
+     `adopt`, told that nobody found the passkey to be the account's).
+     Nothing else is opened on that answer: a passkey that opens no wrapper
+     is given none, at an open vault and at a locked one; a vault that
+     carries the mark is not opened, whatever the passkey opens; and where
+     no vault is kept none is made, and what is held from a backup file
+     stays held. In each of these no key is kept, and the page says that no
+     key controls the name.
+     One road goes on whatever the read answered, and says nothing of it:
+     where no vault of the account is kept here and the address carries
+     the word that the account signed in from a key file (`keyfile=1`; the
+     page has the address's word alone for it), the page asks for no
+     passkey, hands nothing over and goes back with no word of an error
+     (`ownCopy`; `start`, `leave`). It does so on a record, on "no such
+     account", on a refusal and on a read that could not be made alike.
+     The read is made first, and a signing key kept here that the record
+     does not name is forgotten as on every visit; but the stop for a
+     refused read where no vault is kept, and the stops for a name with no
+     record, stand after this road, so such a visit is told neither that
+     this browser is not signed in nor that no key controls the name.
+   - **`/passkey.html`** (`ui/src/passkey/page.ts`). The vault's own unlock
+     reads it once in each try, before anything is asked of the person,
+     where this browser keeps no vault of the account and holds nothing from
+     its backup file: a refusal is said at once. It reads it again with what
+     was used in hand (`ui/src/passkey/ops.ts` `openOwnWith`) wherever the
+     opening needs the chain's word on whose that is: no vault is kept here;
+     the vault carries the mark of a new account's making; or what was used
+     opens none of the wrappers of a vault that is open, or whose secret is
+     held from its backup file. Where that read fails nothing is opened or
+     made by the chain's word. At a vault that carries the mark, and at one
+     that is open, that ends the opening with nothing taken. Where no vault
+     is kept here, or the vault kept has no mark and is locked, one thing is
+     still taken: a secret that is held from the vault's backup file, by a
+     passkey that says the account. Where that read is answered "no such
+     account", three of the four roads open nothing: at a vault that carries
+     the mark, at one that is open, and where no vault is kept here, nothing
+     is opened, made or taken and no wrapper is added, whatever what was
+     used says of itself; where no vault is kept, a secret held from the
+     vault's backup file stays held. The page says that no key controls the
+     name, and offers no other try. The fourth road takes that answer as it
+     takes a record that could not be read: at a vault that has no mark and
+     is locked, whose secret is held from its backup file, a passkey that
+     says the account takes what is held
+     (`ui/src/passkey/whose.ts` `mayTakeHeld`). What is held is
+     checked against the vault's record before a wrapper is added: where it
+     is that vault's, the passkey is given a wrapper beside the ones that
+     are there and the vault is opened (`ui/src/session.ts` `openWith`).
+     Where it is not that vault's, or the record keeps no check value, no
+     wrapper is added and the vault's record is as it was; but what was
+     held is gone: it is deleted from storage as it is taken, before the
+     check is made (`ui/src/store.ts` `takeRestore`), and nothing holds it
+     again. That is so wherever this unlock takes what is held at a vault
+     that is kept, on this answer, on a record and on a read that failed
+     alike. (The vault's own page holds a secret for a vault that is kept
+     only once it opened that check, and holds one unchecked where no
+     vault is kept, `restoreVault`; the check at the unlock is made again
+     whatever that page found.) The page then says what it says where
+     nothing was held, that the vault was not opened, and nothing of the
+     file that was given. After a passkey it offers the vault's backup
+     file once more, at the vault's own page, where the record it read as
+     the unlock began keeps a check value, and only the way back, where
+     its address carries one, where the record keeps none; after a typed
+     secret key it offers the next try at once
+     (`ui/src/opened-with-words.ts` `ownUnlockSays`).
+     On the fourth road, what does not say the account takes nothing, what
+     is held stays, and the page says that no key controls the name; a
+     secret key typed in a passkey's place says no account at this unlock.
+     And a sign-up's passkey reads it (`mayStartAgain`) where a marked
+     vault and a signing key of the name are kept here already: that vault
+     is started again only if the record was read and there is no such
+     account.
+   - **the vault's worker** (`ui/src/keystore.ts` `chainKeyOf`;
+     `ui/src/enter/kept.ts` `vaultSecretKept`), under the dock's pages in a
+     browser that keeps the vault's storage apart under each site: before
+     the vault secret in the dock's grant is used, the account's present
+     signing key is read, and asked again after a minute. A grant whose key
+     the record no longer names is deleted; where the record cannot be read,
+     nothing is answered.
 
 Kept in a cookie by script, **provisionally**: an account's epoch
 (`__Host-VE-<account>`, `ui/src/enter/epoch.ts`). It is not secret, and a

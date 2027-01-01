@@ -40,7 +40,6 @@
 #include <services/system/AuthNone.hpp>
 #include <services/system/AuthSig.hpp>
 #include <services/system/CpuLimit.hpp>
-#include <services/system/Credentials.hpp>
 #include <services/system/Db.hpp>
 #include <services/system/HttpServer.hpp>
 #include <services/system/Producers.hpp>
@@ -861,7 +860,6 @@ namespace
       f.interfaceNames<LocalService::XPackages>("x-packages");
       f.interfaceNames<LocalService::XSites>("x-sites");
 
-      f.interfaceNames<SystemService::Credentials>("credential");
       f.interfaceNames<UserService::Nft>("nft");
       f.interfaceNames<SystemService::StagedTxService>("staged-tx");
       f.interfaceNames<UserService::Tokens>("tokens");

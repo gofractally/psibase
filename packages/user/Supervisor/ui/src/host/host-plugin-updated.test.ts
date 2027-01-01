@@ -154,6 +154,10 @@ const made = (user = "alice") => {
         },
         /** (A call made on a channel of the dock's.) */
         callShown: (app: string, method: string) => broker.call(app, method),
+        /** What was entered under a ticket (on the channel of a frame that shows one stored action): each call and each live query. */
+        ticketed: [] as string[],
+        callTicket: (app: string, method: string) => (broker.ticketed.push(`call ${method}`), broker.call(app, method)),
+        liveTicket: (app: string) => (broker.ticketed.push("live"), broker.live(app)),
         /** A live query: its first answer is the version that runs, and it stays open. */
         live: (app: string) => {
             const asked = ++request;
@@ -748,6 +752,101 @@ describe("a page of a marked app connects: the file is asked for again, conditio
         expect(await dock.call()).toBe('1 ok "v2"');
     });
 
+    it("A CHANNEL THAT SHOWS ONE STORED ACTION OF THE APP is a document of the app's own site, loaded for the plugin before: it is told, once, to load again as a page is, and its calls and live queries are refused from then on in those words and reach no plugin; the dock's own channel beside it is told nothing", async () => {
+        const { h } = await running();
+        const shows = h.page("shop", { shell: "home", ticket: 7n, session: 1 });
+        const dock = h.page("shop", { shell: "home" });
+        await shows.connect();
+        await dock.connect();
+        // (Answered under its ticket by the plugin it was loaded for.)
+        await shows.call();
+        shows.said.length = 0;
+        dock.said.length = 0;
+        upgraded(h, "shop", 12);
+        await h.page("shop").connect();
+        const words = reloadWords("shop");
+        expect(shows.states()).toEqual([`stale: ${words}`]);
+        expect(await shows.call()).toBe(`2 host unavailable ${words}`);
+        shows.live(1);
+        await until(() => shows.lives().length === 1, "the live query of the channel that shows is answered");
+        expect(shows.lives()).toEqual([`1 ended: ${words}`]);
+        // Nothing was entered under its ticket after the plugin was replaced: the one call before is all.
+        expect(h.broker.ticketed).toEqual(["call which"]);
+        // THE DOCK'S OWN CHANNEL to the same plugin is the dock's code: told nothing, and it goes on with the plugin that runs.
+        expect([dock.states(), await dock.call()]).toEqual([[], '1 ok "v2"']);
+        // The socket's word is not told to it as if it were served: the one state is all it was sent.
+        h.socket.drops();
+        expect(shows.states()).toEqual([`stale: ${words}`]);
+    });
+
+    it("A CHANNEL THAT SHOWS, CONNECTING WHILE THE FILE IS BEING ASKED FOR AGAIN for a page of its app, waits with that page (its document is as new as the page's): it is told nothing but `starting` until the node has answered, is told it is live once, when the new plugin runs, and is not told to load again", async () => {
+        const { h } = await running();
+        // The node's answer waits until the channel that shows has connected.
+        const deps = (h.host as unknown as { deps: HostDeps }).deps;
+        const again = deps.pluginAgain;
+        let answers!: () => void;
+        const waited = new Promise<void>((resolve) => (answers = resolve));
+        deps.pluginAgain = async (...asked) => (await waited, again(...asked));
+        upgraded(h, "shop", 12);
+        const next = h.page("shop");
+        h.host.attach(next.channel);
+        const shows = h.page("shop", { shell: "home", ticket: 7n, session: 1 });
+        h.host.attach(shows.channel);
+        await idle();
+        expect([shows.states(), next.states(), h.starts]).toEqual([["starting"], ["starting"], ["shop v1"]]);
+        answers();
+        await until(() => next.states().at(-1) === "live", "the page that connected is live");
+        await idle();
+        expect([h.node.asked, h.starts, shows.states(), await shows.call()]).toEqual([['shop if not "file-1" at 12'], ["shop v1", "shop v2"], ["starting", "live"], '1 ok "v2"']);
+    });
+
+    it("TWO CHANNELS THAT SHOW, of one app, connect at once after its file changed, and no document of the app's own site is attached beside them (only the dock's own channel, which started the plugin): the file is asked for once, and both are answered by the new plugin", async () => {
+        const h = made();
+        h.node.serves.set("shop", 1);
+        const dock = h.page("shop", { shell: "home" });
+        await dock.connect();
+        h.socket.open(10);
+        h.node.asked.length = 0;
+        upgraded(h, "shop", 12);
+        const first = h.page("shop", { shell: "home", ticket: 7n, session: 1 });
+        const second = h.page("shop", { shell: "home", ticket: 8n, session: 1 });
+        h.host.attach(first.channel);
+        h.host.attach(second.channel);
+        await until(() => first.states().at(-1) === "live", "the first is live");
+        await idle();
+        expect([h.node.asked, h.starts, first.states(), second.states(), await first.call(), await second.call()]).toEqual([
+            ['shop if not "file-1" at 12'],
+            ["shop v1", "shop v2"],
+            ["starting", "live"],
+            ["starting", "live"],
+            '1 ok "v2"',
+            '1 ok "v2"',
+        ]);
+    });
+
+    it("A CHANNEL THAT SHOWS, whose own connect asked for the file, and THE NEW FILE DOES NOT START: it is told why and is answered by neither plugin, as a page that connected is; so is a second such channel that connected with it and waited for the same answer; the plugin that ran keeps running", async () => {
+        const h = made();
+        h.node.serves.set("shop", 1);
+        const dock = h.page("shop", { shell: "home" });
+        await dock.connect();
+        h.socket.open(10);
+        upgraded(h, "shop", 12);
+        h.broker.refuses = "the schema of shop cannot be read";
+        const first = h.page("shop", { shell: "home", ticket: 7n, session: 1 });
+        const second = h.page("shop", { shell: "home", ticket: 8n, session: 1 });
+        h.host.attach(first.channel);
+        h.host.attach(second.channel);
+        await until(() => first.states().length > 1, "the first is told what came of its connect");
+        await idle();
+        const words = "shop was updated on the network, and its new client plugin does not start: the schema of shop cannot be read";
+        // The one whose own connect asked.
+        expect([h.starts, first.states(), await first.call()]).toEqual([["shop v1"], ["starting", `stale: ${words}`], `1 host unavailable ${words}`]);
+        // The one that connected with it.
+        expect([second.states(), await second.call()]).toEqual([["starting", `stale: ${words}`], `1 host unavailable ${words}`]);
+        // The dock's own channel goes on with the plugin that ran.
+        expect([dock.states().at(-1), await dock.call()]).toEqual(["live", '1 ok "v1"']);
+    });
+
     it("WHAT THE HOST HELD FOR THE INSTANCE THAT ENDED is dropped: its subscriptions (the node is told), the count of its failures, and that its last compiled answer could not be read", async () => {
         const { h } = await running();
         h.subscribes("shop", 41);
@@ -843,6 +942,9 @@ describe("a page of a marked app connects: the file is asked for again, conditio
     it("THE NEW FILE DOES NOT START (it is no module; or the broker cannot read its schema): the page that connected is told why and is answered by neither plugin; the one that ran keeps running for the pages it has; the next page asks again", async () => {
         for (const how of ["no module", "refused by the broker"] as const) {
             const { h, open } = await running();
+            const shows = h.page("shop", { shell: "home", ticket: 7n, session: 1 });
+            await shows.connect();
+            shows.said.length = 0;
             if (how === "no module") upgraded(h, "shop", 12, "broken");
             else {
                 upgraded(h, "shop", 12);
@@ -861,6 +963,8 @@ describe("a page of a marked app connects: the file is asked for again, conditio
             expect(h.starts, how).toEqual(["shop v1"]);
             expect(open.states(), how).toEqual([]);
             expect(await open.call(), how).toBe('1 ok "v1"');
+            // So is a channel that shows one stored action of the app: it stays with the plugin that runs.
+            expect([shows.states(), await shows.call()], how).toEqual([[], '1 ok "v1"']);
             // Not settled: a page that connects after a good file is there is answered by it.
             h.broker.refuses = undefined;
             h.node.serves.set("shop", 3);
@@ -1063,6 +1167,17 @@ describe("an app that had no client plugin has one now; an app whose plugin runs
         expect(h.starts).toEqual(["shop v1"]);
     });
 
+    it("NONE NOW, and a channel that shows one stored action of the app is open: it is told, once, to load again as a page that was open is, and its call is refused in those words", async () => {
+        const { h } = await running();
+        const shows = h.page("shop", { shell: "home", ticket: 7n, session: 1 });
+        await shows.connect();
+        shows.said.length = 0;
+        upgraded(h, "shop", 12, null);
+        await h.page("shop").connect();
+        const words = reloadWords("shop");
+        expect([shows.states(), await shows.call()]).toEqual([[`stale: ${words}`], `1 host unavailable ${words}`]);
+    });
+
     it("NONE NOW, and the app's page had been told that a subscription of the plugin that ran was held: the page that connects is told that the app has no client plugin and NOTHING AFTER IT (no `live` for an app that has no plugin), whatever the host does next", async () => {
         const { h, open } = await running();
         const queries = () => h.sent().flatMap((r) => (r.query ? [r.query.sub] : []));
@@ -1136,6 +1251,109 @@ describe("a plugin that runs with no page of its own (another app's plugin addre
         expect(h.starts).toEqual(["exchange v1", "tokens v1"]);
         expect(wallet.states()).toEqual([]);
         expect(await wallet.call()).toBe('1 ok "v1"');
+    });
+
+    it("A MARKED PLUGIN WHOSE ONLY CHANNEL SHOWS ONE STORED ACTION is in use by it: another app's page connecting does not ask for it again, and the channel that shows is answered by the plugin it was loaded for; ONCE THAT CHANNEL IS GONE the next page's connect asks, and the new plugin starts", async () => {
+        const { h } = await addressed();
+        const shows = h.page("tokens", { shell: "home", ticket: 7n, session: 1 });
+        await shows.connect();
+        upgraded(h, "tokens", 12);
+        await h.page("exchange").connect();
+        expect([h.node.asked, h.starts, await shows.call()]).toEqual([[], ["exchange v1", "tokens v1"], '1 ok "v1"']);
+        // THE CHANNEL THAT SHOWS IS GONE: nothing of the wallet's is attached any more, so the next page's connect is its moment.
+        h.host.detach(shows.channel);
+        await h.page("exchange").connect();
+        expect([h.node.asked, h.starts]).toEqual([['tokens if not "file-1" at 12'], ["exchange v1", "tokens v1", "tokens v2"]]);
+    });
+
+    // A CHANNEL THAT SHOWS ONE STORED ACTION CONNECTS (the dock put its frame up at another app's asking): its connect
+    // is its own app's moment only where the app's plugin answers no other document of the app's own site here (a page
+    // of the app, or another channel that shows, that was not set apart).
+    it("A MARKED PLUGIN THAT HAS A PAGE, and a channel that shows one stored action of it connects: the file is not asked for again, the open page is told nothing, and the channel that shows is answered by the plugin that runs", async () => {
+        const { h } = await addressed();
+        const wallet = h.page("tokens");
+        await wallet.connect();
+        wallet.said.length = 0;
+        upgraded(h, "tokens", 12);
+        const shows = h.page("tokens", { shell: "home", ticket: 7n, session: 1 });
+        await shows.connect();
+        expect([h.node.asked, h.starts, wallet.states(), await shows.call()]).toEqual([[], ["exchange v1", "tokens v1"], [], '1 ok "v1"']);
+    });
+
+    it("A MARKED PLUGIN WITH NO CHANNEL OF ITS OWN, and a channel that shows one stored action of it connects: it is the app's only channel, so the file is asked for again, and the channel is told it is live only when the new plugin runs", async () => {
+        const { h } = await addressed();
+        upgraded(h, "tokens", 12);
+        const shows = h.page("tokens", { shell: "home", ticket: 7n, session: 1 });
+        // Which plugin of the wallet runs AT THE MOMENT the channel is told it is live: what it then asks must reach the new one.
+        const wallet: (number | undefined)[] = [];
+        const send = shows.channel.send;
+        shows.channel.send = (payload) => {
+            if (payload.kind === "state" && payload.state.status === "live") wallet.push(h.runs.get("tokens"));
+            send(payload);
+        };
+        await shows.connect();
+        expect([h.node.asked, h.starts, wallet, await shows.call()]).toEqual([['tokens if not "file-1" at 12'], ["exchange v1", "tokens v1", "tokens v2"], [2], '1 ok "v2"']);
+    });
+
+    it("A MARKED PLUGIN WHOSE ONLY CHANNEL IS THE DOCK'S OWN, and a channel that shows one stored action of it connects: the dock's channel is no document of the app's site, so the file is asked for again and the channel that shows is answered by the new plugin; the dock's channel is told nothing and goes on with the plugin that runs", async () => {
+        const { h } = await addressed();
+        const dock = h.page("tokens", { shell: "home" });
+        await dock.connect();
+        dock.said.length = 0;
+        upgraded(h, "tokens", 12);
+        // (To ANOTHER app's page that connects the dock's channel is a channel of the app as ever: nothing is asked for it.)
+        await h.page("exchange").connect();
+        expect(h.node.asked).toEqual([]);
+        const shows = h.page("tokens", { shell: "home", ticket: 7n, session: 1 });
+        await shows.connect();
+        expect([h.node.asked, h.starts, shows.states(), await shows.call()]).toEqual([['tokens if not "file-1" at 12'], ["exchange v1", "tokens v1", "tokens v2"], ["starting", "live"], '1 ok "v2"']);
+        expect([dock.states(), await dock.call()]).toEqual([[], '1 ok "v2"']);
+    });
+
+    it("ONLY CHANNELS THAT WERE SET APART are attached beside it (a page and a channel that shows, each told to load again at an upgrade before), the file is another once more, and a channel that shows one stored action of the app connects: neither is answered by the plugin any more, so the file is asked for again and the channel that connects is answered by the new plugin; the two set apart are told nothing more", async () => {
+        const { h, open } = await running();
+        const before = h.page("shop", { shell: "home", ticket: 6n, session: 1 });
+        await before.connect();
+        upgraded(h, "shop", 12);
+        const next = h.page("shop");
+        await next.connect();
+        const words = reloadWords("shop");
+        expect([open.states().at(-1), before.states().at(-1)]).toEqual([`stale: ${words}`, `stale: ${words}`]);
+        // The page that connected is gone: only the two that were set apart are attached.
+        h.host.detach(next.channel);
+        upgraded(h, "shop", 14, 3);
+        h.node.asked.length = 0;
+        open.said.length = 0;
+        before.said.length = 0;
+        // (To ANOTHER app's page that connects they are channels of the app as ever: only that page's own file is asked for.)
+        h.node.serves.set("notes", 1);
+        await h.page("notes").connect();
+        expect(h.node.asked).toEqual(["notes"]);
+        const shows = h.page("shop", { shell: "home", ticket: 7n, session: 1 });
+        await shows.connect();
+        expect([h.node.asked.slice(1), h.starts, shows.states(), await shows.call()]).toEqual([['shop if not "file-2" at 14'], ["shop v1", "shop v2", "notes v1", "shop v3"], ["starting", "live"], '1 ok "v3"']);
+        expect([open.states(), before.states(), await open.call(), await before.call()]).toEqual([[], [], `1 host unavailable ${words}`, `1 host unavailable ${words}`]);
+    });
+
+    it("A MARKED PLUGIN WHOSE ONLY CHANNEL SHOWS ONE STORED ACTION, and a second such channel of it connects: the plugin is not replaced under the first; the file is not asked for again, and both are answered by the plugin that runs", async () => {
+        const { h } = await addressed();
+        const first = h.page("tokens", { shell: "home", ticket: 7n, session: 1 });
+        await first.connect();
+        upgraded(h, "tokens", 12);
+        const second = h.page("tokens", { shell: "home", ticket: 8n, session: 1 });
+        await second.connect();
+        expect([h.node.asked, h.starts, await first.call(), await second.call()]).toEqual([[], ["exchange v1", "tokens v1"], '1 ok "v1"', '1 ok "v1"']);
+    });
+
+    it("A MARKED PLUGIN WHOSE ONLY CHANNEL SHOWS ONE STORED ACTION, and a PAGE of it connects: a page's connect is its own app's moment as ever; the file is asked for again, the page is answered by the new plugin, and the channel that shows is told to load again", async () => {
+        const { h } = await addressed();
+        const shows = h.page("tokens", { shell: "home", ticket: 7n, session: 1 });
+        await shows.connect();
+        upgraded(h, "tokens", 12);
+        const wallet = h.page("tokens");
+        await wallet.connect();
+        expect([h.node.asked, h.starts, await wallet.call()]).toEqual([['tokens if not "file-1" at 12'], ["exchange v1", "tokens v1", "tokens v2"], '1 ok "v2"']);
+        expect(shows.states().at(-1)).toBe(`stale: ${reloadWords("tokens")}`);
     });
 
     it("NOTHING MARKED, and the host hears the node: a page's connect asks for no plugin at all, and is made to wait for nothing", async () => {

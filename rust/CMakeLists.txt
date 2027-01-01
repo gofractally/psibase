@@ -205,6 +205,30 @@ add_test(
 # Exit 3 is "not a git checkout": shown as skipped, never as passed.
 set_tests_properties(no-home-paths no-home-paths-unit PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 3)
 
+# No module of the build's packages holds such a path either
+# (gofractally/psibase#3752): a package publishes its modules, and a compiler
+# writes the machine's folders into what it builds unless the build renames
+# them (tools/without-machine-paths.sh). The script says what it looks at
+# and the three paths it lets through. It reads the packages this build
+# declares (declared-packages.txt, as client-state-audit does), so it needs
+# them built; it builds nothing. A packed member is read with the `brotli`
+# program or with Node: with neither the entry fails, and is never skipped.
+# -unit is the rule's own cases, on modules and packages made in memory.
+find_program(PSIBASE_NODE node)
+set(BUILT_MODULE_PATHS_READERS ${CLIENT_STATE_AUDIT_BROTLI})
+if(PSIBASE_NODE)
+    list(APPEND BUILT_MODULE_PATHS_READERS --node ${PSIBASE_NODE})
+endif()
+add_test(
+    NAME built-modules-hold-no-home-path
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/check-built-module-paths.py ${CMAKE_BINARY_DIR}/share/psibase/packages --declared ${CMAKE_BINARY_DIR}/declared-packages.txt ${BUILT_MODULE_PATHS_READERS}
+)
+add_test(
+    NAME built-modules-hold-no-home-path-unit
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/check-built-module-paths.py --self-test
+)
+set_tests_properties(built-modules-hold-no-home-path built-modules-hold-no-home-path-unit PROPERTIES TIMEOUT 300)
+
 # A claim names its code by the whole hash, and no file names code by a
 # shorter name unseen (gofractally/psibase#3275). The script holds the
 # patterns and the list of the files that still hold one, each with its
@@ -978,17 +1002,6 @@ if(SIGNER_HOST_TRIPLE)
     )
     # (The folder is also where the system suites' build step works: not beside it.)
     set_tests_properties(SystemCores-tests PROPERTIES TIMEOUT 1800 RESOURCE_LOCK cargo-psibase-system-target)
-
-    # The plugins of that workspace that are built as components, their own tests linked for the host: what a
-    # claim for a key names as its checker, in the credentials plugin and in the recovery plugin. Each plugin's
-    # `tests/claim.rs` includes its `src/claim.rs` and links nothing of the component's bindings, so the one test
-    # target is named (`--test claim`: both crates have it) and the crates' libraries are not built for the host.
-    # No entry ran them before.
-    add_test(
-        NAME SystemPlugins-tests
-        COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/system/Cargo.toml --target-dir ${CMAKE_BINARY_DIR}/packages/system/target --target ${SIGNER_HOST_TRIPLE} --no-fail-fast -p credentials-plugin --test claim
-    )
-    set_tests_properties(SystemPlugins-tests PROPERTIES TIMEOUT 1800 RESOURCE_LOCK cargo-psibase-system-target)
 endif()
 
 # The plugins built as components (workspace packages), their own tests linked for the host, in the target
