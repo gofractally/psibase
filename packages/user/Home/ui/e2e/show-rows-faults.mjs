@@ -38,6 +38,8 @@ const PRESSES = `            one.frame.removeAttribute("inert");\n`;
 const ANSWER = "            deps.hello(one.frame, one.made);\n";
 const IN_SIGHT = "        if (row && bringsToSight(what, one.made.page, deps.front())) on.scrollTop = row.offsetTop;\n";
 const IN_FRONT = "list.hidden = shown.page !== front;";
+const POSTED_FOR = `deps.post(one.frame, { dock: 1, type: "word", word: what.word }, deps.origin(one.made.app));`;
+const HEARD_AS = "did(one, frameSaid(one.slot, origin, deps.origin(one.made.app), said));";
 const HEARS = `closest("button.show-line")`;
 /** The rule's lines. */
 const PLACE = "place: (i: number, n: number): string => `Action ${i} of ${n}`,";
@@ -68,6 +70,7 @@ const OWN_STRIP = "        if (!STRIP[state[1]].includes(id)) continue;\n";
 const BAR_FIRST = `return named(state[1] === "two" ? ALSO : PAGE);`;
 const BAR_TOLD = "            inFront(named(next));\n";
 const DRAWN_AGAIN = "            toFront(next);\n            rows?.draw();\n";
+const NOTED_ANEW = "    told = { posted: [], elsewhere: 0 };\n";
 
 /** `find` stands exactly once in `file`; `put` takes its place. */
 const FAULTS = [
@@ -109,6 +112,8 @@ const FAULTS = [
     { name: "mount: how tall the rows are is never said", file: MOUNT, find: MEASURED, put: "" },
     { name: "mount: an opened row is not brought into sight", file: MOUNT, find: IN_SIGHT, put: "" },
     { name: "mount: the rows of a page that is not in front are drawn too", file: MOUNT, find: IN_FRONT, put: "list.hidden = false;" },
+    { name: "mount: the word of a load is posted for any origin", file: MOUNT, find: POSTED_FOR, put: `deps.post(one.frame, { dock: 1, type: "word", word: what.word }, "*");` },
+    { name: "mount: what a frame's window says is taken as said by its owner's origin, whoever said it", file: MOUNT, find: HEARD_AS, put: "did(one, frameSaid(one.slot, deps.origin(one.made.app), deps.origin(one.made.app), said));" },
     // ---- the rule ----
     { name: "rule: a row's place counts from nought", file: RULE, find: PLACE, put: "place: (i: number, n: number): string => `Action ${i - 1} of ${n}`," },
     { name: "rule: a list of several is open at its first row from the start", file: RULE, find: BY_ITSELF, put: BY_ITSELF.replace("rows.length === 1", "rows.length >= 1") },
@@ -143,6 +148,7 @@ const FAULTS = [
     { name: "mock: the bar names the first page's app, whichever page is in front", file: MOCK, find: BAR_FIRST, put: "return named(PAGE);" },
     { name: "mock: the bar is not told that another page is in front", file: MOCK, find: BAR_TOLD, put: "" },
     { name: "mock: the rows are not drawn again when another page comes to the front", file: MOCK, find: DRAWN_AGAIN, put: "            toFront(next);\n" },
+    { name: "mock: a state keeps what was noted of the state before", file: MOCK, find: NOTED_ANEW, put: "" },
     { name: "mock: an error is thrown whenever a state is drawn", file: MOCK, find: STATE, put: `${STATE}    queueMicrotask(() => {\n        throw new Error("planted");\n    });\n` },
 ];
 

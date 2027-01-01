@@ -8,7 +8,8 @@
 //     hello by itself, with the word Home posts at its load and the path Home started, and says how tall it is.
 //     In the states "loading" and "two" it says nothing until the strip's press, and then asks Home for the word.
 //   - THE ORIGINS: names the mock made up (nothing here is served). What a frame's window says is handed to Home's
-//     mount as said by the made-up origin of that frame's owner.
+//     mount as said by the made-up origin of that frame's owner; after the strip's press "Hello from elsewhere", the
+//     next hello as said by an origin that is no sample app's.
 //   - THE CLOCK: a number that stands still, until "Later" puts it forward by Home's two seconds.
 //   - WHAT HOME KNOWS OF AN OWNER: written out here for each sample app.
 //   - THE STRIP'S PRESSES (each state's strip has its own: `STRIP`):
@@ -21,7 +22,10 @@
 //       "Page says 200 tall"   each owner's page says that it is 200 tall (Home cannot measure another app's page:
 //                              its frame is made as tall as the page says)
 //       "Other page in front"  the page at the back comes to the front
-// What the mount was told of frames is noted on the page (`data-shows`), for whoever counts.
+//       "Hello from elsewhere" each owner's page says its hello, with the word it was posted, and the mock hands it
+//                              to Home's mount as said by a document of another origin
+// Noted on the page (`data-shows`), for whoever counts: the frames the mount made and has not taken away; the origin
+// each word of a load was posted for; how many hellos were handed over as said by another origin.
 //
 // THE STATES (a fragment of the address; each also with `-long`: the longest accounts there are, a long name, the
 // greatest ticket, and an owner's page taller than a row's frame may be):
@@ -74,11 +78,14 @@ const PRESSES: [id: string, label: string][] = [
     ["mock-show-goes", "Page goes"],
     ["mock-show-tall", `Page says ${SAID_TALL} tall`],
     ["mock-show-other", "Other page in front"],
+    ["mock-show-elsewhere", "Hello from elsewhere"],
 ];
-/** THE STRIP OF EACH STATE: a state with one page that asked has the first six presses; the other two are in the states they are for. */
+/** THE STRIP OF EACH STATE: a state with one page that asked has the first six presses; the others are in the states they are for. */
 const ONE_PAGE = ["mock-show-again", "mock-show-later", "mock-show-hello", "mock-show-wait", "mock-show-nothing", "mock-show-goes"];
-const STRIP: Record<string, string[]> = { one: ONE_PAGE, three: ONE_PAGE, mixed: ONE_PAGE, loading: ONE_PAGE, sixteen: [...ONE_PAGE, "mock-show-tall"], two: ["mock-show-hello", "mock-show-tall", "mock-show-other"] };
+const STRIP: Record<string, string[]> = { one: ONE_PAGE, three: ONE_PAGE, mixed: ONE_PAGE, loading: [...ONE_PAGE, "mock-show-elsewhere"], sixteen: [...ONE_PAGE, "mock-show-tall"], two: ["mock-show-hello", "mock-show-tall", "mock-show-other"] };
 const originOf = (app: string) => `https://${app}.mock.example`;
+/** An origin that is no sample app's. */
+const ELSEWHERE = "https://elsewhere.mock.example";
 /** What Home knows of an owner, in the sample: it may frame the two whose pages open; of one a question is still open; it may frame no other. */
 const knowsOf = (cast: Cast | undefined, app: string): Knows => (app === cast?.first || app === cast?.second ? "may" : app === cast?.unchecked ? "not-known" : "may-not");
 
@@ -121,14 +128,18 @@ ${tall ? Array.from({ length: 14 }, (_, i) => `<p>Device ${i + 1} keeps working 
 const up = (said) => parent.postMessage({ dock: 1, ...said }, "*");
 const tall = () => up({ type: "height", height: document.documentElement.scrollHeight });
 let speaks = ${silent ? "false" : "true"};
+let word;
+const hello = () => up({ type: "hello", word, path: ${JSON.stringify(made.path)} });
 addEventListener("message", (event) => {
     if (event.source !== parent || !event.data) return;
     // (The mock's own word to a silent page: it starts now, and asks for the word of its load.)
     if (event.data.mock === "speak") { speaks = true; return up({ type: "ask-word" }); }
+    // (The mock's own word to any page: it says its hello now, with the word it was posted.)
+    if (event.data.mock === "hello") return hello();
     // (The mock's own word to any page: it says a height that is the mock's, whatever is drawn in it.)
     if (event.data.mock === "tall") return up({ type: "height", height: event.data.height });
     if (event.data.dock !== 1) return;
-    if (event.data.type === "word" && speaks) { up({ type: "hello", word: event.data.word, path: ${JSON.stringify(made.path)} }); tall(); }
+    if (event.data.type === "word") { word = event.data.word; if (speaks) { hello(); tall(); } }
     if (event.data.type === "hello") document.documentElement.dataset.answered = "1";
 });
 document.getElementById("more").addEventListener("click", () => { document.getElementById("key").hidden = false; tall(); });
@@ -145,9 +156,13 @@ const waits: (() => void)[] = [];
 let clock = 1_000_000;
 /** The state that is up: its apps, whether an owner's page is silent, whether it is tall. */
 let up: { cast: Cast; silent: boolean; tall: boolean } | undefined;
+/** What the mock notes of a state: the origin each word of a load was posted for, in order; how many hellos were handed over as said by `ELSEWHERE`. */
+let told: { posted: string[]; elsewhere: number } = { posted: [], elsewhere: 0 };
+/** The strip's press was made: the next hello of a frame is handed over as said by `ELSEWHERE`. */
+let fromElsewhere = false;
 
 const note = () => {
-    document.documentElement.dataset.shows = JSON.stringify({ frames: [...started.values()].map((made) => `${made.app} ${made.ticket}`) });
+    document.documentElement.dataset.shows = JSON.stringify({ frames: [...started.values()].map((made) => `${made.app} ${made.ticket}`), ...told });
 };
 
 /**
@@ -164,6 +179,8 @@ export const showRowsState = (hash: string, el: El, mark: Mark, inFront: (app: {
     askers.clear();
     front = undefined;
     waits.length = 0;
+    told = { posted: [], elsewhere: 0 };
+    fromElsewhere = false;
     rows?.clear();
     delete document.body.dataset.mockShows;
     if (!state || !stage) return undefined;
@@ -191,15 +208,29 @@ export const showRowsState = (hash: string, el: El, mark: Mark, inFront: (app: {
                 started.delete(frame);
                 note();
             },
-            // (A stand-in's document is of no origin that can be named: it is posted to whatever is in the frame.)
-            post: (frame, said) => frame.contentWindow?.postMessage(said, "*"),
+            // (A stand-in's document is of no origin that can be named: it is posted to whatever is in the frame, and
+            // the origin Home's mount posted it for is noted.)
+            post: (frame, said, origin) => {
+                told.posted.push(origin);
+                note();
+                frame.contentWindow?.postMessage(said, "*");
+            },
             wait: (over) => void waits.push(over),
             hello: (frame) => frame.contentWindow?.postMessage({ dock: 1, type: "hello", supervisor: true, shown: true }, "*"),
             tall: (px) => stage.style.setProperty("--shows-h", `${px}px`),
         });
-        // (What a stand-in's window says, as said by the made-up origin of its owner.)
+        // (What a stand-in's window says, as said by the made-up origin of its owner; after the strip's press, its
+        // next hello as said by another origin.)
         window.addEventListener("message", (event) => {
-            for (const [frame, made] of started) if (frame.contentWindow === event.source) rows?.heard(frame, originOf(made.app), event.data);
+            for (const [frame, made] of started) {
+                if (frame.contentWindow !== event.source) continue;
+                const other = fromElsewhere && event.data?.type === "hello";
+                rows?.heard(frame, other ? ELSEWHERE : originOf(made.app), event.data);
+                if (!other) continue;
+                fromElsewhere = false;
+                told.elsewhere++;
+                note();
+            }
         });
         // (The window is another size: the rows are measured again.)
         window.addEventListener("resize", () => rows?.draw());
@@ -261,6 +292,10 @@ export const showRowsState = (hash: string, el: El, mark: Mark, inFront: (app: {
             toFront(next);
             rows?.draw();
             inFront(named(next));
+        },
+        "mock-show-elsewhere": () => {
+            fromElsewhere = started.size > 0;
+            for (const frame of started.keys()) frame.contentWindow?.postMessage({ mock: "hello" }, "*");
         },
     };
     const strip = document.getElementById("mock-foot");

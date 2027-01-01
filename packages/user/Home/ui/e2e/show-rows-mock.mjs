@@ -10,7 +10,7 @@
 //
 // A PRESS ONLY ON WHAT IS IN SIGHT (launcher-steps.mjs `seen`; in a frame, `pressIn` below): a row, a press of the
 // strip (the mock's own: "Show again", "Later", "Page says hello", "Wait runs out", "Show nothing", "Page goes",
-// "Page says 200 tall", "Other page in front"),
+// "Page says 200 tall", "Other page in front", "Hello from elsewhere"),
 // a press of a stand-in page's own. NO SLEEP ANYWHERE: the mock's clock stands still until "Later", Home's wait
 // runs out at "Wait runs out", and the walk waits on what the page shows. Parts at 1280 wide (light) and at 390
 // wide (dark, touch), with short and with long names. THE SENTENCES ARE WRITTEN HERE, not read from the page.
@@ -73,6 +73,8 @@ const SAID = 200;
 const SANDBOX = "allow-scripts allow-same-origin allow-forms";
 /** The strip of a state with one page that asked. */
 const ONE_PAGE = ["Show again", "Later", "Page says hello", "Wait runs out", "Show nothing", "Page goes"];
+/** The origin the mock made up for a sample app's pages. */
+const ORIGIN = (app) => `https://${app}.mock.example`;
 
 const ROW = (n) => `#shows > .shows-of:not([hidden]) > .show-row:nth-child(${n})`;
 const LINE = (n) => `${ROW(n)} > .show-line`;
@@ -86,6 +88,7 @@ const NOTHING = ["#mock-show-nothing", `"Show nothing", in the strip,`];
 const GOES = ["#mock-show-goes", `"Page goes", in the strip,`];
 const TALL = ["#mock-show-tall", `"Page says 200 tall", in the strip,`];
 const OTHER = ["#mock-show-other", `"Other page in front", in the strip,`];
+const ELSEWHERE = ["#mock-show-elsewhere", `"Hello from elsewhere", in the strip,`];
 /** A row of a page that is not in front. */
 const BACK = "#shows > .shows-of[hidden] > .show-row";
 
@@ -105,6 +108,7 @@ const now = (page) =>
         };
         const drawn = (node) => !!node && getComputedStyle(node).visibility !== "hidden" && node.getBoundingClientRect().height > 0 && node.getBoundingClientRect().width > 0;
         const shows = document.getElementById("shows");
+        const noted = JSON.parse(document.documentElement.dataset.shows ?? "{}");
         const asker = document.querySelector("#stage > iframe.on");
         const rows = [...(shows?.querySelectorAll(":scope > .shows-of:not([hidden]) > .show-row") ?? [])].map((row) => {
             const line = row.querySelector(":scope > .show-line");
@@ -155,7 +159,8 @@ const now = (page) =>
             // (The rows of a page that is not in front: where each one's page is, and how tall its frame is made.)
             back: [...(shows?.querySelectorAll(":scope > .shows-of[hidden] > .show-row") ?? [])].map((row) => ({ at: row.dataset.at, tall: row.querySelector(":scope > .show-page")?.style.height ?? null })),
             frames: document.querySelectorAll("#shows iframe").length,
-            told: JSON.parse(document.documentElement.dataset.shows ?? "{}").frames ?? [],
+            told: noted.frames ?? [],
+            posted: noted.posted ?? [],
             window: { wide: innerWidth, tall: innerHeight },
             launcher: !document.getElementById("desktop").hidden,
             here: document.querySelector("#here b")?.textContent ?? null,
@@ -404,6 +409,7 @@ const mixed =
         check(second.frames === 1 && !second.rows[0]?.frame && !!second.rows[1]?.frame?.drawn, "ONE owner's page is in the document, row 2's: row 1's is gone", { frames: second.frames, rows: second.rows.map((each) => !!each.frame) });
         check(JSON.stringify(second.told) === JSON.stringify([`${cast.second} 2`]), "what is around the rows was told of each frame made and taken away: it holds row 2's and no other", second.told);
         check(second.rows[1]?.frame?.title === WORDS.title(cast.second) && second.rows[1].frame.for === "2", "row 2's page is its owner's, started for row 2's stored action", { title: second.rows[1]?.frame?.title, for: second.rows[1]?.frame?.for });
+        check(JSON.stringify(second.posted) === JSON.stringify([ORIGIN(cast.first), ORIGIN(cast.second)]), "the word of each load was posted for its owner's origin, and for no other", second.posted);
 
         // ---- the rows that open nothing ----
         const pressed = (await row(3, "the row of an app that is not the person's")) && (await row(4, "the row of an app Home could not check"));
@@ -469,6 +475,16 @@ const loading =
         if (still) check(!!row?.bar && row.bar.runs.length === 0, "with reduced motion the bar stands still", row?.bar?.runs);
         else check(JSON.stringify(row?.bar?.runs) === JSON.stringify(["show-wait running"]), "the bar moves", row?.bar?.runs);
         check(row?.under === null, "no sentence stands under its line");
+
+        // ---- its hello, with the word of its load, as said by a document of another origin ----
+        if (!(await press(ELSEWHERE))) return;
+        const handed = await until(page, () => JSON.parse(document.documentElement.dataset.shows ?? "{}").elsewhere === 1);
+        const waits = await now(page);
+        check(
+            handed && waits.rows[0]?.open === "true" && waits.rows[0].frame?.drawn === false && waits.rows[0].frame.inert === true && !!waits.rows[0].bar && waits.rows[0].under === null,
+            "its hello, with the word of its load, comes as said by a document of another origin: the row still waits, and nothing of its page is drawn",
+            { handed, frame: waits.rows[0]?.frame, bar: waits.rows[0]?.bar, under: waits.rows[0]?.under },
+        );
 
         // ---- the page speaks: it asks Home for the word of its load, and says hello ----
         if (!(await press(HELLO))) return;
@@ -573,8 +589,11 @@ const inTurn = async ({ page, check, row }) => {
     if (!(await at(page, 1, "shown"))) throw new Error("row 1's page did not come up before the state is left");
     await page.evaluate(() => (location.hash = "#show-one"));
     await until(page, () => document.querySelectorAll("#shows .show-row").length === 1);
+    // (Its owner's page is shown: the word of its load was posted by then.)
+    await at(page, 1, "shown");
     const next = await now(page);
     check(next.rows.length === 1 && next.rows[0].open === "true" && next.frames === 1 && JSON.stringify(next.told) === JSON.stringify(["accounts 1"]), "another state is the same however the page was left: one row, open from the start, and one owner's page", { opens: opens(next), frames: next.frames, told: next.told });
+    check(JSON.stringify(next.posted) === JSON.stringify([ORIGIN("accounts")]), "what the mock notes of a state is of that state alone: the one word that was posted in it", next.posted);
     check(JSON.stringify(next.strip) === JSON.stringify(ONE_PAGE), "the strip has that state's presses, and no other state's", next.strip);
     await page.evaluate(() => (location.hash = "#show-none"));
     await until(page, () => !document.querySelector("#mock-foot .mock-show"));
