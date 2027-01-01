@@ -358,21 +358,22 @@ fn ended(psicl: &std::process::Output) -> (Option<i32>, String, String) {
 }
 
 /// What a vault process says that is not given its home's lock, whole.
-const NOT_GIVEN: &str = "psicl: another vault process of this home holds the home's lock (it runs, is starting, or is ending), so this one ends. Where nothing answers at the home's socket, that process has to be ended before a new one of this psicl can serve.\n";
+const NOT_GIVEN: &str = "psicl: the home's lock (`vault.process.lock`) is held by something else, so this vault process ends. It may be a vault process of this home that runs, is starting or is ending, or a psicl looking at the lock this moment. Run the command again; if it ends the same way, `psicl vault status` says what answers at the home's socket\n";
 
 /// A VAULT PROCESS THAT IS NOT GIVEN ITS HOME'S LOCK SAYS SO AND ENDS, here
 /// where the holder does not answer at the socket. This test holds the
-/// lock itself (it stands for a vault process that lives), and a plain
-/// file is at the socket's path, which answers no connect. The process
-/// that is started ends with status 0, says the one line on its standard
-/// error and touches nothing: the file at the socket's path is as it was,
-/// and no `vault.pid` is written. (It needs no module: it ends before it
+/// lock itself (it stands for whatever holds it), and a plain file is at
+/// the socket's path, which answers no connect. The process that is
+/// started ends with status 0, says the one line on its standard error
+/// and touches nothing: the file at the socket's path is as it was, and
+/// no `vault.pid` is written. (It needs no module: it ends before it
 /// loads one.)
 /// FAULTS CAUGHT: the line left out (a person who runs `psicl vault serve`
 /// in a terminal, as psicl's last words say to, is told nothing); the
-/// file at the socket's path removed though another holds the home; the
-/// lock not honoured (the process then serves: a failure after the
-/// wait's last moment, and the process is ended with the test).
+/// line in the words it had before these; the file at the socket's path
+/// removed though another holds the home; the lock not honoured (the
+/// process then serves: a failure after the wait's last moment, and the
+/// process is ended with the test).
 #[test]
 fn a_vault_process_that_is_not_given_its_homes_lock_says_so_and_ends() {
     let made = Home::made(PathBuf::from(format!(

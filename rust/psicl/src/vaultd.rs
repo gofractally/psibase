@@ -1633,27 +1633,32 @@ async fn next_client<C>(
 /// of before covers nothing.)
 const PROCESS_LOCK: &str = "vault.process.lock";
 
-/// WHAT A VAULT PROCESS SAYS THAT IS NOT GIVEN ITS HOME'S LOCK, on its
-/// standard error, before it ends with status 0. ONE SENTENCE FOR EVERY
-/// ROAD THAT ENDS THERE: the holder runs and answers, the holder is
-/// starting, the holder is ending (it was told to stop, its socket's file
-/// is gone, and it has not let the lock go yet), the holder lives and
-/// does not answer at the socket. It names no process: a number read
-/// from a file of the home may be another process's by the time a person
-/// acts on it. "A new one OF THIS PSICL": a vault process of a psicl made
-/// before there was a lock asks for none, and serves while this one is
-/// held.
+/// WHAT A VAULT PROCESS SAYS THAT IS NOT GIVEN ITS HOME'S LOCK BECAUSE
+/// THE LOCK IS HELD ([`Start::Held`]), on its standard error, before it
+/// ends with status 0. ONE LINE FOR EVERY ROAD THAT ENDS THERE. What
+/// holds the lock is not known to this process, so the line says that
+/// something else holds it, and what that may be: a vault process of the
+/// home that runs (whether or not it answers at the socket), one that is
+/// starting, one that is ending (it was told to stop, its socket's file
+/// is gone, and it has not let the lock go yet), or a psicl that looks
+/// at the lock at this moment ([`lock_looked_at`] holds a shared lock
+/// for its look). It names no process: a number read from a file of the
+/// home may be another process's by the time a person acts on it. It
+/// tells the person to run the command again and, where that ends the
+/// same way, which command says what answers at the home's socket.
 ///
 /// A psicl that starts a vault process gives it nobody's standard error,
 /// so whoever reads this is a person who runs `psicl vault serve` in a
 /// terminal, where psicl's last words send them
 /// ([`VaultClient::connect`]).
-const LOCK_NOT_GIVEN: &str = "another vault process of this home holds the home's lock (it runs, is starting, or is ending), so this one ends. Where nothing answers at the home's socket, that process has to be ended before a new one of this psicl can serve.";
+const LOCK_NOT_GIVEN: &str = "the home's lock (`vault.process.lock`) is held by something else, so this vault process ends. It may be a vault process of this home that runs, is starting or is ending, or a psicl looking at the lock this moment. Run the command again; if it ends the same way, `psicl vault status` says what answers at the home's socket";
 
 /// What the start of a vault process came to ([`started`]).
 enum Start {
-    /// Another vault process holds the home's lock: it is starting, it
-    /// runs, or it is ending. This one ends.
+    /// The home's lock was not given because something else holds it. It
+    /// may be a vault process of the home that runs, is starting or is
+    /// ending, or a psicl that looks at the lock at this moment
+    /// ([`lock_looked_at`]). This one ends.
     Held,
     /// This process was given the lock, or the lock is not to be had,
     /// and a vault process answers at the home's socket (one of a psicl
@@ -1677,8 +1682,10 @@ enum Start {
 /// it after this one looked; and a socket's file that a process left
 /// when it was ended is removed by the next holder.
 ///
-/// - HELD BY ANOTHER: that one is starting, runs, or is ending, and this
-///   one ends. It looks at nothing and removes nothing.
+/// - HELD BY SOMETHING ELSE (it may be a vault process of the home that
+///   runs, is starting or is ending, or a psicl that looks at the lock at
+///   this moment): this one ends. It looks at nothing and removes
+///   nothing.
 /// - NOT TO BE HAD FOR ANOTHER REASON (the file cannot be opened; the
 ///   home's file system gives no locks): the start goes on with no lock,
 ///   by the look alone.
@@ -1734,7 +1741,9 @@ enum Look {
 ///
 /// - not given because it is held: held;
 /// - given, or no such file (a start makes it, and is given the lock):
-///   not held;
+///   not held. That is also found of a home whose vault process holds no
+///   lock: one of a psicl made before there was a lock, or one whose
+///   start was given none;
 /// - ANY OTHER FAILURE of the open or of the ask: NOT KNOWN. A start goes
 ///   on there with no lock, so a vault process may live in such a home
 ///   and hold none. A psicl that says "not held" there says of that
@@ -1797,9 +1806,9 @@ pub enum Found {
     /// Nothing answers there, and the home's lock was given to the look
     /// or has no file ([`lock_looked_at`]): psicl says that no vault
     /// process runs. WHAT IS KNOWN IS THAT MUCH. A vault process that
-    /// asks for no lock (one of a psicl made before there was a lock) and
-    /// whose socket's file is gone is seen by neither the connect nor the
-    /// look.
+    /// holds no lock (one of a psicl made before there was a lock, or one
+    /// whose start was given none) and whose socket's file is gone is
+    /// seen by neither the connect nor the look.
     Nothing,
     /// Nothing answers there, AND THE HOME'S LOCK IS HELD
     /// ([`lock_looked_at`]). What holds it was not reached.

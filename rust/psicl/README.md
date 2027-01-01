@@ -321,31 +321,37 @@ which waits for the process's answer as long as every request does
 (30 s): where none has come by then it ends with status 1 and says that
 whether the process ended is not known. A home has one: the process
 holds a lock on `~/.psicl/vault.process.lock` (0600) from its start as
-long as it serves, and one that is started while another holds it (one
-that runs, is starting, or is ending) says so in one line and ends.
-Where nothing answers at the socket although a process holds the lock,
-that process has to be ended before a new one of this psicl can serve.
-`psicl vault stop`, `vault lock` and `vault status` say it of such a
-home (nothing answers at the socket, the lock is held): what may hold
-the lock (a vault process that is starting or ending, one that runs
-without its socket, another program), to do it again in a moment, and
-where it says the same, to end the process that holds the file. `stop`
-and `lock` end with status 1 there, and `lock` does not say that the
-vault is locked; `status` prints the line and ends with status 0;
-`reset` stops first, so it fails the same way and drops nothing.
-`vault stop` says that the process ended once that process has let the
-lock go; after the stop of a vault process of an older psicl, a command
-that follows can say once that the lock is held. Where nothing answers
-and the lock could not be looked at (its file cannot be opened, for
-another reason than that there is none, or the lock is refused for
-another reason than that it is held), the four
+long as it serves, and one that is started while something else holds
+the lock says so in one line and ends. What holds it may be a vault
+process of the home that runs, is starting or is ending, or a psicl
+looking at the lock at that moment: a vault process that is started
+while a psicl looks at the lock ends too, and the command that needed
+it is run again. The line itself says to run the command again and,
+if it ends the same way, that `psicl vault status` says what answers
+at the home's socket. Where nothing answers at the socket and the lock
+is held, `psicl vault stop`, `vault lock` and `vault status` say so:
+what may hold the lock (a vault process that is starting or ending,
+one that runs without its socket, another program), that no new vault
+process of this psicl can serve the home while it is held, to do it
+again in a moment, and where it says the same, to end the process
+that holds the file. `stop` and `lock` end with status 1 there, and
+`lock` does not say that the vault is locked; `status` prints the line
+and ends with status 0; `reset` stops first, so it fails the same way
+and drops nothing. `vault stop` says that the process ended once that
+process has let the lock go; after the stop of a vault process of an
+older psicl, a command that follows can say once that the lock is
+held. Where nothing answers and the lock could not be looked at (its
+file cannot be opened, for another reason than that there is none, or
+the lock is refused for another reason than that it is held), the four
 say that in one sentence, with the failure in the system's words, and
 that whether a vault process holds a key open is not known: `stop`,
 `lock` and `reset` end with status 1 and `status` prints it; nothing is
 said to be locked and nothing is dropped. With the lock free, or no
-lock's file, they say that no vault process runs; a vault process of a
-psicl made before there was a lock holds none, so one whose socket's
-file is gone is not seen by them.
+lock's file, `stop` and `status` say that no vault process runs, `lock`
+that the vault is locked, and `reset` drops the vault's password; a
+vault process that holds no lock (one of a psicl made before there was
+a lock, or one whose start was given none) and whose socket's file is
+gone is not seen by them.
 
 The process runs the module only if it is this psicl's. The module answers
 which vault it is (its export `form`: `psibase_vault::FORM`, written in that
