@@ -105,7 +105,7 @@ cut      packages/local/XAdmin/ui (src/lib/billing.ts, wasm/src/lib.rs) and
          `billingService` of its query side) and ask or pay that account; where it names
          nobody the page says so in a sentence and nothing is paid. WHAT THEY ASK OF THE
          NAMED ACCOUNT IS `vserver`'s OWN, not src/services/billing.rs, in three places:
-         - src/lib/billing.ts:73, the Node Specs tab: the field `getServerSpecs { netBps
+         - src/lib/billing.ts:102, the Node Specs tab: the field `getServerSpecs { netBps
            storageBytes recommendedMinMemoryBytes }` of the account's GraphQL query side;
          - wasm/src/lib.rs:391, the sign-up account's fuel: a `tokens` transfer to what the
            account holds for the new account under the kind `KIND_FUEL` (31) of
