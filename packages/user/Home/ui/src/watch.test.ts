@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { Live, Watch } from "./hooks";
-import { NO_LONGER_ASKED, asked, known, mapped } from "./watch";
+import { NOT_IN_TIME, NO_LONGER_ASKED, asked, known, mapped } from "./watch";
 
 /** A watch the test hands items to, and how often it was opened and stopped. */
 const source = <T>(atOnce?: Live<T>) => {
@@ -60,6 +60,51 @@ describe("the first answer of a watch, for a read made at the moment of an actio
         const first = asked(of.watch);
         of.says(item(null));
         expect([await first, of.count.stopped]).toEqual([null, 1]);
+    });
+});
+
+describe("the first answer of a watch that is given a time (asked, with a signal that runs out; no clock is the test's or the watch's)", () => {
+    it("THE TIME RUNS OUT BEFORE IT IS ANSWERED: the watch is stopped, once, and the promise fails in words that say so; what the watch hands after is nobody's", async () => {
+        const of = source<string>();
+        const time = new AbortController();
+        const first = asked(of.watch, time.signal);
+        expect(of.count).toEqual({ opened: 1, stopped: 0 });
+        time.abort();
+        expect(of.count).toEqual({ opened: 1, stopped: 1 });
+        of.says(item("late"));
+        await expect(first).rejects.toThrow(new Error(NOT_IN_TIME));
+        expect(of.count).toEqual({ opened: 1, stopped: 1 });
+    });
+    it("ANSWERED IN TIME: that answer; the time running out afterwards changes nothing, and the watch is stopped once", async () => {
+        const of = source<string>();
+        const time = new AbortController();
+        const first = asked(of.watch, time.signal);
+        of.says(item("one"));
+        time.abort();
+        expect([await first, of.count]).toEqual(["one", { opened: 1, stopped: 1 }]);
+        // (Failed in time, in its own words: the same.)
+        const bad = source<string>();
+        const later = new AbortController();
+        const failure = asked(bad.watch, later.signal);
+        bad.says(failed("the session ended"));
+        later.abort();
+        await expect(failure).rejects.toThrow(new Error("the session ended"));
+        expect(bad.count).toEqual({ opened: 1, stopped: 1 });
+    });
+    it("answered inside the call that opens the watch: taken, and the time running out afterwards changes nothing", async () => {
+        const of = source(item("at once"));
+        const time = new AbortController();
+        const first = asked(of.watch, time.signal);
+        time.abort();
+        expect([await first, of.count]).toEqual(["at once", { opened: 1, stopped: 1 }]);
+    });
+    it("A TIME THAT HAS RUN OUT ALREADY: the watch is not opened, and the promise fails the same way", async () => {
+        const of = source<string>();
+        const time = new AbortController();
+        time.abort();
+        const first = asked(of.watch, time.signal);
+        expect(of.count).toEqual({ opened: 0, stopped: 0 });
+        await expect(first).rejects.toThrow(new Error(NOT_IN_TIME));
     });
 });
 

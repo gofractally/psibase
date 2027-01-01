@@ -1223,7 +1223,7 @@ impl Server {
             self.password(&ask.password, now)?;
         }
         let answer = match ask.op.as_str() {
-            // (The process ends after answering: `serve`.)
+            // (`served` ends the process on it, and writes this answer last.)
             "stop" => return Ok(Answer::default()),
             "status" => {
                 return Ok(Answer {
@@ -1633,27 +1633,32 @@ async fn next_client<C>(
 /// of before covers nothing.)
 const PROCESS_LOCK: &str = "vault.process.lock";
 
-/// WHAT A VAULT PROCESS SAYS THAT IS NOT GIVEN ITS HOME'S LOCK, on its
-/// standard error, before it ends with status 0. ONE SENTENCE FOR EVERY
-/// ROAD THAT ENDS THERE: the holder runs and answers, the holder is
-/// starting, the holder is ending (it was told to stop, its socket's file
-/// is gone, and it holds the lock until it has ended), the holder lives
-/// and does not answer at the socket. It names no process: a number read
-/// from a file of the home may be another process's by the time a person
-/// acts on it. "A new one OF THIS PSICL": a vault process of a psicl made
-/// before there was a lock asks for none, and serves while this one is
-/// held.
+/// WHAT A VAULT PROCESS SAYS THAT IS NOT GIVEN ITS HOME'S LOCK BECAUSE
+/// THE LOCK IS HELD ([`Start::Held`]), on its standard error, before it
+/// ends with status 0. ONE LINE FOR EVERY ROAD THAT ENDS THERE. What
+/// holds the lock is not known to this process, so the line says that
+/// something else holds it, and what that may be: a vault process of the
+/// home that runs (whether or not it answers at the socket), one that is
+/// starting, one that is ending (it was told to stop, its socket's file
+/// is gone, and it has not let the lock go yet), or a psicl that looks
+/// at the lock at this moment ([`lock_looked_at`] holds a shared lock
+/// for its look). It names no process: a number read from a file of the
+/// home may be another process's by the time a person acts on it. It
+/// tells the person to run the command again and, where that ends the
+/// same way, which command says what answers at the home's socket.
 ///
 /// A psicl that starts a vault process gives it nobody's standard error,
 /// so whoever reads this is a person who runs `psicl vault serve` in a
 /// terminal, where psicl's last words send them
 /// ([`VaultClient::connect`]).
-const LOCK_NOT_GIVEN: &str = "another vault process of this home holds the home's lock (it runs, is starting, or is ending), so this one ends. Where nothing answers at the home's socket, that process has to be ended before a new one of this psicl can serve.";
+const LOCK_NOT_GIVEN: &str = "the home's lock (`vault.process.lock`) is held by something else, so this vault process ends. It may be a vault process of this home that runs, is starting or is ending, or a psicl looking at the lock this moment. Run the command again; if it ends the same way, `psicl vault status` says what answers at the home's socket";
 
 /// What the start of a vault process came to ([`started`]).
 enum Start {
-    /// Another vault process holds the home's lock: it is starting, it
-    /// runs, or it is ending. This one ends.
+    /// The home's lock was not given because something else holds it. It
+    /// may be a vault process of the home that runs, is starting or is
+    /// ending, or a psicl that looks at the lock at this moment
+    /// ([`lock_looked_at`]). This one ends.
     Held,
     /// This process was given the lock, or the lock is not to be had,
     /// and a vault process answers at the home's socket (one of a psicl
@@ -1677,8 +1682,10 @@ enum Start {
 /// it after this one looked; and a socket's file that a process left
 /// when it was ended is removed by the next holder.
 ///
-/// - HELD BY ANOTHER: that one is starting, runs, or is ending, and this
-///   one ends. It looks at nothing and removes nothing.
+/// - HELD BY SOMETHING ELSE (it may be a vault process of the home that
+///   runs, is starting or is ending, or a psicl that looks at the lock at
+///   this moment): this one ends. It looks at nothing and removes
+///   nothing.
 /// - NOT TO BE HAD FOR ANOTHER REASON (the file cannot be opened; the
 ///   home's file system gives no locks): the start goes on with no lock,
 ///   by the look alone.
@@ -1708,6 +1715,7 @@ fn started(home: &Home) -> Result<Start> {
 }
 
 /// What a look at the home's lock came to ([`lock_looked_at`]).
+#[derive(Debug, PartialEq, Eq)]
 enum Look {
     /// The lock was not given because it is held.
     Held,
@@ -1726,14 +1734,16 @@ enum Look {
 ///
 /// The lock is asked for WITHOUT WAITING, AS A SHARED LOCK, and given
 /// back at once. A start asks for the whole lock ([`started`]), and a
-/// vault process holds that as long as it lives: it refuses a shared
+/// vault process holds that as long as it serves: it refuses a shared
 /// lock, so the look says "held" of it. Two psicls that look at the same
 /// moment are both given the shared lock, and neither says of the other
-/// that the lock is held. THREE ANSWERS:
+/// that the lock is held. THREE ANSWERS ([`look_of`]):
 ///
 /// - not given because it is held: held;
 /// - given, or no such file (a start makes it, and is given the lock):
-///   not held;
+///   not held. That is also found of a home whose vault process holds no
+///   lock: one of a psicl made before there was a lock, or one whose
+///   start was given none;
 /// - ANY OTHER FAILURE of the open or of the ask: NOT KNOWN. A start goes
 ///   on there with no lock, so a vault process may live in such a home
 ///   and hold none. A psicl that says "not held" there says of that
@@ -1751,14 +1761,7 @@ enum Look {
 /// by something that is no look, is "not held" to this look and "held" to
 /// every start.)
 fn lock_looked_at(home: &Home) -> Look {
-    match lock_opened_for_a_look(home).map(|file| file.try_lock_shared()) {
-        Ok(Ok(())) => Look::NotHeld,
-        Ok(Err(std::fs::TryLockError::WouldBlock)) => Look::Held,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Look::NotHeld,
-        Ok(Err(std::fs::TryLockError::Error(error))) | Err(error) => {
-            Look::NotKnown(error.to_string())
-        }
-    }
+    look_of(lock_opened_for_a_look(home).map(|file| file.try_lock_shared()))
 }
 
 /// THE OPEN OF THE HOME'S LOCK FOR A LOOK ([`lock_looked_at`], which says
@@ -1771,6 +1774,28 @@ fn lock_opened_for_a_look(home: &Home) -> std::io::Result<std::fs::File> {
         .open(home.path(PROCESS_LOCK))
 }
 
+/// WHAT A LOOK COMES TO, FROM THE OUTCOME OF ITS OPEN AND OF ITS ASK
+/// ([`lock_looked_at`], the one maker of `asked` from what the system
+/// gave: the outer result is the open's, the inner one the ask's). FIVE
+/// OUTCOMES, in four arms:
+///
+/// - opened, and the lock given: not held;
+/// - opened, and the lock refused because it is held: held;
+/// - not opened, because there is no such file: not held;
+/// - not opened for another reason, OR OPENED AND THE LOCK REFUSED FOR
+///   ANOTHER REASON THAN THAT IT IS HELD: not known, with the failure in
+///   the system's words.
+fn look_of(asked: std::io::Result<Result<(), std::fs::TryLockError>>) -> Look {
+    match asked {
+        Ok(Ok(())) => Look::NotHeld,
+        Ok(Err(std::fs::TryLockError::WouldBlock)) => Look::Held,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Look::NotHeld,
+        Ok(Err(std::fs::TryLockError::Error(error))) | Err(error) => {
+            Look::NotKnown(error.to_string())
+        }
+    }
+}
+
 /// What a psicl finds that looks for its home's vault process and asks
 /// nothing of it ([`VaultClient::found`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1781,9 +1806,9 @@ pub enum Found {
     /// Nothing answers there, and the home's lock was given to the look
     /// or has no file ([`lock_looked_at`]): psicl says that no vault
     /// process runs. WHAT IS KNOWN IS THAT MUCH. A vault process that
-    /// asks for no lock (one of a psicl made before there was a lock) and
-    /// whose socket's file is gone is seen by neither the connect nor the
-    /// look.
+    /// holds no lock (one of a psicl made before there was a lock, or one
+    /// whose start was given none) and whose socket's file is gone is
+    /// seen by neither the connect nor the look.
     Nothing,
     /// Nothing answers there, AND THE HOME'S LOCK IS HELD
     /// ([`lock_looked_at`]). What holds it was not reached.
@@ -1860,8 +1885,9 @@ pub fn lock_not_known_said(error: &str) -> String {
 pub async fn serve(home: Home) -> Result<()> {
     // This process holds keys in its memory: it writes no core file.
     crate::handoff::no_core_file()?;
-    // (The home's lock is kept to the end of this function: as long as this process lives.)
-    let _held = match started(&home)? {
+    // (The home's lock is kept as long as this process serves: [`served`] lets it go, just before
+    // the answer to a stop.)
+    let held = match started(&home)? {
         Start::Held => {
             eprintln!("psicl: {LOCK_NOT_GIVEN}");
             return Ok(());
@@ -1871,9 +1897,32 @@ pub async fn serve(home: Home) -> Result<()> {
         Start::Answered => return Ok(()),
         Start::Mine(held) => held,
     };
-    let path = socket_path(&home);
     // (Before the socket is bound: where the module is refused, there is no socket and nothing was asked.)
     let module = Module::Wasm(Wasm::load()?);
+    served(home, module, held).await
+}
+
+/// WHAT A VAULT PROCESS DOES ONCE THE HOME IS ITS OWN ([`started`]), TO ITS
+/// END: it binds the home's socket, answers what psicl asks until it is
+/// told to stop, and ends.
+///
+/// ITS END, IN THIS ORDER: the socket's file and `vault.pid` removed; the
+/// keys and the module dropped; the listener closed; the home's lock let
+/// go; AND ONLY THEN THE STOP'S ANSWER WRITTEN, and the connection it came
+/// over closed. A psicl reads that answer as "the vault process ended"
+/// ([`Stopped::Ended`]), and a command that follows it looks at the home
+/// at once: where nothing answers, at the home's lock
+/// ([`lock_looked_at`]). With the lock let go first, that look does not
+/// find this process holding it. With the answer first it can, and the
+/// command says that the lock is held, of a home whose process has just
+/// been said to have ended.
+///
+/// `held`: what holds the home's lock, let go by its drop. From [`serve`]
+/// that is the lock's file where the start was given it, and closing the
+/// file gives the lock back. `module`: the vault's module, loaded before
+/// the socket is bound.
+async fn served<L>(home: Home, module: Module, held: L) -> Result<()> {
+    let path = socket_path(&home);
     let listener = tokio::net::UnixListener::bind(&path)
         .with_context(|| format!("binding {}", path.display()))?;
     use std::os::unix::fs::PermissionsExt;
@@ -1884,7 +1933,9 @@ pub async fn serve(home: Home) -> Result<()> {
     )?;
     let me = unsafe { libc_getuid() };
     let mut server = Server::new(home, module, lock::COST, Instant::now());
-    loop {
+    // (What the serving ends with: the connection a stop came over, and the stop's answer, NOT YET
+    // WRITTEN.)
+    let (mut stopping, answer) = 'asked: loop {
         // (Nobody asking: the wait ends at the moment the idle time is over, so that it locks a vault nobody talks to.)
         let stream = match next_client(&mut server, listener.accept()).await {
             None | Some(Err(_)) => continue,
@@ -1935,7 +1986,6 @@ pub async fn serve(home: Home) -> Result<()> {
         stream.set_nonblocking(false)?;
         stream.set_read_timeout(Some(Duration::from_secs(10)))?;
         // One connection, one or more requests, one at a time.
-        let mut stop = false;
         while let Ok(mut frame) = read_frame(&mut stream) {
             let asked = psio::from_pssz::<Ask>(&frame);
             frame.fill(0);
@@ -1945,16 +1995,14 @@ pub async fn serve(home: Home) -> Result<()> {
                 Ok(_) => "an operation that is none".to_string(),
                 Err(_) => "what is not a request".to_string(),
             };
+            let stop = matches!(&asked, Ok(ask) if ask.op == "stop");
             let answer = match asked {
-                Ok(ask) => {
-                    stop = ask.op == "stop";
-                    server
-                        .handle_at(ask, Instant::now())
-                        .unwrap_or_else(|error| Answer {
-                            error: Some(format!("{error:#}")),
-                            ..Answer::default()
-                        })
-                }
+                Ok(ask) => server
+                    .handle_at(ask, Instant::now())
+                    .unwrap_or_else(|error| Answer {
+                        error: Some(format!("{error:#}")),
+                        ..Answer::default()
+                    }),
                 Err(error) => Answer {
                     error: Some(format!("not a request: {error}")),
                     ..Answer::default()
@@ -1963,20 +2011,27 @@ pub async fn serve(home: Home) -> Result<()> {
             if let Some(why) = &answer.error {
                 refusal_logged(&format!("{op} was refused: {why}"));
             }
-            let answer = Answer {
+            let answer = psio::to_pssz(&Answer {
                 version: Some(VERSION),
                 ..answer
-            };
-            if write_frame(&mut stream, &psio::to_pssz(&answer)).is_err() || stop {
+            });
+            // A STOP IS NOT ANSWERED HERE: its answer is the last thing this process does, below.
+            if stop {
+                break 'asked (stream, answer);
+            }
+            if write_frame(&mut stream, &answer).is_err() {
                 break;
             }
         }
-        if stop {
-            break;
-        }
-    }
+    };
+    // THE END, IN ITS ORDER (above). The stop's answer is read only after this process has let go
+    // of the socket and of the lock.
     let _ = std::fs::remove_file(&path);
     let _ = std::fs::remove_file(server.home.path("vault.pid"));
+    drop(server);
+    drop(listener);
+    drop(held);
+    let _ = write_frame(&mut stopping, &answer);
     Ok(())
 }
 
@@ -2229,8 +2284,11 @@ pub enum Stopped {
     /// words. Nothing was told to stop, and whether a vault process lives
     /// in the home is not known.
     LockNotKnown(String),
-    /// The process took the stop and answered it with no refusal: it ends
-    /// after that answer (`serve`), and its keys are locked.
+    /// The process took the stop and answered it with no refusal: its
+    /// keys are locked. That answer is the last thing a vault process
+    /// does ([`served`]): it has let go of the socket and of the home's
+    /// lock before it. (A vault process of a psicl made before the answer
+    /// was written last answers first, and lets go after.)
     Ended,
     /// The process answered a refusal, in these words (`why`): it runs
     /// on, and holds what it held. `written`: whether the stop was
@@ -6786,6 +6844,95 @@ pub(crate) mod tests {
         assert_eq!(played.told_to_stop(), super::Stopped::Ended);
     }
 
+    /// What stands for the home's lock in a vault process of a test's own
+    /// ([`super::served`]), WITH ITS LETTING GO HELD BACK BY THE TEST: its
+    /// drop says that it has begun, and comes back only when the test lets
+    /// it (or is over).
+    struct HeldBack {
+        begun: std::sync::mpsc::Sender<()>,
+        let_go: std::sync::mpsc::Receiver<()>,
+    }
+    impl Drop for HeldBack {
+        fn drop(&mut self) {
+            let _ = self.begun.send(());
+            let _ = self.let_go.recv();
+        }
+    }
+
+    /// A VAULT PROCESS THAT IS TOLD TO STOP ANSWERS ONLY ONCE IT HAS LET
+    /// ITS HOME'S LOCK GO. The process's own code runs in a thread of this
+    /// test ([`super::served`], what `serve` does once the home is its
+    /// own), with the code the module runs and no module file, and WITH A
+    /// LOCK THAT IS LET GO WHEN THIS TEST SAYS SO. The test tells it to
+    /// stop over the home's socket, as psicl does. At the moment the
+    /// letting go has begun and is held back, NOTHING is there to read on
+    /// the stop's connection; once the lock is let go, the stop's answer
+    /// is there, whole.
+    ///
+    /// (No wait stands for "no answer": the lock says when its letting go
+    /// has begun, and the read made then does not wait. An answer written
+    /// before the lock is let go is there to be read by then.)
+    /// FAULTS CAUGHT (each planted alone, seen to fail here, taken out):
+    /// the stop answered where it is read, before the process ends (as a
+    /// vault process did before); the answer written at the end, before
+    /// the lock is let go; no answer written once it is let go.
+    #[test]
+    fn a_vault_process_told_to_stop_answers_only_once_it_let_its_homes_lock_go() {
+        use std::io::Read;
+        let home = Starting::made("answers-last");
+        let (begun, has_begun) = std::sync::mpsc::channel();
+        let (release, let_go) = std::sync::mpsc::channel();
+        let process = {
+            let home = home.0.clone();
+            std::thread::spawn(move || {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(super::served(
+                        home,
+                        super::Module::Native(Box::default()),
+                        HeldBack { begun, let_go },
+                    ))
+            })
+        };
+        // The process writes its pid once its socket is bound.
+        let vault = super::VaultClient::new(&home.0);
+        let since = std::time::Instant::now();
+        while vault.pid() != Some(std::process::id()) {
+            assert!(
+                !process.is_finished() && since.elapsed() < super::ANSWER_WAIT,
+                "the vault process did not start"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let mut asker =
+            std::os::unix::net::UnixStream::connect(super::socket_path(&home.0)).unwrap();
+        let stop = psio::to_pssz(&super::VaultClient::named("stop", ""));
+        super::write_frame(&mut asker, &stop).unwrap();
+        has_begun
+            .recv_timeout(super::ANSWER_WAIT)
+            .expect("the lock was not let go");
+        asker.set_nonblocking(true).unwrap();
+        let while_held = asker.read(&mut [0u8; 1]).map_err(|error| error.kind());
+        asker.set_nonblocking(false).unwrap();
+        assert_eq!(
+            while_held,
+            Err(std::io::ErrorKind::WouldBlock),
+            "the stop was answered while the home's lock was still held"
+        );
+        release.send(()).unwrap();
+        // (Waited for as `VaultClient::stop` waits for a stop's answer.)
+        asker.set_read_timeout(Some(super::ANSWER_WAIT)).unwrap();
+        let plainly = psio::to_pssz(&super::Answer {
+            version: Some(super::VERSION),
+            ..super::Answer::default()
+        });
+        assert_eq!(super::read_frame(&mut asker).ok(), Some(plainly));
+        // (The process's thread is over before the home is taken away.)
+        let _ = process.join();
+    }
+
     /// Nothing answers at the home's socket: no process.
     /// FAULT CAUGHT: a home with no vault process said to hold one that
     /// gave no answer.
@@ -6802,8 +6949,9 @@ pub(crate) mod tests {
     }
 
     /// A home of a test's own for the start of a vault process
-    /// ([`super::started`]): made by the test, and taken away name by name
-    /// when the test ends, whatever the test did.
+    /// ([`super::started`]) and for one that serves ([`super::served`]):
+    /// made by the test, and taken away name by name when the test ends,
+    /// whatever the test did.
     struct Starting(crate::config::Home);
     impl Starting {
         fn made(tag: &str) -> Starting {
@@ -6861,7 +7009,9 @@ pub(crate) mod tests {
     }
     impl Drop for Starting {
         fn drop(&mut self) {
-            for name in ["vault.sock", "vault.process.lock"] {
+            // (`vault.pid`: of a process one test runs here, where the test ends before that
+            // process does.)
+            for name in ["vault.sock", "vault.pid", "vault.process.lock"] {
                 let _ = std::fs::remove_file(self.0.path(name));
             }
             // (One test puts a folder at the lock's name.)
@@ -7092,6 +7242,46 @@ pub(crate) mod tests {
             lock.read_to_end(&mut Vec::new())
                 .map_err(|error| error.to_string()),
             Ok(0)
+        );
+    }
+
+    /// WHAT A LOOK COMES TO, OUTCOME BY OUTCOME ([`super::look_of`]): the
+    /// five outcomes of the open and of the ask, a row each, laid out as
+    /// the function's four arms. No file and no lock is needed: the
+    /// failures are made here, so their words are this test's own.
+    ///
+    /// THE LAST ROW HAS NO OTHER CASE: an ask that is refused for another
+    /// reason than that the lock is held. The cases with a file play the
+    /// open's failure.
+    /// FAULTS CAUGHT: an ask refused otherwise than "held" taken for a
+    /// lock that is not held; and, planted together and told apart by
+    /// their rows, each of the other four outcomes turned.
+    #[test]
+    fn what_a_look_comes_to_follows_the_outcome_of_its_open_and_of_its_ask() {
+        use super::{look_of, Look};
+        use std::fs::TryLockError;
+        use std::io::{Error, ErrorKind};
+        assert_eq!(
+            [
+                // Opened, and the lock given.
+                look_of(Ok(Ok(()))),
+                // Opened, and the lock refused because it is held.
+                look_of(Ok(Err(TryLockError::WouldBlock))),
+                // Not opened: no such file.
+                look_of(Err(Error::from(ErrorKind::NotFound))),
+                // Not opened for another reason; opened, and the lock refused for another reason.
+                look_of(Err(Error::other("the open's failure"))),
+                look_of(Ok(Err(TryLockError::Error(Error::other(
+                    "the ask's failure"
+                ))))),
+            ],
+            [
+                Look::NotHeld,
+                Look::Held,
+                Look::NotHeld,
+                Look::NotKnown("the open's failure".to_string()),
+                Look::NotKnown("the ask's failure".to_string()),
+            ]
         );
     }
 

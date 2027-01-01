@@ -267,6 +267,25 @@ export const CANNOT_ASK_YET =
 // ---- everywhere ----
 
 export const NO_WRAPPED = "None: no token of another network has arrived here.";
+/** Under a list that goes on: pressing it brings the next part of the list. */
+export const SHOW_MORE = "Show more";
+/** That button while the next part is fetched. */
+export const LOADING_MORE = "Loading…";
+/** Beside that button when a press failed: the reason as it was given. A reason that ends its own sentence (".", "?" or "!") is given no full stop more. */
+export const couldNotLoadMore = (reason: string) => {
+    const given = reason.trim();
+    return /[.?!]$/.test(given) ? `Could not load more: ${given}` : `Could not load more: ${given}.`;
+};
+/**
+ * Above that button where the first part of a list came with no row and there may be more: the button does not stand
+ * alone. (The chain says only that there MAY be more, so neither sentence says that more follow.)
+ */
+export const NONE_SO_FAR_FIRST = "None among the tokens looked at so far. There may be more: press Show more.";
+/** In its place when a press brought no row, there may be more, and no row of the list is shown. */
+export const NONE_SO_FAR = "None among the tokens looked at so far. There may be more: press Show more again.";
+/** What is said when a press brought no row and there may be more, by the rows of the list that are shown: with rows shown, "none so far" would be untrue. */
+export const noRowCame = (shown: number) =>
+    shown === 0 ? NONE_SO_FAR : `No more among the tokens looked at just now. There may be more than these ${shown}: press Show more again.`;
 export const NOTHING_LOCKED = "Nothing you sent is held here.";
 export const INTRO = "Send tokens to someone on another network.";
 

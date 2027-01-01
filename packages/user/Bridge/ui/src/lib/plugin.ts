@@ -47,6 +47,8 @@ export type SendReceipt = {
     text: string;
     /** The token that was sent, by its own label ("bridge.open-gold"): never the text typed for it. */
     token_name: string;
+    /** The chain it was sent to, by its id in hex: with `seq` it names the transfer, as a row of `sent` does. */
+    to_chain: string;
 };
 
 /**
@@ -161,7 +163,10 @@ export type Deposit = { token: number; token_name: string; amount: string; units
 export type UsedProvider = { provider: string; chain: string };
 export type WrappedToken = { token: number; token_name: string; home_chain: string; home_token: number };
 export type Locked = { token: number; token_name: string; chain: string; amount: string; units: Count };
+/** What the page holds of `holdings`: the wrapped tokens read so far, and what is locked. */
 export type Holdings = { wrapped: WrappedToken[]; locked: Locked[] };
+/** One answer of `holdings`: one page of the wrapped tokens here and, with the first page only, what is locked. */
+export type HoldingsPage = { wrapped: Connection<WrappedToken>; locked: Locked[] };
 
 /**
  * ANOTHER CHAIN, AS IT IS SHOWN: never by its id alone. Two things are
@@ -201,9 +206,11 @@ export type Methods = {
     waiting: { args: { page: Page }; result: Connection<Waiting> };
     receive: { args: { from_chain: string; seq: number; body: string }; result: Received };
     void: { args: { from_chain: string; seq: number }; result: null };
-    deposits: { args: Record<string, never>; result: Deposit[] };
+    /** One page of what the bridge holds for the person; read forward only (`first`, `after`). */
+    deposits: { args: { page: Page }; result: Connection<Deposit> };
     take: { args: { token: number }; result: Receipt };
-    holdings: { args: Record<string, never>; result: Holdings };
+    /** One page of the wrapped tokens here (read forward only) and, with the first page, what is locked. */
+    holdings: { args: { page: Page }; result: HoldingsPage };
     locked: { args: { token: number; chain: string }; result: Locked };
     provider: { args: { chain: string }; result: string };
     /** The tokens the person can send; fails `not-granted` until the wallet lets the bridge read them. */
@@ -315,8 +322,15 @@ export type Network = {
     received: string;
 };
 
-/** One screen's worth: the page lists no more (the terminal view asks for 20). */
+/** The first page of a list, as the page asks for it: the most rows one page holds. (Of the two lists the chain gives by pages, the next page is asked for on "Show more".) */
 export const PAGE: Page = { first: 100, after: null, last: null, before: null };
 
 export const nodesOf = <T>(connection: Connection<T>): T[] =>
     connection.edges.map((edge) => edge.node);
+
+/** Where a list goes on after an answer: the cursor its next page is asked after. Null: the answer was the last page. */
+export const nextOf = <T>(connection: Connection<T>): string | null =>
+    connection.pageInfo?.hasNextPage && connection.pageInfo.endCursor ? connection.pageInfo.endCursor : null;
+
+/** The page after a cursor an answer gave. */
+export const pageAfter = (cursor: string): Page => ({ ...PAGE, after: cursor });

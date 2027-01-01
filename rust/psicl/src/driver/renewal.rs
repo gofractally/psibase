@@ -637,8 +637,12 @@ enum NoWay {
 /// gave was refused too. It reads as THE PLAIN SENTENCE its person is to
 /// read (a notice on the screen, a command's error line): that the network
 /// no longer takes the sign-in ([`SIGN_IN_NOT_TAKEN`]), or that the key was
-/// replaced ([`super::KEY_WAS_REPLACED`]). Never the site's bare status,
-/// and no plugin's `kind` in front: no plugin is told this.
+/// replaced ([`super::KEY_WAS_REPLACED`]). The open of a transfer's side on
+/// another network goes by the type alone
+/// ([`crate::across::begun_there`]): it says a sentence of its own, and
+/// keeps this one among the details (`psicl send --details`; a carry's are
+/// logged for whoever develops). Never the site's bare status, and no
+/// plugin's `kind` in front: no plugin is told this.
 #[derive(Debug)]
 pub struct EndedInTheSignIn(&'static str);
 

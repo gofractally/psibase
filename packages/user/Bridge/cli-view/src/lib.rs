@@ -28,8 +28,122 @@ use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 use std::cell::RefCell;
 
-/// How many transfers one screen asks for.
+/// How many transfers one call asks for. Those sent come the newest
+/// first: the view reads the first page of them, says where the list
+/// goes on, and asks for the page after it, of older ones, when the
+/// person asks for more (`m`).
 pub const PAGE: u32 = 20;
+/// How many deposits, and how many wrapped tokens, one call asks for:
+/// a page of each, as many as a page holds at most. The view reads the
+/// first page of each, says where a list goes on, and asks for the next
+/// page when the person asks for more (`m`).
+pub const LISTED: u32 = pcp::page::MAX_PAGE;
+
+// WHAT A LIST THAT GOES ON SAYS. The chain says only that there MAY be
+// more: for the deposits it also says so where it stopped looking and
+// nothing of the account's lies after. So no sentence says that more
+// follow; and none says how much of the list the screen shows, which is
+// not all of the rows read where the screen is short.
+
+/// On the line of a list that goes on, where rows came (`shown` of them).
+fn may_be_more(shown: usize) -> String {
+    format!("There may be more than these {shown}.")
+}
+/// On that line where no row came: the chain has not looked at every
+/// token yet. It stands in the place of the list's "nothing".
+const NONE_SO_FAR: &str = "None among the tokens looked at so far; there may be more.";
+/// The same in a list's count on the menu (never "0 or more").
+const NONE_SO_FAR_COUNT: &str = "none so far; there may be more";
+/// That line while a list's next rows are fetched.
+const LOADING_MORE: &str = "Loading…";
+/// On that line where rows are shown and the last press for more
+/// brought none.
+fn no_more_just_now(shown: usize) -> String {
+    format!("No more among the tokens looked at just now; there may be more than these {shown}.")
+}
+/// On that line when a press for more failed: the reason as it was
+/// given. A reason that ends its own sentence (".", "?" or "!") is given
+/// no full stop more.
+fn could_not_load_more(reason: &str) -> String {
+    let reason = reason.trim();
+    match reason.ends_with(['.', '?', '!']) {
+        true => format!("Could not load more: {reason}"),
+        false => format!("Could not load more: {reason}."),
+    }
+}
+/// The key that brings a list's next rows, named on the line as a row
+/// names its key.
+const MORE_KEY: &str = "m more";
+
+/// WHAT BECAME OF THE LAST PRESS FOR MORE of a list that goes on, as the
+/// line of that list says it. A read of everything starts it again: what
+/// was said of a press was said of the list as it was.
+#[derive(Clone, Default, PartialEq)]
+enum Press {
+    /// None since the list was read, or the last one brought rows.
+    #[default]
+    Rest,
+    /// The call is out: nothing more is asked until it is answered.
+    Out,
+    /// It brought no row, and more still follow.
+    NoRow,
+    /// It failed: the reason as it was given.
+    Failed(String),
+}
+
+/// THE LINE THAT SAYS A LIST GOES ON: under the list's heading, before
+/// its rows, and so in the place of its "nothing" where no row is shown
+/// (`shown`: 0). It says what became
+/// of the last press for more, and names the key that brings the next
+/// rows wherever that key does something: not while the call is out,
+/// and not while a text is typed on the screen (`key` false: there the
+/// letter is a letter of the text, so neither the key's name is shown
+/// nor is a click on the line that key).
+/// Laid out by the screen's width, as every sentence of the view's.
+fn goes_on_line(
+    lines: &mut Vec<Line<'static>>,
+    hits: &mut Vec<(usize, String)>,
+    shown: usize,
+    press: &Press,
+    key: bool,
+    width: usize,
+) {
+    let (text, works) = match (press, shown) {
+        (Press::Out, _) => (LOADING_MORE.to_string(), false),
+        (Press::Failed(reason), _) => (could_not_load_more(reason), true),
+        (_, 0) => (NONE_SO_FAR.to_string(), true),
+        (Press::NoRow, shown) => (no_more_just_now(shown), true),
+        (Press::Rest, shown) => (may_be_more(shown), true),
+    };
+    let style = Style::new().fg(match press {
+        Press::Failed(_) => Color::LightRed,
+        _ => Color::DarkGray,
+    });
+    let works = works && key;
+    let mut rows = wrapped(&text, width);
+    if works {
+        // (The key after the sentence, on its last line where it fits.)
+        let last = rows.last_mut().expect("there is a line");
+        if last.chars().count() + 3 + MORE_KEY.chars().count() <= width {
+            last.push_str("   ");
+            last.push_str(MORE_KEY);
+        } else {
+            rows.push(MORE_KEY.to_string());
+        }
+    }
+    for row in rows {
+        if works {
+            hits.push((lines.len(), "m".to_string()));
+        }
+        lines.push(Line::styled(format!("  {row}"), style));
+    }
+}
+
+/// Where a list goes on after an answer: the cursor its next page is
+/// asked after. None: the answer was the list's last page.
+fn next_of(info: &pcp::PageInfo) -> Option<String> {
+    (info.has_next_page && !info.end_cursor.is_empty()).then(|| info.end_cursor.clone())
+}
 
 /// The fields of the send form, in order.
 const TOKEN: usize = 0;
@@ -57,8 +171,9 @@ enum Mode {
     /// The first screen: which row is selected, of what was received and
     /// is not yet in the balance, and then of the transfers given.
     Waiting(usize),
-    /// The same screen, typing or pasting a link.
-    Link(String),
+    /// The same screen, typing or pasting a link. `back`: the mark the
+    /// screen goes back to, as it was when the field opened.
+    Link { text: String, back: usize },
     /// The same screen, typing the provider of a chain (its id): the
     /// root host of a network that runs it.
     Provider {
@@ -74,18 +189,154 @@ enum Mode {
 struct Ui {
     screen: Option<Screen>,
     mode: Mode,
+    /// HOW MANY TIMES A SCREEN OR A FIELD WAS ENTERED ([`enter`]). A
+    /// key's handler that waits for a call notes it before the call and
+    /// compares after ([`entered`]): another number, and the person left
+    /// the screen, or the field, the key was pressed on. Also where they
+    /// opened one of the same kind since: a form left and another opened
+    /// is another form.
+    entered: u64,
+    /// THE FORM WHOSE ENTER IS OUT, by its number: a call that Enter
+    /// made (a network kept, the send, a network looked at) is not
+    /// answered yet. While it is not, Enter on that form does nothing.
+    out: Option<u64>,
     signed_in: bool,
     loaded: bool,
     sent: Vec<api::Progress>,
     waiting: Vec<api::Waiting>,
+    /// Where the transfers sent go on: the cursor their next page, of
+    /// older ones, is asked after. None: every one is shown.
+    more_sent: Option<String>,
+    /// What became of the last press for more of the transfers sent.
+    press_sent: Press,
+    /// Whether more transfers given follow those held here: the first
+    /// [`PAGE`] of them, and the plugin's answer says whether that is
+    /// all. The menu's count says so.
+    more_waiting: bool,
     /// A transfer opened by its link with nobody signed in: shown, not kept.
     shown: Option<api::Waiting>,
     deposits: Vec<api::Deposit>,
+    /// Where the deposits go on: the cursor their next page is asked
+    /// after. None: every one is shown.
+    more_deposits: Option<String>,
+    /// What became of the last press for more of the deposits.
+    press_deposits: Press,
+    /// How many times everything was read: the answer to a next page that
+    /// was asked before a read belongs to the lists as they were.
+    reads: u64,
+    /// THE MARKED ROW WENT AWAY: the number of the place it had on its
+    /// screen, for ↑ and ↓ ([`moved`]). Read only while nothing is
+    /// marked: a read that finds a marked row gone writes it anew, and
+    /// so does `f` on a transfer that is only shown.
+    gone: Option<usize>,
+    /// A TRANSFER JUST OPENED BY ITS LINK: the read that shows it marks
+    /// it ([`load`]). Wanted until the first read that began after the
+    /// link was kept is in.
+    wanted: Option<Wanted>,
+    /// A TRANSFER JUST SENT, the same way, on the screen of what is on
+    /// its way: by the chain it went to and its number.
+    wanted_sent: Option<WantedSent>,
+    /// THE TRANSFER JUST SENT IS NOT AMONG THOSE LISTED: the read that
+    /// began after the send did not show it ([`NotListed`]). The screen
+    /// of what is on its way says so under its heading, and shows the
+    /// transfer's link there, until that screen is left ([`enter`]).
+    not_listed: Option<NotListed>,
     /// The other chains this device knows, as they are shown.
     chains: Vec<api::ChainSeen>,
-    holdings: api::Holdings,
+    holdings: Held,
     message: String,
     failed: bool,
+    /// The keys the client's line was last told ([`show_hint`]).
+    hint: String,
+}
+
+/// A transfer just opened by its link, by what it is: its chain and its
+/// number. `asked`: a read has begun since the link was kept. That read
+/// ends the want, whether or not it shows the transfer; one that was out
+/// when the link was kept, and does not show it, does not.
+struct Wanted {
+    chain: String,
+    seq: u64,
+    asked: bool,
+}
+
+/// A transfer just sent, by what names it: the chain it went to and its
+/// number there, as the plugin's receipt gives them. (Not its link: two
+/// transfers alike, to two networks, with like numbers have one link.)
+/// `network`: that network as the person typed it after the @, which is
+/// how "Sent …" names it. `asked`: as [`Wanted`]'s.
+/// `mark`: its screen was opened for it (the form was still the one
+/// shown when the send was answered), so the read that shows it marks
+/// it. `link`: the receipt's, which the screen shows where no row of the
+/// transfer is listed to show it. `said`: the view's line after the
+/// send, once it is said, and with it the line that says where the
+/// transfer is finished, where the client did not finish it itself
+/// (see [`load`]).
+struct WantedSent {
+    chain: String,
+    seq: u64,
+    network: String,
+    asked: bool,
+    mark: bool,
+    link: String,
+    said: Option<(String, Option<String>)>,
+}
+
+/// A transfer just sent that no row lists: what the screen of what is on
+/// its way says of it, by its chain and number, with the network as the
+/// person typed it. `link`: the receipt's, the one thing the transfer is
+/// received with on the other network, which no row is there to show.
+/// Empty where the client said that the transfer arrived: nothing is
+/// received with it any more.
+struct NotListed {
+    chain: String,
+    seq: u64,
+    network: String,
+    link: String,
+}
+
+/// Said where the read that began after a link was kept does not show
+/// its transfer: the first rows of the transfers given are listed, and
+/// it is not one of them.
+const KEPT_NOT_LISTED: &str = "Kept. It is not among the transfers listed here.";
+
+/// Its twin on the screen of what is on its way, where the read that
+/// began after a send does not show the transfer sent. The newest are
+/// listed first, so a transfer this device kept is there; one it could
+/// not keep is not (the plugin's receipt says so too). BY ITS NUMBER AND
+/// ITS NETWORK, as "Sent …" names them: a number counts the transfers
+/// to one network, and a row listed here may show the same number, of
+/// another network's transfer.
+fn sent_not_listed(seq: u64, network: &str) -> String {
+    format!("Number {seq} to {network} is not among the transfers listed here.")
+}
+
+/// Said under it, over the receipt's link: no row shows that link, and
+/// the transfer is received with nothing else.
+const ITS_LINK: &str = "Anyone can receive it on the other network with this link. Keep the link: the transfer is not received without it.";
+
+/// Said after "Sent …" where the transfer is not among those listed and
+/// another screen is the one shown (the form was left while the send was
+/// out): where the link is.
+const LINK_THERE: &str =
+    "It is not among the transfers listed here. Its link is shown under \"On its way\".";
+
+/// Said of a send whose receipt has no number: the plugin keeps no row
+/// of such a transfer, and the receipt has no link. Nothing is said of
+/// finishing it anywhere: no place lists it.
+const NO_NUMBER: &str = ". Its number could not be read: it is not listed on this device.";
+
+/// What is here for anybody, as the screen holds it: the wrapped tokens
+/// read so far, where they go on, and what is locked.
+#[derive(Default)]
+struct Held {
+    wrapped: Vec<api::WrappedToken>,
+    /// The cursor the next page of the wrapped tokens is asked after.
+    /// None: every one is shown.
+    more: Option<String>,
+    /// What became of the last press for more of the wrapped tokens.
+    press: Press,
+    locked: Vec<api::Locked>,
 }
 
 thread_local! {
@@ -102,7 +353,7 @@ fn with<R>(f: impl FnOnce(&mut Ui) -> R) -> R {
 /// the transfer there as the person's own account, or says what stands in
 /// the way). None: this client has no such request (the browser's
 /// terminal), or could not be asked.
-async fn carried(network: &str, seq: Option<u64>, link: &str) -> Option<String> {
+async fn carried(network: &str, seq: Option<u64>, link: &str) -> Option<(bool, String)> {
     let body = link
         .split(['?', '&'])
         .find_map(|part| part.strip_prefix("body="))
@@ -116,8 +367,7 @@ async fn carried(network: &str, seq: Option<u64>, link: &str) -> Option<String> 
     // (`Carried { arrived: bool, text: String }`, read as its two members.)
     psio::from_pssz::<(bool, String)>(&answer)
         .ok()
-        .map(|(_, text)| text)
-        .filter(|text| !text.is_empty())
+        .filter(|(_, text)| !text.is_empty())
 }
 
 /// The bridge's page on this network, as a person opens it: `network` is
@@ -158,29 +408,125 @@ fn plugin() -> api::api::Proxy<Remote> {
 const MENU_HINT: &str =
     "w arrived and waiting   s send   o sent   h other networks' tokens   Esc leave";
 const SEND_HINT: &str = "Tab the next field   Enter send   Esc back";
-const SENT_HINT: &str =
-    "↑↓ a transfer   t take back one that was not received   r read again   Esc back";
-const WAITING_HINT: &str = "Enter take or receive   l open a link   p address   v cancel   f forget   r read again   Esc back";
 const PROVIDER_HINT: &str =
     "type that network's address (example.org:8443)   Enter keep   Esc cancel";
 const LINK_HINT: &str = "paste the link the sender gave you   Enter open   Esc cancel";
-const HOLDINGS_HINT: &str = "↑↓ a token   b send it back   r read again   Esc back";
 
-fn hint_of(mode: &Mode) -> &'static str {
-    match mode {
-        Mode::Menu => MENU_HINT,
-        Mode::Send { .. } => SEND_HINT,
-        Mode::Sent(_) => SENT_HINT,
-        Mode::Waiting(_) => WAITING_HINT,
-        Mode::Link(_) => LINK_HINT,
-        Mode::Provider { .. } => PROVIDER_HINT,
-        Mode::Holdings(_) => HOLDINGS_HINT,
+/// The keys of the screen as it is now. A KEY IS NAMED ONLY WHERE IT
+/// DOES SOMETHING. `m`: while the screen's list goes on and no call for
+/// more of it is out. The keys of a row (Enter, `p`, `v`, `f`; `t`; `b`):
+/// while a row is marked; `p`, `v` and `f` are a transfer's, and are not
+/// named while a deposit is marked. WHERE NOTHING IS MARKED (its row was taken,
+/// received or forgotten, or went away; or the transfer just opened or
+/// sent is not shown) they do nothing, and the line names the arrows,
+/// which mark a row again; where the screen has no row, not those either.
+fn hint_of(ui: &Ui) -> String {
+    // (The list goes on, and a press of `m` would ask for more of it.)
+    let asks = |more: &Option<String>, press: &Press| more.is_some() && *press != Press::Out;
+    // (Each key with whether it is named now, in the line's order.)
+    let line = |keys: &[(bool, &str)]| {
+        let named: Vec<&str> = keys
+            .iter()
+            .filter(|(named, _)| *named)
+            .map(|(_, key)| *key)
+            .collect();
+        named.join("   ")
+    };
+    match &ui.mode {
+        Mode::Menu => MENU_HINT.to_string(),
+        Mode::Send { .. } => SEND_HINT.to_string(),
+        Mode::Sent(selected) => line(&[
+            (!ui.sent.is_empty(), "↑↓ a transfer"),
+            (
+                *selected < ui.sent.len(),
+                "t take back one that was not received",
+            ),
+            (asks(&ui.more_sent, &ui.press_sent), "m more"),
+            (true, "r read again   Esc back"),
+        ]),
+        Mode::Waiting(selected) => {
+            let rows = before_links(ui) + waiting_rows(ui).len();
+            let marked = *selected < rows;
+            // (The mark is on a transfer given, not on a deposit.)
+            let transfer = marked && *selected >= before_links(ui);
+            line(&[
+                (marked, "Enter take or receive"),
+                (!marked && rows > 0, "↑↓ a row"),
+                (asks(&ui.more_deposits, &ui.press_deposits), "m more"),
+                (true, "l open a link"),
+                (transfer, "p address   v cancel   f forget"),
+                (true, "r read again   Esc back"),
+            ])
+        }
+        Mode::Link { .. } => LINK_HINT.to_string(),
+        Mode::Provider { .. } => PROVIDER_HINT.to_string(),
+        Mode::Holdings(selected) => {
+            let rows = ui.holdings.wrapped.len();
+            line(&[
+                (rows > 0, "↑↓ a token"),
+                (*selected < rows, "b send it back"),
+                (asks(&ui.holdings.more, &ui.holdings.press), "m more"),
+                (true, "r read again   Esc back"),
+            ])
+        }
+    }
+}
+
+/// THE CLIENT'S LINE OF KEYS says the keys of the screen as it is now.
+/// It is sent when a screen is entered (`always`), and again whenever
+/// what it should say has changed without that: a list of the screen
+/// goes on, or no longer does, or a call for more of it goes out or
+/// comes back; or a row is marked, or none is any longer.
+fn show_hint(always: bool) {
+    let hint = with(|ui| {
+        let hint = hint_of(ui);
+        let changed = ui.hint != hint;
+        ui.hint.clone_from(&hint);
+        (always || changed).then_some(hint)
+    });
+    if let Some(hint) = hint {
+        term::client().hint(hint);
     }
 }
 
 fn enter(mode: Mode) {
-    term::client().hint(hint_of(&mode).to_string());
-    with(|ui| ui.mode = mode);
+    with(|ui| {
+        // (That the transfer just sent is not listed, and its link, are
+        // shown on the screen of what is on its way: leaving that screen
+        // ends them. Until it was shown they are kept.)
+        if matches!(ui.mode, Mode::Sent(_)) {
+            ui.not_listed = None;
+        }
+        ui.mode = mode;
+        ui.entered += 1;
+    });
+    show_hint(true);
+}
+
+/// The number of the screen, or the field, that is shown now. A handler
+/// that waited for a call compares it with the number it noted before
+/// the call: where it is another, the person left meanwhile, and the
+/// handler opens no screen and puts none back.
+fn entered() -> u64 {
+    with(|ui| ui.entered)
+}
+
+/// The calls of this form's Enter are answered: it takes Enter again.
+fn answered(form: u64) {
+    with(|ui| {
+        if ui.out == Some(form) {
+            ui.out = None;
+        }
+    });
+}
+
+/// The network a form's To names: what stands after the @, as the
+/// plugin reads an address (no spaces around it, in small letters).
+/// Empty: it names none.
+fn network_of(to: &str) -> String {
+    to.split_once('@')
+        .map(|(_, network)| network.trim().to_lowercase())
+        .unwrap_or_default()
 }
 
 fn new_form() -> Mode {
@@ -323,6 +669,129 @@ fn before_links(ui: &Ui) -> usize {
     ui.deposits.len()
 }
 
+/// The number of a screen's mark where NO ROW IS MARKED: the row it was
+/// on went away, or a link was just kept, or a transfer just sent, and
+/// its transfer is not shown (not yet, or not among those listed). No
+/// row has this number, so Enter and the other keys of a row do nothing;
+/// ↑ and ↓ mark a row again.
+const NO_ROW: usize = usize::MAX;
+
+/// WHAT A SCREEN'S MARK IS ON, by what the row is and not by its number:
+/// a read replaces the lists, and the mark has to stay with its row.
+enum Marked {
+    /// A deposit: its token, and its place among the deposits.
+    Deposit(u32, usize),
+    /// A transfer given: its chain and its number, and its place among
+    /// the transfers.
+    Transfer(String, u64, usize),
+    /// A wrapped token, on the tokens' screen, and its place there.
+    Wrapped(u32, usize),
+    /// A transfer sent, on the screen of what is on its way: the chain
+    /// it went to and its number, and its place there.
+    Sent(String, u64, usize),
+    /// No row of any of these screens.
+    Nothing,
+}
+
+fn marked(ui: &Ui) -> Marked {
+    match &ui.mode {
+        // (While a link or a network's address is typed, the mark is the
+        // one the screen goes back to.)
+        Mode::Waiting(selected)
+        | Mode::Link { back: selected, .. }
+        | Mode::Provider { back: selected, .. } => {
+            let given = selected
+                .checked_sub(ui.deposits.len())
+                .and_then(|place| waiting_rows(ui).get(place).map(|row| (*row, place)));
+            match (ui.deposits.get(*selected), given) {
+                (Some(deposit), _) => Marked::Deposit(deposit.token, *selected),
+                (None, Some((row, place))) => {
+                    Marked::Transfer(row.from_chain.clone(), row.seq, place)
+                }
+                (None, None) => Marked::Nothing,
+            }
+        }
+        Mode::Holdings(selected) => ui
+            .holdings
+            .wrapped
+            .get(*selected)
+            .map_or(Marked::Nothing, |token| {
+                Marked::Wrapped(token.token, *selected)
+            }),
+        Mode::Sent(selected) => ui.sent.get(*selected).map_or(Marked::Nothing, |row| {
+            Marked::Sent(row.to_chain.clone(), row.seq, *selected)
+        }),
+        _ => Marked::Nothing,
+    }
+}
+
+/// The number of the first screen's mark as it is now; while a network's
+/// address is typed, the one the screen goes back to. None: another
+/// screen is shown, or a link is being typed. A handler that waited for
+/// a call, and finds the person where they were ([`entered`]), reads it
+/// again with this: what it knew before the call may be another row's
+/// number now.
+fn marked_now() -> Option<usize> {
+    with(|ui| match &ui.mode {
+        Mode::Waiting(selected) | Mode::Provider { back: selected, .. } => Some(*selected),
+        _ => None,
+    })
+}
+
+/// Where a screen's mark is after a read.
+#[derive(Clone, Copy, PartialEq)]
+enum After {
+    /// On the same row: its number now.
+    Same(usize),
+    /// Its row went away: the number of the place it had on the screen.
+    Gone(usize),
+    /// It was on no row of these lists before.
+    NoRow,
+}
+
+/// WHERE THE MARK IS AFTER A READ, for what it was on before (`was`): on
+/// THE SAME ROW where that row is still shown. Where it is not (taken,
+/// received, forgotten, or gone by another's doing), NOTHING IS MARKED:
+/// the mark does not pass to the row that took its place, in its own list
+/// or in the other. A key pressed twice would else take, receive or
+/// forget the neighbour. The same holds for a row that is not gone at
+/// all, only no longer shown: one past a list's first page, which `m`
+/// brought, after a read that shows the first page again. The place the
+/// row had is given, as the number it has on the screen now.
+fn mark_after(ui: &Ui, was: Marked) -> After {
+    let kept = |same: Option<usize>, place: usize| match same {
+        Some(same) => After::Same(same),
+        None => After::Gone(place),
+    };
+    match was {
+        Marked::Deposit(token, place) => {
+            kept(ui.deposits.iter().position(|row| row.token == token), place)
+        }
+        // (The transfers given stand under the deposits.)
+        Marked::Transfer(chain, seq, place) => kept(
+            waiting_rows(ui)
+                .iter()
+                .position(|row| row.seq == seq && row.from_chain == chain)
+                .map(|same| before_links(ui) + same),
+            before_links(ui) + place,
+        ),
+        Marked::Wrapped(token, place) => kept(
+            ui.holdings
+                .wrapped
+                .iter()
+                .position(|row| row.token == token),
+            place,
+        ),
+        Marked::Sent(chain, seq, place) => kept(
+            ui.sent
+                .iter()
+                .position(|row| row.seq == seq && row.to_chain == chain),
+            place,
+        ),
+        Marked::Nothing => After::NoRow,
+    }
+}
+
 /// A link's three parts: the sending chain, the number, the body (which
 /// may be missing). `/receive?from=<chain>&n=<seq>&body=<body>`, with or
 /// without what comes before the `?`.
@@ -365,41 +834,80 @@ fn redraw() {
                 }
             };
             let warn = Style::new().fg(Color::Yellow);
+            // WHAT THE VIEW SAYS stands UNDER THE SCREEN'S HEADING, before
+            // its rows, as the line of a list that goes on does: the view
+            // does not scroll, and under a page of rows nobody would see
+            // it. Where nothing is said, it takes no line. (While a link
+            // or an address is typed the screen's heading is the field's.)
+            let colour = if ui.failed { Color::LightRed } else { Color::Green };
+            let said = |lines: &mut Vec<Line<'static>>| {
+                if !ui.message.is_empty() {
+                    note(lines, &ui.message, Style::new().fg(colour));
+                }
+            };
             match &ui.mode {
                 Mode::Menu => {
                     lines.push(Line::styled("Bridge", head));
                     note(&mut lines, "Send tokens to someone on another network.", dim);
+                    said(&mut lines);
                     lines.push(Line::from(""));
-                    let count = |n: usize, one: &str, many: &str| match (ui.loaded, n) {
-                        (false, _) | (_, 0) => String::new(),
-                        (_, 1) => format!("   1 {one}"),
-                        (_, n) => format!("   {n} {many}"),
+                    // (`more`: the list goes on. The rows shown are counted, and it says there are more; where no
+                    // row came it says that, never "0 or more".)
+                    let count = |n: usize, more: bool, one: &str, many: &str| match (ui.loaded, n, more) {
+                        (false, _, _) | (_, 0, false) => String::new(),
+                        (_, 0, true) => NONE_SO_FAR_COUNT.to_string(),
+                        (_, n, true) => format!("{n} or more {many}"),
+                        (_, 1, false) => format!("1 {one}"),
+                        (_, n, false) => format!("{n} {many}"),
                     };
-                    hits.push((lines.len(), "w".to_string()));
-                    let given = match (ui.loaded, ui.waiting.len()) {
-                        (false, _) | (_, 0) => String::new(),
-                        (_, n) => format!("   {n} you were given"),
+                    // (The transfers sent and given are the first of each list, as many as one read brings: where
+                    // more follow, their counts say "or more" too, and never a number that is only the page's size.)
+                    let given = match (ui.loaded, ui.waiting.len(), ui.more_waiting) {
+                        (false, _, _) | (_, 0, _) => String::new(),
+                        (_, n, true) => format!("{n} or more you were given"),
+                        (_, n, false) => format!("{n} you were given"),
                     };
-                    lines.push(Line::styled(format!("  w   Received, not yet in your balance{}{given}", count(ui.deposits.len(), "to take", "to take")), bold));
-                    hits.push((lines.len(), "s".to_string()));
-                    lines.push(Line::styled("  s   Send to another network", bold));
-                    hits.push((lines.len(), "o".to_string()));
-                    lines.push(Line::styled(format!("  o   On its way{}", count(ui.sent.len(), "transfer you sent", "transfers you sent")), bold));
-                    hits.push((lines.len(), "h".to_string()));
-                    lines.push(Line::styled(format!("  h   Tokens from other networks, and what is held here{}", count(ui.holdings.wrapped.len(), "token", "tokens")), bold));
+                    // A ROW OF THE MENU IS LAID OUT BY THE SCREEN'S WIDTH: its key and its name, then what is said
+                    // of its list. What does not fit after the name stands on a line of its own under it, and a
+                    // click there is the row's key too. Nothing is cut on a screen of 56 columns or more: a name is not
+                    // broken, and the longest, the fourth row's, makes a line of 55 characters.
+                    let mut row = |key: &str, name: &str, said: [String; 2]| {
+                        let mut line = format!("  {key}   {name}");
+                        for part in said.iter().filter(|part| !part.is_empty()) {
+                            if line.chars().count() + 3 + part.chars().count() < area.width as usize {
+                                line = format!("{line}   {part}");
+                            } else {
+                                hits.push((lines.len(), key.to_string()));
+                                lines.push(Line::styled(std::mem::replace(&mut line, format!("      {part}")), bold));
+                            }
+                        }
+                        hits.push((lines.len(), key.to_string()));
+                        lines.push(Line::styled(line, bold));
+                    };
+                    row("w", "Received, not yet in your balance", [count(ui.deposits.len(), ui.more_deposits.is_some(), "to take", "to take"), given]);
+                    row("s", "Send to another network", Default::default());
+                    row("o", "On its way", [count(ui.sent.len(), ui.more_sent.is_some(), "transfer you sent", "transfers you sent"), String::new()]);
+                    row("h", "Tokens from other networks, and what is held here", [count(ui.holdings.wrapped.len(), ui.holdings.more.is_some(), "token", "tokens"), String::new()]);
                     if ui.loaded && !ui.signed_in {
                         lines.push(Line::from(""));
                         lines.push(Line::styled("  Sign in to send, and to receive what waits for you.", dim));
                     }
                 }
-                Mode::Send { fields, focus, .. } => {
+                Mode::Send { fields, focus, seen } => {
                     lines.push(Line::styled("Send to another network", head));
+                    said(&mut lines);
                     lines.push(Line::from(""));
                     let first = lines.len();
                     for (i, label) in LABELS.iter().enumerate() {
                         lines.push(Line::from(format!("  {label:<28}{}", fields[i])));
                     }
                     cursor = Some((30 + fields[*focus].chars().count() as u16, (first + *focus) as u16));
+                    // WHERE ENTER SENDS WITHOUT ANOTHER LOOK, THE FORM SAYS TO WHAT: the network that was shown, while
+                    // To names it. The view's line named it first, and gives way to whatever is said next (a refusal
+                    // of the send, a read that failed); Enter stays armed meanwhile, and this line stays with it.
+                    if let Some(seen) = seen.as_ref().filter(|seen| seen.provider == network_of(&fields[TO])) {
+                        note(&mut lines, &format!("Enter sends to the network shown to you: {}.", chain_words(Some(seen), &seen.chain)), Style::new());
+                    }
                     lines.push(Line::from(""));
                     for text in [
                         "Token: its name or its number. To: name@network, as in bob@closed.localhost.",
@@ -412,15 +920,45 @@ fn redraw() {
                 }
                 Mode::Sent(selected) => {
                     lines.push(Line::styled("On its way", head));
-                    if ui.sent.is_empty() {
+                    said(&mut lines);
+                    // (And that the transfer just sent is not among those listed: with ITS LINK, which the receipt
+                    // had and no row is there to show.)
+                    if let Some(not) = &ui.not_listed {
+                        note(&mut lines, &sent_not_listed(not.seq, &not.network), Style::new().fg(Color::Green));
+                        if !not.link.is_empty() {
+                            note(&mut lines, ITS_LINK, Style::new().fg(Color::Green));
+                            let letters: Vec<char> = not.link.chars().collect();
+                            for part in letters.chunks((area.width as usize).max(1)) {
+                                lines.push(Line::from(part.iter().collect::<String>()));
+                            }
+                            lines.push(Line::from(""));
+                        }
+                    }
+                    // (Where older ones follow: the line of a list that goes on, as on the first screen.)
+                    if ui.more_sent.is_some() {
+                        goes_on_line(&mut lines, &mut hits, ui.sent.len(), &ui.press_sent, true, width);
+                    } else if ui.sent.is_empty() {
                         lines.push(Line::styled(if ui.loaded { "  Nothing you sent from this device is on its way." } else { "  …" }, dim));
                     }
                     for (i, row) in ui.sent.iter().enumerate() {
+                        let what = format!("{} {} {} to {}   number {}", mark(i == *selected), row.amount, row.token_name, row.receiver, row.seq);
+                        // A NUMBER IS SHOWN WITH ITS NETWORK: it counts the transfers to one network, so two rows may show
+                        // the same number. On the row, by the address this device reaches that network at (what the person
+                        // typed after the @ to send there): "number 3 to example.org". Where it knows none, or the row
+                        // would be wider than the screen, on a line under the row, as the other lists name theirs.
+                        let address = ui.chains.iter().find(|seen| seen.chain == row.to_chain).map(|seen| seen.provider.as_str()).filter(|address| !address.is_empty());
+                        let whole = address.map(|address| format!("{what} to {address}")).filter(|whole| whole.chars().count() <= area.width as usize);
                         hits.push((lines.len(), format!("row:{i}")));
-                        lines.push(Line::styled(
-                            format!("{} {} {} to {}   number {}", mark(i == *selected), row.amount, row.token_name, row.receiver, row.seq),
-                            row_style(i == *selected),
-                        ));
+                        match whole {
+                            Some(whole) => lines.push(Line::styled(whole, row_style(i == *selected))),
+                            None => {
+                                lines.push(Line::styled(what, row_style(i == *selected)));
+                                for line in wrapped(&format!("To: {}", chain_of_ui(ui, &row.to_chain)), width.saturating_sub(2)) {
+                                    hits.push((lines.len(), format!("row:{i}")));
+                                    lines.push(Line::styled(format!("    {line}"), dim));
+                                }
+                            }
+                        }
                     }
                     if let Some(row) = ui.sent.get(*selected) {
                         lines.push(Line::from(""));
@@ -456,14 +994,42 @@ fn redraw() {
                         }
                     }
                 }
-                Mode::Waiting(_) | Mode::Link(_) | Mode::Provider { .. } => {
+                Mode::Waiting(_) | Mode::Link { .. } | Mode::Provider { .. } => {
                     let selected = match &ui.mode {
                         Mode::Waiting(selected) => Some(*selected),
                         _ => None,
                     };
-                    // FIRST what arrived: it is here, and one press takes it.
+                    // THE FIELD THAT IS TYPED INTO STANDS FIRST ON ITS SCREEN, under its own heading, and what the view
+                    // says stands under that heading while it is open. The view does not scroll, and the lists take
+                    // more lines than a screen has: under them the field was typed into below the screen, unseen.
+                    if let Mode::Link { text, .. } = &ui.mode {
+                        lines.push(Line::styled("Open a transfer by its link", head));
+                        said(&mut lines);
+                        lines.push(Line::from(format!("  Link   {text}")));
+                        cursor = Some((9 + text.chars().count() as u16, (lines.len() - 1) as u16));
+                        lines.push(Line::from(""));
+                    }
+                    if let Mode::Provider { chain, root, .. } = &ui.mode {
+                        lines.push(Line::styled("Where that network is", head));
+                        said(&mut lines);
+                        note(&mut lines, &format!("Chain: {}", chain_of_ui(ui, chain)), dim);
+                        note(&mut lines, "Where each other network is found. It is filled in when you send to one by its address; p changes it.", dim);
+                        lines.push(Line::from(format!("  Root host   {root}")));
+                        cursor = Some((14 + root.chars().count() as u16, (lines.len() - 1) as u16));
+                        lines.push(Line::from(""));
+                    }
+                    // THEN what arrived: it is here, and one press takes it.
                     lines.push(Line::styled("Received, not yet in your balance", head));
-                    if ui.deposits.is_empty() {
+                    if selected.is_some() {
+                        said(&mut lines);
+                    }
+                    // WHERE THE LIST GOES ON it says so, and names the key that brings the next rows: UNDER THE HEADING,
+                    // BEFORE THE ROWS (the view does not scroll: under a page of rows nobody would see it), and so in
+                    // the place of "Nothing." where no row came (never "Nothing." while more may follow). The same
+                    // line says what became of the last press for more.
+                    if ui.more_deposits.is_some() {
+                        goes_on_line(&mut lines, &mut hits, ui.deposits.len(), &ui.press_deposits, selected.is_some(), width);
+                    } else if ui.deposits.is_empty() {
                         lines.push(Line::styled(if ui.loaded { "  Nothing." } else { "  …" }, dim));
                     }
                     for (i, deposit) in ui.deposits.iter().enumerate() {
@@ -495,24 +1061,14 @@ fn redraw() {
                         }
                     }
                     note(&mut lines, "Enter receives one, in two steps: it is received here, then taken into your balance.", dim);
-                    if let Mode::Link(text) = &ui.mode {
-                        lines.push(Line::from(""));
-                        lines.push(Line::styled("Open a transfer by its link", head));
-                        lines.push(Line::from(format!("  Link   {text}")));
-                        cursor = Some((9 + text.chars().count() as u16, (lines.len() - 1) as u16));
-                    }
-                    if let Mode::Provider { chain, root, .. } = &ui.mode {
-                        lines.push(Line::from(""));
-                        lines.push(Line::styled("Where that network is", head));
-                        note(&mut lines, &format!("Chain: {}", chain_of_ui(ui, chain)), dim);
-                        note(&mut lines, "Where each other network is found. It is filled in when you send to one by its address; p changes it.", dim);
-                        lines.push(Line::from(format!("  Root host   {root}")));
-                        cursor = Some((14 + root.chars().count() as u16, (lines.len() - 1) as u16));
-                    }
                 }
                 Mode::Holdings(selected) => {
                     lines.push(Line::styled("Tokens from other networks", head));
-                    if ui.holdings.wrapped.is_empty() {
+                    said(&mut lines);
+                    // (Where the list goes on: as on the first screen.)
+                    if ui.holdings.more.is_some() {
+                        goes_on_line(&mut lines, &mut hits, ui.holdings.wrapped.len(), &ui.holdings.press, true, width);
+                    } else if ui.holdings.wrapped.is_empty() {
                         lines.push(Line::styled(if ui.loaded { "  None: no token of another network has arrived here." } else { "  …" }, dim));
                     }
                     for (i, token) in ui.holdings.wrapped.iter().enumerate() {
@@ -538,11 +1094,6 @@ fn redraw() {
                     }
                 }
             }
-            lines.push(Line::from(""));
-            let colour = if ui.failed { Color::LightRed } else { Color::Green };
-            for line in wrapped(&ui.message, (area.width as usize).saturating_sub(4)) {
-                lines.push(Line::styled(format!("  {line}"), Style::new().fg(colour)));
-            }
             for (line, key) in hits {
                 if (line as u16) < area.height {
                     term::hit(Rect::new(area.x, area.y + line as u16, area.width, 1), key);
@@ -557,6 +1108,7 @@ fn redraw() {
         });
         ui.screen = Some(screen);
     });
+    show_hint(false);
 }
 
 fn say(result: Result<String>) {
@@ -583,12 +1135,22 @@ async fn load() -> Result<()> {
     let watcher = READ.with(Watcher::clone);
     watcher
         .run(|| async {
+            // (This read begins after a link was kept, or a transfer
+            // sent, if one is wanted: it is the one that ends the want.)
+            with(|ui| {
+                if let Some(wanted) = &mut ui.wanted {
+                    wanted.asked = true;
+                }
+                if let Some(wanted) = &mut ui.wanted_sent {
+                    wanted.asked = true;
+                }
+            });
             // What is here for anybody; then the signed-in account's own.
-            let holdings = plugin().holdings().await?;
+            let holdings = plugin().holdings(Page::first(LISTED)).await?;
             let own = async {
                 let sent = plugin().sent(Page::first(PAGE)).await?;
                 let waiting = plugin().waiting(Page::first(PAGE)).await?;
-                let deposits = plugin().deposits().await?;
+                let deposits = plugin().deposits(Page::first(LISTED)).await?;
                 let chains = plugin().chains().await?;
                 Ok::<_, pcp::Error>((sent, waiting, deposits, chains))
             };
@@ -597,32 +1159,179 @@ async fn load() -> Result<()> {
                 Err(error) if error.kind() == kind::NOT_SIGNED_IN => None,
                 Err(error) => return Err(error),
             };
+            // (Whether each list goes on is kept with its rows.)
+            let more_wrapped = next_of(&holdings.wrapped.page_info);
+            let more_deposits = own
+                .as_ref()
+                .and_then(|(_, _, deposits, _)| next_of(&deposits.page_info));
+            let more_sent = own
+                .as_ref()
+                .and_then(|(sent, _, _, _)| next_of(&sent.page_info));
             with(|ui| {
+                // (What the mark is on, before the lists are replaced.)
+                let was = marked(ui);
+                let wanted = ui.wanted.take();
                 ui.loaded = true;
-                ui.holdings = holdings;
+                ui.reads += 1;
+                // (Each list from its start: nothing is said of a press for more of the list as it was.)
+                ui.holdings = Held {
+                    wrapped: holdings.wrapped.edges.into_iter().map(|e| e.node).collect(),
+                    more: more_wrapped,
+                    press: Press::Rest,
+                    locked: holdings.locked,
+                };
+                ui.more_deposits = more_deposits;
+                ui.press_deposits = Press::Rest;
+                ui.more_sent = more_sent;
+                ui.press_sent = Press::Rest;
                 ui.signed_in = own.is_some();
+                // (Whether more transfers given follow the first of them.)
+                ui.more_waiting = own
+                    .as_ref()
+                    .is_some_and(|own| own.1.page_info.has_next_page);
                 let (sent, waiting, deposits, chains) = own
-                    .map(|(s, w, d, c)| (s.edges, w.edges, d, c))
+                    .map(|(s, w, d, c)| (s.edges, w.edges, d.edges, c))
                     .unwrap_or((Vec::new(), Vec::new(), Vec::new(), Vec::new()));
                 ui.chains = chains;
                 ui.sent = sent.into_iter().map(|e| e.node).collect();
                 ui.waiting = waiting.into_iter().map(|e| e.node).collect();
-                ui.deposits = deposits;
+                ui.deposits = deposits.into_iter().map(|e| e.node).collect();
                 if ui.signed_in {
                     ui.shown = None;
                 }
-                let rows = ui.waiting.len() + ui.shown.iter().count() + before_links(ui);
+                // THE MARK STAYS WITH ITS ROW, by what the row is
+                // (`mark_after`). A read shows the first page of each
+                // list again, and a take, a receive or a forget takes a
+                // row away (a cancel does not: the row stays, as
+                // cancelled): held to its number, the mark would stand
+                // on another row, and Enter would act on that one.
+                // WHERE ITS ROW IS GONE NOTHING IS MARKED, and the place
+                // is kept for ↑ and ↓. Where it was on no row, it is held
+                // within the rows as before (and where nothing is marked,
+                // nothing is). So a screen opened with no row, before the
+                // first read is in or with nothing on it, has its first
+                // row marked when rows come, as a screen opened on rows.
+                let after = mark_after(ui, was);
+                let rows = match &ui.mode {
+                    Mode::Sent(_) => ui.sent.len(),
+                    Mode::Holdings(_) => ui.holdings.wrapped.len(),
+                    _ => waiting_rows(ui).len() + before_links(ui),
+                };
+                let within = |selected: usize| selected.min(rows.saturating_sub(1));
                 match &mut ui.mode {
-                    Mode::Sent(selected) => {
-                        *selected = (*selected).min(ui.sent.len().saturating_sub(1))
-                    }
-                    Mode::Waiting(selected) => *selected = (*selected).min(rows.saturating_sub(1)),
-                    Mode::Holdings(selected) => {
-                        *selected = (*selected).min(ui.holdings.wrapped.len().saturating_sub(1))
-                    }
+                    Mode::Sent(selected)
+                    | Mode::Waiting(selected)
+                    | Mode::Link { back: selected, .. }
+                    | Mode::Provider { back: selected, .. }
+                    | Mode::Holdings(selected) => match after {
+                        After::Same(same) => *selected = same,
+                        After::Gone(place) => {
+                            *selected = NO_ROW;
+                            ui.gone = Some(place);
+                        }
+                        After::NoRow if *selected == NO_ROW => {}
+                        After::NoRow => *selected = within(*selected),
+                    },
                     _ => {}
                 }
+                // A TRANSFER JUST OPENED BY ITS LINK IS MARKED BY WHAT IT
+                // IS, by the read that shows it. Only while nothing is
+                // marked: a row the person marked meanwhile keeps the
+                // mark, and Enter acts on that row.
+                // THE WANT ENDS WITH THE FIRST READ THAT BEGAN AFTER THE
+                // LINK WAS KEPT. Where that read does not show the
+                // transfer (it is not among those listed), nothing is
+                // marked and the view says so: a later read that happens
+                // to show it marks nothing, whatever the person is doing
+                // by then. A read that was out when the link was kept,
+                // and does not show it, leaves it wanted.
+                // (No row was marked before this read either: a mark
+                // this read found gone is not "nothing marked".)
+                let unmarked = after == After::NoRow;
+                let nothing = unmarked && matches!(ui.mode, Mode::Waiting(NO_ROW));
+                if let Some(wanted) = wanted {
+                    let shown = ui
+                        .waiting
+                        .iter()
+                        .position(|row| row.seq == wanted.seq && row.from_chain == wanted.chain);
+                    // (The first screen, also with one of its fields open.)
+                    let listed = matches!(
+                        ui.mode,
+                        Mode::Waiting(_) | Mode::Link { .. } | Mode::Provider { .. }
+                    );
+                    match shown {
+                        Some(place) if nothing => ui.mode = Mode::Waiting(before_links(ui) + place),
+                        Some(_) => {}
+                        None if wanted.asked && listed => {
+                            ui.message = KEPT_NOT_LISTED.to_string();
+                            ui.failed = false;
+                        }
+                        None if wanted.asked => {}
+                        None => ui.wanted = Some(wanted),
+                    }
+                }
+                // A TRANSFER JUST SENT IS MARKED THE SAME WAY on the
+                // screen of what is on its way: by what names it, by the
+                // read that shows it, only while nothing is marked there;
+                // and it is wanted until the first read that began after
+                // the send is in. Where that read does not show it, that
+                // screen says so, as the first screen does of a link.
+                if let Some(wanted) = ui.wanted_sent.take() {
+                    let shown = ui
+                        .sent
+                        .iter()
+                        .position(|row| row.seq == wanted.seq && row.to_chain == wanted.chain);
+                    // WHAT THE VIEW SAID AFTER THE SEND, if that line
+                    // still stands, is said on by the read that tells:
+                    // WHERE THE TRANSFER IS FINISHED (on the bridge's
+                    // page, which lists what this device kept, as this
+                    // view does) only by a read that lists it; and where
+                    // the first read that began after the send does not
+                    // list it, and another screen is shown, where its
+                    // link is.
+                    let stands = |ui: &Ui, said: &str| !ui.failed && ui.message == said;
+                    match (&wanted.said, shown) {
+                        (Some((said, Some(then))), Some(_)) if stands(ui, said) => {
+                            ui.message = then.clone()
+                        }
+                        (Some((said, _)), None)
+                            if wanted.asked
+                                && !wanted.link.is_empty()
+                                && !matches!(ui.mode, Mode::Sent(_))
+                                && stands(ui, said) =>
+                        {
+                            ui.message = format!("{said} {LINK_THERE}")
+                        }
+                        _ => {}
+                    }
+                    match shown {
+                        Some(place) if unmarked && matches!(ui.mode, Mode::Sent(NO_ROW)) => {
+                            // (Only on the screen that was opened for
+                            // it: not one the person opened since.)
+                            if wanted.mark {
+                                ui.mode = Mode::Sent(place)
+                            }
+                        }
+                        Some(_) => {}
+                        None if !wanted.asked => ui.wanted_sent = Some(wanted),
+                        // (Said on that screen, with the transfer's
+                        // link, until that screen is left.)
+                        None => {
+                            ui.not_listed = Some(NotListed {
+                                chain: wanted.chain,
+                                seq: wanted.seq,
+                                network: wanted.network,
+                                link: wanted.link,
+                            })
+                        }
+                    }
+                }
             });
+            // DRAWN AT THE END OF EACH READ, not only when the last of
+            // them is in: where another read follows this one (the
+            // plugin's word came while it was out), the keys act on these
+            // lists already, and the screen has to show the same.
+            redraw();
             Ok(())
         })
         .await
@@ -633,6 +1342,130 @@ async fn reload() {
         say(Err(error));
     }
     redraw();
+}
+
+/// A list the view reads by pages, and `m` brings more of.
+#[derive(Clone, Copy)]
+enum List {
+    /// What is received and not yet in the balance.
+    Deposits,
+    /// The tokens from other networks.
+    Wrapped,
+    /// The transfers sent, the newest first: more of them are older.
+    Sent,
+}
+
+/// The next page of one of these lists, as it came.
+enum Came {
+    Deposits(pcp::Connection<api::Deposit>),
+    Wrapped(pcp::Connection<api::WrappedToken>),
+    Sent(pcp::Connection<api::Progress>),
+}
+
+/// THE NEXT ROWS of a list, when the person asks for more (`m`): one
+/// call, for the page after the last one read, and its rows go under
+/// those shown. ONE CALL AT A TIME for a list: while one is out the
+/// list's line says so, and a press asks nothing. What became of the
+/// press is said on that line (`Press`): that it brought no row where
+/// more still follow, or why it failed; the rows stay as they were, and
+/// the key works again. Where the list has ended, nothing is asked.
+async fn more(list: List) {
+    let asked = with(|ui| {
+        let reads = ui.reads;
+        let (more, press) = match list {
+            List::Deposits => (&ui.more_deposits, &mut ui.press_deposits),
+            List::Wrapped => (&ui.holdings.more, &mut ui.holdings.press),
+            List::Sent => (&ui.more_sent, &mut ui.press_sent),
+        };
+        if *press == Press::Out {
+            return None;
+        }
+        let after = more.clone()?;
+        *press = Press::Out;
+        Some((after, reads))
+    });
+    let Some((after, reads)) = asked else {
+        return;
+    };
+    // (The list's line says the call is out while it is.)
+    redraw();
+    let page = Page::after(LISTED, after.as_str());
+    let came = match list {
+        List::Deposits => plugin().deposits(page).await.map(Came::Deposits),
+        // (What is locked came with the first page.)
+        List::Wrapped => plugin()
+            .holdings(page)
+            .await
+            .map(|here| Came::Wrapped(here.wrapped)),
+        // (The transfers before these, a screen's worth as the first.)
+        List::Sent => plugin()
+            .sent(Page::after(PAGE, after.as_str()))
+            .await
+            .map(Came::Sent),
+    };
+    with(|ui| {
+        // AN ANSWER THAT COMES BACK AFTER EVERYTHING WAS READ AGAIN belongs
+        // to the list as it was: it is dropped, rows and failure alike,
+        // and the list's line stays what the read (or a press after it)
+        // made it.
+        if ui.reads != reads {
+            return;
+        }
+        // (A press that brought no row, where more still follow, says so.)
+        let brought = |added: usize, goes_on: bool| match added == 0 && goes_on {
+            true => Press::NoRow,
+            false => Press::Rest,
+        };
+        match came {
+            Ok(Came::Deposits(next)) => {
+                let before = ui.deposits.len();
+                ui.more_deposits = next_of(&next.page_info);
+                ui.deposits.extend(next.edges.into_iter().map(|e| e.node));
+                // (The transfers given are listed under the deposits:
+                // one of them that is marked stays marked, also while a
+                // link or a network's address is typed and the mark is
+                // the one the screen goes back to. Where no row is
+                // marked, none is.)
+                let added = ui.deposits.len() - before;
+                let given = waiting_rows(ui).len();
+                if let Mode::Waiting(selected)
+                | Mode::Link { back: selected, .. }
+                | Mode::Provider { back: selected, .. } = &mut ui.mode
+                {
+                    if selected
+                        .checked_sub(before)
+                        .is_some_and(|place| place < given)
+                    {
+                        *selected += added;
+                    }
+                }
+                ui.press_deposits = brought(added, ui.more_deposits.is_some());
+            }
+            Ok(Came::Wrapped(next)) => {
+                let added = next.edges.len();
+                ui.holdings.more = next_of(&next.page_info);
+                ui.holdings
+                    .wrapped
+                    .extend(next.edges.into_iter().map(|e| e.node));
+                ui.holdings.press = brought(added, ui.holdings.more.is_some());
+            }
+            // (Older ones, under those shown: no row changes its place.)
+            Ok(Came::Sent(next)) => {
+                let added = next.edges.len();
+                ui.more_sent = next_of(&next.page_info);
+                ui.sent.extend(next.edges.into_iter().map(|e| e.node));
+                ui.press_sent = brought(added, ui.more_sent.is_some());
+            }
+            Err(error) => {
+                let failed = Press::Failed(error.text().to_string());
+                match list {
+                    List::Deposits => ui.press_deposits = failed,
+                    List::Wrapped => ui.holdings.press = failed,
+                    List::Sent => ui.press_sent = failed,
+                }
+            }
+        }
+    });
 }
 
 /// A key typed into a line of text. False: it was not one for the text.
@@ -650,10 +1483,18 @@ fn typed(text: &mut String, key: &Key) -> bool {
     }
 }
 
-/// A row chosen with the keys or by a click.
-fn moved(code: &str, selected: usize, rows: usize) -> Option<usize> {
+/// A row chosen with the keys or by a click. Where no row is marked
+/// (`selected` is no row's number) because its row went away, and the
+/// place it had is known (`gone`), ↓ marks the row that is at that place
+/// now and ↑ the one before it. Where no place is known, ↑ marks the
+/// screen's last row and ↓ its first.
+fn moved(code: &str, selected: usize, rows: usize, gone: Option<usize>) -> Option<usize> {
     let last = rows.saturating_sub(1);
     match code {
+        "Up" | "k" if selected >= rows => {
+            Some(gone.map_or(last, |place| place.saturating_sub(1).min(last)))
+        }
+        "Down" | "j" if selected >= rows => Some(gone.map_or(0, |place| place.min(last))),
         "Up" | "k" => Some(selected.saturating_sub(1)),
         "Down" | "j" => Some((selected + 1).min(last)),
         row if row.starts_with("row:") => row[4..].parse::<usize>().ok().map(|row| row.min(last)),
@@ -688,10 +1529,14 @@ impl ViewHandler for View {
         });
         redraw();
         if first {
-            term::client().hint(MENU_HINT.to_string());
+            // (The first drawing told the client the menu's keys.)
+            let menu = entered();
             reload().await;
-            // What arrived for the signed-in account is what they came for.
-            if with(|ui| ui.signed_in && before_links(ui) > 0) {
+            // What arrived for the signed-in account is what they came
+            // for. (Where they left the menu while this read was out, the
+            // screen they chose stays, and so does the menu they came
+            // back to: keys typed there are not keys of this one.)
+            if with(|ui| ui.signed_in && before_links(ui) > 0 && ui.entered == menu) {
                 enter(Mode::Waiting(0));
                 redraw();
             }
@@ -756,10 +1601,17 @@ impl ViewHandler for View {
                         )));
                         return Ok(());
                     };
-                    let network = fields[TO]
-                        .split_once('@')
-                        .map(|(_, network)| network.trim().to_lowercase())
-                        .unwrap_or_default();
+                    let network = network_of(&fields[TO]);
+                    // (The form this Enter was pressed on: the answers
+                    // below look whether it is still the one shown.)
+                    let form = entered();
+                    // ONE ENTER OF A FORM AT A TIME. While a call of this
+                    // form is out, Enter on it does nothing: a key
+                    // pressed twice sends once, and looks at a network
+                    // once. (Another form, opened since, is another.)
+                    if with(|ui| ui.out.replace(form) == Some(form)) {
+                        return Ok(());
+                    }
                     // A NETWORK JUST SHOWN to the person, and Enter again: it is kept, and sent to.
                     if let Some(seen) = seen.as_ref().filter(|seen| seen.provider == network) {
                         if let Err(error) = plugin()
@@ -767,6 +1619,7 @@ impl ViewHandler for View {
                             .await
                         {
                             say(Err(error));
+                            answered(form);
                             return Ok(());
                         }
                     }
@@ -782,55 +1635,180 @@ impl ViewHandler for View {
                         .await;
                     match sent {
                         Ok(receipt) => {
-                            // It is on its way: shown there, selected.
-                            reload().await;
-                            let at = with(|ui| {
-                                ui.sent
-                                    .iter()
-                                    .rposition(|row| Some(row.seq) == receipt.seq)
-                                    .unwrap_or(0)
+                            // IT IS ON ITS WAY: its screen opens, and THE
+                            // TRANSFER SENT IS MARKED THERE BY WHAT NAMES
+                            // IT, by the read that shows it (`load`): not
+                            // by a number read off the lists held here.
+                            // The plugin says that something changed
+                            // before it answers, so a read is out now and
+                            // the one asked for here follows it: these
+                            // lists are older than the send. And a read
+                            // lists what this device kept, the newest
+                            // first: a transfer it could not keep is
+                            // not there. UNTIL A READ SHOWS IT
+                            // NOTHING IS MARKED: never the first row,
+                            // whose details and link would stand under
+                            // "Sent …" as if they were this transfer's.
+                            // (Where the form was left while the call
+                            // was out, no screen opens, also not over
+                            // another form opened since: it is said.)
+                            // (Without a number the receipt names no
+                            // transfer: none is wanted, none is marked.)
+                            // (No row went away: no place is known
+                            // for ↑ and ↓.)
+                            // (Where the form was left, the transfer
+                            // is wanted all the same, to be told of,
+                            // not to be marked: its link is shown with
+                            // no row only where a read says that none
+                            // lists it. Another transfer wanted by then
+                            // stays the one wanted.)
+                            let here = entered() == form;
+                            with(|ui| {
+                                if here || ui.wanted_sent.is_none() {
+                                    ui.wanted_sent = receipt.seq.map(|seq| WantedSent {
+                                        chain: receipt.to_chain.clone(),
+                                        seq,
+                                        network: network.clone(),
+                                        asked: false,
+                                        mark: here,
+                                        link: receipt.link.clone(),
+                                        said: None,
+                                    });
+                                }
                             });
-                            enter(Mode::Sent(at));
+                            if here {
+                                with(|ui| ui.gone = None);
+                                enter(Mode::Sent(NO_ROW));
+                            }
+                            reload().await;
+                            // WITH ITS NUMBER, which its row has too:
+                            // where the row is not the one marked, or
+                            // not among those listed, the number tells
+                            // the person which transfer this was.
                             let sent_words = format!(
-                                "Sent {} {} to {}.",
+                                "Sent {} {} to {}{}",
                                 fields[AMOUNT].trim(),
                                 // (The token that was sent, by its own label: never the text typed for it.)
                                 receipt.token_name,
-                                fields[TO].trim()
+                                fields[TO].trim(),
+                                match receipt.seq {
+                                    Some(seq) => format!(", as number {seq}."),
+                                    None => NO_NUMBER.to_string(),
+                                }
                             );
+                            // (Without a number there is nothing to
+                            // finish it by, and no place lists it.)
+                            let Some(seq) = receipt.seq else {
+                                say(Ok(sent_words));
+                                answered(form);
+                                return Ok(());
+                            };
+                            let named = |chain: &str, number: u64| {
+                                number == seq && chain == receipt.to_chain
+                            };
                             say(Ok(format!("{sent_words} Finishing it on {network}…")));
                             // THE CLIENT FINISHES IT ON THE OTHER NETWORK, where it can (the terminal client, as the
-                            // person's account there): what it says is shown. A client that cannot (the browser's
-                            // terminal: one network a page) is told where it is finished: on the bridge's page.
-                            let then = match carried(&network, receipt.seq, &receipt.link).await {
-                                Some(said) => said,
-                                None => format!(
-                                    "It is on its way. Finish it on the bridge's page: {}",
-                                    page_of(
-                                        &term::ask_client()
-                                            .identity()
-                                            .await
-                                            .map(|who| who.network)
-                                            .unwrap_or_default(),
-                                        ""
-                                    )
+                            // person's account there): what it says is shown. Where it says that the transfer ARRIVED,
+                            // nothing is received with the link any more, and the view shows it with no row no longer.
+                            // A client that cannot (the browser's terminal: one network a page) is told where it is
+                            // finished, on the bridge's page: ONLY OF A TRANSFER THAT IS LISTED. That page lists what
+                            // this device kept, as this view does: a transfer the device could not keep is not there.
+                            let (line, then) = match carried(&network, Some(seq), &receipt.link).await {
+                                Some((arrived, said)) => {
+                                    if arrived {
+                                        with(|ui| {
+                                            if let Some(wanted) = ui.wanted_sent.as_mut().filter(|wanted| named(&wanted.chain, wanted.seq)) {
+                                                wanted.link.clear();
+                                            }
+                                            if let Some(not) = ui.not_listed.as_mut().filter(|not| named(&not.chain, not.seq)) {
+                                                not.link.clear();
+                                            }
+                                        });
+                                    }
+                                    (format!("{sent_words} {said}"), None)
+                                }
+                                None => (
+                                    sent_words.clone(),
+                                    Some(format!(
+                                        "{sent_words} It is on its way. Finish it on the bridge's page: {}",
+                                        page_of(
+                                            &term::ask_client()
+                                                .identity()
+                                                .await
+                                                .map(|who| who.network)
+                                                .unwrap_or_default(),
+                                            ""
+                                        )
+                                    )),
                                 ),
                             };
-                            say(Ok(format!("{sent_words} {then}")));
+                            let line = with(|ui| {
+                                let listed =
+                                    ui.sent.iter().any(|row| named(&row.to_chain, row.seq));
+                                match (&mut ui.wanted_sent, &ui.not_listed, then) {
+                                    // (Listed: where it is finished is
+                                    // said now.)
+                                    (_, _, Some(then)) if listed => then,
+                                    // (The read that began after the send
+                                    // is not in: it says the rest.)
+                                    (Some(wanted), _, then) if named(&wanted.chain, wanted.seq) => {
+                                        wanted.said = Some((line.clone(), then));
+                                        line
+                                    }
+                                    // (That read is in, and does not list
+                                    // it: where its screen is not the one
+                                    // shown, where its link is.)
+                                    (_, Some(not), _)
+                                        if named(&not.chain, not.seq)
+                                            && !not.link.is_empty()
+                                            && !matches!(ui.mode, Mode::Sent(_)) =>
+                                    {
+                                        format!("{line} {LINK_THERE}")
+                                    }
+                                    _ => line,
+                                }
+                            });
+                            say(Ok(line));
                         }
                         // NOT SENT TO BEFORE: the network is shown first (its address, and the name it has confirmed
                         // here); nothing is sent until the person presses Enter again.
                         Err(error) if error.text().starts_with(&format!("{}: ", api::NOT_MET)) => {
                             match plugin().meet(network.clone()).await {
+                                // (Where the form was left while the
+                                // calls were out, it is not put back,
+                                // also not over another form opened
+                                // since, and Enter is not asked for. It
+                                // is said, in words of THIS press only:
+                                // what another form sent meanwhile, or
+                                // showed, they say nothing of.)
+                                Ok(_) if entered() != form => say(Ok(format!(
+                                    "Not sent: you left the form before {network} was shown to you."
+                                ))),
+                                // WHAT WAS TYPED WHILE THE NETWORK WAS
+                                // LOOKED AT IS KEPT. The form is the one
+                                // shown now (the arm above): nothing it
+                                // held at Enter is put back over it, not
+                                // an amount corrected since. It is only
+                                // told which network was shown, and that
+                                // only where its To still names that
+                                // network. Where the address was changed
+                                // meanwhile, Enter is not asked for: the
+                                // next one looks at the network that
+                                // stands there now.
                                 Ok(shown) => {
-                                    say(Ok(format!("You have not sent to {network} before. {}. Check the name, then press Enter again to send.", chain_words(Some(&shown), &shown.chain))));
-                                    with(|ui| {
-                                        ui.mode = Mode::Send {
-                                            fields,
-                                            focus,
-                                            seen: Some(shown),
+                                    let named = with(|ui| match &mut ui.mode {
+                                        Mode::Send { fields, seen, .. }
+                                            if network_of(&fields[TO]) == network =>
+                                        {
+                                            *seen = Some(shown.clone());
+                                            true
                                         }
+                                        _ => false,
                                     });
+                                    say(Ok(match named {
+                                        true => format!("You have not sent to {network} before. {}. Check the name, then press Enter again to send.", chain_words(Some(&shown), &shown.chain)),
+                                        false => format!("Not sent: the address was changed before {network} was shown to you."),
+                                    }));
                                 }
                                 // THIS CLIENT CANNOT ASK THAT NETWORK ITSELF (a browser page may contact no host the
                                 // person has not listed): the bridge's page can, through that network's own window. The
@@ -857,6 +1835,7 @@ impl ViewHandler for View {
                         }
                         Err(error) => say(Err(error)),
                     }
+                    answered(form);
                 }
                 _ => {
                     if typed(&mut fields[focus], &key) {
@@ -874,6 +1853,7 @@ impl ViewHandler for View {
             Mode::Sent(selected) => match code {
                 "Esc" | "q" => enter(Mode::Menu),
                 "r" => reload().await,
+                "m" => more(List::Sent).await,
                 "t" => {
                     if let Some(row) = with(|ui| ui.sent.get(selected).cloned()) {
                         say(Ok("Taking it back: one transaction…".to_string()));
@@ -883,9 +1863,16 @@ impl ViewHandler for View {
                     }
                 }
                 _ => {
-                    if let Some(row) = moved(code, selected, with(|ui| ui.sent.len())) {
+                    let (rows, gone) = with(|ui| (ui.sent.len(), ui.gone));
+                    if let Some(row) = moved(code, selected, rows, gone) {
                         with(|ui| ui.mode = Mode::Sent(row));
                     } else if let Some(screen) = screen_of(code) {
+                        // (What the view said is of the screen that is
+                        // left, as on the menu: "Sent …, as number N."
+                        // does not stay over the first row of this
+                        // screen opened again, marked, with that
+                        // transfer's details under it.)
+                        say(Ok(String::new()));
                         enter(screen);
                     }
                 }
@@ -904,18 +1891,33 @@ impl ViewHandler for View {
                 match code {
                     "Esc" | "q" => enter(Mode::Menu),
                     "r" => reload().await,
-                    "l" => enter(Mode::Link(String::new())),
+                    "m" => more(List::Deposits).await,
+                    // (The field keeps the mark, for Esc.)
+                    "l" => enter(Mode::Link {
+                        text: String::new(),
+                        back: selected,
+                    }),
                     "p" => {
                         if let Some(row) = link {
                             // What is kept now is shown, to be changed.
+                            let list = entered();
                             match plugin().provider(row.from_chain.clone()).await {
                                 Ok(root) => {
-                                    say(Ok(String::new()));
-                                    enter(Mode::Provider {
-                                        chain: row.from_chain.clone(),
-                                        root,
-                                        back: selected,
-                                    });
+                                    // THE MARK AS IT IS NOW, not as it was
+                                    // before the call: a read, or an
+                                    // answer to `m`, that landed meanwhile
+                                    // has moved it. (Where the screen was
+                                    // left meanwhile, also for the same
+                                    // screen opened again, no field opens,
+                                    // and what is said there stays.)
+                                    if let Some(back) = marked_now().filter(|_| entered() == list) {
+                                        say(Ok(String::new()));
+                                        enter(Mode::Provider {
+                                            chain: row.from_chain.clone(),
+                                            root,
+                                            back,
+                                        });
+                                    }
                                 }
                                 Err(error) => say(Err(error)),
                             }
@@ -923,10 +1925,22 @@ impl ViewHandler for View {
                     }
                     "f" => {
                         if let Some(row) = link {
+                            // A TRANSFER THAT IS ONLY SHOWN (it stands
+                            // after those kept) is taken from the screen:
+                            // nothing is kept, so nothing is asked and no
+                            // read follows. ITS ROW IS GONE, so nothing is
+                            // marked, and its place is kept for ↑ and ↓,
+                            // as after a read that finds a marked row
+                            // gone. (f on another row leaves it shown.)
                             if with(|ui| {
-                                ui.shown.take().is_some_and(|shown| {
-                                    shown.seq == row.seq && shown.from_chain == row.from_chain
-                                })
+                                let shown = ui.shown.is_some()
+                                    && selected == before_links(ui) + ui.waiting.len();
+                                if shown {
+                                    ui.shown = None;
+                                    ui.mode = Mode::Waiting(NO_ROW);
+                                    ui.gone = Some(selected);
+                                }
+                                shown
                             }) {
                                 say(Ok(String::new()));
                             } else {
@@ -963,22 +1977,30 @@ impl ViewHandler for View {
                         }
                     }
                     _ => {
-                        if let Some(row) = moved(code, selected, transfers.len() + first_link) {
+                        let gone = with(|ui| ui.gone);
+                        if let Some(row) = moved(code, selected, transfers.len() + first_link, gone)
+                        {
                             with(|ui| ui.mode = Mode::Waiting(row));
                         } else if let Some(screen) = screen_of(code) {
+                            say(Ok(String::new()));
                             enter(screen);
                         }
                     }
                 }
             }
-            Mode::Link(mut text) => match code {
-                "Esc" => enter(Mode::Waiting(0)),
+            Mode::Link { mut text, back } => match code {
+                // (Back on the row that was marked when the field opened,
+                // where that row is NOW; on none where none was, or where
+                // it went away meanwhile. Never on the first row by
+                // itself, which Enter would take or receive.)
+                "Esc" => enter(Mode::Waiting(back)),
                 "Enter" => {
                     let Some((chain, seq, body)) = link_parts(&text) else {
                         say(Err(pcp::Error::new("that is not a transfer's link: paste the whole link the sender gave you")));
                         return Ok(());
                     };
                     // Kept for the signed-in account; shown to anybody.
+                    let field = entered();
                     let opened = match plugin().add_link(chain.clone(), seq, body.clone()).await {
                         Err(error) if error.kind() == kind::NOT_SIGNED_IN => plugin()
                             .transfer(chain, seq, body)
@@ -986,24 +2008,59 @@ impl ViewHandler for View {
                             .map(|shown| (shown, false)),
                         other => other.map(|kept| (kept, true)),
                     };
+                    // WHERE THE FIELD WAS LEFT WHILE THE CALL WAS OUT (it
+                    // asks the other network, and can be slow), NO SCREEN
+                    // OPENS and no mark is set: the keys typed since are
+                    // keys of the screen the person is on, or of another
+                    // field they opened since. The link is kept all the
+                    // same, and the lists are read again.
+                    let there = entered() == field;
                     match opened {
+                        // (That it is kept is said wherever the person
+                        // is, as that a transfer was sent is.)
+                        Ok((_, true)) if !there => {
+                            say(Ok("The link is kept.".to_string()));
+                            reload().await;
+                        }
+                        // (Shown under the transfers listed, not kept.)
+                        Ok((transfer, false)) if !there => with(|ui| ui.shown = Some(transfer)),
                         Ok((transfer, kept)) => {
-                            enter(Mode::Waiting(0));
                             if kept {
-                                reload().await;
-                                let at = with(|ui| {
-                                    ui.waiting
-                                        .iter()
-                                        .position(|row| {
-                                            row.seq == transfer.seq
-                                                && row.from_chain == transfer.from_chain
-                                        })
-                                        .unwrap_or(0)
+                                // THE MARK IS SET BY WHAT THE NEW TRANSFER
+                                // IS, not by a number: the read that shows
+                                // it marks it (`load`). The lists held here
+                                // may be older than the link (a read is
+                                // out, and the one asked for here follows
+                                // it), and a read lists the first PAGE of
+                                // the transfers, which may not hold it.
+                                // UNTIL A READ SHOWS IT NOTHING IS MARKED:
+                                // never the first row, which Enter would
+                                // take or receive. (No row went away: no
+                                // place is known for ↑ and ↓.)
+                                with(|ui| {
+                                    ui.wanted = Some(Wanted {
+                                        chain: transfer.from_chain.clone(),
+                                        seq: transfer.seq,
+                                        asked: false,
+                                    });
+                                    ui.gone = None;
                                 });
-                                with(|ui| ui.mode = Mode::Waiting(before_links(ui) + at));
+                                // (The view's line is emptied BEFORE the
+                                // read: what the read says, that it
+                                // failed or that the transfer is not
+                                // among those listed, stays.)
                                 say(Ok(String::new()));
+                                enter(Mode::Waiting(NO_ROW));
+                                reload().await;
                             } else {
-                                with(|ui| ui.shown = Some(transfer));
+                                // (Shown under the transfers listed, and
+                                // marked there: by where it is, not as
+                                // the screen's first row.)
+                                let at = with(|ui| {
+                                    ui.shown = Some(transfer);
+                                    before_links(ui) + ui.waiting.len()
+                                });
+                                enter(Mode::Waiting(at));
                                 say(Ok("Sign in to keep it in this list, and to receive it."
                                     .to_string()));
                             }
@@ -1013,7 +2070,7 @@ impl ViewHandler for View {
                 }
                 _ => {
                     if typed(&mut text, &key) {
-                        with(|ui| ui.mode = Mode::Link(text));
+                        with(|ui| ui.mode = Mode::Link { text, back });
                     }
                 }
             },
@@ -1025,9 +2082,17 @@ impl ViewHandler for View {
                 // (Back on the transfer it was opened from.)
                 "Esc" => enter(Mode::Waiting(back)),
                 "Enter" => {
+                    let field = entered();
                     let kept = plugin().set_provider(chain.clone(), root.clone()).await;
                     if kept.is_ok() {
-                        enter(Mode::Waiting(back));
+                        // (Back on the transfer it was opened from,
+                        // where the mark is NOW: a read that landed
+                        // during the call has moved it. Where the field
+                        // was left meanwhile, the screen stays as the
+                        // person has it, also a field opened since.)
+                        if let Some(back) = marked_now().filter(|_| entered() == field) {
+                            enter(Mode::Waiting(back));
+                        }
                         reload().await;
                     }
                     say(kept.map(|_| match root.trim().is_empty() {
@@ -1044,6 +2109,7 @@ impl ViewHandler for View {
             Mode::Holdings(selected) => match code {
                 "Esc" | "q" => enter(Mode::Menu),
                 "r" => reload().await,
+                "m" => more(List::Wrapped).await,
                 "b" => {
                     // A wrapped token goes only home: the form says where.
                     if let Some(wrapped) = with(|ui| ui.holdings.wrapped.get(selected).cloned()) {
@@ -1052,6 +2118,7 @@ impl ViewHandler for View {
                         };
                         fields[TOKEN] = wrapped.token.to_string();
                         // (Where its home network is, if this device has sent there: the receiver's name goes before the @.)
+                        let tokens = entered();
                         let home = plugin()
                             .used_providers()
                             .await
@@ -1061,18 +2128,24 @@ impl ViewHandler for View {
                         fields[TO] = home
                             .map(|used| format!("@{}", used.provider))
                             .unwrap_or_default();
-                        say(Ok(String::new()));
-                        enter(Mode::Send {
-                            fields,
-                            focus: AMOUNT,
-                            seen: None,
-                        });
+                        // (Where this screen was left while that was
+                        // asked, no form opens over the one they chose.)
+                        if entered() == tokens {
+                            say(Ok(String::new()));
+                            enter(Mode::Send {
+                                fields,
+                                focus: AMOUNT,
+                                seen: None,
+                            });
+                        }
                     }
                 }
                 _ => {
-                    if let Some(row) = moved(code, selected, with(|ui| ui.holdings.wrapped.len())) {
+                    let (rows, gone) = with(|ui| (ui.holdings.wrapped.len(), ui.gone));
+                    if let Some(row) = moved(code, selected, rows, gone) {
                         with(|ui| ui.mode = Mode::Holdings(row));
                     } else if let Some(screen) = screen_of(code) {
+                        say(Ok(String::new()));
                         enter(screen);
                     }
                 }

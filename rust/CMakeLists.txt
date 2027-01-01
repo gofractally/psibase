@@ -969,15 +969,14 @@ if(RUST_HOST_TRIPLE)
 endif()
 
 # The terminal views' own tests (each view with a played client and plugin), in one invocation.
-# NOT bridge-cli-view: one red test, gofractally/psibase#2733 (tests/screen.rs:757, the address of the bridge's page).
 add_user_workspace_tests(TerminalViews-tests
-    auth-multi-cli-view auth-sig-cli-view hosts-cli-view)
+    auth-multi-cli-view auth-sig-cli-view bridge-cli-view hosts-cli-view)
 # The crates that hold an app's rules apart from its service and its plugin, and the wire formats.
 add_user_workspace_tests(UserCores-tests
     bridge-core event-wire merkle-core
     relay-core tokens-core tokens-terms xfiles-client xfiles-wire xnotify-wire)
 # The query services' tests that need no chain (their chain tests are the service's rs-test-<Package>).
-add_user_workspace_tests(QueryServices-host-tests r-appstore r-nft r-tokens)
+add_user_workspace_tests(QueryServices-host-tests r-appstore r-bridge r-nft r-tokens)
 # x-files and the node's file store, against stand-ins for the node's calls that can refuse (its chain tests are
 # rs-test-XFiles; a chain test cannot make a node's file store refuse).
 add_user_workspace_tests(XFiles-host-tests x-files)

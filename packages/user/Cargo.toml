@@ -69,7 +69,6 @@ members = [
     "Registry",
     "Registry/service",
     "Registry/query",
-    "Registry/plugin",
     "EventWire",
     "ClientPicture",
     "ClientStateAudit",
@@ -152,7 +151,6 @@ exclude = [
     "Kdf/plugin",
     "KvTests/plugin",
     "Sites/plugin",
-    "Packages/plugin",
     "Permissions/plugin",
 ]
 

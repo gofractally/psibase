@@ -21,6 +21,12 @@ psibase_macros.workspace = true
 # its content id.
 ipfs = { path = "../../Ipfs/service", version = "0.29.0" }
 ipfs-core = { path = "../../Ipfs/core", version = "0.29.0" }
+# For the record `#[psibase::service]` makes of the history event, which
+# derives its `SimpleObject`, and the union it makes of the events: the
+# macro's output does not compile without (`gql = false`: "struct import
+# `HistoryEvents` is private", gofractally/psibase#3094; this line goes
+# when that is mended). No query is answered through it: the queries are
+# `psio::graphql` (src/lib.rs, `Query`).
 async-graphql.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -32,3 +38,6 @@ branding-pkg = { path = "..", version = "0.29.0" }
 merkle-pkg = { path = "../../Merkle", version = "0.29.0" }
 ipfs-pkg = { path = "../../Ipfs", version = "0.29.0" }
 serde_json.workspace = true
+# A guest's sign-in is a signature over the node's own words: the tests
+# make one, to ask as a guest.
+k256 = { version = "0.13", default-features = false, features = ["ecdsa"] }
