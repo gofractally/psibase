@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { methodToNumber } from "../../../../../external/psio/js/src/compress-name";
 import { accountNumber } from "../../../../shared-ui/lib/account-codec";
 import { packSignedTransaction, packTransaction } from "../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
-import { describeProof, proofDesk } from "./proved-send";
+import { describeProof, forwardProof, proofDesk } from "./proved-send";
 
 function proof() {
     return packSignedTransaction(packTransaction({
@@ -64,4 +64,49 @@ describe("independent app signatures", () => {
         await host.request(scope, Uint8Array.of(1));
         expect(send).toHaveBeenCalledTimes(1);
     });
+});
+
+describe("a signed transaction handed to Supervisor", () => {
+    for (const outcome of ["no frame", "slow block", "no answer", "closed", "unknown"]) {
+        it(outcome, async () => {
+            vi.useFakeTimers();
+            const reply = { onmessage: (_event: { data: unknown }) => {}, close() {} };
+            const postMessage = vi.fn();
+            class Frame {
+                src = "https://supervisor.example.test/host.html";
+                contentWindow = { postMessage };
+                dataset = { ready: "1" };
+            }
+            try {
+                vi.stubGlobal("window", globalThis);
+                vi.stubGlobal("location", new URL("https://home.example.test/"));
+                vi.stubGlobal("HTMLIFrameElement", Frame);
+                vi.stubGlobal("document", { body: {}, getElementById: () => outcome === "no frame" ? null : new Frame() });
+                vi.stubGlobal("MutationObserver", class { observe() {} disconnect() {} });
+                vi.stubGlobal("MessageChannel", class { port1 = reply; port2 = { close() {} }; });
+                const stop = new AbortController();
+                const result = forwardProof("tokens", proof(), () => true, stop.signal, "alice");
+                vi.advanceTimersByTime(21000);
+                if (outcome === "no frame") {
+                    expect(postMessage).not.toHaveBeenCalled();
+                    expect((await result).error).toContain("did not send");
+                } else {
+                    expect(postMessage).toHaveBeenCalledTimes(1);
+                    if (outcome === "slow block") {
+                        reply.onmessage({ data: { status: 200, applied: true } });
+                        expect((await result).applied).toBe(true);
+                    } else {
+                        if (outcome === "closed") stop.abort();
+                        if (outcome === "no answer") vi.advanceTimersByTime(100000);
+                        if (outcome === "unknown") reply.onmessage({ data: { status: 0 } });
+                        expect((await result).error).toContain("Check Activity");
+                    }
+                }
+                expect(vi.getTimerCount()).toBe(0);
+            } finally {
+                vi.unstubAllGlobals();
+                vi.useRealTimers();
+            }
+        });
+    }
 });

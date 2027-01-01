@@ -32,9 +32,16 @@ export function forwardProof(app: string, bytes: Uint8Array, alive: () => boolea
     const host = location.protocol + "//supervisor." + location.host.slice(location.host.indexOf(".") + 1);
     return new Promise((resolve) => {
         const { port1, port2 } = new MessageChannel();
-        const timeout = window.setTimeout(cancel, 20000);
+        // The short wait is only for the frame to become ready. Once
+        // forwarded, losing the reply is not evidence that the send failed.
+        let sent = false;
+        let timeout = window.setTimeout(cancel, 20000);
         const observe = new MutationObserver(send);
-        function cancel() { finish({ status: 0 }); }
+        function cancel() {
+            finish({ status: 0, error: sent
+                ? "No confirmation. Check Activity before trying again."
+                : "Home did not send this transaction." });
+        }
         function finish(result: Result) {
             clearTimeout(timeout);
             signal.removeEventListener("abort", cancel);
@@ -50,13 +57,18 @@ export function forwardProof(app: string, bytes: Uint8Array, alive: () => boolea
                 !frame.contentWindow || frame.dataset.ready !== "1") return;
             observe.disconnect();
             port1.onmessage = ({ data }) => {
-                if (!alive() || !Number.isInteger(data?.status)) return cancel();
+                if (!alive() || !Number.isInteger(data?.status) || !data.status) return cancel();
                 finish({ status: data.status, applied: data.applied === true,
                     error: typeof data.error === "string" ? data.error : "" });
             };
             if (!(bytes.buffer instanceof ArrayBuffer)) return cancel();
-            frame.contentWindow.postMessage({ type: "dock/submit-proved", app, person, signed: bytes },
-                host, [port2, bytes.buffer]);
+            try {
+                frame.contentWindow.postMessage({ type: "dock/submit-proved", app, person, signed: bytes },
+                    host, [port2, bytes.buffer]);
+                sent = true;
+                clearTimeout(timeout);
+                timeout = window.setTimeout(cancel, 100000);
+            } catch { cancel(); }
         }
         signal.addEventListener("abort", cancel, { once: true });
         observe.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-ready"] });
