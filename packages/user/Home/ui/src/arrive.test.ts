@@ -834,7 +834,8 @@ describe("the account's keys were not published with what the person did: what t
             expect(words.said).toBe("Your keys for apps are not published yet.");
             expect(words.hint, why).toContain("tried again with the next thing you do");
         }
-        expect(unpublishedWords("vault-locked").hint).toContain("open it with your passkey");
+        // NO PASSKEY IS NAMED: an account whose vault is opened by its key has none, and the dock does not know here which of the two opens this one.
+        expect(unpublishedWords("vault-locked").hint).toBe("Your vault is locked on this device: unlock it. It is tried again with the next thing you do.");
         expect(unpublishedWords("vault-not-here").hint).toContain("This browser does not let this page use your keys");
         // The keys placed for Home are from before they carried what the account's keys are made from: THE ONE THING THAT MENDS IT, and nothing that will not.
         expect(unpublishedWords("vault-no-secret").hint).toBe("Sign out and sign in again to finish setting up your keys.");

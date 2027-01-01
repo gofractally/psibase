@@ -454,13 +454,14 @@ export const namedApp = (app: string, name: string): string => {
  * THE ACCOUNT'S KEYS WERE DUE TO BE PUBLISHED WITH SOMETHING THE PERSON DID, AND WERE NOT (the supervisor's word,
  * carry.ts `unpublished`): what the dock says, by the reason. A reason the dock does not know is said without one.
  * Always with what happens next: it is tried again with the next thing they do, and nothing is asked of them but
- * where they can help (a locked vault).
+ * where they can help (a locked vault). WHAT UNLOCKS THE VAULT IS NOT NAMED: a passkey for one account, its key for
+ * another, and the dock does not know here which.
  */
 export const unpublishedWords = (why: string): { said: string; hint: string; ok: string } => {
     const again = "It is tried again with the next thing you do.";
     const hint =
         why === "vault-locked"
-            ? `Your vault is locked on this device: open it with your passkey. ${again}`
+            ? `Your vault is locked on this device: unlock it. ${again}`
             : why === "vault-no-secret"
               ? "Sign out and sign in again to finish setting up your keys."
               : why === "vault-not-here"
