@@ -14,7 +14,7 @@
 //! anything, and says so.
 
 use std::collections::BTreeSet;
-use tokens_plugin::logic::{account_value, apply_bodies, view_from_snapshot};
+use tokens_client_plugin::logic::{account_value, apply_bodies, view_from_snapshot};
 
 fn hex(text: &str) -> Vec<u8> {
     (0..text.len())

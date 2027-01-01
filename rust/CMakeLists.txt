@@ -741,7 +741,10 @@ add_test(
 # tokens' client plugin with a played host (packages/user/Tokens/client-plugin: its tables kept current by
 # the service's events, the wallet's words and forms, what it packs and sends, who may call each method, and
 # accounts whose names are hashed: tests/long_names.rs) and its terminal view with a played plugin
-# (packages/user/Tokens/cli-view).
+# (packages/user/Tokens/cli-view). The plugin's crate also holds what needs no host, with its tests: the
+# queries' text, the reading of their answers and the fold of events (src/logic.rs, src/logic/tests.rs),
+# the rules of a standing permission (src/standing.rs) and the replay of a recording (tests/replay.rs).
+# These were the older plugin's crate's (tokens-plugin) and ran as OlderPlugins-host-tests.
 add_test(
     NAME Tokens-client-tests
     COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/auth-delg-client-tests -p tokens-client-plugin -p tokens-client-api -p tokens-cli-view
@@ -959,8 +962,6 @@ add_user_workspace_tests(QueryServices-host-tests r-appstore r-bridge r-nft r-to
 # x-files and the node's file store, against stand-ins for the node's calls that can refuse (its chain tests are
 # rs-test-XFiles; a chain test cannot make a node's file store refuse).
 add_user_workspace_tests(XFiles-host-tests x-files)
-# The plugins of the older kind and the miner: their tests that need no host.
-add_user_workspace_tests(OlderPlugins-host-tests tokens-plugin)
 
 # The same for the workspace packages/system (in the target folder of rs-test-p384-signer-vectors): the
 # shared account's rules and the two verify services' published vectors.
