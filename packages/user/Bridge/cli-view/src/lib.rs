@@ -796,7 +796,8 @@ fn redraw() {
             // WHAT THE VIEW SAYS stands UNDER THE SCREEN'S HEADING, before
             // its rows, as the line of a list that goes on does: the view
             // does not scroll, and under a page of rows nobody would see
-            // it. Where nothing is said, it takes no line.
+            // it. Where nothing is said, it takes no line. (While a link
+            // or an address is typed the screen's heading is the field's.)
             let colour = if ui.failed { Color::LightRed } else { Color::Green };
             let said = |lines: &mut Vec<Line<'static>>| {
                 if !ui.message.is_empty() {
@@ -942,9 +943,30 @@ fn redraw() {
                         Mode::Waiting(selected) => Some(*selected),
                         _ => None,
                     };
-                    // FIRST what arrived: it is here, and one press takes it.
+                    // THE FIELD THAT IS TYPED INTO STANDS FIRST ON ITS SCREEN, under its own heading, and what the view
+                    // says stands under that heading while it is open. The view does not scroll, and the lists take
+                    // more lines than a screen has: under them the field was typed into below the screen, unseen.
+                    if let Mode::Link { text, .. } = &ui.mode {
+                        lines.push(Line::styled("Open a transfer by its link", head));
+                        said(&mut lines);
+                        lines.push(Line::from(format!("  Link   {text}")));
+                        cursor = Some((9 + text.chars().count() as u16, (lines.len() - 1) as u16));
+                        lines.push(Line::from(""));
+                    }
+                    if let Mode::Provider { chain, root, .. } = &ui.mode {
+                        lines.push(Line::styled("Where that network is", head));
+                        said(&mut lines);
+                        note(&mut lines, &format!("Chain: {}", chain_of_ui(ui, chain)), dim);
+                        note(&mut lines, "Where each other network is found. It is filled in when you send to one by its address; p changes it.", dim);
+                        lines.push(Line::from(format!("  Root host   {root}")));
+                        cursor = Some((14 + root.chars().count() as u16, (lines.len() - 1) as u16));
+                        lines.push(Line::from(""));
+                    }
+                    // THEN what arrived: it is here, and one press takes it.
                     lines.push(Line::styled("Received, not yet in your balance", head));
-                    said(&mut lines);
+                    if selected.is_some() {
+                        said(&mut lines);
+                    }
                     // WHERE THE LIST GOES ON it says so, and names the key that brings the next rows: UNDER THE HEADING,
                     // BEFORE THE ROWS (the view does not scroll: under a page of rows nobody would see it), and so in
                     // the place of "Nothing." where no row came (never "Nothing." while more may follow). The same
@@ -983,20 +1005,6 @@ fn redraw() {
                         }
                     }
                     note(&mut lines, "Enter receives one, in two steps: it is received here, then taken into your balance.", dim);
-                    if let Mode::Link { text, .. } = &ui.mode {
-                        lines.push(Line::from(""));
-                        lines.push(Line::styled("Open a transfer by its link", head));
-                        lines.push(Line::from(format!("  Link   {text}")));
-                        cursor = Some((9 + text.chars().count() as u16, (lines.len() - 1) as u16));
-                    }
-                    if let Mode::Provider { chain, root, .. } = &ui.mode {
-                        lines.push(Line::from(""));
-                        lines.push(Line::styled("Where that network is", head));
-                        note(&mut lines, &format!("Chain: {}", chain_of_ui(ui, chain)), dim);
-                        note(&mut lines, "Where each other network is found. It is filled in when you send to one by its address; p changes it.", dim);
-                        lines.push(Line::from(format!("  Root host   {root}")));
-                        cursor = Some((14 + root.chars().count() as u16, (lines.len() - 1) as u16));
-                    }
                 }
                 Mode::Holdings(selected) => {
                     lines.push(Line::styled("Tokens from other networks", head));

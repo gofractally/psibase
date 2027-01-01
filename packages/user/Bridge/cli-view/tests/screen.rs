@@ -2623,11 +2623,20 @@ fn a_link_not_listed_is_said_with_a_row_marked_and_with_a_field_open() {
     played.let_go();
     assert_eq!(played.green, KEPT_NOT_LISTED);
     assert!(
-        played.screen.contains("Open a transfer by its link"),
+        played.screen.starts_with("Open a transfer by its link"),
         "{}",
         played.screen
     );
-    assert_eq!(played.row_with("  Link   "), "Link /rec");
+    // (Under the field's heading, over the field: the field is first on
+    // its screen.)
+    assert_eq!(
+        played.row_below("Open a transfer by its link"),
+        KEPT_NOT_LISTED
+    );
+    assert_eq!(
+        played.rows_below("Open a transfer by its link", 2),
+        "Link /rec"
+    );
 }
 
 /// A READ THAT WAS OUT WHEN THE LINK WAS KEPT, and does not show its
@@ -2766,7 +2775,9 @@ fn a_read_that_lands_on_another_screen_marks_and_says_nothing_of_a_link() {
 /// WHAT THE VIEW SAYS IS SEEN ON AN ORDINARY TERMINAL (80 by 24): it
 /// stands under the screen's heading, before the rows. Twenty transfers
 /// take more lines than such a screen has, and the view does not scroll:
-/// said under them, nothing of it would be seen.
+/// said under them, nothing of it would be seen. AND A FIELD THAT IS
+/// TYPED INTO IS ON THAT SCREEN, for the same reason: it stands first,
+/// before the lists, with the cursor in it.
 #[test]
 fn what_the_view_says_is_seen_on_a_screen_of_24_rows() {
     let mut played = Played {
@@ -2777,7 +2788,18 @@ fn what_the_view_says_is_seen_on_a_screen_of_24_rows() {
     }
     .open_at(80, 24);
     const FIRST: &str = "Received, not yet in your balance";
-    // (The list is longer than the screen: its last rows are not on it.)
+    const LINK: &str = "Open a transfer by its link";
+    const ADDRESS: &str = "Where that network is";
+    // The row of the screen a field is on.
+    let row_of = |screen: &str, field: &str| {
+        screen
+            .lines()
+            .position(|line| line.starts_with(field))
+            .unwrap_or_else(|| panic!("no row of the screen has the field “{field}”:\n{screen}"))
+            as u16
+    };
+    // (The list is longer than the screen: its last rows are not on it.
+    // The marked row is.)
     played.key("w");
     assert_eq!(played.screen.lines().count(), 24);
     assert!(
@@ -2785,27 +2807,87 @@ fn what_the_view_says_is_seen_on_a_screen_of_24_rows() {
         "{}",
         played.screen
     );
+    assert_eq!(played.row_with("▸"), "▸ 10.00 #12 for bob number 1");
+    // THE LINK'S FIELD IS ON THIS SCREEN: it opens first on it, before
+    // the lists, and the cursor is in it. (Under the twenty rows it was
+    // typed into below the screen.)
+    let screen = played.key("l").to_string();
+    assert_eq!(screen.lines().count(), 24);
+    assert!(screen.starts_with(LINK), "{screen}");
+    assert_eq!(row_of(&screen, "  Link"), 1, "{screen}");
+    assert_eq!(played.cursor, Some((9, 1)), "{screen}");
+    // (The lists follow it, each under its heading.)
+    assert!(
+        screen.contains(FIRST) && screen.contains("number 1"),
+        "{screen}"
+    );
+    // What is pasted is seen there.
+    let link = link_of(&there(), 30);
+    let screen = played.keys(&link).to_string();
+    assert!(
+        screen
+            .lines()
+            .nth(1)
+            .is_some_and(|row| row.starts_with(&format!("  Link   {}", &link[..60]))),
+        "{screen}"
+    );
     // A link is kept, and its transfer is not among those listed: the
     // sentence that says so is the row under the heading.
-    played.key("l");
-    played.keys(&link_of(&there(), 30));
     played.key("Enter");
     assert_eq!(played.green, KEPT_NOT_LISTED, "{}", played.screen);
+    assert!(played.screen.starts_with(FIRST), "{}", played.screen);
     assert_eq!(played.row_below(FIRST), KEPT_NOT_LISTED);
-    // A refusal, in red, stands there too: what is typed is no link.
+    // A refusal, in red: what is typed is no link. The field stays open,
+    // and the refusal stands under the field's heading, over what was
+    // typed, with the cursor after it.
     played.key("l");
     played.keys("x");
     played.key("Enter");
     let no_link = "that is not a transfer's link: paste the whole link the sender gave you";
     assert_eq!(played.red, no_link, "{}", played.screen);
-    assert_eq!(played.row_below(FIRST), no_link);
+    assert!(played.screen.starts_with(LINK), "{}", played.screen);
+    assert_eq!(played.row_below(LINK), no_link);
+    assert_eq!(
+        played.screen.lines().nth(2),
+        Some("  Link   x"),
+        "{}",
+        played.screen
+    );
+    assert_eq!(played.cursor, Some((10, 2)), "{}", played.screen);
+    // THE FIELD OF A NETWORK'S ADDRESS, likewise: on a transfer's row p
+    // opens it first on the screen, the cursor is in it, and what is
+    // typed is seen.
+    played.key("Esc");
+    played.key("Down");
+    let screen = played.key("p").to_string();
+    assert_eq!(screen.lines().count(), 24);
+    assert!(screen.starts_with(ADDRESS), "{screen}");
+    let row = row_of(&screen, "  Root host");
+    assert_eq!(played.cursor, Some((14, row)), "{screen}");
+    assert!(
+        screen.contains(FIRST) && screen.contains("number 1"),
+        "{screen}"
+    );
+    let screen = played.keys("new.example").to_string();
+    assert_eq!(
+        screen.lines().nth(row as usize),
+        Some("  Root host   new.example"),
+        "{screen}"
+    );
+    assert_eq!(played.cursor, Some((25, row)), "{screen}");
     // And on the screen of what is on its way, with twenty listed: that
-    // it was sent is said under the heading.
+    // it was sent is said under the heading, and the row of what was
+    // sent, marked, is on the screen.
     played.key("Esc");
     played.key("Esc");
     form_filled(&mut played);
     played.key("Enter");
     assert!(played.screen.starts_with("On its way"), "{}", played.screen);
+    assert!(
+        played.row_with("▸").contains("number 20"),
+        "{}",
+        played.screen
+    );
     assert!(
         played
             .row_below("On its way")
@@ -3171,7 +3253,7 @@ fn p_opens_one_field_with_the_provider_kept_and_enter_keeps_what_is_typed() {
         played.hint,
         "type that network's address (example.org:8443)   Enter keep   Esc cancel"
     );
-    assert!(screen.contains("\nWhere that network is\n"), "{screen}");
+    assert!(screen.starts_with("Where that network is\n"), "{screen}");
     assert!(words(&screen).contains("Where each other network is found. It is filled in when you send to one by its address; p changes it."), "{screen}");
     assert_eq!(
         screen
@@ -3190,9 +3272,10 @@ fn p_opens_one_field_with_the_provider_kept_and_enter_keeps_what_is_typed() {
         Some(("  Root host   old.example".len() as u16, row as u16))
     );
     assert_eq!(cut_at_eighty(&screen), Vec::<&str>::new(), "{screen}");
-    // The list is still above it.
+    // The field is first on the screen, and the list follows it.
+    assert!(row < 5, "{screen}");
     assert!(
-        screen.contains("Waiting for you") && screen.contains("number 4"),
+        screen.contains("\nWaiting for you\n") && screen.contains("number 4"),
         "{screen}"
     );
 
@@ -3307,8 +3390,12 @@ fn esc_leaves_the_provider_as_it_was_and_a_refusal_is_shown_in_red_with_the_fiel
         )
     );
     assert!(
-        screen.contains("  Root host   not a host") && screen.contains("Where that network is"),
+        screen.contains("  Root host   not a host") && screen.starts_with("Where that network is"),
         "{screen}"
+    );
+    assert_eq!(
+        played.row_below("Where that network is"),
+        "that is not a host: give the root host of a network that runs that chain"
     );
     assert_eq!(cut_at_eighty(&screen), Vec::<&str>::new(), "{screen}");
     assert_eq!(
