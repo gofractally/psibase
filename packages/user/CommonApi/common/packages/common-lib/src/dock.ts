@@ -26,8 +26,10 @@
 //      gets an empty box, and this script does not run at all.
 //   2. THE BROWSER SAID WHO IS ABOVE. Where it lists the page's ancestors
 //      (`location.ancestorOrigins`: Chromium, Safari), the page is in the
-//      dock only if that list is exactly the dock's origin: one ancestor,
-//      the top-level page, at `home.<network>`. Where it does not
+//      dock only if that list is exactly the dock's origin, once or twice:
+//      one ancestor, the top-level page, at `home.<network>`; or two, where
+//      the page's parent is a frame of the dock's own origin under that
+//      top-level page. Where it does not
 //      (Firefox), the page is in the dock when the dock's word for this
 //      load (below) arrives from its parent's window whose origin, as the
 //      browser reports it, is the dock's.
