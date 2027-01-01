@@ -193,6 +193,10 @@ struct Ui {
     /// opened one of the same kind since: a form left and another opened
     /// is another form.
     entered: u64,
+    /// THE FORM WHOSE ENTER IS OUT, by its number: a call that Enter
+    /// made (a network kept, the send, a network looked at) is not
+    /// answered yet. While it is not, Enter on that form does nothing.
+    out: Option<u64>,
     signed_in: bool,
     loaded: bool,
     sent: Vec<api::Progress>,
@@ -430,6 +434,15 @@ fn enter(mode: Mode) {
 /// handler opens no screen and puts none back.
 fn entered() -> u64 {
     with(|ui| ui.entered)
+}
+
+/// The calls of this form's Enter are answered: it takes Enter again.
+fn answered(form: u64) {
+    with(|ui| {
+        if ui.out == Some(form) {
+            ui.out = None;
+        }
+    });
 }
 
 fn new_form() -> Mode {
@@ -1383,6 +1396,13 @@ impl ViewHandler for View {
                     // (The form this Enter was pressed on: the answers
                     // below look whether it is still the one shown.)
                     let form = entered();
+                    // ONE ENTER OF A FORM AT A TIME. While a call of this
+                    // form is out, Enter on it does nothing: a key
+                    // pressed twice sends once, and looks at a network
+                    // once. (Another form, opened since, is another.)
+                    if with(|ui| ui.out.replace(form) == Some(form)) {
+                        return Ok(());
+                    }
                     // A NETWORK JUST SHOWN to the person, and Enter again: it is kept, and sent to.
                     if let Some(seen) = seen.as_ref().filter(|seen| seen.provider == network) {
                         if let Err(error) = plugin()
@@ -1390,6 +1410,7 @@ impl ViewHandler for View {
                             .await
                         {
                             say(Err(error));
+                            answered(form);
                             return Ok(());
                         }
                     }
@@ -1465,10 +1486,12 @@ impl ViewHandler for View {
                                 // (Where the form was left while the
                                 // calls were out, it is not put back,
                                 // also not over another form opened
-                                // since, and Enter is not asked for:
-                                // nothing was sent.)
+                                // since, and Enter is not asked for. It
+                                // is said, in words of THIS press only:
+                                // what another form sent meanwhile, or
+                                // showed, they say nothing of.)
                                 Ok(_) if entered() != form => say(Ok(format!(
-                                    "Not sent. You have not sent to {network} before."
+                                    "Not sent: you left the form before {network} was shown to you."
                                 ))),
                                 Ok(shown) => {
                                     say(Ok(format!("You have not sent to {network} before. {}. Check the name, then press Enter again to send.", chain_words(Some(&shown), &shown.chain))));
@@ -1505,6 +1528,7 @@ impl ViewHandler for View {
                         }
                         Err(error) => say(Err(error)),
                     }
+                    answered(form);
                 }
                 _ => {
                     if typed(&mut fields[focus], &key) {

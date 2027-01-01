@@ -119,6 +119,8 @@ struct Played {
     /// The other chains this device knows, as the plugin gives them (`chains`).
     chains: Vec<api::ChainSeen>,
     refuse_provider: Option<String>,
+    /// What `use_provider` is refused with, if anything.
+    refuse_use: Option<String>,
     /// (method, its arguments in words), for everything but the reads of a load.
     asked: Vec<(String, String)>,
     /// How many times everything was read.
@@ -393,8 +395,13 @@ impl Played {
                     "use_provider".to_string(),
                     format!("{}|{}", a.provider, a.chain),
                 ));
-                self.kept.push(a.provider);
-                (OK, Vec::new())
+                match &self.refuse_use {
+                    Some(why) => refused(why),
+                    None => {
+                        self.kept.push(a.provider);
+                        (OK, Vec::new())
+                    }
+                }
             }
             "used_providers" => (
                 OK,
@@ -4401,10 +4408,7 @@ fn a_send_form_left_while_the_send_is_out_is_not_put_back_and_opens_no_screen() 
     // THE FORM IS NOT PUT BACK over the menu, and Enter is not asked
     // for: it says that nothing was sent.
     on_the_menu(&played);
-    assert_eq!(
-        played.green,
-        "Not sent. You have not sent to new.example before."
-    );
+    assert_eq!(played.green, NOT_SENT_LEFT);
     assert_eq!(
         played.asked(),
         [
@@ -4412,6 +4416,102 @@ fn a_send_form_left_while_the_send_is_out_is_not_put_back_and_opens_no_screen() 
             said("meet", "new.example")
         ]
     );
+}
+
+/// What the view says where the form was left before a network not sent
+/// to before was shown: words of that press only.
+const NOT_SENT_LEFT: &str = "Not sent: you left the form before new.example was shown to you.";
+
+/// ONE PRESS SENDS ONCE: while a call of a form is out, Enter on that
+/// form does nothing. Not a second send, and not a second look at a
+/// network. When the call is answered, also with a refusal, the form
+/// takes Enter again.
+#[test]
+fn enter_on_a_form_whose_call_is_out_does_nothing() {
+    let mut played = Played::default().open_at(120, 60);
+    let form_filled = |played: &mut Played, to: &str| {
+        played.key("s");
+        played.keys("cfe");
+        played.key("Tab");
+        played.keys("10");
+        played.key("Tab");
+        played.keys(to);
+    };
+    let send_to = |to: &str| said("send_to", &format!("cfe|10|{to}|7"));
+    // Enter sends: the answer is held back. Enter again, and again.
+    form_filled(&mut played, "bob@chain-b.example");
+    played.hold = Some("send_to");
+    played.key("Enter");
+    played.key("Enter");
+    played.key("Enter");
+    assert_eq!(played.asked(), [send_to("bob@chain-b.example")]);
+    // ANOTHER FORM IS ANOTHER: the person leaves this one, fills a new
+    // one, and its Enter sends while the first send is still out.
+    played.key("Esc");
+    form_filled(&mut played, "amy@chain-b.example");
+    played.key("Enter");
+    played.key("Enter");
+    assert_eq!(played.asked(), [send_to("amy@chain-b.example")]);
+    // The answers come: two transfers are on their way, no more.
+    played.let_go();
+    assert!(played.screen.starts_with("On its way"), "{}", played.screen);
+    assert_eq!(played.sent.len(), 2);
+    played.key("Esc");
+    played.asked();
+    // A REFUSAL ENDS THE CALL: the form takes Enter again.
+    form_filled(&mut played, "bob@chain-b.example");
+    played.refuse = Some("the wallet has not that much".to_string());
+    played.key("Enter");
+    assert_eq!(played.red, "the wallet has not that much");
+    played.refuse = None;
+    played.key("Enter");
+    assert_eq!(
+        played.asked(),
+        [
+            send_to("bob@chain-b.example"),
+            send_to("bob@chain-b.example"),
+            said("carry", "chain-b.example|2|true")
+        ]
+    );
+    played.key("Esc");
+    // A NETWORK NOT SENT TO BEFORE is looked at first: that answer is
+    // held back, and Enter again asks nothing, not to look either.
+    form_filled(&mut played, "bob@new.example");
+    played.hold = Some("meet");
+    played.key("Enter");
+    played.key("Enter");
+    played.key("Enter");
+    assert_eq!(
+        played.asked(),
+        [send_to("bob@new.example"), said("meet", "new.example")]
+    );
+    // It is shown, and the form takes Enter again. That the network is
+    // kept is refused once: said in red, and Enter works after that.
+    played.let_go();
+    assert!(
+        played
+            .green
+            .starts_with("You have not sent to new.example before."),
+        "{}",
+        played.green
+    );
+    let used = "new.example was used for another chain before";
+    played.refuse_use = Some(used.to_string());
+    played.key("Enter");
+    assert_eq!(played.red, used);
+    let keep = said("use_provider", &format!("new.example|{}", third()));
+    assert_eq!(played.asked(), [keep.clone()]);
+    played.refuse_use = None;
+    played.key("Enter");
+    assert_eq!(
+        played.asked(),
+        [
+            keep,
+            send_to("bob@new.example"),
+            said("carry", "new.example|3|true")
+        ]
+    );
+    assert!(played.screen.starts_with("On its way"), "{}", played.screen);
 }
 
 /// A FORM LEFT AND ANOTHER OPENED IS ANOTHER FORM: the answer to the
@@ -4454,10 +4554,7 @@ fn a_form_left_and_another_opened_is_not_put_back_over_the_new_one() {
     // one that was left are not put back over it.
     played.let_go();
     assert_eq!(typed(&played), as_typed);
-    assert_eq!(
-        played.green,
-        "Not sent. You have not sent to new.example before."
-    );
+    assert_eq!(played.green, NOT_SENT_LEFT);
     // And Enter on it is the new form's: the network the old one named
     // is not kept, and the old one's transfer is not sent.
     played.refuse = Some("write who receives it as name@network".to_string());
