@@ -654,6 +654,44 @@ class Check(unittest.TestCase):
         said = self.holds("--places")
         self.assertIn(PLUGIN + ":13: a call of post_graphql_get_json\n", said)
         self.assertIn(PLUGIN + ":18: a call of post_graphql_get_json\n", said)
+        # Both on one line, in a comment that began after code: the one line is no test module either.
+        self.put(PLUGIN, declared + (
+            "pub mod shop {\n"
+            "    pub fn first() {} /* One line begins a test module, as some write it:\n"
+            "    #[cfg(test)] mod tests {\n"
+            "    and no more of it is here. */\n"
+            "\n"
+            "    pub fn after() -> Result<String, ()> {\n"
+            "        super::post_graphql_get_json(\"query { after }\")\n"
+            "    }\n"
+            "}\n"
+            "\n"
+            "pub fn more() -> Result<String, ()> {\n"
+            "    post_graphql_get_json(\"query { more }\")\n"
+            "}\n"))
+        said = self.holds("--places")
+        self.assertIn(PLUGIN + ":11: a call of post_graphql_get_json\n", said)
+        self.assertIn(PLUGIN + ":16: a call of post_graphql_get_json\n", said)
+        # In a plain string over several lines, inside a module: a string is one from the line it opens
+        # on to the line it closes on, so the two lines in it are no code.
+        self.put(PLUGIN, declared + (
+            "pub mod shop {\n"
+            "    pub const HEAD: &str = \"\n"
+            "#[cfg(test)]\n"
+            "mod tests {\n"
+            "\";\n"
+            "\n"
+            "    pub fn after() -> Result<String, ()> {\n"
+            "        super::post_graphql_get_json(\"query { after }\")\n"
+            "    }\n"
+            "}\n"
+            "\n"
+            "pub fn more() -> Result<String, ()> {\n"
+            "    post_graphql_get_json(\"query { more }\")\n"
+            "}\n"))
+        said = self.holds("--places")
+        self.assertIn(PLUGIN + ":12: a call of post_graphql_get_json\n", said)
+        self.assertIn(PLUGIN + ":17: a call of post_graphql_get_json\n", said)
 
     def test_a_rust_test_module_whose_braces_never_close_hides_nothing(self):
         # The text ends inside the module: nothing of it is left out, and its call is counted as product.
