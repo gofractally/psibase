@@ -24,7 +24,10 @@ Source text only, never a built file. Where `<tree>` is the top of a git checkou
 files; where it is not, every file under it except hidden folders and a folder that holds a
 `CMakeCache.txt`. git is asked about `<tree>` itself. The `GIT_DIR`, `GIT_WORK_TREE` and
 `GIT_INDEX_FILE` that git hands to a hook, and to a command it starts, are not handed on: with them
-git would answer for the checkout the check was started in, and not for the tree it was given.
+git would answer for the checkout the check was started in, and not for the tree it was given. Nor
+are `GIT_OBJECT_DIRECTORY` and `GIT_COMMON_DIR`, which name another checkout's store. The other
+variables by which git is told of a checkout's own parts (`git rev-parse --local-env-vars` prints
+them) are handed on as they are.
 
 Where `<tree>` is a git checkout and git cannot be run, or fails there, the check stops with exit 2
 and says which. It does not walk the folder then, which would read what is not tracked, and it does
@@ -114,7 +117,10 @@ python3 -I tools/check-direct-graphql.py <tree> --pages . --built site --known i
 ```
 
 The ceiling is of the list beside the check, which is this tree's. A list given with `--known` has
-no ceiling here: `--base` is what holds it to an older one.
+no ceiling here: `--base` is what holds it to an older one. The check knows its own list by its
+path, and the line `only shrink:` then says `NO CEILING` and names the list it looked for. The same
+file given by another spelling of its path (another letter case, where the file system finds it so)
+is taken for another list too: the two names in that line show it.
 
 ## What is counted
 
@@ -249,9 +255,11 @@ git show <base>:tools/direct-graphql/known.txt > older.txt
 python3 -I tools/check-direct-graphql.py . --base older.txt
 ```
 
-The line `only shrink:` over the result says what was found of the two: `within the check's CEILING`
-or `NOT THE CHECK'S CEILING (below)`; and `within the base given`,
-`NOT WITHIN THE BASE GIVEN (below)` or `NOT CHECKED AGAINST A BASE (no --base)`.
+The line `only shrink:` over the result says what was found of the two. Of the ceiling:
+`within the check's CEILING`, `NOT THE CHECK'S CEILING (below)` or, for another list than the
+check's own, `NO CEILING` with the path of the check's own list. Of the base:
+`within the base given`, `NOT WITHIN THE BASE GIVEN (below)` or
+`NOT CHECKED AGAINST A BASE (no --base)`.
 
 **What is not held.** The build's test `direct-graphql-check` gives no base: it has no older list to
 give. The check's last lines say so each time (`NOT CHECKED AGAINST A BASE`). Without a base:
@@ -390,10 +398,10 @@ The check reads lines of text. It does not follow a value or a call.
 ## Its tests
 
 `test_check.py` runs the check on small source trees it makes in a folder of its own and removes
-when each test ends. Three of the tests make such a tree a git checkout. They run git without
-`GIT_DIR`, `GIT_WORK_TREE` and `GIT_INDEX_FILE`, so the tests started from a hook write into the
-tree they made, and into no checkout they were started in. One test reads the list beside the check,
-and no source of the real tree.
+when each test ends. Four of the tests make such a tree a git checkout. They run git without the
+five variables named under "What is read", so the tests started from a hook write into the tree they
+made, and into no checkout they were started in: not into its index, and not into its store of
+objects. One test reads the list beside the check, and no source of the real tree.
 
 ```sh
 python3 -I tools/direct-graphql/test_check.py

@@ -247,9 +247,10 @@ def owner_of(path):
     return "/".join(parts[:min(deep, len(parts) - 1)]) or "."
 
 
-# git is asked about the tree the check was handed. A hook, and a command git starts, are handed these
-# by git, and with them `git -C <tree>` answers for the checkout the caller was started in.
-NOT_HANDED_TO_GIT = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
+# git is asked about the tree the check was handed. A hook, and a command git starts, are handed the
+# first three by git, and with them `git -C <tree>` answers for the checkout the caller was started in.
+# The last two name another checkout's store: with one that is not there, git does not run in the tree.
+NOT_HANDED_TO_GIT = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_COMMON_DIR")
 
 
 def files_of(tree):
@@ -801,7 +802,9 @@ def main(argv):
     broken = judge(found, known, CEILING if own else None, base, also)
     # (The two words of "only shrink" say what was found, as the sentences below them do.)
     if not own:
-        of_ceiling = "NO CEILING (it is of the check's own list, and --known gave another)"
+        # (The own list is known by its path. The words name it, so that the same file given by
+        # another spelling, which has no ceiling either, can be told from another file.)
+        of_ceiling = "NO CEILING (it is of the check's own list, %s, and --known gave another)" % OWN_LIST
     else:
         of_ceiling = "NOT THE CHECK'S CEILING (below)" if off_the_ceiling(known, CEILING, also) else "within the check's CEILING"
     if base is None:

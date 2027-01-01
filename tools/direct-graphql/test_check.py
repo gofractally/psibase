@@ -130,10 +130,15 @@ class Check(unittest.TestCase):
     def git(self, *arguments, at=None):
         """What git printed, run in the tree made here (or in the folder `at`). It is not handed what
         would make it answer for, or write into, a checkout these tests were started in."""
-        env = {name: value for name, value in os.environ.items() if name not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")}
+        env = {name: value for name, value in os.environ.items()
+               if name not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_COMMON_DIR")}
         done = subprocess.run(["git", "-C", at or self.tree] + list(arguments), stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
         self.assertEqual(done.returncode, 0, done.stderr.decode("utf-8", "replace"))
         return done.stdout.decode("utf-8", "replace")
+
+    def no_ceiling(self):
+        """The words for a list that is not the one beside the check: they name the one that is."""
+        return "NO CEILING (it is of the check's own list, %s, and --known gave another)" % check.OWN_LIST
 
     def own_list_is(self, file, ceiling):
         """Makes `file` the list beside the check, and `ceiling` its ceiling, until the test ends."""
@@ -1119,14 +1124,14 @@ class Check(unittest.TestCase):
             PLUGIN + " went from 1 to 2 on the list: higher than in the base's list, and the list only shrinks",
             more=["--base", older])
         # The words over the sentences say what was found: the base is what broke, and no ceiling was asked.
-        self.assertIn("\nonly shrink: NO CEILING (it is of the check's own list, and --known gave another); NOT WITHIN THE BASE GIVEN (below)\n", said)
+        self.assertIn("\nonly shrink: %s; NOT WITHIN THE BASE GIVEN (below)\n" % self.no_ceiling(), said)
 
     def test_a_base_passes_the_same_list_and_a_shorter_one(self):
         older = os.path.join(self.folder, "older.txt")
         self.listed(KNOWN.replace("%s 2" % PLUGIN, "%s 5" % PLUGIN) + "packages/user/Cart/ui/src/main.ts 3\n", older)
         status, said = self.run_check("--base", older)
         self.assertEqual(status, 0, said)
-        self.assertIn("only shrink: NO CEILING (it is of the check's own list, and --known gave another); within the base given", said)
+        self.assertIn("only shrink: %s; within the base given" % self.no_ceiling(), said)
 
     def test_a_list_over_the_ceiling_fails(self):
         found = {PAGE: [(4, "the address")], CALLER: [(3, "a call of graphql")]}
@@ -1162,7 +1167,18 @@ class Check(unittest.TestCase):
         self.listed(KNOWN, other)
         status, said = self.run_check("--known", other, known=False)
         self.assertEqual(status, 0, said)
-        self.assertIn("only shrink: NO CEILING (it is of the check's own list, and --known gave another); NOT CHECKED AGAINST A BASE (no --base)", said)
+        self.assertIn("only shrink: %s; NOT CHECKED AGAINST A BASE (no --base)" % self.no_ceiling(), said)
+        # The words name the list the check looked for, the one beside it: not the one it was given.
+        self.assertEqual(check.OWN_LIST, self.known)
+        self.assertIn("NO CEILING (it is of the check's own list, %s, and --known gave another)" % self.known, said)
+        self.assertNotIn(other + ",", said)
+        # The own list given in another letter case, where the file system finds it so: the check knows
+        # its list by the path, so this too has no ceiling, and the words show the two names.
+        shouted = os.path.join(self.folder, "KNOWN.TXT")
+        if os.path.exists(shouted):
+            status, said = self.run_check("--known", shouted, known=False)
+            self.assertEqual(status, 0, said)
+            self.assertIn("only shrink: NO CEILING (it is of the check's own list, %s, and --known gave another)" % self.known, said)
 
     def test_a_list_under_the_ceiling_fails_until_the_ceiling_is_lowered(self):
         self.own_list_is(self.known, {check.PAGES: 2, check.PLUGINS: 2, check.DOORS: 1})
@@ -1362,11 +1378,24 @@ class Check(unittest.TestCase):
         self.git("add", "--", "kept.txt", at=other)
         self.git("init", "-q")
         self.git("add", "--", "packages", "rust")
-        # What git hands to a hook, and to a command it starts, in that other checkout.
         its_git = os.path.join(other, ".git")
+
+        def its_objects():
+            return sorted(os.path.join(folder, name) for folder, _, names in os.walk(os.path.join(its_git, "objects")) for name in names)
+
+        held = its_objects()
+        self.assertTrue(held)
+        nowhere = os.path.join(self.folder, "nowhere")
+        # What git hands to a hook, and to a command it starts, in that other checkout; then what names
+        # that checkout's store of objects; then a store that is not there, with which git, handed it,
+        # does not run in the tree made here.
         for n, started_in in enumerate((
                 {"GIT_DIR": its_git},
-                {"GIT_DIR": its_git, "GIT_WORK_TREE": other, "GIT_INDEX_FILE": os.path.join(its_git, "index")})):
+                {"GIT_DIR": its_git, "GIT_WORK_TREE": other, "GIT_INDEX_FILE": os.path.join(its_git, "index")},
+                {"GIT_OBJECT_DIRECTORY": os.path.join(its_git, "objects")},
+                {"GIT_COMMON_DIR": its_git},
+                {"GIT_OBJECT_DIRECTORY": nowhere},
+                {"GIT_COMMON_DIR": nowhere})):
             with mock.patch.dict(os.environ, started_in):
                 # The check reads the tree it was handed: that tree's tracked files, and its list holds.
                 self.assertIn("read from the tracked files", self.holds())
@@ -1377,8 +1406,10 @@ class Check(unittest.TestCase):
                 self.git("add", "--", new)
                 self.broken("1 thing(s) break", new + " is not on the list and holds 1")
                 self.git("rm", "-q", "--cached", "--", new)
-            # Nothing was written into the other checkout: its index holds the one file it held.
+            # Nothing was written into the other checkout: its index holds the one file it held, and
+            # its store the objects it held.
             self.assertEqual(self.git("ls-files", at=other), "kept.txt\n")
+            self.assertEqual(its_objects(), held, started_in)
 
 
 if __name__ == "__main__":
