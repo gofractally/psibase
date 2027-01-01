@@ -900,6 +900,16 @@ describe("the line under the published keys for a press that failed (pressFailed
             `${lead}: words that are no Error`,
         ]);
     });
+    /**
+     * The frame's sentence for a mark of this device's that could not be read or changed, in its longer form: the one
+     * with the three steps after it (the Supervisor's host/publish-roots.ts `unkept`), as an answer carries it under
+     * a code that is a plain failure here.
+     */
+    const MARK_UNKEPT = "host: what this device remembers of that key could not be read or changed just now: nothing was sent. Close the other tabs of this network, load this page again, then press again.";
+    it.each(PRESSES)("THE FRAME'S SENTENCE FOR A MARK THAT COULD NOT BE READ OR CHANGED, IN ITS LONGER FORM (after %s): the line holds it WHOLE after its lead-in, to its last word", async (_press, again, lead) => {
+        const { pressFailedWords } = await import("./arrive");
+        expect(pressFailedWords(again, new Error(MARK_UNKEPT), "chat")).toBe(`${lead}: ${MARK_UNKEPT}`);
+    });
     it.each([
         ["Remove", false, REMOVAL_NOT_KNOWN],
         ['"Publish again"', true, ALLOWING_NOT_KNOWN],

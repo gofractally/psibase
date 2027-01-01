@@ -7,7 +7,7 @@ import { resolve } from "node:path";
 import { runInNewContext } from "node:vm";
 
 import { sha256 } from "@noble/hashes/sha256";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { signatureBudget, signedPreimage } from "../../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
 import { type SigningHead, readSigningHead } from "@psibase/common-lib/tapos";
@@ -17,8 +17,8 @@ import { fakeIndexedDb, fakeKeyRange } from "./idb-fake";
 import { MARKS_TABLE, isOtherMark, isRemovedMark, markBytes, markKey, removedMark } from "./publications";
 import { type KeyRow, ListChanged, OutcomeUnknown, type PressedRow, type RootsDoors, keyRowsAsked, keyRowsFailed, packRemove, packRemoveAccount, rootsWhose } from "./publish-roots";
 import { rootsDoors } from "./publish-roots-doors";
-import { HOST_OWN_APP } from "./storage-keys";
-import { MAX_PAGE, indexedDbBackend } from "./tables";
+import { HOST_OWN_APP, HOST_TABLES_DB, HOST_TABLES_ROWS, HOST_TABLES_VERSION } from "./storage-keys";
+import { MAX_PAGE, OpenHeldUp, indexedDbBackend } from "./tables";
 import { accountNumber, actionsOf, claimsOf, methodNumber, signedOf, taposOf } from "./transaction";
 
 const hex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
@@ -164,9 +164,9 @@ describe("the account's own published keys, for the dock's panel (`key-rows`)", 
     // (A case below listens to the console in place of it.)
     afterEach(() => vi.restoreAllMocks());
     // WHAT A PRESS FAILS WITH where this device's mark of the pressed row could not be read or changed BEFORE
-    // ANYTHING WAS SENT (publish-roots.ts `unkept`), whole. The dock's panel puts "Not removed: " or "Not changed: "
-    // before it and cuts the line at 200 characters.
-    const UNKEPT = "host: what this device remembers of that key could not be read or changed just now: nothing was sent. Close the other tabs of this network, load this page again, then press again.";
+    // ANYTHING WAS SENT (publish-roots.ts `unkept`), whole, for a failure of the store that is not its held-up open
+    // (`STORE` below). What to do is said after it only for that one: the cases of the last describe of this file.
+    const UNKEPT = "host: what this device remembers of that key could not be read or changed just now: nothing was sent.";
     /** What a door of the marks fails with in these cases: the store's own failure, in words that are not the host's. */
     const STORE = new Error("the tables of this test could not be read");
     /** `door` of `h` fails with `STORE` from here on; the function answered has it work again. */
@@ -853,5 +853,123 @@ describe("a press that names an app the lists do not reach (more marks than thei
             [[], [], []],
             [[], [], []],
         ]);
+    });
+});
+
+// THE HOST'S SENTENCE FOR A MARK THAT COULD NOT BE READ OR CHANGED (publish-roots.ts `unkept`), BY ITS CAUSE. WHAT A
+// PERSON CAN DO IS SAID ONLY FOR THE CAUSE IT IS TRUE OF: where the store's open is held up by another connection
+// (tables.ts `OpenHeldUp`, told by its kind and never by its words) the three steps follow the sentence; every other
+// failure of the store gets the sentence alone. Where a case says "through the store itself", the marks' doors are
+// the frame's own over the tests' in-memory IndexedDB (idb-fake.ts); the chain's side is this file's own (`made`).
+describe("the sentence for a mark that could not be read or changed says what to do only where the store's open is held up", () => {
+    afterEach(() => {
+        vi.restoreAllMocks();
+        vi.unstubAllGlobals();
+    });
+    const ROWS: KeyRow[] = [
+        { app: "chat", kind: 2 },
+        { app: "notes-x", kind: 1 },
+    ];
+    /** The sentence alone, whole; and the sentence with the three steps after it, whole. */
+    const ALONE = "host: what this device remembers of that key could not be read or changed just now: nothing was sent.";
+    const WITH_STEPS = "host: what this device remembers of that key could not be read or changed just now: nothing was sent. Close the other tabs of this network, load this page again, then press again.";
+    let devices = 0;
+    /**
+     * A device (the tests' IndexedDB) with the marks' doors as the frame has them. (The doors keep one backend an
+     * account and chain while their module lives, so each device names another chain.)
+     */
+    const device = () => {
+        const fake = fakeIndexedDb();
+        vi.stubGlobal("indexedDB", fake.idb);
+        vi.stubGlobal("IDBKeyRange", fakeKeyRange);
+        const unasked = async (): Promise<AppKeySaid> => ({ ok: false, code: "invalid-input", message: "not asked here" });
+        const { hold, release, held, others, markFor, rootsMarked } = rootsDoors(`c0ffee2${++devices}`, async () => undefined, unasked, unasked);
+        return { fake, marks: { hold, release, held, others, markFor, rootsMarked } };
+    };
+    /** The tables' database of `fake`, made at `version` with its store as a host of that version leaves it; answers the connection that made it, still open. */
+    const madeAt = (fake: ReturnType<typeof fakeIndexedDb>, version: number) =>
+        new Promise<IDBDatabase>((resolve, reject) => {
+            const open = fake.idb.open(HOST_TABLES_DB, version);
+            open.onupgradeneeded = () => open.result.createObjectStore(HOST_TABLES_ROWS);
+            open.onerror = () => reject(open.error);
+            open.onsuccess = () => resolve(open.result);
+        });
+    /**
+     * A DEVICE WHOSE HOST'S OPEN OF THE TABLES IS HELD UP: its database is as an older version of the host left it,
+     * and a connection to it has not closed.
+     */
+    const heldUp = async () => {
+        const d = device();
+        await madeAt(d.fake, HOST_TABLES_VERSION - 1);
+        d.fake.holdUp(HOST_TABLES_DB);
+        return d;
+    };
+    /** ONE PRESS on `row` in the world `h`, and what the dock is told of its failure (publish-roots.ts `keyRowsFailed`); the rows, where it did not fail. */
+    const told = (h: ReturnType<typeof made>, row: PressedRow) => keyRowsAsked("bob", row, true, h.doors).then((rows): unknown => rows, keyRowsFailed);
+    /** THE STORE'S OWN WORDS for its open that is held up, taken from the store itself: what a read of a mark fails with on such a device. */
+    let heldUpWords = "";
+    beforeAll(async () => {
+        const d = await heldUp();
+        heldUpWords = await d.marks.markFor("bob", "chat").then(
+            () => {
+                throw new Error("the open of this device's tables was not held up");
+            },
+            (e: Error) => e.message,
+        );
+        vi.unstubAllGlobals();
+    });
+
+    it.each([
+        ["Remove on an app's row", ROWS, on("chat", 2)],
+        ["'Publish again' on a removed app", [{ app: "notes-x", kind: 1 }], on("chat", 0)],
+    ] as [string, KeyRow[], PressedRow][])("THROUGH THE STORE ITSELF, ITS OPEN HELD UP (%s, which reads the app's mark first): the press fails in the sentence WITH THE THREE STEPS", async (_press, rows, row) => {
+        // (What the press failed with goes to the console: not into this run's output.)
+        vi.spyOn(console, "debug").mockImplementation(() => undefined);
+        const d = await heldUp();
+        expect(await told(made({ rows, marks: d.marks }), row)).toEqual({ code: "unavailable", message: WITH_STEPS });
+    });
+
+    it("THROUGH THE STORE ITSELF, ITS OPEN REFUSED BY THE BROWSER (the database is at a newer version than this host asks for): the press fails in the sentence ALONE, and what it carries as its cause is the browser's own failure", async () => {
+        vi.spyOn(console, "debug").mockImplementation(() => undefined);
+        const d = device();
+        (await madeAt(d.fake, HOST_TABLES_VERSION + 1)).close();
+        const h = made({ rows: ROWS, marks: d.marks });
+        const failed: unknown = await keyRowsAsked("bob", on("chat", 2), true, h.doors).catch((e: unknown) => e);
+        expect([keyRowsFailed(failed), ((failed as Error).cause as Error | undefined)?.name]).toEqual([{ code: "unavailable", message: ALONE }, "VersionError"]);
+    });
+
+    type Door = "markFor" | "hold" | "release" | "others";
+    /** ONE PRESS on `row` in a world made of `world`, with `holds` held at its start, whose marks' door `door` fails with `failure`: what the dock is told. */
+    const toldWhere = (world: NonNullable<Parameters<typeof made>[0]>, holds: string[], door: Door, failure: unknown, row: PressedRow) => {
+        const h = made(world);
+        for (const app of holds) h.held.add(app);
+        Object.assign(h.doors, { [door]: () => Promise.reject(failure) });
+        return told(h, row);
+    };
+    /** THE SEVEN PLACES where a press asks a marks' door before anything is sent: the world, what is held in it, the door asked there, and the press. */
+    const PLACES: [string, NonNullable<Parameters<typeof made>[0]>, string[], Door, PressedRow][] = [
+        ["the read of the pressed row's mark", { rows: ROWS }, [], "markFor", on("chat", 2)],
+        ["the write of the hold", { rows: ROWS }, [], "hold", on("chat", 2)],
+        ["the read of the list, for a row shown as this device's own that holds another passkey's key", { rows: ROWS, others: ["chat"] }, [], "others", on("chat", 2)],
+        ["the taking away of an app's stale mark", { rows: ROWS, others: ["chat"], mine: true }, [], "release", on("chat", 2, true)],
+        ["the read of a removed app's mark, at 'Publish again'", { rows: [{ app: "notes-x", kind: 1 }] }, ["chat"], "markFor", on("chat", 0)],
+        ["the lifting of the hold, at 'Publish again'", { rows: [{ app: "notes-x", kind: 1 }] }, ["chat"], "release", on("chat", 0)],
+        ["the taking away of the account's own row's stale mark", { rows: ROWS, accountRow: true, others: [""], mine: true }, [], "release", on("", 3, true)],
+    ];
+    it.each(PLACES)("AT EACH PLACE A MARKS' DOOR IS ASKED BEFORE ANYTHING IS SENT (%s): a failure of the held-up open's KIND gets the steps, whatever its words; one that is not of that kind gets the sentence alone, EVEN IN THE HELD-UP OPEN'S VERY WORDS", async (_place, world, holds, door, row) => {
+        vi.spyOn(console, "debug").mockImplementation(() => undefined);
+        expect([await toldWhere(world, holds, door, new OpenHeldUp("words of this test's own"), row), await toldWhere(world, holds, door, new Error(heldUpWords), row)]).toEqual([
+            { code: "unavailable", message: WITH_STEPS },
+            { code: "unavailable", message: ALONE },
+        ]);
+    });
+
+    it.each([
+        ["a read that aborts, where the browser gives no error of its own (the store's words)", "markFor", new Error("table read aborted")],
+        ["a write that aborts, where the browser gives no error of its own (the store's words)", "hold", new Error("table write aborted")],
+        ["a write that aborts because the device gives the store no room (the browser's error)", "hold", new DOMException("The quota has been exceeded.", "QuotaExceededError")],
+    ] as [string, Door, Error][])("EVERY OTHER CAUSE THE STORE GIVES THERE (%s) gets the sentence ALONE: no step is said", async (_cause, door, failure) => {
+        vi.spyOn(console, "debug").mockImplementation(() => undefined);
+        expect(await toldWhere({ rows: ROWS }, [], door, failure, on("chat", 2))).toEqual({ code: "unavailable", message: ALONE });
     });
 });
