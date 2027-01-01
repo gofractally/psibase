@@ -2286,8 +2286,9 @@ pub fn stored_code_size(
 /// sub-accounts `+1` to `+255`, each one whose code row names code, in
 /// the order of their numbers. A name runs code whether or not the
 /// accounts service has a row for it, and a code row that names no code
-/// (flags alone) is passed over. `account` is the primary account; for a
-/// sub-account the names are those of its primary.
+/// (flags alone) is passed over. `account` is a PRIMARY account: the
+/// pass begins at the row of `account` itself and reaches no name below
+/// the one it is asked of.
 ///
 /// The key of a code row ends in the account's number, most significant
 /// byte first ([`code_key`]), so these rows lie together and no other
@@ -2299,7 +2300,7 @@ pub fn running_code_under(
     native: &crate::KvHandle,
     account: AccountNumber,
 ) -> impl Iterator<Item = AccountNumber> + '_ {
-    let mut from = psio::to_key(&code_key(account.base()));
+    let mut from = psio::to_key(&code_key(account));
     let past_the_last = crate::prefix_end(&from[..from.len() - 1]);
     std::iter::from_fn(move || loop {
         let (reached, row) = crate::kv_first(native, &from, &past_the_last)?;
