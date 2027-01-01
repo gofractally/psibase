@@ -8168,7 +8168,8 @@ fn owner_change_vectors() -> serde_json::Value {
 /// service makes the account, whose name is too short for `auth-sig` to
 /// make, and the account then takes the key and the service. A sub-account
 /// a step names is `alice+N`, made by the case's own steps under
-/// `auth-any`. A step is one
+/// `auth-any`. "removeAllCode" is `setcode::removeAllCode` sent as the
+/// account, as `passerby` or as the sub-account. A step is one
 /// block of the time the file states: a transaction, signed by the keys the
 /// step names, or the administration's hold or release, sent as the
 /// accounts service with no transaction.
@@ -8267,7 +8268,7 @@ fn a_change_of_owner_and_the_owners_freeze_are_as_the_vectors_say() {
         case_ids,
         [
             "C01", "C02", "C03", "C04", "C05", "C06", "C07", "C08", "C09", "C10", "C11", "C12",
-            "C13", "C14", "C15", "C16", "C17", "C18", "C19", "C20"
+            "C13", "C14", "C15", "C16", "C17", "C18", "C19", "C20", "C21"
         ],
         "the cases this test is known to run"
     );
@@ -8502,6 +8503,9 @@ fn a_change_of_owner_and_the_owners_freeze_are_as_the_vectors_say() {
                                 )),
                             ),
                             (None, "removeCode") => psibase::remove_code_action(about),
+                            (None, "removeAllCode") => {
+                                action(sender, "setcode", "removeAllCode", psio::to_pssz(&()))
+                            }
                             (None, other) => panic!("{place}: {other}"),
                         };
                         match by.as_str() {
@@ -8573,7 +8577,7 @@ fn a_change_of_owner_and_the_owners_freeze_are_as_the_vectors_say() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    assert_eq!((taken, refused, moves), (44, 66, 14));
+    assert_eq!((taken, refused, moves), (50, 71, 14));
     assert_eq!(taken + refused + moves, steps.len());
 }
 

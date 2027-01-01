@@ -236,6 +236,7 @@ TEXTS = {
                         % ACCOUNT),
     "subRunsCode": "a sub-account of %s, runs code: remove it first" % ACCOUNT,
     "notMade": "does not exist",
+    "notAPrimary": "removeAllCode is sent by a primary account",
 }
 
 # THE ORDER OF THE REFUSALS: where more than one applies, the first of the list is the one
@@ -245,7 +246,8 @@ TEXTS = {
 # the functions below refuse. The three lists `..OfASubAccount` are of a sub-account of the
 # account: what the accounts service answers `transact` before an action sent as it, what
 # `setcode` and the accounts service answer a change of its code, and what `transact` answers
-# the account that runs an action as it.
+# the account that runs an action as it. `removeAllCode` is what `setcode` answers the sender
+# of that action.
 ORDER = {
     "ownerAuth": ["held", "frozen", "noOwner", "notTheOwner"],
     "checkAuthSys": ["held", "frozen"],
@@ -259,6 +261,7 @@ ORDER = {
     "setCode": ["notTheAccount", "frozenNoCode"],
     "setCodeOfASubAccount": ["notTheAccount", "subFrozenNoCode"],
     "runAsASubAccount": ["notMade"],
+    "removeAllCode": ["notAPrimary"],
 }
 # What no case meets: a refusal that no transaction after a chain's boot reaches (the question
 # `transact` asks first refuses before it), or that takes a state no case builds.
@@ -418,6 +421,21 @@ class Chain:
         else:
             self.runs_code = code
 
+    def remove_all_code(self, by):
+        """`setcode::removeAllCode`, which an account sends for itself and which names no
+        account: what the sender runs is removed, and what each of its sub-accounts runs,
+        made or not, in one pass. Where none of them runs code nothing changes and nothing
+        is refused. A sub-account is refused: it has no sub-accounts. Another account's send
+        is about that account, and leaves this one as it is."""
+        if by == "sub":
+            raise Refused("notAPrimary")
+        if by == "anybody":
+            return
+        assert not self.state & OWNER_FROZEN, "nothing is sent as a frozen account"
+        self.runs_code = False
+        for sub in self.subs.values():
+            sub["runsCode"] = False
+
     def run_as_sub(self, sub):
         """The account runs an action as its sub-account (`transact::runAs`, which asks nobody
         where a primary account asks for its own sub-account): refused for a sub-account that
@@ -434,7 +452,8 @@ class Chain:
         elif by == "sub":
             self.sub_auth(sub)
         else:
-            assert by == "anybody" and name in ("acceptOwner", "settle", "giveCode", "makeSub")
+            assert by == "anybody" and name in ("acceptOwner", "settle", "giveCode", "makeSub",
+                                                "removeAllCode")
         entry = by == "entry"
         if name == "changeOwner":
             self.change_owner(entry, action["to"], action.get("checker", "verify-k1"), signed, at)
@@ -455,6 +474,8 @@ class Chain:
                 self.set_code(True, False, sub)
             else:
                 self.set_code(by != "anybody", name == "giveCode", sub)
+        elif name == "removeAllCode":
+            self.remove_all_code(by)
         elif name == "consentCode":
             # (`setcode::authCode`, sent as the account, for its own code or a sub-account's,
             # or as the sub-account for its own: the consent to the code of "giveCode", kept
@@ -762,9 +783,9 @@ CASES = [
          tx(T + 7, [], as_sub(1, "giveCode")),
      ]),
     ("C19", "an account is not frozen while one of its sub-accounts runs code, one that was "
-            "never made too: the owner removes the code of each ahead of the freeze, in one "
-            "transaction, by an action run as the sub-account, and makes the one that was "
-            "never made first",
+            "never made too; the code of one name is removed by an action run as the "
+            "sub-account, which takes making one that was never made first, and with each "
+            "removed ahead of the freeze in one transaction the freeze is taken",
      "owner", [
          tx(T, MANAGER, account("makeSub", sub=1)),
          tx(T + 1, MANAGER, account("consentCode", sub=1), anybody("giveCode", sub=1),
@@ -788,6 +809,27 @@ CASES = [
          tx(T + 3, [], as_sub(1, "other")),
          tx(T + 4, [], as_sub(1, "giveCode")),
          release(T + 5),
+     ]),
+    ("C21", "the owner's two actions: removeAllCode ahead of the freeze, through the entry in "
+            "one transaction, removes what the account runs and what each sub-account runs, "
+            "made or not, one given code after the owner looked too, and the freeze is "
+            "taken; where nothing runs code it is taken and changes nothing, another "
+            "account's removes nothing of this one, a sub-account's is refused, and after "
+            "the freeze it is not sent",
+     "owner", [
+         tx(T, MANAGER, account("makeSub", sub=1)),
+         tx(T + 1, MANAGER, account("removeAllCode")),
+         tx(T + 2, MANAGER, account("giveCode"), account("consentCode", sub=1),
+            anybody("giveCode", sub=1), account("consentCode", sub=7),
+            anybody("giveCode", sub=7)),
+         tx(T + 3, [], anybody("removeAllCode")),
+         tx(T + 4, [], as_sub(1, "removeAllCode")),
+         tx(T + 5, OWNER, entry("ownerFreeze")),
+         tx(T + 6, MANAGER, account("consentCode", sub=255), anybody("giveCode", sub=255)),
+         tx(T + 7, OWNER, entry("removeAllCode"), entry("ownerFreeze")),
+         tx(T + 8, OWNER, entry("removeAllCode")),
+         tx(T + 9, MANAGER, account("removeAllCode")),
+         tx(T + 10, [], as_sub(1, "removeAllCode")),
      ]),
 ]
 
@@ -882,7 +924,9 @@ NOTES = [
     "account as it is; \"giveCode\", setcode's setCode for the account with a module; "
     "\"removeCode\", setCode with no code; \"consentCode\", setcode's authCode, the account's "
     "consent to the module of \"giveCode\", which setcode keeps until the transaction ends "
-    "and which another account's \"giveCode\" uses up. changeOwner asks for the key `to`, in a claim that "
+    "and which another account's \"giveCode\" uses up; \"removeAllCode\", setcode's "
+    "removeAllCode, which names no account and is about its sender: the account by "
+    "\"entry\" and \"account\", the other account by \"anybody\". changeOwner asks for the key `to`, in a claim that "
     "names the checker of `verify-k1`, or, where `checker` is \"none\", `noChecker`, the hash "
     "of no code. An `administration` step is \"hold\" (accounts.freeze of the account, sent as "
     "the accounts service) or \"release\" (accounts.unfreeze); it is always taken.",
@@ -899,7 +943,8 @@ NOTES = [
     "another account's on a consent by \"anybody\". \"removeCode\" with `sub`, by "
     "\"entry\" or \"account\", is setCode with no code sent as the sub-account, which the "
     "account runs for it: transact's runAs of it sent as the account, inside asOwner where "
-    "`by` is \"entry\".",
+    "`by` is \"entry\". \"removeAllCode\" by \"sub\" is the sub-account's own send of "
+    "it.",
     "After a transaction that is `taken` and after a move of the administration the chain "
     "holds what the step says. A transaction that is `refused` is refused whole, by the "
     "refusal of that name, and the chain holds what it held: the step says it again. `texts` "
@@ -945,9 +990,16 @@ NOTES = [
     "one is not changed (\"subFrozenNoCode\"): codeChanged refuses before it looks for the "
     "sub-account's own row, because setcode sets code for a sub-account that was never made. "
     "And ownerFreeze is refused while one of the account's sub-accounts runs code "
-    "(\"subRunsCode\"). The owner removes that code ahead of the freeze, in one "
-    "transaction, by an action run as the sub-account, and first makes a sub-account that "
-    "was never made: no action is run as an account that has no row (\"notMade\"). The "
+    "(\"subRunsCode\"). The owner removes all of it with setcode's removeAllCode ahead of "
+    "the freeze, two actions through the entry in one transaction: removeAllCode removes "
+    "what its sender runs and what each of the sender's sub-accounts runs, made or not, in "
+    "one pass, so code given to one more sub-account after the owner looked does not stop "
+    "the freeze. Where none of them runs code it is taken and changes nothing. It is "
+    "refused for a sender that is a sub-account (\"notAPrimary\"), and another account's "
+    "removes nothing of this one. The code of one name is removed as the code of an account "
+    "is: for a sub-account by an action run as it, which for one that was never made takes "
+    "making it first, because no action is run as an account that has no row "
+    "(\"notMade\"). The "
     "administration's hold is of the account it names and of no other: a sub-account of a "
     "held account sends, and its code changes.",
     "`order`: THE ORDER OF THE REFUSALS. Where more than one applies, the first of the list is "
@@ -957,6 +1009,7 @@ NOTES = [
     "`..OfASubAccount` are of a sub-account of the account: what the accounts service answers "
     "transact before an action sent as it, what setcode and the accounts service answer a "
     "change of its code, and what transact answers the account that runs an action as it. "
+    "`removeAllCode` is what setcode answers the sender of that action. "
     "`notMet` names the "
     "refusals no case meets: after a chain's boot transact's question refuses before them "
     "(\"held\", \"frozen\" and \"noOwner\" of the owner's own actions are met here as "
@@ -971,8 +1024,10 @@ def file_bytes():
         ("definition", "A change of an account's owner and the owner's freeze, as the accounts "
                        "service keeps them: accounts.changeOwner, acceptOwner, cancelRequest, "
                        "settle and ownerFreeze, what the administration's hold does to a "
-                       "request, and what the freeze does to the account's sub-accounts, each "
-                       "case with the account's row of owners as bytes after every step."),
+                       "request, what the freeze does to the account's sub-accounts, and "
+                       "setcode.removeAllCode, by which an owner removes all code under the "
+                       "account's names ahead of the freeze, each case with the account's "
+                       "row of owners as bytes after every step."),
         ("note", NOTES),
         ("account", {"name": ACCOUNT, "number": "%016x" % NUMBERS[ACCOUNT]}),
         ("subAccounts", [{"sub": number, "name": sub_name(number),

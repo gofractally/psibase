@@ -11,7 +11,9 @@
 //   has the code it runs and the code each of its sub-accounts `+1` to
 //   `+255` runs removed, row of `accounts` or none, each as `setCode`
 //   with no code removes it, in one pass over the native code rows; no
-//   code under any of the names is no error.
+//   code under any of the names is no error. Case C21 of
+//   doc/consensus/vectors/owner-change.json is the least this form is
+//   held to for it.
 #include <psibase/UiEvent.hpp>
 #include <psibase/api.hpp>
 #include <psibase/dispatch.hpp>
