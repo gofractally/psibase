@@ -278,17 +278,18 @@ ATTRIBUTE = re.compile(r"^\s*#\[.*\]\s*$")
 RAW_STRING = re.compile(r"[bc]?r(#*)\"")
 
 
-def closes_at(lines, opens):
-    """(line, column after it) of the `}` that closes the first `{` of line `opens`, in Rust text; None
-    where the text ends before it closes.
+def only_code(lines):
+    """The lines of Rust text with all that is not code made blank, a column for a column. The state is
+    run from the top of the text, so a line is known to stand in code, or not, wherever it stands.
 
-    Braces are counted in code only: not in a string (`"..."`, over lines too; a raw one, `r#"..."#`,
-    and `br`, `cr` as `r`), not in a character (`'{'`), not in a comment (`//`; `/* */`, which nests)."""
-    depth = comment = 0
+    Not code: a string (`"..."`, over lines too; a raw one, `r#"..."#`, and `br`, `cr` as `r`), a
+    character (`'{'`), a comment (`//`; `/* */`, which nests)."""
+    out = []
+    comment = 0
     # In a string: what closes it (`"`; `"#`, `"##` for a raw one), and whether a backslash escapes there.
     closer, escapes = None, False
-    for n in range(opens, len(lines)):
-        line, i = lines[n], 0
+    for line in lines:
+        kept, i = [" "] * len(line), 0
         while i < len(line):
             c = line[i]
             if comment:
@@ -318,19 +319,37 @@ def closes_at(lines, opens):
                     i = ends if ends >= 0 else len(line)
                 elif line[i + 2:i + 3] == "'":
                     i += 2
-            elif c == "{":
-                depth += 1
-            elif c == "}":
-                depth -= 1
-                if depth == 0:
-                    return n, i + 1
+            else:
+                kept[i] = c
             i += 1
+        out.append("".join(kept))
+    return out
+
+
+def all_code(code_line, line):
+    """Whether what is read of a line is code, all of it. line: the line as it is read (blank up to the
+    column it is read from); code_line: that line of the file as only_code gives it."""
+    return code_line[len(line) - len(line.lstrip()):].rstrip() == line.strip()
+
+
+def closes_at(code, opens):
+    """(line, column after it) of the `}` that closes the first `{` of line `opens`; None where the text
+    ends before it closes. code: the lines as only_code gives them, so that only a brace that is code
+    is counted."""
+    depth = 0
+    for n in range(opens, len(code)):
+        for brace in re.finditer(r"[{}]", code[n]):
+            depth += 1 if brace.group(0) == "{" else -1
+            if depth == 0:
+                return n, brace.end()
     return None
 
 
 def code_of(text, rust):
     """The lines of `text`, each as the code it holds ("" for a line that holds none)."""
     lines = text.split("\n")
+    # (Of a Rust source that may hold a test module: what of it is code, read from its top.)
+    code = only_code(lines) if rust and "#[cfg(test)]" in text else []
     out = []
     in_comment = False
     i = 0
@@ -344,13 +363,15 @@ def code_of(text, rust):
         if not line.strip():
             out.append("")
         elif rust and TEST_MODULE.match(line):
-            # `#[cfg(test)]` over a `mod name {`: not read, to the `}` that closes it.
+            # `#[cfg(test)]` over a `mod name {`: not read, to the `}` that closes it. Both lines must
+            # stand in code: the same words in a string or in a comment begin no module.
             found = TEST_MODULE.match(line)
             opens = i if found.group(2) else i + 1
             while not found.group(2) and opens < len(lines) and (not lines[opens].strip() or ATTRIBUTE.match(lines[opens])):
                 opens += 1
-            if found.group(2) or (opens < len(lines) and MODULE_OPENS.match(lines[opens])):
-                closed = closes_at(lines, opens)
+            if all_code(code[i], line) and (found.group(2) or (
+                    opens < len(lines) and MODULE_OPENS.match(lines[opens]) and all_code(code[opens], lines[opens]))):
+                closed = closes_at(code, opens)
                 if closed:
                     # (What stands after the `}` on its line is read as any line is: code, or comment.)
                     out.extend([""] * (closed[0] - i))

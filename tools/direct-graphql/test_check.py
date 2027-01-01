@@ -501,6 +501,9 @@ class Check(unittest.TestCase):
         self.put(PLUGIN, PLUGIN_TEXT.replace("    }\n}\n", "    }\n} fn after() { post_graphql_get_json(\"{ after }\"); } // as it was\n"))
         self.broken(PLUGIN + " holds 3 and its line says 2: more than the list says (line 4 a call of post_graphql_get_json, "
                     "9 a call of post_graphql_get_json, 18 a call of post_graphql_get_json)")
+        # Another test module may begin there: its attribute stands in code, after the first one's brace.
+        self.put(PLUGIN, PLUGIN_TEXT.replace("    }\n}\n", "    }\n} #[cfg(test)]\nmod more {\n    fn asks() {\n        super::post_graphql_get_json(\"{ more }\").unwrap();\n    }\n}\n"))
+        self.assertIn(TOTAL, self.holds())
 
     def test_a_brace_that_is_not_code_does_not_close_a_rust_test_module(self):
         # Braces in a raw string (a line of it is only `}`), a string, a character, a comment; a lifetime.
@@ -582,6 +585,75 @@ class Check(unittest.TestCase):
         self.assertIn(PLUGIN + ":24: a call of post_graphql_get_json\n", said)
         self.assertIn(PLUGIN + ":32: a call of post_graphql_get_json\n", said)
         self.assertNotIn(PLUGIN + ":13: ", said)
+
+    def test_words_that_only_look_like_a_rust_test_module_begin_none(self):
+        declared = "pub fn post_graphql_get_json(_text: &str) -> Result<String, ()> {\n    Ok(String::new())\n}\n\n"
+        # In a raw string over several lines: a crate that writes the first lines of a test module. There
+        # is no test module in the file, and a `}` in a later string is no module's close. (It compiles.)
+        self.put(PLUGIN, declared + (
+            "/// The first lines of a test module this crate writes for a new app.\n"
+            "pub const HEAD: &str = r#\"\n"
+            "#[cfg(test)]\n"
+            "mod tests {\n"
+            "    use super::*;\n"
+            "\"#;\n"
+            "\n"
+            "pub fn after() -> Result<String, ()> {\n"
+            "    post_graphql_get_json(\"query { after }\")\n"
+            "}\n"
+            "\n"
+            "/// Its last line.\n"
+            "pub const TAIL: &str = \"}\";\n"
+            "\n"
+            "pub fn more() -> Result<String, ()> {\n"
+            "    post_graphql_get_json(\"query { more }\")\n"
+            "}\n"))
+        said = self.holds("--places")
+        self.assertIn(PLUGIN + ":13: a call of post_graphql_get_json\n", said)
+        self.assertIn(PLUGIN + ":20: a call of post_graphql_get_json\n", said)
+        # In a comment that began after code, inside a module: the module's own `}` is no test module's.
+        self.put(PLUGIN, declared + (
+            "pub mod shop {\n"
+            "    use super::*;\n"
+            "\n"
+            "    pub fn first() {} /* A test module of an app begins so:\n"
+            "    #[cfg(test)]\n"
+            "    mod tests {\n"
+            "        use super::*;\n"
+            "    and it ends with a brace. */\n"
+            "\n"
+            "    pub fn after() -> Result<String, ()> {\n"
+            "        post_graphql_get_json(\"query { after }\")\n"
+            "    }\n"
+            "}\n"
+            "\n"
+            "pub fn more() -> Result<String, ()> {\n"
+            "    post_graphql_get_json(\"query { more }\")\n"
+            "}\n"))
+        said = self.holds("--places")
+        self.assertIn(PLUGIN + ":15: a call of post_graphql_get_json\n", said)
+        self.assertIn(PLUGIN + ":20: a call of post_graphql_get_json\n", said)
+        # The attribute in code and the `mod` line in a comment: the attribute is over the `use`, there
+        # is no test module, and what follows is read.
+        self.put(PLUGIN, declared + (
+            "pub mod shop {\n"
+            "    #[cfg(test)]\n"
+            "    #[allow(unused_imports)] /* the module it stood over began so, by [1]\n"
+            "    mod tests {\n"
+            "    */\n"
+            "    use super::*;\n"
+            "\n"
+            "    pub fn after() -> Result<String, ()> {\n"
+            "        super::post_graphql_get_json(\"query { after }\")\n"
+            "    }\n"
+            "}\n"
+            "\n"
+            "pub fn more() -> Result<String, ()> {\n"
+            "    post_graphql_get_json(\"query { more }\")\n"
+            "}\n"))
+        said = self.holds("--places")
+        self.assertIn(PLUGIN + ":13: a call of post_graphql_get_json\n", said)
+        self.assertIn(PLUGIN + ":18: a call of post_graphql_get_json\n", said)
 
     def test_a_rust_test_module_whose_braces_never_close_hides_nothing(self):
         # The text ends inside the module: nothing of it is left out, and its call is counted as product.

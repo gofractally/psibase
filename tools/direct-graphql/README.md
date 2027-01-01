@@ -50,7 +50,9 @@ Never read:
   `__mocks__`; a file named `*.test.*`, `*.spec.*`, `tests.rs`, `test.rs`, `*_test.rs` or
   `*_tests.rs`; in a Rust file, a `mod` under `#[cfg(test)]`, from that line to the `}` that closes
   it. The close is found by counting braces in code (not those in a string, a character or a
-  comment), however the lines are laid out. Where the braces do not close before the file ends,
+  comment), however the lines are laid out. What is code is known by reading the file from its top,
+  and the two lines begin a test module only where they stand in code themselves: the same words
+  inside a string or a comment begin none. Where the braces do not close before the file ends,
   nothing is left out: the module is read as product.
 - What is built, fetched or kept from before: a folder named `node_modules`, `dist`, `build`,
   `target`, `external`, `archived`, `vendor`, `vendored`, `third_party`, `generated` or `pkg`, and a
@@ -343,8 +345,9 @@ The check reads lines of text. It does not follow a value or a call.
   sources of the hosts.
 - **Comments and strings it cannot tell.** A comment that begins after code and runs over several
   lines is read as code from its second line. So is the text of a string that runs over several
-  lines. A quoted word inside another string (`"say 'graphql' twice"`) is taken for a string of its
-  own.
+  lines. That is for what is counted in such a line: a place spelled there is counted. It is not so
+  for the two lines that begin a Rust test module, which are taken only where they stand in code. A
+  quoted word inside another string (`"say 'graphql' twice"`) is taken for a string of its own.
 - **Test code it cannot tell.** A test outside a `#[cfg(test)]` module, or a test module in a file
   whose name does not say so, is read as product. So is a test module under another attribute
   (`#[cfg(all(test, feature = "mock"))]`), and one whose `{` stands on the line after its name.
