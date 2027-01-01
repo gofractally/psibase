@@ -8,7 +8,7 @@
 //! `packages::setSchema` and the stored row).
 
 use crate::services::transact::ServiceMethod;
-use crate::{AccountNumber, Action, DbId, MethodNumber, SchemaMap};
+use crate::{AccountNumber, Action, DbId, MethodNumber};
 use psio::pssz::dynamic::{self, CustomHandlers, JsonContext};
 use psio::pssz::schema_ir::{AnyType, FunctionType, SchemaBuilder};
 use psio::pssz::PsszError;
@@ -285,7 +285,7 @@ pub(crate) fn assert_schemas_equivalent(lhs: &ServiceSchema, rhs: &ServiceSchema
 
 #[cfg(test)]
 pub(crate) fn assert_schema_matches_package<Wrapper: ToServiceSchema>() {
-    use crate::{DirectoryRegistry, PackageRegistry, SchemaMap};
+    use crate::{DirectoryRegistry, PackageRegistry};
     use futures::executor::block_on;
     use std::collections::HashSet;
     use std::path::PathBuf;
@@ -856,3 +856,7 @@ mod named_service {
         assert_eq!(psio::from_ijson::<ServiceSchema>(&json).unwrap(), schema);
     }
 }
+
+/// The schemas of services by account. A schema is shared (`Arc`): a map
+/// is cloned to hand it to the schema-driven codec's handlers.
+pub type SchemaMap = std::collections::HashMap<AccountNumber, Arc<ServiceSchema>>;

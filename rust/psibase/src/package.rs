@@ -11,7 +11,7 @@ use crate::{
     preapprove_action, reg_server, remove_code_action, solve_dependencies, version_match,
     AccountName, AccountNumber, Action, AnyPublicKey, Checksum256, CodeRow, GenesisService,
     MethodNumber, NullSchemaFetcher, PackageDisposition, PackageOp, PackagePreference,
-    SchemaFetcher, ServiceSchema, ServiceWrapper, Version,
+    SchemaFetcher, SchemaMap, ServiceSchema, ServiceWrapper, Version,
 };
 use anyhow::{anyhow, Context};
 use async_trait::async_trait;
@@ -487,10 +487,6 @@ fn set_code_of(account: AccountNumber, module: &[u8], code: Vec<u8>) -> Action {
     let inflated_size = u32::try_from(module.len()).expect("a module is under 4 GiB");
     setcode::Wrapper::pack_from(account).setCode(account, 0, 0, inflated_size, code.into())
 }
-
-/// The schemas of services by account. A schema is shared (`Arc`): a map
-/// is cloned to hand it to the schema-driven codec's handlers.
-pub type SchemaMap = HashMap<AccountNumber, std::sync::Arc<ServiceSchema>>;
 
 /// An action as a person writes it (`postinstall.json`, the CLI): `data`
 /// holds the arguments as JSON, packed with the schema of `service`;
