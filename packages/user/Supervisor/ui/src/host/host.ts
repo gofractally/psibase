@@ -753,10 +753,12 @@ export class ClientHost {
      * such a frame up at ANOTHER app's asking: nobody opened its app. So it is A PAGE OF ITS APP TO NOTHING THAT
      * WALKS THE PAGES: it is sent no event of its app's plugin, no `present` and no hint that a request waits, and
      * the dock is not told of a background transaction on it; with only such a channel attached its app HAS NO PAGE
-     * here (a `present` of its own finds nobody to decide; any page's connect and any page's moment are its app's:
-     * `fresh`, `momentFor`); and nothing on it is a person's moment (`momentOn`, `pageFront`).
+     * here (a `present` of its own finds nobody to decide; any page's moment is its app's: `momentFor`); and nothing
+     * on it is a person's moment (`momentOn`, `pageFront`).
      * WHAT IT HAS AS A PAGE HAS (`everyAttached`): its `state` (where it is served, and the socket's word as that
-     * changes), the answers to what it asks, and a floor.
+     * changes), the answers to what it asks, a floor, and ITS APP'S PLUGIN LEFT ALONE BY ANOTHER APP'S PAGE THAT
+     * CONNECTS WHILE IT IS ATTACHED: its frame's document was loaded for the plugin that runs, so it is a use of
+     * that plugin, and the app's file is not asked for again at such a connect (`fresh`, `hasAttached`).
      */
     private shows = new Set<Channel>();
     /** Whether `channel` is attached here: a page, or a channel that shows a stored action. */
@@ -1527,7 +1529,10 @@ export class ClientHost {
      *   - for every app whose plugin runs here WITH NO PAGE OF ITS OWN (no attached channel is its app's): one that
      *     another app's plugin addressed (`load_plugin`). It has no page that could connect, so any page's connect
      *     is its moment: a person with only one app open has the new plugin of an app it calls after loading the
-     *     open app again. A plugin that HAS a page is left to that page's connect.
+     *     open app again. A plugin that HAS a page is left to that page's connect. A CHANNEL THAT SHOWS A STORED
+     *     ACTION COUNTS AS ONE HERE (`hasAttached`): its frame is up and was loaded for the plugin that runs, so
+     *     while it is attached another app's page that connects leaves its app's plugin alone; once it is gone
+     *     and nothing of the app is attached, the next page's connect asks.
      * TWO PAGES THAT CONNECT AT ONCE ASK ONCE: the answer on its way is the second page's too, unless the node told
      * of a later change after it was asked for.
      */
@@ -1541,7 +1546,7 @@ export class ClientHost {
             waits.push(own.done);
         }
         for (const app of this.files.keys())
-            if (app !== channel.app && this.mayHaveChanged(app) && !this.hasPage(app)) waits.push(this.check(app).done);
+            if (app !== channel.app && this.mayHaveChanged(app) && !this.hasAttached(app)) waits.push(this.check(app).done);
         if (waits.length === 0) return;
         const all = Promise.all(waits).then(() => undefined);
         this.waits.set(channel, all);
@@ -1550,9 +1555,9 @@ export class ClientHost {
         });
     }
 
-    /** Whether an attached channel is `app`'s: a page of it, or the dock's own channel to its plugin. (Not one that shows a stored action of it: `shows`.) */
-    private hasPage(app: string): boolean {
-        for (const channel of this.channels) if (channel.app === app) return true;
+    /** Whether an attached channel is `app`'s: a page of it, the dock's own channel to its plugin, or one that shows a stored action of it (`shows`). */
+    private hasAttached(app: string): boolean {
+        for (const channel of this.everyAttached()) if (channel.app === app) return true;
         return false;
     }
 
