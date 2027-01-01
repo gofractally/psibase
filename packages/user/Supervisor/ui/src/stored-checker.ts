@@ -6,7 +6,7 @@
 // a constant of this package and never worked out from the key's type.
 //
 // THE RECORD'S FORM: beside each key the auth service's record answers `checker`, the hash of the code that checks
-// the key's signatures: all 32 bytes of it, in order (./auth-record.ts reads the record). A claim's verifier IS
+// the key's signatures: all 32 bytes of it, in order (the Vault page's auth-record.ts reads the record). A claim's verifier IS
 // those 32 bytes. NOTHING ELSE IN THE PACKAGE KNOWS THAT: a reader of the record hands on what it answered as it
 // came, and a claim takes its verifier from here. No hash is turned into an account's name and no name into a hash:
 // an account's name here gives nothing. No part of the 32 bytes is read by itself.

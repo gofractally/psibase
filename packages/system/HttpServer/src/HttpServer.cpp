@@ -672,10 +672,11 @@ namespace SystemService
 
       constexpr auto             vaultService = http_detail::vaultHost;
       // The one address the vault's pages ask through their own host (the
-      // record of an account's keys, packages/user/Vault/ui/src/cli-login/
+      // record of an account's keys, asked as a prepared query at the
+      // signing service's `/pql`: packages/user/Vault/ui/src/cli-login/
       // chain-record.ts). The vault's host holds every account's keys:
       // it answers nothing else under `/proxy/`.
-      constexpr std::string_view vaultProxied = "/proxy/auth-sig/graphql";
+      constexpr std::string_view vaultProxied = "/proxy/auth-sig/pql";
       constexpr std::string_view enteringPath = "/common/enter";
       constexpr std::string_view vaultFrame   = http_detail::vaultEnterFramePath;
       // The last step of a sign-in: the route that is told whether a
