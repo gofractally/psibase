@@ -10,6 +10,7 @@
 #include <services/local/XDb.hpp>
 #include <services/local/XHttp.hpp>
 #include <services/local/XPeers.hpp>
+#include <services/system/Accounts.hpp>
 #include <services/system/HttpServer.hpp>
 #include <services/system/RTransact.hpp>
 #include <services/system/Transact.hpp>
@@ -628,6 +629,14 @@ namespace LocalService
          return Auth::Unauthenticated{};
       }
 
+      // SAFETY: asked at each request and never kept with a sign-in, so an
+      // account its owner froze stops being an admin with the freeze.
+      bool isNodeAdmin(AccountNumber account)
+      {
+         return XAdmin{}.open<AdminAccountTable>().get(account).has_value() &&
+                !frozenByItsOwner(account);
+      }
+
       struct Authenticator
       {
          std::vector<HttpHeader> challenges;
@@ -635,7 +644,7 @@ namespace LocalService
          bool                    operator()(Auth::Account&& account)
          {
             hasUser = true;
-            return XAdmin{}.open<AdminAccountTable>().get(account.value).has_value();
+            return isNodeAdmin(account.value);
          }
          bool operator()(Auth::LocalUsername&& username)
          {
@@ -930,7 +939,7 @@ namespace LocalService
       {
          if (*account == XAdmin::service)
             return true;
-         if (open<AdminAccountTable>().get(*account).has_value())
+         if (isNodeAdmin(*account))
             return true;
       }
       return isAdminSocket(socket, !forwarded.empty());

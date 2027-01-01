@@ -34,7 +34,7 @@ The [x-peers](../../default-apps/x-peers.md#http-endpoints) service also provide
 
 `GET` `/admin_accounts` returns a JSON list of all on-chain accounts that are authorized to administer the node.
 
-`POST` to `/admin_accounts` adds or removes an account from the list of administrators.
+`POST` to `/admin_accounts` adds or removes an account from the list of administrators. An account on the list that its owner froze (`accounts::ownerFreeze`) stays on it and administers nothing while it is frozen.
 
 | Field     | Type    | Description                                    |
 |-----------|---------|------------------------------------------------|

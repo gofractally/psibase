@@ -66,7 +66,7 @@ type Peer {
 
 ### users
 
-`/users` adds or removes a user from the list of accounts that are allowed to peer with this node.
+`/users` adds or removes a user from the list of accounts that are allowed to peer with this node. An account on the list that its owner froze (`accounts::ownerFreeze`) is not let in by it: the freeze is read each time a connection is made, so a token from before the freeze opens no new connection, and a connection that is open goes on.
 
 | Field     | Type    | Description                                 |
 |-----------|---------|---------------------------------------------|
@@ -97,4 +97,4 @@ there again and posts the new token here.
 
 ### p2p
 
-`/p2p` accepts incoming p2p connections. This requires the [`p2p` config option](x-admin.md#accept-incoming-p2p-connections) to be enabled or for the request to be from a whitelisted account.
+`/p2p` accepts incoming p2p connections. This requires the [`p2p` config option](x-admin.md#accept-incoming-p2p-connections) to be enabled or for the request to be from a whitelisted account that its owner has not frozen.

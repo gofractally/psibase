@@ -6,7 +6,7 @@ The adminstrator service provides tools for monitoring and controlling the serve
 
 Access to `x-admin` is allowed only if
 - The request carries the session of the node's admin passkey (signed in at the admin page), or the short-lived token that page is given for the node's other local services, or
-- The user is logged in as a chain account that an admin has appointed.
+- The user is logged in as a chain account that an admin has appointed and that its owner has not frozen (`accounts::ownerFreeze`). The freeze is read at each request: a sign-in from before it is an admin's no more.
 
 The first passkey is enrolled at the admin page with a one-time password taken from the environment variable `PSIBASE_ADMIN_ENROLL_PASSWORD` when the node starts. Signing in with the passkey also unlocks the node's vault.
 
@@ -51,4 +51,4 @@ Peer connections and the incoming allow list are managed on the Peers page (and 
 
 ### Allowed peers
 
-A whitelist of on-chain accounts that may open an incoming P2P connection when [Incoming connection policy](#incoming-connection-policy) is set to accept whitelisted accounts only. The list is unused while the policy accepts all incoming connections. It is stored by [x-peers](x-peers.md) and is not part of the server config file.
+A whitelist of on-chain accounts that may open an incoming P2P connection when [Incoming connection policy](#incoming-connection-policy) is set to accept whitelisted accounts only. The list is unused while the policy accepts all incoming connections. An account on it that its owner froze (`accounts::ownerFreeze`) is not let in by it. It is stored by [x-peers](x-peers.md) and is not part of the server config file.

@@ -246,7 +246,9 @@ namespace LocalService
                                                 AdminRunTable,
                                                 HandoverRequestTable,
                                                 AdminDevTriesTable>;
-      /// Returns true if the account or the remote end of socket is a node admin
+      /// Returns true if the account or the remote end of socket is a node
+      /// admin. An account on the node's list that its owner froze
+      /// (`accounts::ownerFreeze`) is not one.
       bool isAdmin(std::optional<psibase::AccountNumber>          account,
                    std::optional<std::int32_t>                    socket,
                    std::vector<std::optional<psibase::IPAddress>> forwardedFor);
