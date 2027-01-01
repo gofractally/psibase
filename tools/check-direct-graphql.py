@@ -362,22 +362,35 @@ ADDRESS = re.compile(r"(?<!application)/graphql(?:([\"'`])|[?/#])")
 WORD = re.compile(r"([\"'`])graphql\1")
 THE_ADDRESS, THE_WORD = "the address", 'the string "graphql"'
 SPELLED = (THE_ADDRESS, THE_WORD)
-# A string that is only compared with an address asks nothing; nor does the address of a module.
+# A string that is only compared with an address asks nothing; nor does the address of a module. Both
+# are known by what stands right before the string (at the end of the code line before, where the
+# string begins its own line: a formatter wraps a long comparison so), or right after it.
 ASKED_BEFORE = (
-    "endsWith(", "startsWith(", "includes(", "ends_with(", "starts_with(", "contains(", "==", "!=",
+    "endsWith(", "startsWith(", "includes(", "ends_with(", "starts_with(", "contains(", "==", "!=", "case",
     "from", "import", "import(", "require(",
 )
 ASKED_AFTER = ("==", "!=", "=>")
 
 
-def asks(line, opens, closes):
-    """Whether the string at line[opens:closes] is more than compared, and is no module's address."""
-    return not (line[:opens].rstrip().endswith(ASKED_BEFORE) or line[closes:].lstrip().startswith(ASKED_AFTER))
+def asks(line, opens, closes, last):
+    """Whether the string at line[opens:closes] is more than compared, and is no module's address.
+    last: the code line before this one."""
+    before = line[:opens].rstrip() or last.rstrip()
+    return not (before.endswith(ASKED_BEFORE) or line[closes:].lstrip().startswith(ASKED_AFTER))
 
 
-def addresses(line):
+def numbered(lines):
+    """(number, line, the code line before it) of each line; "" where no code stands before it."""
+    last = ""
+    for n, line in enumerate(lines):
+        yield n + 1, line, last
+        if line.strip():
+            last = line
+
+
+def addresses(line, last=""):
     """What the line spells of the address of a request: THE_ADDRESS or THE_WORD for each, in the
-    order they stand in the line."""
+    order they stand in the line. last: the code line before this one."""
     out = []
     for found in ADDRESS.finditer(line):
         quote, closes = found.group(1), found.end()
@@ -386,10 +399,10 @@ def addresses(line):
             rest = re.search(r"[\"'`]", line[closes:])
             quote, closes = (rest.group(0), closes + rest.end()) if rest else (None, len(line))
         opened = line.rfind(quote, 0, found.start()) if quote else -1
-        if asks(line, opened if opened >= 0 else found.start(), closes):
+        if asks(line, opened if opened >= 0 else found.start(), closes, last):
             out.append((found.start(), THE_ADDRESS))
     for found in WORD.finditer(line):
-        if asks(line, found.start(), found.end()):
+        if asks(line, found.start(), found.end(), last):
             out.append((found.start(), THE_WORD))
     return [what for _, what in sorted(out)]
 
@@ -432,7 +445,7 @@ def imports(text, name, endings):
 
 def page_places(path, lines):
     """[(line number, what)] of a page source."""
-    places = [(n + 1, what) for n, line in enumerate(lines) for what in addresses(line)]
+    places = [(n, what) for n, line, last in numbered(lines) for what in addresses(line, last)]
     text = "\n".join(lines)
     for name, where, _ in PAGE_HELPERS:
         if where[0] == "in" and where[1] != path:
@@ -455,19 +468,19 @@ TEXT_BODY = "BodyTypes::Graphql("
 def plugin_places(path, lines):
     """[(line number, what)] of a plugin source."""
     places = []
-    for n, line in enumerate(lines):
+    for n, line, last in numbered(lines):
         for found in OLD_SENDER.finditer(line):
             if not re.search(r"\bfn\s+$", line[:found.start()]):
-                places.append((n + 1, "a call of post_graphql_get_json"))
+                places.append((n, "a call of post_graphql_get_json"))
         if "=>" not in line:
-            places += [(n + 1, "a body made as GraphQL text")] * line.count(TEXT_BODY)
-        places += [(n + 1, what) for what in addresses(line)]
+            places += [(n, "a body made as GraphQL text")] * line.count(TEXT_BODY)
+        places += [(n, what) for what in addresses(line, last)]
     return places
 
 
 def door_places(path, lines):
     """[(line number, what)] of a host's source."""
-    return [(n + 1, what) for n, line in enumerate(lines) for what in addresses(line)]
+    return [(n, what) for n, line, last in numbered(lines) for what in addresses(line, last)]
 
 
 PLACES = {PAGES: page_places, PLUGINS: plugin_places, DOORS: door_places}

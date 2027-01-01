@@ -329,6 +329,81 @@ class Check(unittest.TestCase):
         self.put("packages/user/Cart/plugin/src/lib.rs", "fn is_query(path: &str) -> bool { path.starts_with(\"/graphql?\") }\n")
         self.assertIn(TOTAL, self.holds())
 
+    def test_a_comparison_the_formatter_wrapped_and_a_case_label_are_not_counted(self):
+        kinds = "packages/user/Shop/ui/src/kinds.ts"
+        self.put(kinds, (
+            "const isQuery = (path: string) =>\n"
+            "    path.endsWith(\n"
+            "        \"/graphql\",\n"
+            "    ) ||\n"
+            "    path ===\n"
+            "        \"graphql\";\n"
+            "const door = (path: string) => {\n"
+            "    switch (path) {\n"
+            "        case \"/graphql\":\n"
+            "        case \"graphql\":\n"
+            "            return true;\n"
+            "    }\n"
+            "};\n"
+            "const other = (path: string) =>\n"
+            "    path.startsWith(\n"
+            "        // the query door, and a line of comment and a blank one do not part them\n"
+            "\n"
+            "        \"/graphql?\",\n"
+            "    );\n"))
+        self.put("packages/user/Shop/plugin/src/kinds.rs", "fn is_query(path: &str) -> bool {\n    path.ends_with(\n        \"/graphql\",\n    )\n}\n")
+        self.assertIn(TOTAL, self.holds())
+        # A request wrapped the same way is counted still: what ends the line before is no comparison.
+        self.put(kinds, (
+            "const reply = await fetch(\n    \"/graphql\",\n    { method: \"POST\", body: query },\n);\n"
+            "const url = siblingUrl(\n    null,\n    \"shop\",\n    \"graphql\",\n);\n"))
+        self.broken("1 thing(s) break", kinds + " is not on the list and holds 2: a file that is not listed has none (line 2 the address, 8 the string \"graphql\")")
+
+    def test_the_ways_the_readme_gives_to_write_a_line_that_asks_nothing(self):
+        # Each pair: counted as the first is written, not counted as the second is.
+        for n, (file, counted, not_counted) in enumerate((
+                ("ui/src/way.ts", "const known = [\"/graphql\", \"/pql\"].includes(path);", "const known = path === \"/graphql\" || path === \"/pql\";"),
+                ("ui/src/way.ts", "const same = url === base + \"/graphql\";", "const same = url.endsWith(\"/graphql\");"),
+                ("ui/src/way.ts", "throw new Error(\"no answer at /graphql\");", "throw new Error(\"no answer at /graphql of the service\");"),
+                ("plugin/src/way.rs",
+                 "fn text(body: &BodyTypes) -> Option<&str> {\n    if let BodyTypes::Graphql(text) = body { Some(text) } else { None }\n}",
+                 "fn text(body: &BodyTypes) -> Option<&str> {\n    match body {\n        BodyTypes::Graphql(text) => Some(text),\n        _ => None,\n    }\n}"))):
+            file = "packages/user/Shop/" + file
+            self.put(file, counted + "\n")
+            self.broken("1 thing(s) break", file + " is not on the list and holds 1")
+            self.put(file, not_counted + "\n")
+            self.assertIn(TOTAL, self.holds())
+        # Test support: read in a folder named `testing`, not read in one named `test` or in a file named as a test.
+        self.put("packages/user/Shop/ui/src/testing/fake.ts", ONE_MORE_FETCH)
+        self.broken("1 thing(s) break", "packages/user/Shop/ui/src/testing/fake.ts is not on the list and holds 1")
+        os.remove(os.path.join(self.tree, "packages/user/Shop/ui/src/testing/fake.ts"))
+        self.put("packages/user/Shop/ui/src/test/fake.ts", ONE_MORE_FETCH)
+        self.put("packages/user/Shop/ui/src/testing/fake.test.ts", ONE_MORE_FETCH)
+        self.assertIn(TOTAL, self.holds())
+        # What the README says cannot be written otherwise is counted: it goes on the list, with its reason.
+        self.put("packages/user/Shop/ui/src/way.ts", (
+            "type Door = \"/graphql\" | \"/pql\";\n"
+            "const newer = (text: string) => text.replace(\"/graphql\", \"/pql\");\n"
+            "const label = <span title=\"POST /graphql\" />;\n"
+            "interface Asks {\n    queryOwnService(query: string): Promise<string>;\n}\n"))
+        self.broken("1 thing(s) break", "packages/user/Shop/ui/src/way.ts is not on the list and holds 4: a file that is not listed has none "
+                    "(line 1 the address, 2 the address, 3 the address, 5 a call of queryOwnService)")
+
+    def test_a_renamed_file_is_carried_by_renaming_its_line_and_the_bases_line_too(self):
+        older = os.path.join(self.folder, "older.txt")
+        self.listed(KNOWN, older)
+        renamed = "packages/user/Shop/ui/src/lines.ts"
+        os.rename(os.path.join(self.tree, CALLER), os.path.join(self.tree, renamed))
+        # Until the line is renamed: the old path has a line and no place, the new one a place and no line.
+        self.broken("2 thing(s) break", CALLER + " holds 0 and its line says 1: fewer than the list says, so lower the list (delete its line)",
+                    renamed + " is not on the list and holds 1")
+        self.listed(KNOWN.replace(CALLER, renamed))
+        self.holds()
+        # The base has the old path: the renamed line is a new one to it, until the base's copy is renamed too.
+        self.broken("1 thing(s) break", renamed + " was added to the list: it is not in the base's list, and the list only shrinks", more=["--base", older])
+        self.listed(KNOWN.replace(CALLER, renamed), older)
+        self.holds("--base", older)
+
     def test_a_rust_test_module_is_not_read_and_what_follows_it_is(self):
         self.put(PLUGIN, PLUGIN_TEXT + "\nfn after() -> Result<String, Error> {\n    post_graphql_get_json(\"{ after }\")\n}\n")
         self.broken(PLUGIN + " holds 3 and its line says 2: more than the list says (line 4 a call of post_graphql_get_json, 9 a call of post_graphql_get_json, 21 a call of post_graphql_get_json)")

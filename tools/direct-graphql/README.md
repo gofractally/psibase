@@ -113,10 +113,10 @@ In a page source, three things, and a file's count is all of them together:
 3. **A call of a helper** that sends a GraphQL request for its caller. The helpers are below.
 
 Not counted: the content type `application/graphql`; a string that is only compared
-(`path.endsWith("/graphql")`, `=== "/graphql"`, `kind === "graphql"`); the address of a module
-(`from "@shared/lib/graphql"`, `from "graphql"`); a longer word (`"/graphql-ws"`, `"/graphql.html"`,
-`"rows.graphql"`, `"a graphql query"`); a helper being declared; a page's prepared query posted to
-`/pql`.
+(`path.endsWith("/graphql")`, `=== "/graphql"`, `kind === "graphql"`, `case "/graphql":`); the
+address of a module (`from "@shared/lib/graphql"`, `from "graphql"`); a longer word
+(`"/graphql-ws"`, `"/graphql.html"`, `"rows.graphql"`, `"a graphql query"`); a helper being
+declared; a page's prepared query posted to `/pql`.
 
 A request made through a helper that is handed its address shows twice in its file, once for the
 address and once for the call (`chain-endpoints.ts`, `service-context.ts` and `utils.ts` on the first
@@ -231,6 +231,44 @@ give. The check's last lines say so each time (`NOT CHECKED AGAINST A BASE`). Wi
 
 `--write-known FILE` writes the list the tree would hold to, with its headings; nothing is judged then.
 The first list was written so.
+
+## When the check is red and your code asks nothing
+
+The check counts spellings, and honest code can spell the address and ask nothing: a comparison, a
+message, a label. There are two honest ways out. The check has no switch that lets a line pass.
+
+**1. Write the line so that it is not counted.** A string that is only compared is not counted, and
+the check knows a comparison by what stands right before the string: `endsWith(`, `startsWith(`,
+`includes(`, `==`, `!=` or `case` (in Rust `ends_with(`, `starts_with(`, `contains(`, `==`, `!=`);
+or right after it: `==`, `!=` or `=>`. Where the string begins its own line, as a formatter wraps a
+long comparison, what ends the code line before it is looked at. A string that goes on after the
+address is not the address either, unless `?`, `/` or `#` is what follows.
+
+| Counted | Not counted |
+| --- | --- |
+| `["/graphql", "/pql"].includes(path)` | `path === "/graphql" \|\| path === "/pql"` |
+| `url === base + "/graphql"` | `url.endsWith("/graphql")` |
+| a message, `"no answer at /graphql"` | `"no answer at /graphql of the service"` |
+| `if let BodyTypes::Graphql(text) = body` | a `match` arm, `BodyTypes::Graphql(text) => ...` |
+| test support in a folder named `testing` | a folder named `test` or `tests`, or a file named `*.test.ts` |
+
+**2. Add the place to the list**, where the line cannot honestly be written otherwise: a literal
+type `"/graphql" | "/pql"`, `text.replace("/graphql", "/pql")`, a label `title="POST /graphql"`, a
+member of an interface that is named as a helper is. Raise the file's line and the group's number in
+`CEILING` in the same change, and say in the commit message which line it is and why it asks
+nothing. That is a change to the check and is reviewed as one. Under `--base` it shows as a line
+that was added, which it is.
+
+**A file that was renamed.** The list names files, so rename the file's line in the same change.
+Until then the check says of the old path `delete its line` and of the new one `is not on the list`.
+Under `--base` the renamed line fails as `was added to the list`, because the base has the old path.
+Rename that line in `older.txt`, the copy of the older list, before giving it as the base, and say
+so in the change.
+
+**An app made from the template.** The plugin of `package-templates/basic-01` calls the old sender,
+and its line is on the list. An app made from that template in this tree has the same call in a new
+file, which no list has, so it is red from its first commit. That is the rule at work: take the call
+out of the new app and read through a client plugin. The template is what has to change.
 
 ## What it cannot see
 
