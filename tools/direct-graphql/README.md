@@ -366,17 +366,19 @@ The check reads lines of text. It does not follow a value or a call.
     `new URL("graphql/", base)`;
   - the address before an escaped quote, as in text written as JSON: `"{\"path\":\"/graphql\"}"`;
   - the address before a space, as in the first line of a request: `"POST /graphql HTTP/1.1"`.
-- **Honest lines that the counted spellings turn red**, of two kinds. Neither can be written so as
-  not to be counted; such a line goes on the list, as "When the check is red and your code asks
-  nothing" says.
+- **Honest lines that the counted spellings turn red**, of two kinds. "When the check is red and
+  your code asks nothing" gives the two ways out; which one a line has is said here.
   - The string `graphql` alone is counted wherever it is not compared: as a key
     (`queryKey: ["graphql", id]`), a label (`language="graphql"`), a member's name
-    (`plugin["graphql"]`), a literal type (`"graphql" | "pql"`), a message.
+    (`plugin["graphql"]`), a literal type (`"graphql" | "pql"`), a message. A message can be given
+    more words (`"graphql failed"` is not counted). The others are what they are, and go on the
+    list.
   - The address is counted where a call only looks at it and is not one the check knows for a
     comparison (`path.indexOf("/graphql")`, `url.split("/graphql")`, `strip_suffix("/graphql")`,
     `matches!(path, "/graphql")`, the first pattern of `"/graphql" | "/pql" =>`); and, with `/`, `?`
     or `#` after it, outside any string too: in a regular expression (`/\/graphql/.test(path)`) and
-    in the text between tags.
+    in the text between tags. Where a comparison the check knows says the same
+    (`path.includes("/graphql")`, `path == "/graphql"`), write that; the others go on the list.
 - **A new helper that is handed its address**, in its own file. Its callers are seen where they
   spell the address.
 - **A host's own reads.** A host that asks for itself through its own door adds no address: the
