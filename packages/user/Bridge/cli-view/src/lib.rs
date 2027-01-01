@@ -713,10 +713,21 @@ fn redraw() {
                 }
             };
             let warn = Style::new().fg(Color::Yellow);
+            // WHAT THE VIEW SAYS stands UNDER THE SCREEN'S HEADING, before
+            // its rows, as the line of a list that goes on does: the view
+            // does not scroll, and under a page of rows nobody would see
+            // it. Where nothing is said, it takes no line.
+            let colour = if ui.failed { Color::LightRed } else { Color::Green };
+            let said = |lines: &mut Vec<Line<'static>>| {
+                if !ui.message.is_empty() {
+                    note(lines, &ui.message, Style::new().fg(colour));
+                }
+            };
             match &ui.mode {
                 Mode::Menu => {
                     lines.push(Line::styled("Bridge", head));
                     note(&mut lines, "Send tokens to someone on another network.", dim);
+                    said(&mut lines);
                     lines.push(Line::from(""));
                     // (`more`: the list goes on. The rows shown are counted, and it says there are more; where no
                     // row came it says that, never "0 or more".)
@@ -762,6 +773,7 @@ fn redraw() {
                 }
                 Mode::Send { fields, focus, .. } => {
                     lines.push(Line::styled("Send to another network", head));
+                    said(&mut lines);
                     lines.push(Line::from(""));
                     let first = lines.len();
                     for (i, label) in LABELS.iter().enumerate() {
@@ -780,6 +792,7 @@ fn redraw() {
                 }
                 Mode::Sent(selected) => {
                     lines.push(Line::styled("On its way", head));
+                    said(&mut lines);
                     if ui.sent.is_empty() {
                         lines.push(Line::styled(if ui.loaded { "  Nothing you sent from this device is on its way." } else { "  …" }, dim));
                     }
@@ -831,6 +844,7 @@ fn redraw() {
                     };
                     // FIRST what arrived: it is here, and one press takes it.
                     lines.push(Line::styled("Received, not yet in your balance", head));
+                    said(&mut lines);
                     // WHERE THE LIST GOES ON it says so, and names the key that brings the next rows: UNDER THE HEADING,
                     // BEFORE THE ROWS (the view does not scroll: under a page of rows nobody would see it), and so in
                     // the place of "Nothing." where no row came (never "Nothing." while more may follow). The same
@@ -886,6 +900,7 @@ fn redraw() {
                 }
                 Mode::Holdings(selected) => {
                     lines.push(Line::styled("Tokens from other networks", head));
+                    said(&mut lines);
                     // (Where the list goes on: as on the first screen.)
                     if ui.holdings.more.is_some() {
                         goes_on_line(&mut lines, &mut hits, ui.holdings.wrapped.len(), &ui.holdings.press, true, width);
@@ -914,11 +929,6 @@ fn redraw() {
                         }
                     }
                 }
-            }
-            lines.push(Line::from(""));
-            let colour = if ui.failed { Color::LightRed } else { Color::Green };
-            for line in wrapped(&ui.message, (area.width as usize).saturating_sub(4)) {
-                lines.push(Line::styled(format!("  {line}"), Style::new().fg(colour)));
             }
             for (line, key) in hits {
                 if (line as u16) < area.height {

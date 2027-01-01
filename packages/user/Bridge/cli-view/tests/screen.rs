@@ -2000,6 +2000,61 @@ fn a_read_that_lands_on_another_screen_marks_and_says_nothing_of_a_link() {
     assert_eq!(played.row_with("▸"), "▸ 10.00 #12 for bob number 1");
 }
 
+/// WHAT THE VIEW SAYS IS SEEN ON AN ORDINARY TERMINAL (80 by 24): it
+/// stands under the screen's heading, before the rows. Twenty transfers
+/// take more lines than such a screen has, and the view does not scroll:
+/// said under them, nothing of it would be seen.
+#[test]
+fn what_the_view_says_is_seen_on_a_screen_of_24_rows() {
+    let mut played = Played {
+        sent: (0..20).map(|seq| progress(seq, state::SENT)).collect(),
+        waiting: (1..=20).map(|seq| waiting(seq, state::READY)).collect(),
+        found: Some(waiting(30, state::READY)),
+        ..Default::default()
+    }
+    .open_at(80, 24);
+    const FIRST: &str = "Received, not yet in your balance";
+    // (The list is longer than the screen: its last rows are not on it.)
+    played.key("w");
+    assert_eq!(played.screen.lines().count(), 24);
+    assert!(
+        played.screen.contains("number 1") && !played.screen.contains("number 20"),
+        "{}",
+        played.screen
+    );
+    // A link is kept, and its transfer is not among those listed: the
+    // sentence that says so is the row under the heading.
+    played.key("l");
+    played.keys(&link_of(&there(), 30));
+    played.key("Enter");
+    assert_eq!(played.green, KEPT_NOT_LISTED, "{}", played.screen);
+    assert_eq!(played.row_below(FIRST), KEPT_NOT_LISTED);
+    // A refusal, in red, stands there too: what is typed is no link.
+    played.key("l");
+    played.keys("x");
+    played.key("Enter");
+    let no_link = "that is not a transfer's link: paste the whole link the sender gave you";
+    assert_eq!(played.red, no_link, "{}", played.screen);
+    assert_eq!(played.row_below(FIRST), no_link);
+    // And on the screen of what is on its way, with twenty listed: that
+    // it was sent is said under the heading.
+    played.key("Esc");
+    played.key("Esc");
+    form_filled(&mut played);
+    played.key("Enter");
+    assert!(played.screen.starts_with("On its way"), "{}", played.screen);
+    assert!(
+        played
+            .row_below("On its way")
+            .starts_with("Sent 10 cfe to bob@chain-b.example"),
+        "{}",
+        played.screen
+    );
+    assert!(played
+        .green
+        .starts_with("Sent 10 cfe to bob@chain-b.example"));
+}
+
 #[test]
 fn a_link_kept_while_a_read_is_out_is_marked_by_the_read_that_shows_it() {
     let mut played = Played {
