@@ -55,7 +55,6 @@ const sample = () => ({
         card("ipfs", "Files", "Keep files and folders on the network, and share them by a link.", "productivity"),
         card("contacts", "Contacts", "Accounts you gave a name of your own, kept on this device.", "social"),
         card("profiles", "Profile", "Your name and picture, as other accounts see them.", "social"),
-        card("vserver", "Resources", "Your fuel, and what the network charges for it.", "network"),
         card("forum", "Forum", "Communities: topics, replies, likes, and the people who keep them.", "social"),
         card("exchange", "Exchange", "Trade tokens with other accounts, at prices you set.", "money"),
         card("mail", "Mail", "Letters to people on this network, sealed so that only the two of you can read them.", "social"),
