@@ -96,7 +96,8 @@
 // - the freeze reaches the account's sub-accounts: one function answers
 //   whether an account is frozen by its owner, by bit 2 of its own row
 //   or, for a sub-account, of its primary account's row. `decider`,
-//   `checkAuthSys`, `ownerAuth`, `recoveryOf` and `codeChanged` read it.
+//   `useTxSeq`, `checkAuthSys`, `ownerAuth`, `changeOwner`, `recoveryOf`
+//   and `codeChanged` read it.
 //   `codeChanged` refuses ahead of its return for an account that has no
 //   row: code is set for a sub-account that was never made. `ownerFreeze`
 //   is refused while one of the account's sub-accounts, `+1` to `+255`,

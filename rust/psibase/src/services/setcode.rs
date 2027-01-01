@@ -38,19 +38,42 @@ mod service {
     /// code is left as it is.
     ///
     /// Where no name runs code, nothing is done and nothing is refused:
-    /// the same send is taken whatever code is there. That is what it is
-    /// for. An owner who freezes an account removes its code first
-    /// (`transact::asOwner` of this action, then of
-    /// `accounts::ownerFreeze`, in one transaction), and whoever holds the
-    /// manager's key cannot make that transaction fail by giving one more
-    /// sub-account code after the owner looked.
+    /// the same send is taken whatever code is there, but for a name
+    /// flagged as verify code (below). That is what it is for. An owner
+    /// who freezes an account removes its code first (`transact::asOwner`
+    /// of this action, then of `accounts::ownerFreeze`, in one
+    /// transaction), and whoever holds the manager's key does not make
+    /// that transaction fail by giving one more sub-account code after
+    /// the owner looked.
     ///
-    /// It gives the sender no new power: an account already sets the code
-    /// of each of its sub-accounts (`authCode`).
+    /// THE OWNER SENDS THE TWO IN A TRANSACTION THAT IS NOT SEQUENCED. A
+    /// sequenced transaction is held to its sender's sequence whoever
+    /// signs it (`accounts::useTxSeq`), so whoever holds the manager's
+    /// key could send as the account with a higher sequence first, and
+    /// the owner's would be refused. One that is not sequenced asks no
+    /// sequence.
+    ///
+    /// What is new for the sender is one send for all the names, made or
+    /// not. An account already removed the code of a sub-account by the
+    /// sub-account's own `setCode`, run as it (`transact::runAs`), and by
+    /// that road a name that was never made had to be made first. Its
+    /// consent (`authCode`) replaces a sub-account's code and removes
+    /// none: it is refused for the hash of no code.
     ///
     /// Aborts: for a sender that is a sub-account, which has no
     /// sub-accounts and removes its own code with `setCode`; and as
     /// `setCode` does for the removal of one name's code.
+    ///
+    /// A NAME FLAGGED AS VERIFY CODE is the exception to "whatever code
+    /// is there". Only the chain's administration flags one (`setFlags`
+    /// is taken from `setcode` itself and from nobody else). The code of
+    /// such a name is not removed, and the whole action is refused, in
+    /// three cases: while a change of consensus is pending, and where a
+    /// producer's claim names that code, as `setCode` with no code is
+    /// refused in both; and on a chain whose default code version admits
+    /// tail calls, which the node refuses for a verify row, because this
+    /// action writes the row under the chain's default version, where
+    /// `setCode` can name another.
     #[action]
     fn removeAllCode() {
         unimplemented!()

@@ -225,7 +225,7 @@
   "service": "accounts",
   "what": "the emit site (C++): the one UI event of the C++ build leaves here, to the account alone and never to everybody; it is called by each write that moves the account's `authSequence`",
   "path": "packages/system/Accounts/src/Accounts.cpp",
-  "line": 309,
+  "line": 310,
   "symbol": "void authSeqMoved(AccountNumber account)",
   "before": 2,
   "calls": "\\bauthSeqMoved\\("

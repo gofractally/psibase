@@ -543,10 +543,15 @@ mod service {
     /// The owner removes all of that code through the entry ahead of
     /// the freeze, in one transaction of two actions: `asOwner` of
     /// `setcode::removeAllCode`, then `asOwner` of this action. The
-    /// first is taken whatever code is there, and where there is none:
-    /// the owner does not list what it saw, so whoever holds the
-    /// manager's key does not make the owner's transaction fail by
-    /// giving one more sub-account code in the meantime. (The code of
+    /// first is taken whatever code is there, and where there is none
+    /// (but for a name the administration flagged as verify code:
+    /// `setcode::removeAllCode`): the owner does not list what it saw,
+    /// so whoever holds the manager's key does not make the owner's
+    /// transaction fail by giving one more sub-account code in the
+    /// meantime. THE TRANSACTION IS NOT SEQUENCED: a sequenced one is
+    /// held to the account's own sequence whoever signs it
+    /// (`useTxSeq`), and whoever holds the manager's key could send as
+    /// the account with a higher sequence first. (The code of
     /// one name alone is removed by that name's own `setcode::setCode`
     /// with no code. For a sub-account the owner makes that send by
     /// `asOwner` of `transact::runAs`, which is refused for a
@@ -589,7 +594,10 @@ mod service {
     /// transaction. What that code calls is called as the account. It
     /// gives the account no code and makes no request, and what it does
     /// besides, the owner's key that signed the transaction could have
-    /// sent through the entry ahead of the freeze.
+    /// sent through the entry ahead of the freeze. Code a sub-account
+    /// ran earlier in that transaction is the same: it still answers a
+    /// call until the transaction ends, and what it calls is called as
+    /// the sub-account.
     ///
     /// NO ACTION UNDOES IT. What the owner could undo, a copy of the
     /// owner's key could undo too.
