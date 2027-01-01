@@ -24,7 +24,8 @@
 # where a `target.<triple>.rustflags` applies, and nothing is renamed then.
 # For the two variables, and for a folder with a blank in its name (the
 # variable is divided at blanks), this script says so and runs the command as
-# it is.
+# it is. tools/check-built-module-paths.py refuses the module in each case
+# (the ctest entry built-modules-hold-no-home-path).
 #
 # `cargo-psibase` gives each service build flags for its target, and cargo
 # then leaves `build.rustflags` out: of the builds it starts only the plain

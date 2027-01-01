@@ -72,7 +72,8 @@ set(SYSTEM_WORKSPACE_TARGET ${CMAKE_CURRENT_BINARY_DIR}/packages/system/target)
 
 # Goes before every command that builds a Rust module a chain sends to its
 # clients: the module then names no folder of this machine
-# (gofractally/psibase#3752; the script says how).
+# (gofractally/psibase#3752; the script says how). The ctest entry
+# built-modules-hold-no-home-path holds the build's packages to it.
 set(PSIBASE_WITHOUT_MACHINE_PATHS ${CMAKE_CURRENT_SOURCE_DIR}/tools/without-machine-paths.sh ${CMAKE_BINARY_DIR})
 
 # The names of the node and of the tester. A program is named by the
