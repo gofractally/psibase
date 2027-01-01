@@ -1166,10 +1166,9 @@ async fn load() -> Result<()> {
                         }
                         Some(_) => {}
                         None if !wanted.asked => ui.wanted_sent = Some(wanted),
-                        None if matches!(ui.mode, Mode::Sent(_)) => {
-                            ui.not_listed = Some(wanted.seq)
-                        }
-                        None => {}
+                        // (Said on that screen only, and for as long as
+                        // it is shown: a screen entered ends it.)
+                        None => ui.not_listed = Some(wanted.seq),
                     }
                 }
             });
