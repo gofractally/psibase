@@ -73,6 +73,7 @@ const made = (options: { user?: string; told?: string; store?: BackgroundStore |
     const inner = host as unknown as {
         open: Map<number, { channel: Channel; id: number }>;
         channels: Set<Channel>;
+        plugins: Map<string, Promise<boolean>>;
         hostCall(call: HostCall): void;
         answer(id: number, method: string, json: string): void;
         applied(id: number, packed: Uint8Array): void;
@@ -91,13 +92,21 @@ const made = (options: { user?: string; told?: string; store?: BackgroundStore |
         applied: () => undefined,
         failed: async () => undefined,
     };
-    /** A channel the host has attached. The default is a page of `app` that the dock carries. */
+    /**
+     * A channel the host has attached. The default is a page of `app` that the dock carries. ONE THAT SHOWS A STORED
+     * ACTION (`ticket`) is attached by the host itself, which alone says where it keeps one (its app has no plugin
+     * here: nothing is started for it).
+     */
     const page = (app: string, change: Partial<Channel> = {}, at: "dock" | "own address" = "dock") => {
         const sent: Payload[] = [];
         const told: (() => void)[] = [];
         const channel: Channel = channelOf({ app, ...(at === "dock" ? { shell: "home" } : {}), page: true, send: (p) => (sent.push(p), told.splice(0).forEach((run) => run())), ...change });
         if (channel.page !== true) delete channel.page;
-        inner.channels.add(channel);
+        if (channel.ticket === undefined) inner.channels.add(channel);
+        else {
+            inner.plugins.set(app, Promise.resolve(false));
+            host.attach(channel);
+        }
         const of = <K extends Payload["kind"]>(kind: K) => sent.filter((p): p is Extract<Payload, { kind: K }> => p.kind === kind);
         /** The first payload of `kind` this channel is sent. */
         const first = <K extends Payload["kind"]>(kind: K) =>
@@ -535,6 +544,14 @@ describe("EVERY TRANSACTION SENT IN THE BACKGROUND IS TOLD TO THE PERSON, ONCE, 
             const [own, dock, chat] = [h.page("ex", {}, "own address"), h.page("home", {}, "own address"), h.page("chat")];
             await closedMeanwhile(h);
             expect(told(chat, h.p, own, dock)).toEqual([[acted(true)], [], [], []]);
+        }
+        {
+            // A CHANNEL THAT SHOWS ONE STORED ACTION of the app is the dock's too, and attached before the other app's
+            // page: it is no page, and the dock's top page is not told on it.
+            const h = await ready();
+            const [show, chat] = [h.page("ex", { page: false, ticket: 7n, session: 3 }), h.page("chat")];
+            await closedMeanwhile(h);
+            expect(told(chat, show, h.p)).toEqual([[acted(true)], [], []]);
         }
         {
             const h = await ready();

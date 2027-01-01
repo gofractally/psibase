@@ -18,8 +18,16 @@ test("a page of its own is not in the dock", () => {
     assert.equal(framedByDock(page([], false)), false);
 });
 
-test("a page is in the dock only when the browser lists the dock, at the top, as its one ancestor", () => {
+test("a page is in the dock when the browser lists the dock, at the top, as its one ancestor", () => {
     assert.equal(framedByDock(page([DOCK])), true);
+});
+
+test("and when it lists the dock twice and nothing else: its parent is a frame of the dock's own origin under the dock's top page (how the dock draws a frame that shows one stored action)", () => {
+    assert.equal(framedByDock(page([DOCK, DOCK])), true);
+});
+
+test("under three of the dock's own it is not: the two lists above are all there is", () => {
+    assert.equal(framedByDock(page([DOCK, DOCK, DOCK])), false);
 });
 
 test("under any other parent it is not, whatever that parent says", () => {
@@ -31,9 +39,11 @@ test("under any other parent it is not, whatever that parent says", () => {
     assert.equal(framedByDock(page([`https://${DOCK_APP}.other.example:8443`])), false);
 });
 
-test("nor when the dock is not the page's own parent at the top", () => {
-    // The dock framed by another site, or another page between the dock and this one.
+test("nor when the dock is not at the top: the dock framed by another site's page", () => {
     assert.equal(framedByDock(page([DOCK, "https://evil.example"])), false);
+});
+
+test("nor when the dock is not the page's own parent: a page of another origin between the dock and this one", () => {
     assert.equal(framedByDock(page(["https://evil.example", DOCK])), false);
 });
 

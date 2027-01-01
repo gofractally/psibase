@@ -1394,8 +1394,8 @@ describe.skipIf(!built)("a show of stored actions at this host, through the real
         };
         /** `page` has its plugin show one stored action of each of `apps`: what the plugin was told of it. */
         const shows = (page: Page, apps: bigint[]) => call(page, "shows", { services: apps.map(String), sender: String(ALICE) });
-        /** The channel of a frame of `app` that shows the stored action of `ticket`, as the dock names it. */
-        const frame = (ticket: bigint, app = "board") => attached({ app, shell: "home", ticket });
+        /** The channel of a frame of `app` that shows the stored action of `ticket`, as the dock names it: with this host's number (`made`: 1), which the show was told with. */
+        const frame = (ticket: bigint, app = "board") => attached({ app, shell: "home", ticket, session: 1 });
         /** Such a frame's page asks its plugin what the stored action is: what it is answered. */
         const asks = (frame: Page) => call(frame, "show_stored", {}, true);
         /** The shows the dock was told on `page`'s channel: for each, this host's number and the record's bytes in hex. */

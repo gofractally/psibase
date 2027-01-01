@@ -34,6 +34,7 @@
 import { type Beside, transferOfBeside } from "./beside";
 import { type KeyNeeded, type NotEntered, asKeyNeeded, asNotEntered, failure, keyNeededOf, markKeyNeeded, markNotEntered, markSent, notEnteredOf, wasSent } from "./failure";
 import { statedBlock } from "./floor-record";
+import { hostNumberOf, tellSessionEnded } from "./host-number";
 import { appOf } from "./origin";
 import { isShell } from "./shell";
 import { ticketOf } from "./show";
@@ -65,7 +66,8 @@ export type ToHost =
     /** `shell`: the frame made this channel as the dock's (./shell.ts), the view of `app`. Said by a frame, which read the page's origin. Any other mark, or a member `terminal` (no frame of this tree says one): no channel is made. */
     /** `page`: the channel is a page of `app` that the person has open (host.ts `Channel.page`), by the frame's word. */
     /** `ticket`: the channel is one that shows a stored action of `app` (host.ts `Channel.ticket`), by the frame's word: the ticket's number in digits. Taken only with the dock's mark, only as a ticket's number (./show.ts `ticketOf`) and never beside `page`; said any other way, no channel is made. */
-    | { t: "attach"; ch: string; app: string; shell?: string; page?: boolean; ticket?: string }
+    /** `session`: beside a `ticket`, the number of the host the ticket was said on (host.ts `Channel.session`), by the frame's word, which is the dock's. A ticket with none, or with what is no host's number (./host-number.ts `hostNumberOf`): no channel is made. */
+    | { t: "attach"; ch: string; app: string; shell?: string; page?: boolean; ticket?: string; session?: number }
     | { t: "detach"; ch: string }
     /**
      * `beside`: the call's byte values, as the page gave them (bytes; host.ts `call`).
@@ -350,7 +352,11 @@ export const serveHost = (
         const drop = held;
         held = [];
         const tell = () => {
-            for (const frame of frames) frame.channels.forEach(tellSignedOut);
+            // (Not a channel that shows and was told that its session ended: `over`.)
+            for (const frame of frames)
+                frame.channels.forEach((c) => {
+                    if (!over.has(c)) tellSignedOut(c);
+                });
             drop.forEach((run) => run());
         };
         // What was open is answered as ended first, then every page is told who it is now: nobody.
@@ -452,8 +458,14 @@ export const serveHost = (
 
     /** The pages the host of now has been given: each once. */
     let attached = new WeakSet<Channel>();
+    /**
+     * The channels that show a stored action and were here when a host began to be made (`start`): given to no host,
+     * and TOLD NOTHING AFTER THAT THEIR SESSION ENDED: not that again when a later host is made, and not `signed-out`
+     * when the session is over again (`signOut`).
+     */
+    const over = new WeakSet<Channel>();
     const attach = (h: ClientHost, channel: Channel) => {
-        if (attached.has(channel)) return;
+        if (attached.has(channel) || over.has(channel)) return;
         attached.add(channel);
         h.attach(channel);
     };
@@ -463,6 +475,18 @@ export const serveHost = (
         if (host || !first || needToken()) return;
         signedOut = false;
         attached = new WeakSet();
+        // A CHANNEL THAT SHOWS A STORED ACTION AND IS HERE ALREADY IS NOT GIVEN TO THE HOST MADE NOW, nor to a later
+        // one: its ticket was said on a host before this one, and each host numbers its tickets from 1. That is
+        // held here by what the channel is, and does not rest on the two hosts' numbers being apart (host.ts
+        // `attach`). It is told that its session ended, ONCE (not again when a later host is made while it is still
+        // here); what it asks from here on is refused by the host, which never attached it (host.ts `call`, `live`,
+        // `networkName`).
+        for (const frame of frames)
+            frame.channels.forEach((c) => {
+                if (c.ticket === undefined || over.has(c)) return;
+                over.add(c);
+                tellSessionEnded(c);
+            });
         // (Told its floor before anybody is given the host: its first read is already held to it.)
         const made = make(first, { token: () => token, submit, refused: ask, outside, appKeys, makeRoom }).then((h) => {
             if (floor) h.notBelow(floor);
@@ -685,13 +709,16 @@ export const serveHost = (
                 // beside a page's mark, makes NO CHANNEL (not one that shows, and not a page's either).
                 const ticket = message.shell !== undefined ? ticketOf(message.ticket) : undefined;
                 if (message.ticket !== undefined && (ticket === undefined || message.page === true)) return;
+                // (And it says THE HOST ITS TICKET WAS SAID ON, by that host's number: with none, NO CHANNEL either.)
+                const session = ticket !== undefined ? hostNumberOf(message.session) : undefined;
+                if (ticket !== undefined && session === undefined) return;
                 const ch = message.ch;
                 const channel: Channel = {
                     app: app.name,
                     number: app.number,
                     ...(message.shell !== undefined ? { shell: message.shell } : {}),
                     ...(message.page === true ? { page: true } : {}),
-                    ...(ticket !== undefined ? { ticket } : {}),
+                    ...(ticket !== undefined ? { ticket, session } : {}),
                     send: (payload) => port.post({ t: "payload", ch, payload }),
                 };
                 frame.channels.set(ch, channel);
@@ -889,7 +916,7 @@ export const remoteHost = (
                 app: channel.app,
                 ...(channel.shell ? { shell: channel.shell } : {}),
                 ...(channel.page ? { page: true } : {}),
-                ...(channel.ticket !== undefined ? { ticket: channel.ticket.toString() } : {}),
+                ...(channel.ticket !== undefined ? { ticket: channel.ticket.toString(), session: channel.session } : {}),
             });
         },
         detach(channel) {

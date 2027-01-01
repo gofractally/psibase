@@ -35,7 +35,8 @@ import type { SignedRow, SignedStore } from "./signed-rows";
 
 export type SignedCode = "another-account" | "refused" | "no-leave" | "unavailable";
 export type SignedRequest = { action: "signed"; as: unknown; before?: unknown; limit?: unknown; at?: unknown; name?: unknown; ask?: unknown };
-export type SignedChannel = { app: string; shell?: string };
+/** What this frame made the channel as. `ticket`: never one, as for `seal` (./seal.ts `SealChannel`): the person's log is read for a page, and a channel that shows a stored action is none. */
+export type SignedChannel = { app: string; shell?: string; ticket?: undefined };
 export type SignedQuery = { rows: true; before?: number; limit?: number } | { rows: false; at: number; name: string };
 export type SignedWhose = { ok: true; account: string; app: string; query: SignedQuery } | { ok: false; code: SignedCode; message: string };
 
