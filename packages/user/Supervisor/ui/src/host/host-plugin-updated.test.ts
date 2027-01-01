@@ -154,8 +154,10 @@ const made = (user = "alice") => {
         },
         /** (A call made on a channel of the dock's.) */
         callShown: (app: string, method: string) => broker.call(app, method),
-        /** (A call made on the channel of a frame that shows one stored action.) */
-        callTicket: (app: string, method: string) => broker.call(app, method),
+        /** What was entered under a ticket (on the channel of a frame that shows one stored action): each call and each live query. */
+        ticketed: [] as string[],
+        callTicket: (app: string, method: string) => (broker.ticketed.push(`call ${method}`), broker.call(app, method)),
+        liveTicket: (app: string) => (broker.ticketed.push("live"), broker.live(app)),
         /** A live query: its first answer is the version that runs, and it stays open. */
         live: (app: string) => {
             const asked = ++request;
@@ -750,6 +752,54 @@ describe("a page of a marked app connects: the file is asked for again, conditio
         expect(await dock.call()).toBe('1 ok "v2"');
     });
 
+    it("A CHANNEL THAT SHOWS ONE STORED ACTION OF THE APP is a document of the app's own site, loaded for the plugin before: it is told, once, to load again as a page is, and its calls and live queries are refused from then on in those words and reach no plugin; the dock's own channel beside it is told nothing", async () => {
+        const { h } = await running();
+        const shows = h.page("shop", { shell: "home", ticket: 7n, session: 1 });
+        const dock = h.page("shop", { shell: "home" });
+        await shows.connect();
+        await dock.connect();
+        // (Answered under its ticket by the plugin it was loaded for.)
+        await shows.call();
+        shows.said.length = 0;
+        dock.said.length = 0;
+        upgraded(h, "shop", 12);
+        await h.page("shop").connect();
+        const words = reloadWords("shop");
+        expect(shows.states()).toEqual([`stale: ${words}`]);
+        expect(await shows.call()).toBe(`2 host unavailable ${words}`);
+        shows.live(1);
+        await until(() => shows.lives().length === 1, "the live query of the channel that shows is answered");
+        expect(shows.lives()).toEqual([`1 ended: ${words}`]);
+        // Nothing was entered under its ticket after the plugin was replaced: the one call before is all.
+        expect(h.broker.ticketed).toEqual(["call which"]);
+        // THE DOCK'S OWN CHANNEL to the same plugin is the dock's code: told nothing, and it goes on with the plugin that runs.
+        expect([dock.states(), await dock.call()]).toEqual([[], '1 ok "v2"']);
+        // The socket's word is not told to it as if it were served: the one state is all it was sent.
+        h.socket.drops();
+        expect(shows.states()).toEqual([`stale: ${words}`]);
+    });
+
+    it("A CHANNEL THAT SHOWS, CONNECTING WHILE THE FILE IS BEING ASKED FOR AGAIN for a page of its app, waits for nothing and is served by the plugin that runs; when the new one starts it is set apart with the pages that were open", async () => {
+        const { h } = await running();
+        // The node's answer waits until the channel that shows has connected and been served.
+        const deps = (h.host as unknown as { deps: HostDeps }).deps;
+        const again = deps.pluginAgain;
+        let answers!: () => void;
+        const waited = new Promise<void>((resolve) => (answers = resolve));
+        deps.pluginAgain = async (...asked) => (await waited, again(...asked));
+        upgraded(h, "shop", 12);
+        const next = h.page("shop");
+        h.host.attach(next.channel);
+        const shows = h.page("shop", { shell: "home", ticket: 7n, session: 1 });
+        h.host.attach(shows.channel);
+        await idle();
+        expect([shows.states(), next.states(), h.starts]).toEqual([["starting", "live"], ["starting"], ["shop v1"]]);
+        answers();
+        await until(() => next.states().at(-1) === "live", "the page that connected is live");
+        const words = reloadWords("shop");
+        expect([h.starts, shows.states(), await shows.call()]).toEqual([["shop v1", "shop v2"], ["starting", "live", `stale: ${words}`], `1 host unavailable ${words}`]);
+    });
+
     it("WHAT THE HOST HELD FOR THE INSTANCE THAT ENDED is dropped: its subscriptions (the node is told), the count of its failures, and that its last compiled answer could not be read", async () => {
         const { h } = await running();
         h.subscribes("shop", 41);
@@ -845,6 +895,9 @@ describe("a page of a marked app connects: the file is asked for again, conditio
     it("THE NEW FILE DOES NOT START (it is no module; or the broker cannot read its schema): the page that connected is told why and is answered by neither plugin; the one that ran keeps running for the pages it has; the next page asks again", async () => {
         for (const how of ["no module", "refused by the broker"] as const) {
             const { h, open } = await running();
+            const shows = h.page("shop", { shell: "home", ticket: 7n, session: 1 });
+            await shows.connect();
+            shows.said.length = 0;
             if (how === "no module") upgraded(h, "shop", 12, "broken");
             else {
                 upgraded(h, "shop", 12);
@@ -863,6 +916,8 @@ describe("a page of a marked app connects: the file is asked for again, conditio
             expect(h.starts, how).toEqual(["shop v1"]);
             expect(open.states(), how).toEqual([]);
             expect(await open.call(), how).toBe('1 ok "v1"');
+            // So is a channel that shows one stored action of the app: it stays with the plugin that runs.
+            expect([shows.states(), await shows.call()], how).toEqual([[], '1 ok "v1"']);
             // Not settled: a page that connects after a good file is there is answered by it.
             h.broker.refuses = undefined;
             h.node.serves.set("shop", 3);
@@ -1065,6 +1120,17 @@ describe("an app that had no client plugin has one now; an app whose plugin runs
         expect(h.starts).toEqual(["shop v1"]);
     });
 
+    it("NONE NOW, and a channel that shows one stored action of the app is open: it is told, once, to load again as a page that was open is, and its call is refused in those words", async () => {
+        const { h } = await running();
+        const shows = h.page("shop", { shell: "home", ticket: 7n, session: 1 });
+        await shows.connect();
+        shows.said.length = 0;
+        upgraded(h, "shop", 12, null);
+        await h.page("shop").connect();
+        const words = reloadWords("shop");
+        expect([shows.states(), await shows.call()]).toEqual([[`stale: ${words}`], `1 host unavailable ${words}`]);
+    });
+
     it("NONE NOW, and the app's page had been told that a subscription of the plugin that ran was held: the page that connects is told that the app has no client plugin and NOTHING AFTER IT (no `live` for an app that has no plugin), whatever the host does next", async () => {
         const { h, open } = await running();
         const queries = () => h.sent().flatMap((r) => (r.query ? [r.query.sub] : []));
@@ -1191,13 +1257,15 @@ describe("a plugin that runs with no page of its own (another app's plugin addre
         expect([h.node.asked, h.starts, await first.call(), await second.call()]).toEqual([[], ["exchange v1", "tokens v1"], '1 ok "v1"', '1 ok "v1"']);
     });
 
-    it("A MARKED PLUGIN WHOSE ONLY CHANNEL SHOWS ONE STORED ACTION, and a PAGE of it connects: a page's connect is its own app's moment as ever; the file is asked for again, and the page is answered by the new plugin", async () => {
+    it("A MARKED PLUGIN WHOSE ONLY CHANNEL SHOWS ONE STORED ACTION, and a PAGE of it connects: a page's connect is its own app's moment as ever; the file is asked for again, the page is answered by the new plugin, and the channel that shows is told to load again", async () => {
         const { h } = await addressed();
-        await h.page("tokens", { shell: "home", ticket: 7n, session: 1 }).connect();
+        const shows = h.page("tokens", { shell: "home", ticket: 7n, session: 1 });
+        await shows.connect();
         upgraded(h, "tokens", 12);
         const wallet = h.page("tokens");
         await wallet.connect();
         expect([h.node.asked, h.starts, await wallet.call()]).toEqual([['tokens if not "file-1" at 12'], ["exchange v1", "tokens v1", "tokens v2"], '1 ok "v2"']);
+        expect(shows.states().at(-1)).toBe(`stale: ${reloadWords("tokens")}`);
     });
 
     it("NOTHING MARKED, and the host hears the node: a page's connect asks for no plugin at all, and is made to wait for nothing", async () => {
