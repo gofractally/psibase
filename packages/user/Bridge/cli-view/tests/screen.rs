@@ -3423,6 +3423,51 @@ fn a_read_that_lands_while_p_asks_what_is_kept_leaves_the_mark_on_its_transfer()
 }
 
 #[test]
+fn a_screen_left_while_a_call_of_the_address_is_out_is_not_opened_again() {
+    let mut played = Played {
+        deposits: deposits_of(3),
+        waiting: vec![waiting(4, state::READY), waiting(5, state::READY)],
+        ..Default::default()
+    }
+    .open_at(120, 60);
+    let on_the_menu = |played: &Played| {
+        assert!(
+            played.screen.contains("  s   Send to another network")
+                && !played.screen.contains("Where that network is")
+                && !played.screen.contains("Waiting for you"),
+            "{}",
+            played.screen
+        );
+    };
+    // p asks what is kept for the network of the first transfer given;
+    // the answer is held back, and Esc leaves the list meanwhile.
+    played.key("row:3");
+    played.hold = Some("provider");
+    played.key("p");
+    played.key("Esc");
+    on_the_menu(&played);
+    // The answer comes: no field opens over the menu.
+    played.let_go();
+    on_the_menu(&played);
+    // Again, and this time an address is typed and Enter keeps it: that
+    // answer is held back, and Esc twice leaves the field and the list.
+    played.key("w");
+    played.key("row:3");
+    played.key("p");
+    played.keys("new.example");
+    played.hold = Some("set_provider");
+    played.key("Enter");
+    played.key("Esc");
+    played.key("Esc");
+    on_the_menu(&played);
+    // The answer comes: it is said that the address is kept, and the
+    // menu stays. The list is not opened again.
+    played.let_go();
+    assert_eq!(played.green, "Kept: that network is at new.example.");
+    on_the_menu(&played);
+}
+
+#[test]
 fn a_read_that_lands_while_an_address_is_kept_leaves_the_mark_on_its_transfer() {
     let mut played = Played {
         deposits: deposits_of(3),
