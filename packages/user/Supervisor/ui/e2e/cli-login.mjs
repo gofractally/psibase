@@ -598,6 +598,14 @@ await step(a, "an account of this network that this browser has no vault of (one
 // the page's reader makes of a packed answer that refuses, that is of other
 // definitions or that is cut short is held on the service's own bytes in
 // packages/user/Vault/ui/src/cli-login/chain-record.test.ts.
+//
+// NOR IS AN ANSWER MADE HERE THAT NAMES OTHER KEYS THAN THE ACCOUNT'S. What
+// the page does with a record that was read and names keys the passkey, or
+// the secret key typed in its place, does not make (neither of the two, or
+// one of them), and with no record for the name, is held by the page's own
+// cases, packages/user/Vault/ui/src/cli-login/page.test.ts: they run the
+// page with the read stood in for, and hold what it says and that nothing
+// is sent, no key is kept and no note is written.
 const NODES_OWN = "the node's own answer";
 const unread = [
     ["401, as for a browser the node does not know", { status: 401, contentType: "application/json", body: '{"error":"sign-in required"}' }, /is not signed in to .*nothing was handed over/],

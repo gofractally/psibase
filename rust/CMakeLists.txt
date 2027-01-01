@@ -205,6 +205,30 @@ add_test(
 # Exit 3 is "not a git checkout": shown as skipped, never as passed.
 set_tests_properties(no-home-paths no-home-paths-unit PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 3)
 
+# No module of the build's packages holds such a path either
+# (gofractally/psibase#3752): a package publishes its modules, and a compiler
+# writes the machine's folders into what it builds unless the build renames
+# them (tools/without-machine-paths.sh). The script says what it looks at
+# and the three paths it lets through. It reads the packages this build
+# declares (declared-packages.txt, as client-state-audit does), so it needs
+# them built; it builds nothing. A packed member is read with the `brotli`
+# program or with Node: with neither the entry fails, and is never skipped.
+# -unit is the rule's own cases, on modules and packages made in memory.
+find_program(PSIBASE_NODE node)
+set(BUILT_MODULE_PATHS_READERS ${CLIENT_STATE_AUDIT_BROTLI})
+if(PSIBASE_NODE)
+    list(APPEND BUILT_MODULE_PATHS_READERS --node ${PSIBASE_NODE})
+endif()
+add_test(
+    NAME built-modules-hold-no-home-path
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/check-built-module-paths.py ${CMAKE_BINARY_DIR}/share/psibase/packages --declared ${CMAKE_BINARY_DIR}/declared-packages.txt ${BUILT_MODULE_PATHS_READERS}
+)
+add_test(
+    NAME built-modules-hold-no-home-path-unit
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/check-built-module-paths.py --self-test
+)
+set_tests_properties(built-modules-hold-no-home-path built-modules-hold-no-home-path-unit PROPERTIES TIMEOUT 300)
+
 # A claim names its code by the whole hash, and no file names code by a
 # shorter name unseen (gofractally/psibase#3275). The script holds the
 # patterns and the list of the files that still hold one, each with its

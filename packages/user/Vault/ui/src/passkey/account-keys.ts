@@ -319,12 +319,6 @@ export const publicKeyHex = (secret: Uint8Array): string =>
         concatBytes(SPKI_K1_COMPRESSED, secp256k1.getPublicKey(secret, true)),
     );
 
-/** A hex SubjectPublicKeyInfo as PEM text, the form the chain's services read in JSON. */
-export const publicKeyPem = (spkiHex: string): string => {
-    const b64 = btoa(String.fromCharCode(...hexToBytes(spkiHex)));
-    return `-----BEGIN PUBLIC KEY-----\n${b64.match(/.{1,64}/g)!.join("\n")}\n-----END PUBLIC KEY-----\n`;
-};
-
 /** A private key as a PKCS#8 PEM, for the supervisor's key store only. */
 export const privateKeyPem = (secret: Uint8Array): string => {
     const der = concatBytes(PKCS8_K1, need(secret, 32, "private key"));
