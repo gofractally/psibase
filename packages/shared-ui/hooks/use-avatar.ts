@@ -24,7 +24,9 @@ export const AvatarState = z.object({
  *     that picture, at its address (`pictureAddress`, with `pictureBlock`).
  *     `fallbackSrc` is what to draw if the picture's file turns out not to
  *     be there.
- *   - none handed in, or an empty path (the account has no picture): THE
+ *   - none handed in, or an empty path (the account has no picture), or
+ *     text that has no address (it is no path of a picture:
+ *     `pictureAddress`, by the bound of lib/picture-path.ts): THE
  *     GENERATED PICTURE, `generateAvatar(chainId, account, type)`: a data
  *     address made in the page from the chain's id and the account's name.
  *     No request is made for the picture.
@@ -66,9 +68,14 @@ export const useAvatar = ({
         ? generateAvatar(chainId, account, type)
         : undefined;
 
-    if (picture) {
+    // (What was handed in and has no address is drawn as no picture.)
+    const address = picture
+        ? pictureAddress(picture, pictureBlock)
+        : undefined;
+
+    if (address !== undefined) {
         return {
-            avatarSrc: pictureAddress(picture, pictureBlock),
+            avatarSrc: address,
             fallbackSrc: generated ?? defaultAvatar,
             type: "uploaded",
             isLoading: false,

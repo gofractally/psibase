@@ -16,11 +16,12 @@
 // Nobody is asked whether there is a picture and no `Image` is made by script. The one request is the chain's id,
 // which the generated picture is made from, and only while an account is given.
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, createElement } from "react";
+import { type ReactElement, act, createElement } from "react";
 import { type Root, createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { Avatar } from "@shared/components/avatar";
+import { useAvatar } from "@shared/hooks/use-avatar";
 import { generateAvatar } from "@shared/lib/create-identicon";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -68,15 +69,17 @@ afterEach(async () => {
     happy().setURL(was);
 });
 
-/** Draws the picture; called again, it is the same component drawn again with other values. */
-const draw = async (props: Parameters<typeof Avatar>[0]) => {
+/** Puts `what` on the page, inside the page's query client. */
+const show = async (what: ReactElement) => {
     if (!root) {
         const host = document.createElement("div");
         document.body.append(host);
         root = createRoot(host);
     }
-    await act(async () => root!.render(createElement(QueryClientProvider, { client }, createElement(Avatar, props))));
+    await act(async () => root!.render(createElement(QueryClientProvider, { client }, what)));
 };
+/** Draws the picture; called again, it is the same component drawn again with other values. */
+const draw = (props: Parameters<typeof Avatar>[0]) => show(createElement(Avatar, props));
 const image = () => document.querySelector<HTMLImageElement>("img");
 /** The address of the picture that is drawn; null: none is (the chain's id has not come yet). */
 const drawn = () => image()?.getAttribute("src") ?? null;
@@ -85,6 +88,17 @@ const questions = () => asked.filter((url) => url !== CHAIN_ID);
 /** Waits, a little at a time and each time letting React draw, until `holds` does: at most 4 seconds. */
 const until = async (holds: () => boolean) => {
     for (let waited = 0; waited < 4000 && !holds(); waited += 20) await act(async () => new Promise<void>((done) => setTimeout(done, 20)));
+};
+/** What the hook answers for what it was given, once nothing more is on its way (the chain's id has come). */
+const answers = async (given: Parameters<typeof useAvatar>[0]) => {
+    let answer: ReturnType<typeof useAvatar> | undefined;
+    const Asks = () => {
+        answer = useAvatar(given);
+        return null;
+    };
+    await show(createElement(Asks));
+    await until(() => answer?.isLoading === false);
+    return answer;
 };
 
 describe("the shared Avatar: the picture is data", () => {
@@ -143,9 +157,12 @@ describe("the shared Avatar: the picture is data", () => {
         expect(drawn()).toBe(`${PAGE}/proxy/profiles/pictures/large/alice-b.1_x~y.png?v=812`);
     });
 
-    it("a part that cannot be written as an address (one half of a character pair, alone) stays as it was handed in: the picture is drawn, and nothing is thrown", async () => {
-        await draw({ account: "alice", picture: "/avatar/\ud800" });
-        expect(drawn()).toBe(`${PAGE}/proxy/profiles/avatar/\ud800`);
+    // (Which texts have no address: picture-address.test.ts, beside this file. Asked of the hook itself: a picture
+    // with no address, drawn, would show the generated one too once the chain's id has come, whatever the hook
+    // called it.)
+    it("what was handed in has no address (a part that cannot be written as one: one half of a character pair, alone): the hook answers as for an account that has no picture, the generated one, and not a picture without an address; nothing is thrown", async () => {
+        const generated = generateAvatar(CHAIN, "alice");
+        expect(await answers({ account: "alice", picture: "/avatar/\ud800", pictureBlock: 812 })).toEqual({ avatarSrc: generated, fallbackSrc: generated, type: "generated", isLoading: false });
     });
 
     it("an empty path is no picture: the generated one is drawn", async () => {

@@ -20,6 +20,7 @@
 // did before (asks for the file), so nothing is lost where a picture
 // exists; the request that may not be found stays only on such a network.
 import { accountNamePattern } from "./account-form.ts";
+import { staysAsWritten, writtenPicturePath } from "./picture-path.ts";
 import { proxyUrl } from "@psibase/common-lib";
 
 type Ask = (url: string, init: RequestInit) => Promise<Pick<Response, "ok" | "json">>;
@@ -65,19 +66,6 @@ export const logoPath = (version = "", ask?: Ask): Promise<string | undefined> =
 export const forgetPictures = () => asked.clear();
 
 /**
- * One part of a path as an address writes it. A part that cannot be written
- * so (one half of a character pair, alone) stays as it is: nothing is thrown
- * where a picture is drawn.
- */
-const writtenPart = (part: string): string => {
-    try {
-        return encodeURIComponent(part);
-    } catch {
-        return part;
-    }
-};
-
-/**
  * THE ADDRESS OF AN ACCOUNT'S PICTURE THAT WAS HANDED IN AS DATA: `picture`,
  * its path on the profiles service's site, and `pictureBlock`, the block in
  * which the picture was last seen to change (0, or not given: not seen to
@@ -89,10 +77,16 @@ const writtenPart = (part: string): string => {
  * the browser asks for it again. While the block is 0 the address is the
  * plain one.
  *
- * EACH PART OF THE PATH IS WRITTEN PERCENT-ENCODED, the `/` between the parts
- * kept (`writtenPart`). A part that holds `#`, `?` or `%` would otherwise end
- * or change the address: an account whose name does not fit its number is
- * written `#` and thirteen characters, and its picture's path ends in that.
+ * UNDEFINED: NO ADDRESS. What was handed in is held to the bound of
+ * ./picture-path.ts: text that is no path of a picture has none
+ * (`writtenPicturePath`, which also writes each part of the path
+ * percent-encoded), and neither has a path that a browser would resolve to
+ * another address than the one written here (`staysAsWritten`: a part `..`).
+ * Who draws the picture then draws as for an account that has none.
  */
-export const pictureAddress = (picture: string, pictureBlock?: number): string =>
-    proxyUrl("profiles", picture.split("/").map(writtenPart).join("/")) + (pictureBlock ? `?v=${pictureBlock}` : "");
+export const pictureAddress = (picture: string, pictureBlock?: number): string | undefined => {
+    const path = writtenPicturePath(picture, pictureBlock);
+    if (path === undefined) return undefined;
+    const address = proxyUrl("profiles", path);
+    return staysAsWritten(address) ? address : undefined;
+};

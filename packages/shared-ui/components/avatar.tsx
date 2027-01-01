@@ -11,7 +11,8 @@ interface Props extends React.ComponentProps<"img"> {
     /**
      * The account's picture, HANDED IN by a page that has the account's
      * profile: its path on the profiles service's site (Profiles' client
-     * plugin, `picture`). Empty or not given: the generated picture.
+     * plugin, `picture`). Empty, not given, or text that is no path of a
+     * picture: the generated picture.
      */
     picture?: string;
     /**
