@@ -382,7 +382,10 @@ export class Broker {
      * nobody pressed anything to have it made (the dock asked an app's plugin for itself: ./frame.ts `onlyReads`).
      * THE RULE IS THE BROKER'S (rust/psibase_broker/src/show.rs): every host call a plugin makes in the chain under
      * it, the asked plugin and every plugin that one calls, which would sign, use the person's keys, reach an outside
-     * host or put something before the person is refused there in words, and this host is never handed it.
+     * host or put something before the person is refused there in words, and this host is never handed it. WHICH
+     * CALLS ARE IN THE CHAIN is the broker's own record: what a module sends while it is entered for a request of the
+     * chain, or for the one answer to a call it sent there, unless it names another open request of its own. NOT IN
+     * IT: what a plugin does at a later entry with what it kept.
      */
     callReads(app: string, method: string, json: string, beside: Beside | undefined, now: number): Outcome {
         for (const bytes of beside?.bytes ?? []) this.exports.beside(...this.put(bytes));
@@ -404,8 +407,8 @@ export class Broker {
      * THE CALL THAT SHOWS ONE STORED ACTION: `call` (with `beside`: `callBeside`) by the view of `app`, under the
      * `ticket` this host was handed for that action in a host call `show` (./show.ts). The broker enters it only
      * with an open ticket of `app`'s own: for any other number the outcome's `request` is answered an error
-     * (`Outside`), and no plugin is handed anything. The chain under it ONLY READS, and in it `app`'s plugin is
-     * answered the stored action.
+     * (`Outside`), and no plugin is handed anything. The chain under it ONLY READS (which calls are in it is the
+     * broker's own record, as for `callReads`), and in it `app`'s plugin is answered the stored action.
      */
     callTicket(app: string, method: string, json: string, beside: Beside | undefined, ticket: bigint, now: number): Outcome {
         for (const bytes of beside?.bytes ?? []) this.exports.beside(...this.put(bytes));

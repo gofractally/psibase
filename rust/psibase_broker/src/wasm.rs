@@ -105,7 +105,12 @@
 //!                                      to the crate's one table (`show`): what would sign,
 //!                                      use the person's keys, reach an outside host or put
 //!                                      something before the person is refused in words, and
-//!                                      no host is handed it
+//!                                      no host is handed it. WHICH CALLS ARE IN THE CHAIN is
+//!                                      the broker's own record: what a module sends while it
+//!                                      is entered for a request of the chain, or for the one
+//!                                      answer to a call it sent there, unless it names
+//!                                      another open request of its own. NOT IN IT: what a
+//!                                      plugin does at a later entry with what it kept
 //!   live_reads(app, query, now) -> out `live`, with the same word
 //!   call_ticket(app, method, json, marker, ticket, now) -> out
 //!                                      THE CALL THAT SHOWS ONE STORED ACTION: `call` by the view
@@ -115,8 +120,10 @@
 //!                                      of `app`'s own: for any other number the outcome's
 //!                                      `request` is answered an error in `outside`, and no
 //!                                      plugin is handed anything. The chain under it ONLY
-//!                                      READS (the crate's `show`), and in it `app`'s plugin is
-//!                                      answered the stored action (its host call `shown`)
+//!                                      READS (the crate's `show`; which calls are in it is
+//!                                      the broker's own record, as for `call_reads`), and in
+//!                                      it `app`'s plugin is answered the stored action (its
+//!                                      host call `shown`)
 //!   live_ticket(app, query, ticket, now) -> out      `live`, under a ticket in the same way
 //!   show_taken(id, place, now) -> out  the answer to the host call `show` numbered `id`, and
 //!                                      the only way one is given: its stored actions are shown
@@ -969,7 +976,11 @@ pub unsafe extern "C" fn call_beside(
 /// by `beside`), and the host's word that nobody pressed anything to have
 /// it made. The request's root is marked before anything under it is
 /// carried (`Broker::only_reads_for`), so the whole chain is held to the
-/// one table (`crate::show::refused`), whichever plugin calls.
+/// one table (`crate::show::refused`), whichever plugin calls. Which calls
+/// are in the chain is the broker's own record: what a module sends while
+/// it is entered for a request of the chain, or for the one answer to a
+/// call it sent there, unless it names another open request of its own;
+/// not what a plugin does at a later entry with what it kept.
 ///
 /// (There is no `shown` here: a `present` in such a chain is refused, so
 /// whether another app's view could be shown for it is never asked.)

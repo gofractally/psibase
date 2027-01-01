@@ -1480,6 +1480,45 @@ fn a_call_that_shows_only_reads() {
     );
 }
 
+/// AND IT ONLY READS WHATEVER THE PLUGIN WRITES OF WHOM IT SERVES. In the
+/// entry that delivers the call that shows, the owning plugin asks for a
+/// signature by its app's key and for an outside host, and names no
+/// request (as a task of the module's own does): each is refused in the
+/// words of a call that shows, and no host is handed one.
+#[test]
+fn in_the_entry_of_a_call_that_shows_a_call_that_names_no_request_only_reads() {
+    let mut shown = a_show_was_taken();
+    let names = ["app_sign", "outside"];
+    for (at, name) in names.iter().enumerate() {
+        shown.tokens.send_next(call("host", name, 10 + at as u64));
+    }
+    shown.at.broker.request_as_for_ticket(
+        "tokens/view",
+        "tokens",
+        SHOW_STORED,
+        Vec::new(),
+        shown.ticket(0),
+    );
+    let calls = shown.at.broker.pump();
+    assert_eq!(
+        (
+            calls.len(),
+            (0..names.len())
+                .map(|at| shown.tokens.heard(10 + at as u64))
+                .collect::<Vec<_>>()
+        ),
+        (
+            0,
+            names
+                .iter()
+                .map(|name| failed(&format!(
+                    "host: {name}: this call may only read: it shows a stored action, and nothing is done from it"
+                )))
+                .collect::<Vec<_>>()
+        )
+    );
+}
+
 /// WHEN THE HOST SAYS THE CALL IS OVER, ITS TICKET IS NO LONGER ITS
 /// CHAIN'S: what the plugin still asks in it is refused, where before it
 /// was answered.

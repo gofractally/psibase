@@ -8,6 +8,12 @@
 //! whichever plugin makes it: the plugin the view asked and every plugin
 //! that one calls. So every host refuses the same call in the same words.
 //!
+//! ONLY READS MEANS: no transaction, no use of the person's private keys,
+//! no outside host, nothing put before the person. A plugin's own tables
+//! may be written, a subscription opened, the app's public keys read and
+//! an ask made or opened. The mark holds a plugin WHILE IT IS ENTERED for
+//! the chain, not afterwards.
+//!
 //! There are two marks, and the table says for each call under which it
 //! is refused ([`refused`]). Its cases are with the broker's, where the
 //! look-up is: each call of the table is made there under each mark.
