@@ -31,11 +31,21 @@
 // forgotten, and what sent it and showed it does nothing more; and a clipboard that takes no text is said.
 //
 // WHAT "THIS BROWSER KEEPS" IS, IN THIS FILE: the rows of the vault's object store (the vaults, the signing keys and
-// the notes beside them: ../store.ts) and what the window's own storage holds. Not looked at: what a passkey unlocked a
-// moment ago, which is in an object store of its own (../passkey/held.ts), and the cookies. ONE REFUSAL LEAVES
-// SOMETHING BEHIND, and it is no key: where a passkey gave no secret and a password was typed for it, the window's own
-// storage has the note that this passkey works with a password, written as the password is taken and before any key is
-// compared (../passkey/fallback.ts `secretWithoutPrf`, ../passkey/hints.ts).
+// the notes beside them: ../store.ts), what the window's own storage holds, and the cookies of the vault's host that
+// live, each by its name and its value (not by how long it is kept). Not looked at: what a passkey unlocked a moment
+// ago, which is in an object store of its own (../passkey/held.ts). ONE REFUSAL LEAVES SOMETHING OF THE PAGE'S BEHIND,
+// and it is no key: where a passkey gave no secret and a password was typed for it, the window's own storage has the
+// note that this passkey works with a password, written as the password is taken and before any key is compared
+// (../passkey/fallback.ts `secretWithoutPrf`, ../passkey/hints.ts).
+//
+// OF THE COOKIES. The page writes one, the account's epoch (../enter/epoch.ts `presentEpoch`: begun at the clock where
+// the account has none, written again as it is where it has one), and in one place: where the opening of the vault and
+// the signing key it keeps are stamped (../passkey/ops.ts `stampOf`, by way of `adopt`), which is after both keys were
+// compared. Of the approvals refused here one comes to that write, in the browser that keeps no cookie of the vault's,
+// which keeps nothing of it; every other stops before it. Each holds the cookies as they were before the press. Where
+// the account's epoch is raised while the device asks, they are left with that raise, which is not the page's. What
+// the page refuses after `adopt` (the key is not the one that was checked; the code is refused at the sealing) would
+// leave the epoch written; no case here comes to either.
 //
 // THE PAGE ITSELF IS RUN: page.ts and its own modules, over the stand-in for the browser's database that the vault's
 // tests share (../browser.testkit.ts), a played document (an element for every id that is asked for; the form a secret
@@ -54,7 +64,7 @@
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { CLOCK_MS, type Jar, fakeIndexedDBOver, fakeJar } from "../browser.testkit";
+import { CLOCK_MS, type Jar, RAISED_FIRST, fakeIndexedDBOver, fakeJar } from "../browser.testkit";
 import { accountNumber } from "../derive";
 import { idOfPublic } from "../keystore-codec";
 import { activeSecret, ownerSecret, publicKeyHex, rootOfSeed, seedOf, vaultSecretOf, vaultWrapKey } from "../passkey/account-keys";
@@ -322,9 +332,10 @@ const screen = () => VIEWS.filter((view) => up(`view-${view}`)).join(" and ");
 
 /**
  * What this browser is left with, as far as this file looks: the ids of all rows of the vault's object store, the
- * record of alice's vault among them, and what the window's own storage holds, by name.
+ * record of alice's vault among them, what the window's own storage holds, by name, and the cookies of the vault's
+ * host that live, each by its name and its value.
  */
-const kept = () => structuredClone({ ids: [...rows.keys()].sort(), vault: rows.get(ID), local: Object.fromEntries(local) });
+const kept = () => structuredClone({ ids: [...rows.keys()].sort(), vault: rows.get(ID), local: Object.fromEntries(local), cookies: Object.fromEntries(jar.names().map((name) => [name, jar.value(name)])) });
 /** What a person is shown, what went to the terminal, and what this browser is left with (`kept`). */
 const seen = () => ({ screen: screen(), says: up("notice") ? text("notice") : "", posted, kept: kept() });
 
@@ -383,8 +394,8 @@ const typesPassword = (password: string) => async () => {
     byId("pw-form").fire("submit");
 };
 /**
- * NOTHING WAS DONE: the first screen says why, nothing went to the terminal, and the rows of the vault's object store
- * and the window's own storage are as they were (`kept`).
+ * NOTHING WAS DONE: the first screen says why, nothing went to the terminal, and the rows of the vault's object store,
+ * the window's own storage and the cookies of the vault's host are as they were (`kept`).
  */
 const refused = (why: string, before: ReturnType<typeof kept>) => ({ screen: "start", says: why, posted: [], kept: before });
 /** THE WAY ON the first screen offers under why nothing was handed over: what each link there says and where it leads. None where that line is not up. */
@@ -438,7 +449,8 @@ describe("WHAT IS GIVEN MAKES NEITHER OF THE TWO KEYS THE CHAIN NAMES FOR THE AC
         chain = keysOf(rootOfKey(HERS));
         answers = false;
         const { before, rest } = await approve("button", typesPassword(typed(NOBODYS)));
-        // (The note's name, and the passkey's id in it: WRITTEN OUT. It is the one thing a refusal of this file leaves behind.)
+        // (The note's name, and the passkey's id in it: WRITTEN OUT. It is the one thing the page itself leaves behind at a
+        // refusal of this file: the rows and the cookies are as before.)
         const note = { "psibase.passkey-fallback.v1": '{"09090909090909090909090909090909":true}' };
         expect(rest).toEqual(refused("That password does not open alice with this passkey. Check the entry for alice in your password manager.", { ...before, local: note }));
     });
@@ -654,7 +666,9 @@ describe("THE OPENING OF THE VAULT ENDS THE APPROVAL, though the passkey makes b
         const { raiseEpoch } = await import("../enter/epoch");
         meanwhile = () => void raiseEpoch("alice");
         const { before, rest } = await approve();
-        expect(atRest(rest)).toEqual({ ...stopped("The vault was locked while it was being opened. Use the passkey again.", before, []), asked: 1 });
+        // (The cookies are left with that raise and nothing else: the cookie's name WRITTEN OUT, ../enter/epoch.ts.)
+        const raised = { ...before, cookies: { "__Host-VE-alice": String(RAISED_FIRST) } };
+        expect(atRest(rest)).toEqual({ ...stopped("The vault was locked while it was being opened. Use the passkey again.", raised, []), asked: 1 });
     });
 
     it("THIS BROWSER KEEPS NO COOKIE OF THE VAULT'S (the cookie of alice's epoch is gone, and none that is written is kept): the vault was not opened here", { timeout: 60_000 }, async () => {
