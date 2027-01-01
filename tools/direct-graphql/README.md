@@ -254,10 +254,15 @@ file): 41, 39 and 5, 85 in all, in 46 files; and again when Home's page stopped 
 service itself what an account given by a hashed number is called (the one place of
 `packages/user/Home/ui/src/main.ts`; the accounts client plugin asks its host): 40, 39 and 5, 84 in
 all, in 45 files. And again when the billing app left the tree and its old plugin with it (five
-places, in its two files): 40, 34 and 5 now, 79 in all, in 42 files. The pages' number did not move
-with that: the admin page asks the chain who bills where it had named the app, which is one place
-more in one file (`packages/local/XAdmin/ui/src/hooks/use-server-specs.ts`), and one file that held
-a place left (`use-network-variables.ts`, beside it).
+places, in its two files): 40, 34 and 5 now, 79 in all, in 42 files.
+
+One line of the list went up with that change, and it is accepted with it. The admin page asks the
+chain who bills where it had named the app, so
+`packages/local/XAdmin/ui/src/hooks/use-server-specs.ts` went from one place to two; a file beside
+it that held one place left (`use-network-variables.ts`), so the pages' number did not move. A run
+of the check with the list of before that change as its base names that line and no other. The line
+returns to one when the admin page reads who bills by prepared query:
+https://github.com/gofractally/psibase/issues/3736.
 
 **`--base FILE`**, an older list. A line that is not in the base, or is higher than in the base,
 fails. To hold a change to the list it started from:
