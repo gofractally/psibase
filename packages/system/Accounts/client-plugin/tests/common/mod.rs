@@ -1,6 +1,7 @@
 //! The host accounts' plugin's tests play: the persistent tables, what the
-//! plugin asked of it, and the live queries its view opened. No node and no
-//! broker.
+//! plugin asked of it, the live queries its view opened, and the node's
+//! answers to the plugin's reads of its own service, which the test
+//! scripts. No node and no broker.
 #![allow(dead_code)]
 
 use accounts_client_plugin::__dispatcher as plugin;
@@ -11,9 +12,10 @@ use psibase_client_plugin::host::api::args;
 pub use psibase_client_plugin::host::{Action, Applied, PickOptions, Picked, MAX_READ};
 use psibase_client_plugin::live::Live;
 use psibase_client_plugin::rt::{self, testing as broker};
+use psibase_client_plugin::stamp::{Stamp, Stamped};
 use psibase_client_plugin::store::Store;
 use psibase_client_plugin::{account, method};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 pub const VIEW: &str = "accounts/view";
 
@@ -71,6 +73,13 @@ pub struct Host {
     pub items: BTreeMap<u64, Vec<Live>>,
     /// The answers that are no item, by request.
     pub replies: BTreeMap<u64, Envelope>,
+    /// WHAT THE NODE ANSWERS THE PLUGIN'S READS of its own service (`read`),
+    /// one for each read, in order: the answer's bytes and the block they
+    /// are of, or the failure's words. A read the test scripted no answer
+    /// for is refused, in words that say so.
+    pub node: VecDeque<Result<(Vec<u8>, u32), String>>,
+    /// Every read of the node the plugin made: its content type and bytes.
+    pub node_reads: Vec<(String, Vec<u8>)>,
 }
 
 impl Host {
@@ -199,6 +208,30 @@ impl Host {
                         let a: args::dismiss = psio::from_pssz(&envelope.body).unwrap();
                         self.dismissed.push(a.request);
                         (OK, Vec::new())
+                    }
+                    "read" => {
+                        let a: args::read = psio::from_pssz(&envelope.body).unwrap();
+                        self.node_reads
+                            .push((a.request.content_type, a.request.body));
+                        match self.node.pop_front() {
+                            Some(Ok((body, number))) => (
+                                OK,
+                                psio::to_pssz(&Stamped {
+                                    body,
+                                    block: Some(Stamp {
+                                        number,
+                                        id: String::new(),
+                                    }),
+                                }),
+                            ),
+                            Some(Err(why)) => (ERROR, psio::to_pssz(&why)),
+                            None => (
+                                ERROR,
+                                psio::to_pssz(
+                                    &"refused: the test scripted no answer of the node".to_string(),
+                                ),
+                            ),
+                        }
                     }
                     other => {
                         self.other.push(other.to_string());
@@ -383,11 +416,18 @@ impl Host {
     /// What a query that the view opens now is answered with, read as the
     /// GraphQL response it is; the query is let go of again.
     pub fn now(&mut self, text: &str) -> serde_json::Value {
+        self.now_with(text, "{}").1
+    }
+
+    /// The same for a query with `variables` (JSON): the one item it is
+    /// answered with, and what that item's answer says.
+    pub fn now_with(&mut self, text: &str, variables: &str) -> (Live, serde_json::Value) {
         let prepared = Prepared::new(text);
-        let query = self.open(prepared.request("{}"));
+        let query = self.open(prepared.request(variables));
         let item = self.item(query);
         self.withdraw(query);
-        prepared.read(&item.answer)
+        let said = prepared.read(&item.answer);
+        (item, said)
     }
 
     /// The requests that wait, as the view's live query says them now.
@@ -419,6 +459,7 @@ impl Host {
             && self.submitted.is_empty()
             && self.presented.is_empty()
             && self.other.is_empty()
+            && self.node_reads.is_empty()
     }
 
     /// The device has `bytes` as the file `name`, and the person chooses it
@@ -567,6 +608,10 @@ pub const TRUSTED: &str = "{ trusted { account app since } }";
 pub const PAGE_ROWS: &str =
     "{ pageRequests { id app account question note always folderId askedAt } }";
 pub const PAGE_TRUSTS: &str = "{ trustedPages { account app kind since } }";
+/// Whom each of the accounts named has its signing done by: the one field
+/// that is of the chain, with the names as the query's variable.
+pub const AUTH_SERVICES: &str =
+    "query($accounts: [String!]!) { authServices(accounts: $accounts) }";
 
 /// A query prepared against the schema the plugin publishes, as a view
 /// has it when it is built; here, with the compiler at hand.

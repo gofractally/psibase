@@ -18,6 +18,10 @@ psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin" }
 accounts-client-api = { path = "api", version = "0.29.0" }
 # The program is parsed on the device before anything is asked or sent.
 wasmparser = "0.215.0"
+# `pql_query!`: the plugin's one query of the accounts service is prepared
+# when this is built, against the schema that service publishes
+# (../schema.bin).
+psio-pql-macros = { path = "../../../../external/psio/rust/psio-pql-macros" }
 
 [dev-dependencies]
 # tests/: an answer read as the GraphQL response it is.

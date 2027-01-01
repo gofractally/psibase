@@ -42,6 +42,16 @@ type Query {
   signed in.
   """
   trustedPages: [TrustedPages!]
+  """
+  Whom each of the accounts named has its signing done by (its auth
+  service): one entry for each name, in the order given; the auth
+  service's name as it is registered, or null at the place of a name
+  no account has. At most 64 names; more is this field's failure, not
+  a shorter answer. It is as the chain said it when the query was
+  opened, and is not followed. Only the Accounts app's own view may
+  select it; it fails with `not-signed-in` if nobody is signed in.
+  """
+  authServices(accounts: [String!]!): [String]
 }
 
 """

@@ -9,9 +9,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadSchema, prepareArtifact } from "../../../../../external/psio/js/src/index";
 import { type PqlResponse, loadPrepared } from "../../../../../external/psio/js/src/pql-prepared";
 import type { LiveItem } from "./carry";
-import type { BackgroundActed, BackgroundAsked, BackgroundOver, BackgroundRow, BackgroundSaid, Door, ErasedSaid, HomeHooks, Live, SignedAsked, SignedElsewhere, SignedLine, SignedMissed, SignedOver, SignedSaid, Watch } from "./hooks";
+import type { BackgroundActed, BackgroundAsked, BackgroundOver, BackgroundRow, BackgroundSaid, Door, ErasedSaid, HomeHooks, Live, Profile, SignedAsked, SignedElsewhere, SignedLine, SignedMissed, SignedOver, SignedSaid, Watch } from "./hooks";
 import { STORE_PAGE, type Queries, hooksLive } from "./hooks-live";
+import { ownProfile } from "./own-picture";
 import { PREPARED } from "./prepared";
+import authServicesQuery from "./queries/accounts/auth-services.graphql";
 import providerQuery from "./queries/profiles/provider.graphql";
 import { COULD_NOT_ASK, SESSION_ENDED } from "./roles-core";
 import { NO_LONGER_ASKED, asked as firstOf } from "./watch";
@@ -216,6 +218,8 @@ describe("the dock's hooks ask no app but the ones it names", () => {
         ["app", (h) => watching(h.app("chat"))],
         ["categories", (h) => void h.categories()],
         ["provider", (h) => watching(h.provider("bob22"))],
+        ["profile", (h) => watching(h.profile("alice1"))],
+        ["authServices", (h) => watching(h.authServices(["alice1", "bob22"]))],
         // (The auth service is the one handed in: the registry's rows name it, the dock does not.)
         ["members", (h) => watching(h.members("auth-multi"))],
     ];
@@ -242,14 +246,28 @@ describe("the dock's hooks ask no app but the ones it names", () => {
         const { hooks } = made();
         expect(Object.keys(hooks).sort()).toEqual([...WATCHED, ...CALLED, ...LIVELY, ...OF_THE_FRAME].map(([name]) => name).concat(TOLD).sort());
     });
-    it("WITH EVERY ONE OF THEM USED, the plugins that were asked, pressed, listened to or opened a live query of are the dock's own, the store's, profiles', the key directory's, the hosts registry's, the role registry's, and the auth service handed in; no other", async () => {
+    it("WITH EVERY ONE OF THEM USED, the plugins that were asked, pressed, listened to or opened a live query of are the dock's own, the store's, profiles', accounts', the key directory's, the hosts registry's, the role registry's, and the auth service handed in; no other", async () => {
         const { hooks, asked, pressed, listened, lives, heard } = made();
         for (const [, open] of WATCHED) watching(open(hooks));
         for (const [, use] of [...LIVELY, ...OF_THE_FRAME]) void use(hooks);
         for (const [, call] of CALLED) await call(hooks);
         await turn();
         const apps = [...asked, ...pressed].map(([app]) => app).concat(listened, lives.map((one) => one.app), [...heard.keys()].map((key) => key.split(" ")[0]));
-        expect([...new Set(apps)].sort()).toEqual(["appstore", "auth-multi", "home", "hosts", "key-roots", "profiles", "roles"]);
+        expect([...new Set(apps)].sort()).toEqual(["accounts", "appstore", "auth-multi", "home", "hosts", "key-roots", "profiles", "roles"]);
+    });
+    it("OF THE ACCOUNTS PLUGIN THE DOCK ONLY READS: with every hook used it is opened live queries of, and it is not asked by a call, not said a press to, and not listened to", async () => {
+        const { hooks, asked, pressed, listened, lives, heard } = made();
+        for (const [, open] of WATCHED) watching(open(hooks));
+        for (const [, use] of [...LIVELY, ...OF_THE_FRAME]) void use(hooks);
+        for (const [, call] of CALLED) await call(hooks);
+        await turn();
+        const ofAccounts = (apps: string[]) => apps.filter((app) => app === "accounts").length;
+        expect({
+            live: ofAccounts(lives.map((one) => one.app)),
+            asked: ofAccounts(asked.map(([app]) => app)),
+            pressed: ofAccounts(pressed.map(([app]) => app)),
+            listened: ofAccounts(listened.concat([...heard.keys()].map((key) => key.split(" ")[0]))),
+        }).toEqual({ live: 1, asked: 0, pressed: 0, listened: 0 });
     });
 });
 
@@ -298,7 +316,7 @@ describe("what the live hooks make of a plugin's answer", () => {
         for (const none of [null, undefined, 7]) expect((await first((h) => h.settingsFile, none)).data).toBeNull();
         for (const not of ["0", "zz", "00 ff"]) expect((await first((h) => h.settingsFile, not)).error?.reason, not).toBe("not bytes");
     });
-    it("THE KEYS THAT CHANGED ARE ASKED WITHOUT THE DOCK'S LIVE QUERIES: none is fetched for them, and no live query is opened; the dock's live queries are these five", async () => {
+    it("THE KEYS THAT CHANGED ARE ASKED WITHOUT THE DOCK'S LIVE QUERIES: none is fetched for them, and no live query is opened; the dock's live queries are these seven", async () => {
         let fetched = 0;
         const plugins = door();
         plugins.answers(() => ({ keys: [], more: true, full: [] }));
@@ -307,7 +325,7 @@ describe("what the live hooks make of a plugin's answer", () => {
         hooks.began("alice1");
         const keys = watching(hooks.changedKeys);
         await turn();
-        expect([keys.items, fetched, plugins.lives.length, Object.keys(PREPARED).sort()]).toEqual([[answered({ keys: [], more: true, full: [] })], 0, 0, ["app", "apps", "categories", "featured", "provider"]]);
+        expect([keys.items, fetched, plugins.lives.length, Object.keys(PREPARED).sort()]).toEqual([[answered({ keys: [], more: true, full: [] })], 0, 0, ["app", "apps", "authServices", "categories", "featured", "profile", "provider"]]);
     });
     it("what is read once: the accounts of a host's registry", async () => {
         const { hooks, answers } = made();
@@ -680,6 +698,164 @@ describe("where an account is reached (its provider): ANSWERED LIVE by the profi
         waits.slice(1).forEach((wait) => wait.give(PREPARED));
         await turn();
         expect(lives.map((one) => [one.query, one.stopped])).toEqual([[daves(), false]]);
+    });
+});
+
+describe("what the signed-in account shows of itself (its profile): ANSWERED LIVE by the profiles plugin, as that app's own view, FOR THE ACCOUNT THAT IS SIGNED IN AND NO OTHER", () => {
+    type Shown = { profile: Profile | null };
+    const TEXT = "query($account: String!) { profile(account: $account) { displayName picture pictureBlock } }";
+    /** That text prepared here, by psio's compiler, against the schema profiles' plugin publishes: what the build's own preparing has to come to. */
+    const here = loadPrepared<{ account: string }, Shown>(prepareArtifact(loadSchema(new Uint8Array(fs.readFileSync(path.resolve(__dirname, "../../../Profiles/client-plugin/api/schema.bin")))), TEXT));
+    /** Live hooks whose reading of an answer is the test's (`reads`); the request is the prepared query's own. */
+    const reading = (reads: () => PqlResponse<Shown>) => made({ ...PREPARED, profile: { request: (values) => PREPARED.profile.request(values), read: () => reads() } });
+    const item = (marks = { pending: false, followed: true }) => ({ block: 41, ...marks, answer: BYTES });
+    const said = <T>(now: Live<T>) => [now.pending, now.followed, now.data, now.error?.reason];
+    const ALICE: Profile = { displayName: "Alice", picture: "/avatar/alice1", pictureBlock: 7 };
+
+    it("opened as ONE LIVE QUERY of the profiles plugin, for the account that is signed in: the query the build prepared (its display name, its picture's path and the block that changed in), with that account as its value; nothing is asked by a call, and nothing is fetched", async () => {
+        const fetched = vi.fn();
+        vi.stubGlobal("fetch", fetched);
+        const { hooks, asked, lives } = made();
+        ownProfile(hooks, "alice1")?.(() => undefined);
+        await turn();
+        expect(lives.map((one) => [one.app, one.query])).toEqual([["profiles", here.request({ account: "alice1" })]]);
+        expect([asked, fetched.mock.calls]).toEqual([[], []]);
+    });
+    it("NOBODY SIGNED IN, or not known yet who is: there is no watch to open, and nothing is asked", async () => {
+        const { hooks, asked, lives } = made();
+        hooks.began(null);
+        const watches = [null, undefined, ""].map((nobody) => ownProfile(hooks, nobody));
+        for (const watch of watches) watch?.(() => undefined);
+        await turn();
+        expect([watches, lives.map((one) => one.app), asked]).toEqual([[undefined, undefined, undefined], [], []]);
+    });
+    it("EACH ANSWER IS HANDED ON with the plugin's two marks: the name the account shows, its picture's path and block; NULL where the account has made no profile", async () => {
+        let reads: () => PqlResponse<Shown> = () => ({ data: { profile: ALICE } });
+        const { hooks, lives } = reading(() => reads());
+        const alice = watching(hooks.profile("alice1"));
+        await turn();
+        lives[0].onItem(item({ pending: true, followed: true }));
+        reads = () => ({ data: { profile: null } });
+        lives[0].onItem(item());
+        expect(alice.items.map(said)).toEqual([[true, true, ALICE, undefined], [false, true, null, undefined]]);
+    });
+    it("WHAT CANNOT BE READ IS A FAILURE, never 'it has made none': the field failed (in the plugin's words), or the answer holds no data at all (in its first words, or in the hooks' own where it has none)", async () => {
+        let reads: () => PqlResponse<Shown> = () => ({ data: { profile: null }, errors: [{ message: "not-signed-in", path: ["profile"] }] });
+        const { hooks, lives } = reading(() => reads());
+        const alice = watching(hooks.profile("alice1"));
+        await turn();
+        lives[0].onItem(item());
+        expect(alice.items.map(said)).toEqual([[false, true, undefined, "not-signed-in"]]);
+        reads = () => ({ data: null, errors: [{ message: "the request was refused" }] });
+        lives[0].onItem(item());
+        reads = () => ({ data: null });
+        lives[0].onItem(item());
+        expect(alice.items.slice(1).map(said)).toEqual([
+            [false, true, undefined, "the request was refused"],
+            [false, true, undefined, "it could not be read"],
+        ]);
+    });
+});
+
+describe("whom an account's signing is done by (its auth service): ANSWERED LIVE by the accounts plugin, as that app's own view, and NOT FOLLOWED", () => {
+    type Auths = { authServices: (string | null)[] | null };
+    /** The query as the build prepared it (queries/accounts/auth-services.graphql against the plugin's published schema). */
+    const real = loadPrepared<{ accounts: string[] }, Auths>(authServicesQuery);
+    const NAMES = ["alice1", "nosuch1", "bob22"];
+    /** The dock's queries with the test's own reading of this one's answers (`reads`); the request is the prepared query's own. */
+    const withReading = (reads: (answer: Uint8Array) => PqlResponse<Auths>): Queries => ({ ...PREPARED, authServices: { request: (values) => real.request(values), read: reads } });
+    /** One answer of the plugin's, with its marks: as of when the query was opened, and not followed. */
+    const item = (answer: Uint8Array) => ({ block: 41, pending: false, followed: false, answer });
+    const said = <T>(now: Live<T>) => [now.pending, now.followed, now.data, now.error?.reason];
+
+    it("opened as ONE LIVE QUERY of the accounts plugin for all the names: the query the build prepared (`authServices` of `accounts`), with the names as its value, in the order given; nothing is asked by a call, nothing is said to be a press, nothing is listened for, and nothing is fetched", async () => {
+        const fetched = vi.fn();
+        vi.stubGlobal("fetch", fetched);
+        const { hooks, asked, pressed, listened, heard, lives } = made();
+        watching(hooks.authServices(NAMES));
+        await turn();
+        expect([authServicesQuery.keys, authServicesQuery.parameters.map((parameter) => parameter.name)]).toEqual([["authServices"], ["accounts"]]);
+        expect(lives.map((one) => [one.app, one.query])).toEqual([["accounts", real.request({ accounts: NAMES })]]);
+        // (The names and their order are in the bytes: the same names turned round are other bytes.)
+        expect(lives[0].query).not.toEqual(real.request({ accounts: [...NAMES].reverse() }));
+        expect([asked, pressed, listened, [...heard.keys()], fetched.mock.calls]).toEqual([[], [], [], [], []]);
+    });
+    it("the names are the ones given when it was asked for: a list changed afterwards changes nothing of the query", async () => {
+        const { hooks, lives } = made();
+        const names = [...NAMES];
+        watching(hooks.authServices(names));
+        names.push("carol3");
+        await turn();
+        expect(lives.map((one) => one.query)).toEqual([real.request({ accounts: NAMES })]);
+    });
+    it("THE LIST AS IT CAME, one entry for each name and NULL ENTRIES KEPT (null: no account has the name), handed on with the plugin's two marks: it is not followed, and is said so", async () => {
+        const read: Uint8Array[] = [];
+        const { hooks, lives } = made(withReading((answer) => (read.push(answer), { data: { authServices: ["auth-sig", null, "auth-delg"] } })));
+        const auths = watching(hooks.authServices(NAMES));
+        await turn();
+        // (Nothing is handed before the plugin answers.)
+        expect(auths.items).toEqual([]);
+        lives[0].onItem(item(BYTES));
+        expect([auths.items, read.length, read[0] === BYTES]).toEqual([[{ pending: false, followed: false, data: ["auth-sig", null, "auth-delg"] }], 1, true]);
+        // (No name was asked about: the list with no entry is an answer too.)
+        const none = made(withReading(() => ({ data: { authServices: [] } })));
+        const nothing = watching(none.hooks.authServices([]));
+        await turn();
+        none.lives[0].onItem(item(BYTES));
+        expect(nothing.items.map(said)).toEqual([[false, false, [], undefined]]);
+    });
+    it("WHAT IS NOT SUCH A LIST IS A FAILURE, never a list made to fit: the field failed (in the plugin's words), a list that is shorter or longer than the names, an entry that is neither a name nor null, no data at all. The query stays open", async () => {
+        let reads: () => PqlResponse<Auths> = () => ({ data: { authServices: null }, errors: [{ message: "the accounts service could not be asked", path: ["authServices"] }] });
+        const { hooks, lives } = made(withReading(() => reads()));
+        const auths = watching(hooks.authServices(NAMES));
+        await turn();
+        lives[0].onItem(item(BYTES));
+        for (const list of [["auth-sig", null], ["auth-sig", null, "auth-delg", null], ["auth-sig", 7, "auth-delg"], ["auth-sig", undefined, "auth-delg"]]) {
+            reads = () => ({ data: { authServices: list as (string | null)[] } });
+            lives[0].onItem(item(BYTES));
+        }
+        reads = () => ({ data: null });
+        lives[0].onItem(item(BYTES));
+        expect(auths.items.map(said)).toEqual([
+            [false, false, undefined, "the accounts service could not be asked"],
+            [false, false, undefined, "it could not be read"],
+            [false, false, undefined, "it could not be read"],
+            [false, false, undefined, "it could not be read"],
+            [false, false, undefined, "it could not be read"],
+            [false, false, undefined, "it could not be read"],
+        ]);
+        expect(lives.map((one) => one.stopped)).toEqual([false]);
+    });
+    it("ASKED BEFORE THE DOCK HAS ITS SUPERVISOR, WHICH IT HAS BY THE END OF THE SAME TURN (the dock's page asks while it starts): the query is opened on that supervisor once the dock's queries are fetched, and is answered; nothing is said to have failed for want of one", async () => {
+        const hooks = hooksLive(() => Promise.resolve(withReading(() => ({ data: { authServices: ["auth-sig"] } }))));
+        const auths = watching(hooks.authServices(["alice1"]));
+        const one = firstOf(hooks.authServices(["alice1"]));
+        // (No turn is taken between the asking and the connecting.)
+        const plugins = door();
+        hooks.connect(plugins.way);
+        hooks.began("alice1");
+        await turn();
+        const alices = real.request({ accounts: ["alice1"] });
+        expect([auths.items, plugins.lives.map((each) => [each.app, each.query, each.stopped])]).toEqual([[], [["accounts", alices, false], ["accounts", alices, false]]]);
+        plugins.lives.forEach((each) => each.onItem(item(BYTES)));
+        // (The read of one moment is its first answer, and its query is let go once it is answered.)
+        expect([await one, auths.items.map(said), plugins.lives.map((each) => each.stopped)]).toEqual([["auth-sig"], [[false, false, ["auth-sig"], undefined]], [false, true]]);
+    });
+    it("NOTHING ASKS AGAIN BY ITSELF: answered once, it is asked no second time on a clock, and a query that is over is opened again only by its `retry`", async () => {
+        vi.useFakeTimers();
+        const { hooks, asked, lives } = made(withReading(() => ({ data: { authServices: ["auth-sig", null, "auth-delg"] } })));
+        const auths = watching(hooks.authServices(NAMES));
+        await turn();
+        lives[0].onItem(item(BYTES));
+        vi.advanceTimersByTime(24 * 3600_000);
+        await turn();
+        expect([asked, lives.length, vi.getTimerCount()]).toEqual([[], 1, 0]);
+        lives[0].onEnd("the host stopped");
+        vi.advanceTimersByTime(24 * 3600_000);
+        await turn();
+        expect([lives.length, vi.getTimerCount(), said(auths.items[1])]).toEqual([1, 0, [false, false, undefined, "the host stopped"]]);
+        auths.items[1].error?.retry();
+        expect(lives.map((one) => [one.app, one.query])).toEqual([["accounts", real.request({ accounts: NAMES })], ["accounts", real.request({ accounts: NAMES })]]);
     });
 });
 

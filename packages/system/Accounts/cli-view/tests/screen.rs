@@ -16,7 +16,7 @@ use accounts_client_api::{
     always, no_pages_note, no_pages_question, pages_always, pages_note, pages_question, question,
     Asking, AskingPages, Chosen, TrustedApp, TrustedPages,
 };
-use accounts_client_plugin::query::{Decisions, Root};
+use accounts_client_plugin::query::{Chain, Decisions, Root};
 use psibase_client_plugin::live::Live;
 
 /// The dummy: the plugin's rows, from memory.
@@ -158,15 +158,18 @@ impl Open {
     fn pushed(&mut self) {
         self.pushes += 1;
         self.model.program_is(self.dummy.program.clone());
-        let root = Root {
-            user: self.model.user.clone(),
-            decisions: Decisions {
+        // (The view's queries select the person's decisions alone: nothing
+        // of the chain is read for them.)
+        let root = Root::new(
+            self.model.user.clone(),
+            Decisions {
                 asked: self.dummy.requests.clone(),
                 trusted: self.dummy.trusted.clone(),
                 asked_pages: self.dummy.page_requests.clone(),
                 trusted_pages: self.dummy.trusted_pages.clone(),
             },
-        };
+            Chain::default(),
+        );
         let followed = !self.dummy.unfollowed;
         let item = |request: Vec<u8>| Live {
             block: 0,
@@ -1119,10 +1122,7 @@ fn a_presented_request_is_not_called_decided_before_both_lists_are_known() {
     let mut open = Open::new("", Dummy::default());
     open.model.signed_in("alice");
     open.model.present("p1");
-    let root = Root {
-        user: "alice".into(),
-        decisions: Decisions::default(),
-    };
+    let root = Root::new("alice".into(), Decisions::default(), Chain::default());
     open.model.requests_item(Ok(Live {
         block: 0,
         pending: false,

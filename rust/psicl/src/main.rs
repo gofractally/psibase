@@ -1314,16 +1314,17 @@ async fn run(cli: Cli) -> Result<()> {
                     let vault = VaultClient::new(&home);
                     match vault.found() {
                         vaultd::Found::Answers => vault.lock_now()?,
-                        // (Nothing answers at the home's socket, and the home's lock was given to the
-                        // look or has no file. That much is known, and no more: `vaultd::Found::Nothing`.)
+                        // (Nothing answers at the home's socket, and the home's lock was given to
+                        // the look or has no file. That much is known, and no more:
+                        // `vaultd::Found::Nothing`.)
                         vaultd::Found::Nothing => {}
                         // What holds the home's lock was not reached, so nothing is said to be locked:
                         // this command's failure, with status 1.
                         vaultd::Found::LockHeld => {
                             bail!("{}", vaultd::lock_held_said(vaultd::HeldAt::Lock))
                         }
-                        // Whether anything holds the home's lock is not known, so nothing is said to
-                        // be locked either: this command's failure, with status 1.
+                        // Whether anything holds the home's lock is not known, so nothing is said
+                        // to be locked either: this command's failure, with status 1.
                         vaultd::Found::LockNotKnown(error) => {
                             bail!("{}", vaultd::lock_not_known_said(&error))
                         }
