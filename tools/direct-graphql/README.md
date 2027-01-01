@@ -281,7 +281,8 @@ https://github.com/gofractally/psibase/issues/3736.
 They were lowered again when the vault's pages stopped asking the signing service in text for an
 account's record (the one place of `packages/user/Vault/ui/src/cli-login/chain-record.ts`; the
 pages' one prepared query of the record, to the service's `/pql` through the vault's own host): 33,
-34 and 5 now, 72 in all, in 36 files.
+34 and 5, 72 in all, in 36 files; and again when the old plugin of Branding left whole (a place,
+and its file): 33, 33 and 5 now, 71 in all, in 35 files.
 
 **`--base FILE`**, an older list. A line that is not in the base, or is higher than in the base,
 fails. To hold a change to the list it started from:

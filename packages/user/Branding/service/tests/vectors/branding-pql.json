@@ -93,7 +93,7 @@
       }
     },
     {
-      "shape": "The legacy supervisor as it starts, the Branding plugin, and a Relay live script.",
+      "shape": "The legacy supervisor as it starts, and a Relay live script.",
       "query": "query { networkName }",
       "as": "application/graphql",
       "request": [

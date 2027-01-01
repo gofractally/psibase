@@ -2647,7 +2647,6 @@ psibase_package(
         # for as long as a caller of it is let through by the plugins at
         #   packages/system/Accounts/plugin/accounts/src/interfaces/admin.rs:94
         #   packages/system/Transact/plugin/transact/src/lib.rs:300
-        #   packages/user/Branding/plugin/src/lib.rs:38
         config
         # The dock. Let through by the plugins at
         #   packages/system/AuthDelegate/plugin/src/logic.rs:25
