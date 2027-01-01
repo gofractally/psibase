@@ -326,7 +326,7 @@ let opened;
 /** Where each tab's own document went, in order, of EVERY tab; and beside each the tab it was (`navTabs`, as long). */
 const navs = [];
 const navTabs = [];
-/** The tabs THIS PROGRAM opens to ask the vault's host as a script of its own (`asVault`): no window of the person's. */
+/** The tabs THIS PROGRAM opens for itself: to ask the vault's host as a script of its own (`asVault`), and to read the sign-in pages' record (`record`). No window of the person's. */
 const ownTabs = new Set();
 /** `navs` from the `from`th on, WITHOUT what this program's own tabs did: where the person's windows went. */
 const wentSince = (from) => navs.slice(from).filter((_, i) => !ownTabs.has(navTabs[from + i]));
@@ -468,6 +468,8 @@ const NOBODY = '200 {"account":null}';
 /** The sign-in pages' record (the supervisor's own storage), read from a document of that host that is no page. */
 const record = async () => {
     const tab = await context.newPage();
+    // (This program's own, as `asVault`'s is: wherever it is called, it is not told as a window of the person's. `wentSince`.)
+    ownTabs.add(tab);
     try {
         await tab.goto(`${origin("supervisor")}/common/rootdomain`);
         return JSON.parse((await tab.evaluate(() => window.localStorage.getItem("psibase.accounts.v1"))) ?? "null");
