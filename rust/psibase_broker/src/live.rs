@@ -39,6 +39,30 @@ impl LiveCalls {
     /// plugin. The number its answers carry (`Outside::in_reply_to`), or
     /// why it is not opened.
     pub fn open(&mut self, broker: &mut Broker, app: &str, query: &[u8]) -> Result<u64, String> {
+        self.open_under(broker, app, query, None)
+    }
+
+    /// [`LiveCalls::open`], IN THE CALL THAT SHOWS ONE STORED ACTION:
+    /// under the `ticket` a host was handed for it
+    /// ([`Broker::request_as_for_ticket`]). What the broker refuses there
+    /// is this query's end, in the broker's words ([`LiveCalls::out`]).
+    pub fn open_for_ticket(
+        &mut self,
+        broker: &mut Broker,
+        app: &str,
+        query: &[u8],
+        ticket: u64,
+    ) -> Result<u64, String> {
+        self.open_under(broker, app, query, Some(ticket))
+    }
+
+    fn open_under(
+        &mut self,
+        broker: &mut Broker,
+        app: &str,
+        query: &[u8],
+        ticket: Option<u64>,
+    ) -> Result<u64, String> {
         if !valid_app(app) {
             return Err(format!("{app:?} is not an account's name"));
         }
@@ -56,12 +80,11 @@ impl LiveCalls {
                 "{app}'s client plugin answers no live query: it is of contract {contract}, and only a module of contract {CONTRACT_STREAMS} answers more than once"
             ));
         }
-        let request = broker.request_as(
-            &view_address(app),
-            app,
-            METHOD,
-            psio::to_pssz(&(query.to_vec(),)),
-        );
+        let (view, body) = (view_address(app), psio::to_pssz(&(query.to_vec(),)));
+        let request = match ticket {
+            None => broker.request_as(&view, app, METHOD, body),
+            Some(ticket) => broker.request_as_for_ticket(&view, app, METHOD, body, ticket),
+        };
         self.0.insert(request, app.to_string());
         Ok(request)
     }

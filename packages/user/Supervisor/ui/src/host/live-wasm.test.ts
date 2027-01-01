@@ -14,6 +14,7 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { accountName, accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
+import { methodNumber } from "../method-number";
 import { byNumber, channelOf, writtenWith } from "../test/named";
 import type { AppKeyRequest, AppKeySaid } from "./app-keys";
 import { memoryBackground } from "./background-store";
@@ -23,6 +24,7 @@ import { type Channel, ClientHost, type HostDeps, type Payload } from "./host";
 import type { SubmitRequest } from "./host";
 import { createPql } from "./pql";
 import type { SealedRunRequest } from "./sealed-run";
+import { showOf } from "./show";
 import { memorySubscribed } from "./subscribed";
 import { callOf } from "./transaction";
 import { MAX_ENVELOPE, type PluginModule, compilePlugin, startPlugin } from "./wasm-module";
@@ -989,5 +991,171 @@ describe.skipIf(!built)("a plugin's send with evidence and the host's packed lis
         ]);
         expect([await h.said(h.proves(BOARD)), h.calls, h.records]).toEqual([[NUMBER], [["verifiers", "board"], ["submit", "board"]], [piece(BOARD)]]);
         h.host.end();
+    });
+});
+
+// A SHOW OF STORED ACTIONS THROUGH THE REAL `supervisor.wasm` AND REAL CLIENT PLUGINS, by the module's own entries
+// (rust/psibase_broker/src/wasm.rs: the host call `show` handed out packed, `show_taken`, `place_gone`, `call_ticket`,
+// `live_ticket`). The board hands the client one stored action of each of three apps (its `shows`): of the board
+// itself, whose plugin says what a stored action of its own is (`show_stored`); of the shop, which is the same plugin
+// built without that method; and of the desk, which has no plugin here.
+describe.skipIf(!built)("a show of stored actions through the real supervisor.wasm and real client plugins", () => {
+    const [BOARD, SHOP, DESK, ALICE] = ["board", "shop", "desk", "alice"].map((name) => accountNumberFromString(name));
+    const NOT_SHOWN_HERE = "host: show: no stored action is shown to this app under this call";
+    const NOT_BY_A_REPLY = "a show is answered by where it was taken (show_taken), not as another host call is";
+    /** A broker for nobody whose host adds plugins when it is asked, with the board and the shop started. */
+    const started = async () => {
+        const broker = await Broker.start(await WebAssembly.compile(readFileSync(SUPERVISOR)), "", "c0ffee", () => undefined);
+        broker.loadsPlugins();
+        for (const [app, file] of [
+            ["board", PLUGIN],
+            ["shop", PLUGIN_NO_STREAMS],
+        ] as const) {
+            broker.addPlugin(app, await startPlugin(app, await compilePlugin(app, readFileSync(file)), () => undefined), Date.now());
+            broker.listen(app);
+        }
+        return broker;
+    };
+    /** What `out` answers the request `request` (its own, where none is named): each answer's method and its JSON, read. */
+    const answers = (out: Outcome, request = out.request) => out.outside.filter((o) => o.inReplyTo === request).map((o) => [o.method, JSON.parse(o.json) as unknown]);
+    /** What `out` hands the host to do: each call's method and its JSON. */
+    const handed = (out: Outcome) => out.hostCalls.map((call) => [call.method, call.json]);
+    /** The board's page has it show one stored action of each of `apps`. */
+    const shows = (broker: Broker, apps: bigint[], now: number) => broker.call("board", "shows", JSON.stringify({ services: apps.map(String), sender: String(ALICE) }), now);
+    /** A broker where the board showed one stored action of its own and one of the shop's, handed out as the host call `show`. */
+    const shown = async () => {
+        const broker = await started();
+        const now = Date.now();
+        const asked = shows(broker, [BOARD, SHOP], now);
+        const show = asked.hostCalls.find((call) => call.method === "show");
+        return { broker, now, asked, show, tickets: show?.packed ? showOf(show.packed).items.map((item) => item.ticket) : [] };
+    };
+
+    it("the show waits for the plugin of the app that is not started, and is then handed out as ONE PACKED RECORD: for each stored action a ticket, the app it belongs to, and whether that app's plugin says what it is", async () => {
+        const broker = await started();
+        const now = Date.now();
+        const asked = shows(broker, [BOARD, SHOP, DESK], now);
+        // The desk's plugin is not started: the host is asked for it, and is handed no show while it has not answered.
+        const waits = [asked.error, handed(asked), answers(asked)];
+        const loaded = broker.pluginLoaded("desk", false, now);
+        const show = loaded.hostCalls.find((call) => call.method === "show");
+        expect([
+            waits,
+            loaded.hostCalls.map((call) => call.method),
+            show && [show.from, show.root, show.own, show.notification, show.json],
+            show?.packed ? showOf(show.packed) : null,
+            answers(loaded, asked.request),
+        ]).toEqual([
+            [null, [["load_plugin", '{"app":"desk"}']], []],
+            ["show"],
+            ["board", asked.request, true, false, ""],
+            {
+                root: BigInt(asked.request),
+                items: [
+                    { ticket: 1n, app: BOARD, says: true },
+                    { ticket: 2n, app: SHOP, says: false },
+                    { ticket: 3n, app: DESK, says: false },
+                ],
+            },
+            // (The board's `shows` is answered when the host says where the show was taken, and not before.)
+            [],
+        ]);
+    });
+
+    /** The same, and the host said that the show was taken at the place 7: the board's ticket is 1 and the shop's 2. */
+    const taken = async () => {
+        const { broker, now, show } = await shown();
+        if (show) broker.showTaken(show.id, 7, now);
+        return { broker, now };
+    };
+    /** The call that shows, entered for the board's page under `ticket`: its `show_stored`. */
+    const entered = (broker: Broker, ticket: bigint, now: number) => broker.callTicket("board", "show_stored", "{}", undefined, ticket, now);
+
+    it("the call that shows one stored action is entered only by an open ticket of its own app: before the host said where the show was taken none is open; then the owning app's plugin is answered that stored action and no host is handed anything; another app's ticket, and a number that is none, are answered the one refusal", async () => {
+        const { broker, now, asked, show, tickets } = await shown();
+        const early = entered(broker, 1n, now);
+        const said = show ? broker.showTaken(show.id, 7, now) : undefined;
+        const own = entered(broker, 1n, now);
+        // (The shop's ticket, entered for the board's page.)
+        const anothers = entered(broker, 2n, now);
+        const none = entered(broker, 99n, now);
+        expect([tickets, answers(early), said && answers(said, asked.request), answers(own), handed(own), answers(anothers), answers(none)]).toEqual([
+            [1n, 2n],
+            [["error", NOT_SHOWN_HERE]],
+            [["ok", "taken"]],
+            [["ok", [`service ${BOARD}`, `method ${methodNumber("stamp")}`, "data 00", `sender ${ALICE}`]]],
+            [],
+            [["error", NOT_SHOWN_HERE]],
+            [["error", NOT_SHOWN_HERE]],
+        ]);
+    });
+
+    it("the call that shows only reads: the board's own method that sends a transaction, entered under the board's ticket, is refused in the words of a call that shows, and the host is handed no transaction", async () => {
+        const { broker, now } = await taken();
+        const sends = broker.callTicket("board", "answered", JSON.stringify({ actions: 1, places: 1 }), undefined, 1n, now);
+        expect([answers(sends), handed(sends)]).toEqual([[["error", "host: submit: this call may only read: it shows a stored action, and nothing is done from it"]], []]);
+    });
+
+    it("the call that shows carries byte values beside its JSON as a call with byte values does: the bytes given come back turned, as bytes", async () => {
+        const { broker, now } = await taken();
+        const marker = "0123456789ABCDEF0123456789ABCDEF";
+        const turned = broker.callTicket("board", "turned", `{"image":"${marker}00000000","name":"me"}`, { marker, bytes: [Uint8Array.of(1, 2, 3)] }, 1n, now);
+        const reply = turned.outside.find((o) => o.inReplyTo === turned.request);
+        expect([turned.error, reply?.method, reply?.beside?.bytes.map((bytes) => [...bytes])]).toEqual([null, "ok", [[3, 2, 1]]]);
+    });
+
+    it("a live query under a ticket: with another app's ticket it ends in the one refusal and the plugin evaluates nothing; with the app's own it is answered", async () => {
+        const { broker, now } = await taken();
+        const refused = broker.liveTicket("board", QUERY, 2n, now);
+        const evaluated = answers(broker.call("board", "evaluated", "{}", now));
+        const live = broker.liveTicket("board", QUERY, 1n, now);
+        const first = live.outside.find((o) => o.inReplyTo === live.request)?.live;
+        expect([answers(refused), evaluated, first && [...first.answer]]).toEqual([[["error", NOT_SHOWN_HERE]], [["ok", 0]], [...answerOf("first")]]);
+    });
+
+    it("the place a show was taken at is gone: its tickets end, and the owning app's own ticket, which entered the call before, enters none", async () => {
+        const { broker, now } = await taken();
+        const before = answers(entered(broker, 1n, now)).map(([method]) => method);
+        broker.placeGone(7, now);
+        expect([before, answers(entered(broker, 1n, now))]).toEqual([["ok"], [["error", NOT_SHOWN_HERE]]]);
+    });
+
+    it("a show is refused by the host in the host's words; an answer to one as another host call is answered is refused, the outcome says so, the plugin is told in words and no ticket opens; an answer that says more is to come is refused the same, and the show is then over: a second answer to it is nothing", async () => {
+        const first = await shown();
+        const refused = first.broker.hostReply(first.show!.id, "error", JSON.stringify("host: show: the words of a host"), first.now);
+        const second = await shown();
+        const replied = second.broker.hostReply(second.show!.id, "ok", "null", second.now);
+        const under = second.broker.callTicket("board", "show_stored", "{}", undefined, 1n, second.now);
+        const third = await shown();
+        const more = third.broker.hostReply(third.show!.id, "next", "null", third.now);
+        const again = third.broker.hostReply(third.show!.id, "ok", "null", third.now);
+        const told = [["ok", `the host answered what is not a result: ${NOT_BY_A_REPLY}`]];
+        expect([
+            [refused.error, answers(refused, first.asked.request)],
+            [replied.error, answers(replied, second.asked.request)],
+            answers(under),
+            [more.error, answers(more, third.asked.request)],
+            [again.error, answers(again, third.asked.request)],
+        ]).toEqual([
+            [null, [["ok", "host: show: the words of a host"]]],
+            [NOT_BY_A_REPLY, told],
+            [["error", NOT_SHOWN_HERE]],
+            [NOT_BY_A_REPLY, told],
+            [null, []],
+        ]);
+    });
+
+    it("the host's word that a show was taken, said of a host call that is no show, changes nothing: that call is open for its own answer still", async () => {
+        const broker = await started();
+        const now = Date.now();
+        // The board asks the host what is no show: whether the person's switch is on (its `may`).
+        const asked = broker.call("board", "may", "{}", now);
+        const background = asked.hostCalls.find((call) => call.method === "background");
+        const said = background && broker.showTaken(background.id, 7, now);
+        const answered = background && broker.hostReply(background.id, "ok", "true", now);
+        expect([said && [said.error, answers(said, asked.request)], answered && answers(answered, asked.request)]).toEqual([
+            [null, []],
+            [["ok", true]],
+        ]);
     });
 });

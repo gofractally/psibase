@@ -1622,8 +1622,10 @@ impl Broker {
     /// `call`): it was taken at `place`, the host's own number for where
     /// the stored actions are shown (a page; a view of a terminal). What
     /// that place held ends, the show's tickets are open there, and only
-    /// then is the plugin that asked answered. A `call` nobody waits for
-    /// any more, and one that is no show handed out, change nothing.
+    /// then is the plugin that asked answered: with NO BYTES, as the
+    /// library reads the answer of a call that has no result. A `call`
+    /// nobody waits for any more, and one that is no show handed out,
+    /// change nothing.
     pub fn show_taken(&mut self, call: u64, place: u64) {
         if !self.pending.contains_key(&call) {
             self.counters.stale_replies += 1;
@@ -1633,7 +1635,7 @@ impl Broker {
             self.counters.refused += 1;
             return;
         }
-        self.reply(HOST, call, OK, psio::to_pssz(&()));
+        self.reply(HOST, call, OK, Vec::new());
     }
 
     /// The place a show was taken at is gone (its page closed; the view

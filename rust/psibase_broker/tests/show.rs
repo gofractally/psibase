@@ -14,6 +14,7 @@ use pcp::envelope::{Envelope, ERROR, OK};
 use pcp::host::{Stored, MAX_SHOWN_BYTES, SHOW_STORED};
 use pcp::{account, method, AccountNumber};
 use psibase_broker::broker::{LOAD_PLUGIN, MAX_LOAD_WAITS, REQUEST_TIMEOUT_MS};
+use psibase_broker::live::{LiveCalls, LiveOut};
 use psibase_broker::show::{Show, ShowItem, MAX_OPEN_TICKETS};
 use psibase_broker::{Broker, HostCall, ModuleIo};
 use psibase_client_plugin as pcp;
@@ -45,6 +46,8 @@ struct Script {
     to_send: Vec<Envelope>,
     /// It has the method by which an app says what a stored action is.
     shows: bool,
+    /// It says it answers a request more than once (contract 6).
+    streams: bool,
 }
 
 /// A module that records what it is delivered and sends what the test has
@@ -65,6 +68,12 @@ impl ModuleIo for Played {
     fn has_method(&self, name: &str) -> bool {
         self.0.borrow().shows && name == SHOW_STORED
     }
+    fn contract(&self) -> u32 {
+        match self.0.borrow().streams {
+            true => pcp::CONTRACT_STREAMS,
+            false => pcp::CONTRACT,
+        }
+    }
 }
 
 impl Played {
@@ -72,6 +81,12 @@ impl Played {
     fn that_shows() -> Played {
         let played = Played::default();
         played.0.borrow_mut().shows = true;
+        played
+    }
+    /// The same, of the contract that answers a live query.
+    fn that_shows_and_streams() -> Played {
+        let played = Played::that_shows();
+        played.0.borrow_mut().streams = true;
         played
     }
     fn send_next(&self, envelope: Envelope) {
@@ -779,6 +794,17 @@ fn a_show_is_kept_where_the_host_says_it_was_taken_and_a_second_there_ends_the_f
     );
 }
 
+/// A SHOW THAT WAS TAKEN IS ANSWERED WITH NO BYTES. The library's `show`
+/// is a call with no result: it takes an answer of no bytes and no other,
+/// and a plugin is told a failure for any byte more.
+#[test]
+fn a_show_that_was_taken_is_answered_with_no_bytes() {
+    let mut at = a_page_asked();
+    let (call, _) = at.shows_list(5, &[of(account!("tokens"))]).expect("a show");
+    at.broker.show_taken(call, 7);
+    assert_eq!(at.board.answered(5), Some((OK.to_string(), Vec::new())));
+}
+
 /// AT MOST 64 STORED ACTIONS ARE SHOWN AT ONCE, counted when the call
 /// comes: the tickets that are open, and those of the shows handed out
 /// that the host has not answered. One more is refused in words, and no
@@ -1180,6 +1206,69 @@ fn a_call_that_shows_and_is_over_answers_no_stored_action() {
     assert_eq!(
         (shown.tokens.heard(3), shown.tokens.heard(4)),
         (taken(), failed(SHOWN_WORDS))
+    );
+}
+
+/// A LIVE QUERY UNDER A TICKET IS ENTERED AS THE CALL THAT SHOWS IS. With
+/// another app's ticket it ends in the entry's one sentence and the plugin
+/// is handed nothing. With an open ticket of the view's own app the
+/// plugin is handed the query, and serving it is answered the stored
+/// action and refused a transaction in the words of a call that shows.
+#[test]
+fn a_live_query_under_a_ticket_is_entered_as_the_call_that_shows_is() {
+    let mut at = a_page_asked();
+    let tokens = Played::that_shows_and_streams();
+    at.add("tokens", tokens.clone());
+    at.add("symbol", Played::that_shows());
+    let stored = [of(account!("tokens")), of(account!("symbol"))];
+    let (id, show) = at.shows_list(5, &stored).expect("a show");
+    at.broker.show_taken(id, 7);
+    let ticket = |place: usize| tickets(&show).get(place).copied().unwrap_or(0);
+    let handed = |from: usize| -> Vec<u64> {
+        tokens.0.borrow().seen[from..]
+            .iter()
+            .filter(|e| e.method == pcp::live::METHOD)
+            .map(|e| e.request)
+            .collect()
+    };
+    let mut live = LiveCalls::default();
+    // symbol's ticket, for tokens' view.
+    let before = tokens.0.borrow().seen.len();
+    let anothers = live.open_for_ticket(&mut at.broker, "tokens", b"q:", ticket(1));
+    at.broker.pump();
+    let ended: Vec<Option<LiveOut>> = at
+        .broker
+        .take_outside()
+        .iter()
+        .map(|message| live.out(&mut at.broker, message))
+        .collect();
+    let handed_anothers = handed(before).len();
+    // tokens' own.
+    let own = live.open_for_ticket(&mut at.broker, "tokens", b"q:", ticket(0));
+    at.broker.pump();
+    let serving = handed(before).first().copied().unwrap_or(0);
+    tokens.send_next(host_call("shown", 3, psio::to_pssz(&()), serving));
+    tokens.send_next(host_call("submit", 4, Vec::new(), serving));
+    let calls = poke(&mut at.broker, "tokens");
+    assert_eq!(
+        (
+            (anothers.is_ok(), handed_anothers, ended),
+            (own.is_ok(), serving != 0, calls.len()),
+            tokens.heard(3),
+            tokens.heard(4),
+        ),
+        (
+            (
+                true,
+                0,
+                vec![Some(LiveOut::End(Some(
+                    "host: show: no stored action is shown to this app under this call".to_string()
+                )))]
+            ),
+            (true, true, 0),
+            taken(),
+            failed("host: submit: this call may only read: it shows a stored action, and nothing is done from it"),
+        )
     );
 }
 

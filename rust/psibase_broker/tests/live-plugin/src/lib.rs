@@ -1,7 +1,9 @@
 //! A board: one text and the block it was written in, read by a live query.
 //! Exported with `contract: 6` (it carries streams); with the feature
 //! `no-streams`, without a contract (the same module, for the refusal a
-//! host gives a module that does not say it answers more than once).
+//! host gives a module that does not say it answers more than once) and
+//! without the method by which an app says what a stored action of its
+//! own is (`show_stored`: to a host, an app that does not show them).
 
 use psibase_client_plugin::{
     self as pcp, host, interface, live,
@@ -167,6 +169,26 @@ interface! {
         /// The same of the sealed module `prove` that the package `tools`
         /// publishes, named by `hash` (`host::sealed_run_shared`).
         fn sealed_shared(hash: String, method: String, count: u32, args: Vec<u8>) -> Vec<String>;
+        // ---- a show of stored actions, as the plugin of the page that
+        // lists them makes it (`host::show`) ----
+        /// Hands the host ONE stored action of each account of `services`
+        /// (the n-th's method is `stamp`, its data the one byte n, its
+        /// sender the account `sender`), for the page that asks, and says
+        /// `taken`; or the words the show is refused in.
+        fn shows(services: Vec<u64>, sender: u64) -> String;
+    }
+}
+
+// What an app has that SHOWS ITS STORED ACTIONS: the one method a host
+// looks for (`host::SHOW_STORED`). The board built with `no-streams` has
+// no such method: to a host it is an app that does not show them.
+#[cfg(not(feature = "no-streams"))]
+interface! {
+    pub trait Shows = "board.shows" {
+        /// The stored action the host says this call shows
+        /// (`host::shown`), in words: its `service`, `method` and `sender`
+        /// by number and its `data` in hex.
+        fn show_stored() -> Vec<String>;
     }
 }
 
@@ -471,14 +493,48 @@ impl ApiHandler for Board {
             host::sealed_run_shared("tools", "prove", &hash, &method, records, args).await?,
         ))
     }
+    async fn shows(&self, services: Vec<u64>, sender: u64) -> Result<String> {
+        let stored = services
+            .into_iter()
+            .enumerate()
+            .map(|(n, service)| host::Stored {
+                service: pcp::AccountNumber::new(service),
+                method: STAMP,
+                data: vec![n as u8],
+                sender: pcp::AccountNumber::new(sender),
+            })
+            .collect();
+        Ok(match host::show(stored).await {
+            Ok(()) => "taken".to_string(),
+            Err(refused) => refused.message().to_string(),
+        })
+    }
+}
+
+#[cfg(not(feature = "no-streams"))]
+impl ShowsHandler for Board {
+    async fn show_stored(&self) -> Result<Vec<String>> {
+        let stored = host::shown().await?;
+        Ok(vec![
+            format!("service {}", stored.service.value),
+            format!("method {}", stored.method.value),
+            format!("data {}", hex(&stored.data)),
+            format!("sender {}", stored.sender.value),
+        ])
+    }
 }
 
 #[cfg(not(feature = "no-streams"))]
 pcp::export! {
     contract: 6,
-    interfaces: [api::Tag],
+    interfaces: [api::Tag, shows::Tag],
     tables: [],
-    dispatch: |m: pcp::Incoming| async move { api_dispatch(&Board, &m.method, &m.body).await },
+    dispatch: |m: pcp::Incoming| async move {
+        match m.method.as_str() {
+            host::SHOW_STORED => shows_dispatch(&Board, &m.method, &m.body).await,
+            _ => api_dispatch(&Board, &m.method, &m.body).await,
+        }
+    },
 }
 
 #[cfg(feature = "no-streams")]
