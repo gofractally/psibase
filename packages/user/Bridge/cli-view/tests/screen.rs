@@ -128,6 +128,8 @@ struct Played {
     red: String,
     green: String,
     cursor: Option<(u16, u16)>,
+    /// The last frame as it came: what of it can be pointed at.
+    frame: Frame,
 }
 
 fn connection<T>(rows: Vec<T>) -> Connection<T> {
@@ -218,6 +220,7 @@ impl Played {
                             self.red = in_colour(&frame, RED);
                             self.green = in_colour(&frame, GREEN);
                             self.cursor = frame.cursor;
+                            self.frame = frame;
                         }
                         "hint" => {
                             self.hint = psio::from_pssz::<(String,)>(&envelope.body).unwrap().0
@@ -2462,6 +2465,87 @@ fn a_list_that_goes_on_says_so_in_its_count_and_under_its_heading() {
     );
     assert_eq!(played.hint, TOKENS_KEYS_MORE);
     assert!(played.asked().is_empty(), "no further page was asked for");
+}
+
+#[test]
+fn a_row_of_the_menu_is_laid_out_by_the_screens_width_and_none_is_cut() {
+    // The first page of each list has no row and says there may be more;
+    // two transfers were given. That is the most the menu says of a row.
+    let mut played = Played {
+        deposits: vec![deposit()],
+        deposits_empty_at: vec![0],
+        holdings: wrapped_of(1),
+        wrapped_empty_at: vec![0],
+        waiting: vec![waiting(4, state::READY), waiting(5, state::READY)],
+        ..Default::default()
+    }
+    .open();
+    // The rows of the menu, from its first: each line as it is drawn.
+    let menu = |screen: &str, lines: usize| {
+        screen
+            .lines()
+            .map(str::trim_end)
+            .skip_while(|line| !line.starts_with("  w   "))
+            .take(lines)
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+    // WIDE ENOUGH (120): a row is one line.
+    assert_eq!(
+        menu(&played.screen, 4),
+        [
+            "  w   Received, not yet in your balance   none so far; there may be more   2 you were given",
+            "  s   Send to another network",
+            "  o   On its way",
+            "  h   Tokens from other networks, and what is held here   none so far; there may be more",
+        ]
+    );
+    // AN ORDINARY TERMINAL (80): what does not fit after a row's name
+    // stands under it. Nothing is cut.
+    let screen = played.resize(80, 30).to_string();
+    assert_eq!(
+        menu(&screen, 6),
+        [
+            "  w   Received, not yet in your balance   none so far; there may be more",
+            "      2 you were given",
+            "  s   Send to another network",
+            "  o   On its way",
+            "  h   Tokens from other networks, and what is held here",
+            "      none so far; there may be more",
+        ]
+    );
+    assert_eq!(cut_at_eighty(&screen), Vec::<&str>::new(), "{screen}");
+    // A click on the line under a row is that row's key.
+    let at = |what: &str| {
+        screen
+            .lines()
+            .position(|line| line.trim_end() == what)
+            .unwrap() as u16
+    };
+    assert_eq!(
+        played.frame.hit_at(10, at("      2 you were given")),
+        Some("w")
+    );
+    assert_eq!(
+        played
+            .frame
+            .hit_at(10, at("      none so far; there may be more")),
+        Some("h")
+    );
+    assert_eq!(played.frame.hit_at(10, at("  o   On its way")), Some("o"));
+    // NARROWER (60): the same, a line sooner.
+    let screen = played.resize(60, 30).to_string();
+    assert_eq!(
+        menu(&screen, 6),
+        [
+            "  w   Received, not yet in your balance",
+            "      none so far; there may be more   2 you were given",
+            "  s   Send to another network",
+            "  o   On its way",
+            "  h   Tokens from other networks, and what is held here",
+            "      none so far; there may be more",
+        ]
+    );
 }
 
 #[test]

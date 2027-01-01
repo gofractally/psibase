@@ -647,23 +647,35 @@ fn redraw() {
                     // row came it says that, never "0 or more".)
                     let count = |n: usize, more: bool, one: &str, many: &str| match (ui.loaded, n, more) {
                         (false, _, _) | (_, 0, false) => String::new(),
-                        (_, 0, true) => format!("   {NONE_SO_FAR_COUNT}"),
-                        (_, n, true) => format!("   {n} or more {many}"),
-                        (_, 1, false) => format!("   1 {one}"),
-                        (_, n, false) => format!("   {n} {many}"),
+                        (_, 0, true) => NONE_SO_FAR_COUNT.to_string(),
+                        (_, n, true) => format!("{n} or more {many}"),
+                        (_, 1, false) => format!("1 {one}"),
+                        (_, n, false) => format!("{n} {many}"),
                     };
-                    hits.push((lines.len(), "w".to_string()));
                     let given = match (ui.loaded, ui.waiting.len()) {
                         (false, _) | (_, 0) => String::new(),
-                        (_, n) => format!("   {n} you were given"),
+                        (_, n) => format!("{n} you were given"),
                     };
-                    lines.push(Line::styled(format!("  w   Received, not yet in your balance{}{given}", count(ui.deposits.len(), ui.more_deposits.is_some(), "to take", "to take")), bold));
-                    hits.push((lines.len(), "s".to_string()));
-                    lines.push(Line::styled("  s   Send to another network", bold));
-                    hits.push((lines.len(), "o".to_string()));
-                    lines.push(Line::styled(format!("  o   On its way{}", count(ui.sent.len(), false, "transfer you sent", "transfers you sent")), bold));
-                    hits.push((lines.len(), "h".to_string()));
-                    lines.push(Line::styled(format!("  h   Tokens from other networks, and what is held here{}", count(ui.holdings.wrapped.len(), ui.holdings.more.is_some(), "token", "tokens")), bold));
+                    // A ROW OF THE MENU IS LAID OUT BY THE SCREEN'S WIDTH: its key and its name, then what is said
+                    // of its list. What does not fit after the name stands on a line of its own under it, and a
+                    // click there is the row's key too. Nothing is cut (a line that fills the width may have been).
+                    let mut row = |key: &str, name: &str, said: [String; 2]| {
+                        let mut line = format!("  {key}   {name}");
+                        for part in said.iter().filter(|part| !part.is_empty()) {
+                            if line.chars().count() + 3 + part.chars().count() < area.width as usize {
+                                line = format!("{line}   {part}");
+                            } else {
+                                hits.push((lines.len(), key.to_string()));
+                                lines.push(Line::styled(std::mem::replace(&mut line, format!("      {part}")), bold));
+                            }
+                        }
+                        hits.push((lines.len(), key.to_string()));
+                        lines.push(Line::styled(line, bold));
+                    };
+                    row("w", "Received, not yet in your balance", [count(ui.deposits.len(), ui.more_deposits.is_some(), "to take", "to take"), given]);
+                    row("s", "Send to another network", Default::default());
+                    row("o", "On its way", [count(ui.sent.len(), false, "transfer you sent", "transfers you sent"), String::new()]);
+                    row("h", "Tokens from other networks, and what is held here", [count(ui.holdings.wrapped.len(), ui.holdings.more.is_some(), "token", "tokens"), String::new()]);
                     if ui.loaded && !ui.signed_in {
                         lines.push(Line::from(""));
                         lines.push(Line::styled("  Sign in to send, and to receive what waits for you.", dim));
