@@ -252,13 +252,30 @@ impl Module {
     }
 }
 
+/// What psicl says of a vault module that is not its own: both numbers,
+/// and what to do.
+fn other_module(path: &std::path::Path, said: Option<u32>) -> String {
+    let said = said.map_or("none".to_string(), |form| form.to_string());
+    format!(
+        "{} is not this psicl's vault.wasm (it says {said}, this psicl is built for {}) and is not run: build the vault's module from the sources this psicl is built from (rust/psicl/dev-build.sh makes both), or name the right file in PSICL_VAULT_WASM",
+        path.display(),
+        psibase_vault::FORM
+    )
+}
+
 impl Wasm {
     fn load() -> Result<Wasm> {
         let path = module_path()?;
         let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+        Wasm::of(&bytes, &path)
+    }
+
+    /// The module of these bytes, instantiated. (`path`: the file they are
+    /// of, for the words of a refusal.)
+    fn of(bytes: &[u8], path: &std::path::Path) -> Result<Wasm> {
         let engine = wasmtime::Engine::new(&crate::wasm::config())?;
         let module =
-            wasmtime::Module::new(&engine, &bytes).context("vault.wasm is not a wasm module")?;
+            wasmtime::Module::new(&engine, bytes).context("vault.wasm is not a wasm module")?;
         // Its own domain: it is given nothing. A vault that imports
         // anything is not run.
         if let Some(import) = module.imports().next() {
@@ -270,6 +287,20 @@ impl Wasm {
         }
         let mut store = wasmtime::Store::new(&engine, ());
         let instance = wasmtime::Instance::new(&mut store, &module, &[])?;
+        // ONLY THIS psicl's MODULE IS RUN. The module says which vault it
+        // is (its export `form`: `psibase_vault::FORM`), and psicl is
+        // linked with the same constant. A module that says another
+        // number, or has no such export, is refused here, before anything
+        // is asked of it: what an operation answers is the module's
+        // bytes, and the number the process answers with them
+        // ([`VERSION`]) is that constant.
+        let said = match instance.get_typed_func::<(), u32>(&mut store, "form") {
+            Ok(form) => Some(form.call(&mut store, ())?),
+            Err(_) => None,
+        };
+        if said != Some(psibase_vault::FORM) {
+            bail!("{}", other_module(path, said));
+        }
         Ok(Wasm {
             memory: instance
                 .get_memory(&mut store, "memory")
@@ -301,12 +332,24 @@ impl Wasm {
 /// WHAT THE VAULT PROCESS AND psicl SAY TO EACH OTHER, numbered: raised
 /// whenever an operation's meaning changes (2: `export` is asked the
 /// vault's password every time; 3: `sealed_run`, and a frame that holds
-/// a module). The process outlives the program that
-/// started it, so after psicl is replaced an older process may still run,
-/// with the older rules. psicl does not talk to it: every answer carries
-/// the number, and another number is refused IN WORDS that say what to do
-/// (`VaultClient::ask`). `stop` is the one thing still said to it.
-pub(crate) const VERSION: u32 = 3;
+/// a module; 4: what `app_seal` answers and `app_open` is handed is one
+/// packed record, `psibase_vault::sealing::VaultEnvelope`). The process
+/// outlives the program that started it, so after psicl is replaced an
+/// older process may still run, with the older rules. psicl uses
+/// nothing that such a process answers: every answer carries the number,
+/// and an answer of another number is refused IN WORDS that say what to
+/// do (`VaultClient::ask`). The number comes in the answer and nowhere
+/// else, so the request is written before it is known: a process of
+/// another number has the request, and has done what it does with it,
+/// when psicl refuses its answer. A `stop` ends such a process too: the
+/// number of its answer is not looked at (`told_to_stop`).
+///
+/// THE NUMBER IS THE VAULT'S OWN, `psibase_vault::FORM`, written there
+/// and not here: what an operation answers is made by the vault's
+/// module, a file, and the process runs a module only if it says this
+/// number ([`Wasm::of`]). So the number in an answer is the number of
+/// the module that made the bytes beside it.
+pub(crate) const VERSION: u32 = psibase_vault::FORM;
 
 const ANSWER_WAIT: Duration = Duration::from_secs(30);
 
@@ -1147,6 +1190,7 @@ pub async fn serve(home: Home) -> Result<()> {
         return Ok(());
     }
     let _ = std::fs::remove_file(&path);
+    // (Before the socket is bound: where the module is refused, there is no socket and nothing was asked.)
     let module = Module::Wasm(Wasm::load()?);
     let listener = tokio::net::UnixListener::bind(&path)
         .with_context(|| format!("binding {}", path.display()))?;
@@ -1619,6 +1663,12 @@ impl VaultClient {
                 return Ok(stream);
             }
         }
+        // WHY, where it is the module: the process says it to nobody (nothing of a terminal is its output), so
+        // the module is looked at here as the process looks at it, and what refuses it is said. Nothing is
+        // asked of a module loaded for this.
+        if let Err(why) = Wasm::load() {
+            bail!("the vault process did not start: {why:#}");
+        }
         bail!("the vault process did not start (is vault.wasm beside psicl? see PSICL_VAULT_WASM)")
     }
 
@@ -1646,8 +1696,9 @@ impl VaultClient {
 
     fn ask(&self, ask: Ask) -> Result<Answer> {
         let answer = self.answered(ask)?;
-        // A PROCESS OF ANOTHER VERSION IS NOT TALKED TO: whatever it answered is not used. (`stop`, which does not
-        // come this way and looks at no answer, is how it ends.)
+        // WHAT A PROCESS OF ANOTHER VERSION ANSWERED IS NOT USED. (The request is with that process by now:
+        // `answered` writes it and then reads the answer, which is where the number comes. `stop`, which does
+        // not come this way and does not look at the number of its answer, is how such a process ends.)
         if answer.version != Some(VERSION) {
             bail!("{}", other_version(answer.version));
         }
@@ -2986,7 +3037,8 @@ pub(crate) mod tests {
     /// FAULTS CAUGHT (planted with the operations unchanged, seen to fail here, then taken out): `app_open`
     /// answered while locked (the two names added to `WHILE_LOCKED`); the sign-out (`put_aside`) not telling
     /// the module to forget; the box not dropped at the sign-out (the unlock brings the secret back); the
-    /// module asked with one app whatever the request names.
+    /// module asked with one app whatever the request names; the module writing a sealed record of version
+    /// 2 and opening one of any version.
     #[test]
     fn an_apps_data_is_sealed_for_that_app_only_unlocked_and_until_the_sign_out() {
         use super::Ask;
@@ -3032,10 +3084,15 @@ pub(crate) mod tests {
                 "{other}: {why}"
             );
         }
-        // (That it is the browser's key and the browser's bound text: rust/psibase_vault/tests/sealing.rs.)
-        assert!(
-            sealed.starts_with(br#"{"v":1,"alg":"A256GCM","nonce":""#),
-            "not the sealed text"
+        // WHAT THE PROCESS ANSWERS IS THE SEALED RECORD ITSELF, as the module made it: version 1, and the
+        // ciphertext with its tag. (That it is the browser's key, the browser's bound text and the browser's
+        // bytes: rust/psibase_vault/tests/sealing.rs.)
+        let record =
+            psio::pssz::decode_strict::<psio::Pssz, psibase_vault::sealing::VaultEnvelope>(&sealed)
+                .expect("not the sealed record");
+        assert_eq!(
+            (record.version, record.ciphertext.len()),
+            (1, b"alice's settings".len() + 16)
         );
 
         // LOCKED: neither, and the refusal is the lock's.
@@ -3700,6 +3757,25 @@ pub(crate) mod tests {
         tidy(&built);
         tidy(&natively);
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    /// THE VAULT'S MODULE AS THE BUILD MAKES IT IS THIS psicl's, AND IS RUN: its export `form` answers
+    /// `psibase_vault::FORM`, the one constant the module and psicl are both built with, and it is loaded.
+    /// (What comes of a module that says another number, or none, is shown on the program itself:
+    /// `tests/vault_module.rs`.) Run where `PSICL_VAULT_WASM` names the module; without it the test says so
+    /// and shows nothing.
+    /// FAULT CAUGHT (planted, seen to fail here, then removed): the module's export answering another number
+    /// than the constant.
+    #[test]
+    fn the_vault_module_the_build_makes_says_this_psicls_number_and_is_run() {
+        if std::env::var_os("PSICL_VAULT_WASM").is_none() {
+            eprintln!("NOT RUN: PSICL_VAULT_WASM names no vault.wasm");
+            return;
+        }
+        let loaded = super::Wasm::load()
+            .map(|_| ())
+            .map_err(|why| format!("{why:#}"));
+        assert_eq!(loaded, Ok(()));
     }
 
     /// THE VAULT PROCESS ITSELF, ASKED OVER ITS SOCKET: `serve` runs in a thread of this test, and a client
@@ -4415,9 +4491,11 @@ pub(crate) mod tests {
         tidy(&dir);
     }
 
-    /// psicl DOES NOT TALK TO A VAULT PROCESS OF ANOTHER VERSION (one started by the psicl of before, still
+    /// psicl USES NOTHING THAT A VAULT PROCESS OF ANOTHER VERSION ANSWERS (one started by the psicl of before, still
     /// running with the rules of before: it would answer an export without the vault's password). A process
     /// is played here on the home's socket, answering as one of before does (no `version`), then as this one.
+    /// EACH REQUEST REACHES THE PLAYED PROCESS ALL THE SAME, the refused ones too (the list this test ends
+    /// with): a request is written before the answer that carries the number is read.
     /// FAULTS CAUGHT: the answer of another version's process used (status, export, anything); the refusal
     /// not saying what to do; `stop` refused to it too (it could then only be killed); this version's own
     /// process refused.

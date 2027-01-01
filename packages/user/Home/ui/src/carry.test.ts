@@ -588,6 +588,19 @@ describe("THE VAULT SEALS AND OPENS AN APP'S DATA: carried for a page, and asked
             carry.from(1, "tokens", ask("seal", more));
         expect(posted.map((m) => m.action)).toEqual(["open"]);
     });
+    it("THE MOST A `seal` OR AN `unseal` CARRIES is a sealed block of the most bytes, as hex (2 x 262,181 characters): that much goes on, and two characters more is dropped", () => {
+        const { carry, posted } = made();
+        carry.from(1, "tokens", ask("open"));
+        const most = "ab".repeat(262_181);
+        for (const action of ["seal", "unseal"]) {
+            carry.from(1, "tokens", ask(action, { id: 4, name: "settings", data: most, as: "alice" }));
+            carry.from(1, "tokens", ask(action, { id: 5, name: "settings", data: `${most}ab`, as: "alice" }));
+        }
+        expect(posted.slice(1).map((m) => [m.action, m.id, String(m.data).length])).toEqual([
+            ["seal", 4, 524_362],
+            ["unseal", 4, 524_362],
+        ]);
+    });
     it("the dock's own: on its own channel, which names no app; the vault's refusal is told with its code", async () => {
         const { carry, posted } = made();
         const sealed = carry.seal("seal", "preferences", "00ff", "alice");
