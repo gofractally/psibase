@@ -12,9 +12,11 @@
 // account's record could not be read (the node does not know this browser, or the read failed any other way); the
 // account is not in use. There the first screen also offers the one way on, a link to where the account is signed in,
 // where signing in here is what mends it, and no link where it is not; AND THE DEVICE WAS ASKED NOTHING: the page stops
-// before it asks for a passkey. And the other way round, so that none of this is held by a page that refuses
-// everything: the passkey that makes both keys is taken, and the terminal opens what was posted to it; once for the
-// account's first keys, and once where the chain's numbers for its two keys are others, and not the same for the two.
+// before it asks for a passkey. NOR IS A DEVICE ASKED WHERE THE SECRET KEY IS TYPED in a passkey's place: each case
+// that types one and is refused holds that the device was asked nothing. And the other way round, so that none of this
+// is held by a page that refuses everything: the passkey that makes both keys is taken, and the terminal opens what was
+// posted to it; once for the account's first keys, and once where the chain's numbers for its two keys are others, and
+// not the same for the two.
 //
 // AND WHAT THE PAGE REFUSES BEFORE IT READS ANYTHING, WHILE THE APPROVAL IS GIVEN, AND AFTER IT HANDED OVER (page.ts
 // `start`, `wire`). IT DOES NOT START, and says why on a screen of its own, with the form not there to press: inside
@@ -424,11 +426,11 @@ describe("WHAT IS GIVEN MAKES NEITHER OF THE TWO KEYS THE CHAIN NAMES FOR THE AC
         expect(rest).toEqual(refused("That passkey does not open alice.", before));
     });
 
-    it("A SECRET KEY THAT IS NOT HERS, TYPED where the vault here is opened with her secret key and the button asks for it: that secret key does not open alice", { timeout: 60_000 }, async () => {
+    it("A SECRET KEY THAT IS NOT HERS, TYPED where the vault here is opened with her secret key and the button asks for it: that secret key does not open alice, and no device was asked for anything", { timeout: 60_000 }, async () => {
         await vaultOfKey();
         chain = keysOf(rootOfKey(HERS));
         const { before, rest } = await approve("button", typesKey(typed(NOBODYS)));
-        expect(rest).toEqual(refused("That secret key does not open alice.", before));
+        expect({ ...rest, asked }).toEqual({ ...refused("That secret key does not open alice.", before), asked: 0 });
     });
 
     it("A PASSKEY THAT GIVES NO SECRET, AND A PASSWORD TYPED FOR IT THAT IS NOT THE ONE HER KEYS ARE MADE OF: that password does not open alice with this passkey; and the window's own storage is left with one note, that this passkey works with a password", { timeout: 60_000 }, async () => {
@@ -457,18 +459,18 @@ describe("WHAT IS GIVEN MAKES ONE OF THE TWO KEYS THE CHAIN NAMES AND NOT THE OT
         expect(rest).toEqual(refused("The signing key alice has on the network is not one this passkey makes, so there is nothing here to hand over.", before));
     });
 
-    it("HER SECRET KEY, TYPED, MAKES THE SIGNING KEY THE CHAIN NAMES, AND NOT THE OWNER KEY: the same is said of the secret key, and nothing of a passkey", { timeout: 60_000 }, async () => {
+    it("HER SECRET KEY, TYPED, MAKES THE SIGNING KEY THE CHAIN NAMES, AND NOT THE OWNER KEY: the same is said of the secret key, and nothing of a passkey; no device was asked for anything", { timeout: 60_000 }, async () => {
         await vaultOfKey();
         chain = { owner: keysOf(rootOfKey(NOBODYS)).owner, active: keysOf(rootOfKey(HERS)).active };
         const { before, rest } = await approve("button", typesKey(typed(HERS)));
-        expect(rest).toEqual(refused("This secret key does not hold the owner key of alice, so it cannot hand its signing key to a terminal.", before));
+        expect({ ...rest, asked }).toEqual({ ...refused("This secret key does not hold the owner key of alice, so it cannot hand its signing key to a terminal.", before), asked: 0 });
     });
 
-    it("HER SECRET KEY, TYPED, MAKES THE OWNER KEY THE CHAIN NAMES, AND NOT THE SIGNING KEY: the same is said of the secret key, and nothing of a passkey", { timeout: 60_000 }, async () => {
+    it("HER SECRET KEY, TYPED, MAKES THE OWNER KEY THE CHAIN NAMES, AND NOT THE SIGNING KEY: the same is said of the secret key, and nothing of a passkey; no device was asked for anything", { timeout: 60_000 }, async () => {
         await vaultOfKey();
         chain = { owner: keysOf(rootOfKey(HERS)).owner, active: keysOf(rootOfKey(NOBODYS)).active };
         const { before, rest } = await approve("button", typesKey(typed(HERS)));
-        expect(rest).toEqual(refused("The signing key alice has on the network is not one this secret key makes, so there is nothing here to hand over.", before));
+        expect({ ...rest, asked }).toEqual({ ...refused("The signing key alice has on the network is not one this secret key makes, so there is nothing here to hand over.", before), asked: 0 });
     });
 });
 
