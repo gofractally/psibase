@@ -684,4 +684,7 @@ describe("a channel that shows one stored action (host.ts `Channel.ticket`): the
     it("without the dock's mark, or with a number that is no ticket's, NO CHANNEL IS MADE: not one that shows, and not a page's", async () => {
         expect(await attached([{ ticket: 7n }, { shell: "home", ticket: 0n }, { shell: "home", ticket: 18446744073709551616n }])).toEqual([carried]);
     });
+    it("with a page's mark beside the ticket, NO CHANNEL IS MADE either, with the dock's mark or without it: not one that shows, and not a page's", async () => {
+        expect(await attached([{ shell: "home", page: true, ticket: 7n }, { page: true, ticket: 7n }])).toEqual([carried]);
+    });
 });

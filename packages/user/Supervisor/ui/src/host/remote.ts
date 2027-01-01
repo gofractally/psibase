@@ -64,7 +64,7 @@ export type ToHost =
       }
     /** `shell`: the frame made this channel as the dock's (./shell.ts), the view of `app`. Said by a frame, which read the page's origin. Any other mark, or a member `terminal` (no frame of this tree says one): no channel is made. */
     /** `page`: the channel is a page of `app` that the person has open (host.ts `Channel.page`), by the frame's word. */
-    /** `ticket`: the channel is one that shows a stored action of `app` (host.ts `Channel.ticket`), by the frame's word: the ticket's number in digits. Taken only with the dock's mark and only as a ticket's number (./show.ts `ticketOf`); said any other way, no channel is made. */
+    /** `ticket`: the channel is one that shows a stored action of `app` (host.ts `Channel.ticket`), by the frame's word: the ticket's number in digits. Taken only with the dock's mark, only as a ticket's number (./show.ts `ticketOf`) and never beside `page`; said any other way, no channel is made. */
     | { t: "attach"; ch: string; app: string; shell?: string; page?: boolean; ticket?: string }
     | { t: "detach"; ch: string }
     /**
@@ -681,11 +681,11 @@ export const serveHost = (
                 // (./origin.ts `appOf`). A text that is no account's name has no number: no channel is made for it.
                 const app = appOf(message.app);
                 if (!app) return;
-                // A CHANNEL THAT SHOWS A STORED ACTION is the dock's to name, by a ticket's number: an `attach` that
-                // says a ticket without the dock's mark, or one that is no ticket's number, makes NO CHANNEL (not a
-                // page's either).
+                // A CHANNEL THAT SHOWS A STORED ACTION is the dock's to name, by a ticket's number, and is no page: an
+                // `attach` that says a ticket without the dock's mark, one that is no ticket's number, or a ticket
+                // beside a page's mark, makes NO CHANNEL (not one that shows, and not a page's either).
                 const ticket = message.shell !== undefined ? ticketOf(message.ticket) : undefined;
-                if (message.ticket !== undefined && ticket === undefined) return;
+                if (message.ticket !== undefined && (ticket === undefined || message.page === true)) return;
                 const ch = message.ch;
                 const channel: Channel = {
                     app: app.name,
