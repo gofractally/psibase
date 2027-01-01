@@ -169,8 +169,9 @@ packages/psibase_tests/src/MockCpuLimit.cpp
 #     packages/user/Relay/live/fuel.sh
 #     tools/landing/roles-demo-setup.sh
 #     tools/roles-demo/roles-demo.sh
-#     rust/node/psinode/live/bank_bench.py
-#     rust/node/psinode/live/tps_bench.py
+#     rust/node/psinode/live/bank_bench.py (beside the fuel it gives, it moves the account's
+#       price thresholds unless it is told to leave them, and the result of its `start`
+#       says which: it measures a chain that bills, so it is left whole)
 #     packages/user/Ipfs/live/live.py (in its `billing` part alone, which switches billing
 #       on and compares what was charged with the file store's estimate: it measures
 #       billing, so it is left whole; the first part pays nobody)
