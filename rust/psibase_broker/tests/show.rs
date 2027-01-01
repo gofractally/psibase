@@ -534,6 +534,51 @@ fn a_show_is_taken_only_from_a_plugin_that_serves_a_call_its_own_page_made() {
     );
 }
 
+/// AND FOR A CALL, NOT FOR A LIVE QUERY. `board`'s own page opens a live
+/// query on its plugin, and the plugin, serving the query, makes a show:
+/// it is refused in the same words and no host is handed it. The same
+/// plugin, serving a call of the same page, makes the same show: the
+/// host is handed it.
+#[test]
+fn a_show_made_while_a_live_query_of_the_apps_own_page_is_served_is_refused() {
+    const WORDS: &str = "host: show: stored actions are shown for a call the app's own page made";
+    let list = [of(account!("tokens"))];
+    let mut broker = Broker::new("alice", "c");
+    let board = Played::that_shows_and_streams();
+    broker.add_plugin("board", Box::new(board.clone()));
+    broker.pump();
+    let opened = LiveCalls::default().open(&mut broker, "board", b"q:");
+    broker.pump();
+    let query = board.last();
+    board.send_next(host_call("show", 5, body_of(&list), query.request));
+    let in_the_query = poke(&mut broker, "board");
+    broker.request_as("board/view", "board", "open", vec![]);
+    broker.pump();
+    let call = board.last();
+    board.send_next(host_call("show", 6, body_of(&list), call.request));
+    let in_a_call = poke(&mut broker, "board");
+    assert_eq!(
+        (
+            opened.is_ok(),
+            (
+                query.method.as_str(),
+                shows_in(&in_the_query).len(),
+                board.heard(5)
+            ),
+            (
+                call.method.as_str(),
+                shows_in(&in_a_call).len(),
+                board.heard(6)
+            ),
+        ),
+        (
+            true,
+            (pcp::live::METHOD, 0, failed(WORDS)),
+            ("open", 1, None),
+        )
+    );
+}
+
 // ---- whose each item is, and whether its app says what it is ----
 
 /// EACH ITEM NAMES THE APP IT BELONGS TO AND WHETHER THAT APP'S PLUGIN
@@ -850,6 +895,68 @@ fn a_show_that_was_taken_is_answered_with_no_bytes() {
     let (call, _) = at.shows_list(5, &[of(account!("tokens"))]).expect("a show");
     at.broker.show_taken(call, 7);
     assert_eq!(at.board.answered(5), Some((OK.to_string(), Vec::new())));
+}
+
+/// THE BROKER SAYS WHETHER A TAKING STOOD. It stood where the show was
+/// handed out and is not answered: its one ticket is open then. It did
+/// not, and as many tickets are open as before, for a show that was taken
+/// before (said now of another place), for a host call that is no show
+/// (which stays open for its own answer), for a number that is no open
+/// host call, and for a show whose call is over because its plugin let go
+/// of it. (What is looked at here is how many tickets are open, not the
+/// place each is open at.) A host that tells somebody of a show has this
+/// to go by.
+#[test]
+fn the_broker_says_whether_the_taking_of_a_show_stood() {
+    let list = [of(account!("tokens"))];
+    let mut at = a_page_asked();
+    let (first, _) = at.shows_list(5, &list).expect("a show");
+    let stood = (at.broker.show_taken(first, 7), at.broker.open_tickets());
+    let taken_before = (at.broker.show_taken(first, 8), at.broker.open_tickets());
+    // A host call of the board's that is no show.
+    at.board
+        .send_next(host_call("background", 6, vec![], at.serving));
+    let other = poke(&mut at.broker, "board")
+        .iter()
+        .find(|call| call.method == "background")
+        .map(|call| call.id)
+        .expect("a host call that is no show");
+    let no_show = (
+        at.broker.show_taken(other, 7),
+        at.broker.open_tickets(),
+        at.board.heard(6),
+    );
+    at.broker.host_reply(other, OK, psio::to_pssz(&true));
+    let open_for_its_own_answer = at.board.answered(6).map(|(method, _)| method);
+    let no_call = (at.broker.show_taken(9_999, 7), at.broker.open_tickets());
+    // A show is handed out, and its plugin lets go of the call (as the
+    // library does for a task that is dropped) before the host says where
+    // it was taken.
+    let (third, _) = at.shows_list(7, &list).expect("a show");
+    at.board.send_next(Envelope {
+        body: psio::to_pssz(&7u64),
+        ..call("host", pcp::envelope::CANCEL, 0)
+    });
+    poke(&mut at.broker, "board");
+    let its_call_is_over = (at.broker.show_taken(third, 9), at.broker.open_tickets());
+    assert_eq!(
+        (
+            stood,
+            taken_before,
+            no_show,
+            open_for_its_own_answer,
+            no_call,
+            its_call_is_over
+        ),
+        (
+            (true, 1),
+            (false, 1),
+            (false, 1, None),
+            Some(OK.to_string()),
+            (false, 1),
+            (false, 1),
+        )
+    );
 }
 
 /// AT MOST 64 STORED ACTIONS ARE SHOWN AT ONCE, counted when the call
@@ -1480,9 +1587,136 @@ fn a_call_that_shows_only_reads() {
     );
 }
 
-/// WHEN THE HOST SAYS THE CALL IS OVER, ITS TICKET IS NO LONGER ITS
-/// CHAIN'S: what the plugin still asks in it is refused, where before it
-/// was answered.
+/// AND IT ONLY READS WHATEVER THE PLUGIN WRITES OF WHOM IT SERVES. In the
+/// entry that delivers the call that shows, the owning plugin asks for a
+/// signature by its app's key and for an outside host, and names no
+/// request (as a task of the module's own does): each is refused in the
+/// words of a call that shows, and no host is handed one.
+#[test]
+fn in_the_entry_of_a_call_that_shows_a_call_that_names_no_request_only_reads() {
+    let mut shown = a_show_was_taken();
+    let names = ["app_sign", "outside"];
+    for (at, name) in names.iter().enumerate() {
+        shown.tokens.send_next(call("host", name, 10 + at as u64));
+    }
+    shown.at.broker.request_as_for_ticket(
+        "tokens/view",
+        "tokens",
+        SHOW_STORED,
+        Vec::new(),
+        shown.ticket(0),
+    );
+    let calls = shown.at.broker.pump();
+    assert_eq!(
+        (
+            calls.len(),
+            (0..names.len())
+                .map(|at| shown.tokens.heard(10 + at as u64))
+                .collect::<Vec<_>>()
+        ),
+        (
+            0,
+            names
+                .iter()
+                .map(|name| failed(&format!(
+                    "host: {name}: this call may only read: it shows a stored action, and nothing is done from it"
+                )))
+                .collect::<Vec<_>>()
+        )
+    );
+}
+
+/// EACH HOST CALL OF THE PLUGIN LIBRARY, MADE IN A CALL THAT SHOWS, which
+/// is entered by its ticket, with the names taken from the library's own
+/// type; and one by a name that is written nowhere. The owning plugin is
+/// told that the call may only read, in the words of a call that shows,
+/// for exactly the thirty-seven written out here and for the name that
+/// is written nowhere, and for no other.
+#[test]
+fn in_a_call_that_shows_each_host_call_of_the_library_is_refused_or_not_as_written() {
+    const REFUSED: [&str; 37] = [
+        "submit",
+        "submit_with",
+        "submit_under",
+        "tx_open",
+        "tx_callers",
+        "tx_add",
+        "tx_add_allowed",
+        "tx_prove",
+        "tx_submit",
+        "tx_drop",
+        "app_decap",
+        "app_sign",
+        "app_publish",
+        "sealed_run",
+        "sealed_run_shared",
+        "vault_status",
+        "vault_xpub",
+        "vault_sign",
+        "vault_names",
+        "vault_ticket",
+        "key_answer",
+        "outside",
+        "present",
+        "ask",
+        "background_ask",
+        "show",
+        "pick_files",
+        "file_info",
+        "read_file",
+        "save_file",
+        "write_file",
+        "finish_file",
+        "dismiss",
+        "dismiss_to",
+        "wake_at",
+        "app_seal",
+        "app_open",
+    ];
+    const WRITTEN_NOWHERE: &str = "a_call_written_nowhere";
+    let mut shown = a_show_was_taken();
+    let (_, serving) = shown.enters(shown.ticket(0));
+    let mut builder = psio::pssz::schema_ir::SchemaBuilder::new();
+    builder
+        .insert_interface::<pcp::host::api::Tag>()
+        .expect("the host's interface");
+    let mut names: Vec<String> = builder
+        .finish()
+        .interfaces
+        .into_iter()
+        .flat_map(|interface| interface.funcs)
+        .map(|func| func.name)
+        .collect();
+    names.push(WRITTEN_NOWHERE.to_string());
+    for (at, name) in names.iter().enumerate() {
+        shown
+            .tokens
+            .send_next(host_call(name, 100 + at as u64, Vec::new(), serving));
+    }
+    poke(&mut shown.at.broker, "tokens");
+    let mut told: Vec<&str> = names
+        .iter()
+        .enumerate()
+        .filter(|(at, name)| {
+            shown.tokens.heard(100 + *at as u64)
+                == failed(&format!(
+                    "host: {name}: this call may only read: it shows a stored action, and nothing is done from it"
+                ))
+        })
+        .map(|(_, name)| name.as_str())
+        .collect();
+    let mut written: Vec<&str> = REFUSED.to_vec();
+    written.push(WRITTEN_NOWHERE);
+    told.sort();
+    written.sort();
+    assert_eq!((serving != 0, told), (true, written));
+}
+
+/// WHEN THE CALL IS OVER, NO STORED ACTION IS ANSWERED IN IT. Which one a
+/// plugin is answered is read from the record of the view's call alone,
+/// while that call is open, and no word of a host ends it: the page lets
+/// go of the call while the plugin still serves it, and what the plugin
+/// still asks in it is refused, where before it was answered.
 #[test]
 fn a_call_that_shows_and_is_over_answers_no_stored_action() {
     let mut shown = a_show_was_taken();
@@ -1492,7 +1726,8 @@ fn a_call_that_shows_and_is_over_answers_no_stored_action() {
         .tokens
         .send_next(host_call("shown", 3, nothing(), serving));
     poke(&mut shown.at.broker, "tokens");
-    shown.at.broker.forget_only_reads(root);
+    shown.at.broker.cancel_as("tokens/view", root);
+    shown.at.broker.pump();
     shown
         .tokens
         .send_next(host_call("shown", 4, nothing(), serving));
