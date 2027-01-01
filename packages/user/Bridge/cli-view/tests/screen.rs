@@ -3057,8 +3057,8 @@ fn after_m_and_a_take_nothing_is_marked_and_enter_again_does_nothing() {
     played.key("Enter");
     assert_eq!(played.asked(), [said("take", "3")]);
     assert_eq!(marked(&played.screen), Vec::<String>::new());
-    // THE READER'S ROAD: m twice (all 248 are shown), the 150th deposit
-    // is marked, and Enter takes it.
+    // The road that was wrong: m twice (all 248 are shown), the 150th
+    // deposit is marked, and Enter takes it.
     played.key("m");
     played.key("m");
     let shown = listed(&played.screen, TAKE);
