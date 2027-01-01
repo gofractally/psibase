@@ -514,8 +514,8 @@ fn keep_and_tell(holder: &Held, number: u64, outcome: Renewed) {
 /// side's driver is gone (`across.rs`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LastSignIn {
-    /// No sign-in begun there has its answer: nothing was signed that the
-    /// node answered, or that could not be made.
+    /// No sign-in made there has its answer yet: none was begun, or one
+    /// is still being made.
     None,
     /// The last was made, and nothing that went with the token it gave
     /// was refused for the sign-in since.
@@ -7814,7 +7814,11 @@ mod tests {
     /// FAULT: the record not read where a carry is asked for (the view
     /// has no answer in that turn; a carry is begun, which is waited for
     /// here until it is over, and the home's node was asked for the
-    /// bridge's plugin).
+    /// bridge's plugin). OF THE THREE COUNTS ONLY THE HOME'S NODE'S CAN BE
+    /// OTHER THAN 0 HERE: such a carry ends at the home's side, whose
+    /// socket answers nothing, before the other node or the vault is
+    /// asked. The two other counts say that nothing reached those
+    /// sockets, and no fault of this case turns them.
     #[tokio::test]
     async fn a_carry_under_its_networks_record_is_answered_at_once_and_asks_neither_network() {
         let (home, _there, _said) = the_homes_session_and_one_beside("carry-waits", Some(OLD));
