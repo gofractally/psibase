@@ -1257,13 +1257,18 @@ export class ClientHost {
      * says. Every subscription ends as `lost` and its plugin asks again.
      */
     renewed() {
-        // (Not a loss: the socket tells "connecting", so a page is "starting" until the new connection speaks. events.ts.)
-        this.socket?.reconnect("the sign-in was renewed");
-        // A page whose app's plugin could not be had while the node refused the old token (deps.ts,
-        // `loadPlugin`: that load failed, and a failed load is forgotten) is served again now, with
-        // the new one: it does not stay "stale" until somebody loads the page again. An app that HAS
-        // no plugin (the node said "not there") is not asked about again.
-        for (const channel of this.channels) if (!this.plugins.has(channel.app)) this.serve(channel);
+        try {
+            // (Not a loss: the socket tells "connecting", so a page is "starting" until the new connection speaks. events.ts.)
+            this.socket?.reconnect("the sign-in was renewed");
+        } finally {
+            // A page whose app's plugin could not be had while the node refused the old token (deps.ts,
+            // `loadPlugin`: that load failed, and a failed load is forgotten) is served again now, with
+            // the new one: it does not stay "stale" until somebody loads the page again. An app that HAS
+            // no plugin (the node said "not there") is not asked about again. (WHATEVER THE SOCKET'S MAKING
+            // AGAIN THROWS: it ends every subscription, and whoever is told of one carries out a plugin's
+            // turn, which can throw. The throw comes up after the pages are served.)
+            for (const channel of this.channels) if (!this.plugins.has(channel.app)) this.serve(channel);
+        }
     }
 
     /** The host is over (another account): what was open is answered so. */
