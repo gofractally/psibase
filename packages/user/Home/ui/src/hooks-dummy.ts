@@ -25,7 +25,7 @@ import { elsewhereOf } from "./signed-wire";
 import type { StoreCard } from "./store";
 
 /** Everything watched, by its name in `HomeHooks`. */
-export type Watched = "changedKeys" | "rolesOf" | "apps" | "featured" | "app" | "settingsFile" | "provider" | "profile" | "backgroundList" | "signedList";
+export type Watched = "changedKeys" | "rolesOf" | "apps" | "featured" | "app" | "settingsFile" | "provider" | "profile" | "authServices" | "backgroundList" | "signedList";
 /** What is read once. */
 export type ReadOnce = "categories" | "claimants" | "myHosts";
 /** What the person does. */
@@ -71,6 +71,8 @@ const sample = () => ({
     providers: { dave4: "https://other.example" } as Record<string, string>,
     /** What an account shows of itself in Profile. The person has given a name and no picture (a picture's path would be asked of a node, and the sample has none). */
     profiles: { alice1: { displayName: "Alice", picture: "", pictureBlock: 0 } } as Record<string, Profile>,
+    /** Whom each account's signing is done by (its auth service). A name that is not here is no account's. */
+    authServices: { alice1: "auth-sig", bob22: "auth-sig", bakery5: "auth-multi", choir7: "auth-multi", "street-news3": "auth-multi" } as Record<string, string>,
     /** Who registered each host's domain, and the hosts the person lists as their own. */
     claimants: { "files.example": ["files4"] } as Record<string, string[]>,
     myHosts: ["files4"],
@@ -230,6 +232,14 @@ export const hooksDummy = () => {
         settingsFile: watch("settingsFile", () => data.settingsFile),
         provider: (account) => watch("provider", () => data.providers[account] ?? ""),
         profile: (account) => watch("profile", () => (data.profiles[account] ? { ...data.profiles[account] } : null)),
+        // (One entry for each name, in the order given; null at the place of a name no account of the sample has.)
+        authServices: (accounts) =>
+            watch("authServices", () =>
+                accounts.map((account) => {
+                    const named: unknown = data.authServices[account];
+                    return typeof named === "string" ? named : null;
+                }),
+            ),
         claimants: (domain) => once("claimants", () => [...(data.claimants[domain] ?? [])]),
         myHosts: () => once("myHosts", () => [...data.myHosts]),
         adoptKey: (key) => settle("adoptKey", key),

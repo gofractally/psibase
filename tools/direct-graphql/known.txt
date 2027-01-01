@@ -28,7 +28,7 @@ packages/user/CommonApi/common/resources/useGraphQLQuery.mjs 2
 # packages/user/Home (a page)
 packages/user/Home/ui/src/brand.ts 1
 packages/user/Home/ui/src/main.ts 1
-packages/user/Home/ui/src/roles-hooks.ts 5
+packages/user/Home/ui/src/roles-hooks.ts 3
 # packages/user/Supervisor (a page)
 packages/user/Supervisor/ui/src/host/files-door.ts 1
 packages/user/Supervisor/ui/src/host/frame.ts 1
@@ -55,8 +55,6 @@ packages/system/Accounts/plugin/accounts/src/interfaces/admin.rs 1
 packages/system/Accounts/plugin/query/src/lib.rs 1
 # packages/system/AuthDelegate (an old plugin)
 packages/system/AuthDelegate/plugin/src/lib.rs 2
-# packages/system/AuthDyn (an old plugin)
-packages/system/AuthDyn/plugin/src/lib.rs 1
 # packages/system/AuthSig (an old plugin)
 packages/system/AuthSig/plugin/src/helpers.rs 2
 # packages/system/MultiAuth (an old plugin)

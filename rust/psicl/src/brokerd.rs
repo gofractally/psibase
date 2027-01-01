@@ -2936,19 +2936,16 @@ mod tests {
         let mine = [
             setting("node", "http://a"),
             setting("dev:tokens", "/x"),
-            setting("PSICL_FUEL_APP", "vserver"),
+            setting("PSICL_LOG", "/y"),
         ];
         assert_eq!(differing(&mine, &mine), None);
         let mut other = mine.to_vec();
         other.reverse();
         assert_eq!(differing(&mine, &other), None, "the order is nothing");
         other[0].value = "none".into();
-        assert_eq!(differing(&mine, &other).as_deref(), Some("PSICL_FUEL_APP"));
+        assert_eq!(differing(&mine, &other).as_deref(), Some("PSICL_LOG"));
         // One has a setting the other has not.
-        assert_eq!(
-            differing(&mine, &mine[..2]).as_deref(),
-            Some("PSICL_FUEL_APP")
-        );
+        assert_eq!(differing(&mine, &mine[..2]).as_deref(), Some("PSICL_LOG"));
         assert_eq!(differing(&mine[1..], &mine).as_deref(), Some("node"));
     }
 
