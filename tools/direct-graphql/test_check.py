@@ -505,6 +505,26 @@ class Check(unittest.TestCase):
         self.put(PLUGIN, PLUGIN_TEXT.replace("    }\n}\n", "    }\n} #[cfg(test)]\nmod more {\n    fn asks() {\n        super::post_graphql_get_json(\"{ more }\").unwrap();\n    }\n}\n"))
         self.assertIn(TOTAL, self.holds())
 
+    def test_every_way_the_lines_that_begin_a_rust_test_module_are_written(self):
+        # Between `#[cfg(test)]` and `mod`: another attribute, a blank line, both. The two on one line.
+        # `pub mod`, `pub(crate) mod`. Each is a test module: the call in it is not read, the one after is.
+        after = "\nfn after() -> Result<String, Error> {\n    post_graphql_get_json(\"{ after }\")\n}\n"
+        for opening in (
+                "#[cfg(test)]\n#[allow(unused)]\nmod tests {\n",
+                "#[cfg(test)]\n\nmod tests {\n",
+                "#[cfg(test)]\n#[allow(unused)]\n\n#[rustfmt::skip]\nmod tests {\n",
+                "#[cfg(test)] mod tests {\n",
+                "#[cfg(test)]\npub mod tests {\n",
+                "#[cfg(test)]\npub(crate) mod tests {\n",
+                "#[cfg(test)] pub(crate) mod tests {\n"):
+            text = PLUGIN_TEXT.replace("#[cfg(test)]\nmod tests {\n", opening)
+            self.assertNotEqual(text, PLUGIN_TEXT)
+            self.put(PLUGIN, text)
+            self.assertIn(TOTAL, self.holds())
+            self.put(PLUGIN, text + after)
+            self.broken("1 thing(s) break", PLUGIN + " holds 3 and its line says 2: more than the list says (line 4 a call of post_graphql_get_json, "
+                        "9 a call of post_graphql_get_json, %d a call of post_graphql_get_json)" % (19 + opening.count("\n")))
+
     def test_a_brace_that_is_not_code_does_not_close_a_rust_test_module(self):
         # Braces in a raw string (a line of it is only `}`), a string, a character, a comment; a lifetime.
         module = (
@@ -513,6 +533,12 @@ class Check(unittest.TestCase):
             "    const ROWS: &str = r#\"\nquery {\n    rows { id \"}\" }\n}\n\"#;\n"
             "    const OPEN: &str = \"{ \\\" {\";\n"
             "    const PLAIN: &str = r\"\\{\";\n"
+            # (A backslash escapes nothing in a raw string, so each of these two ends at its first quote;
+            # a string runs on over the end of its line; an escaped character is four marks long.)
+            "    const BACK: &str = r\"\\\"; const OPENS: &str = \"{\";\n"
+            "    const BYTES: &[u8] = br\"}\\\"; const CLOSES: &[u8] = b\"}\";\n"
+            "    const LINES: &str = \"one\n    } two\";\n"
+            "    const PAIR: (char, char) = ('\\'','{');\n"
             "    // An open { in a comment, and /* one { in another kind */ too.\n"
             "    /* {\n     * {\n     */\n"
             "    /* one comment /* inside another */ { is the outer one still */\n"
@@ -1072,6 +1098,9 @@ class Check(unittest.TestCase):
         self.put("home/site/main.js", ONE_MORE_FETCH)
         self.broken("1 thing(s) break", "home/site/main.js is not on the list and holds 1", more=["--pages", "home/site"])
         self.assertIn((nothing + "a folder named `site` is never read") % "home/site", refused("--pages", "home/site", "--built", "site"))
+        self.put("rust/out/client/src/lib.rs", POSTS)
+        self.broken("1 thing(s) break", "rust/out/client/src/lib.rs is not on the list and holds 1", more=["--client-plugins", "rust/out/client"])
+        self.assertIn((nothing + "a folder named `out` is never read") % "rust/out/client", refused("--client-plugins", "rust/out/client", "--built", "out"))
         # Where the tree is no git checkout: a hidden folder and a build folder, which are not entered.
         self.put(".tools/ui/main.ts", ONE_MORE_FETCH)
         self.put("out/CMakeCache.txt", "")
