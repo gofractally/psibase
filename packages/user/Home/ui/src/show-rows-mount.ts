@@ -1,9 +1,11 @@
 // STORED ACTIONS THAT AN APP'S PAGE HAS SHOWN: HOME'S ROWS, IN A DOCUMENT. The rule is show-rows.ts; this file is
 // the document's part of it and DECIDES NOTHING: it draws the rows of the page in front from the rule's picture,
 // hears the press on a row, makes and takes away the owners' frames to match the rule's list, hands each frame's
-// load and what its page says to the rule, and says how tall the rows are. Everything of the browser and of Home is
-// handed in (`ShowRowsDeps`), so that Home's page and the dummy page run this same file: the dummy page hands in
-// stand-ins (show-rows-mock.ts).
+// load and what its page says to the rule, and says how tall the rows are. It notes how far a row's list was
+// scrolled when the row was opened, for the rule's word on moving that list; and where a draw takes what held the
+// keyboard out of the document (a row's button, an owner's page), it puts the keyboard on the button the rule names.
+// Everything of the browser and of Home is handed in (`ShowRowsDeps`), so that Home's page and the dummy page run
+// this same file: the dummy page hands in stand-ins (show-rows-mock.ts).
 //
 // WHAT IS DRAWN, in the element handed in (dock.css, "stored actions"): one list for each page that has rows, and
 // only the list of the page in front is shown. EACH LIST SCROLLS BY ITSELF: where a page's rows were scrolled to is
@@ -26,6 +28,7 @@ import {
     frameLoaded,
     frameSaid,
     framesOf,
+    keysGoTo,
     knowsOf,
     noRows,
     pageFailed,
@@ -76,8 +79,8 @@ export type ShowRowsDeps = {
     tall(px: number): void;
 };
 
-/** A frame there is: what it is for, its element in its holder, and its slot. */
-type Framed = { made: ShowFrame; frame: HTMLIFrameElement; holder: HTMLElement; slot: Slot };
+/** A frame there is: what it is for, its element in its holder, its slot, and how far its row's list was scrolled when the row was opened. */
+type Framed = { made: ShowFrame; frame: HTMLIFrameElement; holder: HTMLElement; slot: Slot; placed: number };
 
 export const mountShowRows = (deps: ShowRowsDeps) => {
     const { on, el } = deps;
@@ -102,7 +105,7 @@ export const mountShowRows = (deps: ShowRowsDeps) => {
         const frame = el("iframe", { sandbox: "allow-scripts allow-same-origin allow-forms", title: made.title, inert: "" });
         const holder = el("div", { class: "show-page" }, frame);
         holder.style.height = `${ROW_FRAME.least}px`;
-        const one: Framed = { made, frame, holder, slot: slotMade(deps.word(), made.path) };
+        const one: Framed = { made, frame, holder, slot: slotMade(deps.word(), made.path), placed: 0 };
         frames.set(made.load, one);
         frame.addEventListener("load", () => did(one, frameLoaded(one.slot)));
         deps.start(frame, made);
@@ -115,8 +118,23 @@ export const mountShowRows = (deps: ShowRowsDeps) => {
         return one;
     };
 
+    /** The list a frame's row is in (a frame's holder is under its row's line). None: the frame is out of the document. */
+    const listOf = (one: Framed) => one.holder.parentElement?.parentElement;
+
+    /**
+     * What of the rows holds the keyboard: the element, its row's list and the row's place in it, and whether the
+     * row's button holds it ("line") or the owner's page under its line ("page"). Undefined: nothing of the rows.
+     */
+    const keysAt = () => {
+        const node = on.ownerDocument.activeElement;
+        const row = node?.closest(".show-row");
+        const list = row?.parentElement;
+        return node && row && list ? { node, list, at: [...list.children].indexOf(row), held: node.matches("iframe") ? ("page" as const) : ("line" as const) } : undefined;
+    };
+
     /** The document is made to say what the rule says now. */
     const draw = (): void => {
+        const keys = keysAt();
         const want = framesOf(state);
         // (A frame is there only while its row is open and its page waits or is shown.)
         for (const [load, one] of frames) {
@@ -156,9 +174,16 @@ export const mountShowRows = (deps: ShowRowsDeps) => {
             });
             while (list.children.length > picture.length) list.lastElementChild?.remove();
         }
-        for (const made of want) if (!frames.has(made.load)) make(made, on.querySelector(`:scope > [data-page="${made.page}"] > [data-ticket="${made.ticket}"]`));
+        const fresh = want.filter((made) => !frames.has(made.load)).map((made) => make(made, on.querySelector(`:scope > [data-page="${made.page}"] > [data-ticket="${made.ticket}"]`)));
         on.hidden = ![...on.children].some((list) => !(list as HTMLElement).hidden);
         deps.tall(on.hidden ? 0 : on.offsetHeight);
+        // (What held the keyboard is out of the document now, a row's button made again or an owner's page taken:
+        // the rule says which row's button takes the keyboard, if any.)
+        const to = keys && !keys.node.isConnected ? keysGoTo(pictureOf(state, Number(keys.list.dataset.page), deps.name), keys.at, keys.held) : undefined;
+        if (keys && to !== undefined) (keys.list.children[to]?.firstElementChild as HTMLElement | null)?.focus();
+        // (Where its list stands as a row is opened, once all of this is drawn: the rule moves the list to that row at
+        // its page's first showing only where the list stands there still.)
+        for (const one of fresh) one.placed = listOf(one)?.scrollTop ?? 0;
     };
 
     /** What the rule says about a frame is done (show-rows.ts `FrameDid`). */
@@ -174,11 +199,12 @@ export const mountShowRows = (deps: ShowRowsDeps) => {
         }
         if (!what.now && what.tall === undefined) return;
         draw();
-        // (The rule says when a page's list is moved to the row: the row is brought to the top of its own list, which
-        // is what scrolls, so that the page under its line is in sight.)
+        // (The rule says when a page's list is moved to the row, and is handed how far the list was scrolled when the
+        // row was opened and how far it is now: the row is brought to the top of its own list, which is what
+        // scrolls, so that the page under its line is in sight.)
         const row = one.holder.parentElement;
-        const list = row?.parentElement;
-        if (row && list && bringsToSight(what, one.made.page, deps.front())) list.scrollTop += row.getBoundingClientRect().top - list.getBoundingClientRect().top;
+        const list = listOf(one);
+        if (row && list && bringsToSight(what, one.made.page, deps.front(), { was: one.placed, is: list.scrollTop })) list.scrollTop += row.getBoundingClientRect().top - list.getBoundingClientRect().top;
     };
 
     on.addEventListener("click", (event) => {

@@ -39,12 +39,15 @@ const MEASURED = "        deps.tall(on.hidden ? 0 : on.offsetHeight);\n";
 const HEIGHT = "        if (what.tall !== undefined) one.holder.style.height = `${what.tall}px`;\n";
 const PRESSES = `            one.frame.removeAttribute("inert");\n`;
 const ANSWER = "            deps.hello(one.frame, one.made);\n";
-const IN_SIGHT = "        if (row && list && bringsToSight(what, one.made.page, deps.front())) list.scrollTop += row.getBoundingClientRect().top - list.getBoundingClientRect().top;\n";
-/** The mount's part of a fault that is planted in two files: what is moved is the list that is shown, whichever page's list the row is in. */
+const IN_SIGHT = "        if (row && list && bringsToSight(what, one.made.page, deps.front(), { was: one.placed, is: list.scrollTop })) list.scrollTop += row.getBoundingClientRect().top - list.getBoundingClientRect().top;\n";
+/** The mount's part of a fault that is planted in two files: what is moved is the list that is shown, whichever page's list the row is in and wherever that list stands. */
 const MOVES_SHOWN = [
     '        const inFront = on.querySelector(":scope > .shows-of:not([hidden])");\n',
-    "        if (row && inFront && bringsToSight(what, one.made.page, deps.front())) inFront.scrollTop += row.getBoundingClientRect().top - inFront.getBoundingClientRect().top;\n",
+    "        if (row && inFront && bringsToSight(what, one.made.page, deps.front(), { was: one.placed, is: one.placed })) inFront.scrollTop += row.getBoundingClientRect().top - inFront.getBoundingClientRect().top;\n",
 ].join("");
+const PLACED = "        for (const one of fresh) one.placed = listOf(one)?.scrollTop ?? 0;\n";
+const KEYS_GONE = "const to = keys && !keys.node.isConnected ? keysGoTo(";
+const KEYS_PUT = "        if (keys && to !== undefined) (keys.list.children[to]?.firstElementChild as HTMLElement | null)?.focus();\n";
 const IN_FRONT = "list.hidden = shown.page !== front;";
 const POSTED_FOR = `deps.post(one.frame, { dock: 1, type: "word", word: what.word }, deps.origin(one.made.app));`;
 const HEARD_AS = "did(one, frameSaid(one.slot, origin, deps.origin(one.made.app), said));";
@@ -73,7 +76,9 @@ const GONE = "export const pageGone = (state: ShowRows, page: number): ShowRows 
 const FAILED_ROW = `line, at: "failed", under: ROW_WORDS.failed(row.app) };`;
 const FAILED_WORDS = "failed: (app: string): string => `@${app} could not show this here.`,";
 const ASKED_WORD = "return word === undefined ? { slot } : { slot, word };";
-const MOVES_ROWS = "did.first === true && page === front;";
+const MOVES_ROWS = "did.first === true && page === front && place.was === place.is;";
+const KEYS_SAME = "    if (rows[at]?.at) return at;\n";
+const KEYS_NEXT = `const next = held === "line" ? rows.findIndex((row, i) => i > at && !!row.at) : -1;`;
 const STAYS_OPEN = "row.open && !frameGoes(row.app, now.known) ? row : ";
 const CLOSED_THEN = "{ ...closed(row), is: isOf(row, knows) }";
 const KIND = '${row.at ? "opens" : "opens nothing"}';
@@ -89,6 +94,7 @@ const BAR_TOLD = "            inFront(named(next));\n";
 const DRAWN_AGAIN = "            toFront(next);\n            rows?.draw();\n";
 const NOTED_ANEW = "    told = { posted: [], elsewhere: 0 };\n";
 const KNOWN_ANEW = "    changed = { removed: false, checked: false };\n";
+const STRIP_KEYS = `        press.addEventListener("mousedown", (event) => event.preventDefault());\n`;
 
 /** `find` stands exactly once in `file`; `put` takes its place. */
 const FAULTS = [
@@ -134,7 +140,11 @@ const FAULTS = [
     { name: "mount: the rows' place is never hidden", file: MOUNT, find: HIDDEN, put: "        on.hidden = false;\n" },
     { name: "mount: how tall the rows are is never said", file: MOUNT, find: MEASURED, put: "" },
     { name: "mount: an opened row is not brought into sight", file: MOUNT, find: IN_SIGHT, put: "" },
+    { name: "mount: how far a row's list is scrolled is not noted when the row is opened", file: MOUNT, find: PLACED, put: "" },
     { name: "mount: the rows of a page that is not in front are drawn too", file: MOUNT, find: IN_FRONT, put: "list.hidden = false;" },
+    { name: "mount: a list that comes to the front again begins at its top", file: MOUNT, find: IN_FRONT, put: "const back = list.hidden;\n            list.hidden = shown.page !== front;\n            if (back && !list.hidden) list.scrollTop = 0;" },
+    { name: "mount: the keyboard is put nowhere when what held it is taken out of the document", file: MOUNT, find: KEYS_PUT, put: "" },
+    { name: "mount: the keyboard is put on a row's button at every draw, from an owner's page that stays too", file: MOUNT, find: KEYS_GONE, put: "const to = keys ? keysGoTo(" },
     { name: "mount: the word of a load is posted for any origin", file: MOUNT, find: POSTED_FOR, put: `deps.post(one.frame, { dock: 1, type: "word", word: what.word }, "*");` },
     { name: "mount: what a frame's window says is taken as said by its owner's origin, whoever said it", file: MOUNT, find: HEARD_AS, put: "did(one, frameSaid(one.slot, deps.origin(one.made.app), deps.origin(one.made.app), said));" },
     { name: "mount: told that what Home may frame changed, it does nothing", file: MOUNT, find: RULED, put: "" },
@@ -175,8 +185,12 @@ const FAULTS = [
     { name: "rule: the sentence of a failed page names no app", file: RULE, find: FAILED_WORDS, put: `failed: (app: string): string => (app ? "It could not show this here." : ""),` },
     { name: "rule: a page that asks for the word of its load is given nothing", file: RULE, find: ASKED_WORD, put: "return word === undefined ? { slot } : { slot };" },
     // (A list that is not shown cannot be moved, so these two are planted in the mount as well: it moves the list that is shown.)
-    { name: "rule: a page first shown moves the rows, whichever page is in front (and the mount moves the list that is shown)", file: RULE, find: MOVES_ROWS, put: "did.first === true && page > 0;", also: [{ file: MOUNT, find: IN_SIGHT, put: MOVES_SHOWN }] },
-    { name: "rule: a height that a page says moves the rows (and the mount moves the list that is shown)", file: RULE, find: MOVES_ROWS, put: "(did.first === true && page === front) || did.tall !== undefined;", also: [{ file: MOUNT, find: IN_SIGHT, put: MOVES_SHOWN }] },
+    { name: "rule: a page first shown moves the rows, whichever page is in front (and the mount moves the list that is shown)", file: RULE, find: MOVES_ROWS, put: "did.first === true && page > 0 && place.was === place.is;", also: [{ file: MOUNT, find: IN_SIGHT, put: MOVES_SHOWN }] },
+    { name: "rule: a height that a page says moves the rows (and the mount moves the list that is shown)", file: RULE, find: MOVES_ROWS, put: "(did.first === true && page === front && place.was === place.is) || did.tall !== undefined;", also: [{ file: MOUNT, find: IN_SIGHT, put: MOVES_SHOWN }] },
+    { name: "rule: a page first shown moves its list though the person scrolled on while it was waited for", file: RULE, find: MOVES_ROWS, put: "did.first === true && page === front && place.was >= 0;" },
+    { name: "rule: the keyboard is not put on the row at the place that held it", file: RULE, find: KEYS_SAME, put: "" },
+    { name: "rule: the keyboard goes to no other row when the row that held it opens nothing now", file: RULE, find: KEYS_NEXT, put: "const next = -1;" },
+    { name: "rule: the keyboard in an owner's page whose row opens nothing now goes to the next row that opens", file: RULE, find: KEYS_NEXT, put: "const next = rows.findIndex((row, i) => i > at && !!row.at);" },
     { name: "rule: what Home may frame changed, and every open row is closed", file: RULE, find: STAYS_OPEN, put: "row.open && !row.app ? row : " },
     { name: "rule: a row that stops opening keeps its opening: its frame is not taken", file: RULE, find: CLOSED_THEN, put: "{ ...row, is: isOf(row, knows) }" },
     { name: "rule: a row that is closed because its owner's frame goes is still one that opens", file: RULE, find: CLOSED_THEN, put: "{ ...closed(row), is: row.open ? row.is : isOf(row, knows) }" },
@@ -192,6 +206,7 @@ const FAULTS = [
     { name: "mock: the rows are not drawn again when another page comes to the front", file: MOCK, find: DRAWN_AGAIN, put: "            toFront(next);\n" },
     { name: "mock: a state keeps what was noted of the state before", file: MOCK, find: NOTED_ANEW, put: "" },
     { name: "mock: a state keeps what a press of the state before changed of what Home knows", file: MOCK, find: KNOWN_ANEW, put: "" },
+    { name: "mock: a press of the strip takes the keyboard from where it was", file: MOCK, find: STRIP_KEYS, put: "" },
     { name: "mock: an error is thrown whenever a state is drawn", file: MOCK, find: STATE, put: `${STATE}    queueMicrotask(() => {\n        throw new Error("planted");\n    });\n` },
 ];
 

@@ -29,7 +29,9 @@
 // EACH EVENT IS "STATE IN, STATE OUT" (`showCame`, `rowPressed`, `pageGreeted`, `pageFailed`, `waitOver`,
 // `showOver`, `pageGone`, `allGone`, `ruledAgain`). What is drawn, and which frames there are, is read from the
 // state (`pictureOf`, `framesOf`): a frame is made and taken away only to match that list, and nothing else decides
-// that one exists. What a frame's load and its page's words do is ruled here too (`frameLoaded`, `frameSaid`).
+// that one exists. What a frame's load and its page's words do is ruled here too (`frameLoaded`, `frameSaid`), and
+// when a list is moved to a row (`bringsToSight`), and where the keyboard goes when a draw takes away what held it
+// (`keysGoTo`).
 import { accountName } from "../../../../shared-ui/lib/account-codec.ts";
 import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 import { type Show, ticketOf } from "../../../../shared-ui/lib/show-record.ts";
@@ -259,11 +261,13 @@ export type FrameDid = { slot: Slot; word?: string; tall?: number; now?: "greete
 /**
  * WHETHER A PAGE'S LIST IS MOVED TO A ROW OF IT, so that the page under the row's line is in sight where the list
  * scrolls (each page's list scrolls by itself, and keeps its place while another page's is the one drawn): ONCE,
- * when that row's page is first shown, and only where the rows of the page that asked (`page`) are the ones drawn
- * (`front`: the page in front; undefined: no app's page is). WHERE THE PERSON SCROLLED TO IS THEIRS: a height, a
- * hello said again, a page that failed, and anything of a list that is not in front move nothing.
+ * when that row's page is first shown, only where the rows of the page that asked (`page`) are the ones drawn
+ * (`front`: the page in front; undefined: no app's page is), AND ONLY WHERE THE LIST STANDS WHERE IT STOOD WHEN THE
+ * ROW WAS OPENED (`place`: how far the list was scrolled then, and is now). WHERE THE PERSON SCROLLED TO IS THEIRS:
+ * whoever scrolled on while the page was waited for is left there, and a height, a hello said again, a page that
+ * failed, and anything of a list that is not in front move nothing.
  */
-export const bringsToSight = (did: FrameDid, page: number, front: number | undefined): boolean => did.first === true && page === front;
+export const bringsToSight = (did: FrameDid, page: number, front: number | undefined, place: { was: number; is: number }): boolean => did.first === true && page === front && place.was === place.is;
 
 /**
  * A ROW'S FRAME LOADED. It is a slot of its own, as an approval page's frame is (slot.ts `slotMade`, with a fresh
@@ -339,6 +343,20 @@ export const pictureOf = (state: ShowRows, page: number, name: (app: string) => 
  * (`ruledAgain`) or it is a new show's (`showCame`), and where it opens now its frame is yet to be made.
  */
 export const elementOf = (row: RowPicture): string => `${row.ticket}:${row.app}:${row.at ? "opens" : "opens nothing"}`;
+
+/**
+ * WHERE THE KEYBOARD GOES WHEN A DRAW TAKES AWAY WHAT HELD IT. `rows`: the page's rows as they are drawn now. `at`:
+ * the place in them, from 0, of the row that held it. `held`: that row's button ("line": the row's element was made
+ * again, `elementOf`), or the owner's page under its line ("page": its frame was taken).
+ * THE BUTTON OF THE ROW THAT IS AT THAT PLACE NOW, where that row is a button. Where it is none and a button held
+ * the keyboard: THE NEXT ROW THAT IS A BUTTON. Else NOTHING (undefined): the keyboard is left where the browser
+ * puts it. A row that opens nothing is never made to take the keyboard, and no row before that place takes it.
+ */
+export const keysGoTo = (rows: RowPicture[], at: number, held: "line" | "page"): number | undefined => {
+    if (rows[at]?.at) return at;
+    const next = held === "line" ? rows.findIndex((row, i) => i > at && !!row.at) : -1;
+    return next < 0 ? undefined : next;
+};
 
 /** What `showWaits` is handed. `S`: the store's answer about one app; `C`: the chain's about one account. */
 export type WaitDoings<S, C> = {

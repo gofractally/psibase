@@ -13,7 +13,8 @@
 //   - THE CLOCK: a number that stands still, until "Later" puts it forward by Home's two seconds.
 //   - WHAT HOME KNOWS (what-goes.ts `Known`): written out here for the sample apps (`known`), and changed by two of
 //     the strip's presses; the mount is told that it changed.
-//   - THE STRIP'S PRESSES (each state's strip has its own: `STRIP`):
+//   - THE STRIP'S PRESSES (each state's strip has its own: `STRIP`; a press of the strip with the mouse leaves the
+//     keyboard where it is: each stands for what comes with no press of the person's):
 //       "Show again"           the page that asked shows the same stored actions again
 //       "Later"                two seconds pass
 //       "Page says hello"      the silent owner's page speaks
@@ -348,6 +349,8 @@ export const showRowsState = (hash: string, el: El, mark: Mark, inFront: (app: {
     for (const [id, label] of PRESSES) {
         if (!STRIP[state[1]].includes(id)) continue;
         const press = el("button", { id, class: "mock-show", type: "button" }, label);
+        // (A press of the strip stands for what comes with no press of the person's: it leaves the keyboard where it is.)
+        press.addEventListener("mousedown", (event) => event.preventDefault());
         press.addEventListener("click", does[id]);
         strip?.insertBefore(press, before);
     }

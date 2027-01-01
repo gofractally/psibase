@@ -4,22 +4,26 @@
 // where they begin; that a row that opens nothing is no button and takes no press; that one owner's frame is in the
 // document and no more; that nothing of a frame is drawn before its page said hello; that the rows scroll and the
 // page that asked keeps its half; that the rows are moved to a row once, when its page is first shown under the
-// page in front, and stay where the person scrolled them otherwise; that each page's rows keep their own place while
-// another page is in front; that a row whose kind changes under the person's eyes is a button exactly while it
-// opens, and carries `aria-expanded` only then; that a row carries `aria-busy` while its page is waited for, and
-// stops carrying it before a sentence's words are written; that the place of the sentence under a line has the role
-// "status" and is in the document before its words are, not hidden, with nothing in it and taking no room, and that
-// the words come into that same element and are written once; a phone's width, light and dark. WHAT A SCREEN READER
-// SAYS IS NOT HELD HERE: the checks read attributes and elements.
+// page in front, and stay where the person scrolled them otherwise, also where the person scrolled on while that
+// page was waited for; that each page's rows keep their own place while another page is in front; where the
+// keyboard is (`document.activeElement`) once the row's button or the owner's page that held it is taken out of the
+// document, and that it stays where it is otherwise; that a row whose kind changes under the person's eyes is a
+// button exactly while it opens, and carries `aria-expanded` only then; that a row carries `aria-busy` while its
+// page is waited for, and stops carrying it before a sentence's words are written; that the place of the sentence
+// under a line has the role "status" and is in the document before its words are, not hidden, with nothing in it
+// and taking no room, and that the words come into that same element and are written once; a phone's width, light
+// and dark. WHAT A SCREEN READER SAYS IS NOT HELD HERE: the checks read attributes and elements.
 //
 //   node e2e/show-rows-mock.mjs <chromium|webkit> [the page: mock-dist/index.html] [a folder for pictures | none]
 //
 // A PRESS ONLY ON WHAT IS IN SIGHT (launcher-steps.mjs `seen`; in a frame, `pressIn` below): a row, a press of the
 // strip (the mock's own: "Show again", "Later", "Page says hello", "Wait runs out", "Show nothing", "Page goes",
 // "Page says 200 tall", "Other page in front", "Hello from elsewhere", "An app is removed", "It can be checked now",
-// "The show is over"), a press of a stand-in page's own. NO SLEEP ANYWHERE: the mock's clock stands still until "Later", Home's wait
-// runs out at "Wait runs out", and the walk waits on what the page shows. Parts at 1280 wide (light) and at 390
-// wide (dark, touch), with short and with long names. THE SENTENCES ARE WRITTEN HERE, not read from the page.
+// "The show is over"), a press of a stand-in page's own. THE KEYBOARD IS BROUGHT TO A CONTROL BY ITS OWN KEY, the one
+// that goes from a control to the next (`keysTo`); a press of the strip leaves it where it is. NO SLEEP ANYWHERE:
+// the mock's clock stands still until "Later", Home's wait runs out at "Wait runs out", and the walk waits on what
+// the page shows. Parts at 1280 wide (light) and at 390 wide (dark, touch), with short and with long names. THE
+// SENTENCES ARE WRITTEN HERE, not read from the page.
 // WebKit here is Playwright's WebKit: NOT Safari. PLAYWRIGHT_CORE: a folder that holds node_modules/playwright-core.
 // The checks are held against planted faults by show-rows-faults.mjs (a check goes on after one that failed;
 // WALK_STOP=1: a part ends at its first red).
@@ -223,6 +227,21 @@ const asTall = (page, n) =>
     );
 /** Home answered the hello of the page in a row's frame (the stand-in notes it). */
 const answered = (page, n) => until(page, (selector) => document.querySelector(selector)?.contentDocument?.documentElement?.dataset.answered === "1", FRAME(n));
+/** What holds the keyboard (`document.activeElement`): "row n", the button of a row in front; "page n", the owner's page under that row's line; else that element's own id or tag. Rows are counted from 1. */
+const keysOn = (page) =>
+    page.evaluate(() => {
+        const held = document.activeElement;
+        const row = held?.closest("#shows > .shows-of:not([hidden]) > .show-row");
+        if (!row) return held?.id || held?.tagName.toLowerCase() || "nothing";
+        return `${held.tagName === "IFRAME" ? "page" : held.matches("button.show-line") ? "row" : held.tagName.toLowerCase()} ${[...row.parentElement.children].indexOf(row) + 1}`;
+    });
+/** The key that takes the keyboard from one control to the next (WebKit, as macOS sets it, gives Tab to fields only and Option-Tab to every control). */
+const TAB = engine === "webkit" ? "Alt+Tab" : "Tab";
+/** The keyboard is brought to a row's button or into the page under its line as a person brings it there: by that key, one control after another. False: it did not come there in sixty presses of the key. */
+const keysTo = async (page, where) => {
+    for (let n = 0; n < 60 && (await keysOn(page)) !== where; n++) await page.keyboard.press(TAB);
+    return (await keysOn(page)) === where;
+};
 /** A colour as the browser writes a computed one: `rgb(r, g, b)`, `rgba(r, g, b, a)` or `color(srgb r g b / a)`; its channels from 0 to 1, and its alpha. */
 const colour = (text) => {
     const srgb = /color\(srgb ([\d.]+) ([\d.]+) ([\d.]+)(?: \/ ([\d.]+))?\)/.exec(text ?? "");
@@ -415,10 +434,10 @@ const three =
         );
     };
 
-/** Four: two that open, one of an app that is not the person's, one of an app Home could not check. */
+/** Four: two that open, one of an app that is not the person's, one of an app Home could not check. And the keyboard's place when the row that holds it stops being a button. */
 const mixed =
     (cast) =>
-    async ({ page, check, row, picture }) => {
+    async ({ page, check, press, row, picture }) => {
         const first = await now(page);
         const lines = [`${WORDS.place(1, 4)}${cast.firstNamed}`, `${WORDS.place(2, 4)}${cast.secondNamed}`, `${WORDS.place(3, 4)}${WORDS.notYours(cast.other)}`, `${WORDS.place(4, 4)}${WORDS.unchecked(cast.unchecked)}`];
         check(JSON.stringify(first.rows.map((one) => one.words)) === JSON.stringify(lines), "four rows: two apps as Home names them, one that is not one of the person's apps, one Home could not check", first.rows.map((one) => one.words));
@@ -446,6 +465,13 @@ const mixed =
         const pressed = (await row(3, "the row of an app that is not the person's")) && (await row(4, "the row of an app Home could not check"));
         const after = await now(page);
         check(pressed && JSON.stringify(opens(after)) === JSON.stringify(opens(second)) && after.frames === 1 && !!after.rows[1]?.frame, "a press on each of the two that open nothing makes no frame and closes nothing", { opens: opens(after), frames: after.frames });
+
+        // ---- the keyboard is on row 1's button, and its app is removed: the row is made again, and is no button ----
+        if (!(await keysTo(page, "row 1"))) throw new Error(`the keyboard could not be brought to row 1's button (it is on ${await keysOn(page)})`);
+        if (!(await press(REMOVED))) return;
+        const handed = await keysOn(page);
+        const removed = await now(page);
+        check(removed.rows[0]?.button === false && handed === "row 2", "an app is removed while the keyboard is on its row's button: the row is no button now, and the keyboard is on the next row that is one", { buttons: removed.rows.map((each) => each.button), keyboard: handed });
     };
 
 /** The same four, and what Home may frame changes under them: the app Home could not check can be checked; an app is removed while its row is open; the row that opens now is pressed; the show is over. */
@@ -457,9 +483,12 @@ const changes =
         if (!(await at(page, 1, "shown")) || !(await asTall(page, 1))) throw new Error("row 1's page did not come up");
         if (!(await inFrame(FRAME(1), "#more", "the owner's page's own press"))) return;
         if (!(await until(page, (selector) => document.querySelector(selector)?.contentDocument?.getElementById("key")?.hidden === false, FRAME(1)))) throw new Error("the owner's page did not take its own press");
+        // (The keyboard is in that page from here on, where the press left it or brought there by the key.)
+        if (!(await keysTo(page, "page 1"))) throw new Error(`the keyboard could not be brought into row 1's page (it is on ${await keysOn(page)})`);
 
         // ---- the app Home could not check can be checked ----
         if (!(await press(CHECKED))) return;
+        const stayed = await keysOn(page);
         const checked = await now(page);
         await picture("1-it-can-be-checked");
         const fourth = checked.rows[3];
@@ -469,14 +498,17 @@ const changes =
             "the open row is as it was: open, its owner's page the same document with what was pressed in it, and no page loaded anew",
             { open: checked.rows[0]?.open, frames: checked.frames, frame: checked.rows[0]?.frame, posted: checked.posted },
         );
+        check(stayed === "page 1", "and the keyboard is in that page still: the rows were drawn again, and its frame was not taken", stayed);
 
         // ---- an app is removed while its row is open ----
         if (!(await press(REMOVED))) return;
+        const left = await keysOn(page);
         const removed = await now(page);
         await picture("2-an-app-is-removed");
         const gone = removed.rows[0];
         check(gone?.words === `${WORDS.place(1, 4)}${WORDS.notYours(cast.first)}` && !gone.button && !gone.turn && gone.open === null, "an app is removed while its row is open: the row says that it is not one of the person's apps, and is no button: it has no turn, and nothing says of it that it is open or closed", { words: gone?.words, button: gone?.button, turn: gone?.turn, open: gone?.open });
         check(removed.frames === 0 && JSON.stringify(removed.told) === "[]", "its owner's page is gone from the document, and what is around the rows was told so", { frames: removed.frames, told: removed.told });
+        check(!/^(row|page) /.test(left), "the keyboard was in that page, and its row is no button now: no other row takes the keyboard", left);
         if (!(await row(1, "the row that no longer opens"))) return;
         const pressed = await now(page);
         check(pressed.frames === 0 && JSON.stringify(opens(pressed)) === JSON.stringify([null, "false", null, "false"]), "a press on the row that no longer opens makes no frame and opens nothing: the two buttons say closed, and the two that open nothing say neither", { frames: pressed.frames, opens: opens(pressed) });
@@ -520,11 +552,14 @@ const one =
         const waited = await now(page);
         check(waited.rows[0]?.frame?.drawn === true && waited.rows[0].under === null, "Home's wait runs out once the page is shown: it stays shown", { under: waited.rows[0]?.under, frames: waited.frames });
 
-        // ---- the same stored action shown again, with no time passed ----
+        // ---- the same stored action shown again, with no time passed (the keyboard is in the owner's page by then) ----
+        if (!(await keysTo(page, "page 1"))) throw new Error(`the keyboard could not be brought into the owner's page (it is on ${await keysOn(page)})`);
         if (!(await press(AGAIN))) return;
+        const taken = await keysOn(page);
         const again = await now(page);
         await picture("2-shown-again-closed");
         check(again.rows.length === 1 && again.rows[0].open === "false" && again.frames === 0, "shown again a moment later: the one row is drawn CLOSED, and no owner's page is in the document", { opens: opens(again), frames: again.frames });
+        check(taken === "row 1", "the keyboard was in the owner's page, whose frame is taken: it is on that row's button", taken);
         if (!(await row(1, "the closed row"))) return;
         check((await at(page, 1, "shown")) && (await now(page)).rows[0]?.open === "true", "the closed row pressed: open, its owner's page shown");
 
@@ -658,7 +693,8 @@ const sixteen =
 /**
  * Two pages have shown: the one in front sixteen rows, the one at the back twelve; every owner's page silent. EACH
  * PAGE'S ROWS KEEP THEIR OWN PLACE while the other page is in front; what comes of an open row at the back moves
- * nothing in front; and the page that comes to the front again is where the person left it.
+ * nothing in front; and the page that comes to the front again is where the person left it. Then a row is opened
+ * and the person scrolls on while its owner's page is waited for: its first showing moves nothing.
  */
 const two =
     (cast) =>
@@ -721,6 +757,16 @@ const two =
             { rows: last.rows.map((each) => [each.open, each.frame?.drawn, each.frame?.tall]).slice(-1), back: last.back.length },
         );
         check(Math.abs(last.scroll.top - own.scroll.top) < NEAR, "and its rows are where the person left them", { left: own.scroll, now: last.scroll });
+
+        // ---- another row is opened, and the person scrolls on while its owner's page says nothing yet ----
+        if (!(await row(11, "the row before the last"))) return;
+        if (!(await at(page, 11, "waiting"))) throw new Error("the row before the last did not open");
+        if (!(await scrolledTo({ page, check }, LINE(1)))) throw new Error("the rows could not be scrolled back to their first row");
+        const on = await now(page);
+        if (!(await press(HELLO))) return;
+        const up = await at(page, 11, "shown");
+        const stays = await now(page);
+        check(up && Math.abs(stays.scroll.top - on.scroll.top) < NEAR, "a row is opened, and the person scrolls on before its owner's page is first shown: the rows stay where the person scrolled them", { before: on.scroll, after: stays.scroll });
     };
 
 /** One state after another: nothing of a state before is left. */

@@ -14,6 +14,7 @@ import {
     type Knows,
     MOST_ROWS,
     ROW_FRAME,
+    type RowPicture,
     type RowRead,
     type ShowCame,
     type ShowRows,
@@ -24,6 +25,7 @@ import {
     frameLoaded,
     frameSaid,
     framesOf,
+    keysGoTo,
     knowsOf,
     noRows,
     pageFailed,
@@ -903,13 +905,50 @@ describe("A ROW'S FRAME: the word of its one load, its page's hello and height, 
         expect([frameSaid(loaded(), OWN, OWN, hello()), ...later()].map((did) => did.first)).toEqual([true, undefined, undefined, undefined, undefined]);
     });
 
+    /** The list stands where it stood when the row was opened. */
+    const STILL = { was: 40, is: 40 };
+
     it("THE ROWS' PLACE IS MOVED TO A ROW when its page is first shown, AND ONLY UNDER THE PAGE IN FRONT: not for a page that is not in front, nor while no app's page is", () => {
         const first = frameSaid(loaded(), OWN, OWN, hello());
-        expect([bringsToSight(first, 1, 1), bringsToSight(first, 1, 2), bringsToSight(first, 1, undefined)]).toEqual([true, false, false]);
+        expect([bringsToSight(first, 1, 1, STILL), bringsToSight(first, 1, 2, STILL), bringsToSight(first, 1, undefined, STILL)]).toEqual([true, false, false]);
     });
 
     it("WHERE THE PERSON SCROLLED TO IS THEIRS: a hello said again, a height, a page that left, a hello that is refused move nothing, under the page in front too", () => {
-        expect(later().map((did) => bringsToSight(did, 1, 1))).toEqual([false, false, false, false]);
+        expect(later().map((did) => bringsToSight(did, 1, 1, STILL))).toEqual([false, false, false, false]);
+    });
+
+    it("THE PERSON SCROLLED ON WHILE THE PAGE WAS WAITED FOR: the list no longer stands where it stood when the row was opened, further on or back at its top, and the page's first showing moves nothing; a list that stands there still is moved, at its top too", () => {
+        const first = frameSaid(loaded(), OWN, OWN, hello());
+        expect([bringsToSight(first, 1, 1, { was: 40, is: 41 }), bringsToSight(first, 1, 1, { was: 40, is: 0 }), bringsToSight(first, 1, 1, { was: 0, is: 0 })]).toEqual([false, false, true]);
+    });
+});
+
+describe("WHERE THE KEYBOARD GOES when a draw takes away what held it (keysGoTo)", () => {
+    /** A page's rows as they are drawn: each one's turn; undefined: the row opens nothing, and is no button. */
+    const drawn = (...turns: RowPicture["at"][]): RowPicture[] => turns.map((at, i) => ({ ticket: BigInt(i + 1), app: "accounts", line: `row ${i + 1}`, ...(at ? { at } : {}) }));
+
+    it("A ROW'S BUTTON HELD IT, AND THE ROW AT ITS PLACE IS A BUTTON AGAIN: that row's button takes it, whatever its turn", () => {
+        expect([keysGoTo(drawn("closed", "closed"), 0, "line"), keysGoTo(drawn("closed", "shown", "closed"), 1, "line"), keysGoTo(drawn("failed"), 0, "line")]).toEqual([0, 1, 0]);
+    });
+
+    it("A ROW'S BUTTON HELD IT, AND THE ROW AT ITS PLACE OPENS NOTHING NOW: the next row that is a button takes it, and no row before it", () => {
+        expect([keysGoTo(drawn(undefined, "shown", undefined, "closed"), 0, "line"), keysGoTo(drawn("closed", undefined, undefined, "closed"), 1, "line")]).toEqual([1, 3]);
+    });
+
+    it("and no row after it is a button: nothing takes it, though a row before it is one", () => {
+        expect([keysGoTo(drawn("closed", undefined, undefined), 1, "line"), keysGoTo(drawn("closed", undefined), 1, "line")]).toEqual([undefined, undefined]);
+    });
+
+    it("THE OWNER'S PAGE UNDER A ROW'S LINE HELD IT, AND ITS FRAME WAS TAKEN: that row's button takes it", () => {
+        expect([keysGoTo(drawn("closed"), 0, "page"), keysGoTo(drawn("closed", "failed", "closed"), 1, "page")]).toEqual([0, 1]);
+    });
+
+    it("and that row opens nothing now: nothing takes it, though the row after it is a button", () => {
+        expect(keysGoTo(drawn(undefined, "closed"), 0, "page")).toBeUndefined();
+    });
+
+    it("THE PLACE THAT HELD IT HAS NO ROW NOW (the page shows fewer): nothing takes it", () => {
+        expect([keysGoTo(drawn("closed"), 3, "line"), keysGoTo(drawn("closed"), 3, "page"), keysGoTo([], 0, "line")]).toEqual([undefined, undefined, undefined]);
     });
 });
 
