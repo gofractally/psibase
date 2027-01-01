@@ -1,21 +1,7 @@
-// No argument: the service's schema. `ui-events`: its UI-events document.
-// `query`: the schema of its GraphQL queries. (Nothing when it declares
-// none.)
 fn main() {
-    let asked = std::env::args().nth(1);
-    if asked.as_deref() == Some("query") {
-        service::service_wasm_interface::psibase::print_query_schema_impl::<
-            service::service_wasm_interface::Wrapper,
-        >()
-    } else if asked.as_deref() == Some("ui-events") {
-        service::service_wasm_interface::psibase::print_ui_events_schema_impl::<
-            service::service_wasm_interface::Wrapper,
-        >()
-    } else {
-        service::service_wasm_interface::psibase::print_schema_impl::<
-            service::service_wasm_interface::Wrapper,
-        >()
-    }
+    service::service_wasm_interface::psibase::print_interface_impl::<
+        service::service_wasm_interface::Wrapper,
+    >()
 }
 
 mod psibase_tester_polyfill {

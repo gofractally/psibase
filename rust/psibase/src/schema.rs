@@ -806,40 +806,6 @@ pub fn create_schema<T: ToServiceSchema>() -> ServiceSchema {
     T::schema()
 }
 
-pub fn print_schema_impl<T: ToServiceSchema>() {
-    print!("{}", schema_with_name::<T>(psio::to_ijson(&T::schema())))
-}
-
-fn schema_with_name<T: ToServiceSchema>(json: String) -> String {
-    if T::SERVICE.is_hashed() {
-        let name = T::SERVICE_NAME
-            .parse::<crate::AccountName>()
-            .expect("a hash-backed service must declare its full name");
-        assert_eq!(name.number(), T::SERVICE);
-    }
-    with_service_name(T::SERVICE, T::SERVICE_NAME, json)
-}
-
-/// Prints the schema of the service's GraphQL queries
-/// (`ToServiceSchema::query_sdl`), or nothing for a service that declares
-/// no query root. `cargo psibase` writes it beside the service's schema
-/// and packs it as `service/<account>.query.graphql`.
-pub fn print_query_schema_impl<T: ToServiceSchema>() {
-    if let Some(sdl) = T::query_sdl() {
-        print!("{sdl}")
-    }
-}
-
-/// Prints the service's UI-events document (`ToServiceSchema::ui_events_schema`),
-/// or nothing for a service that declares no UI events. `cargo psibase`
-/// writes it beside the service's schema and packs it as
-/// `service/<account>.ui-events.json`.
-pub fn print_ui_events_schema_impl<T: ToServiceSchema>() {
-    if let Some(schema) = T::ui_events_schema() {
-        print!("{}", schema_with_name::<T>(psio::to_ijson(&schema)))
-    }
-}
-
 // Keep ServiceSchema and the on-chain PSSZ unchanged. A builder installing
 // a new service needs the original spelling, which a hash cannot supply.
 fn with_service_name(number: AccountNumber, name: &str, json: String) -> String {

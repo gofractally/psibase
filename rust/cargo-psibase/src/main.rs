@@ -10,7 +10,7 @@ use futures::{
     stream::FuturesUnordered,
     Future, StreamExt,
 };
-use psibase::{AccountNumber, PackageIndexEntry};
+use psibase::{AccountNumber, GeneratedInterface, ModuleInterface, PackageIndexEntry};
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{read, write, File};
@@ -1038,6 +1038,7 @@ fn process(
     filename: &PathBuf,
     polyfill: Option<&[u8]>,
     exports: &[&str],
+    only_sections: Option<&[&str]>,
     output_file: &Path,
 ) -> Result<(), Error> {
     let code = &read(filename).with_context(|| format!("Failed to read {}", filename.display()))?;
@@ -1047,6 +1048,8 @@ fn process(
     config.generate_name_section(debug_build);
     config.generate_producers_section(false);
     let mut dest_module = config.parse(code)?;
+
+    let kept = only_sections.map(|names| take_sections(&mut dest_module, names));
 
     if let Some(polyfill) = polyfill {
         let polyfill_source_module = config.parse(polyfill)?;
@@ -1058,10 +1061,75 @@ fn process(
 
     optimize(&mut dest_module)?;
 
+    if let Some(kept) = kept {
+        remove_custom_sections(&mut dest_module);
+        for section in kept {
+            dest_module.customs.add(section);
+        }
+    }
+
     write(output_file, dest_module.emit_wasm())
         .with_context(|| format!("Failed to write {}", output_file.display()))?;
 
     Ok(())
+}
+
+fn take_sections(module: &mut Module, names: &[&str]) -> Vec<walrus::RawCustomSection> {
+    let mut taken = Vec::new();
+    for name in names {
+        while let Some(section) = module.customs.remove_raw(name) {
+            taken.push(section);
+        }
+    }
+    taken
+}
+
+fn remove_custom_sections(module: &mut Module) {
+    let ids: Vec<_> = module.customs.iter().map(|(id, _)| id).collect();
+    for id in ids {
+        module.customs.delete(id);
+    }
+}
+
+fn custom_section_names(module: &[u8]) -> Result<Vec<String>, Error> {
+    let mut names = Vec::new();
+    for payload in wasmparser::Parser::new(0).parse_all(module) {
+        if let wasmparser::Payload::CustomSection(section) = payload? {
+            names.push(section.name().to_string());
+        }
+    }
+    Ok(names)
+}
+
+fn carried_interface(
+    module: &[u8],
+    printed: &GeneratedInterface,
+    service: &str,
+) -> Result<ModuleInterface, Error> {
+    let refuse = |why: String| {
+        anyhow!("The module of the service {service} does not carry its interface: {why}")
+    };
+    let interface =
+        ModuleInterface::from_module(module).map_err(|error| refuse(error.to_string()))?;
+    let wanted = printed.sections();
+    for (name, bytes) in &wanted {
+        let carried = ModuleInterface::section_of(module, name)
+            .map_err(|error| refuse(error.to_string()))?
+            .ok_or_else(|| refuse(format!("the module has no custom section named {name}")))?;
+        if psio::wasm_section::unframed(carried).ok() != Some(*bytes) {
+            return Err(refuse(format!(
+                "its {name} section does not hold the bytes its schema generator printed"
+            )));
+        }
+    }
+    let wanted: Vec<_> = wanted.iter().map(|(name, _)| *name).collect();
+    let names = custom_section_names(module)?;
+    if names != wanted {
+        return Err(refuse(format!(
+            "it has the custom sections {names:?} where {wanted:?} alone are to be"
+        )));
+    }
+    Ok(interface)
 }
 
 #[derive(Debug, Clone)]
@@ -1548,56 +1616,121 @@ async fn build_service(
     let manifest = write_service_crate(tmp_crate.path())?;
 
     let rustc_args = wrapper_rustc_args(lib, dep_dirs, stack);
-    let files = build_service_impl(&manifest, "--lib", &rustc_args.module).await?;
-    the_one_module(&files, "the service")?;
-    let output_file_copy = output_file.to_owned();
-    spawn_blocking(move || {
-        process(
-            &files[0],
-            Some(SERVICE_POLYFILL),
-            SERVICE_EXPORTS,
-            &output_file_copy,
-        )
-    })
-    .await??;
+    let service_name = output_file
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+
     let schema_gen = build_service_impl(&manifest, "--bins", &rustc_args.schema_generator).await?;
     the_one_module(&schema_gen, "its schema generator")?;
     let schema_gen_file = schema_gen[0].clone();
-    spawn_blocking(move || process(&schema_gen_file, None, TESTER_EXPORTS, &schema_gen_file))
-        .await??;
+    spawn_blocking(move || {
+        process(
+            &schema_gen_file,
+            None,
+            TESTER_EXPORTS,
+            None,
+            &schema_gen_file,
+        )
+    })
+    .await??;
+    let printed_file = tmp_crate.path().join("interface.pssz");
+    generated(&args.psitest, &schema_gen[0], &printed_file).await?;
+    let printed = fs::read(&printed_file)
+        .with_context(|| format!("Failed to read {}", printed_file.display()))?;
+    let not_printed = |error: String| {
+        anyhow!("The schema generator of the service {service_name} did not print its interface: {error}")
+    };
+    let printed = psio::pssz::decode_strict::<psio::pssz::Pssz, GeneratedInterface>(&printed)
+        .map_err(|error| not_printed(error.to_string()))?;
+    printed
+        .interface()
+        .map_err(|error| not_printed(error.to_string()))?;
+    write_wrapper_sections(tmp_crate.path(), &printed)?;
 
-    // The schema is newer than the service once it exists, and is then not
-    // generated again. Each document is written under another name until
-    // psitest has succeeded: a run that fails, or cannot start, must not
-    // leave an empty schema behind that every later build takes for the
-    // real one.
-    //
-    // The UI-events document is the generator's second run: an empty
-    // file for a service that declares no UI events.
-    generated(&args.psitest, &schema_gen[0], &[], schema_file).await?;
-    generated(
-        &args.psitest,
-        &schema_gen[0],
-        &["ui-events"],
+    let files = build_service_impl(&manifest, "--lib", &rustc_args.module).await?;
+    the_one_module(&files, "the service")?;
+    let module_file = partial_name(output_file);
+    {
+        let module_file = module_file.clone();
+        spawn_blocking(move || {
+            process(
+                &files[0],
+                Some(SERVICE_POLYFILL),
+                SERVICE_EXPORTS,
+                Some(&ModuleInterface::SECTIONS),
+                &module_file,
+            )
+        })
+        .await??;
+    }
+
+    let module = fs::read(&module_file)
+        .with_context(|| format!("Failed to read {}", module_file.display()))?;
+    let interface = match carried_interface(&module, &printed, &service_name) {
+        Ok(interface) => interface,
+        Err(error) => {
+            let _ = fs::remove_file(&module_file);
+            return Err(error);
+        }
+    };
+    write_whole(schema_file, interface.schema_json().as_bytes())?;
+    write_whole(
         ui_events_file,
-    )
-    .await?;
-    // The same for the schema of its GraphQL queries: the third run.
-    generated(&args.psitest, &schema_gen[0], &["query"], query_file).await?;
+        interface
+            .service
+            .ui_events_json()
+            .unwrap_or_default()
+            .as_bytes(),
+    )?;
+    write_whole(
+        query_file,
+        printed.query_text.as_deref().unwrap_or_default().as_bytes(),
+    )?;
+    fs::rename(&module_file, output_file)
+        .with_context(|| format!("Failed to write {}", output_file.display()))?;
     fs::write(&made_from, record)
         .with_context(|| format!("Failed to write {}", made_from.display()))?;
     Ok(())
 }
 
-/// What the generator `module` prints when psitest runs it with `told`, in
-/// the file `to`; a run that fails ends this one and leaves no file.
-async fn generated(psitest: &Path, module: &Path, told: &[&str], to: &Path) -> Result<(), Error> {
-    let mut partial = to.as_os_str().to_owned();
+// Keep in sync with the file `service/src/lib.rs` includes.
+const WRAPPER_SECTIONS: &str = "sections.rs";
+
+fn write_wrapper_sections(wrapper: &Path, printed: &GeneratedInterface) -> Result<(), Error> {
+    let mut declarations = String::new();
+    for (name, bytes) in printed.sections() {
+        let file = format!("{name}.unframed");
+        fs::write(wrapper.join(&file), bytes).with_context(|| format!("Failed to write {file}"))?;
+        declarations.push_str(&format!(
+            "service::service_wasm_interface::psibase::psio::wasm_section!(\n    \
+             {name:?},\n    include_bytes!({file:?})\n);\n"
+        ));
+    }
+    fs::write(wrapper.join(WRAPPER_SECTIONS), declarations)
+        .with_context(|| format!("Failed to write {WRAPPER_SECTIONS}"))
+}
+
+fn partial_name(of: &Path) -> PathBuf {
+    let mut partial = of.as_os_str().to_owned();
     partial.push(".partial");
-    let partial = PathBuf::from(partial);
+    PathBuf::from(partial)
+}
+
+fn write_whole(to: &Path, bytes: &[u8]) -> Result<(), Error> {
+    let partial = partial_name(to);
+    fs::write(&partial, bytes)
+        .and_then(|()| fs::rename(&partial, to))
+        .with_context(|| format!("Failed to write {}", to.display()))
+}
+
+/// What the generator `module` prints when psitest runs it, in the file
+/// `to`; a run that fails ends this one and leaves no file.
+async fn generated(psitest: &Path, module: &Path, to: &Path) -> Result<(), Error> {
+    let partial = partial_name(to);
     let status = tokio::process::Command::new(psitest)
         .arg(module)
-        .args(told)
         .stdout(File::create(&partial)?)
         .status()
         .await;
@@ -2061,7 +2194,8 @@ async fn test(
                     pretty_path("Reoptimizing", &p);
                     let src = test.value;
                     let dst = p.clone();
-                    spawn_blocking(move || process(&src, None, TESTER_EXPORTS, &dst)).await??;
+                    spawn_blocking(move || process(&src, None, TESTER_EXPORTS, None, &dst))
+                        .await??;
                 }
                 if opts.no_run {
                     return Ok(());
@@ -2283,6 +2417,302 @@ mod polyfill_build {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn leb(mut value: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        loop {
+            let byte = (value & 0x7f) as u8;
+            value >>= 7;
+            if value == 0 {
+                out.push(byte);
+                return out;
+            }
+            out.push(byte | 0x80);
+        }
+    }
+
+    fn custom(name: &str, contents: &[u8]) -> Vec<u8> {
+        let body = [leb(name.len()), name.as_bytes().to_vec(), contents.to_vec()].concat();
+        [vec![0], leb(body.len()), body].concat()
+    }
+
+    fn linked_service(sections: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut linked = fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/test-data/simple.wasm"
+        ))
+        .unwrap();
+        for (name, contents) in sections {
+            linked.extend(custom(name, contents));
+        }
+        linked
+    }
+
+    fn pack(linked: &[u8], polyfill: Option<&[u8]>, only_sections: Option<&[&str]>) -> Vec<u8> {
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("linked.wasm");
+        let to = dir.path().join("packed.wasm");
+        fs::write(&from, linked).unwrap();
+        process(&from, polyfill, SERVICE_EXPORTS, only_sections, &to).unwrap();
+        fs::read(&to).unwrap()
+    }
+
+    const SECTIONS: [&str; 3] = ModuleInterface::SECTIONS;
+
+    #[test]
+    fn the_packer_keeps_the_interface_sections_and_no_other() {
+        let [service, table, query] =
+            SECTIONS.map(|name| psio::wasm_section::framed(name.as_bytes()));
+        let linked = linked_service(&[
+            (SECTIONS[2], &query),
+            ("another.tool", b"bytes of another tool"),
+            (SECTIONS[0], &service),
+            (SECTIONS[1], &table),
+        ]);
+        let before = custom_section_names(&linked).unwrap();
+        for name in [
+            "name",
+            "producers",
+            "target_features",
+            ".debug_info",
+            "another.tool",
+        ]
+        .iter()
+        .chain(&SECTIONS)
+        {
+            assert!(before.iter().any(|section| section == name), "{name}");
+        }
+
+        let packed = pack(&linked, Some(SERVICE_POLYFILL), Some(&SECTIONS));
+        assert_eq!(custom_section_names(&packed).unwrap(), SECTIONS);
+        let as_before = pack(&linked, Some(SERVICE_POLYFILL), None);
+        assert_eq!(custom_section_names(&as_before).unwrap(), [""; 0]);
+        let mut at = as_before.len();
+        assert_eq!(packed[..at], as_before);
+        for (name, contents) in SECTIONS.iter().zip([&service, &table, &query]) {
+            let found = psio::wasm_section::custom_section(&packed, name)
+                .unwrap()
+                .unwrap();
+            assert_eq!(found.contents, *contents);
+            assert_eq!(found.range.start, at);
+            at = found.range.end;
+        }
+        assert_eq!(at, packed.len());
+
+        let one_part = linked_service(&[(SECTIONS[0], &service)]);
+        assert_eq!(
+            custom_section_names(&pack(&one_part, Some(SERVICE_POLYFILL), Some(&SECTIONS)))
+                .unwrap(),
+            SECTIONS[..1]
+        );
+    }
+
+    #[test]
+    fn the_packer_drops_a_custom_section_of_another_name() {
+        let service = psio::wasm_section::framed(b"the bytes of an interface");
+        let linked = linked_service(&[
+            ("another.tool", b"bytes of another tool"),
+            (SECTIONS[0], &service),
+        ]);
+        let let_through = custom_section_names(&pack(&linked, None, None)).unwrap();
+        for name in ["another.tool", "target_features", SECTIONS[0]] {
+            assert!(let_through.iter().any(|section| section == name), "{name}");
+        }
+        assert_eq!(
+            custom_section_names(&pack(&linked, None, Some(&SECTIONS))).unwrap(),
+            SECTIONS[..1]
+        );
+
+        let look_alikes = linked_service(&[
+            ("service.psif2", b"a"),
+            ("SERVICE.PSIF", b"b"),
+            ("psif", b"c"),
+            ("table", b"d"),
+            ("query.pql", b"e"),
+        ]);
+        for polyfill in [Some(SERVICE_POLYFILL), None] {
+            assert_eq!(
+                custom_section_names(&pack(&look_alikes, polyfill, Some(&SECTIONS))).unwrap(),
+                [""; 0]
+            );
+        }
+
+        let twice = linked_service(&[(SECTIONS[0], &service), (SECTIONS[0], &service)]);
+        assert_eq!(
+            custom_section_names(&pack(&twice, Some(SERVICE_POLYFILL), Some(&SECTIONS))).unwrap(),
+            [SECTIONS[0], SECTIONS[0]]
+        );
+    }
+
+    fn printed_by(service: &str) -> GeneratedInterface {
+        use psio::pssz::schema_ir::SchemaBuilder;
+        let mut builder = SchemaBuilder::new();
+        let row = builder.insert::<u32>().unwrap();
+        let text = builder.insert::<String>().unwrap();
+        let types = builder.finish();
+        let schema = psibase::ServiceSchema {
+            service: AccountNumber::from_exact(service).unwrap(),
+            types: SchemaBuilder::new().finish(),
+            actions: Default::default(),
+            history: Default::default(),
+            merkle: Default::default(),
+            database: None,
+        };
+        let table = psibase::TableInfo {
+            name: Some("RowTable".to_string()),
+            table: 0,
+            r#type: row,
+            indexes: Vec::new(),
+        };
+        let tables = psibase::TablesSchema {
+            types: types.clone(),
+            database: [("service".to_string(), vec![table])].into(),
+        };
+        let queries = psio::graphql::GqlSchema {
+            ir: types,
+            objects: vec![psio::graphql::ObjectType {
+                name: "Query".to_string(),
+                slots: Vec::new(),
+                description: None,
+            }],
+            unions: Vec::new(),
+            query: 0,
+            mutation: None,
+            string: text,
+            scalars: Vec::new(),
+        };
+        let interface = psibase::ServiceInterface {
+            name: service.to_string(),
+            schema,
+            ui_events: None,
+        };
+        GeneratedInterface {
+            service: psibase::Psif::Service(interface).to_pssz(),
+            table: Some(psibase::Psif::Table(tables).to_pssz()),
+            query: Some(queries.to_bytes().unwrap()),
+            query_text: Some("type Query\n".to_string()),
+        }
+    }
+
+    fn module_with(sections: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut module = b"\0asm\x01\0\0\0".to_vec();
+        for (name, contents) in sections {
+            module.extend(custom(name, contents));
+        }
+        module
+    }
+
+    #[test]
+    fn a_module_that_does_not_carry_its_interface_is_refused() {
+        let printed = printed_by("example");
+        let [service, table, query] = SECTIONS;
+        let framed = psio::wasm_section::framed;
+        let service_part = framed(&printed.service);
+        let table_part = framed(printed.table.as_ref().unwrap());
+        let query_part = framed(printed.query.as_ref().unwrap());
+        let whole: [(&str, &[u8]); 3] = [
+            (service, &service_part),
+            (table, &table_part),
+            (query, &query_part),
+        ];
+        let refused_of = |sections: &[(&str, &[u8])], printed: &GeneratedInterface| {
+            carried_interface(&module_with(sections), printed, "example")
+                .unwrap_err()
+                .to_string()
+        };
+        let refused = |sections: &[(&str, &[u8])]| refused_of(sections, &printed);
+        const NOT_CARRIED: &str =
+            "The module of the service example does not carry its interface: ";
+
+        assert_eq!(
+            carried_interface(&module_with(&whole), &printed, "example").unwrap(),
+            printed.interface().unwrap()
+        );
+
+        assert_eq!(
+            refused(&whole[1..]),
+            format!("{NOT_CARRIED}the module has no custom section named service.psif")
+        );
+        assert_eq!(
+            refused(&[("service.psif2", &service_part), whole[1], whole[2]]),
+            format!("{NOT_CARRIED}the module has no custom section named service.psif")
+        );
+        assert_eq!(
+            refused(&whole[..2]),
+            format!("{NOT_CARRIED}the module has no custom section named query.pqls")
+        );
+        assert_eq!(
+            refused(&[whole[0], whole[2]]),
+            format!("{NOT_CARRIED}the module has no custom section named table.psif")
+        );
+        assert_eq!(
+            refused(&[whole[0], whole[0], whole[1], whole[2]]),
+            format!("{NOT_CARRIED}the module has more than one custom section named service.psif")
+        );
+        let twice = [service_part.clone(), service_part.clone()].concat();
+        assert!(
+            refused(&[(service, &twice), whole[1], whole[2]]).starts_with(&format!(
+                "{NOT_CARRIED}the custom section service.psif is not one frame: a second frame"
+            ))
+        );
+        assert!(
+            refused(&[whole[0], whole[1], (query, printed.query.as_ref().unwrap())]).starts_with(
+                &format!(
+                    "{NOT_CARRIED}the custom section query.pqls is not one frame: the section"
+                )
+            )
+        );
+        let other = framed(b"bytes of something else");
+        for (at, name) in SECTIONS.iter().enumerate() {
+            let mut sections = whole;
+            sections[at].1 = &other;
+            assert!(
+                refused(&sections).starts_with(&format!(
+                    "{NOT_CARRIED}the custom section {name} does not hold what its name says: "
+                )),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            refused(&[(service, &table_part), whole[1], whole[2]]),
+            format!(
+                "{NOT_CARRIED}the custom section service.psif does not hold what its name says: \
+                 it holds a service's tables"
+            )
+        );
+        assert_eq!(
+            refused(&[whole[0], (table, &service_part), whole[2]]),
+            format!(
+                "{NOT_CARRIED}the custom section table.psif does not hold what its name says: it \
+                 holds a service's interface"
+            )
+        );
+        let another = framed(&printed_by("another").service);
+        assert_eq!(
+            refused(&[(service, &another), whole[1], whole[2]]),
+            format!(
+                "{NOT_CARRIED}its service.psif section does not hold the bytes its schema \
+                 generator printed"
+            )
+        );
+        assert_eq!(
+            refused(&[("target_features", b"x"), whole[0], whole[1], whole[2]]),
+            format!(
+                "{NOT_CARRIED}it has the custom sections [\"target_features\", \"service.psif\", \
+                 \"table.psif\", \"query.pqls\"] where [\"service.psif\", \"table.psif\", \
+                 \"query.pqls\"] alone are to be"
+            )
+        );
+        let mut without_tables = printed.clone();
+        without_tables.table = None;
+        assert_eq!(
+            refused_of(&whole, &without_tables),
+            format!(
+                "{NOT_CARRIED}it has the custom sections [\"service.psif\", \"table.psif\", \
+                 \"query.pqls\"] where [\"service.psif\", \"query.pqls\"] alone are to be"
+            )
+        );
+    }
 
     #[test]
     fn the_signing_options_are_given_on_to_psibase() {
