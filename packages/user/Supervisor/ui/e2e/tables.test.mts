@@ -390,12 +390,14 @@ for (const name of chosen) {
                     for (const [chain, user, app, table] of [["other", "alice", "app", "T"], ["chain", "bob", "app", "T"], ["chain", "alice", "other", "T"], ["chain", "alice", "app", "TT"]])
                         await indexedDbBackend(chain, user)(app, table).put([[b(2), b(0xbb)]]);
                     const wrong: string[] = [];
+                    // (`before` the key of no bytes: nothing is before it, and a browser REFUSES a range of equal bounds
+                    // with an open end, so the store asks for none. A page that is refused is said here as one that is wrong.)
                     for (const after of [null, b(), b(0), b(2), b(255, 255)])
-                        for (const before of [null, b(0), b(1), b(4), b(255, 255, 255)])
+                        for (const before of [null, b(), b(0), b(1), b(4), b(255, 255, 255)])
                             for (const size of [0, 2, 101])
                                 for (const reverse of [true, false]) {
                                     const asked = { after, before, first: reverse ? null : size, last: reverse ? size : null };
-                                    const got = said(await store.range("app", "T", asked));
+                                    const got = await store.range("app", "T", asked).then(said, (e: Error) => "was refused: " + e.name);
                                     if (got !== said(pageOf(rows, asked))) wrong.push(JSON.stringify([after && Array.from(after), before && Array.from(before), size, reverse]) + " gave " + got);
                                 }
                     return wrong;
@@ -444,6 +446,23 @@ for (const name of chosen) {
                     return { first: first && Array.from(first), second: second && Array.from(second) };
                 });
                 assert.deepEqual(result, { first: [100], second: [9] });
+            });
+
+            // THROUGH THE STORE, as the host calls it: its `apply` hands the write to the lock of the user and app, and
+            // the browser grants a lock in a later turn than the request. So the reads of the call's own turn are one
+            // group, whose transaction is made before the write's.
+            await t.test("a read, a write and a read asked of the store in one turn: both reads are answered from before the write, and a read asked once the write was answered sees it", async () => {
+                const result = await page.evaluate(async () => {
+                    const { createTableStore, indexedDbBackend } = window.tables;
+                    const store = createTableStore("alice", indexedDbBackend("chain", "alice"));
+                    const b = (...n: number[]) => new Uint8Array(n);
+                    const plain = (v: Uint8Array | null) => v && Array.from(v);
+                    const row = (value: number) => [{ table: "T", key: b(0), value: b(value), check: false, expect: null }];
+                    await store.apply("locked", row(100));
+                    const [first, applied, second] = await Promise.all([store.get("locked", "T", b(0)), store.apply("locked", row(9)), store.get("locked", "T", b(0))]);
+                    return { first: plain(first), applied, second: plain(second), then: plain(await store.get("locked", "T", b(0))) };
+                });
+                assert.deepEqual(result, { first: [100], applied: true, second: [100], then: [9] });
             });
 
             await t.test("point reads issued in one turn are combined and give each its own row", async () => {
@@ -503,7 +522,13 @@ for (const name of chosen) {
                         tx.objectStore("rows").put("aa", ["chain", "alice", "app", "T", "01"]);
                         tx.objectStore("rows").put("72656d6f7665643a31", ["chain", "alice", "key-roots", "published", "726f773a617070"]);
                         await done(tx);
-                        old.close();
+                        // AN OLDER HOST'S CONNECTION, left open as that host leaves it (src/host/tables.ts before the
+                        // step asked for version 1, and closed its connection when the version was to change).
+                        let closed = false;
+                        old.onversionchange = () => {
+                            old.close();
+                            closed = true;
+                        };
                         const before = await seen();
                         const { createTableStore, indexedDbBackend } = window.tables;
                         const store = createTableStore("alice", indexedDbBackend("chain", "alice"));
@@ -512,12 +537,19 @@ for (const name of chosen) {
                         const first = { got: got && Array.from(got), ...(await seen()) };
                         await store.apply("app", [{ table: "T", key, value: new Uint8Array([2]), check: false, expect: null }]);
                         const kept = await store.get("app", "T", key);
-                        return { before, opened: first, after: { got: kept && Array.from(kept), ...(await seen()) } };
+                        const after = { got: kept && Array.from(kept), ...(await seen()) };
+                        // THE OLDER HOST'S NEXT TABLE CALL opens again, at version 1: what the browser answers it.
+                        const again = await opened(1).then(
+                            (db) => (db.close(), "opened"),
+                            (e: DOMException) => e.name,
+                        );
+                        return { before, opened: first, after, older: { closed, again } };
                     });
                     assert.deepEqual(result, {
                         before: { version: 1, rows: 2 },
                         opened: { got: null, version: 2, rows: 0 },
                         after: { got: [2], version: 2, rows: 1 },
+                        older: { closed: true, again: "VersionError" },
                     });
                 } finally {
                     await fresh.context.close();

@@ -10,6 +10,7 @@ import type { HostCall } from "./broker";
 import { type Channel, ClientHost, type HostDeps } from "./host";
 import { ASKS_AN_HOUR, ASKS_AN_HOUR_OF_ONE, ASK_EVERY_MS, AskBounds, type KeyAskRequest, firstContactOf, keyAskAnswer, keyAskRequest } from "./key-ask";
 import { markBytes, markKey, MARKS_TABLE, removedMark } from "./publications";
+import { HOST_OWN_APP } from "./storage-keys";
 import { channelOf } from "../test/named";
 
 const turns = () => new Promise((r) => setTimeout(r, 5));
@@ -39,7 +40,7 @@ const made = (options: { user?: string; door?: boolean } = {}) => {
         tables: {
             get: async (app: string, table: string, key: Uint8Array) => {
                 if (world.tablesFail) throw new Error("no tables");
-                return app === "key-roots" && table === MARKS_TABLE ? rows.get(key) ?? null : null;
+                return app === HOST_OWN_APP && table === MARKS_TABLE ? rows.get(key) ?? null : null;
             },
             apply: async () => true,
         },
