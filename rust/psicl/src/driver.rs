@@ -210,6 +210,16 @@ fn out_of_fuel(error: &str) -> String {
 /// nothing happens.
 pub const NO_LIMIT: Duration = Duration::MAX;
 
+/// What one burst of turns says of itself ([`Driver::burst`]). Nothing
+/// of it is kept: each burst says both anew.
+struct Burst {
+    /// It carried something: the broker had something for its first
+    /// pass, or its first turn moved.
+    carried: bool,
+    /// Its last turn still moved: work is left.
+    left: bool,
+}
+
 pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -3484,6 +3494,21 @@ impl Driver {
     /// after such a burst the process's own loop does what it does after
     /// a step.
     pub fn settle(&mut self) -> bool {
+        self.burst().left
+    }
+
+    /// One burst ([`Driver::settle`]), and the two things it says of
+    /// itself: whether it CARRIED ANYTHING, and whether WORK IS LEFT
+    /// after it.
+    ///
+    /// THE BROKER IS ASKED WHETHER IT HAS SOMETHING TO CARRY, before the
+    /// first pass, because a turn can bring something and move nothing
+    /// here: a pass that carries a plugin's answer or its event to
+    /// whoever waits outside the modules hands the host no call. What
+    /// such a turn brought lies where only the one who stepped looks
+    /// ([`Driver::step`]).
+    fn burst(&mut self) -> Burst {
+        let mut carried = self.broker.something_to_carry();
         let mut left = false;
         for _ in 0..psibase_broker::broker::MAX_IN_A_PASS {
             self.broker.set_now(self.now());
@@ -3494,6 +3519,7 @@ impl Driver {
             }
             moved |= self.carry_views();
             moved |= self.background_over();
+            carried |= moved;
             left = moved;
             if !moved {
                 break;
@@ -3502,30 +3528,39 @@ impl Driver {
         for line in std::mem::take(&mut self.broker.log) {
             crate::dev_log(&line);
         }
-        left
+        Burst { carried, left }
     }
 
     /// Waits for the next thing from outside (the network, the socket, a
     /// timeout), at most `limit`, and handles it. `false`: the time
     /// passed, and no work is left.
     ///
-    /// WHERE ITS FIRST BURST LEFT WORK ([`Driver::settle`]) IT WAITS FOR
-    /// NOTHING AND CARRIES NO SECOND ONE: ONE BURST A STEP. It gives the
-    /// thread to the runtime once, so that what else runs there has its
-    /// turn (a terminal's record is read, its frame is written, a timer
-    /// comes due) and the loop that called this step looks at what it
-    /// waits for beside the step; then it takes what the channel holds
-    /// now, tells the broker the time, and is over. It is `true` then:
-    /// whoever steps comes round again at once, and the next step's
-    /// first burst goes on from where this one stopped. No clock is in
-    /// it and no message to itself, and nothing is kept that says work
-    /// is left: each burst says it anew.
+    /// WHERE ITS FIRST BURST CARRIED ANYTHING ([`Driver::burst`]) IT
+    /// WAITS FOR NOTHING AND CARRIES NO SECOND ONE: ONE BURST A STEP. It
+    /// takes what the channel holds now, tells the broker the time, and
+    /// is over. It is `true` then: whoever steps looks at what the burst
+    /// brought before anything is waited for, and comes round again at
+    /// once. A step's own first burst carries what was left before it (a
+    /// command's own burst that ended at its most, a terminal's turn,
+    /// something handed to a module with no burst after it). Where it
+    /// carries that to its end, nothing comes that says so: a wait there
+    /// leaves what the burst brought (a command's answer, a frame to
+    /// paint) unlooked at for as long as it lasts.
     ///
-    /// WHERE ITS FIRST BURST LEFT NO WORK it waits as long as its caller
-    /// said, and nothing wakes it; what it then handled is carried in
-    /// the same step, by its one other burst.
+    /// WHERE THAT BURST ALSO LEFT WORK ([`Driver::settle`]) the step
+    /// first gives the thread to the runtime once, so that what else
+    /// runs there has its turn (a terminal's record is read, its frame
+    /// is written, a timer comes due) and the loop that called this step
+    /// looks at what it waits for beside the step. The next step's first
+    /// burst goes on from where this one stopped. No clock is in it and
+    /// no message to itself, and nothing is kept that says work is left
+    /// or that something was carried: each burst says both anew.
+    ///
+    /// WHERE ITS FIRST BURST CARRIED NOTHING it waits as long as its
+    /// caller said, and nothing wakes it; what it then handled is
+    /// carried in the same step, by its one other burst.
     pub async fn step(&mut self, limit: Duration) -> bool {
-        let left = self.settle();
+        let Burst { carried, left } = self.burst();
         // From time to time: is each running module still what its app
         // has? Asked on a thread of its own; the answer comes as a message.
         if !self.checking_modules && self.last_module_check.elapsed() >= self.module_check {
@@ -3557,15 +3592,18 @@ impl Driver {
         let until_deadline =
             next.map(|deadline| Duration::from_millis(deadline.saturating_sub(now) + 1));
         let wait = until_deadline.map_or(limit, |d| d.min(limit));
-        let got = match left {
+        let got = match (carried, left) {
             // (Not a wait of no time on the channel: whether that gives
             // the thread up, and for how long, is the timers' to say.
             // Here it is given up once and taken again at once.)
-            true => {
+            (_, true) => {
                 tokio::task::yield_now().await;
                 self.rx.try_recv().ok()
             }
-            false => tokio::time::timeout(wait, self.rx.recv())
+            // (The thread is not given up: whoever steps looks first at
+            // what the burst brought.)
+            (true, false) => self.rx.try_recv().ok(),
+            (false, false) => tokio::time::timeout(wait, self.rx.recv())
                 .await
                 .ok()
                 .flatten(),
@@ -3582,9 +3620,9 @@ impl Driver {
             None => false,
         };
         self.tick();
-        // ONE BURST A STEP WHERE IT LEFT WORK: the next step's first
-        // burst follows at once, and whoever steps has come round.
-        if left {
+        // ONE BURST A STEP WHERE IT CARRIED ANYTHING: whoever steps has
+        // come round before the next step's first burst.
+        if carried {
             return true;
         }
         let left = self.settle();
@@ -8399,7 +8437,7 @@ pub(crate) mod tests {
     /// IN TURNS, AND IT SAYS THAT WORK IS LEFT. The figure is the
     /// broker's, by its name: psicl has none of its own.
     ///
-    /// FAULTS CAUGHT: the count left out of `settle` (it carries until
+    /// FAULTS CAUGHT: the count left out of the burst (it carries until
     /// the pair's own end, and then says no work is left); a figure of
     /// psicl's own in the broker's place (half of it).
     #[tokio::test]
@@ -8482,11 +8520,11 @@ pub(crate) mod tests {
     /// driver (`tui::App::after`): stepped and taken so here, a terminal
     /// is never kept more than one step said, however long the pair goes
     /// round. AND ONE STEP SAYS LESS THAN TWO BURSTS: where its first
-    /// burst left work, that burst alone (so at each step of this pair
-    /// until its end); where it left none, what that carried and one
-    /// burst more, after what the step handled.
+    /// burst carried anything, that burst alone (so at each step of this
+    /// pair until its end); where it carried nothing, the one burst
+    /// after what the step handled.
     ///
-    /// FAULT CAUGHT: the count left out of `settle` (the first step
+    /// FAULT CAUGHT: the count left out of the burst (the first step
     /// carries the pair to its own end, and the terminal is kept all of
     /// it at once).
     #[tokio::test]
@@ -8549,6 +8587,100 @@ pub(crate) mod tests {
             );
         };
         tokio::task::LocalSet::new().run_until(outside).await;
+    }
+
+    /// What `doing` comes to AT ITS FIRST POLL; none: it waits for
+    /// something there. (No clock is read and no time passes: whether a
+    /// step waits is seen from what one poll of it answers.)
+    pub(crate) async fn at_its_first_poll<F: std::future::Future>(doing: F) -> Option<F::Output> {
+        let mut doing = std::pin::pin!(doing);
+        std::future::poll_fn(|cx| {
+            std::task::Poll::Ready(match doing.as_mut().poll(cx) {
+                std::task::Poll::Ready(came) => Some(came),
+                std::task::Poll::Pending => None,
+            })
+        })
+        .await
+    }
+
+    /// A STEP WHOSE FIRST BURST CARRIED A CHAIN TO ITS END WAITS FOR
+    /// NOTHING, AND SAYS SO. The chain is a burst and a little long. One
+    /// burst is carried as a terminal's turn carries it, and leaves work;
+    /// then the driver is stepped ONCE, with no limit. That step's own
+    /// first burst carries the rest and leaves none: nothing comes after
+    /// it that ends a wait, and what it brought is the stepper's to look
+    /// at. The step is over at its first poll, and says `true`.
+    ///
+    /// FAULTS CAUGHT: the step waiting wherever its first burst left no
+    /// work (it is not over at its first poll); the count left out of
+    /// the burst (the one before the step leaves no work).
+    #[tokio::test]
+    async fn a_step_whose_first_burst_carried_a_chain_to_its_end_waits_for_nothing() {
+        let (mut driver, _plugin, _home) = a_driver("chain-end", true);
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        let most = BURST + 7;
+        let pair = Pair::goes_round(&mut driver, 1, most);
+        assert!(
+            driver.settle(),
+            "a burst of a chain longer than it says that no work is left"
+        );
+        let stepped = at_its_first_poll(driver.step(NO_LIMIT)).await;
+        assert_eq!((stepped, pair.rounds()), (Some(true), most));
+    }
+
+    /// A STEP WHOSE FIRST BURST ONLY CARRIED WHAT WAITED IN THE BROKER
+    /// WAITS FOR NOTHING EITHER, AND TELLS THE TIME. The plugin is handed
+    /// something between two bursts (the host pokes it) and says an event
+    /// to whoever listens outside the modules; no burst follows before
+    /// the step. The step's first turn carries the event out and hands
+    /// the host no call: nothing moved here, and the burst has still
+    /// brought something. The step is over at its first poll, and says
+    /// `true`. AND A REQUEST FROM OUTSIDE WHOSE TIME CAME IS ENDED IN
+    /// THAT STEP, in the broker's words: a step that waits for nothing
+    /// tells the broker the time as every other does.
+    ///
+    /// FAULTS CAUGHT: the broker not asked whether it has something to
+    /// carry (the burst says it carried nothing, and the step waits); the
+    /// time not told in a step whose burst carried something and left no
+    /// work (the request is not ended in it).
+    #[tokio::test]
+    async fn a_step_whose_first_burst_only_carried_what_waited_in_the_broker_waits_for_nothing() {
+        use psibase_broker::broker::REQUEST_TIMEOUT_MS;
+        let (mut driver, plugin, _home) = a_driver("queued", false);
+        driver.broker.listen("shop");
+        // (A request from outside, which the plugin does not answer.)
+        let asked = driver.broker.request_as(
+            &psibase_client_plugin::envelope::view_address("shop"),
+            "shop",
+            "buy",
+            vec![],
+        );
+        driver.settle();
+        driver.ahead_ms += REQUEST_TIMEOUT_MS + 1;
+        plugin.will_say(Envelope {
+            instance: plugin.instance(),
+            to: VIEWS.to_string(),
+            method: "changed".to_string(),
+            ..Envelope::default()
+        });
+        driver.broker.notify("shop", "poke", vec![]);
+        let stepped = at_its_first_poll(driver.step(NO_LIMIT)).await;
+        let came: Vec<(Option<u64>, String)> = driver
+            .broker
+            .take_outside()
+            .into_iter()
+            .map(|message| (message.in_reply_to, message.method))
+            .collect();
+        assert_eq!(
+            (stepped, came),
+            (
+                Some(true),
+                vec![
+                    (None, "changed".to_string()),
+                    (Some(asked), ERROR.to_string())
+                ]
+            )
+        );
     }
 
     /// `seat`'s view asks its plugin something (the view's number 7);

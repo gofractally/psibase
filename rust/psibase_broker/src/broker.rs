@@ -4372,6 +4372,17 @@ impl Broker {
     pub fn open_requests(&self) -> usize {
         self.pending.len()
     }
+
+    /// WHETHER SOMETHING WAITS FOR THE NEXT PASS TO CARRY IT
+    /// ([`Broker::pump`]): what a module sent when it was handed
+    /// something between two passes (the host's answer to a call, a
+    /// notification, a request from outside). For a host that has to
+    /// know whether a pass brought anything: a pass can carry an answer
+    /// or an event to whoever waits outside and hand the host no call,
+    /// and then what it returns says nothing of it.
+    pub fn something_to_carry(&self) -> bool {
+        !self.queue.is_empty()
+    }
 }
 
 /// The refusal of what is not done for another module ([`Asker::Another`]).
@@ -10682,6 +10693,36 @@ mod tests {
         poke(&mut broker, "tokens");
         let got: Vec<String> = view.seen().into_iter().skip(1).map(|e| e.method).collect();
         assert_eq!(got, ["before", "ok", "after"]);
+    }
+
+    #[test]
+    fn a_host_reads_whether_a_pass_has_something_to_carry() {
+        // A plugin's event to whoever listens outside is carried by a pass
+        // that hands the host no call: what the pass returns says nothing
+        // of it, and what the host reads before the pass does.
+        let mut broker = Broker::new("alice", "c");
+        let plugin = Fake::default();
+        broker.add_plugin("tokens", Box::new(plugin.clone()));
+        broker.listen("tokens");
+        let at_rest = broker.something_to_carry();
+        plugin.send_next(Envelope {
+            to: "view".into(),
+            method: "synced".into(),
+            ..Envelope::default()
+        });
+        broker.notify("tokens", "poke", vec![]);
+        let handed = broker.something_to_carry();
+        let calls = broker.pump();
+        assert_eq!(
+            (
+                at_rest,
+                handed,
+                calls.len(),
+                broker.take_outside().len(),
+                broker.something_to_carry()
+            ),
+            (false, true, 0, 1, false)
+        );
     }
 
     #[test]
