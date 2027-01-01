@@ -1550,16 +1550,28 @@ impl Broker {
     /// entered for a request of the chain, or for the one answer or the
     /// refusal of a call it sent there, unless it names another open
     /// request of its own (then what THAT request is held to holds it).
-    /// WHAT THE REQUEST CAUSED STAYS IN THE CHAIN FOR AS LONG AS IT LIVES,
-    /// also after the view's request is over: a request to another plugin
-    /// that is open still, and a task of a plugin's own that only pauses
-    /// and asks.
+    /// WHAT THE REQUEST CAUSED STAYS IN THE CHAIN, also after the view's
+    /// request is over: a request to another plugin that is open still,
+    /// and a task of a plugin's own that only pauses and asks, for as long
+    /// as it goes on at the answers to what it asked. BUT FOR A WAIT THAT
+    /// LAPSES BY THE PLUGIN LIBRARY'S OWN CLOCK: the library gives such a
+    /// wait up inside whatever delivery comes next, and what a task that
+    /// names no open request of its own sends then is held by THAT entry
+    /// (a task a read began goes on unheld where the entry carries
+    /// nothing; a task that began at `login` is held as a read where the
+    /// entry carries a mark, and each call it makes there is held by value
+    /// again).
     ///
-    /// NOT IN IT, and held by nothing: what a plugin does at an entry the
-    /// request did not cause (an item of a stream, a notification the
-    /// plugin sends itself, its page's next call), and a request it makes
-    /// there to another plugin. The rule keeps a careless chain a read; it
-    /// is no wall against a plugin that means to step out.
+    /// NOT IN IT, and held by nothing, THOUGH A READ MAY STAND BEHIND IT:
+    /// what a plugin does at an item of a stream (also of a subscription a
+    /// read opened) and at a notification it sends itself (also from
+    /// inside a read), and a request it makes there to another plugin. So
+    /// too where a plugin that was asked under a read answers with an item
+    /// of a stream in place of its one answer, and the item is carried:
+    /// its asker goes on in an entry that carries nothing. And apart, what
+    /// is no read's doing: the page's next call. The rule keeps a careless
+    /// chain a read; it is no wall against a plugin that means to step
+    /// out.
     ///
     /// SAID WITH THE REQUEST, not after it: the request is delivered here,
     /// and the entry made for that delivery carries what the chain is held
@@ -1791,9 +1803,12 @@ impl Broker {
     /// and in it the app's plugin is answered the stored action
     /// ([`SHOWN`]). The mark and the ticket are said with the request, as
     /// for every request that only reads ([`Broker::request_as_reads`]).
-    /// What the call caused stays held to the mark for as long as it
-    /// lives; WHICH STORED ACTION a plugin is answered is read from the
-    /// view's request alone, and only while that is open.
+    /// What the call caused stays held to the mark, but for a wait that
+    /// lapses by the plugin library's own clock (the task then goes on
+    /// inside whatever delivery comes next and is held by that entry:
+    /// [`Broker::request_as_reads`] says it whole); WHICH STORED ACTION a
+    /// plugin is answered is read from the view's request alone, and only
+    /// while that is open.
     pub fn request_as_for_ticket(
         &mut self,
         from: &str,
@@ -10504,11 +10519,12 @@ mod tests {
         }
     }
 
-    /// THE MARK IS LOOKED UP BY THE ROOT OF THE CHAIN, not by who makes
-    /// the call. The plugin the page asked calls a SECOND plugin in the
-    /// marked chain (a call to another plugin is not refused: it arrives),
-    /// and that one is refused the same calls in the same words, with no
-    /// host handed one.
+    /// A SECOND PLUGIN IS HELD BY ITS OWN REQUEST'S RECORD, whoever makes
+    /// the call: the record took what the first plugin's call was held to
+    /// when it was made. The plugin the page asked calls a SECOND plugin in
+    /// the marked chain (a call to another plugin is not refused: it
+    /// arrives), and that one is refused the same calls in the same words,
+    /// with no host handed one.
     #[test]
     fn a_second_plugin_the_marked_chain_reaches_is_refused_as_the_first_is() {
         for (mark, words) in MARKS {
@@ -11154,13 +11170,14 @@ mod tests {
     }
 
     /// WHAT A READ STARTED STAYS A READ ONCE THE VIEW'S REQUEST IS OVER: A
-    /// TASK THAT ONLY PAUSES AND ASKS. The plugin answers its page and
-    /// then asks for a pause; the host answers the pause when the page's
-    /// request and its record are gone. The call of the table the plugin
-    /// makes at that answer is refused in the mark's words: the pause's
-    /// own record says what it is held to, and nothing is looked up from
-    /// a request above it. THE CONTROL: started under a request nobody
-    /// marked, the same task is held by nothing and its call is handed on.
+    /// TASK THAT ONLY PAUSES AND ASKS, AT THE ANSWER TO ITS PAUSE. The
+    /// plugin answers its page and then asks for a pause; the host
+    /// answers the pause when the page's request and its record are gone.
+    /// The call of the table the plugin makes at that answer is refused in
+    /// the mark's words: the pause's own record says what it is held to,
+    /// and nothing is looked up from a request above it. THE CONTROL:
+    /// started under a request nobody marked, the same task is held by
+    /// nothing and its call is handed on.
     #[test]
     fn a_task_a_read_started_is_held_at_an_answer_that_comes_once_its_request_is_over() {
         for (mark, words) in MARKS {

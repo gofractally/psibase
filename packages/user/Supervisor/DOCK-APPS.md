@@ -697,13 +697,26 @@ is no read's: at `login` (the first thing your plugin is told when it is
 started), at an item of a subscription, or in a call of your own page. (A
 call that shows a stored action of yours is held the same way.)
 
+ONE LIMIT. The plugin library gives up a wait that it times and that got
+no answer in its time: two minutes for a pause, a read, a table or a call
+to another plugin, unless your plugin gave the wait another time; a
+transaction, a question, an outside request and a wake wait without one.
+It gives the wait up at the next thing your plugin is entered for,
+whatever that is, and a task of your plugin's own goes on inside that
+entry, held as THAT entry is: unheld where it is no read's, and held as a
+read where it is one, also a task that began at `login`. Such a task then
+stays a read while it goes on at the answers to what it asked as one:
+until your plugin is started again, until it goes on at an item of a
+subscription, or until the same happens to it in an entry that is no
+read's.
+
 The same holds on the legacy path for what the dock has the frame ask a
 plugin when a role is used (`render`, `working-on`, `level` and `wrap` of
 the roles hook): the plugin that is asked adds nothing to a transaction
 and nothing is pushed for it; only what the bottom layer signs is sent.
 
-Stored actions are shown from a call of your own page, not from a live
-query of it: a live query is evaluated again whenever what it reads
+Stored actions are shown from a call of your page in the dock, not from a
+live query of it: a live query is evaluated again whenever what it reads
 changes, with nobody asking then.
 
 ## 15. A call that this device cannot sign — there

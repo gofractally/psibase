@@ -12,13 +12,22 @@
 //! no outside host, nothing put before the person. A plugin's own tables
 //! may be written, a subscription opened, the app's public keys read and
 //! an ask made or opened. The mark holds WHAT THE MARKED REQUEST CAUSED,
-//! for as long as that lives, also once the request itself is over: a
-//! request to another plugin, and a task of a plugin's own that only
-//! pauses and asks. It does not hold a plugin at an entry the request did
-//! not cause (an item of a stream, a notification the plugin sent
-//! itself), nor a request it makes there to another plugin: it keeps a
-//! careless chain a read, and is no wall against a plugin that means to
-//! step out.
+//! also once the request itself is over: a request to another plugin,
+//! and a task of a plugin's own that only pauses and asks, for as long as
+//! it goes on at the answers to what it asked. BUT FOR A WAIT THAT LAPSES
+//! BY THE PLUGIN LIBRARY'S OWN CLOCK: the library gives such a wait up
+//! inside whatever delivery comes next, and what a task that names no
+//! open request of its own sends then is held by THAT entry (a task a
+//! read began goes on unheld where the entry carries nothing; a task that
+//! began at `login` is held as a read where the entry carries a mark, and
+//! each call it makes there is held by value again).
+//!
+//! NOT HELD, THOUGH A READ MAY STAND BEHIND IT: a plugin at an item of a
+//! stream (also of a subscription a read opened) and at a notification it
+//! sends itself (also from inside a read), and a request it makes there
+//! to another plugin. And apart, what is no read's doing: its page's next
+//! call. The mark keeps a careless chain a read, and is no wall against a
+//! plugin that means to step out.
 //!
 //! There are two marks, and the table says for each call under which it
 //! is refused ([`refused`]): three written lists, with each host call of

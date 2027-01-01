@@ -112,9 +112,12 @@
 //!                                      answer to a call it sent there, unless it names
 //!                                      another open request of its own; and so for as long
 //!                                      as what the call caused lives, also once the call
-//!                                      itself is over. NOT IN IT: what a plugin does at an
-//!                                      entry the call did not cause (an item of a stream, a
-//!                                      notification it sent itself, its page's next call)
+//!                                      itself is over. NOT HELD, THOUGH A READ MAY STAND
+//!                                      BEHIND IT: what a plugin does at an item of a stream
+//!                                      (also of a subscription a read opened) and at a
+//!                                      notification it sent itself (also from inside a
+//!                                      read). And what is no read's doing: its page's next
+//!                                      call
 //!   live_reads(app, query, now) -> out `live`, with the same word
 //!   call_ticket(app, method, json, marker, ticket, now) -> out
 //!                                      THE CALL THAT SHOWS ONE STORED ACTION: `call` by the view
@@ -982,8 +985,10 @@ pub unsafe extern "C" fn call_beside(
 /// request of the chain, or for the one answer to a call it sent there,
 /// unless it names another open request of its own; and so for as long
 /// as what the call caused lives, also once the call itself is over. Not
-/// what a plugin does at an entry the call did not cause (an item of a
-/// stream, a notification it sent itself, its page's next call).
+/// held, though a read may stand behind it: what a plugin does at an item
+/// of a stream (also of a subscription a read opened) and at a
+/// notification it sent itself (also from inside a read). And what is no
+/// read's doing: its page's next call.
 ///
 /// (There is no `shown` here: a `present` in such a chain is refused, so
 /// whether another app's view could be shown for it is never asked.)
@@ -1440,7 +1445,7 @@ pub unsafe extern "C" fn host_applied(
 /// (`SHOW_NOT_TAKEN`) where nothing was taken: the show's call is over
 /// (nobody waits for it any more), it was taken before, or `id` is no
 /// open show. A call of another kind stays open for its own answer. A
-/// host that tells somebody of a show reads this first.
+/// host that tells somebody of a show has this to go by.
 #[no_mangle]
 pub extern "C" fn show_taken(id: u64, place: u64, now: u64) -> u64 {
     with(|state| {

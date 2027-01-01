@@ -386,8 +386,9 @@ export class Broker {
      * CALLS ARE IN THE CHAIN is the broker's own record, kept by value with every request the call caused: what a
      * module sends while it is entered for a request of the chain, or for the one answer to a call it sent there,
      * unless it names another open request of its own; and so for as long as what the call caused lives, also once
-     * the call itself is over. NOT IN IT: what a plugin does at an entry the call did not cause (an item of a stream,
-     * a notification it sent itself, its page's next call).
+     * the call itself is over. NOT HELD, THOUGH A READ MAY STAND BEHIND IT: what a plugin does at an item of a stream
+     * (also of a subscription a read opened) and at a notification it sent itself (also from inside a read). And what
+     * is no read's doing: its page's next call.
      */
     callReads(app: string, method: string, json: string, beside: Beside | undefined, now: number): Outcome {
         for (const bytes of beside?.bytes ?? []) this.exports.beside(...this.put(bytes));

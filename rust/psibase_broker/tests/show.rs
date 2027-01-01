@@ -902,7 +902,7 @@ fn a_show_that_was_taken_is_answered_with_no_bytes() {
 /// host call that is no show (which stays open for its own answer), for a
 /// number that is no open host call, and for a show whose call is over
 /// because its plugin let go of it. A host that tells somebody of a show
-/// goes by this.
+/// has this to go by.
 #[test]
 fn the_broker_says_whether_the_taking_of_a_show_stood() {
     let list = [of(account!("tokens"))];
