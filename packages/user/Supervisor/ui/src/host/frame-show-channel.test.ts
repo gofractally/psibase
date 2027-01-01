@@ -18,6 +18,8 @@ const host = vi.hoisted(() => ({
     attached: [] as unknown[],
     /** THE TICKETS A HOST REFUSES AT ATTACH, as host.ts does one that was said on another host: the channel is attached nowhere and is told that its session ended. */
     refuses: new Set<bigint>(),
+    /** While true: the frame's own making of a host fails ("no room"). */
+    noRoom: false,
     detached: [] as unknown[],
     calls: [] as unknown[],
     lives: [] as unknown[],
@@ -29,6 +31,17 @@ const host = vi.hoisted(() => ({
 }));
 vi.mock("./worker.ts?worker&url", () => ({ default: "worker.js" }));
 vi.mock("./deps", () => ({ makeDeps: async (given: unknown) => given }));
+// (The frame's link to a host is the real one, but for a host that cannot be made while a case says so.)
+vi.mock("./remote", async (original) => {
+    const real = await original<typeof import("./remote")>();
+    return {
+        ...real,
+        remoteHost: (...given: Parameters<typeof real.remoteHost>) => {
+            if (host.noRoom) throw new Error("no room");
+            return real.remoteHost(...given);
+        },
+    };
+});
 vi.mock("./host", async (original) => {
     const { SESSION_ENDED, tellSessionEnded } = await import("./host-number");
     return {
@@ -478,5 +491,25 @@ describe("a channel that shows one stored action, once it was told that its sess
         } finally {
             vi.useRealTimers();
         }
+    });
+
+    it("IS NOT TOLD SO BY THE STATE THAT ITS HOST COULD NOT START: the state that says its session ended reaches its window after that one, once; from then on nothing is posted when the session is read again, and what it asks is answered by the frame that its session ended", async () => {
+        const SHOWS = "show/16";
+        host.noRoom = true;
+        try {
+            // (An account no page of this frame is on a host of: the channel's own entering is what asks for its host.)
+            [who.user, who.accounts] = ["ivan", ["ivan"]];
+            dock(SHOWS, { action: "open", view: "shop", session: SESSION });
+            await until(() => kinds(SHOWS).length > 0);
+        } finally {
+            host.noRoom = false;
+        }
+        // (The session is read again: a channel that shows and is on no host is entered on none, and is told that its session ended.)
+        await reread("home");
+        expect(said(SHOWS)).toEqual(["the host could not start: no room", "the session ended"]);
+        await reread("home");
+        dock(SHOWS, { action: "call", id: 91, method: "m", args: "{}" });
+        await until(() => kinds(SHOWS).some((p) => p.kind === "reply"));
+        expect(kinds(SHOWS).slice(2)).toEqual([{ kind: "reply", id: 91, ok: false, source: "host", code: "session-ended", message: "the session ended" }]);
     });
 });
