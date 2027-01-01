@@ -929,9 +929,10 @@ async fn load() -> Result<()> {
                 }
                 // THE MARK STAYS WITH ITS ROW, by what the row is
                 // (`mark_after`). A read shows the first page of each
-                // list again, and a take, a receive, a cancel or a forget
-                // takes a row away: held to its number, the mark would
-                // stand on another row, and Enter would act on that one.
+                // list again, and a take, a receive or a forget takes a
+                // row away (a cancel does not: the row stays, as
+                // cancelled): held to its number, the mark would stand
+                // on another row, and Enter would act on that one.
                 // WHERE ITS ROW IS GONE NOTHING IS MARKED, and the place
                 // is kept for ↑ and ↓. Where it was on no row, it is held
                 // within the rows as before (and where nothing is marked,
