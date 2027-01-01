@@ -313,17 +313,20 @@ const WAITING_MORE_HINT: &str = "Enter take or receive   m more   l open a link 
 const HOLDINGS_MORE_HINT: &str = "↑↓ a token   b send it back   m more   r read again   Esc back";
 
 /// The keys of the screen as it is now. `m` is named while the screen's
-/// list goes on, and only then: it does nothing else.
+/// list goes on and no call for more of it is out, and only then: it
+/// does nothing else.
 fn hint_of(ui: &Ui) -> &'static str {
+    // (The list goes on, and a press of `m` would ask for more of it.)
+    let asks = |more: &Option<String>, press: &Press| more.is_some() && *press != Press::Out;
     match &ui.mode {
         Mode::Menu => MENU_HINT,
         Mode::Send { .. } => SEND_HINT,
         Mode::Sent(_) => SENT_HINT,
-        Mode::Waiting(_) if ui.more_deposits.is_some() => WAITING_MORE_HINT,
+        Mode::Waiting(_) if asks(&ui.more_deposits, &ui.press_deposits) => WAITING_MORE_HINT,
         Mode::Waiting(_) => WAITING_HINT,
         Mode::Link(_) => LINK_HINT,
         Mode::Provider { .. } => PROVIDER_HINT,
-        Mode::Holdings(_) if ui.holdings.more.is_some() => HOLDINGS_MORE_HINT,
+        Mode::Holdings(_) if asks(&ui.holdings.more, &ui.holdings.press) => HOLDINGS_MORE_HINT,
         Mode::Holdings(_) => HOLDINGS_HINT,
     }
 }
@@ -331,7 +334,8 @@ fn hint_of(ui: &Ui) -> &'static str {
 /// THE CLIENT'S LINE OF KEYS says the keys of the screen as it is now.
 /// It is sent when a screen is entered (`always`), and again whenever
 /// what it should say has changed without that: a list of the screen
-/// goes on, or no longer does.
+/// goes on, or no longer does, or a call for more of it goes out or
+/// comes back.
 fn show_hint(always: bool) {
     let hint = with(|ui| {
         let hint = hint_of(ui);

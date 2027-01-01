@@ -2650,6 +2650,39 @@ fn while_m_fetches_the_lists_line_says_loading_and_a_second_m_asks_nothing() {
 }
 
 #[test]
+fn while_m_fetches_the_line_of_keys_does_not_name_m() {
+    let mut played = Played {
+        deposits: deposits_of(250),
+        holdings: wrapped_of(250),
+        hold_more: true,
+        ..Default::default()
+    }
+    // (Two lines a token: 200 of them are 400 lines.)
+    .open_at(120, 500);
+    assert_eq!(played.hint, RECEIVED_KEYS_MORE);
+    // The call is out: m does nothing now, and the client's line of
+    // keys does not name it.
+    played.key("m");
+    assert_eq!(played.asked(), [said("deposits", "after C99")]);
+    assert_eq!(played.hint, RECEIVED_KEYS);
+    // The answer comes, and the list still goes on: m is named again.
+    played.let_go();
+    assert_eq!(listed(&played.screen, TAKE).len(), 200);
+    assert_eq!(played.hint, RECEIVED_KEYS_MORE);
+    // The wrapped tokens the same.
+    played.hold_more = true;
+    played.key("Esc");
+    played.key("h");
+    assert_eq!(played.hint, TOKENS_KEYS_MORE);
+    played.key("m");
+    assert_eq!(played.asked(), [said("holdings", "after C99")]);
+    assert_eq!(played.hint, TOKENS_KEYS);
+    played.let_go();
+    assert_eq!(listed(&played.screen, SEND_BACK).len(), 200);
+    assert_eq!(played.hint, TOKENS_KEYS_MORE);
+}
+
+#[test]
 fn a_press_of_m_that_brought_no_row_says_so_where_rows_are_shown() {
     // After the first hundred of each list the chain looked at tokens
     // with nothing and stopped: an answer with no row that says more
