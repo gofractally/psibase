@@ -325,10 +325,15 @@ impl Played {
                 self.signed_out,
                 psio::to_pssz(&connection(self.sent.clone())),
             ),
-            "waiting" => own(
-                self.signed_out,
-                psio::to_pssz(&connection(self.waiting.clone())),
-            ),
+            // (The page that was asked for: the view lists the first
+            // rows of the transfers given, not all of them.)
+            "waiting" => {
+                let a: args::waiting = psio::from_pssz(&envelope.body).unwrap();
+                own(
+                    self.signed_out,
+                    psio::to_pssz(&page_of(&self.waiting, &a.page, &[])),
+                )
+            }
             "deposits" => {
                 let a: args::deposits = psio::from_pssz(&envelope.body).unwrap();
                 if let Some(after) = &a.page.after {
@@ -1554,6 +1559,197 @@ fn l_opens_one_field_for_a_pasted_link_and_the_transfer_is_kept_and_selected() {
         played.asked(),
         [said("receive", &format!("{}|9|", there()))]
     );
+}
+
+/// The numbers of the transfers given that the screen lists, in order.
+fn given(screen: &str) -> Vec<String> {
+    screen
+        .lines()
+        .filter(|line| line.contains("for bob"))
+        .map(|line| line.rsplit(' ').next().unwrap_or_default().to_string())
+        .collect()
+}
+
+#[test]
+fn a_link_whose_transfer_is_not_among_those_listed_leaves_nothing_marked() {
+    // Twenty transfers were given, as many as the screen lists, and
+    // three deposits arrived. The link's transfer is kept after them.
+    let mut played = Played {
+        deposits: deposits_of(3),
+        waiting: (1..=20).map(|seq| waiting(seq, state::READY)).collect(),
+        found: Some(waiting(30, state::READY)),
+        ..Default::default()
+    }
+    .open_at(120, 200);
+    assert_eq!(given(&played.screen).len(), 20);
+    // (A deposit is taken first: nothing is marked, and its place is
+    // known for ↑ and ↓.)
+    played.key("row:1");
+    played.key("Enter");
+    assert_eq!(played.asked(), [said("take", "2")]);
+    // l, the link, Enter: it is kept.
+    played.key("l");
+    played.keys(&link_of(&there(), 30));
+    played.key("Enter");
+    assert_eq!(
+        played.asked(),
+        [said("add_link", &format!("{}|30|{BODY}", there()))]
+    );
+    assert_eq!(played.waiting.len(), 21);
+    // The list that was read does not hold it: the same twenty are
+    // listed. NOTHING IS MARKED: not the first row of the screen, and
+    // not the first transfer.
+    assert!(!played.screen.contains("Open a transfer by its link"));
+    assert_eq!(given(&played.screen).len(), 20);
+    assert!(!given(&played.screen).contains(&"30".to_string()));
+    assert_eq!(
+        marked(&played.screen),
+        Vec::<String>::new(),
+        "{}",
+        played.screen
+    );
+    // Enter takes nothing and receives nothing; nor do v and f act.
+    played.key("Enter");
+    played.key("v");
+    played.key("f");
+    assert_eq!(played.asked(), Vec::<(String, String)>::new());
+    // (Nothing is marked for another reason than a row gone: ↓ marks
+    // the screen's first row, not the place of the deposit taken.)
+    played.key("Down");
+    assert_eq!(
+        marked(&played.screen),
+        ["▸ 1.00 #1 Enter take into balance"]
+    );
+}
+
+#[test]
+fn a_link_not_listed_at_first_is_marked_by_the_read_that_first_shows_it() {
+    let mut played = Played {
+        waiting: (1..=20).map(|seq| waiting(seq, state::READY)).collect(),
+        found: Some(waiting(30, state::READY)),
+        ..Default::default()
+    }
+    .open_at(120, 200);
+    played.key("w");
+    played.key("l");
+    played.keys(&link_of(&there(), 30));
+    played.key("Enter");
+    // The read that followed does not hold it: nothing is marked.
+    assert!(!given(&played.screen).contains(&"30".to_string()));
+    assert_eq!(marked(&played.screen), Vec::<String>::new());
+    // A transfer listed is received elsewhere, and everything is read
+    // again: the new one is among the twenty now. Nothing was marked
+    // meanwhile, so it is marked: by what it is.
+    played.waiting.remove(0);
+    client::request(view, PLUGIN, 0, "transfers_changed", psio::to_pssz(&()));
+    played.serve();
+    assert_eq!(given(&played.screen).len(), 20);
+    assert_eq!(played.row_with("▸"), "▸ 10.00 #12 for bob number 30");
+}
+
+#[test]
+fn a_link_kept_while_a_read_is_out_is_marked_by_the_read_that_shows_it() {
+    let mut played = Played {
+        deposits: deposits_of(2),
+        waiting: vec![waiting(4, state::READY), waiting(5, state::READY)],
+        found: Some(waiting(9, state::READY)),
+        announce: true,
+        ..Default::default()
+    }
+    .open_at(120, 60);
+    played.key("l");
+    played.keys(&link_of(&there(), 9));
+    // Enter keeps it. AS THE PLUGIN DOES, it says that something changed
+    // before it answers: the view reads on that word, and that read is
+    // out when the answer comes. It is held back here.
+    played.hold_load = Some(played.loads + 1);
+    played.key("Enter");
+    assert_eq!(
+        played.asked(),
+        [said("add_link", &format!("{}|9|{BODY}", there()))]
+    );
+    // The lists on the screen are from before the link was kept: the new
+    // transfer is not on it. NOTHING IS MARKED meanwhile: not the first
+    // transfer, which Enter would receive.
+    assert!(!played.screen.contains("Open a transfer by its link"));
+    assert_eq!(given(&played.screen), ["4", "5"]);
+    assert_eq!(
+        marked(&played.screen),
+        Vec::<String>::new(),
+        "{}",
+        played.screen
+    );
+    played.key("Enter");
+    assert_eq!(played.asked(), Vec::<(String, String)>::new());
+    // The read comes, and the one that follows it: the mark is on the
+    // new transfer, and Enter receives that one.
+    played.let_go();
+    assert_eq!(given(&played.screen), ["4", "5", "9"]);
+    assert_eq!(played.row_with("▸"), "▸ 10.00 #12 for bob number 9");
+    played.key("Enter");
+    assert_eq!(
+        played.asked(),
+        [said("receive", &format!("{}|9|", there()))]
+    );
+}
+
+#[test]
+fn a_row_marked_before_the_read_that_shows_a_new_link_keeps_the_mark() {
+    let mut played = Played {
+        deposits: deposits_of(2),
+        waiting: vec![waiting(4, state::READY), waiting(5, state::READY)],
+        found: Some(waiting(9, state::READY)),
+        announce: true,
+        ..Default::default()
+    }
+    .open_at(120, 60);
+    played.key("l");
+    played.keys(&link_of(&there(), 9));
+    played.hold_load = Some(played.loads + 1);
+    played.key("Enter");
+    assert_eq!(marked(&played.screen), Vec::<String>::new());
+    // Before the read comes, the person marks a row: the second deposit.
+    played.key("row:1");
+    assert_eq!(
+        marked(&played.screen),
+        ["▸ 1.00 #2 Enter take into balance"]
+    );
+    // The read shows the new transfer. The mark stays where the person
+    // put it; it does not jump to the transfer.
+    played.let_go();
+    assert_eq!(given(&played.screen), ["4", "5", "9"]);
+    assert_eq!(
+        marked(&played.screen),
+        ["▸ 1.00 #2 Enter take into balance"]
+    );
+}
+
+#[test]
+fn a_link_shown_to_somebody_signed_out_meanwhile_is_marked_where_it_stands() {
+    let mut played = Played {
+        deposits: deposits_of(2),
+        waiting: vec![waiting(4, state::READY)],
+        found: Some(api::Waiting {
+            kept: false,
+            ..waiting(9, state::READY)
+        }),
+        ..Default::default()
+    }
+    .open_at(120, 60);
+    // The account was signed out elsewhere: the lists of the last read
+    // are still on the screen. A link is opened: it is shown, not kept.
+    played.signed_out = true;
+    played.key("l");
+    played.keys(&link_of(&there(), 9));
+    played.key("Enter");
+    assert_eq!(
+        played.green,
+        "Sign in to keep it in this list, and to receive it."
+    );
+    // It stands under the transfers listed, AND IS MARKED THERE: not the
+    // screen's first row, which is a deposit.
+    assert_eq!(given(&played.screen), ["4", "9"]);
+    assert_eq!(played.row_with("▸"), "▸ 10.00 #12 for bob number 9");
 }
 
 #[test]
@@ -2907,21 +3103,13 @@ fn f_twice_forgets_one_transfer_and_the_next_is_not_marked() {
         [said("forget_link", &format!("{}|4", there()))]
     );
     assert_eq!(marked(&played.screen), Vec::<String>::new());
-    let given = |played: &Played| {
-        played
-            .screen
-            .lines()
-            .filter(|line| line.contains("for bob"))
-            .map(|line| line.rsplit(' ').next().unwrap_or_default().to_string())
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(given(&played), ["5", "6"]);
+    assert_eq!(given(&played.screen), ["5", "6"]);
     // f again forgets nothing; nor do Enter and v act on a row.
     played.key("f");
     played.key("Enter");
     played.key("v");
     assert_eq!(played.asked(), Vec::<(String, String)>::new());
-    assert_eq!(given(&played), ["5", "6"]);
+    assert_eq!(given(&played.screen), ["5", "6"]);
 }
 
 #[test]

@@ -204,6 +204,10 @@ struct Ui {
     /// screen, for ↑ and ↓ ([`moved`]). Read only while nothing is
     /// marked: a read that finds a marked row gone writes it anew.
     gone: Option<usize>,
+    /// A TRANSFER JUST OPENED BY ITS LINK, by its chain and its number:
+    /// the read that shows it marks it ([`load`]). Wanted only as long
+    /// as nothing is marked.
+    wanted: Option<(String, u64)>,
     /// The other chains this device knows, as they are shown.
     chains: Vec<api::ChainSeen>,
     holdings: Held,
@@ -543,6 +547,7 @@ fn marked_now() -> Option<usize> {
 }
 
 /// Where a screen's mark is after a read.
+#[derive(Clone, Copy, PartialEq)]
 enum After {
     /// On the same row: its number now.
     Same(usize),
@@ -883,6 +888,7 @@ async fn load() -> Result<()> {
             with(|ui| {
                 // (What the mark is on, before the lists are replaced.)
                 let was = marked(ui);
+                let wanted = ui.wanted.take();
                 ui.loaded = true;
                 ui.reads += 1;
                 // (Each list from its start: nothing is said of a press for more of the list as it was.)
@@ -935,6 +941,23 @@ async fn load() -> Result<()> {
                         After::NoRow => *selected = within(*selected),
                     },
                     _ => {}
+                }
+                // A TRANSFER JUST OPENED BY ITS LINK IS MARKED BY WHAT IT
+                // IS, by the read that shows it. Where this read does not
+                // (it was asked before the link was kept, or the transfer
+                // is not among those listed), nothing is marked, and it
+                // is wanted still. Only while nothing is marked: a row
+                // the person marked meanwhile keeps the mark.
+                let nothing = matches!(ui.mode, Mode::Waiting(NO_ROW)) && after == After::NoRow;
+                if let (Some((chain, seq)), true) = (wanted, nothing) {
+                    let shown = ui
+                        .waiting
+                        .iter()
+                        .position(|row| row.seq == seq && row.from_chain == chain);
+                    match shown {
+                        Some(place) => ui.mode = Mode::Waiting(before_links(ui) + place),
+                        None => ui.wanted = Some((chain, seq)),
+                    }
                 }
             });
             // DRAWN AT THE END OF EACH READ, not only when the last of
@@ -1422,22 +1445,34 @@ impl ViewHandler for View {
                     };
                     match opened {
                         Ok((transfer, kept)) => {
-                            enter(Mode::Waiting(0));
                             if kept {
-                                reload().await;
-                                let at = with(|ui| {
-                                    ui.waiting
-                                        .iter()
-                                        .position(|row| {
-                                            row.seq == transfer.seq
-                                                && row.from_chain == transfer.from_chain
-                                        })
-                                        .unwrap_or(0)
+                                // THE MARK IS SET BY WHAT THE NEW TRANSFER
+                                // IS, not by a number: the read that shows
+                                // it marks it (`load`). The lists held here
+                                // may be older than the link (a read is
+                                // out, and the one asked for here follows
+                                // it), and a read lists the first PAGE of
+                                // the transfers, which may not hold it.
+                                // UNTIL A READ SHOWS IT NOTHING IS MARKED:
+                                // never the first row, which Enter would
+                                // take or receive. (No row went away: no
+                                // place is known for ↑ and ↓.)
+                                with(|ui| {
+                                    ui.wanted = Some((transfer.from_chain.clone(), transfer.seq));
+                                    ui.gone = None;
                                 });
-                                with(|ui| ui.mode = Mode::Waiting(before_links(ui) + at));
+                                enter(Mode::Waiting(NO_ROW));
+                                reload().await;
                                 say(Ok(String::new()));
                             } else {
-                                with(|ui| ui.shown = Some(transfer));
+                                // (Shown under the transfers listed, and
+                                // marked there: by where it is, not as
+                                // the screen's first row.)
+                                let at = with(|ui| {
+                                    ui.shown = Some(transfer);
+                                    before_links(ui) + ui.waiting.len()
+                                });
+                                enter(Mode::Waiting(at));
                                 say(Ok("Sign in to keep it in this list, and to receive it."
                                     .to_string()));
                             }
