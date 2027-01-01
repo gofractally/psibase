@@ -551,7 +551,13 @@ mod service {
     /// meantime. THE TRANSACTION IS NOT SEQUENCED: a sequenced one is
     /// held to the account's own sequence whoever signs it
     /// (`useTxSeq`), and whoever holds the manager's key could send as
-    /// the account with a higher sequence first. (The code of
+    /// the account with a higher sequence first. One that is not
+    /// sequenced is applied only in a block whose time is below its
+    /// expiration and at most 10 seconds before it (one that misses
+    /// that is signed again with the owner's key), a producer's run
+    /// limit holds for it as for every transaction, and where a chain
+    /// has a billing service, whether it is paid for is that service's
+    /// to say (`setcode::removeAllCode` has the figures). (The code of
     /// one name alone is removed by that name's own `setcode::setCode`
     /// with no code. For a sub-account the owner makes that send by
     /// `asOwner` of `transact::runAs`, which is refused for a
@@ -583,8 +589,9 @@ mod service {
     ///
     /// THE FREEZE REACHES THE ACCOUNT'S SUB-ACCOUNTS
     /// ([`OWNER_FROZEN`](super::OWNER_FROZEN)). The row of each is left
-    /// as it is, and from here on nothing is sent as one and nobody gives
-    /// one code: every sub-account, one made after the freeze too. One
+    /// as it is, and from here on nothing is sent as one (but by the
+    /// account `accounts` itself, through `transact::runAs`) and nobody
+    /// gives one code: every sub-account, one made after the freeze too. One
     /// that had the leave to act as the account is refused as every
     /// other.
     ///

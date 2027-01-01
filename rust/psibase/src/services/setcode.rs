@@ -51,7 +51,15 @@ mod service {
     /// signs it (`accounts::useTxSeq`), so whoever holds the manager's
     /// key could send as the account with a higher sequence first, and
     /// the owner's would be refused. One that is not sequenced asks no
-    /// sequence.
+    /// sequence. It is applied only in a block whose time is below its
+    /// expiration and at most 10 seconds before it, and one that misses
+    /// that is signed again with the owner's key. A producer's run limit
+    /// holds for it as for every transaction (200 ms where the chain set
+    /// none, 50 ms the least a chain may set, or what a billing service
+    /// sets for it): the work is bounded by the 256 names, and by the
+    /// 255 sub-accounts whose leave to act as the account ends with the
+    /// account's code. Where a chain has a billing service, whether the
+    /// transaction is paid for is that service's to say.
     ///
     /// What is new for the sender is one send for all the names, made or
     /// not. An account already removed the code of a sub-account by the
