@@ -236,6 +236,15 @@
 //! terminals that come to it (its settings name which sign-in it is, never
 //! the token).
 //!
+//! A RENEWAL'S TOKEN IS WRITTEN TO THE FILE THE SESSION'S SIGN-IN IS KEPT
+//! IN, AND TO NO OTHER ([`KeptIn`]): the home's session file for the
+//! home's own session; for a session beside it ([`crate::networks`];
+//! [`Driver::session_beside`]) the file of the network that session is
+//! on, under the same rule (the token, and nothing else of the file), and
+//! never the home's. A file's sign-in is a session's own where it names
+//! the network (by the chain's id), the account and the key the session
+//! acts with ([`Driver::is_sign_in_of`]).
+//!
 //! THE TRIAL OF A SESSION'S KEY KEEPS ITS TOKEN. A terminal that opens
 //! asks the node whether it still takes the key
 //! ([`Driver::check_key`]): a whole sign-in, at a terminal's open. NOT
@@ -1038,8 +1047,8 @@ impl Driver {
     /// THE SIGN-IN IS MADE (step 8 of [`Driver::not_taken`]): begun here,
     /// and its answer is kept at the holder and told to every driver on it
     /// by whatever makes it, which owes it ([`Owed`]). `which`: the sign-in
-    /// this session is, for the home's file ([`kept`]). `number`: this
-    /// sign-in's at the holder, as the look that began it said.
+    /// this session is, for the file it is kept in ([`kept`]). `number`:
+    /// this sign-in's at the holder, as the look that began it said.
     ///
     /// WITH THE ACCOUNT'S KEY: on a thread of its own.
     ///
@@ -1070,11 +1079,11 @@ impl Driver {
                 return;
             }
         };
-        let (vault, account, chain, home) = (
+        let (vault, account, chain, file) = (
             self.vault.clone(),
             self.user.clone(),
             self.chain.clone(),
-            self.home.clone(),
+            self.kept_in(),
         );
         // (On a thread of its own: a broker is not sent between threads.
         // And the token is written from there, not from the loop: whoever
@@ -1083,7 +1092,7 @@ impl Driver {
         std::thread::spawn(move || {
             let outcome = sign_in_again(&node, &vault, user, &account, &chain, &key);
             if let Renewed::Token(token) = &outcome {
-                kept(&home, which.as_ref(), token);
+                kept(&file, which.as_ref(), token);
             }
             owed.tell(outcome);
         });
@@ -1558,25 +1567,42 @@ impl Driver {
         }
     }
 
-    /// WHICH SIGN-IN OF THE HOME'S FILE THIS SESSION IS, if it is one of
-    /// the home's at all: what was noted when the session began (a process
-    /// somebody sits at, a broker process: [`Driver::note_session`]); for a
-    /// command's run, which notes nothing, what the file says now. None
-    /// where that names another account or another key than this session
-    /// acts with (a run on another network than the home's): such a
-    /// session's token is kept by this process alone.
+    /// THE FILE THIS SESSION'S SIGN-IN IS KEPT IN ([`KeptIn`]): the home's
+    /// session file, or, for a session beside the home's own
+    /// ([`Driver::session_beside`]), the file of the network it is on.
+    fn kept_in(&self) -> KeptIn {
+        KeptIn {
+            home: self.home.clone(),
+            beside: self.beside.clone(),
+        }
+    }
+
+    /// WHICH SIGN-IN OF ITS FILE THIS SESSION IS ([`Driver::kept_in`]), if
+    /// it is that file's at all: what was noted when the session began (a
+    /// process somebody sits at, a broker process:
+    /// [`Driver::note_session`], which is the home's own session's); for a
+    /// session that notes nothing (a command's run, a session beside the
+    /// home's own), what the file says now. None where that names another
+    /// network, another account or another key than this session acts
+    /// with, and where the file of a network beside the home's is not
+    /// there: such a session's token is kept by this process alone.
     fn own_sign_in(&self) -> Option<WhichSignIn> {
         let which = match &self.session_seen {
             Some((seen, _)) => seen.clone(),
-            None => Session::load(&self.home).which_sign_in(),
+            None => self.kept_in().says()?.which_sign_in(),
         };
         self.is_sign_in_of(&which).then_some(which)
     }
 
-    /// Whether `which` names the account and the key this session acts
-    /// with: only then is a token of the home's file this session's.
+    /// Whether `which` names the network, the account and the key this
+    /// session acts with: only then is a token of that file this
+    /// session's. THE NETWORK IS COMPARED BY THE CHAIN'S ID, the one this
+    /// driver was made with. THE NODE'S ADDRESS IS NOT COMPARED: it says
+    /// how a network is reached, and one network is reached at more than
+    /// one address, with the same chain's id at each.
     pub(super) fn is_sign_in_of(&self, which: &WhichSignIn) -> bool {
         !self.user.is_empty()
+            && which.chain.as_deref() == Some(self.chain.as_str())
             && which.user.as_deref() == Some(self.user.as_str())
             && which.key.is_some()
             && which.key == self.key
@@ -1597,7 +1623,7 @@ impl Driver {
             return None;
         }
         Some(Trial {
-            home: self.home.clone(),
+            file: self.kept_in(),
             which: self.own_sign_in(),
             holder: self.node.token.clone(),
             began_with: self.node.token.get(),
@@ -1880,16 +1906,56 @@ fn sign_in_again(
     }
 }
 
-/// THE NEW TOKEN IS KEPT IN THE HOME'S SESSION FILE, where the file still
-/// says the session it was made for (`which`: the same network, account,
-/// key and number of the sign-in). The token is written and nothing else
-/// of the file changes: THE NUMBER STAYS, for a renewal is no person's
-/// sign-in. The home's other terminals take the token at their next look
-/// ([`Driver::look_at_session`]), and none of them ends for it.
+/// THE FILE A SESSION'S SIGN-IN IS KEPT IN: the home's session file, or,
+/// for a session beside the home's own, the file of the network that
+/// session is on ([`crate::networks`]). WHICH OF THE TWO IS SAID WHEN THE
+/// DRIVER IS MADE ([`Driver::session_beside`]), and nothing here chooses
+/// by what a file says: a session beside the home's own neither reads nor
+/// writes the home's file, and the home's own session no file beside it.
+#[derive(Clone)]
+pub(super) struct KeptIn {
+    home: Home,
+    /// The address of the network beside the home's own. None: the file
+    /// is the home's own.
+    beside: Option<String>,
+}
+
+impl KeptIn {
+    /// What the file says now. None: the file of a network beside the
+    /// home's own is not there, or is nobody's
+    /// ([`crate::networks::side`]). (The home's own file that is not there
+    /// says a session of nobody's: [`Session::load`].)
+    fn says(&self) -> Option<Session> {
+        match &self.beside {
+            None => Some(Session::load(&self.home)),
+            Some(address) => crate::networks::side(&self.home, address),
+        }
+    }
+
+    /// The file is written: the home's own as every writer writes it
+    /// ([`Session::save`]), a network's beside it as that one is written
+    /// ([`crate::networks::save_side`]).
+    fn write(&self, session: &Session) -> Result<()> {
+        match &self.beside {
+            None => session.save(&self.home),
+            Some(address) => crate::networks::save_side(&self.home, address, session),
+        }
+    }
+}
+
+/// THE NEW TOKEN IS KEPT IN THE FILE THE SESSION'S SIGN-IN IS KEPT IN
+/// (`file`: [`KeptIn`]), where that file still says the session it was
+/// made for (`which`: the same network, account, key and number of the
+/// sign-in). The token is written and nothing else of the file changes:
+/// THE NUMBER STAYS, for a renewal is no person's sign-in. The home's
+/// other terminals take a token written to the home's file at their next
+/// look ([`Driver::look_at_session`]), and none of them ends for it.
 ///
 /// Where the file says another session by now (somebody signed out, or in
-/// again, meanwhile), or this session is none of the home's (`which` is
-/// none), nothing is written: the token is this process's alone.
+/// again, meanwhile), where the file of a network beside the home's own is
+/// not there, or this session is none of its file's (`which` is none),
+/// NOTHING IS WRITTEN, to that file or to any other: the token is this
+/// process's alone.
 ///
 /// TWO TERMINALS THAT RENEW AT THE SAME MOMENT each write their token: the
 /// later write stands, and the other takes it at its next look.
@@ -1899,18 +1965,21 @@ fn sign_in_again(
 /// over by this. The token written is this session's own, of an account
 /// this home's person held: nothing is gained by anyone. The person who
 /// signed in finds at the next look that the home says another session.
-fn kept(home: &Home, which: Option<&WhichSignIn>, token: &str) {
-    let mut session = Session::load(home);
-    if which != Some(&session.which_sign_in()) {
+fn kept(file: &KeptIn, which: Option<&WhichSignIn>, token: &str) {
+    let Some(mut session) = file.says() else {
         crate::dev_log(
-            "the renewed token is not written: the home's session file says another session",
+            "the renewed token is not written: the session's file is not there, or is nobody's",
         );
+        return;
+    };
+    if which != Some(&session.which_sign_in()) {
+        crate::dev_log("the renewed token is not written: the session's file says another session");
         return;
     }
     session.token = Some(token.to_string());
-    if let Err(error) = session.save(home) {
+    if let Err(error) = file.write(&session) {
         crate::dev_log(&format!(
-            "the renewed token could not be written to the home's session file: {error:#}"
+            "the renewed token could not be written to the session's file: {error:#}"
         ));
     }
 }
@@ -1919,9 +1988,9 @@ fn kept(home: &Home, which: Option<&WhichSignIn>, token: &str) {
 /// SIGN-IN IS GIVEN. What it needs for that, as things were when the trial
 /// began ([`Driver::trial`]), handed to the trial's thread.
 pub(super) struct Trial {
-    /// The home, and the sign-in this session is: for the home's file
-    /// ([`kept`]).
-    home: Home,
+    /// The file this session's sign-in is kept in, and the sign-in this
+    /// session is: for that file ([`kept`]).
+    file: KeptIn,
     which: Option<WhichSignIn>,
     /// The token's holder, and the token it had when the trial began.
     holder: Held,
@@ -1931,9 +2000,10 @@ pub(super) struct Trial {
 impl Trial {
     /// THE NODE GAVE THE TRIAL'S SIGN-IN A TOKEN: it is the session's from
     /// now on, as a renewal's is. The holder has it, it is the token this
-    /// process was given ([`Shared`]), and the home's session file has it
-    /// where that still says this session, under the number it had
-    /// ([`kept`]). The token it takes the place of is not ended by this.
+    /// process was given ([`Shared`]), and the file the session's sign-in
+    /// is kept in has it where that still says this session, under the
+    /// number it had ([`kept`]). The token it takes the place of is not
+    /// ended by this.
     ///
     /// ONLY WHERE THE HOLDER STILL HAS THE TOKEN THE TRIAL BEGAN WITH, in
     /// one look and write under its lock. A renewal's token that came
@@ -1963,7 +2033,7 @@ impl Trial {
             true
         });
         if stood {
-            kept(&self.home, self.which.as_ref(), token);
+            kept(&self.file, self.which.as_ref(), token);
         }
     }
 }
@@ -6938,6 +7008,368 @@ mod tests {
         assert!(!psibase_broker::valid_app(
             crate::driver::THE_SOCKETS_SIGN_IN
         ));
+    }
+
+    /// A RENEWAL ON ANOTHER NETWORK LEAVES THE HOME'S SESSION FILE AS IT
+    /// WAS. The home's session file says alice, with her key `alice`,
+    /// signed in on one network (a node's address and a chain's id) by
+    /// the sign-in 4, with a token of that network. A driver of that home
+    /// acts for alice with a key of the same name ON ANOTHER NETWORK
+    /// (another address, another chain's id), holds a token of its own
+    /// there, and noted no session, as a command's run notes none. Its
+    /// node, at a unix socket, no longer takes that token: a read is
+    /// refused, the driver signs in there once, and the read is answered
+    /// with the token that sign-in was given, which the driver holds. THE
+    /// HOME'S FILE says what it said: its network, its account, its key,
+    /// its number AND ITS TOKEN. THE FAULT: a sign-in taken for the home's
+    /// own by the account's and the key's names alone, so that the token
+    /// one network gave is written to the home's file under the address
+    /// and the chain of another.
+    #[tokio::test]
+    async fn a_renewal_on_another_network_leaves_the_homes_session_file_as_it_was() {
+        let dir = format!("/tmp/psicl-ns-{}-side-renews", std::process::id());
+        let dir = std::path::PathBuf::from(dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        let (mut driver, plugin, home) = a_driver_at(dir, false, "alice", "shop");
+        alice_can_sign(&mut driver, &home);
+        let record = the_users_record(&driver);
+        let socket = home.0.join("node");
+        let takes = Takes::of(&[GIVEN]);
+        let (mut node, played) =
+            such_a_node(Some(socket.as_path()), record, SignIn::Gives, takes).await;
+        node.token = driver.node.token.clone();
+        node.token.set(Some(OLD.to_string()));
+        driver.node = node;
+        // The home's own session is on another network.
+        let homes = Session {
+            api: Some("https://home.localhost/".to_string()),
+            chain: Some("decaf".to_string()),
+            user: Some("alice".to_string()),
+            token: Some("the-homes-own".to_string()),
+            key: Some("alice".to_string()),
+            sign_in: Some(4),
+            ..Session::default()
+        };
+        homes.save(&Home(home.0.clone())).unwrap();
+        reads(&mut driver, &plugin, 1, "query");
+        let answer = answered_within(&mut driver, &plugin, 1, &played.lines, (1, 2)).await;
+        let file = Session::load(&Home(home.0.clone()));
+        assert_eq!(
+            (
+                answer,
+                count(&played.lines, LOGIN_LINE),
+                driver.node.token.get(),
+                (file.api, file.chain, file.user, file.key, file.sign_in),
+                file.token
+            ),
+            (
+                Ok(psio::to_pssz(&ANSWER.to_vec())),
+                1,
+                Some("alices-renewed-1".to_string()),
+                (homes.api, homes.chain, homes.user, homes.key, homes.sign_in),
+                homes.token
+            )
+        );
+    }
+
+    /// The address of the network whose node a test plays at a unix
+    /// socket: that node is reached as `http://psibase.localhost/`
+    /// ([`node_at_a_unix_socket`]).
+    const AT_THE_SOCKET: &str = "psibase.localhost";
+
+    /// What a session's file says: which sign-in, and with which token.
+    type InAFile = (WhichSignIn, Option<String>);
+
+    fn said_by(session: &Session) -> InAFile {
+        (session.which_sign_in(), session.token.clone())
+    }
+
+    /// What the home's own session file says now.
+    fn the_homes_file(home: &OwnHome) -> InAFile {
+        said_by(&Session::load(&Home(home.0.clone())))
+    }
+
+    /// What the file of the network at `address` beside the home's own
+    /// says now, read as it is written (an address with no port: the
+    /// file's name is the address). None: the file is not there.
+    fn the_file_beside(home: &OwnHome, address: &str) -> Option<InAFile> {
+        let path = home.0.join("networks").join(format!("{address}.json"));
+        let written: Session = serde_json::from_slice(&std::fs::read(path).ok()?).unwrap();
+        Some(said_by(&written))
+    }
+
+    /// A session's record as these tests write one: alice, with her key
+    /// `alice`, on the network `chain` at `api` (reached by `proxy`), by
+    /// the sign-in `number`, with `token`.
+    fn alices(api: &str, proxy: Option<String>, chain: &str, number: u64, token: &str) -> Session {
+        Session {
+            api: Some(api.to_string()),
+            proxy,
+            chain: Some(chain.to_string()),
+            user: Some("alice".to_string()),
+            token: Some(token.to_string()),
+            key: Some("alice".to_string()),
+            sign_in: Some(number),
+            ..Session::default()
+        }
+    }
+
+    /// A home of the test's own in a short folder (a socket's path has a
+    /// small bound), removed with it; and how a node at the unix socket
+    /// in it is reached.
+    fn a_short_home(name: &str) -> (OwnHome, String) {
+        let dir = format!("/tmp/psicl-ns-{}-{name}", std::process::id());
+        let dir = std::path::PathBuf::from(dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let proxy = format!("unix:{}", dir.join("node").display());
+        (OwnHome(dir), proxy)
+    }
+
+    /// THE DRIVER OF ALICE'S SESSION AT `place` OF THE HOME, MADE AS A
+    /// SEND'S SIDE IS ([`crate::across::Side::args`],
+    /// [`crate::across::Side::driver`]), from what that place's file says:
+    /// its node's client, its holder with the file's token, and, for a
+    /// place beside the home's own, that it is one. With shop's plugin;
+    /// alice's key `alice` is in a vault of the test's own, open. THE NODE
+    /// LISTENS AT THE UNIX SOCKET IN THE HOME ([`such_a_node`]): it takes
+    /// the tokens it gives at a sign-in, and no other.
+    async fn a_session_made_as_a_side(
+        home: &OwnHome,
+        place: &crate::networks::Place,
+        sign_in: SignIn,
+    ) -> (Driver, Fake, Played) {
+        let setup = crate::across::Setup {
+            home: Home(home.0.clone()),
+            dev: HashMap::new(),
+            local: false,
+            own: None,
+        };
+        let args = crate::across::Side::args(&setup, place).unwrap();
+        let node = args.node().unwrap();
+        let chain = place.session.chain.clone().unwrap();
+        let mut driver = crate::across::Side::driver(&setup, place, args, node, &chain).unwrap();
+        let plugin = Fake::default();
+        assert!(driver.broker.add_plugin("shop", Box::new(plugin.clone())));
+        driver.settle();
+        alice_can_sign(&mut driver, home);
+        let record = the_users_record(&driver);
+        let socket = home.0.join("node");
+        let takes = Takes::of(&[GIVEN]);
+        let (_a_client_of_its_own, played) =
+            such_a_node(Some(socket.as_path()), record, sign_in, takes).await;
+        (driver, plugin, played)
+    }
+
+    /// ALICE'S SESSION BESIDE THE HOME'S OWN, on a node that no longer
+    /// takes its token. The home's own session file says alice, with her
+    /// key `alice`, by the sign-in 4, with a token of its own; THE FILE
+    /// BESIDE IT says alice with a key of the same name ON THE SAME
+    /// NETWORK'S ID, at another address (the test's node), by the sign-in
+    /// 2, with the token [`OLD`]. The driver is made from that file, as a
+    /// send's side is ([`a_session_made_as_a_side`]). With it: what the
+    /// two files say, the home's own first.
+    async fn a_session_beside_the_homes(
+        name: &str,
+        sign_in: SignIn,
+    ) -> (Driver, Fake, OwnHome, Played, (InAFile, InAFile)) {
+        let (home, proxy) = a_short_home(name);
+        let dir = Home(home.0.clone());
+        let homes = alices(
+            "http://psibase.localhost:1/",
+            None,
+            "c0ffee",
+            4,
+            "the-homes-own",
+        );
+        homes.save(&dir).unwrap();
+        let beside = alices("http://psibase.localhost/", Some(proxy), "c0ffee", 2, OLD);
+        crate::networks::save_side(&dir, AT_THE_SOCKET, &beside).unwrap();
+        let place =
+            crate::networks::on(&dir, AT_THE_SOCKET).expect("a session beside the home's own");
+        let (driver, plugin, played) = a_session_made_as_a_side(&home, &place, sign_in).await;
+        (
+            driver,
+            plugin,
+            home,
+            played,
+            (said_by(&homes), said_by(&beside)),
+        )
+    }
+
+    /// A RENEWAL OF A SESSION BESIDE THE HOME'S OWN IS WRITTEN TO THAT
+    /// NETWORK'S FILE, AND TO NO OTHER. The home's own file names the same
+    /// network's id, the same account and a key of the same name
+    /// ([`a_session_beside_the_homes`]). A read of the session beside it
+    /// is refused, its driver signs in once, and the read is answered
+    /// with the token that sign-in was given. THE FILE BESIDE THE HOME'S
+    /// holds that token, under the sign-in it named; THE HOME'S OWN FILE
+    /// says what it said, its token too. THE FAULTS: a driver not told
+    /// that its session is one beside the home's (the token is written to
+    /// the home's file); the home's file written, or read, whatever the
+    /// session; nothing written.
+    #[tokio::test]
+    async fn a_renewal_beside_the_homes_session_is_written_to_its_own_networks_file_alone() {
+        let (mut driver, plugin, home, played, (homes, beside)) =
+            a_session_beside_the_homes("beside", SignIn::Gives).await;
+        reads(&mut driver, &plugin, 1, "query");
+        let answer = answered_within(&mut driver, &plugin, 1, &played.lines, (1, 2)).await;
+        let renewed = Some("alices-renewed-1".to_string());
+        assert_eq!(
+            (
+                answer,
+                count(&played.lines, LOGIN_LINE),
+                driver.node.token.get(),
+                the_homes_file(&home),
+                the_file_beside(&home, AT_THE_SOCKET)
+            ),
+            (
+                Ok(psio::to_pssz(&ANSWER.to_vec())),
+                1,
+                renewed.clone(),
+                homes,
+                Some((beside.0, renewed))
+            )
+        );
+    }
+
+    /// THE HOME'S OWN SESSION'S RENEWAL IS WRITTEN TO THE HOME'S FILE, AND
+    /// LEAVES THE FILE OF A NETWORK BESIDE IT AS IT WAS. The home's own
+    /// file says alice, with her key `alice`, by the sign-in 4, on the
+    /// test's node; beside it a file says alice with a key of the same
+    /// name on another network, with a token of its own. The driver is
+    /// made from the home's own place, as a send's side on the home's own
+    /// network is ([`a_session_made_as_a_side`]). A read is refused, the
+    /// driver signs in once, and the read is answered. THE HOME'S FILE
+    /// holds the token that sign-in was given, under the number it had;
+    /// THE FILE BESIDE IT says what it said, its token too. THE FAULTS: a
+    /// session said to be one beside the home's whatever its place
+    /// (nothing is written); the token written to every file of the home
+    /// that names the account and the key; nothing written.
+    #[tokio::test]
+    async fn the_homes_own_renewal_leaves_the_file_of_a_network_beside_it_as_it_was() {
+        let (home, proxy) = a_short_home("homes-own");
+        let dir = Home(home.0.clone());
+        let homes = alices("http://psibase.localhost/", Some(proxy), "c0ffee", 4, OLD);
+        homes.save(&dir).unwrap();
+        let other = "beside.localhost";
+        let beside = alices(
+            "https://beside.localhost/",
+            None,
+            "decaf",
+            2,
+            "another-networks",
+        );
+        crate::networks::save_side(&dir, other, &beside).unwrap();
+        let place = crate::networks::on(&dir, AT_THE_SOCKET).expect("the home's own session");
+        let (mut driver, plugin, played) =
+            a_session_made_as_a_side(&home, &place, SignIn::Gives).await;
+        reads(&mut driver, &plugin, 1, "query");
+        let answer = answered_within(&mut driver, &plugin, 1, &played.lines, (1, 2)).await;
+        let renewed = Some("alices-renewed-1".to_string());
+        assert_eq!(
+            (
+                place.home,
+                answer,
+                count(&played.lines, LOGIN_LINE),
+                driver.node.token.get(),
+                the_homes_file(&home),
+                the_file_beside(&home, other)
+            ),
+            (
+                true,
+                Ok(psio::to_pssz(&ANSWER.to_vec())),
+                1,
+                renewed.clone(),
+                (homes.which_sign_in(), renewed),
+                Some(said_by(&beside))
+            )
+        );
+    }
+
+    /// WHERE THE FILE BESIDE THE HOME'S OWN IS GONE WHEN THE TOKEN WOULD BE
+    /// KEPT, NOTHING IS WRITTEN ANYWHERE. A read of the session beside
+    /// the home's own ([`a_session_beside_the_homes`]) is refused, and the
+    /// sign-in made for it is with the node, unanswered, when that
+    /// network's file is removed. Then the node gives the token: the read
+    /// is answered with it and the driver holds it. NO FILE BESIDE THE
+    /// HOME'S IS THERE, and THE HOME'S OWN FILE says what it said, its
+    /// token too. THE FAULTS: the home's file taken where the other is not
+    /// there; the home's file read whatever the session (the file beside
+    /// it is made anew); a driver not told that its session is one beside
+    /// the home's.
+    #[tokio::test]
+    async fn a_renewal_beside_whose_file_is_gone_by_then_is_written_nowhere() {
+        let (mut driver, plugin, home, mut played, (homes, _)) =
+            a_session_beside_the_homes("beside-gone", SignIn::Held).await;
+        reads(&mut driver, &plugin, 1, "query");
+        let sign_in = the_read_held_back(&mut driver, &mut played).await;
+        let removed = crate::networks::remove_side(&Home(home.0.clone()), AT_THE_SOCKET).is_some();
+        the_sign_in_is_given(sign_in).await;
+        let answer = answered_within(&mut driver, &plugin, 1, &played.lines, (1, 2)).await;
+        assert_eq!(
+            (
+                removed,
+                answer,
+                count(&played.lines, LOGIN_LINE),
+                driver.node.token.get(),
+                the_homes_file(&home),
+                the_file_beside(&home, AT_THE_SOCKET)
+            ),
+            (
+                true,
+                Ok(psio::to_pssz(&ANSWER.to_vec())),
+                1,
+                Some("alices-renewed-1".to_string()),
+                homes,
+                None
+            )
+        );
+    }
+
+    /// WHERE THE FILE BESIDE THE HOME'S OWN SAYS ANOTHER SIGN-IN WHEN THE
+    /// TOKEN WOULD BE KEPT, NOTHING IS WRITTEN ANYWHERE. As
+    /// [`a_renewal_beside_whose_file_is_gone_by_then_is_written_nowhere`],
+    /// but while the sign-in is with the node that network's file comes
+    /// to say a later sign-in of alice's there: the next number, with a
+    /// token of its own. Then the node gives the token: the read is
+    /// answered with it and the driver holds it. THE FILE BESIDE THE
+    /// HOME'S says that later sign-in, with ITS token, and THE HOME'S OWN
+    /// FILE says what it said. THE FAULTS: the token written whatever the
+    /// file says by then; the home's file read whatever the session; a
+    /// driver not told that its session is one beside the home's.
+    #[tokio::test]
+    async fn a_renewal_beside_whose_file_says_another_sign_in_by_then_is_written_nowhere() {
+        let (mut driver, plugin, home, mut played, (homes, _)) =
+            a_session_beside_the_homes("beside-later", SignIn::Held).await;
+        reads(&mut driver, &plugin, 1, "query");
+        let sign_in = the_read_held_back(&mut driver, &mut played).await;
+        let later = alices(
+            "http://psibase.localhost/",
+            None,
+            "c0ffee",
+            3,
+            "a-later-sign-ins",
+        );
+        crate::networks::save_side(&Home(home.0.clone()), AT_THE_SOCKET, &later).unwrap();
+        the_sign_in_is_given(sign_in).await;
+        let answer = answered_within(&mut driver, &plugin, 1, &played.lines, (1, 2)).await;
+        assert_eq!(
+            (
+                answer,
+                count(&played.lines, LOGIN_LINE),
+                driver.node.token.get(),
+                the_homes_file(&home),
+                the_file_beside(&home, AT_THE_SOCKET)
+            ),
+            (
+                Ok(psio::to_pssz(&ANSWER.to_vec())),
+                1,
+                Some("alices-renewed-1".to_string()),
+                homes,
+                Some(said_by(&later))
+            )
+        );
     }
 
     /// THE MOMENT THAT ENDS THE STOP IS THE ONE THAT PASSES ON. The
