@@ -40,6 +40,12 @@ pub struct Envelope {
     /// 0 ([`crate::host::lent_out_of_bounds`]); Some of an empty list is
     /// refused, it is not "none".
     ///
+    /// THE MOST IS HELD ON THE TYPE (`#[psio(max = 8)]`; the attribute
+    /// takes a figure, and a test holds it to the constant): whoever
+    /// unpacks an envelope is refused one that lends more, by psio, before
+    /// any rule is looked at. That the list is not empty, names no 0 and
+    /// names no account twice is the function's to say.
+    ///
     /// THE SHAPE ONLY, so far: nothing in this crate writes it. Until a
     /// client carries the rule it stands for, a client MUST REFUSE, in
     /// words, an envelope that has it (not built at this commit: no client
@@ -47,6 +53,7 @@ pub struct Envelope {
     /// passes it by lets the list drop unseen). It is never delivered: the
     /// broker builds the envelope a module is handed, and that one has
     /// none.
+    #[psio(max = 8)]
     pub lends: Option<Vec<AccountNumber>>,
 }
 

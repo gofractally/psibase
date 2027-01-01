@@ -151,6 +151,59 @@ fn a_module_exported_without_a_contract_is_of_contract_5() {
     assert_eq!(__CONTRACT, 5);
 }
 
+/// THE FAULT THIS CATCHES: a build's override of the number a module
+/// says (`PSIBASE_CLIENT_CONTRACT`) taken when it is no number (the module
+/// then said its own, in silence), or when it is 5 or 6: a real contract's
+/// number on a module with the other one's dispatcher.
+///
+/// The function is the one `export!` calls in a `const`: where it panics
+/// here, a module with that override DOES NOT BUILD.
+#[test]
+fn a_builds_override_of_the_contract_is_a_number_and_neither_of_this_librarys_two() {
+    let said = |own: u32, text: Option<&'static str>| {
+        std::panic::catch_unwind(move || pcp::__said_contract(own, text))
+            .map_err(|why| *why.downcast::<&'static str>().expect("fixed words"))
+    };
+    // No override: the module's own number, whichever it is.
+    assert_eq!(said(pcp::CONTRACT, None), Ok(5));
+    assert_eq!(said(pcp::CONTRACT_STREAMS, None), Ok(6));
+    // A number no client knows, over either contract.
+    assert_eq!(said(pcp::CONTRACT, Some("99")), Ok(99));
+    assert_eq!(said(pcp::CONTRACT_STREAMS, Some("99")), Ok(99));
+    assert_eq!(said(pcp::CONTRACT, Some("4294967295")), Ok(u32::MAX));
+    // AN OLDER CONTRACT'S NUMBER IS TAKEN TOO: the rule refuses this
+    // library's two and knows of no other. Whether a client still runs 4
+    // is not something it can see; whoever sets the variable chooses a
+    // number that none does.
+    assert_eq!(said(pcp::CONTRACT, Some("4")), Ok(4));
+    assert_eq!(said(pcp::CONTRACT_STREAMS, Some("3")), Ok(3));
+    // Text that is no number.
+    for text in ["", "abc", "9x", " 99", "99 ", "+99", "-1", "0x63", "9.0"] {
+        for own in [pcp::CONTRACT, pcp::CONTRACT_STREAMS] {
+            let why = said(own, Some(text)).expect_err(text);
+            assert!(
+                why.contains("decimal digits") && why.starts_with("PSIBASE_CLIENT_CONTRACT"),
+                "{text:?}: {why}"
+            );
+        }
+    }
+    let why = said(pcp::CONTRACT, Some("4294967296")).expect_err("one over 32 bits");
+    assert!(why.contains("too large"), "{why}");
+    // 5 and 6, however written, over either contract: also a module's own.
+    for text in ["5", "6", "05", "0006"] {
+        for own in [pcp::CONTRACT, pcp::CONTRACT_STREAMS] {
+            let why = said(own, Some(text)).expect_err(text);
+            assert!(why.contains("5 and 6 are this"), "{text:?}: {why}");
+        }
+    }
+    // What this module says is its own number, unless THIS build was
+    // given an override (which then passed the rule above to compile).
+    assert_eq!(
+        __CONTRACT_SAID,
+        pcp::__said_contract(__CONTRACT, option_env!("PSIBASE_CLIENT_CONTRACT"))
+    );
+}
+
 #[test]
 fn login_says_who_where_and_which_instance() {
     start();

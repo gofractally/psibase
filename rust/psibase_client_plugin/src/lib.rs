@@ -118,6 +118,61 @@ pub const CONTRACT: u32 = 5;
 /// It was 4 while [`CONTRACT`] was 3: the two moved in one step, and a
 /// source that still says `contract: 4` does not compile.
 pub const CONTRACT_STREAMS: u32 = 6;
+
+/// The number a module's export `contract` answers: its `own`, or the one
+/// a BUILD says in its place (`PSIBASE_CLIENT_CONTRACT` in the build's
+/// environment). The override is for one thing: building a module that
+/// says a number NO client knows, for the test that a client refuses such
+/// a module in words.
+///
+/// LOOKED AT WHEN THE MODULE IS BUILT: `export!` calls this in a `const`,
+/// so what it refuses does not compile.
+/// - Text that is not decimal digits, or a number too large for 32 bits.
+///   (It was passed by in silence, and the module said its own number: a
+///   build meant to be refused was run.)
+/// - 5 and 6, the two contracts of this library. A source that names no
+///   contract and is built to say 6 has the dispatcher of 5, which does
+///   not drop a request its asker withdrew; one that says `contract: 6`
+///   and is built to say 5 is the other way round. A module says which
+///   contract it is of in its source, and there only.
+///
+/// NOT REFUSED: any other number, an OLDER contract's (4 and below) among
+/// them. The rule knows this library's two contracts and cannot see which
+/// numbers a client still runs: whoever sets the variable chooses one
+/// that no client does.
+#[doc(hidden)]
+pub const fn __said_contract(own: u32, in_its_place: Option<&str>) -> u32 {
+    let Some(text) = in_its_place else {
+        return own;
+    };
+    let digits = text.as_bytes();
+    if digits.is_empty() {
+        panic!("PSIBASE_CLIENT_CONTRACT is empty: it is a number in decimal digits");
+    }
+    let mut said: u32 = 0;
+    let mut at = 0;
+    while at < digits.len() {
+        let digit = digits[at];
+        if !digit.is_ascii_digit() {
+            panic!("PSIBASE_CLIENT_CONTRACT is not a number: decimal digits and nothing else");
+        }
+        said = match said.checked_mul(10) {
+            Some(tens) => match tens.checked_add((digit - b'0') as u32) {
+                Some(sum) => sum,
+                None => panic!("PSIBASE_CLIENT_CONTRACT is too large for a contract's number"),
+            },
+            None => panic!("PSIBASE_CLIENT_CONTRACT is too large for a contract's number"),
+        };
+        at += 1;
+    }
+    if said == CONTRACT || said == CONTRACT_STREAMS {
+        panic!(
+            "PSIBASE_CLIENT_CONTRACT is for a number no client knows: 5 and 6 are this \
+             library's contracts, and a module says which it is of in its source (`export!`)"
+        );
+    }
+    said
+}
 pub use page::{Connection, Edge, Page, PageInfo};
 pub use rt::{log, now_ms, spawn, Incoming, LocalFuture};
 pub use table::{Batch, Row, Table};

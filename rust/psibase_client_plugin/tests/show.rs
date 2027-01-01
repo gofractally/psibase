@@ -9,10 +9,11 @@
 //! lower-case hex, and the `...Text` members are for a person reading it:
 //! no reader decides anything by them.
 //!
-//! WITH `UPDATE_VECTORS` SET the test of that file writes it and then
-//! compares it with what it wrote, so it cannot fail then; and the tests
-//! that read the file run beside it and may read it half written. Run the
-//! tests once more without the variable.
+//! THE FILE IS COMPARED BEFORE IT IS WRITTEN (`data_file::held_to`): with
+//! `UPDATE_VECTORS` set a file that differs is written and the run that
+//! wrote it fails all the same; and the tests that read the file run
+//! beside it and may read it half written. Run the tests once more without
+//! the variable.
 
 use pcp::envelope::{Envelope, ERROR, HOST, OK};
 use pcp::host::{
@@ -25,6 +26,8 @@ use pcp::{account, interface, method, AccountNumber, MethodNumber, Result};
 use psibase_client_plugin as pcp;
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use std::cell::RefCell;
+
+mod data_file;
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -311,14 +314,33 @@ const PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/packed-show.
 #[test]
 fn the_vectors_every_side_reads_are_these_bytes() {
     let now = file();
-    if std::env::var("UPDATE_VECTORS").is_ok() {
-        std::fs::write(PATH, &now).unwrap();
-    }
-    assert_eq!(
-        std::fs::read_to_string(PATH).unwrap_or_default(),
-        now,
-        "run once with UPDATE_VECTORS=1 if the change is meant"
-    );
+    data_file::held_to(PATH, &now);
+}
+
+/// THE FAULT THIS CATCHES: a data file written first and then compared with
+/// what was just written, which cannot fail: a run with `UPDATE_VECTORS`
+/// set then says "right" of whatever the code makes.
+#[test]
+fn a_data_file_is_compared_before_it_is_written_and_a_run_that_wrote_does_not_pass() {
+    let path = concat!(env!("CARGO_TARGET_TMPDIR"), "/a-data-file-held.txt");
+    std::fs::write(path, "as it was\n").unwrap();
+    // The same text: it passes, and with leave to write nothing is written.
+    assert_eq!(data_file::held(path, "as it was\n", false), Ok(()));
+    assert_eq!(data_file::held(path, "as it was\n", true), Ok(()));
+    // Another text and no leave: it fails, and the file stays.
+    let why = data_file::held(path, "as it is now\n", false).expect_err("it differs");
+    assert!(why.contains("UPDATE_VECTORS=1"), "{why}");
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "as it was\n");
+    // Another text, with leave: the file is written AND the run fails.
+    let why = data_file::held(path, "as it is now\n", true).expect_err("it wrote");
+    assert!(why.contains("was written again"), "{why}");
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "as it is now\n");
+    // The next run, which writes nothing, is the one that passes.
+    assert_eq!(data_file::held(path, "as it is now\n", true), Ok(()));
+    // No file: it fails, and without leave none is made.
+    std::fs::remove_file(path).unwrap();
+    assert!(data_file::held(path, "as it is now\n", false).is_err());
+    assert!(!std::path::Path::new(path).exists());
 }
 
 #[derive(Debug, Default, JsonText)]

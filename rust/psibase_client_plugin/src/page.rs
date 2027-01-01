@@ -1,5 +1,55 @@
 //! Every list is a connection: the GraphQL pagination protocol, the same in
 //! a plugin's methods, in a table's ranges and toward the node.
+//!
+//! # Every most of a table call, in one list
+//!
+//! Nothing a module hands a host is without a bound. Nothing a host
+//! hands back is either, FROM A STORE THAT IS WITHIN THE BOUNDS: one
+//! written only through this crate's calls, or one its host held to them
+//! when it loaded it (WHAT A HOST HOLDS FOR A STORE IT LOADS, below).
+//! Each most is a constant of this module, with the function that says
+//! in fixed words when it is passed:
+//!
+//! - A table's NAME: at most 64 bytes. [`MAX_TABLE_NAME`];
+//!   [`name_out_of_bounds`].
+//! - A KEY: at most 1024 bytes. [`MAX_KEY`]; [`key_out_of_bounds`].
+//! - A ROW's value: at most 8,388,608 bytes. [`MAX_VALUE`];
+//!   [`value_out_of_bounds`].
+//! - The WRITES of one `table_apply`: at most 1024. [`MAX_WRITES`];
+//!   [`crate::store::writes_out_of_bounds`], which holds a whole group:
+//!   its count, each write's name, key, value and expected value, and
+//!   what the group packs to.
+//! - One CALL's packed arguments: at most 33,554,432 bytes.
+//!   [`MAX_TABLE_CALL`]; [`table_call_too_long`], which takes a length.
+//! - The rows of one PAGE, their values together: at most 33,554,432
+//!   bytes. [`MAX_PAGE_BYTES`]; no words, because a page is not refused
+//!   for it: it ENDS before the row that would pass it
+//!   ([`crate::store::Store::scan`]).
+//!
+//! (And the rows of one page are at most [`MAX_PAGE`], 100, whatever is
+//! asked.)
+//!
+//! WHO HOLDS THEM. [`crate::Table`] before anything is sent, and
+//! [`crate::store::Store`] before anything is read or written, so a host
+//! that answers `table_get`, `table_scan` and `table_apply` from a `Store`
+//! refuses unasked. A host that keeps its rows otherwise calls the
+//! functions, and refuses in their words. The name, the key and the value
+//! are of a table of EITHER kind (a table that changes kind takes the same
+//! rows). The count and the call's most are of one `table_apply`, the host
+//! call: a group for a transient table never leaves the module's own
+//! memory and is held to neither.
+//!
+//! WHAT ONLY A HOST CAN HOLD: the call's most BEFORE the arguments are
+//! unpacked. This crate does not see a body arrive at a host; the host
+//! calls [`table_call_too_long`] on the length that came, first.
+//!
+//! WHAT A HOST HOLDS FOR A STORE IT LOADS. The calls hold what they are
+//! handed; they do not look at the rows a store already has. A store
+//! written only through [`crate::store::Store::apply`] never holds a
+//! name, a key or a value over its most. A store that a host LOADS (from
+//! a file, or from anywhere it did not write in this run) may: the host
+//! calls [`crate::store::Store::out_of_bounds`] once, at the load, and
+//! refuses the store in the words it is answered.
 
 use crate::{Error, Result};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
@@ -9,10 +59,98 @@ use std::ops::Bound;
 /// The most rows of one page, whatever is asked for.
 pub const MAX_PAGE: u32 = 100;
 
+// (Every most of a table call is listed in this module's doc, at the top.)
+
+/// The most bytes of a table's NAME.
+pub const MAX_TABLE_NAME: usize = 64;
+
+/// Why a table's name is out of bounds, in fixed words; `None`: within
+/// it. No type carries a name's bound (it is an argument by itself in
+/// `table_get` and `table_scan`): this function is the rule.
+pub fn name_out_of_bounds(name: &str) -> Option<&'static str> {
+    // The words say MAX_TABLE_NAME's figure a second time: a test holds
+    // the two together (`a_tables_name_is_at_most_64_bytes`).
+    (name.len() > MAX_TABLE_NAME).then_some("a table's name is at most 64 bytes")
+}
+
+/// The most bytes of a table row's VALUE (the row as it packs), and of
+/// the value a conditional write expects: the crate's one 8 MiB, which is
+/// also the most a stream's item is ([`crate::live::MAX_ITEM_BYTES`]). It
+/// is that constant, named here beside the other three: not a second
+/// figure.
+///
+/// On [`crate::store::Write`] the two members carry
+/// `#[psio(max = 8388608)]` (the attribute takes a figure, not a name; a
+/// test holds it to this constant), so whoever unpacks a write is refused
+/// a longer value by psio.
+pub const MAX_VALUE: usize = crate::live::MAX_ITEM_BYTES;
+
+/// Why a row's value is out of bounds, in fixed words; `None`: within it.
+pub fn value_out_of_bounds(value: &[u8]) -> Option<&'static str> {
+    // The words say MAX_VALUE's figure a second time: a test holds the
+    // two together (`a_rows_value_is_at_most_eight_mebibytes`).
+    (value.len() > MAX_VALUE).then_some("a table row's value is at most 8 MiB")
+}
+
+/// The most writes of one `table_apply`: of one group handed to a host.
+/// No type carries it (the list is the call's argument by itself):
+/// [`crate::store::writes_out_of_bounds`] is the rule, over a whole group.
+pub const MAX_WRITES: usize = 1024;
+
+/// The most bytes the packed ARGUMENTS of one table call are
+/// (`table_get`, `table_scan`, `table_apply`): the body of the call as it
+/// crosses to the host. 32 MiB.
+///
+/// A MOST OF THE WHOLE, because the members' own mosts do not bound it: a
+/// group may be [`MAX_WRITES`] writes of [`MAX_VALUE`] each, gigabytes
+/// with every write within its bounds. (A get and a scan cannot pass it
+/// while their members are within theirs; a group of writes can.)
+///
+/// WHO HOLDS IT. A HOST, on the length of the body that came, BEFORE it
+/// unpacks or copies any of it: [`table_call_too_long`]. Only the host
+/// can do that: this crate does not see a body arrive. What the crate
+/// holds by itself is a GROUP as it would pack
+/// ([`crate::store::writes_out_of_bounds`] counts it; nothing is packed
+/// for the count): [`crate::Table`] before anything is sent, and
+/// [`crate::store::Store::apply`] before anything is written, which is
+/// after its host unpacked the group.
+pub const MAX_TABLE_CALL: usize = 32 << 20;
+
+/// The most bytes the rows of ONE PAGE are, their values together (the
+/// keys are not counted): what a host hands back for one `table_scan`.
+/// 32 MiB. Without it a page within every other most is 100 rows of
+/// 8 MiB.
+///
+/// A PAGE IS NOT REFUSED FOR IT: IT ENDS EARLY. [`crate::store::Store::scan`]
+/// ends the page before the row that would pass the most, hands at least
+/// one row where the scan selects one, and says truly that rows lie
+/// beyond: a next page going forward, a previous one going backward, with
+/// the two ends of what it handed. SO A PAGE OF FEWER ROWS THAN WERE
+/// ASKED FOR IS NOT THE END OF THE LIST: whether more rows lie beyond is
+/// what `has_next_page` and `has_previous_page` say, and nothing else. A
+/// host that keeps its rows otherwise ends its pages by the same rule.
+///
+/// ONE ROW IS ALWAYS WITHIN THE MOST in a store written through `apply`,
+/// which takes no row over [`MAX_VALUE`], and in a store its host held to
+/// [`crate::store::Store::out_of_bounds`] when it loaded it. A store that
+/// was loaded and NOT held to it may hold a longer row, and the scan
+/// hands that row out, alone: a scan looks at a row's length only to end
+/// a page.
+pub const MAX_PAGE_BYTES: usize = 32 << 20;
+
+/// Why a table call whose arguments are `packed` bytes is too long, in
+/// fixed words; `None`: it is within [`MAX_TABLE_CALL`]. For a host, on
+/// the length of the body that came, BEFORE it unpacks any of it; a group
+/// it has unpacked, or one a module is about to send, is held by
+/// [`crate::store::writes_out_of_bounds`], which says the same words.
+pub fn table_call_too_long(packed: usize) -> Option<&'static str> {
+    // The words say MAX_TABLE_CALL's figure a second time: a test holds
+    // the two together (`one_table_call_is_at_most_32_mebibytes_packed`).
+    (packed > MAX_TABLE_CALL).then_some("the packed arguments of one table call are at most 32 MiB")
+}
+
 /// The most bytes of a table row's KEY, in a table of either kind. A key
-/// is what a row is found by and what a page is asked from, and nothing a
-/// module hands a host is without a bound: this is the key's. (A row's
-/// VALUE has no figure in this step.)
+/// is what a row is found by and what a page is asked from.
 ///
 /// WHERE IT IS HELD. On the types, wherever a key is a member: the two
 /// bounds of a [`ScanPage`], the key of a [`ScanEdge`], the two ends of a
@@ -20,10 +158,12 @@ pub const MAX_PAGE: u32 = 100;
 /// `#[psio(max = 1024)]`, so whoever unpacks one is refused a longer key
 /// by psio. (The attribute takes a figure and not a name: it is this
 /// constant's, and a test holds them together.) Where a key is an argument
-/// by itself (`table_get`) no type carries it, and a host MUST CALL
-/// [`key_out_of_bounds`]. A module is refused before anything is sent:
-/// [`crate::Table`] holds every key of a get, a put, an erase and a scan
-/// to it.
+/// by itself (`table_get`) no type carries it: [`crate::store::Store`]
+/// holds it in a get, a page and a group of writes, so a host that
+/// answers from one refuses unasked, and a host that keeps its rows
+/// otherwise MUST CALL [`key_out_of_bounds`]. A module is refused before
+/// anything is sent: [`crate::Table`] holds every key of a get, a put, an
+/// erase and a scan to it.
 pub const MAX_KEY: usize = 1024;
 
 /// Why a key is out of bounds, in fixed words; `None`: within it. The one
@@ -227,6 +367,13 @@ pub struct ScanPageInfo {
 }
 
 /// The packed response of a binary table scan.
+///
+/// The rows are at most [`MAX_PAGE`], held on the type
+/// (`#[psio(max = 100)]`: the attribute takes a figure, and a test holds
+/// it to the constant): whoever unpacks an answer is refused a longer one
+/// by psio, before any row of it is looked at. (A row's bytes have no
+/// bound on this type, so the record's places stay 4 wide and its bytes
+/// are as they were.)
 #[derive(
     Debug,
     Clone,
@@ -241,6 +388,7 @@ pub struct ScanPageInfo {
 )]
 #[psio(rename_all = "camelCase")]
 pub struct ScanConnection {
+    #[psio(max = 100)]
     pub edges: Vec<ScanEdge>,
     pub page_info: ScanPageInfo,
     pub block: u32,
@@ -415,6 +563,11 @@ pub fn key_of(cursor: &str) -> Result<Vec<u8>> {
 /// windowing selects the rows, and each key is made its text again. So
 /// text cannot name a row under the empty key here either, and a bound
 /// over a key's length is refused as a table's is.
+///
+/// A MAP MAY HOLD A KEY NO CURSOR CAN BE ([`MAX_KEY`]: nothing holds a map
+/// that is no table to it). A page that would hand such a row out is
+/// refused in the key's words ([`key_out_of_bounds`]): its cursor would be
+/// one the next page is refused with.
 pub fn page_of<V, T>(
     map: &BTreeMap<Vec<u8>, V>,
     page: &Page,
@@ -447,7 +600,9 @@ pub fn page_of<V, T>(
 /// EITHER SIDE (both flags false), though rows may: a scan between two
 /// bounds that leave no room is not a place in the list to page on from.
 /// A scan with no size, with both, or with a bound over a key's length
-/// ([`key_out_of_bounds`]) is refused in words.
+/// ([`key_out_of_bounds`]) is refused in words; and so is one that SELECTS
+/// a row whose own key is over that length: a row is handed out with its
+/// key as its cursor, and that one could not be paged on from.
 pub(crate) struct Window<'a, V> {
     pub rows: Vec<(&'a Vec<u8>, &'a V)>,
     pub has_next_page: bool,
@@ -485,6 +640,9 @@ pub(crate) fn window<'a, V>(
         more = rows.len() > size;
         rows.truncate(size);
         rows.reverse();
+    }
+    if let Some(words) = rows.iter().find_map(|(key, _)| key_out_of_bounds(key)) {
+        return Err(Error::new(words));
     }
     Ok(Window {
         rows,
@@ -609,6 +767,36 @@ mod tests {
             assert_eq!(refused.to_string(), "not a cursor", "{text:?}");
         }
         assert!(page_of(&m, &Page::default(), |_, v| *v).is_err());
+    }
+
+    /// THE FAULT THIS CATCHES: a row handed out under a cursor that the
+    /// same function refuses when the next page is asked from it.
+    #[test]
+    fn a_page_that_would_hand_out_a_key_over_the_most_is_refused() {
+        let words = "a table's key is at most 1024 bytes";
+        // A key of the most bytes is handed out, and paged on from.
+        let mut m: BTreeMap<Vec<u8>, u8> = map(3);
+        m.insert(vec![9; MAX_KEY], 9);
+        let all = page_of(&m, &Page::first(10), |_, v| *v).unwrap();
+        assert_eq!(all.nodes().copied().collect::<Vec<_>>(), [0, 1, 2, 9]);
+        let on = page_of(&m, &Page::after(10, &all.page_info.end_cursor), |_, v| *v).unwrap();
+        assert!(on.edges.is_empty() && !on.page_info.has_next_page);
+        // One byte more: the page that would hand the row out is refused,
+        // by text and by keys, forward and backward.
+        m.insert(vec![9; MAX_KEY + 1], 10);
+        for page in [Page::first(10), Page::last(1), Page::after(10, "02")] {
+            let refused = page_of(&m, &page, |_, v| *v).expect_err("the long key's row");
+            assert_eq!(refused.to_string(), words, "{page:?}");
+        }
+        for page in [ScanPage::first(10), ScanPage::last(1)] {
+            let refused = window(&m, &page).err().expect("the long key's row");
+            assert_eq!(refused.to_string(), words, "{page:?}");
+        }
+        // A page that does not reach the row is answered, and says truly
+        // that rows lie after it.
+        let before = page_of(&m, &Page::first(4), |_, v| *v).unwrap();
+        assert_eq!(before.nodes().copied().collect::<Vec<_>>(), [0, 1, 2, 9]);
+        assert!(before.page_info.has_next_page);
     }
 
     #[test]

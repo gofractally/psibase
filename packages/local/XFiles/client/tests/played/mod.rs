@@ -543,147 +543,155 @@ pub fn serve(request: u64, reply: impl Fn(u64, Vec<u8>)) -> Envelope {
             if envelope.in_reply_to.is_some() || envelope.request == 0 {
                 continue;
             }
-            let body =
-                match (envelope.to.as_str(), envelope.method.as_str()) {
-                    // The account's own list of hosts, as the registry has it ("": the signed-in account's).
-                    ("hosts", "hosts_of") => {
-                        let (account,): (String,) = psio::from_pssz(&envelope.body).unwrap();
-                        assert_eq!(account, "", "the signed-in account's own list is asked");
-                        psio::to_pssz(&LISTED.with(|l| l.borrow().clone()))
-                    }
-                    ("hosts", "host") => {
-                        let (account,): (String,) = psio::from_pssz(&envelope.body).unwrap();
-                        let hosta = Row {
-                            account: "hosta".into(),
-                            name: "Host A".into(),
-                            domains: vec![DOMAIN.into()],
-                            key: wire::played::host_public(&HOST_SECRET).unwrap().to_vec(),
+            let body = match (envelope.to.as_str(), envelope.method.as_str()) {
+                // The account's own list of hosts, as the registry has it ("": the signed-in account's).
+                ("hosts", "hosts_of") => {
+                    let (account,): (String,) = psio::from_pssz(&envelope.body).unwrap();
+                    assert_eq!(account, "", "the signed-in account's own list is asked");
+                    psio::to_pssz(&LISTED.with(|l| l.borrow().clone()))
+                }
+                ("hosts", "host") => {
+                    let (account,): (String,) = psio::from_pssz(&envelope.body).unwrap();
+                    let hosta = Row {
+                        account: "hosta".into(),
+                        name: "Host A".into(),
+                        domains: vec![DOMAIN.into()],
+                        key: wire::played::host_public(&HOST_SECRET).unwrap().to_vec(),
+                        ..Row::default()
+                    };
+                    psio::to_pssz(&match account.as_str() {
+                        // No longer a registered host.
+                        "gone" => None,
+                        // Registered, and claims no domain.
+                        "bare" => Some(Row {
+                            account: "bare".into(),
                             ..Row::default()
-                        };
-                        psio::to_pssz(&match account.as_str() {
-                            // No longer a registered host.
-                            "gone" => None,
-                            // Registered, and claims no domain.
-                            "bare" => Some(Row {
-                                account: "bare".into(),
-                                ..Row::default()
-                            }),
-                            // Two domains, one of them no domain at all.
-                            "hostb" => Some(Row {
-                                account: "hostb".into(),
-                                name: "Harbour".into(),
-                                domains: vec![
-                                    "keep.harbour.example".into(),
-                                    "Not A Domain".into(),
-                                    "attic.example".into(),
-                                ],
-                                ..Row::default()
-                            }),
-                            // (Whatever else is asked is answered with host A's row, under host A's name.)
-                            _ => Some(hosta),
-                        })
-                    }
-                    ("key-roots", "roots_of") => {
-                        let (enc, sig) = secrets();
-                        psio::to_pssz(&vec![Entry {
-                            account: "alice".into(),
-                            state: roots_state::ROOTS,
-                            version: 1,
-                            suite: keys::SUITE,
-                            enc_root: enc.public().unwrap().encode().to_vec(),
-                            sig_root: sig.public().unwrap().encode().to_vec(),
-                        }])
-                    }
-                    (HOST, "app_sign") => {
-                        let a: args::app_sign = psio::from_pssz(&envelope.body).unwrap();
-                        let secret =
-                            keys::app_private(&secrets().1, number_of(app()).unwrap()).unwrap();
-                        SIGNED.with(|s| *s.borrow_mut() += a.items.len() as u32);
-                        psio::to_pssz(
-                            &a.items
-                                .iter()
-                                .map(|item| {
-                                    keys::sign_for(
-                                        &secret,
-                                        &scope(),
-                                        &item.context,
-                                        item.digest.as_slice().try_into().unwrap(),
-                                    )
-                                    .unwrap()
-                                    .to_vec()
-                                })
-                                .collect::<Vec<Vec<u8>>>(),
-                        )
-                    }
-                    (HOST, "app_decap") => {
-                        let a: args::app_decap = psio::from_pssz(&envelope.body).unwrap();
-                        let secret =
-                            keys::app_private(&secrets().0, number_of(app()).unwrap()).unwrap();
-                        DECAPPED.with(|d| *d.borrow_mut() += a.items.len() as u32);
-                        psio::to_pssz(
-                            &a.items
-                                .iter()
-                                .map(|item| {
-                                    keys::decapsulate(
-                                        &secret,
-                                        &scope(),
-                                        &item.context,
-                                        item.eph.as_slice().try_into().unwrap(),
-                                    )
-                                    .unwrap()
-                                    .to_vec()
-                                })
-                                .collect::<Vec<Vec<u8>>>(),
-                        )
-                    }
-                    (HOST, "table_get") => {
-                        let a: args::table_get = psio::from_pssz(&envelope.body).unwrap();
-                        psio::to_pssz(&TABLES.with(|t| {
-                            t.borrow()[DEVICE.with(|d| *d.borrow())].get(&a.table, &a.key)
-                        }))
-                    }
-                    (HOST, "table_apply") => {
-                        let a: args::table_apply = psio::from_pssz(&envelope.body).unwrap();
-                        psio::to_pssz(&TABLES.with(|t| {
-                            t.borrow_mut()[DEVICE.with(|d| *d.borrow())].apply(&a.writes)
-                        }))
-                    }
-                    (HOST, "ask") => {
-                        let question: args::ask = psio::from_pssz(&envelope.body).unwrap();
-                        ASKED.with(|asked| {
-                            asked.borrow_mut().push(format!(
-                                "{} | {}",
-                                question.question.title, question.question.text
-                            ))
-                        });
-                        psio::to_pssz(&ANSWER.with(|answer| *answer.borrow()))
-                    }
-                    // THE WAY OUT (`host::outside`), played: the enveloped request reaches the played node.
-                    (HOST, "outside") => {
-                        let a: args::outside = psio::from_pssz(&envelope.body).unwrap();
-                        assert_eq!(a.host, format!("x-files.{DOMAIN}"));
-                        assert_eq!(a.request.path, "/v1/as");
-                        OUTSIDE.with(|n| *n.borrow_mut() += 1);
-                        SENT.with(|n| *n.borrow_mut() += a.request.body.len() as u64);
-                        let asked: wire::Enveloped = psio::from_pssz(&a.request.body).unwrap();
-                        let mut sending = std::pin::pin!(Wire.send(DOMAIN, asked));
-                        let waker = std::task::Waker::noop();
-                        let answer = match sending
-                            .as_mut()
-                            .poll(&mut std::task::Context::from_waker(waker))
-                        {
-                            std::task::Poll::Ready(Ok(answer)) => answer,
-                            _ => panic!("the played node did not answer"),
-                        };
-                        psio::to_pssz(&psibase_client_plugin::host::OutsideResponse {
-                            status: 200,
-                            content_type: "application/octet-stream".into(),
-                            body: psio::to_pssz(&answer),
-                        })
-                    }
-                    (HOST, "subscribe") => continue,
-                    (to, method) => panic!("the plugin asked {to} for {method}"),
-                };
+                        }),
+                        // Two domains, one of them no domain at all.
+                        "hostb" => Some(Row {
+                            account: "hostb".into(),
+                            name: "Harbour".into(),
+                            domains: vec![
+                                "keep.harbour.example".into(),
+                                "Not A Domain".into(),
+                                "attic.example".into(),
+                            ],
+                            ..Row::default()
+                        }),
+                        // (Whatever else is asked is answered with host A's row, under host A's name.)
+                        _ => Some(hosta),
+                    })
+                }
+                ("key-roots", "roots_of") => {
+                    let (enc, sig) = secrets();
+                    psio::to_pssz(&vec![Entry {
+                        account: "alice".into(),
+                        state: roots_state::ROOTS,
+                        version: 1,
+                        suite: keys::SUITE,
+                        enc_root: enc.public().unwrap().encode().to_vec(),
+                        sig_root: sig.public().unwrap().encode().to_vec(),
+                    }])
+                }
+                (HOST, "app_sign") => {
+                    let a: args::app_sign = psio::from_pssz(&envelope.body).unwrap();
+                    let secret =
+                        keys::app_private(&secrets().1, number_of(app()).unwrap()).unwrap();
+                    SIGNED.with(|s| *s.borrow_mut() += a.items.len() as u32);
+                    psio::to_pssz(
+                        &a.items
+                            .iter()
+                            .map(|item| {
+                                keys::sign_for(
+                                    &secret,
+                                    &scope(),
+                                    &item.context,
+                                    item.digest.as_slice().try_into().unwrap(),
+                                )
+                                .unwrap()
+                                .to_vec()
+                            })
+                            .collect::<Vec<Vec<u8>>>(),
+                    )
+                }
+                (HOST, "app_decap") => {
+                    let a: args::app_decap = psio::from_pssz(&envelope.body).unwrap();
+                    let secret =
+                        keys::app_private(&secrets().0, number_of(app()).unwrap()).unwrap();
+                    DECAPPED.with(|d| *d.borrow_mut() += a.items.len() as u32);
+                    psio::to_pssz(
+                        &a.items
+                            .iter()
+                            .map(|item| {
+                                keys::decapsulate(
+                                    &secret,
+                                    &scope(),
+                                    &item.context,
+                                    item.eph.as_slice().try_into().unwrap(),
+                                )
+                                .unwrap()
+                                .to_vec()
+                            })
+                            .collect::<Vec<Vec<u8>>>(),
+                    )
+                }
+                // A refusal of the store is NOT answered here: `reply`
+                // is the caller's, and takes a request and the body of
+                // an answer, nothing that says an error. No test of
+                // this host hands a store a name, a key, a row or a
+                // group over its most, and one that did would stop here.
+                (HOST, "table_get") => {
+                    let a: args::table_get = psio::from_pssz(&envelope.body).unwrap();
+                    psio::to_pssz(&TABLES.with(|t| {
+                        t.borrow()[DEVICE.with(|d| *d.borrow())]
+                            .get(&a.table, &a.key)
+                            .unwrap()
+                    }))
+                }
+                (HOST, "table_apply") => {
+                    let a: args::table_apply = psio::from_pssz(&envelope.body).unwrap();
+                    psio::to_pssz(&TABLES.with(|t| {
+                        t.borrow_mut()[DEVICE.with(|d| *d.borrow())]
+                            .apply(&a.writes)
+                            .unwrap()
+                    }))
+                }
+                (HOST, "ask") => {
+                    let question: args::ask = psio::from_pssz(&envelope.body).unwrap();
+                    ASKED.with(|asked| {
+                        asked.borrow_mut().push(format!(
+                            "{} | {}",
+                            question.question.title, question.question.text
+                        ))
+                    });
+                    psio::to_pssz(&ANSWER.with(|answer| *answer.borrow()))
+                }
+                // THE WAY OUT (`host::outside`), played: the enveloped request reaches the played node.
+                (HOST, "outside") => {
+                    let a: args::outside = psio::from_pssz(&envelope.body).unwrap();
+                    assert_eq!(a.host, format!("x-files.{DOMAIN}"));
+                    assert_eq!(a.request.path, "/v1/as");
+                    OUTSIDE.with(|n| *n.borrow_mut() += 1);
+                    SENT.with(|n| *n.borrow_mut() += a.request.body.len() as u64);
+                    let asked: wire::Enveloped = psio::from_pssz(&a.request.body).unwrap();
+                    let mut sending = std::pin::pin!(Wire.send(DOMAIN, asked));
+                    let waker = std::task::Waker::noop();
+                    let answer = match sending
+                        .as_mut()
+                        .poll(&mut std::task::Context::from_waker(waker))
+                    {
+                        std::task::Poll::Ready(Ok(answer)) => answer,
+                        _ => panic!("the played node did not answer"),
+                    };
+                    psio::to_pssz(&psibase_client_plugin::host::OutsideResponse {
+                        status: 200,
+                        content_type: "application/octet-stream".into(),
+                        body: psio::to_pssz(&answer),
+                    })
+                }
+                (HOST, "subscribe") => continue,
+                (to, method) => panic!("the plugin asked {to} for {method}"),
+            };
             reply(envelope.request, body);
         }
     }

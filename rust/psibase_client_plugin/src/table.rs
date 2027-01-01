@@ -12,8 +12,10 @@
 //! together, or not at all).
 
 use crate::host;
-use crate::page::{key_out_of_bounds, Connection, Page, ScanConnection, ScanPage};
-use crate::store::{Store, Write};
+use crate::page::{
+    key_out_of_bounds, name_out_of_bounds, Connection, Page, ScanConnection, ScanPage,
+};
+use crate::store::{writes_out_of_bounds, Store, Write};
 use crate::{Error, Result};
 use psio::key::KeyPack;
 use psio::pssz::{PsszPack, PsszUnpack};
@@ -58,26 +60,30 @@ fn unpack<R: Row>(bytes: &[u8]) -> Result<R> {
     psio::from_pssz::<R>(bytes).map_err(Error::from)
 }
 
-/// A key is at most [`crate::page::MAX_KEY`] bytes, in a table of either
-/// kind: a get, a put, an erase and a scan each pass every key they hold
-/// through here BEFORE anything is packed or sent, and fail in the rule's
-/// words ([`key_out_of_bounds`]).
-fn fits(key: &[u8]) -> Result<()> {
-    key_out_of_bounds(key).map_or(Ok(()), |words| Err(Error::new(words)))
+/// A rule's words as the failure they are; `None`: within the rule. THE
+/// MOSTS OF A TABLE CALL ([`crate::page`]) are held here BEFORE anything
+/// is packed or sent: a get, a put, an erase, a group and a scan each
+/// pass what they hold through its rule, and fail in the rule's words.
+/// The name, the key and the value hold for a table of either kind; the
+/// count of a group, and what the group packs to, hold where the group
+/// goes to the host.
+fn held(words: Option<&'static str>) -> Result<()> {
+    words.map_or(Ok(()), |words| Err(Error::new(words)))
 }
 
 /// `counts`: the writes are a change of the module's state (what a card
 /// may show), not only its bookkeeping.
 async fn apply(persistent: bool, writes: Vec<Write>, counts: bool) -> Result<bool> {
-    // Every write of a group, or none: before the host is asked anything.
-    for write in &writes {
-        fits(&write.key)?;
-    }
     let any = !writes.is_empty();
     let applied = if persistent {
+        // The whole group, or none: before the host is asked anything,
+        // and before anything is packed (its length is counted).
+        held(writes_out_of_bounds(&writes))?;
         host::proxy().table_apply(writes).await?
     } else {
-        TRANSIENT.with(|s| s.borrow_mut().apply(&writes))
+        // (The store holds every write to its bounds; a group that stays
+        // in the module's own memory is not counted, and is no call.)
+        TRANSIENT.with(|s| s.borrow_mut().apply_uncounted(&writes))?
     };
     if applied && any && counts {
         crate::rt::state_changed();
@@ -92,11 +98,12 @@ impl<R: Row> Table<R> {
 
     pub async fn get(&self, key: &R::Key) -> Result<Option<R>> {
         let key = psio::to_key(key);
-        fits(&key)?;
+        held(name_out_of_bounds(R::NAME))?;
+        held(key_out_of_bounds(&key))?;
         let row = if R::PERSISTENT {
             host::proxy().table_get(R::NAME.to_string(), key).await?
         } else {
-            TRANSIENT.with(|s| s.borrow().get(R::NAME, &key))
+            TRANSIENT.with(|s| s.borrow().get(R::NAME, &key))?
         };
         row.map(|bytes| unpack::<R>(&bytes)).transpose()
     }
@@ -133,15 +140,23 @@ impl<R: Row> Table<R> {
     }
 
     /// The one read of a page, for both kinds: by KEYS (`table_scan` for
-    /// a persistent table: bytes to the host and bytes back). A bound over
-    /// a key's length fails before anything is sent, and an answer of more
-    /// rows than were asked for is refused: a host does not decide how
-    /// much a module holds.
+    /// a persistent table: bytes to the host and bytes back). A name or a
+    /// bound over its most fails before anything is sent, and an answer of
+    /// more rows than were asked for is refused: a host does not decide
+    /// HOW MANY ROWS a module is handed. (How many BYTES they are is the
+    /// host's to hold, and is not counted here: a store ends a page by
+    /// [`crate::page::MAX_PAGE_BYTES`], and no row of a store that is
+    /// within its bounds is over [`crate::page::MAX_VALUE`].)
+    ///
+    /// FEWER ROWS THAN WERE ASKED FOR IS NOT THE END OF THE TABLE: a page
+    /// ends early where its rows together would pass
+    /// [`crate::page::MAX_PAGE_BYTES`]. Whether rows lie beyond a page is
+    /// what its `has_next_page` and `has_previous_page` say; nothing else
+    /// about it does.
     async fn scan_rows(&self, page: ScanPage) -> Result<ScanConnection> {
         let (size, _) = page.size()?;
-        if let Some(words) = page.out_of_bounds() {
-            return Err(Error::new(words));
-        }
+        held(name_out_of_bounds(R::NAME))?;
+        held(page.out_of_bounds())?;
         let rows = if R::PERSISTENT {
             host::proxy().table_scan(R::NAME.to_string(), page).await?
         } else {
@@ -218,7 +233,10 @@ impl<R: Row> Table<R> {
 
 /// Writes applied together: all, or (if a condition fails) none. A batch is
 /// of transient tables or of persistent ones, not of both: the two are kept
-/// in different places.
+/// in different places. A batch of persistent tables is one `table_apply`:
+/// it holds at most [`crate::page::MAX_WRITES`] writes and packs to at
+/// most [`crate::page::MAX_TABLE_CALL`] bytes, and one over either fails
+/// whole at [`Batch::commit`], before the host is asked anything.
 #[derive(Default)]
 pub struct Batch {
     /// How many of the writes are a change of state (not bookkeeping).

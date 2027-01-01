@@ -381,7 +381,8 @@ pub const MAX_SHOWN: usize = 16;
 /// the plugin to the host, which is the list with each action's four
 /// members and their places, and not the arguments (`data`) alone. A host
 /// holds a show to it by the length of what came, before it unpacks
-/// anything ([`show_too_long`]).
+/// anything ([`show_too_long`]). The envelope around it is not counted,
+/// and whatever carries an envelope must carry a body of that length.
 ///
 /// ONE ITEM HAS NO SMALLER BOUND OF ITS OWN. A stored action is shown
 /// whatever it is (a stored `setCode` carries a whole program), so one
@@ -551,11 +552,21 @@ crate::interface! {
         fn show(stored: Vec<Stored>);
         /// See [`shown`]. A host without it answers "no such method".
         fn shown() -> Stored;
-        /// A row of one of the calling module's persistent tables. THE
-        /// KEY HAS NO TYPE THAT BOUNDS IT (it is an argument by itself):
-        /// a host MUST CALL [`crate::page::key_out_of_bounds`] on it and
-        /// refuse in its words. Use [`crate::Table::get`], which does
-        /// before it sends.
+        /// A row of one of the calling module's persistent tables.
+        ///
+        /// OF ALL THREE TABLE CALLS: the packed arguments are at most
+        /// [`crate::page::MAX_TABLE_CALL`] bytes, and a host holds a
+        /// call to that by the length of the body that came, BEFORE it
+        /// unpacks any of it ([`crate::page::table_call_too_long`]). No
+        /// type and no store can do that for it.
+        ///
+        /// THE NAME AND THE KEY HAVE NO TYPE THAT BOUNDS THEM (each is an
+        /// argument by itself). A host that answers from
+        /// [`crate::store::Store`] is held by it: `Store::get` refuses a
+        /// longer name or key. A host that keeps its rows otherwise MUST
+        /// CALL [`crate::page::name_out_of_bounds`] and
+        /// [`crate::page::key_out_of_bounds`] and refuse in their words.
+        /// Use [`crate::Table::get`], which does before it sends.
         fn table_get(table: String, key: Vec<u8>) -> Option<Vec<u8>>;
         /// A page of one of the calling module's persistent tables, in
         /// key order: the rows after the key `after` or before the key
@@ -563,12 +574,27 @@ crate::interface! {
         /// KEYS ARE BYTES both ways: no cursor is text. (It replaced
         /// `table_range`, whose cursors were text: one way to read a
         /// table.) A key is at most [`crate::page::MAX_KEY`] bytes, held
-        /// on the types both ways. Use [`crate::Table::scan`], or
-        /// [`crate::Table::range`] for text cursors.
+        /// on the types both ways; the table's name is held as in
+        /// `table_get`. THE ROWS OF ONE ANSWER are at most
+        /// [`crate::page::MAX_PAGE`] (held on the type) and at most
+        /// [`crate::page::MAX_PAGE_BYTES`] together: a host ENDS THE
+        /// PAGE before the row that would pass that, hands at least one
+        /// row where there is one, and says that rows lie beyond
+        /// ([`crate::store::Store::scan`] does). Use
+        /// [`crate::Table::scan`], or [`crate::Table::range`] for text
+        /// cursors.
         fn table_scan(table: String, page: ScanPage) -> ScanConnection;
         /// Writes of the calling module's persistent tables, applied
-        /// together or not at all. Each key is at most
-        /// [`crate::page::MAX_KEY`] bytes, held on [`Write`].
+        /// together or not at all: at most [`crate::page::MAX_WRITES`]
+        /// of them, each with a name, a key and values within their
+        /// mosts, and all of them packing to at most
+        /// [`crate::page::MAX_TABLE_CALL`] bytes. The key and the values
+        /// are held on [`Write`]; THE COUNT, THE NAMES AND THE WHOLE
+        /// HAVE NO TYPE THAT BOUNDS THEM. A host on
+        /// [`crate::store::Store`] is held by `Store::apply`; any other
+        /// MUST CALL [`crate::store::writes_out_of_bounds`] and refuse
+        /// in its words; and EVERY host looks at the body's length first
+        /// (see `table_get`). Use [`crate::Table`] or [`crate::Batch`].
         fn table_apply(writes: Vec<Write>) -> bool;
         // ---- the user's own files (see [`pick_files`]); a host without
         // them answers "no such method" ----

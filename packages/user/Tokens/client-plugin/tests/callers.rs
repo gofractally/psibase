@@ -82,7 +82,7 @@ fn serve(store: &mut Store) -> Vec<Envelope> {
             let (method, body) = match e.method.as_str() {
                 "table_get" => {
                     let a: args::table_get = psio::from_pssz(&e.body).unwrap();
-                    (OK, psio::to_pssz(&store.get(&a.table, &a.key)))
+                    (OK, psio::to_pssz(&store.get(&a.table, &a.key).unwrap()))
                 }
                 "table_scan" => {
                     let a: args::table_scan = psio::from_pssz(&e.body).unwrap();
@@ -90,7 +90,7 @@ fn serve(store: &mut Store) -> Vec<Envelope> {
                 }
                 "table_apply" => {
                     let a: args::table_apply = psio::from_pssz(&e.body).unwrap();
-                    (OK, psio::to_pssz(&store.apply(&a.writes)))
+                    (OK, psio::to_pssz(&store.apply(&a.writes).unwrap()))
                 }
                 "subscribe" => {
                     let update = host::Update {
@@ -1551,7 +1551,7 @@ mod through_the_broker {
                 let (method, body) = match call.method.as_str() {
                     "table_get" => {
                         let a: args::table_get = psio::from_pssz(&call.body).unwrap();
-                        (OK, psio::to_pssz(&store.get(&a.table, &a.key)))
+                        (OK, psio::to_pssz(&store.get(&a.table, &a.key).unwrap()))
                     }
                     "table_scan" => {
                         let a: args::table_scan = psio::from_pssz(&call.body).unwrap();
@@ -1559,7 +1559,7 @@ mod through_the_broker {
                     }
                     "table_apply" => {
                         let a: args::table_apply = psio::from_pssz(&call.body).unwrap();
-                        (OK, psio::to_pssz(&store.apply(&a.writes)))
+                        (OK, psio::to_pssz(&store.apply(&a.writes).unwrap()))
                     }
                     "subscribe" => {
                         let update = host::Update {

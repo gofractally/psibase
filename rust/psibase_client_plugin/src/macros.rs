@@ -201,6 +201,17 @@ macro_rules! __export_rest {
         /// The contract this module is of: what its export `contract` says.
         pub const __CONTRACT: u32 = $contract;
 
+        /// What the export `contract` answers: the module's own number,
+        /// or the one THIS BUILD says in its place
+        /// (`PSIBASE_CLIENT_CONTRACT`, for the test of a client refusing
+        /// a module it does not know). Worked out as the module is built:
+        /// an override that is no number, or is 5 or 6, does not compile
+        /// (see `__said_contract`).
+        pub const __CONTRACT_SAID: u32 = $crate::__said_contract(
+            __CONTRACT,
+            ::core::option_env!("PSIBASE_CLIENT_CONTRACT"),
+        );
+
         /// The packed schema: the interfaces with their argument lists, and
         /// the tables' row types as `table.<Name>`.
         pub fn __schema() -> ::std::vec::Vec<u8> {
@@ -240,12 +251,7 @@ macro_rules! __export_rest {
         #[cfg(target_arch = "wasm32")]
         #[no_mangle]
         pub extern "C" fn contract() -> u32 {
-            // (A build may say another number, for the test of a client
-            // refusing a module it does not know: PSIBASE_CLIENT_CONTRACT.)
-            match ::core::option_env!("PSIBASE_CLIENT_CONTRACT") {
-                ::core::option::Option::Some(text) => text.parse().unwrap_or(__CONTRACT),
-                ::core::option::Option::None => __CONTRACT,
-            }
+            __CONTRACT_SAID
         }
 
         #[cfg(target_arch = "wasm32")]
