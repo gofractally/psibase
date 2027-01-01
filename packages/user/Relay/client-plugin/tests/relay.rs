@@ -151,8 +151,8 @@ struct Host {
 /// The record of a message whose body is `body`.
 fn message(seq: u64, to: &str, body: &[u8]) -> Record {
     Record {
-        fromChain: id(0xbb),
-        toChain: id(0xaa),
+        fromChain: id(0xbb).into(),
+        toChain: id(0xaa).into(),
         seq,
         fromService: "rly-echo".parse().unwrap(),
         toService: to.parse().unwrap(),
@@ -543,7 +543,7 @@ impl Host {
                     None => r#""proofs":{"found":[],"proven":[]}"#.to_string(),
                     Some((event, checkpoint)) => {
                         let key = hex(relay_core::NAME_KEY);
-                        let claim = RelayClaim::Events(EventsClaim { chain: other.claims_about, checkpoint: *checkpoint, rangeRoot: id(0x33), leaves: vec![relay_core::name_leaf(event)] });
+                        let claim = RelayClaim::Events(EventsClaim { chain: other.claims_about.into(), checkpoint: *checkpoint, rangeRoot: id(0x33).into(), leaves: vec![relay_core::name_leaf(event)] });
                         format!(
                             r#""proofs":{{"found":[{{"key":"{key}","value":"{}"}}],"proven":[{{"checkpoint":{checkpoint},"keys":["{key}"],"claim":"{}","proof":"{}"}}]}}"#,
                             hex(&psio::to_pssz(event)),
@@ -558,15 +558,15 @@ impl Host {
                 let found = other
                     .messages
                     .iter()
-                    .find(|(seq, _)| hex(&message_key(&id(0xaa), **seq)) == key)
+                    .find(|(seq, _)| hex(&message_key(&id(0xaa).into(), **seq)) == key)
                     .and_then(|(seq, (message, _, _))| {
                         other.by_block.get(seq).map(|by| (message, by))
                     });
                 fields.push(match found {
                     None => r#""blockProofs":{"found":[],"proven":[],"checkpoints":[],"checkpointsWaiting":[]}"#.to_string(),
                     Some((message, (block, is_final))) => {
-                        let events = RelayClaim::BlockEvents(EventsClaim { chain: other.claims_about, checkpoint: *block, rangeRoot: id(0x66), leaves: vec![id(0x44)] });
-                        let of_block = RelayClaim::Block(CheckpointClaim { chain: other.claims_about, fromConsensus: id(0x55), toConsensus: id(0x55), changes: 0, checkpoint: *block, rangeRoot: id(0x66) });
+                        let events = RelayClaim::BlockEvents(EventsClaim { chain: other.claims_about.into(), checkpoint: *block, rangeRoot: id(0x66).into(), leaves: vec![id(0x44).into()] });
+                        let of_block = RelayClaim::Block(CheckpointClaim { chain: other.claims_about.into(), fromConsensus: id(0x55).into(), toConsensus: id(0x55).into(), changes: 0, checkpoint: *block, rangeRoot: id(0x66).into() });
                         let checkpoints = match is_final {
                             true => format!(r#""checkpoints":[{{"number":{block},"claim":"{}","proof":"{}"}}],"checkpointsWaiting":[]"#, hex(&psio::to_pssz(&of_block)), hex(&psio::to_pssz(&RelayProof::Block(Default::default())))),
                             false => r#""checkpoints":[],"checkpointsWaiting":[{"why":"this node holds no proof yet that the block is irreversible"}]"#.to_string(),
@@ -587,14 +587,14 @@ impl Host {
                 let found = other
                     .messages
                     .iter()
-                    .find(|(seq, _)| hex(&message_key(&id(0xaa), **seq)) == key);
+                    .find(|(seq, _)| hex(&message_key(&id(0xaa).into(), **seq)) == key);
                 fields.push(match found {
                     None => r#""proofs":{"found":[],"proven":[],"waiting":[]}"#.to_string(),
                     Some((_, (message, checkpoint, false))) => {
                         format!(r#""proofs":{{"found":[{{"key":"{key}","value":"{}"}}],"proven":[],"waiting":[{{"key":"{key}","checkpoint":{checkpoint}}}]}}"#, hex(&psio::to_pssz(message)))
                     }
                     Some((_, (message, checkpoint, true))) => {
-                        let claim = RelayClaim::Events(EventsClaim { chain: other.claims_about, checkpoint: *checkpoint, rangeRoot: id(0x33), leaves: vec![id(0x44)] });
+                        let claim = RelayClaim::Events(EventsClaim { chain: other.claims_about.into(), checkpoint: *checkpoint, rangeRoot: id(0x33).into(), leaves: vec![id(0x44).into()] });
                         format!(
                             r#""proofs":{{"found":[{{"key":"{key}","value":"{}"}}],"proven":[{{"checkpoint":{checkpoint},"keys":["{key}"],"claim":"{}","proof":"{}"}}],"waiting":[]}}"#,
                             hex(&psio::to_pssz(message)),
@@ -607,12 +607,12 @@ impl Host {
             if query.contains("checkpoint(number: ") {
                 let asked = number(query, "checkpoint(number: ") as u32;
                 let claim = RelayClaim::Checkpoint(CheckpointClaim {
-                    chain: other.claims_about,
-                    fromConsensus: id(0x55),
-                    toConsensus: id(0x55),
+                    chain: other.claims_about.into(),
+                    fromConsensus: id(0x55).into(),
+                    toConsensus: id(0x55).into(),
                     changes: 0,
                     checkpoint: asked,
-                    rangeRoot: id(0x33),
+                    rangeRoot: id(0x33).into(),
                 });
                 fields.push(format!(
                     r#""checkpoint":{{"claim":"{}","proof":"{}"}}"#,
@@ -1684,16 +1684,16 @@ fn handed(record: &Record, from: [u8; 32]) -> relay_core::MessageProof {
     let events = EventsClaim {
         chain: record.fromChain,
         checkpoint: 101,
-        rangeRoot: id(0x66),
+        rangeRoot: id(0x66).into(),
         leaves: vec![leaf],
     };
     let of_block = CheckpointClaim {
         chain: record.fromChain,
-        fromConsensus: from,
-        toConsensus: from,
+        fromConsensus: from.into(),
+        toConsensus: from.into(),
         changes: 0,
         checkpoint: 101,
-        rangeRoot: id(0x66),
+        rangeRoot: id(0x66).into(),
     };
     relay_core::MessageProof {
         record: record.clone(),
@@ -1788,7 +1788,7 @@ fn prove_from_takes_the_proof_as_bytes_and_asks_nobody_outside() {
     );
     // For another chain than this one.
     let mut elsewhere = sent.clone();
-    elsewhere.toChain = id(0xcc);
+    elsewhere.toChain = id(0xcc).into();
     refused(
         &mut host,
         "bridge",
@@ -1798,7 +1798,7 @@ fn prove_from_takes_the_proof_as_bytes_and_asks_nobody_outside() {
     // Claims about another chain than the message's.
     let mut lying = good.clone();
     if let RelayClaim::Block(claim) = &mut lying.root.claim {
-        claim.chain = id(0xcc);
+        claim.chain = id(0xcc).into();
     }
     refused(
         &mut host,
@@ -1818,7 +1818,7 @@ fn prove_from_takes_the_proof_as_bytes_and_asks_nobody_outside() {
     // A root that is not the one its events are under.
     let mut mixed = good.clone();
     if let RelayClaim::Block(claim) = &mut mixed.root.claim {
-        claim.rangeRoot = id(0x67);
+        claim.rangeRoot = id(0x67).into();
     }
     refused(
         &mut host,
@@ -1882,11 +1882,11 @@ fn a_provider_that_lies_gets_nothing_handed_on() {
             ..honest.clone()
         },
         Record {
-            toChain: id(0xcc),
+            toChain: id(0xcc).into(),
             ..honest.clone()
         },
         Record {
-            fromChain: id(0xcc),
+            fromChain: id(0xcc).into(),
             ..honest.clone()
         },
     ] {
@@ -2125,8 +2125,8 @@ fn set_name_submits_relays_own_proof_of_the_name() {
 /// over: the chain `of`, its producers now `consensus`.
 fn descent_of(of: [u8; 32], consensus: [u8; 32]) -> ClaimProof {
     let claim = relay_core::DescentClaim {
-        chain: of,
-        consensus,
+        chain: of.into(),
+        consensus: consensus.into(),
         changes: 4,
         anyOneProducer: false,
         verifiers: Vec::new(),
@@ -2147,18 +2147,18 @@ fn name_handed(of: [u8; 32], from: [u8; 32], serial: u32, name: &str) -> relay_c
         profile: relay_core::content_id(name.as_bytes()),
     };
     let events = EventsClaim {
-        chain: of,
+        chain: of.into(),
         checkpoint: 208,
-        rangeRoot: id(0x67),
+        rangeRoot: id(0x67).into(),
         leaves: vec![relay_core::name_leaf(&event)],
     };
     let of_root = CheckpointClaim {
-        chain: of,
-        fromConsensus: from,
-        toConsensus: from,
+        chain: of.into(),
+        fromConsensus: from.into(),
+        toConsensus: from.into(),
         changes: 0,
         checkpoint: 208,
-        rangeRoot: id(0x67),
+        rangeRoot: id(0x67).into(),
     };
     relay_core::NameProof {
         event,
@@ -2188,7 +2188,7 @@ fn a_chain_is_registered_and_named_from_bytes_in_the_callers_transaction() {
     // A chain this chain has no channel of, with producers it has not seen.
     let (of, consensus) = (id(0xcc), id(0x71));
     let claim = descent_of(of, consensus);
-    let new = hex(&relay_core::channel_id(&of, &consensus));
+    let new = hex(&relay_core::channel_id(&of.into(), &consensus.into())[..]);
     let registered = host
         .register_from("bridge", &psio::to_pssz(&claim))
         .unwrap();
@@ -2294,7 +2294,7 @@ fn a_chain_is_registered_and_named_from_bytes_in_the_callers_transaction() {
     // A CHANNEL HELD ALREADY: nothing is added, and it is said. (The
     // other chain's channel here holds the producers 0x55.)
     let (attached, added) = (host.attached.len(), host.added.len());
-    let on = hex(&relay_core::channel_id(&id(0xbb), &id(0x55)));
+    let on = hex(&relay_core::channel_id(&id(0xbb).into(), &id(0x55).into())[..]);
     host.listens
         .insert(("bridge".to_string(), there()), (on.clone(), 3));
     let held = host
@@ -2808,7 +2808,7 @@ fn another_app_asks_for_a_connection_and_relays_own_page_makes_it() {
     let outside = host.asked.len();
     let linked: Linked =
         psio::from_pssz(&host.own("connect", with(Some(&name), ROOT)).unwrap()).unwrap();
-    let new = relay_core::channel_id(&of, &consensus);
+    let new = relay_core::channel_id(&of.into(), &consensus.into());
     assert_eq!(
         linked,
         Linked {
@@ -2880,7 +2880,7 @@ fn another_app_asks_for_a_connection_and_relays_own_page_makes_it() {
     // A CHANNEL HERE ALREADY, holding that name: nothing to submit, so
     // nothing is signed. (The played chain's own channel of the other chain.)
     let theirs = descent_of(id(0xbb), id(0x55));
-    let on = hex(&relay_core::channel_id(&id(0xbb), &id(0x55)));
+    let on = hex(&relay_core::channel_id(&id(0xbb).into(), &id(0x55).into())[..]);
     host.listens
         .insert(("bridge".to_string(), there()), (on.clone(), 3));
     host.names

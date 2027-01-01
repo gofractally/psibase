@@ -73,7 +73,7 @@ fn plain_tree(previous: &Checksum256, leaves: &[Checksum256], a: u32, b: u32) ->
     }
     let (k, level) = split(a, b);
     let mut pre = vec![0x01];
-    pre.extend_from_slice(previous);
+    pre.extend_from_slice(&previous[..]);
     put32(&mut pre, level);
     put32(&mut pre, a >> level);
     pre.extend_from_slice(&plain_tree(previous, leaves, a, a + k));
@@ -232,7 +232,7 @@ fn make_case(name: &str, count: u32, place: u32, sections: bool, shape: Header) 
         term: 7,
         commitNum: block_num - 2,
         consensusState: hash_of("consensus"),
-        trxHash: [0; 32],
+        trxHash: [0; 32].into(),
         eventMerkleRoot: hash_of("events"),
         newConsensus: has_consensus.then(|| consensus_of(shape)),
         // (never in the hashed bytes; the members after it are, so that
@@ -264,8 +264,8 @@ fn make_case(name: &str, count: u32, place: u32, sections: bool, shape: Header) 
         let subjective = subjective_of(i);
         let list = counted_list(&subjective);
         let mut pre = vec![0x00];
-        pre.extend_from_slice(&sha256(&trx));
-        pre.extend_from_slice(&sha256(&list));
+        pre.extend_from_slice(&sha256(&trx)[..]);
+        pre.extend_from_slice(&sha256(&list)[..]);
         leaves.push(sha256(&pre));
         if i == place {
             at_place = Some((sha256(&trx), subjective, list, sha256(&pre)));
@@ -440,7 +440,7 @@ fn packed_by_hand(proof: &InclusionProof) -> Vec<u8> {
     put32(&mut out, proof.leaves);
     put32(&mut out, RECORD_FIXED);
     put32(&mut out, RECORD_FIXED + list.len() as u32);
-    out.extend_from_slice(&proof.proofHash);
+    out.extend_from_slice(&proof.proofHash[..]);
     put32(
         &mut out,
         RECORD_FIXED + (list.len() + proof.siblings.len()) as u32,
@@ -606,7 +606,7 @@ fn a_proof_whose_header_holds_a_longer_claim() -> (InclusionProof, Checksum256) 
     // 40, and a second place stands after the first.
     let claim_in = |code: Checksum256, fixed: u32, places: &[u32], raw: &[u8]| {
         let mut claim = fixed.to_le_bytes().to_vec();
-        claim.extend_from_slice(&code);
+        claim.extend_from_slice(&code[..]);
         for place in places {
             claim.extend_from_slice(&place.to_le_bytes());
         }
@@ -805,10 +805,10 @@ fn vectors_text() -> String {
         writeln!(
             out,
             "   \"transactionId\": {},",
-            text(&hex(&c.transaction_id))
+            text(&hex(&c.transaction_id[..]))
         )
         .unwrap();
-        writeln!(out, "   \"blockId\": {},", text(&hex(&c.block_id))).unwrap();
+        writeln!(out, "   \"blockId\": {},", text(&hex(&c.block_id[..]))).unwrap();
         writeln!(
             out,
             "   \"packed\": {},",
@@ -825,19 +825,19 @@ fn vectors_text() -> String {
             text(&hex(&c.expected.siblings))
         )
         .unwrap();
-        writeln!(out, "   \"proofHash\": {},", text(&hex(&c.proof_hash))).unwrap();
+        writeln!(out, "   \"proofHash\": {},", text(&hex(&c.proof_hash[..]))).unwrap();
         writeln!(out, "   \"header\": {},", text(&hex(&c.header_bytes))).unwrap();
         writeln!(
             out,
             "   \"headerPrevious\": {},",
-            text(&hex(&c.header.previous))
+            text(&hex(&c.header.previous[..]))
         )
         .unwrap();
         writeln!(out, "   \"headerBlockNum\": {},", c.header.blockNum).unwrap();
         writeln!(
             out,
             "   \"headerTrxHash\": {},",
-            text(&hex(&c.header.trxHash))
+            text(&hex(&c.header.trxHash[..]))
         )
         .unwrap();
         writeln!(
@@ -849,10 +849,10 @@ fn vectors_text() -> String {
         writeln!(
             out,
             "   \"subjectiveHash\": {},",
-            text(&hex(&sha256(&c.subjective_list)))
+            text(&hex(&sha256(&c.subjective_list)[..]))
         )
         .unwrap();
-        writeln!(out, "   \"leaf\": {},", text(&hex(&c.leaf))).unwrap();
+        writeln!(out, "   \"leaf\": {},", text(&hex(&c.leaf[..]))).unwrap();
         let steps: Vec<String> = c
             .steps
             .iter()
@@ -880,8 +880,8 @@ fn vectors_text() -> String {
             out,
             "  {{\"name\": {},\n   \"transactionId\": {},\n   \"blockId\": {},\n   \"packed\": {}}}{}",
             text(r.name),
-            text(&hex(&r.transaction_id)),
-            text(&hex(&r.block_id)),
+            text(&hex(&r.transaction_id[..])),
+            text(&hex(&r.block_id[..])),
             text(&hex(&r.packed)),
             if i + 1 < refused.len() { "," } else { "" }
         )
@@ -924,7 +924,7 @@ fn every_case_is_the_record_packed_by_hand() {
         );
         let mut id = sha256(&c.header_bytes);
         id[..4].copy_from_slice(&c.header.blockNum.to_be_bytes());
-        assert_eq!(hex(&c.block_id), hex(&id), "{}", c.name);
+        assert_eq!(hex(&c.block_id[..]), hex(&id[..]), "{}", c.name);
         assert_eq!(
             c.expected.siblings.len(),
             c.steps.iter().map(|s| s.other.len()).sum::<usize>()
@@ -975,7 +975,7 @@ fn a_record_of_the_file_names_only_code_it_lists() {
                 record.listed(&hash).is_some(),
                 "{}: {} is listed by no entry",
                 c.name,
-                hex(&hash)
+                hex(&hash[..])
             );
         }
     }

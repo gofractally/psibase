@@ -167,7 +167,7 @@ fn run() -> i32 {
                 &serde_json::json!({
                     "block": t.block,
                     "index": t.index,
-                    "id": psinode_replay::hex(&t.id),
+                    "id": psinode_replay::hex(&t.id[..]),
                     "trace": psinode_replay::traces::to_json(&t.trace),
                 })
                 .to_string(),

@@ -436,7 +436,7 @@ fn cpp_reads_a_block_the_rust_added_to_a_cpp_database() {
         let head = status_of(&expected[&(DbId::Native as u32)]).head.unwrap();
         let mut id = [0xabu8; 32];
         id[..4].copy_from_slice(&(head.header.blockNum + 1).to_be_bytes());
-        let revision = session.write_revision(&id).unwrap();
+        let revision = session.write_revision(&id.into()).unwrap();
         shared.set_head(&writer, revision).unwrap();
     }
     let mut total = 0;

@@ -105,7 +105,7 @@ fn code_of(chain: &Chain, account: AccountNumber) -> Option<[u8; 32]> {
         .kv_get::<CodeRow, _>(CodeRow::DB, &psibase::code_key(account))
         .unwrap()
         .filter(|row| row.codeHash != [0u8; 32])
-        .map(|row| row.codeHash)
+        .map(|row| row.codeHash.into())
 }
 
 /// One transaction of these actions. The error it failed with, if it did.
@@ -194,7 +194,7 @@ fn code_files() -> Vec<CodeFile> {
 }
 
 fn auth(who: AccountNumber, account: AccountNumber, code: &[u8]) -> Action {
-    setcode::Wrapper::pack_from(who).authCode(account, code_hash(code), 0, 0)
+    setcode::Wrapper::pack_from(who).authCode(account, code_hash(code).into(), 0, 0)
 }
 
 fn deploy(who: AccountNumber, folder: &str, site: bool) -> Action {
@@ -209,7 +209,7 @@ fn publish(chain: &Chain, who: AccountNumber, folder: &str) -> Vec<Action> {
         .expect("the folder is in the account's files")
         .cid;
     vec![
-        setcode::Wrapper::pack_from(who).setEntry(who, psibase::SITE_KIND, id.digest),
+        setcode::Wrapper::pack_from(who).setEntry(who, psibase::SITE_KIND, id.digest.into()),
         Wrapper::pack_from(who).followEntry(who),
     ]
 }
@@ -582,38 +582,49 @@ fn only_the_account_or_the_primary_of_a_sub_account_consents_to_its_code(
     // bob consents for alice, and for alice's sub-account: refused.
     let fault = refused(setcode::Wrapper::push_from(&chain, bob).authCode(
         alice,
-        code_hash(&service1),
+        code_hash(&service1).into(),
         0,
         0,
     ));
     assert!(fault.contains(not_yours), "{fault}");
-    let fault =
-        refused(setcode::Wrapper::push_from(&chain, bob).authCode(query, code_hash(&query1), 0, 0));
+    let fault = refused(setcode::Wrapper::push_from(&chain, bob).authCode(
+        query,
+        code_hash(&query1).into(),
+        0,
+        0,
+    ));
     assert!(fault.contains(not_yours), "{fault}");
     // alice consents for bob's sub-account, and for bob: refused.
     let fault = refused(setcode::Wrapper::push_from(&chain, alice).authCode(
         bob.with_subaccount(Subaccount(1)),
-        code_hash(&query1),
+        code_hash(&query1).into(),
         0,
         0,
     ));
     assert!(fault.contains(not_yours), "{fault}");
-    let fault =
-        refused(setcode::Wrapper::push_from(&chain, alice).authCode(bob, code_hash(&query1), 0, 0));
+    let fault = refused(setcode::Wrapper::push_from(&chain, alice).authCode(
+        bob,
+        code_hash(&query1).into(),
+        0,
+        0,
+    ));
     assert!(fault.contains(not_yours), "{fault}");
     // A sub-account does not consent for its primary.
     let fault = refused(setcode::Wrapper::push_from(&chain, query).authCode(
         alice,
-        code_hash(&service1),
+        code_hash(&service1).into(),
         0,
         0,
     ));
     assert!(fault.contains(not_yours), "{fault}");
     // No code is no code to consent to.
-    assert!(
-        refused(setcode::Wrapper::push_from(&chain, alice).authCode(alice, [0u8; 32], 0, 0))
-            .contains("names the hash")
-    );
+    assert!(refused(setcode::Wrapper::push_from(&chain, alice).authCode(
+        alice,
+        [0u8; 32].into(),
+        0,
+        0
+    ))
+    .contains("names the hash"));
 
     // bob's own consent does not let alice's folder be deployed onto alice by bob's transaction either:
     // deploy works on the SENDER's files and accounts.
@@ -748,8 +759,12 @@ fn code_that_did_not_change_is_skipped_a_release_of_pages_sets_no_code_and_an_ea
         "<p>pages 2</p>",
         "pages and code change together or not at all"
     );
-    let trace =
-        setcode::Wrapper::push_from(&chain, alice).authCode(alice, code_hash(&service3), 0, 0);
+    let trace = setcode::Wrapper::push_from(&chain, alice).authCode(
+        alice,
+        code_hash(&service3).into(),
+        0,
+        0,
+    );
     assert!(trace.trace.error_text().is_none());
     released(
         &chain,
@@ -902,7 +917,7 @@ fn a_code_file_a_transaction_cannot_read_is_refused_in_words_and_what_deploy_is_
     Wrapper::push_from(&chain, alice)
         .putChunks(
             vec![ChunkIn {
-                hash: core::sha256(&service1),
+                hash: core::sha256(&service1).into(),
                 data: service1.clone(),
             }],
             core::OBJECTIVE,
@@ -1396,7 +1411,7 @@ fn a_change_of_an_accounts_code_entry_is_proven_under_the_account_and_its_kind(
 
     // THE FIRST ENTRY: one event, under the account and the kind
     setcode::Wrapper::push_from(&chain, alice)
-        .setEntry(alice, site, h1)
+        .setEntry(alice, site, h1.into())
         .get()?;
     chain.finish_block();
     assert_eq!(values(alice, site), vec![value(alice, site, h1)]);
@@ -1408,10 +1423,10 @@ fn a_change_of_an_accounts_code_entry_is_proven_under_the_account_and_its_kind(
     // NONE FOR A WRITE THAT CHANGES NOTHING: the same hash again, and the
     // removal of an entry the account does not have
     setcode::Wrapper::push_from(&chain, alice)
-        .setEntry(alice, site, h1)
+        .setEntry(alice, site, h1.into())
         .get()?;
     setcode::Wrapper::push_from(&chain, alice)
-        .setEntry(alice, 9, zero)
+        .setEntry(alice, 9, zero.into())
         .get()?;
     chain.finish_block();
     assert_eq!(values(alice, site), vec![value(alice, site, h1)]);
@@ -1420,14 +1435,14 @@ fn a_change_of_an_accounts_code_entry_is_proven_under_the_account_and_its_kind(
     // ONE FOR EACH CHANGE: the entry changed, an entry of another kind
     // (under that kind's key), the entry removed
     setcode::Wrapper::push_from(&chain, alice)
-        .setEntry(alice, site, h2)
+        .setEntry(alice, site, h2.into())
         .get()?;
     setcode::Wrapper::push_from(&chain, alice)
-        .setEntry(alice, 7, h1)
+        .setEntry(alice, 7, h1.into())
         .get()?;
     chain.finish_block();
     setcode::Wrapper::push_from(&chain, alice)
-        .setEntry(alice, site, zero)
+        .setEntry(alice, site, zero.into())
         .get()?;
     chain.finish_block();
     assert_eq!(
@@ -1448,8 +1463,8 @@ fn a_change_of_an_accounts_code_entry_is_proven_under_the_account_and_its_kind(
     sent(
         &chain,
         vec![
-            setcode::Wrapper::pack_from(bob).authEntry(bob, site, h1),
-            setcode::Wrapper::pack_from(alice).setEntry(bob, site, h1),
+            setcode::Wrapper::pack_from(bob).authEntry(bob, site, h1.into()),
+            setcode::Wrapper::pack_from(alice).setEntry(bob, site, h1.into()),
         ],
     );
     assert_eq!(values(bob, site), vec![value(bob, site, h1)]);
@@ -1463,7 +1478,7 @@ fn a_change_of_an_accounts_code_entry_is_proven_under_the_account_and_its_kind(
     // NO ACCOUNT IS LEFT OUT
     for service in [account!("merkle"), account!("events")] {
         setcode::Wrapper::push_from(&chain, service)
-            .setEntry(service, site, h2)
+            .setEntry(service, site, h2.into())
             .get()?;
         chain.finish_block();
         assert_eq!(
@@ -1575,7 +1590,7 @@ fn auth_as(
     vm_type: u8,
     vm_version: u8,
 ) -> Action {
-    setcode::Wrapper::pack_from(who).authCode(account, code_hash(code), vm_type, vm_version)
+    setcode::Wrapper::pack_from(who).authCode(account, code_hash(code).into(), vm_type, vm_version)
 }
 
 fn set_code(

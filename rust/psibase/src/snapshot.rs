@@ -63,7 +63,7 @@ impl StateSignatureInfo {
         let hash: Checksum256 = sha256(&psio::to_pssz(state));
         let mut data = [0u8; 36];
         data[..4].copy_from_slice(&[0x00, 0xce, 0xa8, b'C']);
-        data[4..].copy_from_slice(&hash);
+        data[4..].copy_from_slice(&hash[..]);
         StateSignatureInfo { data }
     }
 }
@@ -88,8 +88,8 @@ mod tests {
     #[test]
     fn footer_keys() {
         let state = StateChecksum {
-            serviceRoot: [1; 32],
-            nativeRoot: [2; 32],
+            serviceRoot: [1; 32].into(),
+            nativeRoot: [2; 32].into(),
             eventsRoots: None,
             headDelta: None,
         };
@@ -106,7 +106,7 @@ mod tests {
         packed.extend_from_slice(&[1; 32]);
         packed.extend_from_slice(&[2; 32]);
         assert_eq!(psio::to_pssz(&state), packed);
-        assert_eq!(&info.data[4..], &sha256(&packed));
+        assert_eq!(&info.data[4..], &sha256(&packed)[..]);
     }
 
     /// The checksum with the `events` databases (the owner, 2026-12-09:
@@ -122,19 +122,28 @@ mod tests {
         old.extend_from_slice(&[1; 32]);
         old.extend_from_slice(&[2; 32]);
         // No row: no member, the old bytes
-        let none = StateChecksum::with_events([1; 32], [2; 32], [empty; 3], [0, 0, 0]);
-        assert_eq!(none, StateChecksum::without_events([1; 32], [2; 32]));
+        let none =
+            StateChecksum::with_events([1; 32].into(), [2; 32].into(), [empty; 3], [0, 0, 0]);
+        assert_eq!(
+            none,
+            StateChecksum::without_events([1; 32].into(), [2; 32].into())
+        );
         assert_eq!(none.eventsRoots, None);
         assert_eq!(psio::to_pssz(&none), old);
         assert!(none.is_canonical());
         assert_eq!(psio::from_pssz::<StateChecksum>(&old).unwrap(), none);
         // A row in one database: all three roots, the empty ones too
-        let some = StateChecksum::with_events([1; 32], [2; 32], [empty, [7; 32], empty], [0, 5, 0]);
+        let some = StateChecksum::with_events(
+            [1; 32].into(),
+            [2; 32].into(),
+            [empty, [7; 32].into(), empty],
+            [0, 5, 0],
+        );
         assert_eq!(
             some.eventsRoots,
             Some(EventsRoots {
                 events1: empty,
-                events2: [7; 32],
+                events2: [7; 32].into(),
                 events3: empty
             })
         );
@@ -146,9 +155,9 @@ mod tests {
         packed.extend_from_slice(&[1; 32]);
         packed.extend_from_slice(&[2; 32]);
         packed.push(65);
-        packed.extend_from_slice(&empty);
+        packed.extend_from_slice(&empty[..]);
         packed.extend_from_slice(&[7; 32]);
-        packed.extend_from_slice(&empty);
+        packed.extend_from_slice(&empty[..]);
         assert_eq!(packed.len(), 162);
         assert_eq!(psio::to_pssz(&some), packed);
         assert_eq!(psio::from_pssz::<StateChecksum>(&packed).unwrap(), some);
@@ -178,10 +187,10 @@ mod tests {
         use crate::{KvMerkle, StateDeltaRef};
         let empty = KvMerkle::new().root();
         let named = StateDeltaRef {
-            id: [3; 32],
+            id: [3; 32].into(),
             size: 0x0102_0304,
         };
-        let without = StateChecksum::without_events([1; 32], [2; 32]);
+        let without = StateChecksum::without_events([1; 32].into(), [2; 32].into());
         let with = without.clone().with_head_delta(Some(named));
         assert!(with.is_canonical());
         // 107 bytes: the size of the fixed part (66: the two roots and
@@ -199,15 +208,20 @@ mod tests {
         assert_eq!(psio::from_pssz::<StateChecksum>(&packed).unwrap(), with);
         // With rows in an events database: 203 bytes, the three roots
         // before the id and the size
-        let both = StateChecksum::with_events([1; 32], [2; 32], [empty, [7; 32], empty], [0, 5, 0])
-            .with_head_delta(Some(named));
+        let both = StateChecksum::with_events(
+            [1; 32].into(),
+            [2; 32].into(),
+            [empty, [7; 32].into(), empty],
+            [0, 5, 0],
+        )
+        .with_head_delta(Some(named));
         let mut packed = vec![66u8];
         packed.extend_from_slice(&[1; 32]);
         packed.extend_from_slice(&[2; 32]);
         packed.extend_from_slice(&[66, 162]);
-        packed.extend_from_slice(&empty);
+        packed.extend_from_slice(&empty[..]);
         packed.extend_from_slice(&[7; 32]);
-        packed.extend_from_slice(&empty);
+        packed.extend_from_slice(&empty[..]);
         packed.extend_from_slice(&[3; 32]);
         packed.extend_from_slice(&0x0102_0304u64.to_le_bytes());
         assert_eq!(packed.len(), 203);

@@ -498,7 +498,7 @@ pub fn the_entry(account: &str, hash: [u8; 32]) -> Vec<Action> {
             .setEntry(
                 AccountNumber::from_exact(account).unwrap(),
                 psibase::SITE_KIND,
-                hash,
+                hash.into(),
             )
             .rawData
             .to_vec(),

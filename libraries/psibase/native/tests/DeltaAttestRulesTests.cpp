@@ -490,7 +490,7 @@ TEST_CASE("delta attest rules: the commits a leader's block takes", "[delta-atte
    for (auto name : {"a", "b", "c", "d"})
       all.push_back(AccountNumber{name});
    attest::Producers producers{.current = all};
-   const Checksum256 set{7};
+   const Checksum256 set{{7}};
    auto commit = [&](std::string_view who, BlockNum through)
    { return attest::makeCommit(AccountNumber{who}, through, set, {}); };
 
@@ -523,7 +523,7 @@ TEST_CASE("delta attest rules: the commits a leader's block takes", "[delta-atte
       CHECK(attest::takeCommits(rows, 20, producers, {commit("d", 16)}).size() == 1);
       // of the sets known, the newest the commits let a block reveal
       const std::vector<DeltaSetRef> known{DeltaSetRef{.through = 8, .id = set}, sixteen,
-                                           DeltaSetRef{.through = 16, .id = Checksum256{9}},
+                                           DeltaSetRef{.through = 16, .id = Checksum256{{9}}},
                                            DeltaSetRef{.through = 24, .id = set}};
       auto best = attest::newestRevealable(rows, producers, known);
       REQUIRE(best.has_value());

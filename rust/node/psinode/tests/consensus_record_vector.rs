@@ -33,7 +33,7 @@ fn account(name: &str) -> AccountNumber {
 
 /// 32 bytes: `first`, `first + 1`, ...
 fn id(first: u8) -> Checksum256 {
-    std::array::from_fn(|i| first.wrapping_add(i as u8))
+    Checksum256(std::array::from_fn(|i| first.wrapping_add(i as u8)))
 }
 
 /// A signature of `len` bytes: `first`, `first + 3`, ...
@@ -75,7 +75,7 @@ fn records() -> Vec<ConsensusRecord> {
             producer: account("bob"),
             term: 0x01020304,
             voted_for: AccountNumber::default(),
-            best_confirm: (0, 0, [0; 32]),
+            best_confirm: (0, 0, [0; 32].into()),
             best_prepared: (9, 0x0a0b0c0d, id(0x50)),
             prepares: vec![],
             next_prepares: Some(vec![ProducerConfirm {
@@ -89,8 +89,8 @@ fn records() -> Vec<ConsensusRecord> {
             producer: account("carol"),
             term: 3,
             voted_for: account("carol"),
-            best_confirm: (0, 0, [0; 32]),
-            best_prepared: (0, 0, [0; 32]),
+            best_confirm: (0, 0, [0; 32].into()),
+            best_prepared: (0, 0, [0; 32].into()),
             prepares: vec![],
             next_prepares: Some(vec![]),
         },
@@ -111,7 +111,7 @@ fn written() -> Vec<u8> {
 }
 
 fn block(order: &(u32, u32, Checksum256)) -> Value {
-    json!({"term": order.0, "blockNum": order.1, "id": hex(&order.2)})
+    json!({"term": order.0, "blockNum": order.1, "id": hex(&order.2[..])})
 }
 
 fn confirms(list: &[ProducerConfirm]) -> Value {
@@ -145,14 +145,14 @@ fn listed(file: &[u8], image: &consensus_record::Image) -> Value {
     json!({
         "file": "consensus-record.bin",
         "size": file.len(),
-        "sha256": hex(&psibase::sha256(file)),
+        "sha256": hex(&psibase::sha256(file)[..]),
         "headerSize": HEADER_SIZE,
         "slotSize": SLOT_SIZE,
         "slotCount": SLOT_COUNT,
         "slot": slot,
         "sequence": image.sequence,
         "payload": hex(&file[start + SLOT_HEADER..start + SLOT_HEADER + size]),
-        "chain": hex(&image.chain),
+        "chain": hex(&image.chain[..]),
         "records": records,
     })
 }
@@ -214,7 +214,10 @@ fn the_shared_record_file_reads_as_listed() {
     let copy = dir.path().join(FILE_NAME);
     std::fs::write(&copy, &stored).unwrap();
     let store = ConsensusRecordStore::peek(&copy).unwrap();
-    assert_eq!(hex(store.chain_id()), expected["chain"].as_str().unwrap());
+    assert_eq!(
+        hex(&store.chain_id()[..]),
+        expected["chain"].as_str().unwrap()
+    );
     assert_eq!(store.records(), image.records.as_slice());
     assert_eq!(store.records(), records().as_slice());
     assert_eq!(*store.chain_id(), chain());

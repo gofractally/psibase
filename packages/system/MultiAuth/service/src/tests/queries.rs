@@ -367,7 +367,7 @@ fn a_member_keys_checker_is_answered_as_the_32_bytes_stored_with_it(
         members,
         json!([
             {"account": "alice", "checker": null, "key": null, "level": "approve", "label": ""},
-            {"account": null, "checker": hash, "key": key, "level": "approve", "label": "safe"},
+            {"account": null, "checker": hash.to_vec(), "key": key, "level": "approve", "label": "safe"},
         ])
     );
     // 32 numbers that are bytes, and not the number of the checker's

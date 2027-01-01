@@ -350,7 +350,7 @@ mod tests {
             panic!("the vector has two claims")
         };
         let claims = transaction_claims(
-            Some(handed(&key.verifier, &key.rawData)),
+            Some(handed(&key.verifier[..], &key.rawData)),
             &[],
             &[(evidence.clone(), vec![1, 2, 3])],
         )

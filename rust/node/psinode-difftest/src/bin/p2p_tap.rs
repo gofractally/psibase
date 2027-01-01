@@ -89,7 +89,7 @@ fn main() -> Result<()> {
     // A node with no chain: block number 1, zero id.
     let hello = Message::Hello(HelloRequest {
         xid: ExtendedBlockId {
-            _id: [0u8; 32],
+            _id: [0u8; 32].into(),
             _num: 1,
         },
         committed: true,

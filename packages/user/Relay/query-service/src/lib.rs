@@ -228,15 +228,15 @@ fn seen(channel: Channel) -> ChannelSeen {
         channels()
             .into_iter()
             .filter(|other| other.channel != channel.channel && other.name == channel.name)
-            .map(|other| hex(&other.channel))
+            .map(|other| hex(&other.channel[..]))
             .collect()
     } else {
         Vec::new()
     };
     ChannelSeen {
-        channel: hex(&channel.channel),
-        chain: hex(&channel.chain),
-        start: hex(&channel.start),
+        channel: hex(&channel.channel[..]),
+        chain: hex(&channel.chain[..]),
+        start: hex(&channel.start[..]),
         name: named.then(|| channel.name.clone()),
         profile: ipfs_core::Cid::from_bytes(&channel.profile).map(|id| id.to_string()),
         profile_held: shown.is_some(),
@@ -246,7 +246,7 @@ fn seen(channel: Channel) -> ChannelSeen {
         name_time: named.then(|| channel.nameTime.to_string()),
         name_serial: channel.nameSerial,
         same_name,
-        consensus: hex(&channel.consensus),
+        consensus: hex(&channel.consensus[..]),
         changes: channel.changes,
         endorsed: channel.endorsed,
         any_one_producer: channel.anyOneProducer,
@@ -262,7 +262,7 @@ pub fn channels() -> Vec<Channel> {
 pub fn channels_of(chain: &ChainId) -> Vec<Channel> {
     chains_table()
         .get_index_by_chain()
-        .range((*chain, [0u8; 32])..=(*chain, [0xffu8; 32]))
+        .range((*chain, [0u8; 32].into())..=(*chain, [0xffu8; 32].into()))
         .collect()
 }
 
@@ -604,7 +604,7 @@ pub fn connected(channel: &relay_core::ChannelId) -> async_graphql::Result<Conne
     // the 32 bytes. Text never equals it. (The service test
     // `a_chain_is_registered_and_named_in_one_transaction` reads a
     // registration back through this and fails if the form changes.)
-    let named = format!("channel = x'{}'", hex(channel));
+    let named = format!("channel = x'{}'", hex(&channel[..]));
     let registered = EventQuery::<RegisteredEvent>::new("history.relay.chainRegistered")
         .condition(named.clone())
         .first(Some(1))
@@ -650,7 +650,7 @@ pub fn latest_checkpoint(channel: &Channel) -> Option<CheckpointSeen> {
         .range((channel.channel, 0)..=(channel.channel, u32::MAX))
         .last()
         .map(|row| CheckpointSeen {
-            channel: hex(&row.channel),
+            channel: hex(&row.channel[..]),
             number: row.checkpoint,
             time: (row.drop - relay::CHECKPOINT_LIFE).to_string(),
         })
@@ -695,7 +695,7 @@ mod service {
     impl Query {
         /// This chain's id (hex): the id of its first block.
         async fn chain_id(&self) -> String {
-            hex(&own_chain())
+            hex(&own_chain()[..])
         }
 
         /// Message `seq` from THIS chain to `toChain`, with its whole
@@ -835,8 +835,8 @@ mod service {
         ) -> async_graphql::Result<KnownSet> {
             let row = picked(&chain, &channel)?;
             Ok(KnownSet {
-                channel: hex(&row.channel),
-                consensus: hex(&row.consensus),
+                channel: hex(&row.channel[..]),
+                consensus: hex(&row.consensus[..]),
                 changes: row.changes,
             })
         }
@@ -942,10 +942,10 @@ mod service {
                         return Ok(out);
                     }
                     out.push(VoidedSeen {
-                        channel: hex(&row.channel),
+                        channel: hex(&row.channel[..]),
                         seq: row.seq.to_string(),
                         from_service: row.fromService,
-                        body_hash: hex(&row.bodyHash),
+                        body_hash: hex(&row.bodyHash[..]),
                     });
                 }
             }
@@ -964,7 +964,7 @@ mod service {
             Ok(ListenTable::with_service(relay::SERVICE)
                 .get_index_pk()
                 .get(&(service, chain))
-                .map(|row| hex(&row.channel)))
+                .map(|row| hex(&row.channel[..])))
         }
 
         /// This chain's block time and relay's fixed times.
@@ -991,7 +991,7 @@ mod service {
             Ok(channels_of(&chain_of(&chain)?)
                 .into_iter()
                 .find(|row| row.endorsed)
-                .map(|row| hex(&row.channel)))
+                .map(|row| hex(&row.channel[..])))
         }
 
         /// How many messages this chain has sent to that chain (decimal

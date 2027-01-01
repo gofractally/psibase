@@ -43,6 +43,7 @@ MAKERS = [
                           'stored-code.json', 'code-window.json', 'checkers.json']),
     ('p256_checker_vectors.py', ['p256-checkers.json']),
     ('sub_account_vectors.py', ['sub-accounts.json']),
+    ('checksum256_text_vectors.py', ['checksum256-text.json']),
 ]
 
 SECONDS = 100

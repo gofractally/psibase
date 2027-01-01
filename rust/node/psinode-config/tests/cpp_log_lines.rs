@@ -146,7 +146,7 @@ fn rebuild(probe: &[u8]) -> Record {
                 let millis: i64 = s[20..23].parse().unwrap();
                 Value::Time(TimeStamp(seconds.0 + millis * 1000))
             }
-            Kind::Hash => Value::Hash(unhex32(text)),
+            Kind::Hash => Value::Hash(unhex32(text).into()),
             Kind::Account => Value::Account(AccountNumber::from_exact(s).unwrap()),
             Kind::Int => Value::Int(s.parse().unwrap()),
             Kind::Unsigned => Value::Unsigned(s.parse().unwrap()),

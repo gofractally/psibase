@@ -29,20 +29,30 @@ and `packages/user/Chat/ui/src/identity.ts`.
   the network's chain id is another one than the last time; what the apps saved stays (it
   is filed by chain id and is read on no other chain). `eraseHostKept()` removes what the
   apps saved, of every account and chain, only at the person's own word ("Erase what this
-  browser kept"). Logging one app out removes nothing (the next point says when it must).
+  browser kept"). Logging one app out removes nothing (the point on it, below, says what
+  that leaves).
 - `clientPlugin()` in common-lib: calls, events, state, sessions, `onPresent`.
 - **Logging one app out does not clear what its plugin keeps on this device** (the user's
   kept choices survive signing back in). Some of what is kept are grants another app relies
-  on: tokens' standing permissions, profiles' Permission table. That is safe only because
-  a grant is honoured only while the user is signed in to the app that keeps it. For a
-  TRANSACTION under a kept grant that is enforced where it is signed (the check, STANDING:
+  on: tokens' standing permissions and its read grant, profiles' Permission table. A grant
+  is a row of the plugin that keeps it, filed by chain id and account, and a host opens the
+  rows of the one account its plugins are told: it is never another account's rows. For a
+  TRANSACTION under a kept grant, the grant is honoured only while the user is signed in to
+  the app that keeps it, and that is enforced where it is signed (the check, STANDING:
   the granting app must be entered as the same user; the grant itself is the owning
-  plugin's row and its word (`under`); the host keeps no record of it), with tests. For a READ under a kept grant (profiles' Permission) it is not
-  yet enforced by the host: a plugin no page opened is not loaded in the browser host, so
-  nothing can exercise one; it MUST be enforced (a check of the granting app's session
-  before any cross-app delivery, with a test) in the same change that builds loading such a
-  plugin. If that check is ever not possible, the one-app logout must remove that app's
-  rows, of every user and network, instead.
+  plugin's row and its word (`under`); the host keeps no record of it), with tests. For a
+  READ under a kept grant (tokens' read grant, profiles' Permission) it is not so: the host
+  starts the plugin of an app that another plugin addresses (the point on loading, below)
+  and reads no session for it. Such a read is answered while the ASKING app's page is
+  entered as the account, whether or not the granting app still is, from what the granting
+  app's plugin keeps on this device and from the node, which the host asks with one token
+  for every app: the token a frame of the account stated, which is the account's from the
+  legacy key store while that frame's page's app is entered as it. An app's own "Log out"
+  therefore stops what is SIGNED under its grants and not what is READ under them; the
+  person's sign-out at the dock ends the account's session at every app and so ends both,
+  and so does taking the grant back in the granting app. Not built
+  (gofractally/psibase#3707 lists the ways): a check of the granting app's session before
+  such a read; a one-app logout that removes that app's rows.
 
 ## Reads and receipts
 
@@ -107,38 +117,43 @@ and `packages/user/Chat/ui/src/identity.ts`.
   with the checked list. What
   remains, by name: a transaction under a STANDING
   permission is refused on WebKit (the session of the app that keeps the permission cannot
-  be established there); a plugin that no page has opened is not loaded, so a payment under
-  a standing permission needs a page of the app that keeps the permission open in the same
-  browser; and CONFIRMED (the user is asked by the host) is not built: such a transaction
-  is refused, not sent unasked.
+  be established there); and CONFIRMED (the user is asked by the host) is not built: such a
+  transaction is refused, not sent unasked. A plugin that no page has opened is started
+  when another plugin addresses it (the point on loading, below); `e2e/client-host.mjs`
+  walks a payment under a standing permission with a page of the app that keeps the
+  permission open in the same browser.
   The plugins' side: a standing permission is a row of the plugin's own table and nothing
   else (tokens' `Standing` and `StandingTo`, Profiles' `Permission`, accounts' `Trusted`):
   written on a request the plugin's own view started, removed when it is taken back or
   given up, and read by the plugin each time it decides. No host is told of one (the host keeps no
   record of them, and has no `host::vouch` / `host::unvouch`).
-- **What step two owes for a standing permission to work without a tab of the app that
-  keeps it: loading a plugin no page has opened.** Today the shop's payment starts only
-  while a page of the wallet is open in the same browser (`e2e/client-host.mjs` keeps one
-  open and says so); otherwise the shop is answered "no client plugin tokens". The design:
-  when a request is
-  addressed to an app whose plugin is not loaded, the broker PARKS that request (a bounded
-  number, for a bounded time) and tells the host by the notification host call `load`
-  { app }; the host asks `sites` for the version of that app's `/client/client-plugin.wasm`,
-  fetches it by version with the user's token, starts it under the SAME user's host, and
-  answers `loaded(app, added)`; the broker then delivers the parked request, or fails it
-  "no client plugin <app>". The condition that comes in the same change: before another
-  app's request is delivered to a plugin loaded this way, the host checks that the legacy key
-  store has that app entered as the same user ("a kept grant needs its app's session"),
-  and loads nothing otherwise.
+- **Loading a plugin no page has opened: a plugin is started when another plugin addresses
+  it.** When a request is addressed to an app for which no plugin was ever started in this
+  host (one that stopped is not started again by being addressed), the broker PARKS that
+  request (at most 64 at a time, each for a request's own time, then refused "timed out")
+  and tells the host, once for an app, by the notification host call `load_plugin`, stamped
+  with the app. The host takes that from the broker alone (a plugin's host call of that name
+  loads nothing) and starts the app's plugin as for a page of the app: its
+  `/client/client-plugin.wasm` from the app's own site, fetched with the host's token, in
+  the SAME user's host; a name that is not an account's is not fetched. It answers
+  `plugin_loaded(app, added)`; the broker then routes the parked request by the rules of any
+  request, with its own stamp of who asks (`from`, `origin`), or refuses it: "no client
+  plugin <app>" where the app has none, and a request made for one that ended meanwhile.
+  A plugin started so has no channel: no page is given anything by it. Tests:
+  `host/host-plugin-load.test.ts`. (In `e2e/client-host.mjs` the wallet's plugin is started
+  for a page of the wallet, and the walk says so.) Not built with it: a check, before
+  another app's request is delivered to a plugin loaded this way, that the legacy key store
+  has that app entered as the same user ("a kept grant needs its app's session"; see the
+  point on logging one app out, above).
 - The shared worker (plan A): two tabs of one user are one host and one session; a
   transaction is signed by the frame of a tab that has a page of the app that started it.
 - **Not built in the browser:** the elected tab (plan B); the host packing the transaction itself, without the legacy `transact` plugin (the vault keeps signing a hash: it is never shown a transaction); the question to the user for a transaction that crosses
   apps (such a transaction is refused, not sent unasked), and with it its NAMED CONDITION,
   "a kept grant needs its app's session": before any request of one app is delivered to
   another app's plugin, the host checks that the user is signed in to that other app in
-  this browser, with a test (see the point on logging one app out, above) and `host.ask`; bringing another
-  app's page to the front for `present`; loading a plugin that another plugin addresses and no
-  page has opened; a query in a form
+  this browser, with a test (for a transaction under a kept grant the signing check holds it;
+  for a read nothing does: see the point on logging one app out, above) and `host.ask`; bringing another
+  app's page to the front for `present`; a query in a form
   other than GraphQL text for services without [compiled query support](transport.md).
 
 `ConsentStores` has no independent grant store. `host/tables.ts` stores the rows

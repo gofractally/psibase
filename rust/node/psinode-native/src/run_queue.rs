@@ -518,9 +518,9 @@ pub fn run_action(
                 }
                 (Ok((named, _)), None) => bc.claim_run_context(&named, made_call)?,
             }
-            .unwrap_or([0u8; 32])
+            .unwrap_or([0u8; 32].into())
         } else {
-            [0u8; 32]
+            [0u8; 32].into()
         };
         Ok(crate::block_context::run_token(
             !failed, row.mode, &action, context,

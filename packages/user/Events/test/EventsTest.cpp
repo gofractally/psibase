@@ -121,6 +121,12 @@ struct Time
    REFLECT_EVENT(Time, t)
 };
 
+struct Hashed
+{
+   Checksum256 hash;
+   REFLECT_EVENT(Hashed, hash)
+};
+
 TEST_CASE("events")
 {
    DefaultTestChain chain;
@@ -273,6 +279,60 @@ TEST_CASE("events")
    expect(testService.to<TestService>().sendTime(TimePointSec{}).trace());
    CHECK(query<Time>(chain, R"""(SELECT * FROM "history.test-svc.time")""") ==
          std::vector<Time>{{TimePointSec{}}});
+}
+
+TEST_CASE("events: a hash column is bytes, read and compared as a blob, with an index and without")
+{
+   DefaultTestChain chain;
+   auto testService = chain.from(chain.addService<TestService>("Events-TestService.wasm"));
+   expect(testService.to<Packages>().setSchema(ServiceSchema::make<TestService>()).trace());
+
+   Checksum256 ones, twos, mixed;
+   ones.fill(0x11);
+   twos.fill(0x22);
+   for (std::size_t i = 0; i < mixed.size(); ++i)
+      mixed[i] = static_cast<std::uint8_t>(0xf0 + 7 * i);
+   const std::string twosBlob  = "X'" + std::string(64, '2') + "'";
+   const std::string mixedBlob = "X'f0f7fe050c131a21282f363d444b525960676e757c838a91989fa6adb4bbc2c9'";
+   auto              byHash    = [](const std::string& blob)
+   {
+      return R"""(SELECT hash FROM "history.test-svc.hashed" WHERE hash = )""" + blob +
+             " ORDER BY ROWID";
+   };
+   auto plan = [&](const std::string& sql)
+   {
+      std::string result;
+      for (const auto& row : query<ExplainQueryPlan>(chain, "EXPLAIN QUERY PLAN " + sql))
+         result += row.detail + "\n";
+      return result;
+   };
+   auto found = [&](std::size_t ofTwos)
+   {
+      std::vector<Hashed> all{{ones}, {twos}, {mixed}, {twos}};
+      all.resize(2 + ofTwos, Hashed{twos});
+      CHECK(query<Hashed>(chain, R"""(SELECT hash FROM "history.test-svc.hashed" ORDER BY ROWID)""") ==
+            all);
+      CHECK(query<Hashed>(chain, byHash(twosBlob)) == std::vector<Hashed>(ofTwos, Hashed{twos}));
+      CHECK(query<Hashed>(chain, byHash(mixedBlob)) == std::vector<Hashed>{{mixed}});
+      CHECK(query<Hashed>(chain, byHash("X'" + std::string(64, '3') + "'")) ==
+            std::vector<Hashed>{});
+   };
+
+   for (const auto& hash : {ones, twos, mixed, twos})
+      expect(testService.to<TestService>().sendHash(hash).trace());
+   found(2);
+   CHECK(plan(byHash(twosBlob)).find("VIRTUAL TABLE INDEX -1:") != std::string::npos);
+
+   // The request is taken up by the next block that has history events
+   expect(testService.to<Events>()
+              .addIndex(EventDb::historyEvent, TestService::service, MethodNumber{"hashed"}, 0)
+              .trace());
+   chain.finishBlock();
+   expect(testService.to<TestService>().sendHash(twos).trace());
+   chain.finishBlock();
+   found(3);
+   INFO(plan(byHash(twosBlob)));
+   CHECK(plan(byHash(twosBlob)).find("VIRTUAL TABLE INDEX -1:") == std::string::npos);
 }
 
 void clearDb(DbId db)

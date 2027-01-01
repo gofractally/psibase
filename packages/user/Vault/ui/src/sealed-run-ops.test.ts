@@ -270,13 +270,27 @@ describe("a sealed run", () => {
 
     it("takes the opened input up to its most, the count and each record's length counted in", async () => {
         const roomy = sealedModule({ memory: [0x01, ...[0x80, 0x01], ...[0x80, 0x01]] });
-        const alone = "00".repeat(MAX_INPUT - 4);
-        expect((await run("alice", "echo", [], alone, roomy)).result).toBe(alone);
-        expect(await refusal(run("alice", "echo", [], alone + "00", roomy))).toEqual({ said: "invalid-input" });
-        const record = await sealedOf("alice", "x".repeat(100), roomy);
-        const beside = "00".repeat(MAX_INPUT - 4 - (4 + pack([], new Uint8Array(100)).length));
-        expect((await run("alice", "echo", [record], beside, roomy)).result).toBe(beside);
-        expect(await refusal(run("alice", "echo", [record], beside + "00", roomy))).toEqual({ said: "invalid-input" });
+        // ASKED AS THE MESSAGE CARRIES IT, bytes as bytes, and the result held as the bytes it is: no text is made of
+        // an input at its most (its hex is eight million characters).
+        /** How an echo of `args` ended: refused, and how; or its result's kind, its length, and whether one compare with `args` finds every byte the same. */
+        const echo = (records: Uint8Array[], args: Uint8Array) =>
+            (answer("host", "host", { op: "ks/sealed-run", account: "alice", app: "notes", hash: sha256(roomy), module: roomy.slice(), method: "echo", records: records.map((record) => record.slice()), args: args.slice() } as never) as Promise<{ result: unknown }>).then(
+                ({ result }) => {
+                    const kind = Object.prototype.toString.call(result);
+                    const made = kind === "[object Uint8Array]" ? (result as Uint8Array) : new Uint8Array();
+                    return { kind, length: made.length, same: Buffer.compare(made, args) === 0 };
+                },
+                (e: { code?: string; detail?: Record<string, unknown> }) => ({ said: e.code, ...e.detail }),
+            );
+        const whole = (bytes: Uint8Array) => ({ kind: "[object Uint8Array]", length: bytes.length, same: true });
+        const input = (length: number) => new Uint8Array(length).fill(0x5a);
+        const alone = input(MAX_INPUT - 4);
+        expect(await echo([], alone)).toEqual(whole(alone));
+        expect(await echo([], input(alone.length + 1))).toEqual({ said: "invalid-input" });
+        const record = hexToBytes(await sealedOf("alice", "x".repeat(100), roomy));
+        const beside = input(MAX_INPUT - 4 - (4 + pack([], new Uint8Array(100)).length));
+        expect(await echo([record], beside)).toEqual(whole(beside));
+        expect(await echo([record], input(beside.length + 1))).toEqual({ said: "invalid-input" });
     });
 });
 

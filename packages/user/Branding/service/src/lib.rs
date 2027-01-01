@@ -240,7 +240,7 @@ mod service {
         let id = ipfs_core::Cid::of_chunk(&content);
         ipfs::Wrapper::call().putChunks(
             vec![ipfs::ChunkIn {
-                hash: id.digest,
+                hash: id.digest.into(),
                 data: content,
             }],
             0,
