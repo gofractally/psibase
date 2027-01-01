@@ -851,6 +851,39 @@ describe("THE DOCK'S SIGN-OUT AS AN ACCOUNT IS ONE ROAD (keystore.ts `leftDockHe
         };
         expect(await leftDockOfAll(logOutAfterARaise, [OWN_GRANT])).toEqual({ ended: storeFailed(OWN_GRANT), keys: 1, grants: [ACCOUNT, "bob", "carol", "dave", "erin"], waits: true, vaultOpen: true });
     });
+
+    // EACH GRANT THAT NO LONGER STANDS IS TRIED WHATEVER BECAME OF THE OTHERS (enter/kept.ts `dropFallen`): before a
+    // request under an app's pages, and as a frame starts there. Held with grants that carry NO vault secret, so that
+    // nothing the request itself takes away is among them.
+    /**
+     * SUCH A FRAME IN STORAGE OF ITS OWN, WHICH KEEPS THE DOCK'S GRANTS OF BOB, DAVE AND ERIN, NONE OF WHICH STANDS ANY
+     * LONGER (each account's epoch was raised since its grant was kept), and Carol's, which stands. None carries a
+     * vault secret. `asked` is asked of it WHILE THE STORE FAILS at `where`. What it ended with, and whose grants the
+     * storage holds after it.
+     */
+    const withThreeFallen = async (asked: (of: Place) => Promise<unknown>, where: readonly Failing[]) => {
+        const frame = await open("frame");
+        for (const account of ["bob", "carol", "dave", "erin"]) await dockGrant(frame, account, false);
+        for (const account of ["bob", "dave", "erin"]) frame.epoch.raiseEpoch(account);
+        expect(holds(frame).grants, "before it").toEqual(["bob", "carol", "dave", "erin"]);
+        failing = [...where];
+        const ended = await asked(frame).catch((e: unknown) => (e instanceof Error ? e.message : String(e)));
+        failing = [];
+        return { ended, grants: holds(frame).grants };
+    };
+    for (const [what, asked] of [
+        ["a request of the key store's that reads no grant itself (what waits for an app's arriving frame, `ks/arrived`)", (of: Place) => host(of, { op: "ks/arrived", app: "notes" })],
+        ["the dock's Log out that names nobody (`ks/left` with no account)", dockLogOut],
+        ["a frame of the vault's as it starts there (`dropFallenApart`)", (of: Place) => at(of).grants.dropFallenApart(of.epoch.epochs())],
+    ] as const) {
+        it(`IN STORAGE KEPT APART, THREE GRANTS NO LONGER STAND AND THE STORE FAILS AT THE SECOND, at ${what}: the first and the third are gone all the same, the second stays beside the one that stands, and it fails with the store's failure`, async () => {
+            expect(await withThreeFallen(asked, [DAVES_GRANT])).toEqual({ ended: storeFailed(DAVES_GRANT), grants: ["carol", "dave"] });
+        });
+
+        it(`AND THE STORE FAILS AT THE FIRST AND AT THE SECOND, at ${what}: the third is gone all the same, and it fails with the failure that came first`, async () => {
+            expect(await withThreeFallen(asked, [BOBS_GRANT, DAVES_GRANT])).toEqual({ ended: storeFailed(BOBS_GRANT), grants: ["bob", "carol", "dave"] });
+        });
+    }
 });
 
 // WHAT IS SO TODAY, AND NO RULE (gofractally/psibase#3454). A frame whose storage the browser keeps apart cannot reach

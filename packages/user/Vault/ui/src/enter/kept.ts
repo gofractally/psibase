@@ -109,9 +109,15 @@ const usable = async (kept: KeptGrant | undefined, epochs: Epochs): Promise<Kept
     return kept;
 };
 
-/** Deletes every grant kept here that no longer stands. */
+/**
+ * Deletes every grant kept here that no longer stands. EACH IS TRIED WHATEVER BECAME OF THE OTHERS: one that the store
+ * fails to delete stays, every other one that no longer stands goes, and this fails with the first failure once all
+ * were tried. Where the listing itself fails, none is tried (`all`).
+ */
 export const dropFallen = async (epochs: Epochs): Promise<void> => {
-    for (const each of await all()) await usable(each, epochs);
+    const failures: unknown[] = [];
+    for (const each of await all()) await usable(each, epochs).catch((e: unknown) => void failures.push(e));
+    if (failures.length) throw failures[0];
 };
 
 /**
