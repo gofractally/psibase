@@ -494,8 +494,9 @@ fn before_links(ui: &Ui) -> usize {
 }
 
 /// The number of a screen's mark where NO ROW IS MARKED: the row it was
-/// on went away. No row has this number, so Enter and the other keys of a
-/// row do nothing; ↑ and ↓ mark a row again.
+/// on went away, or a link was just kept and no read has shown its
+/// transfer yet. No row has this number, so Enter and the other keys of
+/// a row do nothing; ↑ and ↓ mark a row again.
 const NO_ROW: usize = usize::MAX;
 
 /// WHAT A SCREEN'S MARK IS ON, by what the row is and not by its number:
