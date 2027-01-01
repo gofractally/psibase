@@ -1,0 +1,142 @@
+// @vitest-environment node
+// WHAT THIS HOST DOES WITH THE CHANNEL OF A FRAME THAT SHOWS ONE STORED ACTION (host.ts `Channel.ticket`,
+// `Channel.session`; `attach`, `call`, `live`).
+//
+// THE HOST ITS TICKET WAS SAID ON. Tickets are numbered from 1 in every host, so a ticket's number is one host's. The
+// channel says the number of the host its ticket was said on, and only that host attaches it; a call and a live query
+// are entered under a ticket only for a channel that is attached. On any other host it is told that its session
+// ended, and what it asks is answered so: no plugin is started for it and the broker is asked nothing.
+//
+// The host is the real one. The broker is a stand-in that says by which of its entries it was asked and refuses
+// nothing (what the real one enters under a ticket is held through the module itself, live-wasm.test.ts). An app's
+// plugin is "started" when a case says so.
+import { describe, expect, it } from "vitest";
+
+import type { Outcome } from "./broker";
+import { type Channel, ClientHost, type HostDeps, type Payload } from "./host";
+import { memorySubscribed } from "./subscribed";
+import { channelOf } from "../test/named";
+
+/** This host's number. */
+const SESSION = 31;
+const ENDED = { kind: "state", state: { status: "stale", reason: "the session ended", user: "", service: "shop", session: 0 } };
+const none = (more: Partial<Outcome> = {}): Outcome => ({ error: null, request: 0, hostCalls: [], outside: [], log: [], nextDeadline: 0, ...more });
+
+const made = () => {
+    /** What the broker was asked, in turn: by which entry, for which app, and under which ticket. */
+    const asked: { how: string; app: string; ticket?: bigint }[] = [];
+    const host = new ClientHost({
+        user: "alice",
+        chain: "c0ffee",
+        session: SESSION,
+        subscribed: memorySubscribed(),
+        loadPlugin: async () => undefined,
+        broker: async () => {
+            throw new Error("no broker is started here");
+        },
+        query: async () => {
+            throw new Error("the node is asked nothing here");
+        },
+        now: () => 1_800_000_000_000,
+        setTimeout: () => undefined,
+        clearTimeout: () => undefined,
+        log: () => undefined,
+    } as unknown as HostDeps);
+    const inner = host as unknown as { broker: unknown; plugins: Map<string, Promise<boolean>>; channels: Set<Channel> };
+    let last = 40;
+    const taken = (how: string, app: string, ticket?: bigint) => (asked.push({ how, app, ...(ticket === undefined ? {} : { ticket }) }), none({ request: ++last }));
+    inner.broker = {
+        call: (app: string) => taken("call", app),
+        callShown: (app: string) => taken("callShown", app),
+        callTicket: (app: string, _method: string, _json: string, _beside: unknown, ticket: bigint) => taken("callTicket", app, ticket),
+        live: (app: string) => taken("live", app),
+        liveTicket: (app: string, _query: Uint8Array, ticket: bigint) => taken("liveTicket", app, ticket),
+        cancel: () => none(),
+        placeGone: () => none(),
+        listen: () => undefined,
+    };
+    /** `app`'s plugin is started: at once, or when the answer is called. */
+    const plugin = (app: string, started: Promise<boolean> = Promise.resolve(true)) => void inner.plugins.set(app, started);
+    /** A channel as a frame makes it, and what the host sent on it. */
+    const channel = (as: Partial<Channel>) => {
+        const sent: Payload[] = [];
+        return { channel: channelOf({ app: "shop", ...as, send: (payload) => void sent.push(payload) }), sent };
+    };
+    /** The channel of a frame that shows the stored action of ticket 7, as the dock names it, with the session it says. */
+    const shows = (session: number | undefined, app = "shop") => channel({ app, shell: "home", ticket: 7n, ...(session === undefined ? {} : { session }) });
+    /** Until what the host does once `app`'s plugin is there has been done. */
+    const served = async (app: string) => {
+        await inner.plugins.get(app);
+        await Promise.resolve();
+    };
+    return { host, inner, asked, plugin, channel, shows, served };
+};
+const QUERY = new Uint8Array([1, 2]);
+const statuses = (sent: Payload[]) => sent.flatMap((p) => (p.kind === "state" ? [[p.state.status, p.state.session]] : []));
+
+describe("a channel that shows one stored action, at the host whose number it says", () => {
+    it("is attached: it is told the host's state, and its call and its live query are entered under its ticket", async () => {
+        const h = made();
+        h.plugin("shop");
+        const frame = h.shows(SESSION);
+        h.host.attach(frame.channel);
+        await h.served("shop");
+        h.host.call(frame.channel, 1, "show_stored", "{}");
+        h.host.live(frame.channel, 2, QUERY);
+        await h.served("shop");
+        expect([h.inner.channels.has(frame.channel), statuses(frame.sent), h.asked]).toEqual([
+            true,
+            [
+                ["starting", SESSION],
+                ["live", SESSION],
+            ],
+            [
+                { how: "callTicket", app: "shop", ticket: 7n },
+                { how: "liveTicket", app: "shop", ticket: 7n },
+            ],
+        ]);
+    });
+
+    it("a call made while its app's plugin starts, on a channel that goes before the plugin is there, enters nothing and is answered that the session ended", async () => {
+        const h = made();
+        let started!: (there: boolean) => void;
+        h.plugin("shop", new Promise((resolve) => (started = resolve)));
+        const frame = h.shows(SESSION);
+        h.host.attach(frame.channel);
+        h.host.call(frame.channel, 5, "show_stored", "{}");
+        h.host.detach(frame.channel);
+        started(true);
+        await h.served("shop");
+        expect([h.asked, frame.sent.filter((p) => p.kind === "reply")]).toEqual([[], [{ kind: "reply", id: 5, ok: false, source: "host", code: "session-ended", message: "the session ended" }]]);
+    });
+});
+
+describe("a channel that shows one stored action, at a host of another number", () => {
+    for (const [said, session] of [
+        ["another host's number", SESSION + 1],
+        ["no number", undefined],
+    ] as const)
+        it(`says ${said}: it is NOT ATTACHED and is told once that its session ended, with nothing of this host; its call and its live query are answered so, no plugin is started for it and the broker is asked nothing; a page of the same app the dock carries is served`, async () => {
+            const h = made();
+            const frame = h.shows(session);
+            h.host.attach(frame.channel);
+            expect([h.inner.channels.has(frame.channel), frame.sent]).toEqual([false, [ENDED]]);
+            h.host.call(frame.channel, 3, "show_stored", "{}");
+            // (Looked at before anything is awaited: a plugin that was asked for is in the host's list at once.)
+            expect(h.inner.plugins.has("shop")).toBe(false);
+            h.host.live(frame.channel, 4, QUERY);
+            // (The same host, the same app: a page's call is entered, so that the broker was asked nothing else is said of the channel that shows.)
+            h.plugin("shop");
+            const page = h.channel({ shell: "home", page: true });
+            h.host.attach(page.channel);
+            h.host.call(page.channel, 6, "m", "{}");
+            await h.served("shop");
+            expect([frame.sent.slice(1), h.asked]).toEqual([
+                [
+                    { kind: "reply", id: 3, ok: false, source: "host", code: "session-ended", message: "the session ended" },
+                    { kind: "live-end", id: 4, message: "the session ended" },
+                ],
+                [{ how: "callShown", app: "shop" }],
+            ]);
+        });
+});

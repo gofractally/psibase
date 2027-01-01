@@ -50,6 +50,7 @@ import { NO_NAME } from "./no-name";
 import { FLOOR_STATED_MS } from "./floor-record";
 import { DOCK_APP } from "./origin";
 import { REREAD_EVERY_MS, askAgain, blockNumber, judge, wanted } from "./floor";
+import { SESSION_ENDED, tellSessionEnded } from "./host-number";
 import type { TableStore } from "./tables";
 import { type TableMethod, isTableMethod, tableRequest, tableWire } from "./table-wire";
 import { ALLOWING_MEANS, NOT_ALLOWED, type OutsideRequest, type OutsideResponse, allowanceText, requestFault } from "./outside";
@@ -278,8 +279,14 @@ export type RequestWaiting = {
  * (frame.ts: a name of the dock's own, `show/<ticket>`; no page names one). Every call and every live query on it is
  * entered under that ticket (`ClientHost.call`, `live`), and the broker enters it only with an open ticket of `app`'s
  * own. Never with `page`: nothing is put over it, and nothing is signed through it.
+ *
+ * `session`: beside a `ticket`, and only there, THE HOST THE TICKET WAS SAID ON, by that host's number (`deps.session`,
+ * which the `dock-show` the ticket came in said; the dock says it back where it names the channel, frame.ts `open`).
+ * Tickets are numbered from 1 in every host, so a ticket's number is one host's: such a channel is attached only to
+ * the host whose number this is (`attach`), and a call and a live query are entered under its ticket only while it is
+ * attached.
  */
-export type Channel = { app: string; number: bigint; shell?: string; page?: boolean; ticket?: bigint; send(payload: Payload): void };
+export type Channel = { app: string; number: bigint; shell?: string; page?: boolean; ticket?: bigint; session?: number; send(payload: Payload): void };
 /** Whether `channel` is an APP'S PAGE in the dock: another app's view is shown for its requests. */
 const isDocked = (channel: { shell?: string }) => channel.shell === DOCK_APP;
 
@@ -970,12 +977,21 @@ export class ClientHost {
 
     /** A page of `channel.app` is there: its plugin is started if it is not, and its file asked for again first if it may be another by now (`fresh`). */
     attach(channel: Channel) {
+        // A CHANNEL THAT SHOWS A STORED ACTION IS TAKEN ONLY BY THE HOST ITS TICKET WAS SAID ON (`Channel.session`): on
+        // another host the same number is another show's ticket, or none. It is not attached, and is told that its
+        // session ended.
+        if (channel.ticket !== undefined && channel.session !== this.deps.session) return tellSessionEnded(channel);
         this.channels.add(channel);
         this.moment(channel.app, true);
         // A new page view has no floor: it takes the node's head from its first answer (floor.ts).
         if (!this.floors.has(channel)) this.floors.set(channel, 0);
         this.fresh(channel);
         this.serve(channel);
+    }
+
+    /** Whether `channel` is one that shows a stored action and is not attached here: nothing is entered under its ticket. */
+    private notShownHere(channel: Channel): boolean {
+        return channel.ticket !== undefined && !this.channels.has(channel);
     }
 
     /** How often each attached page has been served: what an earlier serving of a page finds out is not told after a later one began. */
@@ -1113,10 +1129,14 @@ export class ClientHost {
         const fail = (code: HostErrorCode, message: string) =>
             channel.send({ kind: "reply", id, ok: false, source: "host", code, message });
         if (beside !== undefined && !isBeside(beside)) return fail("bad-arguments", `the byte values of a call are bytes, at most ${CALL_BYTES_MAX} of them together (8 MiB)`);
+        // UNDER A TICKET ONLY FOR A CHANNEL THAT IS ATTACHED HERE (`attach` takes one that shows only where its ticket
+        // was said on this host): any other enters nothing, and no plugin is started for it. Asked again when the
+        // plugin is there: the channel may have gone meanwhile.
+        if (this.notShownHere(channel)) return fail("session-ended", SESSION_ENDED);
         this.moment(channel.app);
         void this.pluginFor(channel).then(
             (there) => {
-                if (this.ended) return fail("session-ended", "the session ended");
+                if (this.ended || this.notShownHere(channel)) return fail("session-ended", SESSION_ENDED);
                 // NOT ANSWERED BY A PLUGIN THE PAGE WAS NOT BUILT FOR: refused, in the words the page was told.
                 const apart = this.apart.get(channel);
                 if (apart !== undefined) return fail("unavailable", apart);
@@ -1196,7 +1216,8 @@ export class ClientHost {
         const end = (message: string) => channel.send({ kind: "live-end", id, message });
         let mine = this.lives.get(channel);
         if (mine?.has(id)) return;
-        if (!this.channels.has(channel)) return end("the page is not attached");
+        // (A channel that shows and is not attached here: as its call is answered.)
+        if (!this.channels.has(channel)) return end(channel.ticket !== undefined ? SESSION_ENDED : "the page is not attached");
         if ((mine?.size ?? 0) >= MAX_LIVE_PER_PAGE) return end(`too many live queries are open on this page (${MAX_LIVE_PER_PAGE}): stop one first`);
         if (!mine) this.lives.set(channel, (mine = new Map()));
         mine.set(id, undefined);
@@ -1211,7 +1232,7 @@ export class ClientHost {
         void this.pluginFor(channel).then(
             (there) => {
                 if (!wanted()) return;
-                if (this.ended) return fail("the session ended");
+                if (this.ended) return fail(SESSION_ENDED);
                 const apart = this.apart.get(channel);
                 if (apart !== undefined) return fail(apart);
                 if (!there) return fail(`${channel.app} has no client plugin`);
@@ -1299,7 +1320,7 @@ export class ClientHost {
         this.saidHeld.clear();
         this.deps.clearTimeout(this.timer);
         for (const { channel, id, live } of this.open.values())
-            channel.send(live ? { kind: "live-end", id, message: "the session ended" } : { kind: "reply", id, ok: false, source: "host", code: "session-ended", message: "the session ended" });
+            channel.send(live ? { kind: "live-end", id, message: SESSION_ENDED } : { kind: "reply", id, ok: false, source: "host", code: "session-ended", message: SESSION_ENDED });
         this.open.clear();
         this.callOver();
         for (const wake of this.wakes.values()) this.deps.clearTimeout(wake.timer);
@@ -3210,7 +3231,7 @@ export class ClientHost {
      */
     private async reachedFloor(): Promise<void> {
         for (let asked = 0; this.floor > this.seen; ++asked) {
-            if (this.ended) throw new Error(failure("host", "the session ended"));
+            if (this.ended) throw new Error(failure("host", SESSION_ENDED));
             if (asked >= ASK_AGAIN.times)
                 throw new Error(
                     failure(

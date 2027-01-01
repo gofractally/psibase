@@ -212,7 +212,7 @@ describe("a frame that shows one stored action (the dock's channel `show/<ticket
         const [SHOWS, PAGE] = ["show/7", "shop:1:main"];
         const allow = { action: "signed-allow", app: "shop", asked: { app: "shop", shown_ms: 2400 } };
         const said = (id: number) => toDock.find((g) => g.message.id === id)?.message;
-        dock(SHOWS, { action: "open", view: "shop" });
+        dock(SHOWS, { action: "open", view: "shop", session: 31 });
         await carry("shop", PAGE);
         dock(SHOWS, { ...allow, id: 80 });
         await until(() => said(80) !== undefined);

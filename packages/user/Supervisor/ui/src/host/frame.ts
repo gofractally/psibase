@@ -65,6 +65,7 @@ import { refusedAs } from "./call-as";
 import { blockNumber } from "./floor";
 import { freshFloor, recordFloor } from "./floor-record";
 import { type App, DOCK_APP, appOf, serviceFromOrigin, underDock } from "./origin";
+import { SESSION_ENDED, hostNumber, hostNumberOf, tellSessionEnded } from "./host-number";
 import { hostSet, onePageEach } from "./host-set";
 import { NOT_SHARED, afterFailure, hostWay, madeHere, sharesHost } from "./one-host";
 import { type Acting, type NotConfirmed, actingOf, hostKey, readOf, stackVerdict, toldAs } from "./acting";
@@ -195,6 +196,12 @@ type Page = {
     seen: string | undefined;
     /** Changes of the store are taken one at a time for a page. */
     changing: Promise<void>;
+    /**
+     * Only on a channel that shows a stored action: ITS SESSION ENDED HERE. The account in front of its origin
+     * changed, and such a channel is never entered a second time (`changed`): it is on no host from then on, and what
+     * it asks of one is answered so (`shows`).
+     */
+    over?: true;
 };
 
 /**
@@ -419,7 +426,8 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                         ...(hello.told ? { told: hello.told } : {}),
                         token: services.token,
                         chain: hello.chain,
-                        session: Date.now(),
+                        // (As the worker's host has it: ./host-number.ts.)
+                        session: hostNumber(),
                         sibling: (app, path) => siblingUrl(null, app, path),
                         submit: services.submit,
                         refused: services.refused,
@@ -683,6 +691,14 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                 console.error(`client host: a page of ${app} opened a channel named as one that shows a stored action: refused (only the dock names one, by a ticket's number)`);
                 return;
             }
+            // SUCH A CHANNEL IS HELD TO THE HOST ITS TICKET WAS SAID ON (host.ts `Channel.session`): the dock says that
+            // host's number, which the `dock-show` the ticket came in told it. An `open` that says none, or what is no
+            // host's number, is REFUSED WHOLE in the same way: a ticket's number alone is every host's.
+            const session = ticket != null ? hostNumberOf((request as { session?: unknown }).session) : undefined;
+            if (ticket != null && session === undefined) {
+                console.error(`client host: a page of ${app} opened a channel that shows a stored action and named no session: refused (the dock says the session its ticket came in)`);
+                return;
+            }
             // A PAGE OF THE APP (host.ts `Channel.page`): the app's page at its own address; or, under the dock, a
             // page of the app that the dock carries. Not the dock's own channels to apps' plugins (`dock/<app>`: the
             // names the dock gives its own and no page's, outside-dock.ts `showsApp`), and not one that shows a
@@ -695,7 +711,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                     number: viewed.app.number,
                     ...(viewed.shell ? { shell: viewed.shell } : {}),
                     ...(isPage ? { page: true } : {}),
-                    ...(ticket != null ? { ticket } : {}),
+                    ...(ticket != null ? { ticket, session } : {}),
                     send: post,
                 },
                 sessionApp: app,
@@ -956,6 +972,16 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
     };
 
     /**
+     * WHAT A CHANNEL WHOSE SESSION ENDED HERE (`Page.over`) IS ANSWERED for what it asks of a host: it is on none, and
+     * is answered as a host answers what was open when its session ended. A stop is answered nothing.
+     */
+    const overSays = (request: HostAsk, post: (payload: Payload) => void) => {
+        if (request.action === "call") post({ kind: "reply", id: request.id, ok: false, source: "host", code: "session-ended", message: SESSION_ENDED });
+        else if (request.action === "live") post({ kind: "live-end", id: request.id, message: SESSION_ENDED });
+        else if (request.action === "network-name") post({ kind: "network-name", id: request.id, ok: false, message: SESSION_ENDED });
+    };
+
+    /**
      * THE TABLE OF A CHANNEL THAT SHOWS ONE STORED ACTION (host.ts `Channel.ticket`), ALL OF IT. The dock names such a
      * channel for a frame it puts up at another app's asking: it is no page of its app. IT ASKS ITS CLOSE, AND OF ITS
      * HOST A CALL, A LIVE QUERY AND ITS STOP, AND THE NETWORK'S NAME. A call and a live query go on with no word of this
@@ -972,7 +998,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         if (request.action === "signed") return post({ kind: "signed", id: request.id, ok: false, code: "refused", message: NOT_THAT_APPS });
         if (request.action === "call" || request.action === "live" || request.action === "live-stop" || request.action === "network-name") {
             await entering.get(key);
-            return asksHost(page, request, post);
+            return page.over ? overSays(request, post) : asksHost(page, request, post);
         }
         console.error(`client host: \`${request.action}\` on a channel that shows a stored action of ${page.channel.app}: refused (such a channel asks a call, a live query and the network's name)`);
     };
@@ -1199,7 +1225,8 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         // on no host is one whose host could not be made (`couldNotStart`): it is entered again here, as any page that
         // follows another account, so that a host that can be made by now is made and the page is put on it.)
         if (host && hosts.keyOf(page) === hostKey(now, told)) {
-            if (page.seen !== before) page.channel.send({ kind: "session-changed" });
+            // (Not on a channel that shows a stored action: it asks no `session`, and is sent nothing it did not ask for.)
+            if (page.seen !== before && pageSide(page.channel)) page.channel.send({ kind: "session-changed" });
             return;
         }
         // (Only a host the page is on is told that the page left it.)
@@ -1209,6 +1236,13 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         hosts.leave(page);
         page.host = undefined;
         page.user = undefined;
+        // A CHANNEL THAT SHOWS A STORED ACTION IS NEVER ENTERED A SECOND TIME: its ticket was said on the host it has
+        // just left, and the host of the account now in front numbers its own tickets. Its session ended: it is told
+        // so, and what it asks of a host from here on is answered so (`shows`).
+        if (!pageSide(page.channel)) {
+            page.over = true;
+            return tellSessionEnded(page.channel);
+        }
         page.channel.send({
             kind: "state",
             state: { status: "starting", reason: "", user: told ?? now, service: page.channel.app, session: 0 },
