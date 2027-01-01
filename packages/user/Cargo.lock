@@ -619,6 +619,7 @@ dependencies = [
  "ipfs",
  "ipfs-core",
  "ipfs-pkg",
+ "k256",
  "merkle-pkg",
  "psibase",
  "psibase-user-workspace-hack",
