@@ -38,6 +38,30 @@ A package's site files are brotli-compressed and Python's standard library reads
 unpacked by the `brotli` program (`--brotli`, or the one on `PATH`). Without one, S4 and the plugin's
 size are `-`: not run, never passed.
 
+## The package files it reads
+
+Without `--declared`, every `.psi` file of the packages directory.
+
+A build folder that is used again keeps the file of a package that has since left the tree. That
+file is not this build's, and its plugin is on neither list. So the build writes, when it is
+configured, `<build-dir>/declared-packages.txt`: the name of every package file it declares in
+the packages directory (`Accounts.psi`), one a line, sorted. The ctest entry gives that file as
+`--declared FILE`, and by hand:
+
+    tools/client-state-audit <build-dir> --declared <build-dir>/declared-packages.txt
+
+With the option the audit
+
+- reads only the package files the list names;
+- prints, for any other `.psi` file of the directory, one line that names it and says it is not
+  declared by this build and was left out. Such a file never changes the result;
+- FAILS when the list names a file the directory does not hold, with a line that names it. Every
+  package the build declares there is built by the default target, so a missing one is a build
+  that did not make what it declares.
+
+In the list a blank line is passed over. A line that is not a plain `<Name>.psi` (a path, `..`)
+is refused: exit 2, and nothing is audited.
+
 ## Real text: the allow-files
 
 `allow/<Package>.txt`, one leaf a line, as S1 prints it:
