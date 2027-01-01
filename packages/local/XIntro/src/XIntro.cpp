@@ -113,7 +113,7 @@ namespace
    bool                   enabled(AccountNumber service)
    {
       auto row = XIntro{}.open<IntroPolicyTable>().get({});
-      return row && std::ranges::contains(row->services, service) &&
+      return (row ? std::ranges::contains(row->services, service) : service == AccountNumber{"x-rooms"}) &&
              Native::subjective(KvMode::read).open<CodeTable>().get(service).has_value();
    }
 

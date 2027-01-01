@@ -4,11 +4,11 @@ This review adds an application-independent, best-effort binary transport. An op
 
 ## Configuration
 
-Use the x-peers admin host on a protected operator connection. The following replaces the entire allowlist. The example assumes the named service is installed. The default is empty.
+Use the x-peers admin host on a protected operator connection. The following replaces the entire allowlist. The example assumes the named service is installed. When there is no saved policy, only the installed XRooms service is enabled. An explicit empty list disables every service.
 
 ```sh
 curl --unix-socket "$SOCKET" -X PUT -H 'Content-Type: application/json' \
-  -d '{"services":["roomlink"]}' http://x-peers.example.localhost/channels
+  -d '{"services":["x-rooms"]}' http://x-peers.example.localhost/channels
 curl --unix-socket "$SOCKET" http://x-peers.example.localhost/channels
 ```
 

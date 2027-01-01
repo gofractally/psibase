@@ -186,7 +186,7 @@ namespace
       std::vector<AccountNumber> result;
       PSIBASE_SUBJECTIVE_TX
       {
-         result = XPeers{}.open<ChannelPolicyTable>().get({}).value_or(ChannelPolicy{}).services;
+         result = XPeers{}.open<ChannelPolicyTable>().get({}).value_or(ChannelPolicy{{AccountNumber{"x-rooms"}}}).services;
          auto local = Native::subjective(KvMode::read).open<CodeTable>();
          std::erase_if(result, [&](auto a) { return !local.get(a); });
       }
@@ -908,7 +908,7 @@ auto XPeers::serveSys(const HttpRequest& request, std::optional<std::int32_t> so
             check(a != service && local.get(a).has_value(), "Expected installed local service");
          auto table  = open<ChannelPolicyTable>();
          auto queues = open<ChannelQueueTable>();
-         auto old    = table.get({}).value_or(ChannelPolicy{});
+         auto old    = table.get({}).value_or(ChannelPolicy{{AccountNumber{"x-rooms"}}});
          for (auto a : old.services)
             if (!std::ranges::contains(policy.services, a))
                queues.erase(a);

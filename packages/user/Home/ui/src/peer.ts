@@ -47,6 +47,7 @@ import type { PageId } from "./carry";
 import type { Watch } from "./hooks";
 import type { Delivery, Link } from "./intro-link";
 import { KIND, MAX_BLOB, MAX_LABELS, isInstance } from "./intro-wire";
+import { serviceStreams } from "./service-streams";
 import { peerCalls } from "./peer-calls";
 import type { SchemaCheck } from "./peer-schema";
 
@@ -209,7 +210,10 @@ export const peerRouter = (deps: {
             links.set(
                 key,
                 (had = {
-                    link: deps.link(provider, arrived, (id) => {
+                    link: deps.link(provider, (msg) => {
+                        if (msg.kind !== 243 && msg.kind !== 244) return arrived(msg);
+                        if (provider === undefined && links.get(key) === had) streams.arrive(msg);
+                    }, (id) => {
                         // (This node's word for this dock's connection: said to the pages that are present.)
                         if (provider !== undefined || links.get(key) !== had) return;
                         instance = id;
@@ -220,6 +224,7 @@ export const peerRouter = (deps: {
             );
         return had;
     };
+    const streams = serviceStreams(deps.tell, () => linkTo(undefined).link);
     const sync = () => {
         if (!deps.who()) return;
         const labels = [...new Set([...presented.values(), ...deps.reachClosed()])].filter((app) => deps.serves(app)).sort().slice(0, MAX_LABELS);
@@ -314,6 +319,7 @@ export const peerRouter = (deps: {
     };
 
     const reset = () => {
+        streams.reset();
         era++;
         for (const { link } of links.values()) link.close();
         links.clear();
@@ -351,10 +357,15 @@ export const peerRouter = (deps: {
             deps.changed();
         },
         gone(page) {
+            streams.gone(page);
             if (presented.delete(page)) sync();
         },
         from(page, app, data) {
             const m = data as { dock?: unknown; type?: unknown; op?: unknown; id?: unknown; account?: unknown; data?: unknown } | null;
+            if (m?.dock === 1 && m.type === "service-stream") {
+                if (deps.serves(app) && appNamePattern.test(app)) streams.from(page, app, m, !!deps.who());
+                return true;
+            }
             if (!m || m.dock !== 1 || m.type !== "peer") return false;
             // (THE APP IS `app`: the frame this came from. Nothing in the message is read as one.)
             if (!deps.serves(app) || !appNamePattern.test(app)) return true;

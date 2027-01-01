@@ -2504,8 +2504,25 @@ psibase_package(
     DEPENDS wasm
 )
 
-# The peer introducer. NOT one of XDefault's: a node offers it when its operator installs it
-# (`psibase install --local XIntro`).
+cargo_psibase_service(XRoomsRust
+    MANIFEST packages/local/XRooms/Cargo.toml
+    CRATE x-rooms
+    WASM XROOMS_WASM
+    SCHEMA XROOMS_SCHEMA
+)
+psibase_package(
+    OUTPUT ${SERVICE_DIR}/XRooms.psi
+    NAME XRooms
+    VERSION ${PSIBASE_VERSION}.0
+    DESCRIPTION "Peer discovery and WebRTC signaling for app rooms"
+    LOCAL
+    SERVICE x-rooms
+        WASM ${XROOMS_WASM}
+        SCHEMA ${XROOMS_SCHEMA}
+    DEPENDS XRoomsRust
+    PACKAGE_DEPENDS XIntro XPeers XTimer
+)
+
 psibase_package(
     OUTPUT ${SERVICE_DIR}/XIntro.psi
     NAME XIntro
@@ -2729,7 +2746,7 @@ psibase_package(
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Default set of local packages to install on a new server"
     LOCAL
-    PACKAGE_DEPENDS XHttp XAdmin XDb XEvents XIndex XIpfs XKeys XPackages XPeers XRun XSignup XSites XTimer XTransact XUsage
+    PACKAGE_DEPENDS XHttp XAdmin XDb XEvents XIndex XIntro XIpfs XKeys XPackages XPeers XRooms XRun XSignup XSites XTimer XTransact XUsage
 )
 
 function(write_package_index target dir reserve)
@@ -2765,7 +2782,7 @@ write_package_index(package-index ${SERVICE_DIR} 1
     Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthSig AuthSigService Base64 BaseNames Branding BrotliSvc ClientData CommonApi CpuLimit Db DevDefault ProdDefault PrivDefault
     Docs DynLd Events EventsService KeyRoots Explorer Host HostLoginPrompt Ipfs Kdf Kvtests Merkle MultiAuth Nft Nop Minimal Packages Permissions Producers Profiles Hosts Relay RelayTest TestDefault HttpServer Registry Roles
     Sites SetCode StagedTx Supervisor TestUsers Tokens TestIssuers TestDefiner AppStore Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyP384 VerifyP384Listing VerifyR1 Home Vault
-    XAdmin XCommonApi XDb XDefault XEvents XFiles XIndex XIntro XHttp XIpfs XKeys XNotify XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
+    XAdmin XCommonApi XDb XDefault XEvents XFiles XIndex XIntro XHttp XIpfs XKeys XNotify XPackages XPeers XProxy XRooms XRun XSignup XSites XTimer XTransact XUsage)
 
 install(
     FILES ${SERVICE_DIR}/index.json
@@ -2850,6 +2867,7 @@ install(
           ${SERVICE_DIR}/XNotify.psi
           ${SERVICE_DIR}/XPackages.psi
           ${SERVICE_DIR}/XPeers.psi
+          ${SERVICE_DIR}/XRooms.psi
           ${SERVICE_DIR}/XProxy.psi
           ${SERVICE_DIR}/XRun.psi
           ${SERVICE_DIR}/XSignup.psi

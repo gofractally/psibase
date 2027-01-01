@@ -46,3 +46,4 @@ export { accountName, accountNumber } from "./account-number";
 export { fingerprintWords } from "./fingerprint";
 // Whether what a press lands on has stood still: a page that asks a person to decide takes a press on a button only when its buttons have stood where they are for a time (standing.ts).
 export { type Standing, type StandingButton, type StandingParts, type StandingWindow, STANDING_MS, standing, standingParts } from "./standing";
+export { openRoom, type Room, type RoomOptions, type RoomAdmission, type RoomStatus, type RoomPolicy, type RoomScore, type RoomRef } from "./rooms";

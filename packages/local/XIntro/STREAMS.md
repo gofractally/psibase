@@ -1,10 +1,10 @@
 # Local service subscriptions
 
-Home multiplexes binary subscriptions and private introductions on its authenticated XIntro WebSocket. The operator installs the local service and allows it on each serving node. This example replaces the entire policy. The default is empty.
+Home multiplexes binary subscriptions and private introductions on its authenticated XIntro WebSocket. The operator installs the local service and allows it on each serving node. This example replaces the entire policy. When there is no saved policy, only the installed XRooms service is enabled. An explicit empty list disables every service.
 
 ```sh
 curl -fsS --unix-socket "$SOCKET" -X PUT -H 'Content-Type: application/json' \
-  -d '{"services":["roomlink"]}' "http://x-intro.$DOMAIN/streams"
+  -d '{"services":["x-rooms"]}' "http://x-intro.$DOMAIN/streams"
 ```
 
 Use a protected admin connection. Up to 16 local services are allowed. Removing a service ends its streams. Disable subscriptions before uninstalling the service. Install matching Home and XIntro builds together. This protocol reserves the high message kinds starting at 240. Existing private introductions keep their own low message kinds and presence rules.
@@ -17,7 +17,7 @@ An app in a Home frame generates a fresh 16–64 character lowercase hex id per 
 const id = Array.from(crypto.getRandomValues(new Uint8Array(16)),
     n => n.toString(16).padStart(2, "0")).join("")
 const send = (op, data) => parent.postMessage({
-    dock: 1, type: "service-stream", id, service: "roomlink", op, data
+    dock: 1, type: "service-stream", id, service: "x-rooms", op, data
 }, homeOrigin)
 function onEvent(e) {
     if (e.source !== parent || e.origin !== homeOrigin) return
