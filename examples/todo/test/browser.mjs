@@ -2,9 +2,10 @@
 // against a running chain that has the app installed. Its people are
 // accounts the chain's administrator made from the command line with a
 // public key (key-file.mjs). The first signs in with the key file, opens the
-// app, adds, finishes and removes items; opens the app inside the network's
-// home page (the dock); and then a SECOND person finds none of the first
-// one's items and is refused the first one's list by the chain itself.
+// app, adds, finishes and removes items; puts the app on their Home and
+// opens it there, inside the network's home page (the dock); and then a
+// SECOND person finds none of the first one's items and is refused the
+// first one's list by the chain itself.
 //
 // Every step prints "ok" or "FAIL". Screenshots go to $SHOTS.
 //
@@ -117,13 +118,22 @@ const inDock = await step(
         await a.page.goto(`${HOME}/@${APP}/`);
         const atHome = async () => new URL(a.page.url()).host === `home.${root}` && (await a.page.evaluate(() => window.__home?.account)) === alice;
         await carryOn(a, alice, atHome, 60000);
-        // The dock frames only the apps of its own list. An account that is not on it is named, with a link.
+        // The dock frames only the apps on the person's Home. One that is not there is named in a line, with a
+        // link; she puts it there with the dock's own field ("Add an app": the account's name, "Add"), once, and
+        // opens it from her home screen.
         const end = Date.now() + T;
         let frame;
+        let added = false;
         for (;;) {
             if (await a.page.locator("#stray").isVisible().catch(() => false)) {
-                await shot(a, "06-dock-not-listed");
-                throw new Error(`the dock does not show this app: "${(await a.page.locator("#lead").innerText()).replace(/\s+/g, " ")}"`);
+                if (added || !(await a.page.locator("#add-app-field").isVisible().catch(() => false))) {
+                    await shot(a, "06-dock-not-listed");
+                    throw new Error(`the dock does not show this app: "${(await a.page.locator("#lead").innerText()).replace(/\s+/g, " ")}"`);
+                }
+                await a.page.fill("#add-app-field", APP);
+                await a.page.click("#add-app-go");
+                added = true;
+                await a.page.click(`#track .slot[data-key="${APP}"] .launch`, { timeout: T });
             }
             // The dock's own question, the first time an app is opened there as this account.
             const connect = a.page.locator('#note:not([hidden]) [data-do="connect"]');
