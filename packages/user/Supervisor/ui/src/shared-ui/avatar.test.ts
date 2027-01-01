@@ -23,6 +23,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Avatar } from "@shared/components/avatar";
 import { useAvatar } from "@shared/hooks/use-avatar";
 import { generateAvatar } from "@shared/lib/create-identicon";
+import { pictureAddress } from "@shared/lib/pictures";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -157,9 +158,9 @@ describe("the shared Avatar: the picture is data", () => {
         expect(drawn()).toBe(`${PAGE}/proxy/profiles/pictures/large/alice-b.1_x~y.png?v=812`);
     });
 
-    // (Which texts have no address: picture-address.test.ts, beside this file. Asked of the hook itself: a picture
-    // with no address, drawn, would show the generated one too once the chain's id has come, whatever the hook
-    // called it.)
+    // (Which texts have no address: the cases of `pictureAddress` below, and picture-path.test.ts beside this file.
+    // Asked of the hook itself: a picture with no address, drawn, would show the generated one too once the chain's
+    // id has come, whatever the hook called it.)
     it("what was handed in has no address (a part that cannot be written as one: one half of a character pair, alone): the hook answers as for an account that has no picture, the generated one, and not a picture without an address; nothing is thrown", async () => {
         const generated = generateAvatar(CHAIN, "alice");
         expect(await answers({ account: "alice", picture: "/avatar/\ud800", pictureBlock: 812 })).toEqual({ avatarSrc: generated, fallbackSrc: generated, type: "generated", isLoading: false });
@@ -181,5 +182,35 @@ describe("the shared Avatar: the picture is data", () => {
         expect(told).toBe(1);
         await draw({ ...props, pictureBlock: 900 });
         expect(drawn()).toBe(`${PICTURE}?v=900`);
+    });
+});
+
+// THE ADDRESS ITSELF (lib/pictures.ts `pictureAddress`): the path as lib/picture-path.ts writes it (that file's own
+// cases: picture-path.test.ts, beside this file), under the profiles service's site AS THIS PAGE ASKS IT, and held
+// to the address that was written. On both roads of `proxyUrl` (common-lib): an app's page asks through its own
+// host (`/proxy/profiles/...`), and a page of the node's own (`x-admin`) asks the profiles service's host itself.
+describe("a picture's address, as the page asks the profiles service for it", () => {
+    const ALICE = "/avatar/alice";
+    const BLOCK = 812;
+    /** A page, and the profiles service's site as that page asks it: what a picture's path is written under. */
+    const ROADS: [name: string, page: string, door: string][] = [
+        ["an app's page, through its own host", PAGE, `${PAGE}/proxy/profiles`],
+        ["a page of the node's own, at the service's own host", "https://x-admin.network.test", "https://profiles.network.test"],
+    ];
+
+    describe.each(ROADS)("from %s", (_name, page, door) => {
+        beforeEach(() => happy().setURL(`${page}/`));
+
+        it("the site, and under it the written path with its block", () => {
+            expect(pictureAddress(ALICE, BLOCK)).toBe(`${door}${ALICE}?v=${BLOCK}`);
+        });
+
+        it("a part `..`, which a browser resolves away, would be asked at another place than it was written under: NO ADDRESS", () => {
+            expect(pictureAddress("/../tokens/x", BLOCK)).toBeUndefined();
+        });
+    });
+
+    it("text that is no path of a picture (two slashes at its start) is written into nothing: NO ADDRESS", () => {
+        expect(pictureAddress("//host/x", BLOCK)).toBeUndefined();
     });
 });
