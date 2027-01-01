@@ -1,13 +1,13 @@
 use super::frozen_address::request;
 use super::frozen_sign_in::{account_of, admins, appoints, reads_the_nodes_counts};
 use super::owner::{as_owner, holders_of, module_of, owner_key};
-use super::owner_change::{alice_and_her_owner, each_once, told, Told};
+use super::owner_change::{alice_and_her_owner, asked_for, each_once, requests_of, told, Told};
 use super::owner_freeze::{
     by_its_code, decider_of, freeze, frozen, given_code, hold, is_frozen, open_account_takes_owner,
     row_of, signs_in, NOT_THE_ACCOUNT,
 };
 use super::*;
-use psibase::services::accounts::{NewAccountMode, OWNER_FROZEN};
+use psibase::services::accounts::{NewAccountMode, ACTS_AS_PRIMARY, OWNER_FROZEN};
 use psibase::services::{r_ipfs, setcode, staged_tx};
 
 const ALICES: AccountNumber = account!("alice+1");
@@ -82,6 +82,16 @@ fn the_test_services_code(chain: &Chain) -> Code {
     let bytes = psibase::compress_code_quick(&module);
     Code {
         size: module.len() as u32,
+        hash: psibase::sha256(&bytes),
+        bytes,
+    }
+}
+
+fn code_with_a_mark(module: &[u8], mark: u8) -> Code {
+    let marked = [module, &[0, 3, 1, b'n', mark][..]].concat();
+    let bytes = psibase::compress_code_quick(&marked);
+    Code {
+        size: marked.len() as u32,
         hash: psibase::sha256(&bytes),
         bytes,
     }
@@ -933,6 +943,77 @@ fn the_owners_two_actions_land_with_code_under_every_name(
     Ok(())
 }
 
+#[psibase::test_case(packages(
+    "MultiAuth",
+    "TestDefiner",
+    "AuthSig",
+    "AuthDelegate",
+    "Nft",
+    "Merkle"
+))]
+fn the_owners_two_actions_land_with_the_leave_and_code_of_its_own_under_every_name(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let ([a, _, _, _], owner) = alice_and_her_owner(&chain);
+    let module = module_of(&chain, DEFINER);
+    let names: Vec<AccountNumber> = names_under(ALICE).collect();
+    let as_alice = || accounts::Wrapper::pack_from(ALICE);
+    for some in names[1..].chunks(64) {
+        let under_the_test_service =
+            |sub: &AccountNumber| as_alice().newAccount(*sub, DEFINER, NewAccountMode::RequireNew);
+        ok(push(
+            &chain,
+            some.iter().map(under_the_test_service).collect(),
+            &[&a],
+        ));
+    }
+    let mut of_its_own = Vec::new();
+    for name in &names {
+        let code = code_with_a_mark(&module, name.subaccount().0);
+        let mut gives_code = vec![sets(ALICE, *name, &code)];
+        if name.is_subaccount() {
+            gives_code.insert(0, consents(ALICE, *name, &code));
+        }
+        ok(push(&chain, gives_code, &[&a]));
+        let row = code_row_of(&chain, *name).expect("the name runs code");
+        assert_eq!(holders_of(&chain, &row), 1, "{name}");
+        of_its_own.push(row);
+    }
+    for some in names[1..].chunks(64) {
+        let gives_the_leave = |sub: &AccountNumber| {
+            let (auth_service, sequence, _) = row_of(&chain, *sub);
+            as_alice().setActAs(*sub, true, auth_service, sequence)
+        };
+        ok(push(
+            &chain,
+            some.iter().map(gives_the_leave).collect(),
+            &[&a],
+        ));
+    }
+    let acts_as_alice = |sub: &AccountNumber| row_of(&chain, *sub).2 & ACTS_AS_PRIMARY != 0;
+    assert!(names[1..].iter().all(acts_as_alice));
+    let next = key(5);
+    asked_for(&chain, ALICE, &owner, &next, true);
+    assert_eq!(requests_of(&chain, ALICE).len(), 1);
+
+    chain.cut_runs(true);
+    let with_all_of_it = push(&chain, the_owners_two_actions(ALICE), &[&owner]);
+    chain.cut_runs(false);
+    let by_setcode = vec![setcode::SERVICE; 256];
+    let proven = called(&with_all_of_it, account!("merkle"), "emit");
+    let told_to_accounts = called(&with_all_of_it, accounts::SERVICE, "codeChanged");
+    ok(with_all_of_it);
+    assert_eq!(proven, by_setcode);
+    assert_eq!(told_to_accounts, by_setcode);
+    assert!(is_frozen(&chain, ALICE));
+    assert!(nothing_runs_code_under(&chain, ALICE));
+    assert!(!names[1..].iter().any(acts_as_alice));
+    assert!(!of_its_own.iter().any(|code| is_stored(&chain, code)));
+    assert_eq!(requests_of(&chain, ALICE), vec![]);
+    assert!(chain.code_hash_of(DEFINER).is_some());
+    Ok(())
+}
+
 #[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
 fn code_given_to_one_more_sub_account_does_not_stop_the_owners_two_actions(
     chain: psibase::Chain,
@@ -1059,7 +1140,7 @@ fn an_account_whose_number_is_near_is_none_of_the_256_names(
     assert_eq!(
         (first.value, near.value),
         (0x2783_e7f1_4d5f_1d00, 0x2783_e7f1_4d5f_2900),
-        "{near} lies above the 256 names of {first} and among the 65536 numbers that a bound one byte too wide would take"
+        "{near} lies above the 256 names of {first} and among the 65536 numbers that a bound one byte too wide would take; no spelled name has the number 0x100 above another's (the name coder leaves that number to the name below it; of 11217 names searched the nearest two are 0x300 apart)"
     );
     let (the_last, owner) = (first.with_subaccount(Subaccount(255)), owner_key());
     let code = the_test_services_code(&chain);
