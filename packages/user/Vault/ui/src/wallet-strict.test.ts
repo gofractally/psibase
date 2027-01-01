@@ -158,7 +158,8 @@ describe.each(ROADS)("IN A BROWSER THAT KEEPS NOTHING, a wallet's request %s", (
     const STEP = "a path component is a 32-bit number";
     /**
      * KEYS WHOSE SUB-SEED'S NAME, SUITE OR PATH IS NOT ONE, each with the words it is refused in: those the rule has where a key is made (derive.ts).
-     * EACH SENTENCE IS TRUE OF WHAT CAME: only a word is called an unsupported suite, and only a list is told how many components a path may have.
+     * EACH SENTENCE IS TRUE OF WHAT CAME: only a text that is not empty is called an unsupported suite, and only a list is told how many components a path may have.
+     * ANY TEXT THAT IS NOT EMPTY AND NEITHER OF THE TWO WORDS IS NAMED AS IT CAME: one blank is named as a word is, and a word of 200 letters is named whole.
      * A LIST IS AN ARRAY, AND NOTHING ELSE IS ONE TO THE RULE: a typed array of whole numbers is told that a path is a list, as what has numbered members is.
      */
     const NOT_A_KEY: [name: string, key: Record<string, unknown>, words: string][] = [
@@ -167,6 +168,8 @@ describe.each(ROADS)("IN A BROWSER THAT KEEPS NOTHING, a wallet's request %s", (
         ["a sub-seed's name of 17 letters that are 33 bytes", { ...KEY, seed: `${"é".repeat(16)}b` }, NAME],
         ["an erasable sub-seed's name of 33 bytes", { ...KEY, seed: `erasable/${"b".repeat(24)}` }, NAME],
         ["a suite that is neither word", { ...KEY, suite: "ed25519-v1" }, "unsupported suite ed25519-v1"],
+        ["a suite that is one blank", { ...KEY, suite: " " }, "unsupported suite  "],
+        ["a suite that is a word of 200 letters", { ...KEY, suite: "x".repeat(200) }, `unsupported suite ${"x".repeat(200)}`],
         ["no suite", { ...KEY, suite: undefined }, NO_SUITE],
         ["a suite that is null", { ...KEY, suite: null }, NO_SUITE],
         ["a suite that is an empty text", { ...KEY, suite: "" }, NO_SUITE],

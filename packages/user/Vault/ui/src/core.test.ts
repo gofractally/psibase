@@ -219,6 +219,20 @@ describe("the keys of one service", () => {
         expect(() => keys.signEcdsaDigest("btcwallet", ref, new Uint8Array(31))).toThrow(/32 bytes/);
         expect(() => keys.signSchnorr("btcwallet", ref, new Uint8Array(33))).toThrow(/32 bytes/);
     });
+    it("A SUITE THAT IS NEITHER OF THE TWO, where a key is made, is refused as `unsupported-suite` in the sentence the one rule has for it (derive.ts): no suite is told that a key names its suite, and a third word is named", () => {
+        const ending = (suite: unknown) => {
+            try {
+                keys.publicKey("btcwallet", { ...ref, suite: suite as never });
+                return "a key was made";
+            } catch (e) {
+                return e instanceof VaultError ? `${e.code}: ${e.message}` : "another failure";
+            }
+        };
+        expect({ noSuite: ending(undefined), aThirdWord: ending("ed25519-v1") }).toEqual({
+            noSuite: "unsupported-suite: a key names its suite",
+            aThirdWord: "unsupported-suite: unsupported suite ed25519-v1",
+        });
+    });
     it("signs with P-256 keys of the other suite", () => {
         const r1 = { seed: "app", suite: "slip10-p256-v1" as const, path: [h(0), h(5)] };
         const digest = sha256(utf8ToBytes("hello"));
