@@ -351,6 +351,24 @@ The check reads lines of text. It does not follow a value or a call.
 - **An address that no one string spells**: put together from parts (`"/" + door`), read from a
   setting, or taken from a value made elsewhere. A constant that spells it is one place, where it is
   spelled, however many requests use it.
+- **Four spellings of the address that one string does spell.** Each can be a working request, and
+  none is counted:
+  - a value put in right after the address: `` `${origin}/graphql${search}` ``;
+  - the string `graphql` with `?`, `/` or `#` after it: `"graphql?query="`,
+    `new URL("graphql/", base)`;
+  - the address before an escaped quote, as in text written as JSON: `"{\"path\":\"/graphql\"}"`;
+  - the address before a space, as in the first line of a request: `"POST /graphql HTTP/1.1"`.
+- **Honest lines that the counted spellings turn red**, of two kinds. Neither can be written so as
+  not to be counted; such a line goes on the list, as "When the check is red and your code asks
+  nothing" says.
+  - The string `graphql` alone is counted wherever it is not compared: as a key
+    (`queryKey: ["graphql", id]`), a label (`language="graphql"`), a member's name
+    (`plugin["graphql"]`), a literal type (`"graphql" | "pql"`), a message.
+  - The address is counted where a call only looks at it and is not one the check knows for a
+    comparison (`path.indexOf("/graphql")`, `url.split("/graphql")`, `strip_suffix("/graphql")`,
+    `matches!(path, "/graphql")`, the first pattern of `"/graphql" | "/pql" =>`); and, with `/`, `?`
+    or `#` after it, outside any string too: in a regular expression (`/\/graphql/.test(path)`) and
+    in the text between tags.
 - **A new helper that is handed its address**, in its own file. Its callers are seen where they
   spell the address.
 - **A host's own reads.** A host that asks for itself through its own door adds no address: the
