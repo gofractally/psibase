@@ -99,6 +99,19 @@ REFUSED = [
     ("a full-width digit as the last of 64 characters", GOOD[:-1] + "\uff10"),
     ("a full-width digit after 61 digits: 64 bytes of UTF-8", GOOD[:61] + "\uff10"),
     ("an Arabic-Indic digit after 62 digits: 64 bytes of UTF-8", GOOD[:62] + "\u0660"),
+    ("a NUL after 32 of the 64 digits", GOOD[:32] + "\x00" + GOOD[32:]),
+    ("a NUL in place of the 33rd digit", GOOD[:32] + "\x00" + GOOD[33:]),
+    ("a NUL after the 64 digits", GOOD + "\x00"),
+    ("a tab before the 64 digits", "\t" + GOOD),
+    ("a tab after 32 of the 64 digits", GOOD[:32] + "\t" + GOOD[32:]),
+    ("a tab after the 64 digits", GOOD + "\t"),
+    ("a carriage return before the 64 digits", "\r" + GOOD),
+    ("a carriage return after 32 of the 64 digits", GOOD[:32] + "\r" + GOOD[32:]),
+    ("a carriage return after the 64 digits", GOOD + "\r"),
+    ("a line end before the 64 digits", "\n" + GOOD),
+    ("a line end after 32 of the 64 digits", GOOD[:32] + "\n" + GOOD[32:]),
+    ("0X before the 64 digits", "0X" + GOOD),
+    ("0X in place of the first two digits", "0X" + GOOD[2:]),
 ]
 
 
