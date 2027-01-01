@@ -727,15 +727,22 @@ impl App {
     /// WHETHER A BURST THIS TERMINAL CARRIED SINCE ITS LAST TURN BEGAN
     /// CARRIED ANYTHING (a request this terminal ended undecided since
     /// then counts as that: [`App::undecided`]). BOTH LOOPS THAT STEP
-    /// FOR A TERMINAL ASK THIS, as they ask
-    /// [`App::presentation_queued`], and give the driver's next step no
-    /// time to wait where it is so: every terminal then has a turn in
-    /// which it acts on what such a burst brought. Without it
-    /// that lies until something else comes: the burst carried it to its
-    /// end, so the driver's step finds nothing to carry and waits. ONE
-    /// SUCH STEP: the turn after it says anew whether it carried
-    /// anything, and where it did not the next step waits as long as its
-    /// caller said. The driver is told nothing of it, and keeps nothing.
+    /// FOR A TERMINAL ASK THIS (the terminal's own, [`App::step`], and
+    /// the broker process's, for each terminal attached:
+    /// `crate::brokerd`), and give the driver's next step no time to
+    /// wait where it is so: every terminal then has a turn in which it
+    /// acts on what such a burst brought. Without it that lies until
+    /// something else comes: the burst carried it to its end, so the
+    /// driver's step finds nothing to carry and waits. A PRESENTATION
+    /// THAT A TURN LEFT QUEUED IS SUCH A THING ([`App::settle`] takes
+    /// what is queued when it comes to them, and no more): the burst
+    /// that queued it was one the turn carried, so the next turn comes
+    /// as soon as the step is over and takes it, and what is already
+    /// there for the loop (a key) is taken between two such turns as
+    /// between any two. ONE SUCH STEP: the turn after it says anew
+    /// whether it carried anything, and where it did not the next step
+    /// waits as long as its caller said. The driver is told nothing of
+    /// it, and keeps nothing.
     pub fn carried(&self) -> bool {
         self.carried
     }
@@ -856,7 +863,8 @@ impl App {
         // app's to explain and to take.
         // WHAT IS QUEUED NOW IS TAKEN, AND NO MORE: one that is queued
         // while these are shown stays queued for this terminal's next
-        // turn, which comes at once ([`App::presentation_queued`]). So
+        // turn, which comes at once (the burst that queued it was one
+        // this turn carried: [`App::carried`]). So
         // for one queued after a view here was told to present, and so
         // for one queued while a view is brought to the front: the
         // settle made there takes none (`taking`). (Taken until none is
@@ -987,20 +995,6 @@ impl App {
         false
     }
 
-    /// A PRESENTATION IS QUEUED FOR THIS TERMINAL THAT ITS LAST TURN LEFT
-    /// ([`App::settle`] takes what is queued when it comes to them, and
-    /// no more): the terminal's next turn takes it. BOTH LOOPS THAT STEP
-    /// FOR A TERMINAL ASK THIS, and give the driver's next step no time
-    /// to wait where it is so: the terminal's own ([`App::step`]) and the
-    /// broker process's, for each terminal attached (`crate::brokerd`).
-    /// The turn then comes as soon as the step is over, and what is
-    /// already there for the loop (a key) is taken between two such
-    /// turns as between any two. The driver is told nothing of it, and
-    /// keeps nothing.
-    pub fn presentation_queued(&self, driver: &Driver) -> bool {
-        !driver.term(self.seat).presentations.is_empty()
-    }
-
     /// One step of a session that has the driver to itself.
     pub async fn step(&mut self, driver: &mut Driver, limit: Duration) -> bool {
         // (What a transaction found when it reached the key, in the step
@@ -1010,14 +1004,14 @@ impl App {
         }
         // (As long as the caller says: the driver's step ends by itself
         // when a time somebody set is reached, with a question open too.
-        // And for no time where a presentation is queued for this
-        // terminal: the turn below takes it, which is something that
-        // happened whatever the driver's step says. So where a burst
-        // this terminal carried since its last turn began carried
-        // something: the turn below acts on what that brought. The mark
-        // is read and not taken: it stands until that turn begins, also
-        // where this step is given up while it waits.)
-        let due = self.presentation_queued(driver) || self.carried();
+        // And for no time where a burst this terminal carried since its
+        // last turn began carried something: the turn below acts on
+        // what that brought, and takes a presentation that turn left
+        // queued, which is something that happened whatever the
+        // driver's step says. The mark is read and not taken: it stands
+        // until that turn begins, also where this step is given up
+        // while it waits.)
+        let due = self.carried();
         let wait = if due { Duration::ZERO } else { limit };
         let handled = driver.step(wait).await;
         self.after(driver).await || handled || due
@@ -3937,6 +3931,12 @@ mod tests {
         (driver, home, app)
     }
 
+    /// Whether a presentation is queued for the terminal: read from the
+    /// driver's own queue for it.
+    fn one_is_queued(app: &App, driver: &Driver) -> bool {
+        !driver.term(app.seat).presentations.is_empty()
+    }
+
     /// One step of a terminal's own loop, with no limit of its caller's:
     /// what it said; none: it did not come back (within a bound of the
     /// case's own, far past what a step with nothing to wait for takes).
@@ -3950,10 +3950,11 @@ mod tests {
     /// A VIEW WHOSE PLUGIN PRESENTS A NEW REQUEST EACH TIME THE VIEW IS
     /// TOLD TO PRESENT IS TOLD ONCE A TURN OF ITS TERMINAL, AND THE NEXT
     /// TURN COMES WITH NOTHING WAITED FOR. The turn in which the first
-    /// presentation is shown leaves the second queued; the terminal says
-    /// so ([`App::presentation_queued`], which both loops that step for a
-    /// terminal ask), and its own step, given no limit, comes back, has
-    /// shown the second and says that something happened. BETWEEN TWO
+    /// presentation is shown leaves the second queued: the burst that
+    /// queued it was one that turn carried ([`App::carried`], which both
+    /// loops that step for a terminal ask), and the terminal's own step,
+    /// given no limit, comes back, has shown the second and says that
+    /// something happened. BETWEEN TWO
     /// TURNS A KEY IS TAKEN: the home key ends the presentation that is
     /// shown, and the one that is queued with it; the person is where
     /// they were, and the view is told nothing. Poked once more, the
@@ -3963,14 +3964,13 @@ mod tests {
     /// by nothing else inside the bound.)
     ///
     /// FAULTS CAUGHT: the presentations taken until none is queued (the
-    /// view is told to its own end in the first turn); the terminal
-    /// saying that none is queued where one is; its step keeping its
-    /// caller's limit where one is queued (it does not come back); the
-    /// step saying only what the driver's step and the sign-in screen
-    /// brought (`false` for a turn that showed a presentation); the
-    /// terminal saying that one is queued where none is; the home key
-    /// not ending the presentation that is shown; the home key ending
-    /// only that one (the queued one comes up in the key's own turn).
+    /// view is told to its own end in the first turn); the terminal's
+    /// step keeping its caller's limit after a turn that left one
+    /// queued (it does not come back); the step saying only what the
+    /// driver's step and the sign-in screen brought (`false` for a turn
+    /// that showed a presentation); the home key not ending the
+    /// presentation that is shown; the home key ending only that one
+    /// (the queued one comes up in the key's own turn).
     #[tokio::test]
     async fn a_view_whose_plugin_presents_anew_each_time_is_told_to_present_once_a_turn() {
         let most = 5;
@@ -3984,14 +3984,14 @@ mod tests {
         let (mut driver, _home, mut app) =
             at_a_view_whose_plugin_presents("tui-presents-again", Box::new(view));
         crate::driver::tests::checks_its_modules_on_no_clock(&mut driver);
-        let at_rest = app.presentation_queued(&driver);
+        let at_rest = one_is_queued(&app, &driver);
         // THE FIRST TURN (the view is poked, with no key of the person's).
         poked(&mut app, &mut driver, ASKS);
-        assert_eq!((told.get(), app.presentation_queued(&driver)), (1, true));
+        assert_eq!((told.get(), one_is_queued(&app, &driver)), (1, true));
         // THE TERMINAL'S OWN STEP, with no limit.
         let stepped = steps(&mut app, &mut driver).await;
         assert_eq!(
-            (stepped, told.get(), app.presentation_queued(&driver)),
+            (stepped, told.get(), one_is_queued(&app, &driver)),
             (Some(true), 2, true)
         );
         // THE HOME KEY, between two turns.
@@ -4003,11 +4003,11 @@ mod tests {
         );
         // TO THE VIEW'S OWN END (it is poked once more).
         poked(&mut app, &mut driver, ASKS);
-        let third = (told.get(), app.presentation_queued(&driver));
+        let third = (told.get(), one_is_queued(&app, &driver));
         let fourth = (steps(&mut app, &mut driver).await, told.get());
         let fifth = (steps(&mut app, &mut driver).await, told.get());
         // (And none is queued where none is: before the first, after the last.)
-        let none = (at_rest, app.presentation_queued(&driver));
+        let none = (at_rest, one_is_queued(&app, &driver));
         assert_eq!(
             (third, fourth, fifth, none),
             (
@@ -4131,7 +4131,7 @@ mod tests {
         // THE VIEW ASKS AGAIN, and the terminal steps: twice, with no limit.
         driver.tell_view(1, ASKS, "poke", r1());
         driver.settle();
-        let queued = app.presentation_queued(&driver);
+        let queued = one_is_queued(&app, &driver);
         let first = steps(&mut app, &mut driver).await;
         let second = steps(&mut app, &mut driver).await;
         assert_eq!(
@@ -4246,10 +4246,10 @@ mod tests {
     async fn the_home_key_leads_out_of_a_view_whose_plugin_presents_anew_each_time_it_is_told_to() {
         let (mut driver, _home, mut app, seen) =
             while_one_is_shown_and_the_next_is_queued("tui-home-key-out").await;
-        let before = (shown(&app), app.presentation_queued(&driver));
+        let before = (shown(&app), one_is_queued(&app, &driver));
         // THE HOME KEY.
         press(&mut app, &mut driver, &["F1"]);
-        let after = (shown(&app), app.presentation_queued(&driver));
+        let after = (shown(&app), one_is_queued(&app, &driver));
         let (told, out) = (seen.told.get(), app.front.clone());
         // THE HOME KEY ONCE MORE.
         press(&mut app, &mut driver, &["F1"]);
@@ -4427,7 +4427,7 @@ mod tests {
         let (mut driver, _home, mut app) =
             at_a_view_and_its_plugin("tui-home-key-again", Box::new(view), plugin);
         poked(&mut app, &mut driver, ASKS);
-        let before = (shown(&app), app.presentation_queued(&driver));
+        let before = (shown(&app), one_is_queued(&app, &driver));
         // THE HOME KEY.
         press(&mut app, &mut driver, &["F1"]);
         assert_eq!(
@@ -4526,10 +4526,10 @@ mod tests {
             at_a_view_whose_plugin_presents("tui-presents-at-size", Box::new(view));
         // THE FIRST TURN: the terminal's size changes, and every open view is told.
         app.resize(&mut driver, (101, 24));
-        let first = (told.get(), app.presentation_queued(&driver));
+        let first = (told.get(), one_is_queued(&app, &driver));
         // TO THE VIEW'S OWN END, a turn at a time.
         let mut turns = 1;
-        while app.presentation_queued(&driver) && turns < 2 * most {
+        while one_is_queued(&app, &driver) && turns < 2 * most {
             steps(&mut app, &mut driver).await;
             turns += 1;
         }
@@ -4577,7 +4577,7 @@ mod tests {
         // EVERY ONE BUT THE LAST IS LEFT, a turn at a time: two more than the most.
         app.resize(&mut driver, (101, 24));
         let mut turns = 1;
-        while app.presentation_queued(&driver) && turns < 2 * most {
+        while one_is_queued(&app, &driver) && turns < 2 * most {
             steps(&mut app, &mut driver).await;
             turns += 1;
         }
