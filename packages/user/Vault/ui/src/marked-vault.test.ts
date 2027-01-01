@@ -32,6 +32,7 @@ import { activeSecret, exportedKeyPem, ownerSecret, publicKeyHex, rootOfSeed, se
 import { userIdFor } from "./passkey/labels";
 import type { VaultRecord } from "./store";
 import { openVault } from "./vault.testkit";
+import { overWire } from "./wire.testkit";
 
 const CHAIN = new Uint8Array(32).fill(7);
 const idOf = (account: string) => `${bytesToHex(CHAIN)}:${account}`;
@@ -135,8 +136,10 @@ const forPlugin = (request: Record<string, unknown>, none: Leaf["none"]): Leaf =
     ask: () => answer("host", "host", { op: "ks/own", account: "alice", app: "notes", request } as never),
     none,
 });
+/** The plugins' key store, asked as Supervisor's host asks it. (The message carries bytes; what is written and compared here is their hex: wire.testkit.ts.) */
+const host = (request: Record<string, unknown>) => overWire((sent) => answer("host", "host", sent as never))({ account: "alice", ...request });
 /** Asked by Supervisor's host of the plugins' key store. */
-const ofKeyStore = (request: Record<string, unknown>): Leaf => ({ name: `\`${String(request.op)}\`, asked by the host`, ask: () => answer("host", "host", { account: "alice", ...request } as never), none: LOCKED });
+const ofKeyStore = (request: Record<string, unknown>): Leaf => ({ name: `\`${String(request.op)}\`, asked by the host`, ask: () => host(request), none: LOCKED });
 
 const LEAVES: Leaf[] = [
     asApp({ op: "status" }, NO_STATE),
@@ -201,7 +204,6 @@ const served = async () => {
         return "answered" in ended ? "answered" : `refused: ${String(ended.code)}`;
     };
     const app = (request: Record<string, unknown>) => answer("notes", "alice", request as never);
-    const host = (request: Record<string, unknown>) => answer("host", "host", { account: "alice", ...request } as never);
     const sealed = (await ending(host({ op: "ks/seal", app: "notes", name: "settings", data: "c0ffee" }))) as { answered?: { sealed: string } };
     return {
         state: ((await ending(app({ op: "status" }))) as { answered?: { state: string } }).answered?.state,

@@ -147,6 +147,105 @@ describe("the runner, of what it was handed", () => {
     });
 });
 
+describe("WHAT THE VAULT'S WORKER POSTS TO THE RUNNER (a walled frame that runs an app's module): the walked message, and nothing is moved", () => {
+    /** What lies beside the bytes in a buffer they were cut out of. */
+    const BESIDE = 0xee;
+    /** `length` bytes, each different from the one before it and none of them `ee`. */
+    const some = (length: number, from: number) => Uint8Array.from({ length }, (_, i) => (from + i * 7) % 0xe0);
+    /** `bytes` as an array that is a window onto a larger buffer: 16 other bytes before it and 8 after. */
+    const cutOut = (bytes: Uint8Array): Uint8Array => {
+        const whole = new Uint8Array(bytes.length + 24).fill(BESIDE);
+        whole.set(bytes, 16);
+        return whole.subarray(16, 16 + bytes.length);
+    };
+    const [HASH, LIBRARY] = ["aa".repeat(32), "bb".repeat(32)];
+    type Prepare = Extract<ToRunner, { op: "prepare" }>;
+    type Run = Extract<ToRunner, { op: "run" }>;
+
+    /** A runner that keeps what reaches its port, and answers a request only when told. */
+    const standIn = () => {
+        const reached: ToRunner[] = [];
+        let theirs: MessagePort | undefined;
+        client.setRunnerDoor({
+            make: (port) => {
+                theirs = port;
+                ports.push(port);
+                port.onmessage = (event) => void reached.push(event.data as ToRunner);
+                port.postMessage({ ready: true });
+            },
+            drop: () => undefined,
+        });
+        const arrives = (count: number) => vi.waitFor(() => expect(reached.length).toBe(count));
+        return { reached, arrives, port: () => theirs, answer: (n: number, output?: Uint8Array) => theirs!.postMessage({ n, ok: true, output }) };
+    };
+    /** What the worker's side handed its port, in order: the message and whether anything came with it. (The runner's own posts are left out.) */
+    const byTheWorker = (posts: { mock: { calls: unknown[][]; contexts: unknown[] } }, runner: ReturnType<typeof standIn>) => posts.mock.calls.filter((_, at) => posts.mock.contexts[at] !== runner.port());
+
+    it("A CUT-OUT VIEW IN EACH OF THE THREE BYTE MEMBERS (a module, a library, the input) REACHES THE RUNNER'S PORT AS AN ARRAY OF EXACTLY ITS OWN SIZE: nothing that lay beside it crosses", async () => {
+        const runner = standIn();
+        const [module, library, input] = [some(40, 1), some(24, 3), some(32, 5)];
+        const prepared = client.prepareModule(HASH, cutOut(module), [{ hash: LIBRARY, module: cutOut(library) }]);
+        await runner.arrives(1);
+        runner.answer(runner.reached[0].n);
+        await prepared;
+        const ran = client.runModule(HASH, "echo", cutOut(input));
+        await runner.arrives(2);
+        runner.answer(runner.reached[1].n, new Uint8Array([1]));
+        await ran;
+        const [first, second] = runner.reached as [Prepare, Run];
+        const arrived = [first.module!, first.libraries![0].module, second.input];
+        expect(arrived.map((array) => bytesToHex(array))).toEqual([module, library, input].map((array) => bytesToHex(array)));
+        // THE WHOLE BUFFER that came with each: its own bytes and no other.
+        expect(arrived.map((array) => [array.byteOffset, array.buffer.byteLength])).toEqual([[0, 40], [0, 24], [0, 32]]);
+        expect(arrived.map((array) => new Uint8Array(array.buffer).includes(BESIDE))).toEqual([false, false, false]);
+    });
+
+    it("NO TRANSFER LIST IS PASSED, so nothing is moved: the worker's own arrays of a module and a library are whole after the post", async () => {
+        const posts = vi.spyOn(MessagePort.prototype, "postMessage");
+        try {
+            const runner = standIn();
+            const [module, library] = [some(40, 1), some(24, 3)];
+            const [mine, lent] = [module.slice(), library.slice()];
+            const prepared = client.prepareModule(HASH, mine, [{ hash: LIBRARY, module: lent }]);
+            await runner.arrives(1);
+            runner.answer(runner.reached[0].n);
+            await prepared;
+            const ran = client.runModule(HASH, "echo", some(32, 5));
+            await runner.arrives(2);
+            runner.answer(runner.reached[1].n, new Uint8Array([1]));
+            await ran;
+            // (One argument each: the message, and no list of what to move.)
+            expect(byTheWorker(posts, runner).map((handed) => handed.length)).toEqual([1, 1]);
+            expect([bytesToHex(mine), bytesToHex(lent)]).toEqual([bytesToHex(module), bytesToHex(library)]);
+        } finally {
+            posts.mockRestore();
+        }
+    });
+
+    it("THE OPENED RECORDS STAY NOWHERE IN THE WORKER ONCE THEY ARE POSTED: its own array of the input and the copy it posted are zeros of their whole size BEFORE the runner answers, and the runner has the bytes", async () => {
+        const posts = vi.spyOn(MessagePort.prototype, "postMessage");
+        try {
+            const runner = standIn();
+            const opened = some(32, 5);
+            const input = opened.slice();
+            const ran = client.runModule(HASH, "echo", input);
+            await runner.arrives(1);
+            // (Nothing is answered yet.)
+            const posted = byTheWorker(posts, runner).map(([message]) => message as Run);
+            expect(posted.length).toBe(1);
+            expect({ own: bytesToHex(input), posted: bytesToHex(posted[0].input), reached: bytesToHex((runner.reached[0] as Run).input) }).toEqual({
+                own: "00".repeat(32),
+                posted: "00".repeat(32),
+                reached: bytesToHex(opened),
+            });
+            runner.answer(runner.reached[0].n, new Uint8Array([1]));
+            await ran;
+        } finally {
+            posts.mockRestore();
+        }
+    });
+});
+
 describe("a runner that does not answer", () => {
     it("that never starts is given up on, and the next call makes another", async () => {
         vi.useFakeTimers();

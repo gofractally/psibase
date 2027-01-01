@@ -22,6 +22,7 @@ import { accountNumber } from "../derive";
 import { leftDockAs } from "../enter/dock";
 import { type PrivateKey, idOfPrivate, publicSpki, signedBy } from "../keystore-codec";
 import { openVault } from "../vault.testkit";
+import { overWire } from "../wire.testkit";
 import { exportedKeyPem, privateKeyPem, rootFrom, vaultSecretOf, vaultWrapKey } from "./account-keys";
 
 const CHAIN = new Uint8Array(32).fill(7);
@@ -107,8 +108,11 @@ const bring = async (place: Place, account: string, key: PrivateKey): Promise<st
     ((await at(place).ops.passkeyOp({ op: "pk/keep-brought", account, privateKey: keyFile(key) })) as { publicKey: string }).publicKey;
 /** The plugins refused the account: the sign-in page has the vault take the name off again (`pk/drop-brought`). */
 const drop = (place: Place, account: string, publicKey: string) => at(place).ops.passkeyOp({ op: "pk/drop-brought", account, publicKey });
-/** What the plugins' key store is asked, as the frame's worker answers the supervisor's `host` service, with the accounts' epochs as the frame's page reads them at that moment (../frame.ts). */
-const host = (place: Place, request: Record<string, unknown>) => at(place).answer.answer("host", "host", request as never, place.epoch.epochs());
+/**
+ * What the plugins' key store is asked, as the frame's worker answers the supervisor's `host` service, with the accounts' epochs as the frame's page reads them at that moment (../frame.ts).
+ * (The message carries bytes; what is written and compared here is their hex: ../wire.testkit.ts.)
+ */
+const host = (place: Place, request: Record<string, unknown>) => overWire((sent) => at(place).answer.answer("host", "host", sent as never, place.epoch.epochs()))(request);
 const DIGEST = "11".repeat(32);
 /** A signature by the key kept under `key`'s public key, asked as host:crypto asks (`ks/sign`). */
 const sign = (place: Place, key: PrivateKey) => host(place, { op: "ks/sign", digest: DIGEST, publicKey: bytesToHex(publicSpki(key)) });

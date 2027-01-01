@@ -103,7 +103,8 @@ const spki = (point: string) => Uint8Array.from(("3036301006072a8648ce3d02010605
 const KEY = spki("0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798");
 const OTHER_KEY = spki("02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5");
 const THIRD_KEY = spki("02f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9");
-const SIGNATURE = new Uint8Array([7, 7]);
+// (A signature is 64 bytes, and the vault's frame answers it as bytes: `sign` takes no other.)
+const SIGNATURE = new Uint8Array(64).fill(7);
 
 // THE HEAD every transaction of this file is signed for, unless a case has the node answer otherwise: the vector
 // file's first (doc/consensus/vectors/signed-transaction.json; read, not copied). The node is stood in for by the
@@ -367,7 +368,7 @@ describe("Supervisor.hostSubmit", () => {
         vi.clearAllMocks();
         // The key store of this group answers a signature for whatever it is asked to sign with.
         vault.request.mockReset();
-        vault.request.mockResolvedValue({ ok: true, value: { signature: "0707" } });
+        vault.request.mockResolvedValue({ ok: true, value: { signature: SIGNATURE } });
         sealed.users = {};
     });
     afterEach(() => vi.restoreAllMocks());
@@ -545,13 +546,16 @@ describe("Supervisor.hostSubmit", () => {
         const pubRoots = (enc = ENC, sig = SIG) => ({ service: "key-roots", method: "set", data: packSetRoots(bytesOf(enc), bytesOf(sig)) });
         const vaultSays = (refuse?: string, roots?: { enc: string; sig: string }) => {
             const asked: { account: string; op: string; app?: string; label?: string }[] = [];
+            // (As the vault's frame answers: every key and the signature as BYTES. The check compares hex, which the door makes of them: vault-door.ts.)
             vault.request.mockImplementation(async (_service: string, _as: string, request: { op: string; account: string; app?: string; label?: string }) => {
-                if (request.op === "ks/roots") return roots && request.account === "alice" ? { ok: true, value: roots } : { ok: false, code: "invalid-input" };
-                if (!request.op.startsWith("ks/account-keys") && !request.op.startsWith("ks/app-")) return { ok: true, value: { signature: "0707" } };
+                if (request.op === "ks/roots") return roots && request.account === "alice" ? { ok: true, value: { enc: bytesOf(roots.enc), sig: bytesOf(roots.sig) } } : { ok: false, code: "invalid-input" };
+                if (!request.op.startsWith("ks/account-keys") && !request.op.startsWith("ks/app-")) return { ok: true, value: { signature: SIGNATURE } };
                 asked.push({ account: request.account, op: request.op, ...(request.app ? { app: request.app, label: request.label } : {}) });
                 if (refuse) return { ok: false, code: refuse };
                 if (request.account !== "alice") return { ok: false, code: "not-here" };
-                return request.op === "ks/account-keys" ? { ok: true, value: { firstContact: FIRST } } : { ok: true, value: { key: request.op === "ks/app-pub" && request.app === "tokens" ? PLAIN : request.op === "ks/app-xpub" && request.app === "tokens" ? EXTENDED : "02" + "99".repeat(request.op === "ks/app-pub" ? 32 : 64) } };
+                return request.op === "ks/account-keys"
+                    ? { ok: true, value: { firstContact: bytesOf(FIRST) } }
+                    : { ok: true, value: { key: bytesOf(request.op === "ks/app-pub" && request.app === "tokens" ? PLAIN : request.op === "ks/app-xpub" && request.app === "tokens" ? EXTENDED : "02" + "99".repeat(request.op === "ks/app-pub" ? 32 : 64)) } };
             });
             return asked;
         };
@@ -1342,7 +1346,7 @@ describe("Supervisor.hostSubmit", () => {
 const PUBLIC_KEY = KEY;
 const DIGEST = new Uint8Array(32).fill(7);
 const hex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-const SIGNED = { ok: true, value: { signature: "ab".repeat(64) } };
+const SIGNED = { ok: true, value: { signature: new Uint8Array(64).fill(0xab) } };
 
 /**
  * A supervisor whose `finish-tx` has the transaction signed by the key
@@ -1393,8 +1397,9 @@ describe("Supervisor.hostSubmit, signed by the vault", () => {
         vault.request.mockResolvedValue(SIGNED);
         await supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens", "transfer"), action("tokens", "burn")]));
         expect(vault.request).toHaveBeenCalledTimes(1);
-        // (What it is asked to sign: the hash for the head's block and the transaction that then left.)
-        expect(vault.request).toHaveBeenCalledWith("host", "host", { op: "ks/sign", digest: hex(signsFor(transactionOfSigned(pushed[0]))), publicKey: hex(PUBLIC_KEY) });
+        // (What it is asked to sign: the hash for the head's block and the transaction that then left. THE DIGEST AND
+        // THE KEY ARE BYTES in what the vault's frame is handed: their hex in their place is another request.)
+        expect(vault.request).toHaveBeenCalledWith("host", "host", { op: "ks/sign", digest: signsFor(transactionOfSigned(pushed[0])), publicKey: PUBLIC_KEY });
         // Cut off at the signature, then made again from the start and finished.
         expect(txCalls(calls)).toEqual([
             "start-tx",
@@ -1702,12 +1707,12 @@ describe("Supervisor.hostSubmit, signed by the vault", () => {
             send(packSignedTransaction(packed, [signature]));
         }, true);
         vault.request
-            .mockResolvedValueOnce({ ok: true, value: { signature: "11".repeat(64) } })
-            .mockResolvedValueOnce({ ok: true, value: { signature: "22".repeat(64) } });
+            .mockResolvedValueOnce({ ok: true, value: { signature: new Uint8Array(64).fill(0x11) } })
+            .mockResolvedValueOnce({ ok: true, value: { signature: new Uint8Array(64).fill(0x22) } });
         await made.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]));
         expect(vault.request).toHaveBeenCalledTimes(2);
         // (Three rounds: the first is cut off for its own hash, the second for the other, the third pushes what the second built.)
-        expect(vault.request.mock.calls.map((c) => (c[2] as { digest: string }).digest)).toEqual([hex(signsFor(built[0])), hex(signsFor(built[1]))]);
+        expect(vault.request.mock.calls.map((c) => hex((c[2] as { digest: Uint8Array }).digest))).toEqual([hex(signsFor(built[0])), hex(signsFor(built[1]))]);
         // The signature that was used is the one made for the transaction that was pushed.
         expect(signatures).toEqual(["22".repeat(64)]);
         expect(made.pushed).toHaveLength(1);
@@ -1896,7 +1901,7 @@ describe("Supervisor.hostSubmit: a transaction no page asked for (sent in the ba
         node.sentTo = [];
         vi.clearAllMocks();
         vault.request.mockReset();
-        vault.request.mockResolvedValue({ ok: true, value: { signature: "0707" } });
+        vault.request.mockResolvedValue({ ok: true, value: { signature: SIGNATURE } });
         sealed.users = {};
         vi.stubGlobal("indexedDB", kept.idb);
         // (The test's supervisor asks which services each plugin's names map to: answered here, "no map", so that
@@ -2197,7 +2202,8 @@ describe("Supervisor.hostSubmit: the head a transaction is signed for", () => {
         const made = headSigner();
         await made.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]));
         const signs = sha256(transactionBytes.signedPreimage(THE_HEAD.refBlockId, sha256(transactionOfSigned(made.pushed[0]))));
-        expect(vault.request.mock.calls.map((c) => (c[2] as { digest: string }).digest)).toEqual([hex(signs)]);
+        // (Its 32 bytes, as bytes: the hex of them in their place is not what the vault's frame reads.)
+        expect(vault.request.mock.calls.map((c) => (c[2] as { digest: Uint8Array }).digest)).toEqual([signs]);
     });
 
     it("WHAT IS NOT SIGNED FOR THE HEAD DOES NOT LEAVE: a signature over the bare id (as the form that left was signed); a header that names another block; claims with a budget of 0", async () => {
