@@ -77,7 +77,8 @@ vi.mock("@psibase/common-lib", async (original) => ({
     }),
 }));
 
-import { recordRequest, requestsRequest } from "../auth-record";
+import { recordRequest } from "../../../../Vault/ui/src/auth-record";
+import { requestsRequest } from "../auth-requests";
 import { noteLeft, noteSignedOut, takeLeft, takeSignedOut } from "../left-list";
 import { chooserRow } from "./chooser-row";
 import {

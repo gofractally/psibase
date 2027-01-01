@@ -93,8 +93,6 @@ ASKED_EACH_TIME = (
      '(CMakeLists.txt)', CARGO),
     ('ClientPlugins', "the apps' client plugins and terminal views, cargo builds of "
      'packages/user (CMakeLists.txt)', CARGO),
-    ('VServerClientPlugin', "vserver's client plugin and terminal view, cargo builds "
-     '(CMakeLists.txt)', CARGO),
     ('ComponentParser', 'the component parser, a cargo component build (CMakeLists.txt, '
      'add_rs_component)', CARGO),
     ('Plugins', "the plugins of packages/'s workspace, a cargo component build "

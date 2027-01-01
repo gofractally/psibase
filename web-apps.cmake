@@ -113,7 +113,6 @@ set(UI_PROJECTS
     user/AppStore/ui:AppStore_js
     user/Bridge/ui:Bridge_js
     user/Relay/ui:Relay_js
-    system/VirtualServer/ui:VServer_js
     system/Accounts/ui:Accounts_js
     system/AuthDelegate/ui:AuthDelegate_js
     system/Producers/ui:Producers_js
@@ -386,16 +385,6 @@ psibase_page_queries(Tokens_js
     SDL ${TOKENS_DIR}/client-plugin/api/schema.graphql
     QUERIES ${TOKENS_DIR}/ui/src/queries
     OUT ${TOKENS_DIR}/ui/src/generated
-)
-
-# The Resources page: its live queries (packages/system/VirtualServer/ui/src/queries),
-# prepared against the schema vserver's client plugin publishes.
-set(VSERVER_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/VirtualServer)
-psibase_page_queries(VServer_js
-    SCHEMA ${VSERVER_DIR}/client-plugin/schema.bin
-    SDL ${VSERVER_DIR}/client-plugin/schema.graphql
-    QUERIES ${VSERVER_DIR}/ui/src/queries
-    OUT ${VSERVER_DIR}/ui/src/generated
 )
 
 # The App Store's page: its live queries (packages/user/AppStore/ui/src/queries),

@@ -129,10 +129,10 @@ const made = (node: ReturnType<typeof playedNode>, user = "alice", submitted: Su
         for (let i = 0; i < 100 && !replies.some((a) => a.id === id && a.method !== "next"); ++i) await turns(1);
         return replies.find((a) => a.id === id && a.method !== "next");
     };
-    /** A page view of `app`: what a page load attaches. */
-    const page = (app: string) => {
+    /** A page view of `app`: what a page load attaches. With `shows`: the channel of a frame that shows one stored action of it, as the dock names it on this host. */
+    const page = (app: string, shows: Partial<Channel> = {}) => {
         const got: Payload[] = [];
-        const channel: Channel = channelOf({ app, send: (p) => void got.push(p) });
+        const channel: Channel = channelOf({ app, ...shows, send: (p) => void got.push(p) });
         host.attach(channel);
         return { channel, got };
     };
@@ -296,6 +296,26 @@ describe("a floor per page view", () => {
         await h.answerTo(h.call("read", { request }));
         expect(node.asked.map((a) => `${a.app} ${a.atLeast}`)).toEqual(["tokens 0", "branding 41", "tokens 44"]);
         expect(wallet.got.find((p) => p.kind === "network-name")).toMatchObject({ ok: true, name: "net", block: 44 });
+    });
+    it("A CHANNEL THAT SHOWS ONE STORED ACTION has a floor as a page view has, with no page of its app open: it rises with an answer used for its app, with the block of an event delivered, and with the block the user's own transaction is in", async () => {
+        const node = playedNode(49, false);
+        const h = made(node, "alice", { block: 60 });
+        const wallet = h.page("tokens");
+        h.page("exchange", { shell: "home", ticket: 7n, session: 1 });
+        // Its app's subscription is answered as of block 49: what its app's plugin reads next is not below that.
+        const { sub } = await h.subscribe("exchange", 49);
+        await h.answerTo(h.call("read", { request }, "exchange"));
+        // An event of block 50 is delivered, and the node publishes that block.
+        h.event(sub, 50);
+        node.head = 50;
+        await h.answerTo(h.call("read", { request }, "exchange"));
+        // The user's own transaction, made in another app's page, is in block 60. Long after, only the floors hold that.
+        h.inner.open.set(7, { channel: wallet.channel, id: 1 });
+        await h.answerTo(h.call("submit", { actions: [{ service: "tokens", method: "credit", data: "0102" }] }, "tokens", 7));
+        h.clock.now += FLOOR_STATED_MS;
+        node.head = 60;
+        await h.answerTo(h.call("read", { request }, "exchange"));
+        expect(node.asked.flatMap((a) => (a.app === "exchange" ? [a.atLeast] : []))).toEqual([49, 50, 60]);
     });
 });
 

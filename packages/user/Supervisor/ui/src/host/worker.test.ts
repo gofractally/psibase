@@ -8,12 +8,12 @@
 // fetched, and `serveHost` only keeps what it was handed.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const handed = vi.hoisted(() => ({ toServeHost: [] as unknown[][] }));
+const handed = vi.hoisted(() => ({ toServeHost: [] as unknown[][], toMakeDeps: [] as { session: number }[] }));
 vi.mock("./remote", async (original) => ({
     ...(await original<typeof import("./remote")>()),
     serveHost: (...given: unknown[]) => (handed.toServeHost.push(given), () => undefined),
 }));
-vi.mock("./deps", () => ({ loadBroker: async () => undefined, makeDeps: async () => ({}) }));
+vi.mock("./deps", () => ({ loadBroker: async () => undefined, makeDeps: async (given: { session: number }) => (handed.toMakeDeps.push(given), {}) }));
 vi.mock("./host", () => ({ ClientHost: class {} }));
 
 /** The worker, loaded anew: what it handed `serveHost`. */
@@ -35,5 +35,27 @@ describe("the check of the host's token, as the worker gives it to the shared ho
         const { stillTaken } = await import("./still-taken");
         expect(typeof stillTaken).toBe("function");
         expect(given[0][3]).toBe(stillTaken);
+    });
+});
+
+// THE NUMBER OF A HOST (./host-number.ts): what its pages read as their `session`, and what a channel that shows a
+// stored action is held to. The clock stands still here, as it does for two hosts made in one millisecond.
+describe("the number the worker gives each host it makes", () => {
+    it("IS NOT THE CLOCK'S: two hosts made in one millisecond have two numbers, each whole and from 1 on, and neither is that millisecond's", async () => {
+        const given = await worker();
+        const make = given[0][0] as (hello: object, services: object) => Promise<unknown>;
+        const MS = 1_800_000_000_000;
+        const clock = vi.spyOn(Date, "now").mockReturnValue(MS);
+        try {
+            handed.toMakeDeps.length = 0;
+            const hello = { user: "alice", chain: "c0ffee", siblingTemplate: "https://x-app-placeholder.example/" };
+            await make(hello, { token: () => "t" });
+            await make(hello, { token: () => "t" });
+            const numbers = handed.toMakeDeps.map((deps) => deps.session);
+            expect(numbers.map((n) => Number.isSafeInteger(n) && n > 0)).toEqual([true, true]);
+            expect(new Set([...numbers, MS]).size).toBe(3);
+        } finally {
+            clock.mockRestore();
+        }
     });
 });

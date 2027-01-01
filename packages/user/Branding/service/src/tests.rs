@@ -142,7 +142,6 @@ mod tests {
         };
         assert_eq!(logo(&chain), "");
         assert_eq!(served(&chain), 404);
-        // (As the plugin's `set_logo` stores it: a file of this account's site.)
         let png = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
         Sites::push_from(&chain, Wrapper::SERVICE)
             .storeSys(
@@ -474,8 +473,8 @@ mod tests {
     struct HeldChain {
         /// The network's name (`setNetworkName`).
         name: String,
-        /// The picture stored as `/network_logo` of this service's site,
-        /// as the plugin's `set_logo` stores one: its bytes, in hex.
+        /// The picture stored as `/network_logo` of this service's site:
+        /// its bytes, in hex.
         logo: String,
         /// The profile document, as JSON text (`setProfileJson`).
         profile: String,

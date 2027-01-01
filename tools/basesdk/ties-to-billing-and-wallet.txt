@@ -16,29 +16,32 @@ cut      AuthSig named VirtualServer (for its plugin's import, below). AuthSig i
          Minimal's closure through Host and Producers: the closure reached billing by it too
 cut      Supervisor named Nft. The package is site files only: no service and no
          install script, so nothing of it asks Nft at an install
-cut      packages/system/Credentials/Cargo.toml named VirtualServer. The service asks
-         `transact` which account bills and calls that one (BY NAME, ON THE INVITE ROAD,
-         below); the package names Tokens and Nft still. A chain has credentials, and so
-         invites, with no billing service on it
-stays    packages/system/VirtualServer/Cargo.toml:18 VirtualServer names Tokens
-stays    TestDefault names Tokens and Nft, and VirtualServer itself since the cut (it had
-         it through Minimal): tests of Tokens and of Relay on this set use `vserver`
-stays    :2266-2267 DevDefault, :2290-2291 ProdDefault, :2307-2308 PrivDefault name all four
-stays    Explorer :2280 names VirtualServer, Tokens and fifteen more: the list it had
-         before its page moved onto its client plugin, which needs four (Accounts, Host,
-         HttpServer, Ipfs). Not of the closure. Tests that boot with Explorer have billing
-         through this list (WHAT A BOOT OR A TEST INSTALLS BY NAME, below): it is cut
-         when each names what it needs (gofractally/psibase#3646)
-stays    TestUsers :1988, and by their manifests AppStore, Bridge, Credentials, Hosts,
-         MultiAuth: each names one or more; none is in the closure
+cut      Credentials' own manifest named VirtualServer. The service asked `transact` which
+         account bills and called that one (BY NAME, ON THE INVITE ROAD, below). The
+         package, with its folder, is not of this tree any more
+         (tools/basesdk/removed-paths.txt)
+cut      VirtualServer's own manifest named Tokens. The package, with its folder, is not
+         of this tree any more (tools/basesdk/removed-paths.txt): no package here bills
+cut      TestDefault, DevDefault, ProdDefault, PrivDefault and Explorer's list named
+         VirtualServer. No package set and no list of the tree names a billing package: a
+         chain of the base names no billing service
+stays    TestDefault names Tokens and Nft
+stays    DevDefault, ProdDefault and PrivDefault name Tokens, Nft and AppStore
+stays    Explorer's list names Tokens and fifteen more: the list it had before its page
+         moved onto its client plugin, which needs four (Accounts, Host, HttpServer,
+         Ipfs), less VirtualServer. Not of the closure. Tests that boot with Explorer have
+         the others through this list (WHAT A BOOT OR A TEST INSTALLS BY NAME, below): it
+         is cut when each names what it needs (gofractally/psibase#3646)
+stays    TestUsers :1988, and by their manifests AppStore, Bridge, Hosts, MultiAuth: each
+         names one or more; none is in the closure
 With the four cuts Minimal's closure is 37 packages (40 less VirtualServer, Tokens, Nft). No
 package of the closure names AppStore. (`check-tree.py --sets Minimal` prints the 37.)
 
 PLUGIN IMPORTS (the plugins built as components; an import is linked through the package line)
 cut      packages/system/Transact/plugin/admin (wit/impl.wit, Cargo.toml, src/lib.rs)
          imported `virtual-server:plugin/transact` for `auto-fill-gas-tank`, called in
-         `finish-tx`. The helper adds nothing (it answers Ok and no more, at
-         packages/system/VirtualServer/plugin/src/lib.rs:311). A person loses nothing
+         `finish-tx`. The helper added nothing (it answered Ok and no more). A person
+         loses nothing
 cut      packages/system/AuthSig/plugin (wit/impl.wit, Cargo.toml, src/lib.rs) imported
          `virtual-server:plugin/imports` for `billing.fuel-new-account`, the last step of
          `create-account-with`. What a person loses ON A CHAIN THAT BILLS: an account made
@@ -74,10 +77,11 @@ no tie   StagedTx (nft), the transact plugin (tokens), Events (vserver): text of
 no tie   no install or boot script of a package of the closure calls one of the four
 
 BY NAME, ON THE INVITE ROAD (not of the closure: Credentials, the invite service, x-signup)
-cut      packages/system/Credentials/service/src/lib.rs called `vserver` by its name
+cut      the credentials service (not of this tree any more: it left with its package,
+         tools/basesdk/removed-paths.txt) called `vserver` by its name
          (`is_billing_enabled` and `bill_to_sub` for a credential's transaction,
-         `del_res_sub` when a credential is consumed). It calls the account `transact`
-         names (`getBillingService`), and none where `transact` names nobody
+         `del_res_sub` when a credential is consumed). It called the account `transact`
+         names (`getBillingService`), and none where `transact` named nobody
          (gofractally/psibase#3553, #3559)
 cut      c++: the invite service (not of this tree: psinet carries it, with this cut,
          which is commit 9487e79d54) called `vserver` by its name in its two C++ services
@@ -95,9 +99,28 @@ cut      c++: packages/local/XSignup/src/XSignup.cpp took "the account `vserver`
          invites all the same, with no fuel, no gift and no token, and asks nothing of
          the inviting account's funds
 
+BY NAME, IN THE NODE'S ADMIN PAGE AND THE BANK LOAD TOOL (not of the closure)
+cut      packages/local/XAdmin/ui (src/lib/billing.ts, wasm/src/lib.rs) and
+         rust/psibase-load/src/bin/psibase-bank.rs asked `vserver` by its name and paid fuel
+         into what `vserver` holds. They ask `transact` which service bills (the field
+         `billingService` of its query side) and ask or pay that account; where it names
+         nobody the page says so in a sentence and nothing is paid. WHAT THEY ASK OF THE
+         NAMED ACCOUNT IS `vserver`'s OWN, not src/services/billing.rs, in three places:
+         - src/lib/billing.ts:102, the Node Specs tab: the field `getServerSpecs { netBps
+           storageBytes recommendedMinMemoryBytes }` of the account's GraphQL query side;
+         - wasm/src/lib.rs:391, the sign-up account's fuel: a `tokens` transfer to what the
+           account holds for the new account under the kind `KIND_FUEL` (31) of
+           rust/psibase/src/services/virtual_server.rs;
+         - psibase-bank.rs:786, `setup --fuel`: the same address, by the same constant.
+         A billing service without that field: the tab says the error in words. One that
+         keeps fuel under another kind: the fuel is paid where it does not read. An open
+         contract: no interface file states it
+
 THE SDK (rust/psibase)
 stays    src/services/tokens.rs, token_types/, nft.rs, appstore.rs: the wrappers
-stays    src/services/virtual_server.rs: `vserver`'s wrapper. The billing interface
+stays    src/services/virtual_server.rs: `vserver`'s wrapper, for callers on a chain that
+         has the service. Nothing here compares it with the service any more: the package
+         is not of this tree (tools/basesdk/untested-in-the-base.txt). The billing interface
          Transact sends to the account of its row is src/services/billing.rs. transact.rs
          and cpu_limit.rs name no billing service
 stays    src/trace.rs reads the `endTransaction` that `transact` sends in a trace, whatever
@@ -107,23 +130,24 @@ stays    src/trace.rs reads the `endTransaction` that `transact` sends in a trac
 WHAT A BOOT OR A TEST INSTALLS BY NAME
 stays    rust/psibase/src/main.rs:1551: `psibase boot` with no package named takes DevDefault
 stays    rust/psibase/src/tester.rs:183, :235 and the test_case macro: TestDefault
-c++      libraries/psibase/tester/src/DefaultTestChain.cpp:493-503 names Nft, Tokens,
-         Credentials, Explorer, and VirtualServer itself (it had it only through
-         Explorer's list): Transact's tests and the service-count tests, on the default
-         chain, rely on billing, and with Explorer's list at its four they failed (shown);
-         tester/include/psibase/tester.hpp:17 includes VirtualServer.hpp
-stays    rust/node/psinode/live/delta_join_live.py:181 boots Minimal, Explorer, TestUsers
-         and has VirtualServer through Explorer's list. Shown, three boots on one build:
-         as head has it, phase a passed; Explorer's list at its four, a's base stayed at
+c++      libraries/psibase/tester/src/DefaultTestChain.cpp names Nft, Tokens and
+         Explorer, and no billing package. Transact's tests about billing name a
+         stand-in (`addStandIn`), and the service-count vectors are of a chain that names
+         no billing service, with one member for a chain that names the stand-in;
+         tester/include/psibase/tester.hpp includes no header of a billing service
+stays    rust/node/psinode/live/delta_join_live.py boots Minimal, Explorer, TestUsers and
+         had VirtualServer through Explorer's list. Shown then, three boots on one build:
+         as head had it, phase a passed; Explorer's list at its four, a's base stayed at
          block 3 and the wait for a base that moved ended at its limit; the four and
-         VirtualServer named in the boot, passed
+         VirtualServer named in the boot, passed. Not run since Explorer's list lost
+         VirtualServer alone (tools/basesdk/untested-in-the-base.txt)
 stays    more boot lists name Explorer and are not run with its list at the four: 33 files
          of programs/psinode/tests (the C++ node's, which no default build runs), eleven
          more Python files under rust/node (among them delta_attest_live.py:277, :418,
          state_delta_merge_live.py:86 and sync_live.py's eight) and
          packages/psibase_tests/programs/generate_verify_with_call.cpp:21
 no tie   the node's Rust tests boot from the stored modules (tools/check-stored-modules.py
-         --list, 18 rows): none is of the four
+         --list, 19 rows): none is of the four
 stays    rust/node/psinode-difftest/fixtures/single/meta.json:23-26: a recording, as it was
 stays    the node's own services (packages/local): x-admin's Create page boots one of the
          three larger sets and pays its opening in `tokens`; x-signup asks whichever

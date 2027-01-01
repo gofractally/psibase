@@ -866,10 +866,9 @@ fn the_chain_agrees_with_the_model(chain: psibase::Chain) -> Result<(), psibase:
     // IS A SERVICE that answers what the model's handler answers
     // (`fuzz::handler`; on the chain the code of `ti-fuzz`, put on each
     // account). The token service's own account is left as it is, and
-    // so is `vserver`'s (the node itself calls a service on that name at
-    // every block): a token one of those issued and proxied asks an
-    // account that has no handler, which is a refusal on both sides, in
-    // each side's own words.
+    // `vserver` is given no code: a token one of those issued and proxied
+    // asks an account that has no handler, which is a refusal on both
+    // sides, in each side's own words.
     let fuzz_code = wasm_of(&chain, account!("ti-fuzz"));
     for account in users.into_iter().chain([exchange, other]) {
         chain.deploy_service(account, &fuzz_code)?;
@@ -4037,6 +4036,8 @@ fn the_disk_a_transfer_uses_is_what_it_was(chain: psibase::Chain) -> Result<(), 
         kind: Kind(kind::FIRST_FREE),
         tag: Tag::NONE,
     };
+    // Only a service that bills is told what a transaction stored.
+    a_stand_in_bills(&chain);
     // What each transaction stored, net, in billed bytes, as it was
     // settled (gofractally/psibase#2437; a row is billed by the node's
     // curve over its key and value, gofractally/psibase#2509; and there
@@ -6639,13 +6640,12 @@ fn who_bills(chain: &Chain, user: AccountNumber) -> serde_json::Value {
 }
 
 /// WHERE `transact` NAMES NO BILLING SERVICE, NONE IS ANSWERED. THE TEST
-/// MAKES THAT STATE ITSELF, and takes it from no package set: a test
-/// chain is booted with the tester's own set before the packages named
-/// here are added, and that set installs the base's billing service,
-/// whose install has `transact` name it. So `transact` is first told that
-/// nobody bills (the null account, by a transaction the producer stages
-/// as `transact`), it is checked that `transact` then answers the null
-/// account, and only then is the query side asked: the field is null, not
+/// MAKES THAT STATE ITSELF, and takes it from no package set: `transact`
+/// is first told that nobody bills (the null account, by a transaction
+/// the producer stages as `transact`; the tester's own set installs no
+/// billing service, so on it this changes nothing), it is checked that
+/// `transact` then answers the null account, and only then is the query
+/// side asked: the field is null, not
 /// an account without a name. The field takes no argument and is an
 /// account or nothing in the schema. (The fault this catches: an account
 /// answered without `transact` being asked, or the null account answered
@@ -6678,25 +6678,70 @@ fn the_query_side_answers_that_nobody_bills_where_transact_names_no_service(
     Ok(())
 }
 
+/// A billing service that answers every call, as its bytes. Mirrored: the
+/// stand-in `storesInItsEnd` of
+/// packages/system/Transact/test/Transact-test.cpp, byte for byte (its text
+/// is beside the bytes there): 212 bytes, sha256
+/// ebf61d1176bedb1cc39698bdda36a55f51f5e13888f3730c5423005b0dfd4561.
+const BILLING_STAND_IN: [u8; 212] = [
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x1d, 0x04, 0x60, 0x06, 0x7f, 0x7f, 0x7f,
+    0x7f, 0x7f, 0x7f, 0x01, 0x7e, 0x60, 0x02, 0x7f, 0x7f, 0x00, 0x60, 0x01, 0x7f, 0x01, 0x7f, 0x60,
+    0x05, 0x7e, 0x7e, 0x7e, 0x7f, 0x7f, 0x00, 0x02, 0x1d, 0x02, 0x03, 0x65, 0x6e, 0x76, 0x05, 0x6b,
+    0x76, 0x50, 0x75, 0x74, 0x00, 0x00, 0x03, 0x65, 0x6e, 0x76, 0x09, 0x73, 0x65, 0x74, 0x52, 0x65,
+    0x74, 0x76, 0x61, 0x6c, 0x00, 0x01, 0x03, 0x03, 0x02, 0x02, 0x03, 0x05, 0x03, 0x01, 0x00, 0x01,
+    0x07, 0x23, 0x03, 0x06, 0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, 0x02, 0x00, 0x0d, 0x70, 0x73, 0x69,
+    0x62, 0x61, 0x73, 0x65, 0x5f, 0x61, 0x6c, 0x6c, 0x6f, 0x63, 0x00, 0x02, 0x06, 0x63, 0x61, 0x6c,
+    0x6c, 0x65, 0x64, 0x00, 0x03, 0x0a, 0x49, 0x02, 0x05, 0x00, 0x41, 0x80, 0x08, 0x0b, 0x41, 0x00,
+    0x20, 0x02, 0x42, 0x80, 0x80, 0x80, 0x80, 0x80, 0xd8, 0xb1, 0xb6, 0x0a, 0x51, 0x04, 0x40, 0x41,
+    0x00, 0x41, 0x10, 0x41, 0x06, 0x41, 0x80, 0x02, 0x41, 0xe4, 0x00, 0x41, 0x00, 0x10, 0x00, 0x1a,
+    0x0b, 0x20, 0x02, 0x42, 0x80, 0x80, 0xf0, 0x9b, 0xe3, 0x84, 0xc6, 0xc4, 0x04, 0x51, 0x04, 0x40,
+    0x41, 0x20, 0x41, 0x01, 0x10, 0x01, 0x05, 0x41, 0x84, 0x07, 0x41, 0x01, 0x10, 0x01, 0x0b, 0x0b,
+    0x0b, 0x12, 0x02, 0x00, 0x41, 0x10, 0x0b, 0x06, 0x73, 0x74, 0x6f, 0x72, 0x65, 0x64, 0x00, 0x41,
+    0x20, 0x0b, 0x01, 0x01,
+];
+// The bytes name two methods by their numbers.
+const _: () = {
+    assert!(psibase::method_raw!("endTransaction") == 751193765800050688);
+    assert!(psibase::method_raw!("canPushTransaction") == 326819000312659968);
+};
+
+pub(crate) fn a_stand_in_bills(chain: &Chain) -> AccountNumber {
+    use psibase::services::transact;
+    let biller = account!("biller");
+    chain.deploy_service(biller, &BILLING_STAND_IN).unwrap();
+    chain
+        .propose::<transact::Wrapper>(psibase::tester::PRODUCER_ACCOUNT, transact::SERVICE)
+        .setBillingService(biller)
+        .get()
+        .unwrap();
+    assert_eq!(
+        transact::Wrapper::push(chain)
+            .getBillingService()
+            .get()
+            .unwrap(),
+        biller,
+        "`transact` was told who bills"
+    );
+    biller
+}
+
 /// THE ACCOUNT `transact` NAMES IS ANSWERED, AND NO COPY OF THE SETTING
-/// IS KEPT. On a chain with the base's billing service installed (its
-/// install has `transact` name it), the field answers that account, the
+/// IS KEPT. `transact` is told that an account of this test's bills (it
+/// holds the stand-in above; told by a transaction the producer stages as
+/// `transact`): the field answers that account, the
 /// same `transact` itself answers; and once `transact` is told that
 /// nobody bills, the very next answer is none. (The fault this catches:
 /// a name written into the query side, or the setting read once and
 /// kept.)
-#[psibase::test_case(packages("Tokens", "VirtualServer"))]
+#[psibase::test_case(packages("Tokens"))]
 fn the_query_side_answers_the_account_transact_names_and_follows_a_change(
     chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
     use psibase::services::transact;
     let producer = psibase::tester::PRODUCER_ACCOUNT;
+    let biller = a_stand_in_bills(&chain);
     let named = transact::Wrapper::push(&chain).getBillingService().get()?;
-    assert_ne!(
-        named,
-        AccountNumber::new(0),
-        "the billing service's install names it"
-    );
+    assert_eq!(named, biller, "`transact` was told who bills");
     assert_eq!(
         who_bills(&chain, producer),
         serde_json::json!(named.to_string())

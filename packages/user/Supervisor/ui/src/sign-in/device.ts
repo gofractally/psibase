@@ -6,22 +6,21 @@
 // store; owner keys are nowhere.
 import { isAccountName } from "../../../../../shared-ui/lib/account-form.ts";
 import { accountName, accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
-import { takeUpArrivals } from "../arrived-list";
-import { type AuthRecord, RECORD_PATH, RECORD_TYPE, type RecordKey, recordOf, recordRequest, requestsOf, requestsRequest } from "../auth-record";
+import { type AuthRecord, RECORD_PATH, RECORD_TYPE, type RecordKey, recordOf, recordRequest } from "../../../../Vault/ui/src/auth-record";
+import { requestsOf, requestsRequest } from "../auth-requests";
 // (../generated/** is not in the checkout: `yarn queries` makes it (../../prepare-queries.mjs), and `yarn test`, `yarn typecheck` and `yarn build` run that first.)
 import { authServicesQuery } from "../generated/accounts/auth-services.pql";
 import { askChainId } from "../host/chain-id";
 import { DOCK_APP, SUPERVISOR_APP } from "../host/origin";
 import { keyStandsIn } from "../host/sign-out";
-import { nodeOwn } from "./node-own";
 import { forgetKeyStands, forgetLeft, forgetSignedOut, notedSignedOut } from "../left-list";
 import { type SignsInBy, type WayBack, openedBy, signsInBy } from "../opened-by";
-import { markSigned, seesOwnPage } from "../signed-mark";
 import { p256 } from "@noble/curves/p256";
 import { secp256k1 } from "@noble/curves/secp256k1";
 
 import { adopting, bringing, loggingIn } from "./adopt-tries";
 import { DEVICE_KEY, markedSignedOut } from "./device-mark";
+import { markByRecord, saveDevice, storedDevice } from "./device-store";
 import { bytesToHex, hexToBytes } from "./key-format";
 import { forgets } from "./key-stands";
 import { type RemoveDoors } from "./remove-here";
@@ -144,25 +143,10 @@ export interface DeviceAccounts {
  */
 export const NETWORK_KEY = "psibase.network.v1";
 
-/**
- * THE RECORD AS IT IS STORED, FOR WHOEVER WRITES IT: the account in front (`current`) is the one the record stores
- * where that account is listed, and NOBODY otherwise. Every function here that writes the record back starts from
- * this one, so that nobody is put in front by a write that was about something else.
- */
-const storedDevice = (): DeviceAccounts => {
-    // (Accounts made on the vault's own page, which came by none of these pages: arrived-list.ts.)
-    if (window.top === window) takeUpArrivals();
-    try {
-        const parsed = JSON.parse(
-            window.localStorage.getItem(DEVICE_KEY) ?? "{}",
-        ) as Partial<DeviceAccounts>;
-        const accounts = Array.isArray(parsed.accounts) ? parsed.accounts : [];
-        const current = accounts.some((a) => a.name === parsed.current) ? parsed.current : undefined;
-        return { ...parsed, accounts, current };
-    } catch {
-        return { accounts: [] };
-    }
-};
+// (THE RECORD AS IT IS STORED, ITS WRITER AND THE CHOICE MADE FOR AN APP are in a module the supervisor's frame can
+// read without this one: device-store.ts `storedDevice`, `saveDevice`, `markByRecord`, `rememberChoice`. Every
+// function here that writes the record back starts from `storedDevice` and ends in `saveDevice`.)
+export { rememberChoice } from "./device-store";
 
 /**
  * THE RECORD FOR ITS READERS. Where it stores nobody in front who is listed, `current` is A GUESS here: the first
@@ -175,24 +159,6 @@ const storedDevice = (): DeviceAccounts => {
 export const loadDevice = (): DeviceAccounts => {
     const device = storedDevice();
     return device.current === undefined && device.accounts.length ? { ...device, current: device.accounts[0]?.name } : device;
-};
-
-/**
- * THE BROWSER'S MARK FOLLOWS THE SIGN-IN PAGES' RECORD, AND NO COPY OF IT (../signed-mark.ts, its header;
- * gofractally/psibase#3415). `listed`: the record just written lists an account. Only a document that sees the
- * sign-in pages' own storage says so to the browser (`seesOwnPage`: a page at the top, or a frame that finds their
- * mark). A frame kept apart has written a copy of its own under the record's name, which says nothing of what the
- * pages know: after a return it lists no account, and the mark was deleted by it. The one rule for both writers below.
- */
-const markByRecord = (listed: boolean): void => {
-    if (seesOwnPage()) markSigned(listed);
-};
-
-/** Writes the record. Handed what `storedDevice` answered with the writer's own change, never what `loadDevice` did. */
-const saveDevice = (device: DeviceAccounts) => {
-    window.localStorage.setItem(DEVICE_KEY, JSON.stringify(device));
-    // What a frame of this origin can see under any app's page (signed-mark.ts).
-    markByRecord(device.accounts.length > 0);
 };
 
 /**
@@ -596,19 +562,6 @@ export const appsEnteredAs = (account: string): string[] => {
     const apps = loadDevice().apps ?? {};
     // (By the account's number, `sameAccount`: the note may spell it the other way than the record does.)
     return Object.keys(apps).filter((app) => sameAccount(apps[app], account));
-};
-
-/**
- * The choice made for `app` is recorded: `account`, or that the visitor left it (nothing given).
- *
- * NO ACCOUNT IS RECORDED FOR ONE OF THE NODE'S OWN SERVICES (node-own.ts; gofractally/psibase#3386): no account is
- * entered into one. THAT ONE WAS LEFT IS RECORDED AS FOR ANY APP: a browser that entered one before that was refused
- * has the choice in its record, and leaving it is what takes it out.
- */
-export const rememberChoice = (app: string, account: string | undefined) => {
-    if (account && nodeOwn(app)) return;
-    const device = storedDevice();
-    saveDevice({ ...device, apps: { ...device.apps, [app]: account ?? "" } });
 };
 
 /** The accounts this browser holds a signing key for. */
@@ -1142,9 +1095,10 @@ export interface ChainRecord {
     recoveryRequests: { id: number }[];
 }
 
-// THE RECORD IS READ FROM THE SERVICE'S PACKED ANSWER (../auth-record.ts: a prepared query, where `checker` is bytes
-// and a key its DER bytes), and so are the recovery requests that wait, which are no member of the record: a second
-// prepared query beside it, by their ids alone. Nothing is asked of the service as text.
+// THE RECORD IS READ FROM THE SERVICE'S PACKED ANSWER (the Vault page's auth-record.ts: a prepared query, where
+// `checker` is bytes and a key its DER bytes), and so are the recovery requests that wait, which are no member of the
+// record: a second prepared query beside it (../auth-requests.ts), by their ids alone. Nothing is asked of the
+// service as text.
 
 // A public key however the node writes it (PEM or hex DER), as the hex of
 // its compressed point, so that two spellings of one key compare equal.

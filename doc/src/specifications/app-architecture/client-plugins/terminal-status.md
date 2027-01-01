@@ -253,8 +253,14 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   (12) An answer of a block below the session's floor is asked for again on a clock, as
   said above, and given as it is after the last asking; the browser host waits for the
   head BEFORE it sends the query (on a timer too), and sends it once.
-  (13) Answers are handed to a plugin as they come; past 200 with no turn in between, the
-  browser host hands each further one over 50 ms later.
+  (13) Answers are handed to a plugin as they come, and none is handed over later. What
+  goes between the modules and the host is carried at most the broker's `MAX_IN_A_PASS`
+  turns at a time. Where a step's run left work the step is over with it: the host's own
+  loop comes round (a key, a terminal that leaves, the event socket and a timer are
+  taken; each attached terminal's own turn carries one run more) and the next step's run
+  begins at once, with no pause: nothing is refused, ended or told, and a chain longer
+  than a run arrives whole and in order. Past 200 with no turn in between, the browser
+  host hands each further one over 50 ms later.
   (14) It asks in the same three ways whether a subscription ends the row and the count
   (`Driver::ends_the_record`), but at a head it asks every one it follows before any
   plugin hears of that head; the browser host asks each when its turn comes, after the
@@ -357,8 +363,12 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   transaction, a question, a file); a subscription for which the node is still asked
   something first, and one that was sent and has no answer yet, while its socket stands or
   is being made (the socket says when its pause before the next connection is over; one
-  that rests closed for the sign-in counts only while a sign-in is being made); and a
-  request that waits in the broker for a plugin or for a person's decision. NOT waited
+  that rests closed for the sign-in counts only while a sign-in is being made); a
+  request that waits in the broker for a plugin or for a person's decision; and what the
+  modules and the host still have to carry between them where a run of turns ended at its
+  most ((13) above): a plugin that asks the host one thing after another, each answered
+  at once, has no call open then, and its command is not ended in the middle of that (the
+  command looks only where nothing was left to carry). NOT waited
   for: a subscription that is held, and one that was answered. An answer that is there is
   given, whatever is held. `wait <event>` keeps its own limit and words.
   A stream a plugin lets go of is cancelled at the node (`cancel`).
@@ -383,8 +393,8 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   in its words as the host's failure "the node did not try the transaction, so nothing was
   applied"; nothing is sent again. Without an account's session a push names no block.
 
-- Block tags (`stamp`, `host.read`, `Applied.block`), used by Profiles and Resources so that
-  neither reads again to learn of its own write; `psicl call` prints the applied block and
+- Block tags (`stamp`, `host.read`, `Applied.block`), used by Profiles so that it does not
+  read again to learn of its own write; `psicl call` prints the applied block and
   takes `--at-least-block`; `card_changed` from the runtime through the broker, and the
   landing page without its timer. NOT the end state: reads still travel by HTTP (stamped);
   they move onto the event socket with the protocol revision that adds the pql body
@@ -414,16 +424,10 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   the fuel app's plugins added one, none of what they added is put first, the log names the
   service, and the transaction goes on as it was.
 
-- Resources (`vserver`'s client plugin: `fuel`, `card`, `fill`, `set_auto_fill`; its terminal
-  view; a card on the landing page). It is NOT live: `vserver` emits no event when fuel is
-  used, so the page reads when opened, after a command, and on `r`. That is a gap in the
-  service against "a service whose state a client shows emits a UI event when it changes".
-
 - `psicl` assembles and pushes transactions itself (the design gives that to client plugins
   for `transact` and `auth-sig`).
 - A refill takes up to what is missing from the user's balance of the billing token, as the
   legacy path does: the transaction it travels with can then find less than it meant to spend.
-  The `VirtualServer` package serves `vserver`'s `/client/client-plugin.wasm`.
 
 ## Network transfers
 

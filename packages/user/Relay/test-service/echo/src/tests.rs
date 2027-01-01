@@ -1838,6 +1838,61 @@ fn a_channel_is_brought_current_by_a_checkpoint_alone(
     Ok(())
 }
 
+/// A billing service that answers every call, as its bytes. Mirrored: the
+/// stand-in `storesInItsEnd` of
+/// packages/system/Transact/test/Transact-test.cpp, byte for byte (its text
+/// is beside the bytes there): 212 bytes, sha256
+/// ebf61d1176bedb1cc39698bdda36a55f51f5e13888f3730c5423005b0dfd4561.
+const BILLING_STAND_IN: [u8; 212] = [
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x1d, 0x04, 0x60, 0x06, 0x7f, 0x7f, 0x7f,
+    0x7f, 0x7f, 0x7f, 0x01, 0x7e, 0x60, 0x02, 0x7f, 0x7f, 0x00, 0x60, 0x01, 0x7f, 0x01, 0x7f, 0x60,
+    0x05, 0x7e, 0x7e, 0x7e, 0x7f, 0x7f, 0x00, 0x02, 0x1d, 0x02, 0x03, 0x65, 0x6e, 0x76, 0x05, 0x6b,
+    0x76, 0x50, 0x75, 0x74, 0x00, 0x00, 0x03, 0x65, 0x6e, 0x76, 0x09, 0x73, 0x65, 0x74, 0x52, 0x65,
+    0x74, 0x76, 0x61, 0x6c, 0x00, 0x01, 0x03, 0x03, 0x02, 0x02, 0x03, 0x05, 0x03, 0x01, 0x00, 0x01,
+    0x07, 0x23, 0x03, 0x06, 0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, 0x02, 0x00, 0x0d, 0x70, 0x73, 0x69,
+    0x62, 0x61, 0x73, 0x65, 0x5f, 0x61, 0x6c, 0x6c, 0x6f, 0x63, 0x00, 0x02, 0x06, 0x63, 0x61, 0x6c,
+    0x6c, 0x65, 0x64, 0x00, 0x03, 0x0a, 0x49, 0x02, 0x05, 0x00, 0x41, 0x80, 0x08, 0x0b, 0x41, 0x00,
+    0x20, 0x02, 0x42, 0x80, 0x80, 0x80, 0x80, 0x80, 0xd8, 0xb1, 0xb6, 0x0a, 0x51, 0x04, 0x40, 0x41,
+    0x00, 0x41, 0x10, 0x41, 0x06, 0x41, 0x80, 0x02, 0x41, 0xe4, 0x00, 0x41, 0x00, 0x10, 0x00, 0x1a,
+    0x0b, 0x20, 0x02, 0x42, 0x80, 0x80, 0xf0, 0x9b, 0xe3, 0x84, 0xc6, 0xc4, 0x04, 0x51, 0x04, 0x40,
+    0x41, 0x20, 0x41, 0x01, 0x10, 0x01, 0x05, 0x41, 0x84, 0x07, 0x41, 0x01, 0x10, 0x01, 0x0b, 0x0b,
+    0x0b, 0x12, 0x02, 0x00, 0x41, 0x10, 0x0b, 0x06, 0x73, 0x74, 0x6f, 0x72, 0x65, 0x64, 0x00, 0x41,
+    0x20, 0x0b, 0x01, 0x01,
+];
+// The bytes name two methods by their numbers.
+const _: () = {
+    assert!(psibase::method_raw!("endTransaction") == 751193765800050688);
+    assert!(psibase::method_raw!("canPushTransaction") == 326819000312659968);
+};
+
+fn a_stand_in_bills(on: &TestChain) {
+    let biller = account!("biller");
+    on.new_account(biller).unwrap();
+    services::setcode::Wrapper::push_from(&on.chain, biller)
+        .setCode(
+            biller,
+            0,
+            0,
+            BILLING_STAND_IN.len() as u32,
+            psibase::code_not_compressed(&BILLING_STAND_IN).into(),
+        )
+        .get()
+        .unwrap();
+    on.as_producers(vec![
+        services::transact::Wrapper::pack().setBillingService(biller)
+    ])
+    .ok()
+    .unwrap();
+    assert_eq!(
+        services::transact::Wrapper::push_from(&on.chain, ALICE)
+            .getBillingService()
+            .get()
+            .unwrap(),
+        biller,
+        "`transact` was told who bills"
+    );
+}
+
 /// WHAT AN ACCEPT COSTS, printed (it asserts only that they are
 /// accepted): the time of the `accept` action and what the transaction
 /// stored, for the first message under a checkpoint (which saves the
@@ -1847,6 +1902,8 @@ fn a_channel_is_brought_current_by_a_checkpoint_alone(
 fn the_cost_of_an_accept(_chain: psibase::Chain) -> Result<(), psibase::Error> {
     let (mut a, b) = two_chains();
     let channel = heard(&b, &a);
+    // Only a service that bills is told what a transaction stored.
+    a_stand_in_bills(&b);
     let count = 32u64;
     a.chain.set_auto_block_start(false);
     a.chain.start_block();
@@ -3584,7 +3641,7 @@ fn the_producers_authority_follows_the_producers_account(
 /// THE PRODUCER'S ACCOUNT KEY REACHES EVERY ACCOUNT `root` OWNS, on a
 /// chain booted as a production chain is (`ProducerAccount::HeldByNode`).
 /// A transaction whose action is sent AS a package's account (`tokens`,
-/// `vserver`) or as `root` itself, and whose ONE claim is the key
+/// `nft`) or as `root` itself, and whose ONE claim is the key
 /// the node holds for the producer's account, is taken: the account is on
 /// auth-delegate and owned by `root`; `root` is owned by the producers'
 /// strong authority; `producers` asks each producer's account's own auth
@@ -3604,7 +3661,7 @@ fn the_producers_account_key_acts_for_root_and_for_every_account_root_owns(
     let held = &chain.account_key;
     let block = &chain.key;
     let nobodys = Key::account(78);
-    for sender in ["tokens", "vserver", "root"] {
+    for sender in ["tokens", "nft", "root"] {
         let sender: AccountNumber = sender.parse().unwrap();
         let act = |keys: &[&Key]| {
             let trace = chain.push_signed(
@@ -3669,7 +3726,7 @@ fn the_producers_account_key_acts_for_root_and_for_every_account_root_owns(
         as_founder(&[&own]),
         &format!("Authorization for {founder} -> "),
     );
-    for sender in ["vserver", "root"] {
+    for sender in ["nft", "root"] {
         let sender: AccountNumber = sender.parse().unwrap();
         let act = |keys: &[&Key]| {
             let trace = chain.push_signed(

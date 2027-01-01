@@ -172,12 +172,18 @@ class Live:
         self.transfers = [0]
         self.load_target = None
         self.times = []
-        # VirtualServer is on this chain through the list of Explorer's package, and
-        # phase a leans on it: booted with an Explorer that names only the four
-        # packages its page needs, a's base stays at block 3 and the wait for a base
-        # that moved ends at its limit; with 'VirtualServer' named here beside the
-        # three it passes (gofractally/psibase#3646; three boots on one build). A
-        # change that cuts Explorer's list names VirtualServer here first.
+        # PHASE A WAITS FOR A BASE THAT MOVED, AND WHETHER IT MOVES IN TIME DEPENDS ON
+        # WHAT THIS LIST INSTALLS. Booted with an Explorer that named only the four
+        # packages its page needs, a's base stayed at block 3 and the wait ended at
+        # its limit; with a billing package named here beside the three it passed
+        # (gofractally/psibase#3646; three boots on one build). The base has no
+        # billing package, and Explorer's list names all it named but that one:
+        # this phase is not yet run on such a chain
+        # (tools/basesdk/untested-in-the-base.txt). The rule that moves a base is
+        # step 3 of psinode-native/src/state_delta_set.rs: the merged deltas beside
+        # it hold at least half its bytes. So what the packages store after block 3,
+        # against what is stored by then, is where to look first; no run has shown
+        # that this is the cause.
         self.packages = ['Minimal', 'Explorer', 'TestUsers']
         # phase s: the places of PSINODE_RS_STORE_FAULT that were reached
         self.reached = []

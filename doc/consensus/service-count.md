@@ -151,25 +151,27 @@ record the transaction. What a transaction's
 actions may use is the limit less those names. Some of them are first
 called *after* the actions (on the default test chain `events`): a
 transaction whose actions fit can still fail there, at a chain service,
-with the limit's message. On the default test chain 6 names are counted
-before and during the first action that writes (`transact`, `db`,
-`vserver`, `accounts`, `auth-any`, and the action's own service) and 1
-after; the vectors pin them. (`cpu-limit`, which a trace shows after the
-actions, where `transact` asks it for the time the run took, is not
-counted: it is asked in RPC mode only, see "Calls in another run mode".) On a chain that names no billing service `vserver` is not called
-either, and nothing is asked of `cpu-limit`: 5 names are counted there
-before and during the first action that writes (`transact`, `db`,
-`accounts`, `auth-any`, and the action's own service), and none of the
-chain's own is called in another run mode. (That is read from the code of
-`transact`, which makes every call to a billing service, and its one call
-to `cpu-limit`, only where its row names a billing service; `db` it calls
-itself, before any of them. The vectors are of the default test chain,
-which names `vserver`: no vector is of a chain without.) At the default
-limit of 32 the default test chain leaves a
-transaction's actions 25 names beyond the first action's own service. (They
-were 7 and 24 while billing called another service, `diff-adj`, for its
-prices: billing keeps its price adjusters in its own rows since
-gofractally/psibase#2599.)
+with the limit's message. The default test chain names no billing
+service. On it 5 names are counted before and during the first action that
+writes (`transact`, `db`, `accounts`, `auth-any`, and the action's own
+service) and 1 after, and none of the chain's own is called in another run
+mode; the vectors pin them (`chain`). At the default limit of 32 that
+chain leaves a transaction's actions 26 names beyond the first action's
+own service.
+
+Where a chain names a billing service, that service is counted too: 6
+names before and during the first action that writes (`transact`, `db`,
+the billing service, `accounts`, `auth-any`, and the action's own service)
+and 1 after, which leaves 25 names at the default limit. `cpu-limit`, which
+a trace then shows after the actions, where `transact` asks it for the time
+the run took, is not counted: it is asked in RPC mode only, see "Calls in
+another run mode". The vectors pin this chain as well (`billed`): the test
+has `transact` name a billing service that answers every call and calls no
+service. (`transact` makes every call to a billing service, and its one
+call to `cpu-limit`, only where its row names a billing service; `db` it
+calls itself, before any of them. What a billing service calls in its turn
+is counted like any other call: these figures are of one that calls
+nothing.)
 
 **The start of a block.** Each block but the genesis block and block 2
 starts with a transaction of the node's own, which the producer makes and
@@ -254,11 +256,9 @@ is therefore not objective, and:
   wasm configuration. The chain's own services use it too: where a chain
   names a billing service, `transact` asks `cpu-limit` in RPC mode for the
   time the run took, in every transaction that is ended with the service
-  it was started with. (The billing service of the package set asked it
-  there for a run limit too; it answers the limit to `transact` now, and
-  asks `cpu-limit` for nothing.)
-  That is 1 name on the default chain; where no billing service is named,
-  nothing is asked of `cpu-limit` and it is no name: 0 names there.
+  it was started with. That is 1 name there (the vectors' `billed`). Where
+  no billing service is named, as on the default test chain, nothing is
+  asked of `cpu-limit` and it is no name: 0 names (the vectors' `chain`).
   (Opening a table is not such a call. A service's own rows are opened
   from the two handles it starts with, which is no call at all; for every
   other open a service asks `db`, or `x-db` for a database of the node's
@@ -422,7 +422,10 @@ context, and who is refused) and `called_services_are_as_the_vectors_say`
 - `chain`: what the default test chain calls in every transaction, by name
   and in order, and how many names are counted (`pre`, `post`,
   `otherModes`). Each tester measures them and is held to the file, so the
-  two nodes must count the same names.
+  two nodes must count the same names. The default test chain names no
+  billing service.
+- `billed`: the same for that chain once `transact` names a billing
+  service (in the test, one that answers every call and calls no service).
 - `texts`: every message above.
 - `cases`: call sequences with the limit, the expected count and the call
   that fails.

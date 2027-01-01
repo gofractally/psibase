@@ -29,7 +29,6 @@ members = [
     "user/Kdf/plugin",
     "user/KvTests/plugin",
     "user/Permissions/plugin",
-    "user/Sites/plugin",
 ]
 resolver = "2"
 

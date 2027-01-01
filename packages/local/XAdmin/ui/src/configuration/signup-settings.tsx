@@ -14,8 +14,11 @@ import { Switch } from "@shared/shadcn/ui/switch";
 
 import { useConfig } from "../hooks/use-config";
 import { useProducerStanding } from "../hooks/use-producer-standing";
-import { wasCancelled } from "../lib/admin-login";
-import { openSignup } from "../lib/open-signup";
+import {
+    billingServiceQuery,
+    useBillingService,
+} from "../hooks/use-server-specs";
+import { openSignupAtClick } from "../lib/open-signup";
 import { insteadOfBootstrap } from "../lib/producer-standing";
 import {
     type SignupConfig,
@@ -31,6 +34,7 @@ import {
     withGithubClientId,
 } from "../lib/signup-providers";
 import { vaultAdmin } from "../lib/vault-admin";
+import { AcceptToken, SignupBillingLines, SignupIntro } from "./billing-parts";
 import {
     signupConfigKey,
     signupSecretsKey,
@@ -70,6 +74,9 @@ export const SignupSettingsContent = ({
     // (After the producer's account is handed over, the node's vault no longer signs for it: no button then.)
     const { producer, standing: producerStanding } = useProducerStanding();
     const instead = insteadOfBootstrap(producerStanding, producer);
+    // (`null`: the chain names no billing service. The account is then made with no fuel payment, and is given nothing.
+    // Where the chain did not say, the error is shown under the key: `SignupBillingLines`.)
+    const { data: bills, error: billsError } = useBillingService();
     const { data: contents } = useQuery({
         queryKey: vaultContentsKey,
         queryFn: () => vault.contents(),
@@ -94,12 +101,16 @@ export const SignupSettingsContent = ({
 
     const set = (change: Partial<SignupConfig>) =>
         setDraft({ ...draft, ...change });
-    const run = async (what: () => Promise<void>, done: string) => {
+    // (`done`: the words for when it is done; a function where they follow from what `what` found.)
+    const run = async (
+        what: () => Promise<void>,
+        done: string | (() => string),
+    ) => {
         setBusy(true);
         setSaid("");
         try {
             await what();
-            setSaid(done);
+            setSaid(typeof done === "string" ? done : done());
             void client.invalidateQueries({ queryKey: signupConfigKey });
             void client.invalidateQueries({ queryKey: signupSecretsKey });
             void client.invalidateQueries({ queryKey: inviterKey });
@@ -125,11 +136,7 @@ export const SignupSettingsContent = ({
                 <h3 className="text-lg font-semibold tracking-tight">
                     Sign-up
                 </h3>
-                <p className="text-muted-foreground text-sm">
-                    This node invites each new person as one account of the
-                    chain and pays for the invitation out of that
-                    account&apos;s balance.
-                </p>
+                <SignupIntro bills={bills} />
             </div>
 
             {nobodyCanSignUp(view, secrets?.secrets) && (
@@ -180,16 +187,14 @@ export const SignupSettingsContent = ({
                         {standing.words}
                     </p>
                 )}
-                {inviter?.ready && (
-                    <p className="text-muted-foreground text-sm" data-testid="signup-funds">
-                        {inviter.balance != null
-                            ? `It holds ${inviter.balance} ${inviter.unit ?? ""} and ${inviter.fuel ?? "0"} of fuel: enough for ${inviter.covers ?? 0} more invitations. `
-                            : "It holds nothing that this node can read yet. "}
-                        {inviter.made_today} made today, {String(inviter.made_total)} in
-                        all.
-                    </p>
-                )}
-                {inviter?.key && inviter.token != null && (
+                <SignupBillingLines
+                    inviter={inviter}
+                    bills={bills}
+                    error={billsError}
+                />
+                {inviter?.key &&
+                    (inviter.token != null ||
+                        (bills === null && !inviter.ready)) && (
                     <div
                         className="grid gap-2 rounded-md border p-3"
                         data-testid="signup-open-on-chain"
@@ -210,11 +215,11 @@ export const SignupSettingsContent = ({
                                 {nodeConfig?.producer
                                     ? ` (${nodeConfig.producer})`
                                     : ""}
-                                , which pays. The node&apos;s vault signs for
-                                that account after you touch your passkey:
-                                once to make the account and give it fuel,
-                                once to pay it.
+                                {bills === null
+                                    ? ". The node's vault signs for that account after you touch your passkey, once. This network has no billing service: the account is given no fuel and nothing to hand out."
+                                    : ", which pays. The node's vault signs for that account after you touch your passkey: once to make the account and give it fuel, once to pay it."}
                             </p>
+                            {bills !== null && (
                             <div className="grid grid-cols-2 gap-2">
                                 <div className="grid gap-1">
                                     <Label htmlFor="signup-fund-fuel">Fuel</Label>
@@ -240,6 +245,7 @@ export const SignupSettingsContent = ({
                                     />
                                 </div>
                             </div>
+                            )}
                             <div>
                                 <Button
                                     type="button"
@@ -248,29 +254,33 @@ export const SignupSettingsContent = ({
                                         busy || !nodeConfig?.producer || !contents
                                     }
                                     data-testid="signup-open-chain"
-                                    onClick={() =>
+                                    onClick={() => {
+                                        // THE CLICK ACTS ONLY ON THE ANSWER THIS TAB WAS DRAWN FROM (`bills`): who bills is
+                                        // asked afresh, and where it is another answer nothing is sent
+                                        // (src/lib/open-signup.ts, `openSignupAtClick`).
+                                        let done = "";
                                         void run(
-                                            () =>
-                                                openSignup({
-                                                    producer:
-                                                        nodeConfig!.producer,
-                                                    fuel,
-                                                    balance,
-                                                    passkeys:
-                                                        navigator.credentials,
-                                                    development:
-                                                        contents!.development,
-                                                    progress: setSaid,
-                                                }).catch((e) => {
-                                                    if (wasCancelled(e))
-                                                        throw new Error(
-                                                            "The passkey was not touched: nothing more was sent.",
-                                                        );
-                                                    throw e;
-                                                }),
-                                            "The sign-up account is made and paid.",
-                                        )
-                                    }
+                                            async () => {
+                                                done = await openSignupAtClick(
+                                                    client,
+                                                    billingServiceQuery,
+                                                    bills,
+                                                    {
+                                                        producer:
+                                                            nodeConfig!.producer,
+                                                        fuel,
+                                                        balance,
+                                                        passkeys:
+                                                            navigator.credentials,
+                                                        development:
+                                                            contents!.development,
+                                                        progress: setSaid,
+                                                    },
+                                                );
+                                            },
+                                            () => done,
+                                        );
+                                    }}
                                 >
                                     {inviter.ready ? "Pay the account" : "Open sign-up"}
                                 </Button>
@@ -280,23 +290,16 @@ export const SignupSettingsContent = ({
                     </div>
                 )}
                 {inviter?.ready && (
-                    <div>
-                        <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            disabled={busy}
-                            data-testid="signup-accept"
-                            onClick={() =>
-                                void run(
-                                    () => signup.accept(),
-                                    "The account now accepts the network's token: what is sent to it lands in its balance.",
-                                )
-                            }
-                        >
-                            Accept the network&apos;s token
-                        </Button>
-                    </div>
+                    <AcceptToken
+                        bills={bills}
+                        busy={busy}
+                        onAccept={() =>
+                            void run(
+                                () => signup.accept(),
+                                "The account now accepts the network's token: what is sent to it lands in its balance.",
+                            )
+                        }
+                    />
                 )}
             </div>
 

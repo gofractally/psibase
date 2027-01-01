@@ -12,4 +12,3 @@ profiles: S1
 relay: S1
 sites: S1
 tokens: S1 D5 D8
-vserver: S1

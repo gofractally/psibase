@@ -110,6 +110,7 @@ const made = (person: string, first = 41) => {
         broker: unknown;
         plugins: Map<string, Promise<boolean>>;
         channels: Set<Channel>;
+        shows: Set<Channel>;
         open: Map<number, unknown>;
         process(outcome: Outcome): void;
         answer(id: number, method: string, json: string): void;
@@ -172,12 +173,12 @@ const made = (person: string, first = 41) => {
         );
         return ids;
     };
-    /** A channel the host has attached, whose app's plugin is started; what it was sent. */
+    /** A channel the host has attached, whose app's plugin is started; what it was sent. (One that holds a ticket is among the channels that show a stored action, apart from the pages, as `attach` keeps it.) */
     const channel = (app: string, as: Partial<Channel>) => {
         const sent: Payload[] = [];
         const made: Channel = channelOf({ app, ...as, send: (payload) => void sent.push(payload) });
         inner.plugins.set(app, Promise.resolve(true));
-        inner.channels.add(made);
+        (made.ticket !== undefined ? inner.shows : inner.channels).add(made);
         return { channel: made, sent };
     };
     /** THE DOCK'S OWN CHANNEL to `app`'s plugin (`dock/<app>`), as the frame makes it: the dock's, and no page of the app. */
@@ -305,7 +306,7 @@ describe("A SHOW IS TAKEN ONLY FOR A PAGE THE DOCK CARRIES (host.ts `showCall`):
 
     it("a show for a call made on the channel of a frame that shows a stored action is refused in words: the dock is told nothing on that channel, and the broker is not told that it was taken; THE CONTROL: for a call of a page the dock carries the dock is told on that page's channel, with the bytes as they came, and the broker is told where it was taken", async () => {
         const seen: unknown[] = [];
-        for (const as of [{ shell: "home", ticket: 1n }, { shell: "home", page: true }] as const) {
+        for (const as of [{ shell: "home", ticket: 1n, session: 3 }, { shell: "home", page: true }] as const) {
             // (The stand-in numbers the call as the record's root says the page's request is.)
             const h = made(READABLE, Number(SHOW.root));
             const asking = h.channel("shop", as);
