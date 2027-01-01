@@ -42,19 +42,32 @@ whole.)
 
 Any other path under that account is refused like a person's.
 
-usage: check-built-module-paths.py DIR [--declared FILE] [--brotli PROGRAM] [--node PROGRAM]
+A CALLER'S OWN LIST (--let-through FILE). A set built on these packages may
+carry ready-made modules of its own, built by others, and hold its whole
+set to this check: it names further strings to let through in a file of
+its own, a line each: the string, one tab, and why. A path that begins
+with the string is let through, as with the three above, and the report
+says them apart, under the file's name. Lines that are empty or begin with
+'#' are skipped. A string must be a path at least two parts under a home
+folder (/home/<name>/a/b...), so that no line opens a whole home folder. A
+line with no tab, no reason or a shorter string FAILS the run before a
+module is read. The test entry of this tree's own build gives no such
+list.
+
+usage: check-built-module-paths.py DIR [--declared FILE] [--let-through FILE]
+                                       [--brotli PROGRAM] [--node PROGRAM]
            every .psi of DIR; with --declared, the ones FILE names, a file
            name a line (the build writes the list when it is configured,
            <build>/declared-packages.txt), and one of them that DIR does
            not hold is a failure
-       check-built-module-paths.py FILE... [--brotli PROGRAM] [--node PROGRAM]
+       check-built-module-paths.py FILE... [--let-through FILE] [--brotli PROGRAM] [--node PROGRAM]
            a package (.psi), or a module by itself (.wasm, .wasm.br)
        check-built-module-paths.py --self-test
            the rule, on modules and packages made here
 
 Exit 1: a module holds such a path, a module could not be read or is no
-module, a declared package is not there, or no module was found (nothing
-was checked then).
+module, a declared package is not there, a caller's list could not be
+taken, or no module was found (nothing was checked then).
 
 Python's standard library only (run it with -I).
 """
@@ -81,6 +94,8 @@ LET_THROUGH = [
      "a ready-made module of an npm package: its compiler's own library"),
 ]
 
+CALLERS_FORM = re.compile(r'/(?:Users|home)/[A-Za-z0-9._-]+/[^/]+/[^/]')
+
 SHOWN_LENGTH = 120
 SHOWN_PATHS = 3
 
@@ -96,13 +111,31 @@ def shown(data, at):
     return data[at:end].decode('ascii') + ('...' if end - at == SHOWN_LENGTH else '')
 
 
-def places(data):
+def callers_list(lines):
+    """(entries, faults) of a caller's own list: a line each, the string, a tab, why."""
+    entries, faults = [], []
+    for number, line in enumerate(lines, 1):
+        line = line.rstrip('\r\n')
+        if not line.strip() or line.startswith('#'):
+            continue
+        form, tab, why = line.partition('\t')
+        if not tab or not why.strip():
+            faults.append('line %d: no reason after a tab' % number)
+        elif not CALLERS_FORM.match(form):
+            faults.append('line %d: the string is no path at least two parts under a home folder' % number)
+        else:
+            entries.append((form, why.strip()))
+    return entries, faults
+
+
+def places(data, more=()):
     """(refused, let through): the paths under a home folder in a module's bytes. Refused: each
-    as the text found. Let through: each as the string of LET_THROUGH it begins with."""
+    as the text found. Let through: each as the string it begins with, of LET_THROUGH or of
+    `more` (a caller's own list)."""
     refused, passed = [], []
     for found in FIND.finditer(data):
         at = found.start()
-        for form, _ in LET_THROUGH:
+        for form, _ in LET_THROUGH + list(more):
             if data.startswith(form.encode(), at):
                 passed.append(form)
                 break
@@ -138,7 +171,9 @@ class Unpacker:
 
 
 class Findings:
-    def __init__(self):
+    def __init__(self, more=(), named=''):
+        self.more = list(more)  # a caller's own list: (string, why)
+        self.named = named      # the file it came from
         self.packages = 0
         self.modules = 0
         self.refused = []   # (where, [path])
@@ -153,7 +188,7 @@ class Findings:
         if not data.startswith(MAGIC):
             self.unread.append('%s: not read: it does not begin as a module does' % where)
             return
-        refused, passed = places(data)
+        refused, passed = places(data, self.more)
         if refused:
             self.refused.append((where, refused))
         for form in passed:
@@ -188,12 +223,21 @@ class Findings:
             say(line)
         if self.refused or self.unread:
             say('')
-        let = sum(entry[0] for entry in self.passed.values())
-        if let:
-            among = set().union(*(entry[1] for entry in self.passed.values()))
+        own = [self.passed[form] for form, _ in LET_THROUGH if form in self.passed]
+        if own:
+            among = set().union(*(entry[1] for entry in own))
             say('let through: %d place(s) in %d module(s), each under the account of a public build '
-                'service and in a file this build did not compile:' % (let, len(among)))
+                'service and in a file this build did not compile:' % (sum(entry[0] for entry in own), len(among)))
             for form, why in LET_THROUGH:
+                if form in self.passed:
+                    say('  %d in %d module(s): %s' % (self.passed[form][0], len(self.passed[form][1]), form))
+                    say('      %s' % why)
+        theirs = [self.passed[form] for form, _ in self.more if form in self.passed]
+        if theirs:
+            among = set().union(*(entry[1] for entry in theirs))
+            say("let through by the caller's own list (%s): %d place(s) in %d module(s):"
+                % (self.named, sum(entry[0] for entry in theirs), len(among)))
+            for form, why in self.more:
                 if form in self.passed:
                     say('  %d in %d module(s): %s' % (self.passed[form][0], len(self.passed[form][1]), form))
                     say('      %s' % why)
@@ -236,8 +280,8 @@ def package_files(present, declared=None):
             sorted(set(declared) - set(present)))
 
 
-def check(paths, declared, unpack, say=print):
-    found = Findings()
+def check(paths, declared, unpack, say=print, more=(), named=''):
+    found = Findings(more, named)
     for path in paths:
         if os.path.isdir(path):
             present = [file for file in os.listdir(path) if file.endswith('.psi')]
@@ -338,6 +382,33 @@ def self_test():
     case("a person's path inside a build service's path is refused",
          places(module('/Users/%s' % SERVICE + planted))[0][-1:] == [planted])
 
+    upstream = '/home/%s/.cargo/registry/src/github.com-1ecc6299db9ec823/brotli-5.0.0/' % person
+    theirs = [(upstream, 'a ready-made module of a public package')]
+    case("a caller's string lets its own path through, and only with the list",
+         places(module(upstream + 'src/enc/mod.rs'), theirs) == ([], [upstream])
+         and places(module(upstream + 'src/enc/mod.rs')) == ([upstream + 'src/enc/mod.rs'], []))
+    case("a caller's string lets no other path of that person through",
+         places(module(in_cargo, planted), theirs) == ([in_cargo, planted], []))
+    case("a caller's list: the string, a tab, why; empty lines and lines that begin with # are skipped",
+         callers_list(['# ours\n', '\n', upstream + '\t a ready-made module\n'])
+         == ([(upstream, 'a ready-made module')], []))
+    for name, line in (('no tab', upstream + ' a reason'),
+                       ('no reason', upstream + '\t  '),
+                       ('a whole home folder', '/home/%s/\twhy' % person),
+                       ('one part under a home folder', '/home/%s/work/\twhy' % person),
+                       ('a path under no home folder', '/opt/%s/a/b\twhy' % person)):
+        entries, faults = callers_list([line])
+        case("a caller's line is a fault: %s" % name, entries == [] and len(faults) == 1)
+    found, lines = Findings(theirs, 'their-list.txt'), []
+    found.package('Made.psi', package([('site/made/sdk/brotli.wasm', module(upstream + 'src/lib.rs')),
+                                       ('service/made.wasm', module(sdk))]), unstore)
+    code = found.report(lines.append)
+    case("a caller's entries are reported apart from the three, under the file's name",
+         code == 0 and any(line.startswith("let through by the caller's own list (their-list.txt): 1 place(s) in 1 module(s)")
+                           for line in lines)
+         and any(line.startswith('let through: 1 place(s) in 1 module(s), each under the account of a public build')
+                 for line in lines))
+
     clean = [('service/made.wasm', module(*renamed)),
              ('data/made/ready.wasm', module(sdk, crates + 'x/src/lib.rs'))]
     code, found, lines = run(clean + [('site/made/index.html', planted.encode())])
@@ -390,7 +461,7 @@ def main(argv):
     arguments = argv[1:]
     while arguments:
         argument = arguments.pop(0)
-        if argument in ('--declared', '--brotli', '--node') and arguments:
+        if argument in ('--declared', '--let-through', '--brotli', '--node') and arguments:
             options[argument] = arguments.pop(0)
         elif argument.startswith('-'):
             paths = []
@@ -407,9 +478,21 @@ def main(argv):
         print('check-built-module-paths: the list of declared packages could not be read (%s); '
               'nothing was checked' % e)
         return 1
+    more, named = [], options.get('--let-through', '')
+    if named:
+        try:
+            with open(named) as f:
+                more, faults = callers_list(f)
+        except (OSError, UnicodeDecodeError) as e:
+            more, faults = [], [str(e)]
+        if faults:
+            for fault in faults:
+                print('%s: %s' % (named, fault))
+            print("check-built-module-paths: the caller's list could not be taken; nothing was checked")
+            return 1
     unpack = Unpacker(options.get('--brotli') or shutil.which('brotli'),
                       options.get('--node') or shutil.which('node'))
-    return check(paths, declared, unpack)
+    return check(paths, declared, unpack, more=more, named=named)
 
 
 if __name__ == '__main__':
