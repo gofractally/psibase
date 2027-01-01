@@ -181,11 +181,10 @@ to `/graphql`. That last step is the door: the address in a host's source, in ei
 a group of its own so that nobody takes it for a page that went round its client plugin. These
 places stay until the services behind them publish a PQL schema, and the list only shrinks here too.
 
-One place of this group is no plugin's read. The terminal client has a development switch
-(`to_break` in `rust/psicl/src/driver.rs`, set by `PSICL_BREAK_QUERY`) that sends a query the
-service refuses to `/graphql`, to try what a failed read does. It is part of the program people run,
-not compiled out of it, so it is counted; the list says so over that file's line. It stays whatever
-the services publish.
+One place of this group is no plugin's read. The terminal client has a development switch for its
+tests (`to_break` in `rust/psicl/src/driver.rs`, set by `PSICL_BREAK_QUERY`) that sends a query the
+service refuses to `/graphql`. It is part of the program people run, not compiled out of it, so it
+is counted; the list says so over that file's line. It stays whatever the services publish.
 
 ## The result rule
 
@@ -245,8 +244,8 @@ give. The check's last lines say so each time (`NOT CHECKED AGAINST A BASE`). Wi
   file's count what it was. The list holds a number a file, and does not know one place from
   another.
 
-`--write-known FILE` writes the list the tree would hold to, with its headings; nothing is judged then.
-The first list was written so.
+`--write-known FILE` writes the list the tree would hold to, with its headings and with what the
+check says of one file over that file's line; nothing is judged then. The first list was written so.
 
 ## When the check is red and your code asks nothing
 
@@ -352,7 +351,7 @@ The check reads lines of text. It does not follow a value or a call.
 ## Its tests
 
 `test_check.py` runs the check on small source trees it makes in a folder of its own and removes
-when each test ends. Two of the tests make such a tree a git checkout. They run git without
+when each test ends. Three of the tests make such a tree a git checkout. They run git without
 `GIT_DIR`, `GIT_WORK_TREE` and `GIT_INDEX_FILE`, so the tests started from a hook write into the
 tree they made, and into no checkout they were started in. One test reads the list beside the check,
 and no source of the real tree.
