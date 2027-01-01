@@ -10195,7 +10195,7 @@ first is the one to read before the rest is taken:
 8. The compile step at V4 (H.3). SETTLED as the second reading has it: admission refuses a
    claim, a compiler's failure is the node's own. It changes what 4.3 counts as a refusal
    of V4, which is built: written and built with Hc.
-9. `psibase code-id`, the tool's command that prints an id (`rust/psibase/src/main.rs`).
+9. `psibase code-id`, the tool's command that prints an id (`rust/psibase-cli/src/main.rs`).
    SETTLED: it prints the whole hash, under the name `code-hash`.
 10. Where the entry action is formed. RULED: in one place for each node program,
     `make_verify` and `makeVerify`, and every other door calls it (H.5, with the table of
