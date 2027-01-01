@@ -425,7 +425,7 @@ export type ClientPluginPayload =
     | { kind: "key-rows"; id: number; ok: true; rows: { app: string; kind: number; other?: true }[] }
     /** (`changed`: a press was refused because its row is not as the press says it showed: nothing was sent or signed and no hold was written, and `message` is the sentence for the person as it is.) */
     /** (`not-known`: a Remove left for the node, and whether it applied is not known: it may still. `message` is the frame's own failure, not a sentence for the person.) */
-    /** (`hold-stands`: a Remove failed with nothing left for the node, and the frame could not take back the hold it had written for it: the key is as it was, and the app is kept from publishing it on this device. `message` is what the Remove failed with.) */
+    /** (`hold-stands`: a Remove failed with the row as it was, and the frame could not take back the hold it had written for it: the key is as it was, and the app is kept from publishing it on this device. `message` is what the Remove failed with.) */
     /** (`refused-unread`: the node refused a Remove, and the read of the row that would say whether it is gone failed: nothing was undone (the hold of an own key's Remove is kept), and whether the key was removed is not known. `message` is what the node refused with, not a sentence for the person.) */
     | { kind: "key-rows"; id: number; ok: false; code: ClientPluginErrorCode | "changed" | "not-known" | "hold-stands" | "refused-unread"; message: string }
     /** The answer to `roles-wrap` ({ service, answer }) and `roles-send` (true), or why not. */
