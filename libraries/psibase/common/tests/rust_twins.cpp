@@ -52,7 +52,6 @@
 #include <services/system/VerifyBr1.hpp>
 #include <services/system/VerifyK1.hpp>
 #include <services/system/VerifyR1.hpp>
-#include <services/system/VirtualServer.hpp>
 #include <services/user/DynLd.hpp>
 #include <services/user/Nft.hpp>
 #include <services/user/Packages.hpp>
@@ -866,7 +865,6 @@ namespace
       f.interfaceNames<UserService::Nft>("nft");
       f.interfaceNames<SystemService::StagedTxService>("staged-tx");
       f.interfaceNames<UserService::Tokens>("tokens");
-      f.interfaceNames<SystemService::VirtualServer>("vserver");
 
       return std::move(f).text();
    }

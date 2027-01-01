@@ -1230,7 +1230,8 @@ fn auth_any_asks_for_the_base_only() {
 
 /// A part that asks for the interface of a service outside the base is
 /// refused in words, before any compiler is run. http-server's service
-/// asks for Sites' itself. And a part that asks for VirtualServer's:
+/// asks for Sites' itself. And a part that asks for the header of what
+/// x-signup asks of an invite service:
 /// that one is of the base and asks for Tokens', which is not, so the
 /// refusal names the line in psibase's own header. (Transact's service
 /// was the real part that asked so, until it took the billing interface
@@ -1270,12 +1271,11 @@ fn a_part_that_asks_for_a_service_outside_the_base() {
             ),
             (
                 "src/part.cpp",
-                "#include <services/system/VirtualServer.hpp>\n",
+                "#include <services/local/XSignupAsksInvite.hpp>\n",
             ),
         ],
     );
-    let through = "packages/system/VirtualServer/service/cpp/include/services/system/\
-                   VirtualServer.hpp";
+    let through = "packages/local/XSignup/include/services/local/XSignupAsksInvite.hpp";
     assert_eq!(
         asks_for_the_base_only(&project.0, &project.read(), &kit, &psibase).unwrap_err(),
         not_of_the_base(

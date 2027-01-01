@@ -114,28 +114,6 @@
   "plain": true
  },
  {
-  "service": "vserver",
-  "what": "an emit site: what an account was billed",
-  "path": "packages/system/VirtualServer/service/src/events.rs",
-  "line": 61,
-  "symbol": "pub fn billed(closed: &Closed)",
-  "max": 16
- },
- {
-  "service": "vserver",
-  "what": "the record of that event",
-  "path": "packages/system/VirtualServer/service/src/events.rs",
-  "line": 27,
-  "symbol": "fn record(closed: &Closed) -> Billed"
- },
- {
-  "service": "vserver",
-  "what": "an emit site: the summary",
-  "path": "packages/system/VirtualServer/service/src/events.rs",
-  "line": 131,
-  "symbol": "pub fn summary(summary: &psibase::services::virtual_server::Summary)"
- },
- {
   "service": "setcode",
   "what": "the emit site (C++): to everybody",
   "path": "packages/system/SetCode/src/SetCode.cpp",
