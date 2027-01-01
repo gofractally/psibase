@@ -3,9 +3,9 @@ add_system_test(Accounts src/Accounts-pql-test.cpp src/Accounts-names-test.cpp
 
 # Accounts-pql-test.cpp holds two files to what the query service answers:
 # ../schema.bin (the schema a reader's queries are prepared against at build
-# time) and vectors/accounts-pql.json (the packed request and answer of one
-# query). The test reads them where they are in the source tree, and a run
-# with PSIO_WRITE_FIXTURES=1 in its environment writes them there.
+# time) and vectors/accounts-pql.json (the packed request and answer of each
+# of its queries). The test reads them where they are in the source tree, and
+# a run with PSIO_WRITE_FIXTURES=1 in its environment writes them there.
 foreach(suffix "" "-debug")
     if(TARGET Accounts-test${suffix})
         target_compile_definitions(Accounts-test${suffix} PRIVATE
