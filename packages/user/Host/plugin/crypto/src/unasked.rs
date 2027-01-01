@@ -14,10 +14,10 @@
 //! built for wasm only.
 
 /// `sign`: a digest is signed with a key the vault keeps on this device.
-/// `transact` signs for the claims of a transaction, `auth-sig` for the
-/// account that sends it. (Packages Transact and AuthSig.)
+/// `auth-sig` signs for the account that sends a transaction. (Package
+/// AuthSig.)
 pub fn sign() -> Vec<String> {
-    named(&["transact", "auth-sig"])
+    named(&["auth-sig"])
 }
 
 /// `import-key`: a private key is handed to the vault to keep. `auth-sig`
