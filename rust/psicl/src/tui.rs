@@ -491,7 +491,8 @@ impl App {
     /// time one of its requests is ended undecided comes up again after
     /// it. (Not so the request that was shown: it is remembered as one
     /// the user left, and presented again under the same name it is
-    /// ended again and is not shown.)
+    /// ended again and is not shown. One that was over when the key
+    /// came is only left: [`App::leave_presentation`].)
     fn toggle_home(&mut self, driver: &mut Driver) {
         self.esc_idle = 0;
         if self.at_home() {
@@ -598,8 +599,9 @@ impl App {
     }
 
     /// The terminal has gone and the driver goes on without it (a broker
-    /// process): a presentation it was shown is over, undecided, and what
-    /// was the terminal's in the driver is dropped.
+    /// process): a presentation it was shown is over, undecided (one
+    /// that was over already is ended by nothing here), and what was
+    /// the terminal's in the driver is dropped.
     pub fn leave(mut self, driver: &mut Driver) {
         self.leave_presentation(driver);
         // (Its sign-in screen goes with it, and that screen's wake.)
@@ -974,9 +976,31 @@ impl App {
     /// the decision is answered with the plugin's refusal as it was (the
     /// user has to decide); nothing is delivered to the plugin again, and
     /// the request stays on its record.
+    ///
+    /// A REQUEST THAT IS OVER IS LEFT AS OVER, WHOEVER COMES TO IT
+    /// FIRST. Where an end of the request that is shown waits for this
+    /// terminal (its decision is made, or it ended with nothing decided
+    /// at another terminal), the view is given up for where the person
+    /// was, and that is all:
+    ///   - IT IS NOT AMONG THOSE THIS PERSON LEFT: they decided it, or
+    ///     touched nothing. Presented anew, it is shown as any other.
+    ///   - IT IS NOT ENDED ONCE MORE: its record is gone, and a request
+    ///     of that name that is open now is another one, presented
+    ///     since (for another terminal, it may be). The one door would
+    ///     end that.
+    ///   - THE END THAT WAITED IS ACTED ON WITH THIS, and is taken off
+    ///     the terminal's list.
+    /// So on every road here: another presentation that takes its place
+    /// in a turn, the home key, the terminal's leaving; and the view
+    /// that says it is done, which this terminal comes to only after it
+    /// read the ends.
     fn leave_presentation(&mut self, driver: &mut Driver) {
         if let Some((presentation, back)) = self.presenting.take() {
             self.front = back;
+            let terminal = driver.terminal(self.seat);
+            if terminal.take_end(&presentation.app, &presentation.request) {
+                return;
+            }
             // (Remembered as left, the newest last; the oldest is
             // forgotten where that makes one more than the most.)
             self.left
@@ -1170,13 +1194,14 @@ impl App {
                 // that end here: such a request is over for every
                 // terminal ([`Driver::presentation_undecided`]). NOTHING
                 // IS KEPT OF WHAT THE KEY ENDS WHILE IT IS QUEUED: it is
-                // not among those the user left (the one that was shown
-                // is, as any the user leaves), so it is shown when its
-                // plugin presents it again. And an app whose plugin
-                // presents a NEW request each time one of its requests
-                // is ended undecided comes up again after the key. (The
-                // one that was shown, presented again under the same
-                // name, is ended again and is not shown.)
+                // not among those the user left, so it is shown when its
+                // plugin presents it again. The one that was shown is
+                // among them, as any the user leaves, unless it was over
+                // when the key came ([`App::leave_presentation`]). And
+                // an app whose plugin presents a NEW request each time
+                // one of its requests is ended undecided comes up again
+                // after the key. (The one the user left, presented again
+                // under the same name, is ended again and is not shown.)
                 let app = self.presenting.as_ref().map(|(shown, _)| &shown.app);
                 let app = app.cloned().unwrap_or_default();
                 self.leave_presentation(driver);
@@ -1213,7 +1238,7 @@ impl App {
                     // at that moment (above). An app whose plugin presents
                     // a NEW request each time one of its requests is ended
                     // undecided comes up again after that key; the one
-                    // that was shown, presented again under the same
+                    // the user left so, presented again under the same
                     // name, is ended again and is not shown.
                     let app = self.front.clone().unwrap_or_default();
                     let before = (key.code == "Esc")
@@ -5040,7 +5065,9 @@ mod tests {
     /// request OF ITS OWN ACCORD (it serves no asking with that call: a
     /// `present` nobody is there for). Asked `done` with a name it says
     /// that the decision is made (`dismiss`); an asking for that request
-    /// that is delivered to it once more is answered then.
+    /// that is delivered to it once more is answered then, and that
+    /// decision is used up with it: asked `decide` with the name again,
+    /// it has the view presented anew.
     fn presents_and_ends() -> Box<dyn psibase_broker::ModuleIo> {
         use crate::driver::tests::{to_the_host, Acting};
         use psibase_client_plugin::envelope::{Envelope, ERROR, OK};
@@ -5068,7 +5095,7 @@ mod tests {
             calls += 1;
             let present = psio::to_pssz(&("decide".to_string(), request.clone()));
             match heard.method.as_str() {
-                "decide" if decided.contains(&request) => vec![reply(heard.request, OK, vec![])],
+                "decide" if decided.remove(&request) => vec![reply(heard.request, OK, vec![])],
                 "decide" => {
                     open.insert(calls, (heard.request, request));
                     let serving = Some(heard.request);
@@ -5380,6 +5407,276 @@ mod tests {
                 ((0, 0, 0), None)
             )
         );
+    }
+
+    // -----------------------------------------------------------------
+    // A request that is over while a terminal still shows its view
+
+    /// A REQUEST WHOSE DECISION IS MADE AS ANOTHER IS PRESENTED IS NOT
+    /// ONE ITS PERSON LEFT. The terminal shows the app's view for `r1`.
+    /// IN ONE BURST the app's plugin says that `r1` is decided and has
+    /// the view presented for `r2`. AT THE TERMINAL'S TURN `r2` is shown
+    /// in its place, and `r1` is over: nobody left it. Then `r2` is
+    /// decided too, and the person is back where they were before
+    /// either, in `shop`. THEN `r1` IS PRESENTED ANEW (another decision
+    /// of that name): it is shown as any other, and its asking waits
+    /// for the person.
+    ///
+    /// FAULTS CAUGHT: a request that is over put among those the person
+    /// left where another takes its place (presented anew it is ended at
+    /// once and never shown); the view of a request that is over not
+    /// given up for where the person was (after `r2` they are in the
+    /// app's view, where nothing is to decide).
+    #[test]
+    fn a_request_decided_as_another_is_presented_is_not_one_its_person_left() {
+        let (mut driver, _home, [mut one, _two], [first, _second]) =
+            at_two_terminals_of("tui-over-decided", presents_and_ends());
+        asks_for(&mut driver, &first, 1, "r1", 1);
+        one.settle(&mut driver);
+        // ONE BURST: `r1` is decided, and `r2` is presented.
+        first.will_send(ASKS, 2, "done", &psio::to_pssz(&("r1".to_string(),)));
+        asks_for(&mut driver, &first, 1, "r2", 3);
+        one.settle(&mut driver);
+        let next = shown(&one);
+        has_its_plugin(&mut driver, &first, 1, "done", "r2", 4);
+        one.settle(&mut driver);
+        let back = (shown(&one), one.front.clone());
+        // `r1` ANEW.
+        asks_for(&mut driver, &first, 1, "r1", 5);
+        let anew = has_after_its_turn(&mut driver, &mut one, &first);
+        assert_eq!(
+            (next, back, anew, answers_to(&first, 5)),
+            (
+                Some(format!("{ASKS} r2")),
+                (None, Some("shop".to_string())),
+                (vec![r1()], Some(r1()), 3, Some(ASKS.to_string())),
+                Vec::new()
+            )
+        );
+    }
+
+    /// A REQUEST THAT ENDED AT ANOTHER TERMINAL AS ANOTHER IS PRESENTED
+    /// HERE IS NOT ONE THIS TERMINAL'S PERSON LEFT. Both terminals show
+    /// the app's view for `r1`. THE HOME KEY AT TERMINAL 1 ends it; and
+    /// before terminal 2's turn its view asks for `r2`, which is queued
+    /// for terminal 2. AT TERMINAL 2'S TURN `r2` is shown in its place;
+    /// its person touched nothing, and left nothing. THEN `r1` IS
+    /// PRESENTED ANEW FOR TERMINAL 2: it is shown, and its asking waits.
+    ///
+    /// FAULT CAUGHT: a request another terminal ended put among those
+    /// this terminal's person left (presented anew it is ended at once).
+    #[test]
+    fn a_request_ended_at_another_terminal_as_another_is_presented_here_is_not_one_left_here() {
+        let (mut driver, _home, [mut one, mut two], [first, second]) =
+            at_two_terminals_of_an_app_that_has_the_person_decide("tui-over-elsewhere");
+        asks_for(&mut driver, &first, 1, "r1", 1);
+        asks_for(&mut driver, &second, 2, "r1", 1);
+        one.settle(&mut driver);
+        two.settle(&mut driver);
+        // THE HOME KEY AT TERMINAL 1; `r2` is presented for terminal 2 before its turn.
+        press(&mut one, &mut driver, &["F1"]);
+        asks_for(&mut driver, &second, 2, "r2", 2);
+        two.settle(&mut driver);
+        let next = shown(&two);
+        // `r1` ANEW, for terminal 2.
+        asks_for(&mut driver, &second, 2, "r1", 3);
+        let anew = has_after_its_turn(&mut driver, &mut two, &second);
+        assert_eq!(
+            (next, anew, answers_to(&second, 3)),
+            (
+                Some(format!("{ASKS} r2")),
+                (vec![r1()], Some(r1()), 3, Some(ASKS.to_string())),
+                Vec::new()
+            )
+        );
+    }
+
+    /// THE APP'S VIEW AS ONE WHOSE PERSON DECIDES ONE REQUEST AT ONCE,
+    /// played. Poked with a request's name it asks its plugin for that
+    /// decision (`decide`). TOLD TO PRESENT the request `decides`, it has
+    /// its plugin say that this decision is made (`done`), in the burst
+    /// in which it is told; once: presented for that name again it does
+    /// nothing. `told` counts how often it was told to present.
+    struct DecidesWhenTold {
+        decides: Option<String>,
+        asked: u64,
+        told: std::rc::Rc<std::cell::Cell<u64>>,
+    }
+
+    impl psibase_broker::ModuleIo for DecidesWhenTold {
+        fn deliver(
+            &mut self,
+            envelope: &psibase_client_plugin::envelope::Envelope,
+        ) -> Result<Vec<psibase_client_plugin::envelope::Envelope>> {
+            let (method, body) = match (envelope.in_reply_to, envelope.method.as_str()) {
+                (None, "poke") => ("decide", envelope.body.clone()),
+                (None, "present") => {
+                    self.told.set(self.told.get() + 1);
+                    let named = psio::from_pssz::<(String, String)>(&envelope.body).ok();
+                    let request = named.map(|(_, request)| request).unwrap_or_default();
+                    if self.decides.as_deref() != Some(request.as_str()) {
+                        return Ok(vec![]);
+                    }
+                    self.decides = None;
+                    ("done", psio::to_pssz(&(request,)))
+                }
+                _ => return Ok(vec![]),
+            };
+            self.asked += 1;
+            Ok(vec![psibase_client_plugin::envelope::Envelope {
+                instance: envelope.instance,
+                request: self.asked,
+                to: ASKS.to_string(),
+                method: method.to_string(),
+                body,
+                ..Default::default()
+            }])
+        }
+    }
+
+    /// THE SAME INSIDE ONE TURN: A REQUEST DECIDED AFTER THE TURN SHOWED
+    /// IT, WHILE THE TURN GOES ON TO THE NEXT, IS NOT ONE ITS PERSON
+    /// LEFT. `r1` and `r2` are queued for the terminal, and its turn
+    /// takes both. It shows `r1`; told to present it, the view has its
+    /// plugin say that `r1` is decided, in the burst the turn carries
+    /// there. The turn goes on to `r2` and shows it in `r1`'s place: the
+    /// view was told to present twice. THEN `r1` IS PRESENTED ANEW: it
+    /// is shown as any other (the view is told a third time).
+    ///
+    /// FAULT CAUGHT: a request that is over put among those the person
+    /// left where the same turn goes on to the next one.
+    #[test]
+    fn a_request_decided_in_the_turn_that_showed_it_is_not_one_its_person_left() {
+        let told = std::rc::Rc::new(std::cell::Cell::new(0));
+        let view = DecidesWhenTold {
+            decides: Some("r1".to_string()),
+            asked: 0,
+            told: told.clone(),
+        };
+        let (mut driver, _home, mut app) =
+            at_a_view_and_its_plugin("tui-over-in-turn", Box::new(view), presents_and_ends());
+        let poke = |driver: &mut Driver, request: &str| {
+            driver.tell_view(1, ASKS, "poke", psio::to_pssz(&(request.to_string(),)));
+            driver.settle();
+        };
+        poke(&mut driver, "r1");
+        poke(&mut driver, "r2");
+        let queued = crate::driver::tests::queued_at(&driver, 1);
+        app.settle(&mut driver);
+        let turn = (shown(&app), told.get());
+        // `r1` ANEW.
+        poke(&mut driver, "r1");
+        app.settle(&mut driver);
+        assert_eq!(
+            (queued, turn, shown(&app), told.get()),
+            (
+                vec![r1(), format!("{ASKS} r2")],
+                (Some(format!("{ASKS} r2")), 2),
+                Some(r1()),
+                3
+            )
+        );
+    }
+
+    /// A REQUEST THAT IS OVER IS NOT ENDED ONCE MORE BY A TERMINAL THAT
+    /// STILL SHOWS ITS VIEW. Terminal 2 shows the app's view for `r1`,
+    /// and `r1` ends (its plugin presents it for nobody): the end waits
+    /// for terminal 2, which shows the view still. BEFORE TERMINAL 2'S
+    /// TURN terminal 1's view asks for `r1`: the plugin has the view
+    /// presented anew, for terminal 1, and the broker has a new record
+    /// for it. And `r2` is presented for terminal 2. AT TERMINAL 2'S
+    /// TURN `r2` takes the place of the view it showed. THE NEW `r1` IS
+    /// NOT ENDED BY THAT: terminal 1's asking waits on, `r1` is queued
+    /// for terminal 1 as before, and at terminal 1's turn it is shown.
+    ///
+    /// FAULT CAUGHT: a request that is over ended once more where
+    /// another takes its place (the one door then ends the record that
+    /// is open now: another terminal loses a request over a view this
+    /// one only still showed).
+    #[test]
+    fn a_request_that_is_over_is_not_ended_once_more_where_another_takes_its_place() {
+        use crate::driver::tests::queued_at;
+        let (mut driver, _home, [mut one, mut two], [first, second]) =
+            at_two_terminals_of("tui-over-not-ended", presents_and_ends());
+        asks_for(&mut driver, &second, 2, "r1", 1);
+        two.settle(&mut driver);
+        has_its_plugin(&mut driver, &second, 2, "nobody", "r1", 2);
+        let stale = (shown(&two), waits_at(&driver, 2));
+        // `r1` ANEW FOR TERMINAL 1, and `r2` for terminal 2; then terminal 2's turn.
+        asks_for(&mut driver, &first, 1, "r1", 1);
+        asks_for(&mut driver, &second, 2, "r2", 3);
+        two.settle(&mut driver);
+        let there = (shown(&two), answers_to(&first, 1), queued_at(&driver, 1));
+        one.settle(&mut driver);
+        assert_eq!(
+            (stale, there, shown(&one)),
+            (
+                (Some(r1()), (0, 0, 1)),
+                (Some(format!("{ASKS} r2")), Vec::new(), vec![r1()]),
+                Some(r1())
+            )
+        );
+    }
+
+    /// THE HOME KEY AT A TERMINAL THAT STILL SHOWS A REQUEST THAT IS OVER
+    /// LEAVES THE VIEW, AND NOTHING MORE. Both terminals show the app's
+    /// view for `r1`; the home key at terminal 1 ends it. BEFORE
+    /// TERMINAL 2 HAS ITS TURN its person presses the home key too: the
+    /// view is left and they are in `shop`. The request was over
+    /// already: this person left nothing. PRESENTED ANEW FOR TERMINAL 2,
+    /// `r1` is shown, and its asking waits.
+    ///
+    /// FAULT CAUGHT: a request that is over put among those the person
+    /// left where the home key comes to it first.
+    #[test]
+    fn the_home_key_at_a_request_that_is_over_leaves_its_view_and_nothing_more() {
+        let (mut driver, _home, [mut one, mut two], [first, second]) =
+            at_two_terminals_of_an_app_that_has_the_person_decide("tui-over-home-key");
+        asks_for(&mut driver, &first, 1, "r1", 1);
+        asks_for(&mut driver, &second, 2, "r1", 1);
+        one.settle(&mut driver);
+        two.settle(&mut driver);
+        // THE HOME KEY AT TERMINAL 1, and then at terminal 2, which had no turn in between.
+        press(&mut one, &mut driver, &["F1"]);
+        press(&mut two, &mut driver, &["F1"]);
+        let out = (shown(&two), two.front.clone());
+        // `r1` ANEW, for terminal 2.
+        asks_for(&mut driver, &second, 2, "r1", 2);
+        let anew = has_after_its_turn(&mut driver, &mut two, &second);
+        assert_eq!(
+            (out, anew, answers_to(&second, 2)),
+            (
+                (None, Some("shop".to_string())),
+                (vec![r1()], Some(r1()), 2, Some(ASKS.to_string())),
+                Vec::new()
+            )
+        );
+    }
+
+    /// A TERMINAL THAT LEAVES WHILE IT STILL SHOWS A REQUEST THAT IS OVER
+    /// ENDS NOTHING WITH IT. Terminal 2 shows the app's view for `r1`,
+    /// and `r1` ends (its plugin presents it for nobody). Terminal 1's
+    /// view asks for `r1`: presented anew, for terminal 1. TERMINAL 2
+    /// LEAVES before it had a turn. The new `r1` is not ended by that:
+    /// terminal 1's asking waits on, and at its turn terminal 1 shows
+    /// the view for it.
+    ///
+    /// FAULT CAUGHT: a request that is over ended once more where the
+    /// terminal that still showed its view leaves.
+    #[test]
+    fn a_terminal_that_leaves_at_a_request_that_is_over_ends_nothing_with_it() {
+        use crate::driver::tests::queued_at;
+        let (mut driver, _home, [mut one, mut two], [first, second]) =
+            at_two_terminals_of("tui-over-leaves", presents_and_ends());
+        asks_for(&mut driver, &second, 2, "r1", 1);
+        two.settle(&mut driver);
+        has_its_plugin(&mut driver, &second, 2, "nobody", "r1", 2);
+        asks_for(&mut driver, &first, 1, "r1", 1);
+        // TERMINAL 2 LEAVES.
+        two.leave(&mut driver);
+        let waits = (answers_to(&first, 1), queued_at(&driver, 1));
+        one.settle(&mut driver);
+        assert_eq!((waits, shown(&one)), ((Vec::new(), vec![r1()]), Some(r1())));
     }
 
     /// THE APP'S PLUGIN AS ONE THAT HAS ITS VIEW PRESENTED AND GOES ON
