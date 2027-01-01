@@ -1000,9 +1000,9 @@ export class Supervisor implements AppInterface {
             }
         }
         // A CALL OF THIS FRAME'S OWN THAT ONLY ASKS (`ownReads`): THE OPEN TRANSACTION IS NOBODY'S TO CHANGE. Of the
-        // transaction plugin a reader reaches its token (`auth`) and a query made with it (`authorized`), and
-        // nothing else: whatever else it has, now or later, is refused here, before the plugin is called.
-        if (this.ownReads && service === "transact" && plugin === "plugin" && intf !== "auth" && intf !== "authorized") throw new Error(`host: ${MAY_ONLY_READ}`);
+        // transaction plugin a reader reaches its token (`auth`), and nothing else: whatever else it has, now or
+        // later, is refused here, before the plugin is called.
+        if (this.ownReads && service === "transact" && plugin === "plugin" && intf !== "auth") throw new Error(`host: ${MAY_ONLY_READ}`);
         // (IN A ROLE, `roleCapture`: an action a plugin adds is noted, as its own service's. It is still added, so that
         // the plugins go on as ever up to the signature, which is where it ends.)
         if (this.roleCapture && service === "transact" && method === "add-action-to-transaction") {
