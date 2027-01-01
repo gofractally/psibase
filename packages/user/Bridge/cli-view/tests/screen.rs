@@ -2515,24 +2515,27 @@ fn a_row_of_the_menu_is_laid_out_by_the_screens_width_and_none_is_cut() {
         ]
     );
     assert_eq!(cut_at_eighty(&screen), Vec::<&str>::new(), "{screen}");
-    // A click on the line under a row is that row's key.
-    let at = |what: &str| {
-        screen
-            .lines()
-            .position(|line| line.trim_end() == what)
-            .unwrap() as u16
-    };
+    // A click on either line of a row is that row's key.
+    let keys: Vec<Option<&str>> = (0..6)
+        .map(|line| {
+            let first = screen
+                .lines()
+                .position(|line| line.starts_with("  w   "))
+                .unwrap();
+            played.frame.hit_at(10, (first + line) as u16)
+        })
+        .collect();
     assert_eq!(
-        played.frame.hit_at(10, at("      2 you were given")),
-        Some("w")
+        keys,
+        [
+            Some("w"),
+            Some("w"),
+            Some("s"),
+            Some("o"),
+            Some("h"),
+            Some("h")
+        ]
     );
-    assert_eq!(
-        played
-            .frame
-            .hit_at(10, at("      none so far; there may be more")),
-        Some("h")
-    );
-    assert_eq!(played.frame.hit_at(10, at("  o   On its way")), Some("o"));
     // NARROWER (60): the same, a line sooner.
     let screen = played.resize(60, 30).to_string();
     assert_eq!(
