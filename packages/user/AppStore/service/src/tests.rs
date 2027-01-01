@@ -312,7 +312,7 @@ fn an_app_lists_itself_only_with_the_folder_it_deployed(
 }
 
 /// THE FAULT THIS HOLDS OFF: an app that another package's scripts list
-/// (Wallet, Files, Resources: listed by the store's package) was
+/// (Wallet, Files: listed by the store's package) was
 /// listed by its whole site, so it was out of the store as soon as its own
 /// package was installed again with other pages: nothing listed the new
 /// site. Such an app is listed by a folder of its own INSIDE its site
@@ -1579,7 +1579,7 @@ fn installing_the_store_again_keeps_the_networks_list_the_listings_what_was_adde
     assert_eq!(names(&chain, ""), ["pkgapp", "todo"]);
 
     // WHAT INSTALLING THE PACKAGE AGAIN SENDS: its postinstall, as the store's account.
-    let package_list: Vec<AccountNumber> = ["tokens", "ipfs", "appstore", "profiles", "vserver"]
+    let package_list: Vec<AccountNumber> = ["tokens", "ipfs", "appstore", "profiles"]
         .iter()
         .map(|name| AccountNumber::from_exact(name).unwrap())
         .collect();
@@ -1651,7 +1651,7 @@ fn the_first_install_sets_the_packages_own_pre_added_list(
         .iter()
         .map(|app| app.to_string())
         .collect();
-    assert_eq!(names, ["tokens", "ipfs", "appstore", "profiles", "vserver"]);
+    assert_eq!(names, ["tokens", "ipfs", "appstore", "profiles"]);
     Ok(())
 }
 
@@ -1775,7 +1775,7 @@ fn anybody_reads_the_block_of_an_accounts_last_change_to_its_apps_and_nothing_el
     );
     assert_eq!(
         ask(&chain, Some(alice), "query { myApps }")["data"]["myApps"],
-        serde_json::json!(["tokens", "ipfs", "appstore", "profiles", "vserver"])
+        serde_json::json!(["tokens", "ipfs", "appstore", "profiles"])
     );
 
     // THE APPS EVERYBODY HAS CHANGE: every account's list did, with no act

@@ -55,20 +55,19 @@ fn cards(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
 
 /// The apps of the production set whose packages carry a listing, each
 /// under the name the dock gives it (rust/psibase_client_plugin/apps.txt:
-/// `ipfs` is "Files", `tokens` is "Wallet"). `tokens`, `ipfs` and `vserver`
+/// `ipfs` is "Files", `tokens` is "Wallet"). `tokens` and `ipfs`
 /// are listed by the AppStore package's scripts, sent as
 /// those accounts: their packages cannot name the store (STORE.md).
 /// Not `profiles`: its pages are kept in `sites`, and the store lists an
 /// app with a site in Files.
 /// `verify-384`: the P-384 key type, listed by a package of its own beside
 /// its verify service's (VerifyP384Listing; gofractally/psibase#2554).
-const PRODUCTION: [(&str, &str); 6] = [
+const PRODUCTION: [(&str, &str); 5] = [
     ("appstore", "App Store"),
     ("auth-multi", "Shared accounts"),
     ("ipfs", "Files"),
     ("tokens", "Wallet"),
     ("verify-384", "P-384 keys"),
-    ("vserver", "Resources"),
 ];
 
 /// A chain booted with `set` AS A NODE BOOTS ONE: every package's site
