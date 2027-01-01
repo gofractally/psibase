@@ -896,6 +896,66 @@ fn a_show_that_was_taken_is_answered_with_no_bytes() {
     assert_eq!(at.board.answered(5), Some((OK.to_string(), Vec::new())));
 }
 
+/// THE BROKER SAYS WHETHER A TAKING STOOD. It stood where the show was
+/// handed out and is not answered: its tickets are open at the place. It
+/// did not, and nothing changes, for a show that was taken before, for a
+/// host call that is no show (which stays open for its own answer), for a
+/// number that is no open host call, and for a show whose call is over
+/// because its plugin let go of it. A host that tells somebody of a show
+/// goes by this.
+#[test]
+fn the_broker_says_whether_the_taking_of_a_show_stood() {
+    let list = [of(account!("tokens"))];
+    let mut at = a_page_asked();
+    let (first, _) = at.shows_list(5, &list).expect("a show");
+    let stood = (at.broker.show_taken(first, 7), at.broker.open_tickets());
+    let taken_before = (at.broker.show_taken(first, 8), at.broker.open_tickets());
+    // A host call of the board's that is no show.
+    at.board
+        .send_next(host_call("background", 6, vec![], at.serving));
+    let other = poke(&mut at.broker, "board")
+        .iter()
+        .find(|call| call.method == "background")
+        .map(|call| call.id)
+        .expect("a host call that is no show");
+    let no_show = (
+        at.broker.show_taken(other, 7),
+        at.broker.open_tickets(),
+        at.board.heard(6),
+    );
+    at.broker.host_reply(other, OK, psio::to_pssz(&true));
+    let open_for_its_own_answer = at.board.answered(6).map(|(method, _)| method);
+    let no_call = (at.broker.show_taken(9_999, 7), at.broker.open_tickets());
+    // A show is handed out, and its plugin lets go of the call (as the
+    // library does for a task that is dropped) before the host says where
+    // it was taken.
+    let (third, _) = at.shows_list(7, &list).expect("a show");
+    at.board.send_next(Envelope {
+        body: psio::to_pssz(&7u64),
+        ..call("host", pcp::envelope::CANCEL, 0)
+    });
+    poke(&mut at.broker, "board");
+    let its_call_is_over = (at.broker.show_taken(third, 9), at.broker.open_tickets());
+    assert_eq!(
+        (
+            stood,
+            taken_before,
+            no_show,
+            open_for_its_own_answer,
+            no_call,
+            its_call_is_over
+        ),
+        (
+            (true, 1),
+            (false, 1),
+            (false, 1, None),
+            Some(OK.to_string()),
+            (false, 1),
+            (false, 1),
+        )
+    );
+}
+
 /// AT MOST 64 STORED ACTIONS ARE SHOWN AT ONCE, counted when the call
 /// comes: the tickets that are open, and those of the shows handed out
 /// that the host has not answered. No one app's shows reach it: here two

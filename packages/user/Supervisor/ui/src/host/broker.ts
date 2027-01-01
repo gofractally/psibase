@@ -433,6 +433,8 @@ export class Broker {
      * at `place`, this host's own number for where. What that place held ends, the show's tickets are open there,
      * and only then is the plugin that asked answered. A show is REFUSED by `hostReply` with "error"; an "ok" or a
      * "next" by it is refused (the plugin is failed, and the outcome's `error` says why).
+     * WHETHER THE TAKING STOOD is the outcome's `error`: null where the show's tickets are open at `place` now; one
+     * sentence where nothing was taken (the show's call is over, it was taken before, or `id` is no open show).
      */
     showTaken(id: number, place: number, now: number): Outcome {
         return this.outcome(this.exports.show_taken(BigInt(id), BigInt(place), BigInt(Math.floor(now))));

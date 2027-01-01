@@ -133,7 +133,9 @@
 //!                                      the only way one is given: its stored actions are shown
 //!                                      at `place`, the host's own number for where (a page).
 //!                                      What that place held ends, the show's tickets are open
-//!                                      there, and the plugin that asked is answered. A show is
+//!                                      there, and the plugin that asked is answered. Where
+//!                                      nothing was taken (the show's call is over, or `id` is
+//!                                      no open show) the outcome's `error` says so. A show is
 //!                                      refused by `host_reply` with "error"; an "ok" or a
 //!                                      "next" for one is refused, its plugin is failed, and
 //!                                      the outcome's `error` says so
@@ -244,7 +246,7 @@
 //! answered "no client plugin"; the host may add it and the caller retry.
 
 use crate::broker::{
-    not_a_result, Broker, HostCall, ModuleIo, Outside, SHOW, SHOW_BY_TAKEN, SUBMIT,
+    not_a_result, Broker, HostCall, ModuleIo, Outside, SHOW, SHOW_BY_TAKEN, SHOW_NOT_TAKEN, SUBMIT,
     SUBMIT_BY_APPLIED,
 };
 use crate::live::{LiveCalls, LiveOut};
@@ -1431,17 +1433,30 @@ pub unsafe extern "C" fn host_applied(
 /// `place`, the host's own number for where its stored actions are shown
 /// (a page). What is done with it is the broker's (`Broker::show_taken`):
 /// what that place held ends, the show's tickets are open there, and only
-/// then is the plugin that asked answered. An `id` that is no open show is
-/// nothing: a call of another kind stays open for its own answer.
+/// then is the plugin that asked answered.
+///
+/// WHETHER THE TAKING STOOD IS SAID IN THE OUTCOME: its `error` is none
+/// where the show's tickets are open at `place` now, and is one sentence
+/// (`SHOW_NOT_TAKEN`) where nothing was taken: the show's call is over
+/// (nobody waits for it any more), it was taken before, or `id` is no
+/// open show. A call of another kind stays open for its own answer. A
+/// host that tells somebody of a show reads this first.
 #[no_mangle]
 pub extern "C" fn show_taken(id: u64, place: u64, now: u64) -> u64 {
     with(|state| {
         state.broker.set_now(now);
+        let mut stood = false;
         if state.host_calls.get(&id).is_some_and(|asked| asked == SHOW) {
             state.host_calls.remove(&id);
-            state.broker.show_taken(id, place);
+            stood = state.broker.show_taken(id, place);
         }
-        state.settle(now, Outcome::default())
+        state.settle(
+            now,
+            Outcome {
+                error: (!stood).then(|| SHOW_NOT_TAKEN.to_string()),
+                ..Outcome::default()
+            },
+        )
     })
 }
 

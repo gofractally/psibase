@@ -353,6 +353,11 @@ const SHOW_AT_MOST_OF_ONE_APP: &str =
 /// ([`Broker::host_reply`]): the twin of [`SUBMIT_BY_APPLIED`].
 pub const SHOW_BY_TAKEN: &str =
     "a show is answered by where it was taken (show_taken), not as another host call is";
+/// What a host is told of a taking that did not stand
+/// ([`Broker::show_taken`] answered false): one sentence, whatever the
+/// number it said was.
+pub const SHOW_NOT_TAKEN: &str =
+    "no show is handed out under this number: nothing was taken, and no ticket is open";
 /// Why one more call that would wait for a plugin the host was asked to
 /// add is refused ([`MAX_LOAD_WAITS`]).
 const TOO_MANY_LOAD_WAITS: &str = "too many calls wait for a client plugin to be loaded";
@@ -1742,16 +1747,23 @@ impl Broker {
     /// library reads the answer of a call that has no result. A `call`
     /// nobody waits for any more, and one that is no show handed out,
     /// change nothing.
-    pub fn show_taken(&mut self, call: u64, place: u64) {
+    ///
+    /// WHETHER THE TAKING STOOD: true where the show's tickets are open
+    /// at `place` now; false where nothing changed, so that no ticket
+    /// is open that was not open before. A host that tells somebody of
+    /// a show (that a frame may be opened under one of its tickets) has
+    /// this to go by.
+    pub fn show_taken(&mut self, call: u64, place: u64) -> bool {
         if !self.pending.contains_key(&call) {
             self.counters.stale_replies += 1;
-            return;
+            return false;
         }
         if !self.tickets.taken(call, place) {
             self.counters.refused += 1;
-            return;
+            return false;
         }
         self.reply(HOST, call, OK, Vec::new());
+        true
     }
 
     /// The place a show was taken at is gone (its page closed; the view

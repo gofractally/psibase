@@ -1216,7 +1216,10 @@ describe.skipIf(!built)("a show of stored actions through the real supervisor.wa
         ]);
     });
 
-    it("the host's word that a show was taken, said of a host call that is no show, changes nothing: that call is open for its own answer still", async () => {
+    /** What the outcome of a taking says where it did not stand: one sentence, whatever the number was. */
+    const NOT_TAKEN = "no show is handed out under this number: nothing was taken, and no ticket is open";
+
+    it("the host's word that a show was taken, said of a host call that is no show: the taking did not stand and the outcome says so; that call is open for its own answer still", async () => {
         const broker = await started();
         const now = Date.now();
         // The board asks the host what is no show: whether the person's switch is on (its `may`).
@@ -1225,8 +1228,28 @@ describe.skipIf(!built)("a show of stored actions through the real supervisor.wa
         const said = background && broker.showTaken(background.id, 7, now);
         const answered = background && broker.hostReply(background.id, "ok", "true", now);
         expect([said && [said.error, answers(said, asked.request)], answered && answers(answered, asked.request)]).toEqual([
-            [null, []],
+            [NOT_TAKEN, []],
             [["ok", true]],
+        ]);
+    });
+
+    it("THE OUTCOME OF A TAKING SAYS WHETHER IT STOOD: for a show that is handed out it says nothing and the plugin is answered; a second taking of that show, a number that is no open host call, and a show this host refused before are each said in the one sentence, and nothing is taken: the first taking's ticket enters still, and the show that was refused has none", async () => {
+        const first = await shown();
+        const stood = first.broker.showTaken(first.show!.id, 7, first.now);
+        const again = first.broker.showTaken(first.show!.id, 8, first.now);
+        const nobodys = first.broker.showTaken(9999, 7, first.now);
+        const second = await shown();
+        second.broker.hostReply(second.show!.id, "error", JSON.stringify("host: show: the words of a host"), second.now);
+        const over = second.broker.showTaken(second.show!.id, 7, second.now);
+        /** Whether the board's ticket of the show enters the call that shows, as of now. */
+        const enters = (at: { broker: Broker; now: number }) => answers(entered(at.broker, 1n, at.now)).map(([method]) => method);
+        expect([[stood.error, answers(stood, first.asked.request)], again.error, nobodys.error, enters(first), [over.error, answers(over, second.asked.request)], enters(second)]).toEqual([
+            [null, [["ok", "taken"]]],
+            NOT_TAKEN,
+            NOT_TAKEN,
+            ["ok"],
+            [NOT_TAKEN, []],
+            ["error"],
         ]);
     });
 });
