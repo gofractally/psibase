@@ -340,8 +340,8 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   link is printed: 0). THE HOLD'S WORDS say that a new run asks again, and a new run of a
   send is a second transfer (a view's carry began no run): so they are NOT IN THE LINE
   where the send itself ended at the hold with a transaction applied or an outcome that
-  is not known ("No answer came on this network, so the send was not finished from here:
-  `psicl bridge` shows under Sent what was sent.", and the run says the unknown outcome
+  is not known ("No answer came on this network, so the send was not finished from here.",
+  and the run says the unknown outcome
   as after any other failure: 3, or 4 where none is applied), nor where a call the
   delivery makes ended there (before its own: "No answer came on this network, so it
   waits on …." of the network it leaves from, "No answer came on …, so it waits there."

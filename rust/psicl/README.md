@@ -704,9 +704,8 @@ them. A refusal of the send itself is said after "Nothing was sent: "
 only where the status is `1`, and in its own words alone otherwise. Where
 that refusal is the end at the hold and the status is `3` or `4`, the
 hold's words are not said (`--details` shows them): the send says "No
-answer came on this network, so the send was not finished from here:
-`psicl bridge` shows under Sent what was sent.", and its run says an
-unknown outcome as after any other failure. A
+answer came on this network, so the send was not finished from here.",
+and its run says an unknown outcome as after any other failure. A
 send that comes to its end (it arrived; or nobody is signed in on the
 other network, psicl said so before it asked, and the link is printed)
 ends `0` and says none of those lines, and no send writes a block down

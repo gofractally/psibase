@@ -481,9 +481,52 @@ async fn read_chain(read: &RefCell<query::Chain>, wanted: &[String]) {
     }
 }
 
+// The most numbers a query's field takes is no more than the host names in
+// one call: "one call of the host for a selection" leans on it, and nothing
+// else ties the interface's bound to the library's.
+const _: () = assert!(api::live::MAX_ACCOUNT_NAMES <= pcp::names::MAX_ACCOUNT_NAMES);
+
+/// THE NUMBERS A RUN OF AN OPEN QUERY NOTED ARE ASKED OF THE HOST what
+/// their accounts are called (`host::account_names`: the one way from a
+/// number to a name), in one call for all of them (one for each
+/// [`api::live::MAX_ACCOUNT_NAMES`] where a query names more in several
+/// selections), and what it said is kept as that query's own.
+///
+/// THE HOST'S WORD IS BELIEVED ONLY WHERE IT IS A NAME OF THE NUMBER ASKED
+/// and not the number's own text: anything else says no name is registered
+/// for the number. A call that failed, or that answered another number of
+/// names than were asked, is kept as the failure it is: nothing of it says
+/// "no name is registered".
+async fn ask_names(read: &RefCell<query::Chain>, wanted: &[AccountNumber]) {
+    for asked in wanted.chunks(api::live::MAX_ACCOUNT_NAMES) {
+        let said = host::account_names(asked.to_vec()).await;
+        let mut kept = read.borrow_mut();
+        let failed = match said {
+            Ok(names) if names.len() == asked.len() => {
+                for (number, name) in asked.iter().zip(names) {
+                    let called = (AccountNumber::from_text(&name) == Some(*number)
+                        && name != number.text())
+                    .then_some(name);
+                    kept.names.insert(*number, called);
+                }
+                continue;
+            }
+            Ok(_) => {
+                "the host answered another number of account names than were asked".to_string()
+            }
+            Err(why) => why.message().to_string(),
+        };
+        // (The field fails for every number that needs the host: the rest
+        // is not asked.)
+        kept.unnamed = Some(failed);
+        return;
+    }
+}
+
 /// One answer of a live query: the query run over what is held, after it
 /// was read if it was not; and over what this open query read of the chain
-/// (`read`), after the accounts a first run noted were read.
+/// (`read`), after the accounts a first run noted were read and the
+/// numbers it noted were asked of the host.
 async fn evaluate(query: &[u8], read: &RefCell<query::Chain>) -> Result<Live> {
     let user = host::user();
     let decisions = match user.is_empty() {
@@ -498,8 +541,11 @@ async fn evaluate(query: &[u8], read: &RefCell<query::Chain>) -> Result<Live> {
     };
     let (mut root, mut answer) = run();
     let wanted = root.wanted.take();
-    if !wanted.is_empty() {
+    let wanted_names = root.wanted_names.take();
+    if !wanted.is_empty() || !wanted_names.is_empty() {
+        // (Each asks nobody where the run noted nothing for it.)
         read_chain(read, &wanted).await;
+        ask_names(read, &wanted_names).await;
         // (A query names a fixed set of accounts: this run has every one of
         // them said, or the field fails in the words the read failed with.)
         (root, answer) = run();
@@ -518,7 +564,9 @@ async fn evaluate(query: &[u8], read: &RefCell<query::Chain>) -> Result<Live> {
         // Something of the chain: as of the block it was read at when the
         // query was opened. The accounts service says a change of an
         // account's auth service to that account alone, so nothing tells
-        // the plugin when to read again: the answer is not followed.
+        // the plugin when to read again: the answer is not followed. (Nor
+        // does anything tell it when a number gets a name; the host's word
+        // of names comes with no block, so names alone are of block 0.)
         true => Live {
             block: root.chain.block,
             pending: false,
