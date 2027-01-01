@@ -2,15 +2,15 @@
 
 ## The rule
 
-Queries go through client plugins. A page does not fetch `/graphql` itself, and a plugin does not send
-GraphQL text. What the tree still holds of either is listed, and the list only shrinks.
+Queries go through client plugins. A page does not fetch `/graphql` itself, and a plugin does not
+send GraphQL text. What the tree still holds of either is listed, and the list only shrinks.
 
 The check keeps that rule for what exists: it counts the places, holds them to the list
 [`known.txt`](known.txt), and fails on a place the list does not have.
 
 ```sh
-python3 -I tools/check-direct-graphql.py <tree> [--known FILE] [--base FILE] [--write-known FILE] [--places]
-                                         [--pages DIR]... [--built NAME]... [--client-plugins DIR]...
+python3 -I tools/check-direct-graphql.py <tree> [--known FILE] [--base FILE] [--write-known FILE]
+        [--places] [--pages DIR]... [--built NAME]... [--client-plugins DIR]...
 ```
 
 `<tree>` is the top of the source tree. It exits 0 when the rule holds, 1 when it does not, 2 on an
@@ -63,8 +63,8 @@ Never read:
 
 ## A tree laid out otherwise
 
-The folders above are this tree's. Three switches say what another tree's are; each may be given more
-than once, and with none of them the check reads exactly what the tables above say.
+The folders above are this tree's. Three switches say what another tree's are; each may be given
+more than once, and with none of them the check reads exactly what the tables above say.
 
 | Switch | What it adds |
 | --- | --- |
@@ -83,8 +83,8 @@ This tree keeps sources in folders of that name (`packages/system/AuthSig/ui/sit
 `packages/system/MultiAuth/ui/site`), and they would go unread. A tree whose `site` is built says
 `--built site`.
 
-The table's first lines say which switches were given, and so does a list written with them: a tree is
-held to such a list with the same switches.
+The table's first lines say which switches were given, and so does a list written with them: a tree
+is held to such a list with the same switches.
 
 To see what another tree holds, give the check an empty list: with `--known` an empty file it lists
 every place as not on the list, and exits 1. `--write-known FILE` writes that tree's list, and
@@ -95,8 +95,8 @@ python3 -I tools/check-direct-graphql.py <tree> --pages . --built site --write-k
 python3 -I tools/check-direct-graphql.py <tree> --pages . --built site --known its-list.txt
 ```
 
-The ceiling is of the list beside the check, which is this tree's. A list given with `--known` has no
-ceiling here: `--base` is what holds it to an older one.
+The ceiling is of the list beside the check, which is this tree's. A list given with `--known` has
+no ceiling here: `--base` is what holds it to an older one.
 
 ## What is counted
 
@@ -123,8 +123,8 @@ address of a module (`from "@shared/lib/graphql"`, `from "graphql"`); a longer w
 declared; a page's prepared query posted to `/pql`.
 
 A request made through a helper that is handed its address shows twice in its file, once for the
-address and once for the call (`chain-endpoints.ts`, `service-context.ts` and `utils.ts` on the first
-list). Both go when the request goes.
+address and once for the call (`chain-endpoints.ts`, `service-context.ts` and `utils.ts` on the
+first list). Both go when the request goes.
 
 #### The helpers whose calls are counted
 
@@ -188,8 +188,8 @@ is counted; the list says so over that file's line. It stays whatever the servic
 
 ## The result rule
 
-- A file has exactly the count its line says. More fails. Fewer fails too, with the words `lower the
-  list`: a place that was removed cannot come back under an old count.
+- A file has exactly the count its line says. More fails. Fewer fails too, with the words
+  `lower the list`: a place that was removed cannot come back under an old count.
 - A file without a line has none.
 - A line for a file the check does not read fails.
 
