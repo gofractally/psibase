@@ -1230,8 +1230,8 @@ async fn run(cli: Cli) -> Result<()> {
                 }
                 VaultCommand::Status => {
                     let vault = VaultClient::new(&home);
-                    match vault.is_running() {
-                        true => {
+                    match vault.found() {
+                        vaultd::Found::Answers => {
                             // The process's number as psicl takes it wherever it reads the home's
                             // `vault.pid` (`VaultClient::pid`: a number, or none). No text of that file
                             // is printed.
@@ -1273,9 +1273,13 @@ async fn run(cli: Cli) -> Result<()> {
                                 println!("{note}");
                             }
                         }
-                        false => println!(
+                        vaultd::Found::Nothing => println!(
                             "no vault process runs (one starts locked when a key is needed)"
                         ),
+                        // (An answer to a question, as the line above is: on standard output, status 0.)
+                        vaultd::Found::LockHeld => {
+                            println!("{}", vaultd::lock_held_said(vaultd::HeldAt::Status))
+                        }
                     }
                     Ok(())
                 }
@@ -1304,8 +1308,15 @@ async fn run(cli: Cli) -> Result<()> {
                 }
                 VaultCommand::Lock => {
                     let vault = VaultClient::new(&home);
-                    if vault.is_running() {
-                        vault.lock_now()?;
+                    match vault.found() {
+                        vaultd::Found::Answers => vault.lock_now()?,
+                        // (No process: nothing holds a key open.)
+                        vaultd::Found::Nothing => {}
+                        // What holds the home's lock was not reached, so nothing is said to be locked:
+                        // this command's failure, with status 1.
+                        vaultd::Found::LockHeld => {
+                            bail!("{}", vaultd::lock_held_said(vaultd::HeldAt::Lock))
+                        }
                     }
                     println!("the vault is locked");
                     Ok(())
