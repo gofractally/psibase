@@ -468,27 +468,27 @@ describe("a visitor whose app answers only somebody is taken to sign in by the d
 });
 
 describe("how the person came to the store's page, said as it was", () => {
-    const at = { app: "vserver", path: "/#get", name: "Resources" };
+    const at = { app: "shop", path: "/#get", name: "Corner Shop" };
     it("a row of the dock's own that the person pressed: nobody sent them", () => {
         const words = carriedWords({ ...at, how: "pressed" });
-        expect(words.said).toBe('@vserver ("Resources") is not one of your apps.');
+        expect(words.said).toBe('@shop ("Corner Shop") is not one of your apps.');
         expect(words.said).not.toContain("sent");
         expect(words.then).toBe("Nothing of it has been loaded. If you add it here, it opens at");
     });
     it("an app that left the list while it was in front", () => {
         const words = carriedWords({ ...at, how: "removed" });
-        expect(words.said).toBe('@vserver ("Resources") is no longer one of your apps.');
+        expect(words.said).toBe('@shop ("Corner Shop") is no longer one of your apps.');
         expect(words.then).toBe("Nothing of it is loaded any more. If you add it again here, it opens at");
     });
     it("a page of the network's own that did not come up, of an app the store lists: IT WAS NOT IN THE LIST, so never 'no longer'; and nobody's press chose the moment", () => {
         // THE FAULT THIS HOLDS: the frame taken away, the store's page said the app "is no longer one of your apps".
         const words = carriedWords({ ...at, how: "silent" });
-        expect(words.said).toBe('@vserver ("Resources") is not one of your apps.');
+        expect(words.said).toBe('@shop ("Corner Shop") is not one of your apps.');
         expect(words.then).toBe("Nothing of it has been loaded. If you add it here, it opens at");
         expect(holdsPresses({ how: "silent" })).toBe(true);
     });
     it("another app's asking is said as that, however else it is marked", () => {
-        expect(carriedWords({ ...at, how: "pressed", asker: { app: "forum", name: "" } }).said).toBe('@forum wants to open @vserver ("Resources"), which is not one of your apps.');
+        expect(carriedWords({ ...at, how: "pressed", asker: { app: "forum", name: "" } }).said).toBe('@forum wants to open @shop ("Corner Shop"), which is not one of your apps.');
     });
     it("the store's page takes no press at first unless the person's own press on the dock brought it up", () => {
         expect(holdsPresses({})).toBe(true);

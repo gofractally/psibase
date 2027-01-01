@@ -26,11 +26,6 @@
 # and landing_many_apps.py is given its view. What this lays out does not
 # serve them; the head of each says what else it needs.
 #
-# NOR A MODULE OF THE ACCOUNT THAT BILLS: none is built here. Which account
-# that is, is the chain's answer; wallet_test.py's fuel phases are given
-# that app's modules with `--dev`, from a folder of its name under <out>
-# that this script does not make.
-#
 #   dev-build.sh [out]        (default $TMPDIR/psicl-dev; /tmp where TMPDIR is not set)
 #
 #   TARGET   where cargo builds (default <tree>/build/psicl-dev-target: a

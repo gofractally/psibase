@@ -133,19 +133,6 @@ for a in alice bob carol dave acme; do
     P create -i "$a" > "$WORK/create.log" 2>&1 || { echo "creating $a failed (it may exist already):" >&2; tail -3 "$WORK/create.log" >&2; }
 done
 
-# Billing is on from the boot: each account pays for its own
-# transactions, acme for its sends. Fuel for each, from the treasury.
-TOKEN=$(echo '[{"sender":"prod","service":"genesis","method":"get_token","data":{}}]' | push get_token || true)
-if [ -n "$TOKEN" ] && [ "$TOKEN" != None ]; then
-    step "fuel (token $TOKEN)"
-    for a in alice bob carol dave acme; do
-        printf '[{"sender":"prod","service":"tokens","method":"transfer","data":{"token_id":%s,"from":{"trustee":"prod","beneficiary":"prod","kind":0,"tag":"0"},"to":{"trustee":"vserver","beneficiary":"%s","kind":31,"tag":"0"},"amount":{"value":%s},"memo":"fuel for the roles demo","data":"","flags":0,"terms":0}}]' \
-            "$TOKEN" "$a" "${DEMO_FUEL:-10000000}" | push
-    done
-else
-    echo "   (no network token: billing is not on, nothing to buy)"
-fi
-
 step "acme: under auth-multi with one scratch key; it invites alice, bob, carol (approve) and dave (view); each accepts; then 2 of alice, bob, carol approve, dave views, and the key is out"
 # The scratch key: the one thing signed here. As the account's only member it stands for the account while the
 # account has no people (auth-multi's tests put an account under the service the same way: `role_over`). It is

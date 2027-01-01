@@ -85,7 +85,7 @@
 // has nothing to press that leads to sign-in, and step 2 fails (that was seen on one chain: step 2 failed where
 // the wallet's own address served its page to nobody; with the gate set on, every step ran).
 // IN WEBKIT THE CHAIN'S NAME DECIDES TOO. To WebKit every *.localhost host is a site of its own, and the sign-up's
-// last step, from the vault's window into Home, does not end there (Home ui/e2e/figures.mjs, its header): the
+// last step, from the vault's window into Home, does not end there: the
 // account is made, the window rests at the sign-in page's form, and step 1 fails. That was seen, on such a name.
 // On a name under one registered name the walk was seen to run to its end in WebKit.
 //
