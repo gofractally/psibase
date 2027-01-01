@@ -108,8 +108,8 @@ fail as `instance-ended`).
   again and is not shown. A request that was over when the key came (its decision was made,
   or it ended with nothing decided: at another terminal, or by a `present` of it that was
   refused; and this terminal had no turn since) is only left: nothing is ended for it and
-  nothing is remembered. Of a request the key ended while it was queued
-  the client keeps nothing: presented again, it is shown.
+  nothing is remembered. Of a request the key ended while it was queued the client remembers
+  nothing (it is not among those the user left): presented again, it is shown.
 - **Esc is the view's: back one level.** At its top level a view leaves (`quit`), and the
   client shows the landing page. _Enforced:_ a view that does nothing with Esc twice in a row
   is left by the client.
