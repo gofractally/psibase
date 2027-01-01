@@ -44,6 +44,7 @@ MAKERS = [
     ('p256_checker_vectors.py', ['p256-checkers.json']),
     ('sub_account_vectors.py', ['sub-accounts.json']),
     ('checksum256_text_vectors.py', ['checksum256-text.json']),
+    ('owner_change_vectors.py', ['owner-change.json']),
 ]
 
 SECONDS = 100

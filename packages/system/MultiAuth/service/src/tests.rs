@@ -8,6 +8,7 @@ mod demo;
 mod invites;
 mod owner;
 mod owner_change;
+mod owner_freeze;
 mod queries;
 mod site;
 mod story;

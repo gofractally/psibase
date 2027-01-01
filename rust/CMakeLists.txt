@@ -265,7 +265,9 @@ set_tests_properties(session-readers session-readers-unit PROPERTIES TIMEOUT 120
 # that give or close a database handle, or the library's ways to a bare one,
 # as code or as a link_name: a handle is opened through the library's
 # KvHandle, which closes it when it is dropped (gofractally/psibase#2725;
-# the names and the folders left out are in the script). Reads the tracked
+# the names and the folders left out are in the script). Nor does one name
+# `callFrame` as code: a service asks its library for the frame of a call
+# (psibase_service::call_frame), not `transact` itself. Reads the tracked
 # sources, so it needs no build. -unit is the reader's own cases.
 add_test(
     NAME service-handles-close

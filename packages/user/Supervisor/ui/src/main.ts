@@ -107,7 +107,10 @@ callHandlers.push({
         void (clientPluginHost ??= import("./host/frame").then(({ createClientPluginHost }) =>
             createClientPluginHost(
                 {
-                    identity: (origin) => (supervisor as Supervisor).hostIdentity(origin),
+                    // The sign-in taken up first, as the legacy key store's own answer begins; then the direct reader, by the page's own
+                    // app; the legacy key store only where that reader has no answer. (The rule is the same for both frames: host/identity-frame.ts.)
+                    identity: async (origin, expected) =>
+                        (await import("./host/identity-frame")).frameIdentity(origin, expected, chainIdPromise, (of) => (supervisor as Supervisor).hostIdentity(of), (of) => (supervisor as Supervisor).seedFor(of)),
                     submit: (origin, user, transaction) => (supervisor as Supervisor).hostSubmit(origin, user, transaction),
                     // As the host-only frame's (host-entry.ts `held`): asked only where this frame is kept apart.
                     held: async (app) => {
