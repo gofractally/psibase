@@ -1159,7 +1159,7 @@ const holdCarried = () => {
  * A browser lets a framed page of another site move the focus to one of its own fields only while its frame HAS the
  * focus (or the person has just pressed in it), so without this a page that asks for the focus as it opens is
  * refused: the Terminal's prompt (the browser wrote "focus-without-user-activation is not allowed" to the console
- * on every load), the Resources page's "Get resources" section when it is opened by its address.
+ * on every load).
  * NOT while the person is in something of the dock's own (a panel, a note, another app's approval): nothing is
  * taken from them. And only for the app in front: a page that is not shown never gets the keyboard this way.
  * ALTERNATIVE NOT TAKEN: `allow="focus-without-user-activation"` on the frames. That lets EVERY app's page take

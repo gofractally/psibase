@@ -197,8 +197,7 @@ const SIGNED_OUT = "signed-out: the network no longer takes this sign-in; sign i
  * account on this device: the account switched away from gives its token up
  * (`host:auth`), and its host lives on while any frame of that user does
  * (the dock's tab stays; a second tab). Switched back to, the key store has
- * a new token and this host the old one (the owner, 2026-12-10: Resources
- * and the dock's fuel after switching back). So A FRAME THAT JOINS A HOST
+ * a new token and this host the old one. So A FRAME THAT JOINS A HOST
  * WHICH ALREADY HOLDS A TOKEN, AND A PAGE ATTACHED TO ONE, HAS IT CHECKED (`stillTaken`: the node is
  * asked whose the token is; one small request, at most once in
  * `CHECK_AGAIN_MS`): if the node no longer takes it for the user the frames

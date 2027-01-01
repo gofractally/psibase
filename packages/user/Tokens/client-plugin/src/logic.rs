@@ -2910,7 +2910,7 @@ impl ActivityLine {
     }
 }
 
-// (Its tests are `logic/tests.rs`, a module of the legacy plugin's crate
+// (Its tests are `logic/tests.rs`, a module of the client plugin's crate
 // (`lib.rs`: `logic_tests`), not of this file: this file is also included
-// by path from the client plugin's crate, which has not the test model
+// by path from the legacy plugin's crate, which has not the test model
 // they run on and must not compile them.)

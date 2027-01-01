@@ -39,9 +39,9 @@ const STOP = process.env.WALK_STOP === "1";
 
 /** The sample as the walk expects it, written here on its own (src/hooks-dummy.ts and src/launcher-mock.tsx). */
 const STORE = "appstore";
-const NAMES = { tokens: "Wallet", mail: "Mail", chat: "Chat", ipfs: "Files", forum: "Forum", exchange: "Exchange", appstore: "App Store", profiles: "Profile", contacts: "Contacts", psitube: "PsiTube", vserver: "Resources", accounts: "Accounts", config: "Config", teams: "Teams", invite: "Invite", activity: "Activity", names: "Names" };
+const NAMES = { tokens: "Wallet", mail: "Mail", chat: "Chat", ipfs: "Files", forum: "Forum", exchange: "Exchange", appstore: "App Store", profiles: "Profile", contacts: "Contacts", psitube: "PsiTube", hosts: "Hosts", accounts: "Accounts", config: "Config", teams: "Teams", invite: "Invite", activity: "Activity", names: "Names" };
 const LINES = { mail: "Letters to people on this network, sealed so that only the two of you can read them.", tokens: "Your tokens: send, receive, and what is waiting for you.", chat: "Private messages and small groups, sealed end to end." };
-const PLAIN = ["tokens", "mail", "chat", "ipfs", "forum", "exchange", "appstore", "profiles", "contacts", "psitube", "vserver", "accounts", "config", "teams", "invite", "activity"];
+const PLAIN = ["tokens", "mail", "chat", "ipfs", "forum", "exchange", "appstore", "profiles", "contacts", "psitube", "hosts", "accounts", "config", "teams", "invite", "activity"];
 const KEPT_START = [["tokens", "mail", "chat", "ipfs", "forum", "exchange", "appstore", "profiles", "contacts", "psitube", "f:1"], ["teams", "invite", "activity"]];
 
 let bad = 0;
