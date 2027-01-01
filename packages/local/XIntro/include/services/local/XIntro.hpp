@@ -128,8 +128,7 @@ namespace LocalService
       psibase::AccountNumber              account;
       std::vector<psibase::AccountNumber> apps;
       std::uint64_t                       instance = 0;
-      using ByAccount =
-          psibase::CompositeKey<&IntroSocketRow::account, &IntroSocketRow::socket>;
+      using ByAccount = psibase::CompositeKey<&IntroSocketRow::account, &IntroSocketRow::socket>;
       PSIO_REFLECT(IntroSocketRow, socket, account, apps, instance)
    };
    using IntroSocketTable =
@@ -143,9 +142,8 @@ namespace LocalService
       psibase::AccountNumber account;
       psibase::AccountNumber app;
       std::int32_t           socket;
-      using Key = psibase::CompositeKey<&IntroPresentRow::account,
-                                        &IntroPresentRow::app,
-                                        &IntroPresentRow::socket>;
+      using Key = psibase::
+          CompositeKey<&IntroPresentRow::account, &IntroPresentRow::app, &IntroPresentRow::socket>;
       PSIO_REFLECT(IntroPresentRow, account, app, socket)
    };
    using IntroPresentTable = psibase::Table<IntroPresentRow, IntroPresentRow::Key{}>;
@@ -171,6 +169,30 @@ namespace LocalService
    };
    using IntroRateTable = psibase::Table<IntroRateRow, &IntroRateRow::account>;
    PSIO_REFLECT_TYPENAME(IntroRateTable)
+
+   // Reserved IntroSend kinds 240/241/242 open, write and close a local
+   // service stream. The dock assigns instance within this socket. Kind
+   // 243 is delivered only by the owning local service via publish().
+   struct IntroStream
+   {
+      std::uint64_t          handle;
+      std::int32_t           socket;
+      std::uint64_t          connection;
+      std::uint64_t          channel;
+      psibase::AccountNumber app;
+      psibase::AccountNumber service;
+      using Route = psibase::CompositeKey<&IntroStream::socket, &IntroStream::channel>;
+      PSIO_REFLECT(IntroStream, handle, socket, connection, channel, app, service)
+   };
+   using IntroStreamTable = psibase::Table<IntroStream, &IntroStream::handle, IntroStream::Route{}>;
+   PSIO_REFLECT_TYPENAME(IntroStreamTable)
+   struct IntroPolicy
+   {
+      std::vector<psibase::AccountNumber> services;
+      PSIO_REFLECT(IntroPolicy, services)
+   };
+   using IntroPolicyTable = psibase::Table<IntroPolicy, psibase::SingletonKey{}>;
+   PSIO_REFLECT_TYPENAME(IntroPolicyTable)
 
    /// The peer introducer: passes a small sealed blob between two accounts
    /// that are both connected to this node, for ONE app, and keeps nothing.
@@ -210,19 +232,23 @@ namespace LocalService
    struct XIntro : psibase::Service
    {
       static constexpr auto service = psibase::AccountNumber{"x-intro"};
-      using Session = psibase::SessionTables<IntroSocketTable,
-                                             IntroPresentTable,
-                                             IntroTicketTable,
-                                             IntroRateTable>;
+      using Subjective              = psibase::SubjectiveTables<IntroPolicyTable>;
+      using Session                 = psibase::SessionTables<IntroSocketTable,
+                                                             IntroPresentTable,
+                                                             IntroTicketTable,
+                                                             IntroRateTable,
+                                                             IntroStreamTable>;
 
       auto serveSys(const psibase::HttpRequest& request, std::optional<std::int32_t> socket)
           -> std::optional<psibase::HttpReply>;
       void recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data, std::uint32_t flags);
       void close(std::int32_t socket);
+      void publish(std::vector<std::uint64_t> handles, std::vector<char> data);
    };
    PSIO_REFLECT(XIntro,
                 method(serveSys, request, socket),
                 method(recv, socket, data, flags),
-                method(close, socket))
-   PSIBASE_REFLECT_TABLES(XIntro, XIntro::Session)
+                method(close, socket),
+                method(publish, handles, data))
+   PSIBASE_REFLECT_TABLES(XIntro, XIntro::Session, XIntro::Subjective)
 }  // namespace LocalService

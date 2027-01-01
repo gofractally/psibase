@@ -109,17 +109,87 @@ namespace LocalService
                                                             &HostIdRow::socket>{}>;
    PSIO_REFLECT_TYPENAME(HostIdTable)
 
+   struct ChannelPolicy
+   {
+      std::vector<psibase::AccountNumber> services;
+      PSIO_REFLECT(ChannelPolicy, services)
+   };
+   using ChannelPolicyTable = psibase::Table<ChannelPolicy, psibase::SingletonKey{}>;
+   PSIO_REFLECT_TYPENAME(ChannelPolicyTable)
+
+   struct ChannelLink
+   {
+      std::int32_t                        socket;
+      std::uint64_t                       handle;
+      std::vector<psibase::AccountNumber> services;
+      std::uint32_t                       received  = 0;
+      std::uint32_t                       messages  = 0;
+      std::uint64_t                       rx        = 0;
+      std::uint64_t                       tx        = 0;
+      std::uint64_t                       dropped   = 0;
+      std::uint64_t                       window    = 0;
+      std::uint32_t                       sent      = 0;
+      std::uint32_t                       frames    = 0;
+      std::uint64_t                       txDropped = 0;
+      PSIO_REFLECT(ChannelLink,
+                   socket,
+                   handle,
+                   services,
+                   received,
+                   messages,
+                   rx,
+                   tx,
+                   dropped,
+                   window,
+                   sent,
+                   frames,
+                   txDropped)
+   };
+   using ChannelLinks = psibase::Table<ChannelLink, &ChannelLink::socket>;
+   PSIO_REFLECT_TYPENAME(ChannelLinks)
+
+   struct PeerPacket
+   {
+      std::uint64_t     peer;
+      std::vector<char> data;
+      PSIO_REFLECT(PeerPacket, peer, data)
+   };
+   struct ChannelQueue
+   {
+      psibase::AccountNumber  service;
+      std::uint32_t           bytes = 0;
+      std::vector<PeerPacket> packets;
+      PSIO_REFLECT(ChannelQueue, service, bytes, packets)
+   };
+   using ChannelQueueTable = psibase::Table<ChannelQueue, &ChannelQueue::service>;
+   PSIO_REFLECT_TYPENAME(ChannelQueueTable)
+
+   struct ChannelClock
+   {
+      std::uint64_t                   id;
+      psibase::AccountNumber          service;
+      psibase::MonotonicTimePointUSec at;
+      PSIO_REFLECT(ChannelClock, id, service, at)
+   };
+   using ChannelClockTable =
+       psibase::Table<ChannelClock, &ChannelClock::service, &ChannelClock::id>;
+   PSIO_REFLECT_TYPENAME(ChannelClockTable)
+
    struct XPeers : psibase::Service
    {
       static constexpr auto service = psibase::AccountNumber{"x-peers"};
-      using Subjective              = psibase::SubjectiveTables<PeerUsernameTable, UrlAuthTable>;
-      using Session                 = psibase::SessionTables<NodeIdTable,
-                                                             ConnectionRequestTable,
-                                                             PeerConnectionTable,
-                                                             HostIdTable,
-                                                             UrlTable,
-                                                             UrlTimerTable,
-                                                             AdminOptionsTable>;
+      using Subjective =
+          psibase::SubjectiveTables<PeerUsernameTable, UrlAuthTable, ChannelPolicyTable>;
+      using Session = psibase::SessionTables<NodeIdTable,
+                                             ConnectionRequestTable,
+                                             PeerConnectionTable,
+                                             HostIdTable,
+                                             UrlTable,
+                                             UrlTimerTable,
+                                             AdminOptionsTable,
+                                             ChannelLinks,
+                                             ChannelQueueTable,
+                                             ChannelClockTable>;
       auto serveSys(const psibase::HttpRequest& request, std::optional<std::int32_t> socket)
           -> std::optional<psibase::HttpReply>;
 
@@ -129,10 +199,11 @@ namespace LocalService
       // Internal callbacks
       void onP2P(std::int32_t socket, psibase::HttpReply reply);
       void errP2P(std::int32_t socket, std::optional<psibase::HttpReply> reply);
-      void recvP2P(std::int32_t                        socket,
+      void recvP2P(std::int32_t                       socket,
                    psio::pssz_view<std::vector<char>> data,
-                   std::uint32_t                       flags);
+                   std::uint32_t                      flags);
       void closeP2P(std::int32_t socket);
+      void wake(std::uint32_t delayMs);
       void onTimer(std::uint64_t timerId);
    };
    PSIO_REFLECT(XPeers,
@@ -144,6 +215,7 @@ namespace LocalService
                 method(errP2P, socket, reply, maxDynamicData(0xffffffff)),
                 method(recvP2P, socket, data, flags),
                 method(closeP2P, socket),
+                method(wake, delayMs),
                 method(onTimer, timerId))
    PSIBASE_REFLECT_TABLES(XPeers, XPeers::Subjective, XPeers::Session)
 }  // namespace LocalService
