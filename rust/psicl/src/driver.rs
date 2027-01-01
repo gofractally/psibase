@@ -13248,17 +13248,21 @@ pub(crate) mod tests {
     /// terminal 1, and the first 64 calls wait. THE 65TH IS REFUSED, as
     /// the host's own, in the one sentence alone, which names the app;
     /// not as nobody's (a terminal is there). THE MOST IS OF THE TERMINAL
-    /// WHOSE VIEW ASKED: exchange1's plugin, serving terminal 2's view,
-    /// asks once; that call joins and waits, and nothing is asked at
-    /// terminal 2. THE PERSON ALLOWS IT: each of the 64 is answered yes,
-    /// and so is terminal 2's one.
+    /// WHOSE VIEW ASKED, AND EACH TERMINAL HAS IT: exchange1's plugin,
+    /// serving terminal 2's view, asks 65 times too. Its first 64 calls
+    /// join and wait, though 64 of terminal 1's wait already, and
+    /// nothing is asked at terminal 2; ITS 65TH IS REFUSED in the same
+    /// sentence. THE PERSON ALLOWS IT: each of terminal 1's 64 is
+    /// answered yes, and so is each of terminal 2's.
     ///
     /// FAULTS CAUGHT: no most (the 65th waits too); the oldest pushed out
     /// for the newest; the most read as one more (the 65th joins, and is
     /// answered with the person's decision all the same); a most for the
-    /// app, whichever terminal's view asks (terminal 2's call is
-    /// refused); the decision answering only the calls of the terminal
-    /// it was made at; the decision answering the first call only.
+    /// app, whichever terminal's view asks (terminal 2's calls are
+    /// refused); the most asked only of the terminal the question is up
+    /// at (terminal 2's calls join without bound); the decision
+    /// answering only the calls of the terminal it was made at; the
+    /// decision answering the first call only.
     #[tokio::test]
     async fn one_call_more_than_may_wait_on_an_apps_one_question_at_a_terminal_is_refused() {
         let (mut driver, ex, view, _home) = an_exchange("ask-most");
@@ -13283,17 +13287,29 @@ pub(crate) mod tests {
                 false
             )
         );
-        // ONE CALL for terminal 2's view.
+        // SIXTY-FIVE CALLS for terminal 2's view (the plugin's requests 201 to 265).
         let there = a_view_asks(&mut driver, &ex, &other, 2, EX, 7);
-        asks_to_send(&mut driver, &ex, Some(there), 200, REASON);
-        let joined = (answers_of(&ex, 200), asked_at(&driver, 1).len());
-        assert_eq!((joined, asked_at(&driver, 2).len()), ((Vec::new(), 1), 0));
+        for number in 1..=JOINED_MOST + 1 {
+            asks_to_send(&mut driver, &ex, Some(there), 200 + number, REASON);
+        }
+        let (most_there, one_more_there) = (200 + JOINED_MOST, 201 + JOINED_MOST);
+        let wait = (201..=most_there).filter(|number| ex.replies(*number).is_empty());
+        let why = answers_of(&ex, one_more_there);
+        let nobodys = why.iter().any(|why| as_error(why.clone()).is_no_terminal());
+        let up = (asked_at(&driver, 1).len(), asked_at(&driver, 2).len());
+        assert_eq!(
+            (up, wait.count() as u64, why, nobodys),
+            ((1, 0), JOINED_MOST, vec![too_many_from(EX)], false)
+        );
         // THE PERSON ALLOWS IT.
         driver.answer(1, Answer::Choice(0));
-        let yes = (101..=most).filter(|number| answers_of(&ex, *number) == ["yes"]);
+        let yes = |calls: std::ops::RangeInclusive<u64>| {
+            let allowed = calls.filter(|number| answers_of(&ex, *number) == ["yes"]);
+            allowed.count() as u64
+        };
         assert_eq!(
-            (yes.count() as u64, answers_of(&ex, 200)),
-            (JOINED_MOST, vec!["yes".to_string()])
+            (yes(101..=most), yes(201..=most_there)),
+            (JOINED_MOST, JOINED_MOST)
         );
     }
 
