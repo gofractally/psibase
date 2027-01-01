@@ -21,7 +21,10 @@
 //! host answers where the show was taken (a page, a terminal's view: a
 //! number of the host's own), and from then the tickets are open, until
 //! another show is taken at that place or the place is gone
-//! ([`Tickets`]). The cases are `tests/show.rs`.
+//! ([`Tickets`]). The owning app's view then makes THE CALL THAT SHOWS
+//! ONE ACTION, entered under its ticket: the chain under it only reads,
+//! and in it that app's plugin, and no other, is answered the stored
+//! action. The cases are `tests/show.rs`.
 
 use psibase_client_plugin::host::Stored;
 use psibase_client_plugin::names::AccountNumber;
@@ -200,6 +203,11 @@ impl Tickets {
     /// not answered.
     pub(crate) fn handed_out(&self, call: u64) -> bool {
         self.handed.contains_key(&call)
+    }
+
+    /// What is kept with `ticket`, while it is open.
+    pub(crate) fn get(&self, ticket: u64) -> Option<&Kept> {
+        self.open.get(&ticket).map(|(_, kept)| kept)
     }
 
     /// How many shows are handed out and not answered.

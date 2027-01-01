@@ -318,15 +318,24 @@ pub const LAST_SAY_IS_THE_CLIENTS: &str =
 /// host answers by ONE DOOR, [`Broker::show_taken`], or refuses
 /// ([`Broker::host_fail`]).
 pub const SHOW: &str = "show";
-/// The host call by which the owning app's plugin asks which stored action
-/// it is to show (the plugin library's `host::shown`). No host is handed
-/// it: a plugin is answered what a host without the call answers
-/// (`Error::unknown_method`).
+/// THE HOST CALL BY WHICH THE OWNING APP'S PLUGIN ASKS WHICH STORED ACTION
+/// IT IS TO SHOW (the plugin library's `host::shown`). The broker answers
+/// it itself, from the ticket of the call it is asked in
+/// ([`Broker::request_as_for_ticket`], [`Broker::shown_call`]); no host is
+/// handed it.
 pub const SHOWN: &str = "shown";
 /// The name of what a client asks its host before it asks a sign-in
 /// service its last say: who signs for an account. No module asks it: one
-/// that does is answered as for [`SHOWN`], and no host is handed it.
+/// that does is answered what a host without the call answers
+/// (`Error::unknown_method`), and no host is handed it.
 pub const WHO_SIGNS: &str = "who_signs";
+
+/// Why a call that shows a stored action is not entered: said for a
+/// number that is no open ticket and for another app's ticket alike.
+const NO_STORED_ACTION_HERE: &str = "show: no stored action is shown to this app under this call";
+/// Why `shown` is not answered.
+const SHOWN_IN_ITS_CALL: &str =
+    "shown: a stored action is answered to the app it belongs to, in the call that shows it";
 
 /// Why a `show` is not taken from the module that made it.
 const SHOW_FOR_OWN_PAGE: &str = "show: stored actions are shown for a call the app's own page made";
@@ -990,6 +999,9 @@ pub struct Broker {
     tickets: crate::show::Tickets,
     /// The shows that wait for a plugin the host was asked to add.
     show_waits: Vec<ShowWait>,
+    /// The calls that show a stored action: each one's ticket, by the
+    /// view's request at its root ([`Broker::request_as_for_ticket`]).
+    showing: HashMap<u64, u64>,
     /// For an app, the verify services its plugin may name in evidence:
     /// the HOST's word ([`Broker::set_allowed_verifiers`]). No entry: none.
     /// Accounts are held by NUMBER, and a piece's is compared as one.
@@ -1052,6 +1064,7 @@ impl Broker {
             only_reads: HashMap::new(),
             tickets: crate::show::Tickets::default(),
             show_waits: Vec::new(),
+            showing: HashMap::new(),
             allowed_verifiers: HashMap::new(),
             host_lists_verifiers: false,
             verifier_parked: Vec::new(),
@@ -1467,9 +1480,12 @@ impl Broker {
         self.only_reads.insert(root, mark);
     }
 
-    /// The request `root` is over: its mark is forgotten.
+    /// The request `root` is over: its mark is forgotten, and with it the
+    /// ticket of a call that showed a stored action
+    /// ([`Broker::request_as_for_ticket`]).
     pub fn forget_only_reads(&mut self, root: u64) {
         self.only_reads.remove(&root);
+        self.showing.remove(&root);
     }
 
     /// A PLUGIN ASKS THE HOST TO SHOW STORED ACTIONS ([`SHOW`]).
@@ -1629,6 +1645,82 @@ impl Broker {
     /// How many stored actions are shown: the tickets that are open.
     pub fn open_tickets(&self) -> usize {
         self.tickets.open()
+    }
+
+    /// THE CALL THAT SHOWS ONE STORED ACTION: [`Broker::request_as`] by
+    /// the view of the app the action belongs to, under the `ticket` a
+    /// host was handed for it ([`crate::show::ShowItem`]).
+    ///
+    /// ENTERED ONLY WITH AN OPEN TICKET OF THAT VIEW'S APP. For a number
+    /// that is no open ticket and for another app's ticket the requester
+    /// is answered one and the same refusal (so the answer does not tell
+    /// a page whether a number is somebody's ticket), no module is handed
+    /// anything, and it is counted.
+    ///
+    /// THE CHAIN UNDER IT ONLY READS ([`crate::show::OnlyReads::Show`]),
+    /// and in it the app's plugin is answered the stored action
+    /// ([`SHOWN`]). When the request is over the host says so, as for
+    /// every request it marked ([`Broker::forget_only_reads`]).
+    pub fn request_as_for_ticket(
+        &mut self,
+        from: &str,
+        to: &str,
+        method: &str,
+        body: Vec<u8>,
+        ticket: u64,
+    ) -> u64 {
+        let app = Some(envelope::app_of(from))
+            .filter(|app| valid_app(app))
+            .and_then(AccountNumber::from_text);
+        let own = self
+            .tickets
+            .get(ticket)
+            .is_some_and(|(owner, _)| Some(*owner) == app);
+        if !own {
+            self.next_id += 1;
+            let asked = Envelope {
+                to: to.to_string(),
+                method: method.to_string(),
+                request: self.next_id,
+                ..Envelope::default()
+            };
+            self.refuse(from, 0, &asked, &failure(kind::HOST, NO_STORED_ACTION_HERE));
+            return asked.request;
+        }
+        // (Nothing a module sends is carried before the next pass: the
+        // root is marked before any call is made under it.)
+        let root = self.request_as(from, to, method, body);
+        self.showing.insert(root, ticket);
+        self.only_reads.insert(root, crate::show::OnlyReads::Show);
+        root
+    }
+
+    /// A PLUGIN ASKS WHICH STORED ACTION IT IS TO SHOW ([`SHOWN`]).
+    /// ANSWERED ONLY IN A CALL THAT SHOWS ONE (the view's request at the
+    /// root of the chain was entered under a ticket, and that ticket is
+    /// open) AND ONLY TO THE PLUGIN OF THE APP THE ACTION BELONGS TO: the
+    /// stored action, packed as the plugin library unpacks it. Anywhere
+    /// else it is refused in one sentence. No host is handed the call,
+    /// and one sent as a notification is answered nothing.
+    fn shown_call(&mut self, call: HostCall) {
+        if call.notification {
+            self.counters.refused += 1;
+            return;
+        }
+        let asker = self.number_of(&call.from);
+        let stored = Some(call.root)
+            .filter(|root| *root != 0 && call.kind == Kind::Plugin)
+            .and_then(|root| self.showing.get(&root))
+            .and_then(|ticket| self.tickets.get(*ticket))
+            .filter(|(app, _)| asker == Some(*app))
+            .map(|(_, stored)| psio::to_pssz(stored));
+        match stored {
+            Some(body) => self.reply(HOST, call.id, OK, body),
+            None => {
+                self.counters.refused += 1;
+                self.fail(call.id, &failure(kind::HOST, SHOWN_IN_ITS_CALL));
+            }
+        }
     }
 
     /// Which verify services `app`'s plugin may name in the evidence of
@@ -2718,14 +2810,18 @@ impl Broker {
             if call.method == SHOW {
                 return self.show_call(call);
             }
-            // WHICH STORED ACTION A PLUGIN IS TO SHOW IS NOT ANSWERED HERE,
-            // AND WHO SIGNS IS NO MODULE'S TO ASK. A module that asks
-            // either is answered what a host without the call answers, in
-            // the plugin library's words for it, and no host is handed it:
-            // so every host answers the same.
+            // Which stored action a plugin is to show is the broker's to
+            // answer, by the ticket of the call it is asked in.
+            if call.method == SHOWN {
+                return self.shown_call(call);
+            }
+            // WHO SIGNS IS NO MODULE'S TO ASK. A module that asks is
+            // answered what a host without the call answers, in the
+            // plugin library's words for it, and no host is handed it: so
+            // every host answers the same.
             // (A notification is under no number, and nobody is answered:
             // `fail` does nothing for a number that is not an open call.)
-            if matches!(call.method.as_str(), SHOWN | WHO_SIGNS) {
+            if call.method == WHO_SIGNS {
                 self.counters.refused += 1;
                 let why = psibase_client_plugin::Error::unknown_method(&call.method);
                 self.fail(call.id, why.message());
@@ -9863,56 +9959,6 @@ mod tests {
                         .to_string()
                 ],
                 1,
-            )
-        );
-    }
-
-    /// WHICH STORED ACTION TO SHOW: a plugin that asks is answered what a
-    /// host without the call answers, in the plugin library's words for
-    /// it (so the plugin reads it as "this host has no such call"), and no
-    /// host is handed the call. A notification by the name is answered
-    /// nothing. Each is counted. (The show itself is taken: its cases are
-    /// tests/show.rs.)
-    #[test]
-    fn shown_is_answered_as_by_a_host_without_it_and_no_host_is_handed_it() {
-        let mut broker = Broker::new("alice", "c");
-        let tokens = Fake::default();
-        broker.add_plugin("tokens", Box::new(tokens.clone()));
-        broker.pump();
-        let before = broker.counters.refused;
-        tokens.send_next(host_request("shown", 6, psio::to_pssz(&()), 0));
-        tokens.send_next(host_request("shown", 0, vec![], 0));
-        tokens.send_next(host_request("table_get", 7, a_get(), 0));
-        let calls = poke(&mut broker, "tokens");
-        let heard = tokens
-            .seen()
-            .into_iter()
-            .rev()
-            .find(|reply| reply.in_reply_to == Some(6))
-            .map(|reply| {
-                (
-                    reply.method,
-                    psio::from_pssz::<String>(&reply.body).unwrap_or_default(),
-                )
-            });
-        let reads_as_unknown = heard
-            .as_ref()
-            .map(|(_, words)| psibase_client_plugin::Error::new(words.clone()).is_unknown_method());
-        assert_eq!(
-            (
-                calls
-                    .iter()
-                    .map(|call| call.method.as_str())
-                    .collect::<Vec<_>>(),
-                heard,
-                reads_as_unknown,
-                broker.counters.refused - before,
-            ),
-            (
-                vec!["table_get"],
-                Some((ERROR.to_string(), "no such method: shown".to_string())),
-                Some(true),
-                2,
             )
         );
     }

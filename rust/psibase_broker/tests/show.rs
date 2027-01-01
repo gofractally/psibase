@@ -97,6 +97,17 @@ impl Played {
         };
         Some((reply.method, words))
     }
+    /// The answer to its request `local`, where it was answered: the
+    /// reply's method and its body as it came.
+    fn answered(&self, local: u64) -> Option<(String, Vec<u8>)> {
+        self.0
+            .borrow()
+            .seen
+            .iter()
+            .rev()
+            .find(|e| e.in_reply_to == Some(local))
+            .map(|reply| (reply.method.clone(), reply.body.clone()))
+    }
 }
 
 /// A module that says nothing of its methods: what the broker is told of
@@ -893,6 +904,282 @@ fn a_show_answered_as_another_host_call_is_fails_the_plugin_and_opens_nothing() 
             ),
             (failed(HOSTS_WORDS), 0),
         )
+    );
+}
+
+// ---- the call that shows one stored action ----
+
+/// `board` showed two stored actions of `tokens` and one of `symbol`, and
+/// the host took the show at place 7. Both owning apps' plugins are
+/// started.
+struct Taken {
+    at: Asked,
+    tokens: Played,
+    symbol: Played,
+    /// The show's tickets and its stored actions, in its order.
+    tickets: Vec<u64>,
+    stored: Vec<Stored>,
+}
+
+fn a_show_was_taken() -> Taken {
+    let mut at = a_page_asked();
+    let (tokens, symbol) = (Played::that_shows(), Played::that_shows());
+    at.add("tokens", tokens.clone());
+    at.add("symbol", symbol.clone());
+    let stored = vec![
+        Stored {
+            data: vec![1],
+            ..of(account!("tokens"))
+        },
+        Stored {
+            data: vec![2, 2],
+            ..of(account!("tokens"))
+        },
+        Stored {
+            data: vec![3, 3, 3],
+            ..of(account!("symbol"))
+        },
+    ];
+    let (id, show) = at.shows_list(5, &stored).expect("a show");
+    at.broker.show_taken(id, 7);
+    Taken {
+        tickets: tickets(&show),
+        at,
+        tokens,
+        symbol,
+        stored,
+    }
+}
+
+impl Taken {
+    /// The host enters, as `tokens`' own page, the call that shows the
+    /// stored action of `ticket`. The request's number, and what `tokens`'
+    /// plugin is serving for it (0: it was handed nothing).
+    fn enters(&mut self, ticket: u64) -> (u64, u64) {
+        let before = self.tokens.0.borrow().seen.len();
+        let root = self.at.broker.request_as_for_ticket(
+            "tokens/view",
+            "tokens",
+            SHOW_STORED,
+            Vec::new(),
+            ticket,
+        );
+        self.at.broker.pump();
+        let handed = self.tokens.0.borrow().seen[before..]
+            .iter()
+            .find(|e| e.method == SHOW_STORED)
+            .map_or(0, |e| e.request);
+        (root, handed)
+    }
+    /// The ticket at `place` in the show's order (0: the show has none
+    /// there).
+    fn ticket(&self, place: usize) -> u64 {
+        self.tickets.get(place).copied().unwrap_or(0)
+    }
+}
+
+const SHOWN_WORDS: &str =
+    "host: shown: a stored action is answered to the app it belongs to, in the call that shows it";
+
+/// `shown` IS ANSWERED TO THE OWNING APP'S PLUGIN, IN THE CALL THAT SHOWS
+/// THE ACTION, WITH EXACTLY THE STORED ACTION OF THAT CALL'S TICKET: the
+/// second of the show's three, packed as the library unpacks it. No host
+/// is handed the call.
+#[test]
+fn shown_answers_the_owning_plugin_with_exactly_the_stored_action_of_its_calls_ticket() {
+    let mut shown = a_show_was_taken();
+    let (_, serving) = shown.enters(shown.ticket(1));
+    shown
+        .tokens
+        .send_next(host_call("shown", 3, psio::to_pssz(&()), serving));
+    let calls = poke(&mut shown.at.broker, "tokens");
+    assert_eq!(
+        (
+            shown.tickets.len(),
+            serving != 0,
+            calls.len(),
+            shown.tokens.answered(3)
+        ),
+        (
+            3,
+            true,
+            0,
+            shown
+                .stored
+                .get(1)
+                .map(|stored| (OK.to_string(), psio::to_pssz(stored)))
+        )
+    );
+}
+
+/// `shown` IS REFUSED EVERYWHERE ELSE, in one sentence: to a plugin of its
+/// own accord; to the owning plugin serving an ordinary call of its own
+/// page; to ANOTHER app's plugin that the owning plugin called in the
+/// call that shows (the root is the ticket's, the asker is not its app);
+/// and to the owning plugin in that call once the place is gone. Sent as
+/// a notification it is answered nothing. No host is handed one, and each
+/// is counted.
+#[test]
+fn shown_is_refused_outside_the_call_that_shows_and_to_another_apps_plugin_inside_it() {
+    let mut shown = a_show_was_taken();
+    let nothing = || psio::to_pssz(&());
+    let before = shown.at.broker.counters.refused;
+    let mut handed = Vec::new();
+    // Of its own accord.
+    shown.tokens.send_next(host_call("shown", 3, nothing(), 0));
+    handed.extend(poke(&mut shown.at.broker, "tokens"));
+    // Serving an ordinary call of its own page.
+    shown
+        .at
+        .broker
+        .request_as("tokens/view", "tokens", "rows", Vec::new());
+    shown.at.broker.pump();
+    let ordinary = shown.tokens.last().request;
+    shown
+        .tokens
+        .send_next(host_call("shown", 4, nothing(), ordinary));
+    handed.extend(poke(&mut shown.at.broker, "tokens"));
+    // Another app's plugin, called by the owning plugin in the call that shows.
+    let (_, serving) = shown.enters(shown.ticket(0));
+    shown.tokens.send_next(Envelope {
+        on_behalf_of: Some(serving),
+        ..call("symbol", "price", 9)
+    });
+    handed.extend(poke(&mut shown.at.broker, "tokens"));
+    let at_symbol = shown.symbol.last();
+    shown
+        .symbol
+        .send_next(host_call("shown", 5, nothing(), at_symbol.request));
+    handed.extend(poke(&mut shown.at.broker, "symbol"));
+    // The owning plugin in that call: answered while the show is there
+    // (a notification is answered nothing), refused once its place is gone.
+    shown
+        .tokens
+        .send_next(host_call("shown", 6, nothing(), serving));
+    shown
+        .tokens
+        .send_next(host_call("shown", 0, nothing(), serving));
+    handed.extend(poke(&mut shown.at.broker, "tokens"));
+    shown.at.broker.place_gone(7);
+    shown
+        .tokens
+        .send_next(host_call("shown", 7, nothing(), serving));
+    handed.extend(poke(&mut shown.at.broker, "tokens"));
+    assert_eq!(
+        (
+            shown.tokens.heard(3),
+            shown.tokens.heard(4),
+            (at_symbol.method.as_str(), shown.symbol.heard(5)),
+            shown.tokens.heard(6),
+            shown.tokens.heard(7),
+            handed.iter().filter(|call| call.method == "shown").count(),
+            shown.at.broker.counters.refused - before,
+        ),
+        (
+            failed(SHOWN_WORDS),
+            failed(SHOWN_WORDS),
+            ("price", failed(SHOWN_WORDS)),
+            taken(),
+            failed(SHOWN_WORDS),
+            0,
+            5,
+        )
+    );
+}
+
+/// A CALL THAT SHOWS IS ENTERED ONLY WITH AN OPEN TICKET OF ITS OWN APP.
+/// With another app's open ticket, with a number that is no ticket, and
+/// with a ticket whose place is gone, the page is answered ONE sentence,
+/// byte for byte the same (so the answer does not tell a page whether a
+/// number is somebody's open ticket), the plugin is handed nothing, and
+/// each is counted.
+#[test]
+fn a_call_that_shows_is_entered_only_with_an_open_ticket_of_its_own_app() {
+    const WORDS: &str = "host: show: no stored action is shown to this app under this call";
+    let mut shown = a_show_was_taken();
+    let before = shown.at.broker.counters.refused;
+    // The third of the show is symbol's: entered as tokens' page.
+    let (another_apps, handed_a) = shown.enters(shown.ticket(2));
+    let (no_tickets, handed_b) = shown.enters(999);
+    shown.at.broker.place_gone(7);
+    let (ended, handed_c) = shown.enters(shown.ticket(0));
+    let counted = shown.at.broker.counters.refused - before;
+    let replies = shown.at.broker.take_outside();
+    let answer = |local: u64| -> Vec<(String, Vec<u8>)> {
+        replies
+            .iter()
+            .filter(|reply| reply.in_reply_to == Some(local))
+            .map(|reply| (reply.method.clone(), reply.body.clone()))
+            .collect()
+    };
+    let words = vec![(ERROR.to_string(), psio::to_pssz(&WORDS.to_string()))];
+    assert_eq!(
+        (
+            answer(another_apps),
+            answer(no_tickets),
+            answer(ended),
+            (handed_a, handed_b, handed_c),
+            counted,
+        ),
+        (words.clone(), words.clone(), words, (0, 0, 0), 3)
+    );
+}
+
+/// A CALL THAT SHOWS ONLY READS: the owning plugin, serving it, is refused
+/// a transaction, an action added to one, a presentation and a question,
+/// each in the words of a call that shows, and no host is handed one.
+#[test]
+fn a_call_that_shows_only_reads() {
+    let mut shown = a_show_was_taken();
+    let (_, serving) = shown.enters(shown.ticket(0));
+    let names = ["submit", "tx_add", "present", "ask"];
+    for (at, name) in names.iter().enumerate() {
+        shown
+            .tokens
+            .send_next(host_call(name, 10 + at as u64, Vec::new(), serving));
+    }
+    let calls = poke(&mut shown.at.broker, "tokens");
+    assert_eq!(
+        (
+            serving != 0,
+            calls.len(),
+            (0..names.len())
+                .map(|at| shown.tokens.heard(10 + at as u64))
+                .collect::<Vec<_>>()
+        ),
+        (
+            true,
+            0,
+            names
+                .iter()
+                .map(|name| failed(&format!(
+                    "host: {name}: this call may only read: it shows a stored action, and nothing is done from it"
+                )))
+                .collect::<Vec<_>>()
+        )
+    );
+}
+
+/// WHEN THE HOST SAYS THE CALL IS OVER, ITS TICKET IS NO LONGER ITS
+/// CHAIN'S: what the plugin still asks in it is refused, where before it
+/// was answered.
+#[test]
+fn a_call_that_shows_and_is_over_answers_no_stored_action() {
+    let mut shown = a_show_was_taken();
+    let (root, serving) = shown.enters(shown.ticket(0));
+    let nothing = || psio::to_pssz(&());
+    shown
+        .tokens
+        .send_next(host_call("shown", 3, nothing(), serving));
+    poke(&mut shown.at.broker, "tokens");
+    shown.at.broker.forget_only_reads(root);
+    shown
+        .tokens
+        .send_next(host_call("shown", 4, nothing(), serving));
+    poke(&mut shown.at.broker, "tokens");
+    assert_eq!(
+        (shown.tokens.heard(3), shown.tokens.heard(4)),
+        (taken(), failed(SHOWN_WORDS))
     );
 }
 
