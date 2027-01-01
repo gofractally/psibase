@@ -2043,7 +2043,7 @@ await step("networkName(): the host's one stamped query of the branding service;
     const again = await page.evaluate(() => window.plugin.networkName());
     expect(typeof first.name === "string" && first.name.length > 0 && Number.isInteger(first.block), `networkName() is ${JSON.stringify(first)}`);
     expect(JSON.stringify(again) === JSON.stringify(first), `asked again it is ${JSON.stringify(again)}`);
-    const asked = requests.filter((u) => u === `https://branding.${root}/graphql`).length;
+    const asked = requests.filter((u) => u === `https://branding.${root}/graphql` || u === `https://branding.${root}/pql`).length;
     // (The page's frame relays; the worker's own requests are not the page's to see. So: none by the page or its frame.)
     expect(asked === 0, `the page or its frame asked branding ${asked} time(s)`);
     expect(legacyBundleRequests().length === 0, "the legacy path was loaded for it");
