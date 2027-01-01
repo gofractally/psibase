@@ -242,5 +242,11 @@ packages/local/XAdmin/ui/src/hooks/use-network-variables.ts
 # app, which left before (above). (gofractally/psibase#3760)
 packages/system/Credentials/
 # What stays and still says the name: the wrapper of the service's calls
-# (rust/psibase/src/services/credentials.rs) and what names it in that library, which this
-# removal did not change.
+# (rust/psibase/src/services/credentials.rs) and what names it in that library; the
+# wrapper's test that compared it with the package left with the package. The name
+# `credential` stays reserved, with its look-alikes, in the sets that carry the reserved
+# names: a line of rust/reserved-names/generic-names.txt, for as long as the wrapper names
+# the account. The name `cred-sys` is held by nothing: the service's package made that
+# account at its install with the service as the account's auth service, and an install
+# accepts an account that exists only with that same auth service, so a reserved
+# `cred-sys` would refuse such an install.
