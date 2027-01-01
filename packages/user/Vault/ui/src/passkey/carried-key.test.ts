@@ -12,7 +12,7 @@
 // the browser's database OF ITS OWN and with its modules loaded anew, as in stale-keys.test.ts. They share what one
 // host's documents share: the node (the chain's id, what is in transit) and the cookies (an account's epoch).
 import { bytesToHex, randomBytes } from "@noble/hashes/utils";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it as caseOf, vi } from "vitest";
 
 import { CLOCK_MS, FIRST_EPOCH, type Jar, RAISED_FIRST, fakeIndexedDBOver, fakeJar } from "../browser.testkit";
 import { accountNumber } from "../derive";
@@ -100,7 +100,18 @@ beforeEach(() => {
         return value === undefined ? new Response("", { status: 404 }) : new Response(value);
     });
 });
-afterEach(() => {
+/**
+ * A CASE OF THIS FILE, ITS BODY KEPT FOR `afterEach`, WHICH WAITS UNTIL THAT BODY HAS ENDED. A case that its time limit
+ * fails is not stopped by that: its body goes on in this process. And what a body here goes by is the process's own:
+ * the document in use and its database (`at`), the host's cookies, the clock, what is in transit. So the next case
+ * is given all of that anew only once the body before it has ended. (For as long as the runner lets a step after a
+ * case wait: a body that is still running then is met by the next case all the same.)
+ */
+let body: Promise<unknown> = Promise.resolve();
+const it = (title: string, run: () => Promise<unknown>) => caseOf(title, () => (body = run()));
+afterEach(async () => {
+    // (Whatever became of it: a body that failed has said so to the runner itself.)
+    await body.catch(() => undefined);
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
 });
@@ -547,7 +558,9 @@ describe("what the frame does not keep (`pk/key-finish` answers that it kept not
         expect(kept(unread.frame)).toEqual([]);
     });
 
-    it("THE ACCOUNT'S EPOCH WAS BEGUN ANEW SINCE THE KEY WAS SEALED, ITS COOKIE HAVING GONE (../enter/epoch.ts; gofractally/psibase#3454), whatever epoch the key was kept and sealed at, UNDER THE ONE THAT IS BEGUN OR ABOVE IT: the epoch begun is the clock's, by an asking of the present epoch and by a raise, and the frame keeps nothing of what was sealed (a carried key is kept only at the very epoch it was sealed at: ../keystore.ts `keptStands`). With the cookie as it was, the frame keeps the key at the epoch it was sealed at", async () => {
+    // ONE CASE FOR EACH EPOCH BEFORE AND EACH THING SINCE. Every one of them opens three or four documents of the
+    // host, each with the page's modules loaded anew (`open`), as the cases beside them do.
+    describe("THE ACCOUNT'S EPOCH WAS BEGUN ANEW SINCE THE KEY WAS SEALED, ITS COOKIE HAVING GONE (../enter/epoch.ts; gofractally/psibase#3454), whatever epoch the key was kept and sealed at, UNDER THE ONE THAT IS BEGUN OR ABOVE IT: the epoch begun is the clock's, by an asking of the present epoch and by a raise, and the frame keeps nothing of what was sealed (a carried key is kept only at the very epoch it was sealed at: ../keystore.ts `keptStands`). With the cookie as it was, the frame keeps the key at the epoch it was sealed at", () => {
         const COOKIE = "__Host-VE-alice";
         const clock = (ms: number) => vi.spyOn(Date, "now").mockReturnValue(ms);
         /**
@@ -590,33 +603,24 @@ describe("what the frame does not keep (`pk/key-finish` answers that it kept not
             ["it went, and her present epoch was asked", (by: Place) => void by.epoch.presentEpoch("alice"), FIRST_EPOCH],
             ["it went, and she was signed out", (by: Place) => void by.epoch.raiseEpoch("alice"), RAISED_FIRST],
         ] as const;
-        const said: unknown[] = [];
-        for (const [name, , come] of BEFORE)
-            for (const [since, anew] of SINCE) {
-                jar = fakeJar();
-                vi.stubGlobal("document", jar.document());
-                clock(CLOCK_MS);
-                come(await open(false));
-                const { frame, key, sealed } = await sealedFor("alice");
-                if (anew) {
-                    jar.remove(COOKIE);
-                    clock(CLOCK_MS);
-                    anew(await open(false));
-                }
-                const answered = await finish(frame, "alice", sealed);
-                said.push({ name, since, epochNow: jar.value(COOKIE), answered, keeps: kept(frame).map((row) => ({ account: row.account, epoch: row.epoch, sealedKey: row.key === idOfPrivate(key) })) });
-            }
-        expect(said).toEqual(
-            BEFORE.flatMap(([name, then]) =>
-                SINCE.map(([since, anew, begun]) => ({
-                    name,
-                    since,
-                    epochNow: String(begun ?? then),
-                    answered: !anew,
-                    keeps: anew ? [] : [{ account: "alice", epoch: then, sealedKey: true }],
-                })),
-            ),
-        );
+        // (Each case has the jar and the clock every case of this file begins with: `beforeEach`.)
+        for (const [name, then, come] of BEFORE)
+            for (const [since, anew, begun] of SINCE)
+                it(`HER EPOCH AS THE KEY WAS SEALED: ${name}. HER COOKIE SINCE: ${since}. ${anew ? "The frame keeps nothing" : "The frame keeps the key, at that epoch"}`, async () => {
+                    come(await open(false));
+                    const { frame, key, sealed } = await sealedFor("alice");
+                    if (anew) {
+                        jar.remove(COOKIE);
+                        clock(CLOCK_MS);
+                        anew(await open(false));
+                    }
+                    const answered = await finish(frame, "alice", sealed);
+                    expect({ epochNow: jar.value(COOKIE), answered, keeps: kept(frame).map((row) => ({ account: row.account, epoch: row.epoch, sealedKey: row.key === idOfPrivate(key) })) }).toEqual({
+                        epochNow: String(begun ?? then),
+                        answered: !anew,
+                        keeps: anew ? [] : [{ account: "alice", epoch: then, sealedKey: true }],
+                    });
+                });
     });
 
     it("THE ACCOUNT WAS SIGNED OUT BETWEEN THE FRAME'S LOOK AT ITS EPOCH AND ITS WRITE OF THE KEY (told to a frame of the vault's under another site's page, as the key's row is about to be read for the write): THE EPOCH IS ASKED AGAIN RIGHT AFTER THE WRITE, the key just written is taken away again, and the frame answers that it kept nothing", async () => {
