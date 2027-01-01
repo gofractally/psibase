@@ -2162,8 +2162,9 @@ pub enum Stopped {
     /// written before the refusal was read. A process that was not
     /// written the stop did not refuse a stop.
     Refused { why: String, written: bool },
-    /// The stop could not be written, or what came back is nothing this
-    /// psicl reads as an answer: whether the process ended is not known.
+    /// The stop could not be written, nothing came back within the wait a
+    /// request has, or what came back is nothing this psicl reads as an
+    /// answer: whether the process ended is not known.
     NoAnswer,
 }
 
@@ -2804,7 +2805,13 @@ impl VaultClient {
     /// it: only a process that answered the stop has ended.
     pub fn stop(&self) -> Stopped {
         match UnixStream::connect(socket_path(&self.home)) {
-            Ok(mut stream) => told_to_stop(&mut stream),
+            Ok(mut stream) => {
+                // The stop's answer is waited for as every request's is: a process that takes the stop
+                // and neither answers nor closes does not keep this psicl. (A wait that cannot be set is
+                // no failure of the stop: the answer is read all the same.)
+                let _ = stream.set_read_timeout(Some(ANSWER_WAIT));
+                told_to_stop(&mut stream)
+            }
             Err(_) if lock_is_held(&self.home) => Stopped::LockHeld,
             Err(_) => Stopped::NoProcess,
         }
@@ -6636,6 +6643,43 @@ pub(crate) mod tests {
         assert_eq!(
             format!("{closed:#}"),
             "host: the vault process closed the connection without an answer: `psicl vault status` says whether one runs"
+        );
+    }
+
+    /// A STOP IS WAITED FOR AS EVERY REQUEST IS ([`super::ANSWER_WAIT`]). A
+    /// process that takes the stop and neither answers nor closes: the
+    /// stop comes back when that wait is over, no sooner, and whether the
+    /// process ended is not known.
+    ///
+    /// The stop is told on a thread of its own and waited for up to a last
+    /// moment beyond its wait; then the played process lets go, so that a
+    /// stop which still reads comes back and nothing of this test is left
+    /// waiting.
+    /// FAULT CAUGHT: a stop that reads with no wait (`psicl vault stop`,
+    /// and `psicl vault reset` with it, never come back from such a
+    /// process).
+    #[test]
+    fn a_vault_process_told_to_stop_that_stays_silent_is_waited_for_as_a_request_is() {
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let silent = Played::with("stop-silent", move |stream| {
+            let _ = super::read_frame(stream);
+            let _ = held.recv();
+        });
+        let home = silent.0.clone();
+        let (came, back) = std::sync::mpsc::channel();
+        let since = std::time::Instant::now();
+        let told = std::thread::spawn(move || {
+            let _ = came.send(super::VaultClient::new(&home).stop());
+        });
+        let stopped = back
+            .recv_timeout(super::ANSWER_WAIT + std::time::Duration::from_secs(15))
+            .ok();
+        let waited = since.elapsed();
+        drop(release);
+        told.join().unwrap();
+        assert_eq!(
+            (stopped, waited >= super::ANSWER_WAIT),
+            (Some(super::Stopped::NoAnswer), true)
         );
     }
 
