@@ -16,8 +16,8 @@ impl ConnectionPin {
     }
 
     /// An initially logged-out context may log in before its first action.
-    /// The first action fixes even a None connection (e.g. account creation
-    /// using explicit sender/extra claims); later login/logout cannot mix it.
+    /// The first action fixes even a None connection; later login/logout
+    /// cannot mix it.
     pub fn bind_or_check(&mut self, current: Option<String>) -> Result<(), &'static str> {
         if !self.bound {
             self.bound = true;
