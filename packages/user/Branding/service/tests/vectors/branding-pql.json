@@ -20,10 +20,15 @@
     "`gated` is the status of the answer on a chain whose node makes visitors sign in (x-http's",
     "identity gate on): to a guest's token, and to no token at all. Where the case has a",
     "`request` (the service is asked), the guest's answer is the case's `unset.json` as well.",
-    "`query`, `as`, `json` and `gated` are written by hand and are what the service answered",
-    "before it answered prepared queries: the test carries them as they are. `request` and",
-    "`answer` are written by a run of the test with PSIO_WRITE_FIXTURES=1, which fails; every",
-    "other run compares."
+    "`refused` has a text the service's schema does not have. Nothing in the tree sends one; a",
+    "page built against a newer service than the chain's would. Its answer has `status`, and is",
+    "a JSON object whose `errors` is a list that is not empty and which has no value for `data`",
+    "(no member, or null): a page tells a refusal by `errors`, not by the status. The words of",
+    "the errors are the compiler's, and are not held.",
+    "`query`, `as`, `json`, `gated` and `status` are written by hand and are what the service",
+    "answered before it answered prepared queries: the test carries them as they are.",
+    "`request` and `answer` are written by a run of the test with PSIO_WRITE_FIXTURES=1, which",
+    "fails; every other run compares."
   ],
   "chain": {
     "name": "namednet",
@@ -295,6 +300,14 @@
           "787974646d76356b786a7164327961366476763361"
         ]
       }
+    }
+  ],
+  "refused": [
+    {
+      "shape": "Nothing in the tree: a page built against a newer service than the chain's.",
+      "query": "{ nope }",
+      "as": "application/graphql",
+      "status": 200
     }
   ]
 }

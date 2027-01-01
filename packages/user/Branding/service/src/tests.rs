@@ -437,8 +437,9 @@ mod tests {
     // way it is posted: the whole answer of `/graphql`, the request the
     // node's compiler makes of the text, and the answer of `/pql` to that
     // request; on a chain where nothing was set and on the same chain once
-    // a name, a logo and a profile are set. The file says of itself what
-    // each member is (`rule`).
+    // a name, a logo and a profile are set. And one text that the schema
+    // does not have (`refused`), with the status it is answered with. The
+    // file says of itself what each member is (`rule`).
     //
     // A run with PSIO_WRITE_FIXTURES=1 in its environment writes the bytes
     // from the service and FAILS (a run that writes is no run that
@@ -464,6 +465,7 @@ mod tests {
         rule: Vec<String>,
         chain: HeldChain,
         cases: Vec<HeldCase>,
+        refused: Vec<HeldRefused>,
     }
 
     /// What is set on the chain before the `set` half of each case.
@@ -520,6 +522,21 @@ mod tests {
         nobody: u16,
     }
 
+    /// A text the schema does not have, and the status of its answer.
+    #[derive(serde::Serialize, serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct HeldRefused {
+        /// Who would send the text.
+        shape: String,
+        /// The text.
+        query: String,
+        /// The content type it is posted with.
+        #[serde(rename = "as")]
+        posted_as: String,
+        /// The status of the answer of `/graphql`.
+        status: u16,
+    }
+
     fn held() -> Held {
         let text = std::fs::read_to_string(HELD_QUERIES)
             .unwrap_or_else(|error| panic!("{HELD_QUERIES}: {error}"));
@@ -544,15 +561,20 @@ mod tests {
             .collect()
     }
 
+    /// A text as it is posted with the content type `posted_as`.
+    fn body_as(query: &str, posted_as: &str) -> HttpBody {
+        match posted_as {
+            "application/graphql" => HttpBody::graphql(query),
+            "application/json" => {
+                HttpBody::json(&serde_json::json!({ "query": query }).to_string())
+            }
+            other => panic!("{query}: posted as {other}"),
+        }
+    }
+
     /// The case's text as its sender posts it.
     fn body_of(case: &HeldCase) -> HttpBody {
-        match case.posted_as.as_str() {
-            "application/graphql" => HttpBody::graphql(&case.query),
-            "application/json" => {
-                HttpBody::json(&serde_json::json!({ "query": case.query }).to_string())
-            }
-            other => panic!("{}: posted as {other}", case.query),
-        }
+        body_as(&case.query, &case.posted_as)
     }
 
     /// The case's text posted to `/graphql` of this service's own host as
@@ -1013,6 +1035,54 @@ mod tests {
             "{}\n(a run with PSIO_WRITE_FIXTURES=1 writes the bytes into the file)",
             differ.join("\n")
         );
+        Ok(())
+    }
+
+    /// A TEXT THE SCHEMA DOES NOT HAVE IS REFUSED IN THE ANSWER, NOT BY
+    /// THE STATUS: the answer has the file's status (200), its body is a
+    /// JSON object whose `errors` is a list that is not empty, and it has
+    /// no value for `data` (no member, or null); at this service's host
+    /// and through another app's. A page built against a newer service
+    /// than the chain's sends such a text, and every page that asks this
+    /// service tells "refused" by `errors` and "could not be asked" by
+    /// the status. The words of the errors are the compiler's and are not
+    /// held.
+    ///
+    /// Faults it catches: a refusal answered with another status (a page
+    /// would say the service could not be asked); a refusal with no
+    /// `errors`, or with a value for `data` (a page would take it for an
+    /// answer).
+    #[psibase::test_case(packages("Branding"))]
+    fn a_text_the_schema_does_not_have_is_refused_in_the_answer(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let held = held();
+        assert!(!held.refused.is_empty(), "{HELD_QUERIES} has no text in `refused`");
+        for text in &held.refused {
+            let body = || body_as(&text.query, &text.posted_as);
+            let direct = chain.post(Wrapper::SERVICE, "/graphql", body())?;
+            let through = through_another_app(&chain, body());
+            for (what, reply) in [
+                ("at this service's host", &direct),
+                ("through another app's host", &through),
+            ] {
+                let said = json_of(reply);
+                let errors = said
+                    .get("errors")
+                    .and_then(|errors| errors.as_array())
+                    .map_or(0, |errors| errors.len());
+                let data = said.get("data").filter(|data| !data.is_null());
+                assert!(
+                    reply.status == text.status && errors > 0 && data.is_none(),
+                    "{} {what}: status {}, {}; the file: status {}, and the rule: `errors` \
+                     not empty and no value for `data`",
+                    text.query,
+                    reply.status,
+                    String::from_utf8_lossy(&reply.body),
+                    text.status
+                );
+            }
+        }
         Ok(())
     }
 
