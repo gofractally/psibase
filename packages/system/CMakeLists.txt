@@ -67,7 +67,6 @@ function(add suffix)
         VerifyBr1/include
         VerifyK1/include
         VerifyR1/include
-        VirtualServer/service/cpp/include
     )
 endfunction(add)
 
@@ -93,5 +92,4 @@ if(DEFINED IS_WASM)
 
     add_subdirectory(Credentials/service/cpp/test)
     add_subdirectory(StagedTx/service/cpp/test)
-    add_subdirectory(VirtualServer/service/cpp/test)
 endif()

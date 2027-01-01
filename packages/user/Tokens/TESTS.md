@@ -199,9 +199,12 @@ four tests of the view (`a_view_*`).
 
 ### 3. Billing on a chain: `packages/system/VirtualServer/service/src/tests/`
 
+(The billing app has left this tree, with these suites: `tools/basesdk/removed-paths.txt`. They
+run where the app lives; the ctest entry `rs-test-VirtualServer` is not of this tree's build.)
+
 | suite | file | tests | runs on |
 |---|---|---|---|
-| billing in a tokens token | `chain.rs` | 14 | chain (`packages("VirtualServer", "StagedTx")`, one adds Invite and Credentials), ctest `rs-test-VirtualServer` |
+| billing in a tokens token | `chain.rs` | 14 | chain (`packages("VirtualServer", "StagedTx")`, one adds Invite and Credentials) |
 | old service against new, trace for trace | `differential.rs` | 2 | chain |
 | what settlement leaves in a trace | `trace_size.rs` | 1 | chain |
 | resource providers | `resource_providers.rs` | 1 | chain |
@@ -523,15 +526,15 @@ Chain tests through the tester. The test names and commands are verified from
 and from `wasm/packages/CTestTestfile.cmake` in the build tree:
 
 ```sh
-# ctest names: rs-test-Tokens, rs-test-Genesis, rs-test-VirtualServer (also rs-test-Nft, rs-test-Credentials)
-ctest --test-dir ~/psibase-t2-build/cmake -R '^rs-test-(Tokens|Genesis|VirtualServer)$'
+# ctest names: rs-test-Tokens, rs-test-Genesis (also rs-test-Nft, rs-test-Credentials)
+ctest --test-dir ~/psibase-t2-build/cmake -R '^rs-test-(Tokens|Genesis)$'
 # what rs-test-Tokens runs (verbatim from the build tree):
 ~/psibase-t2-build/cmake/rust/release/cargo-psibase test \
   --manifest-path ~/psibase-t2/packages/user/Tokens/service/Cargo.toml \
   --target-dir ~/psibase-t2/packages/user/target \
   --psitest=$HOME/psibase-t2-build/cmake/psitest
-# VirtualServer: the same with packages/system/VirtualServer/service/Cargo.toml and
-# --target-dir packages/system/target (verbatim from the build tree).
+# (The billing app's suites ran by the same command, with the manifest of its service and
+# --target-dir packages/system/target: they run where the app lives.)
 ```
 
 The `ctest --test-dir ... -R` form is standard ctest and is not taken from a file; the
@@ -551,8 +554,9 @@ cd packages/user/Tokens/core && cargo test --release --target <host>            
   --target-dir ~/psibase-t2/packages/user/target \
   --psitest=$HOME/psibase-t2-build/cmake/psitest [issuer_tests | <test name>]      # 22 of 23; the footprint test fails
 # the same command with packages/user/Genesis/service/Cargo.toml                    # 2 passed
-# the same with packages/system/VirtualServer/service/Cargo.toml and --target-dir packages/system/target
+# the same with the manifest of the billing app's service and --target-dir packages/system/target
 #   (after `ninja`, which rebuilds the Tokens package it installs)                 # 26 passed, the differential test SKIPPED (no baseline set)
+#   (run that day, when the app was in this tree: it is not a command of this tree now)
 ctest --test-dir ~/psibase-t2-build/cmake -R '^t-(Tokens|Credentials|Invite|Transact|Events|XSignup)-test$'   # 6 passed
 ```
 

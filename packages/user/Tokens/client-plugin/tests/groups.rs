@@ -368,8 +368,8 @@ fn fuel_is_what_the_account_the_network_names_holds_and_nothing_else() {
     };
 
     // A network that names `fuel`: its escrow is the fuel, with the
-    // credit it said; the base's billing service's escrow of the same
-    // kind is a holding as any other app's.
+    // credit it said; `vserver`'s escrow of the same kind is a holding
+    // as any other app's.
     let g = the("a network that names another billing service: fuel is").groups();
     assert_eq!(
         rows(&g),
@@ -434,7 +434,7 @@ fn fuel_is_what_the_account_the_network_names_holds_and_nothing_else() {
     // THE SAME ROWS, READ ON A NETWORK THAT NAMES THE OTHER ACCOUNT: which
     // of the two escrows is the fuel follows the network's answer alone.
     let turned = Case {
-        bills: group_cases::BASE_BILLS,
+        bills: group_cases::VSERVER_BILLS,
         ..the("a network that names another billing service: fuel is")
     };
     assert_eq!(

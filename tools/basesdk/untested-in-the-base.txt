@@ -25,6 +25,17 @@ why:   The invite service's headers left with its package, Invite. Owed where th
        number. One is written: the last case of packages/local/XSignup/test/XSignup-test.cpp
        as commit eb98195473 has it, which needs the invite service's headers and package.
 
+path:  packages/local/XSignup/include/services/local/XSignupAsksBilling.hpp
+what:  That what x-signup asks of the service that bills is what such a service answers: four
+       calls (get_billing_token, is_billing_enabled, std_buffer_cost, get_resources) and one
+       record (Fuel), written there member for member as the billing service's own header
+       had them. Nothing in this tree compares the two sides, and no test here makes the
+       calls: they are made only on the road of an invite, on a network where a service
+       bills, and this tree has neither.
+why:   The billing service is not of the base: its package, VirtualServer, is not read for
+       this header. Owed where the billing service lives: a test that fails when either
+       side changes a member, an order or a name.
+
 path:  packages/local/XSignup/src/XSignup.cpp
 what:  Sign-up through a provider, from the ticket as far as the account: the invite the
        node makes for a ticket and the account made with it; the operator's limits, in
@@ -63,24 +74,102 @@ why:   Never tested here: terms are given only after a call to the invite servic
        case that boots it without a favor service and reads the terms.
 
 path:  packages/system/Credentials/service/src/lib.rs
-what:  The theft of a reserve from a credential that the invite service issued: a service
-       that holds a credential of its own names the key of an invite's credential, to have
-       an action its user cannot pay for billed to that reserve, and is refused. The case
-       that stays ("Steal resources") runs the same theft against a credential an account
-       issued for itself.
-why:   packages/system/Credentials/service/cpp/test/Credentials-test.cpp made the second
-       credential with the package Invite (createInvite), which left. Owed where the
-       invite service lives.
+what:  That what is a billing service's is asked of the account `transact` names and of no
+       other: a consumed credential's reserve emptied there as `cred-sys` (`del_res_sub`)
+       while an account is named, and nothing sent to the account that billed once
+       `transact` names none, though it still holds its code.
+why:   `what_is_a_billing_services_is_asked_of_the_account_transact_names` of
+       packages/system/Credentials/service/src/tests.rs ran on a chain with the billing
+       package, VirtualServer, which is not of the base. Owed where the billing service
+       lives.
 
-path:  packages/system/VirtualServer/service/src/lib.rs
-what:  Billing along the road of an invite: an invite paid for out of the inviter's deposit
-       with the invite service; the transaction that creates the account, sent as the
-       credentials' account under the invite's key, paid by the invite's credential and
-       not out of that account's own fuel; the new account holding the fuel the invite held
-       for it; the disk accounting adding up after all of it.
-why:   The test `invites` of packages/system/VirtualServer/service/src/tests/chain.rs
-       booted the package Invite, which left; the test left with its helper
-       `get_invite_cost` (tests/query.rs). Owed where the invite service lives.
+path:  packages/system/Credentials/service/src/lib.rs
+what:  That with billing on, the transaction a credential signs is paid by the credential's
+       reserve, all of it, its bytes too, where `cred-sys` itself holds no fuel (the check
+       of the first action's authority has the billing service bill the reserve:
+       `bill_to_sub`).
+why:   `a_credentials_reserve_pays_all_of_its_transaction_where_cred_sys_holds_no_fuel` of
+       packages/system/Credentials/service/src/tests.rs switched billing on in the billing
+       package, VirtualServer, which is not of the base. Owed where the billing service
+       lives.
+
+path:  packages/system/Credentials/service/src/lib.rs
+what:  The theft of a reserve: a service that holds a credential of its own names the key
+       of another credential, to have an action its user cannot pay for billed to that
+       reserve, and is refused. Against a credential an account issued for itself, and
+       against one the invite service issued.
+why:   "Steal resources" of packages/system/Credentials/service/cpp/test/
+       Credentials-test.cpp bought fuel and switched billing on in the billing package,
+       VirtualServer, which is not of the base; its second credential, made with the
+       package Invite (createInvite), left before. Owed where the billing service lives,
+       and for the second credential where the invite service lives too. The service the
+       theft was run with, `cred-thief` of the tree's tests, had no other user and is not
+       in the tree (tools/basesdk/removed-paths.txt).
+
+path:  rust/node/psinode/src/delta_join.rs
+       rust/node/psinode-native/src/state_delta_set.rs
+what:  A node that joins by deltas, on live nodes: the phases of
+       rust/node/psinode/live/delta_join_live.py (ctest rust-node-live-delta-join). Not yet
+       run on a chain without a billing package. Its first wait is for a producer's base
+       that moved, and whether the base moves within the wait's limit depended on the
+       packages booted: with an Explorer that named only the four packages its page needs
+       the base stayed at block 3 until the limit, and with VirtualServer named it moved.
+why:   The billing package, VirtualServer, is not of the base, and the script's boot had
+       it through Explorer's list. Why its absence stalled the base was looked for by
+       reading and not found for certain: a base moves when the merged deltas beside it
+       hold half its bytes (state_delta_set.rs, step 3), which points at how many bytes
+       the packages store after block 3, and no run has shown it. Owed here: a run of the
+       script on the chain as it now boots, and, if the wait still ends at its limit, a
+       wait that does not lean on what a package happens to store.
+
+path:  packages/system/MultiAuth/service/src/lib.rs
+what:  What a billing service does with a shared account's send: that a proposal and an
+       approval take the member's fuel and nobody else's; that the account's own send
+       takes the account's fuel and no person's; that where the account has no fuel its
+       send is refused in the billing service's words, on nobody's fuel, with the proposal
+       and its approvals kept, and that a member who then sends it pays for it alone; that
+       a send which aborts in its action takes nobody's fuel.
+why:   The two cases of packages/system/MultiAuth/service/src/tests/billing.rs read fuel
+       in the billing package, VirtualServer, which is not of the base. They are cut down
+       to whom `transact` names as the payer of each transaction, read from traces on a
+       stand-in that bills nothing. Owed where the billing service lives.
+
+path:  rust/psibase/src/services/virtual_server.rs
+what:  That the wrapper of the billing service at `vserver` is that service's own: the
+       names of its calls, the names, order and types of what each takes and answers, and
+       its events. Code that stays sends through it to the account `transact` names
+       (Credentials' service, the Files query service) or takes the kind of a fuel address
+       from it (x-admin's page, the wallet's plugin). The bytes of two events, the curve
+       of a price and the tags of the reserves keep their tests in the file.
+why:   The file's test `verify_schema` compared the wrapper with the schema of the package
+       VirtualServer, and the two sides of the twins test (rust/psibase/tests/psio_twins.rs,
+       libraries/psibase/common/tests/rust_twins.cpp) compared its names with the service's
+       C++ header. The package and the header left with the billing app's folder, and the
+       three left with them. Owed where the billing service lives: a test that fails when
+       the service and this wrapper differ in a name, an order or a type.
+
+path:  libraries/psibase/common/include/psibase/nativeTables.hpp
+       rust/psibase/src/native_tables.rs
+       doc/consensus/service-count.md
+what:  That the floors of the two call limits (`callDepthFloor` 8,
+       `servicesPerTransactionFloor` 16) leave room for the transaction that sets a limit
+       again by the only path there is outside a test: a staged transaction, the
+       producers' authority (also where a producer's own authority is delegated to another
+       account), and the setter of `transact`. The two numbers the floors were chosen from
+       (call depth 3; 10 names counted with billing on: the comment at the floor in
+       nativeTables.hpp, and "The floor, and objective callbacks" in the document) are
+       measured by no test here, and no test here sets both limits at their floors and
+       raises them again by that path. Every test of the limits here sends the setters as
+       `transact` itself. If StagedTx, Producers or AuthDelegate grows one call deeper or
+       one name wider, nothing here fails, and a chain at its floors cannot raise them.
+why:   The test was the billing app's and left with its package, VirtualServer
+       (service/src/tests/call_limits.rs, `the_producers_set_the_call_limits_with_
+       billing_on`): it turned that service's billing on to measure. Owed here: the same
+       case with no billing service named and with the stand-in named (the chain tests of
+       MultiAuth name one by a staged transaction already, with helpers that stay). It
+       states two measured numbers, and with a stand-in in the billing service's place
+       they are not known to be the 3 and 10 measured before: the case needs one run on a
+       chain to read them before it can state them.
 
 path:  packages/local/XAdmin/ui/src/lib/miner-pot-words.ts
 what:  That every name the page asks of the mining service's query is a name the answer

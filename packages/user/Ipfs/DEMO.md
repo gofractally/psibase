@@ -34,19 +34,9 @@ the `http` service), so its website opens for a visitor who is not signed
 in. Another account's site is seen by signed-in visitors only, until it does
 the same.
 
-## Fuel (billing is ON)
+## Fuel
 
-Sign-up gives a new account one standard buffer of fuel. It pays for folders,
-moves, copies, unpins and small files. **It does not pay for a large file**:
-a file over 1 MiB is sent 2 MiB to a transaction, which costs more than the
-buffer holds. The uploads strip then says "Could not finish: Your account
-does not have enough fuel to pay for this." with **Continue**. Give the
-account fuel from the treasury, then press Continue:
-
-```sh
-PSIBASE_HOST=files.lvh.me packages/user/Ipfs/live/fuel.sh \
-    <build> /tmp/files-chain <your account>
-```
+A chain of this tree names no billing service, so an account needs no fuel.
 
 ## What works
 
@@ -90,8 +80,6 @@ PSIBASE_HOST=files.lvh.me packages/user/Ipfs/live/fuel.sh \
   again to continue; one that had not been read through can only be
   cancelled.
 - An empty folder inside a dropped folder is not made.
-- No fuel meter in the top bar (no shared one exists for a page that uses
-  only the host).
 - Not tried: real Safari, a phone.
 
 ## The node

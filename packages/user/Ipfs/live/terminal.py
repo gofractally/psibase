@@ -38,8 +38,7 @@ def psibase(*args):
 
 
 ENV = dict(os.environ, PSICL_HOME=HOME, PSICL_PASSPHRASE='a passphrase of the test', PSICL_PASSPHRASE_STORE='file', PSICL_LOG=HOME + '/dev.log',
-           # (The set this chain boots has no billing: nobody is asked to keep fuel up.)
-           PSICL_FUEL_APP='', PSICL_NO_BROWSER='1')
+           PSICL_NO_BROWSER='1')
 NODE = ['-a', f'https://{HOST}:{PORT}', '--cacert', f'{CA}/ca.pem', '--dev', f'ipfs={MODULES}']
 
 

@@ -71,9 +71,10 @@ RecentBlockRow   = slot u8, blockId 32 bytes                  definitionWillNotC
   (128 slots of recent blocks, 128 of old ones), 54 each as a row is counted: 13,824. (The
   bound is the key's and the row's form, a slot of one byte and a row of 33, which a state
   delta's put is held to as well: the last item here.)
-  The billing service leaves the table out of what it measures as stored, the prealloc it
-  records at `init` and puts on its curve (`NODE_OWN_NATIVE_TABLES`,
-  `packages/system/VirtualServer/service/src/lib.rs`).
+  A billing service that keeps a measure of what the chain holds leaves the table out of it.
+  The one that stood in this tree (`packages/system/VirtualServer`, which left with
+  gofractally/psibase#3698) left it out of the prealloc it measured at its start and put on
+  its curve (`NODE_OWN_NATIVE_TABLES` in its `service/src/lib.rs`).
 - In a state delta a put of such a row is accepted when the row unpacks, its key is its
   slot's key and the first 4 bytes of `blockId`, most significant first, are a block number
   that writes that slot. A removal is refused. (`verifyNativeRowOfDelta`.)
@@ -3376,6 +3377,9 @@ BILLING (4.7) IS THE WORK OF TWO SERVICES: it is built in the Rust builds of `Tr
 `VirtualServer`. In the C++ build of `Transact`, which is the one in the packages, it is
 WRITTEN AND WAS NOT COMPILED OR RUN WHERE IT WAS WRITTEN (4.7, at its end), so no run has
 shown yet that a chain booted from the packages bills a transaction for its proofs.
+(`VirtualServer`, the billing service, has left the tree since, gofractally/psibase#3698:
+4.7 says so at its head, and a chain booted from this tree's packages names no billing
+service.)
 The rule is `claims.md`, section 7; its functions are the library's (`claim_gas` of
 `rust/psibase/src/claims.rs`, held to `vectors/claim-gas.json` since step 1). This step is
 the node's part: what is counted, where the pair lives, the order of the checks and their
@@ -6640,6 +6644,14 @@ says "the third argument of `useCpuSys`", read `claimGas` of `startTransaction`;
 says `useCpuSys` fails, read `endTransaction`. Nothing else of this section changed: which
 gas, under which pair, at which rate, and the three refusals.
 
+SINCE THE BILLING SERVICE LEFT THE TREE (gofractally/psibase#3698): "the billing service of
+the package set" was `VirtualServer`, at the account `vserver`, and stood at
+`packages/system/VirtualServer`. No package set of this tree names a billing service, and
+`Transact` calls one only where a chain names one. What the text below says of
+`VirtualServer`, of its package's tests and of its C++ header is as it was written, of the
+service as it stood; its view in the library is in the tree still
+(`rust/psibase/src/services/virtual_server.rs`).
+
 How processor time is billed: the node pushes nothing. `Transact`'s `processTransaction`,
 after the actions and the callbacks and only where a billing service is set and authority
 is enforced, reads the time (`CpuLimit::getCpuTime`) and calls
@@ -8368,7 +8380,8 @@ step, from this text and the vector files:
   gas the transaction states, where it handed 0, with a test of its own that holds the
   argument on the default chain (4.7, at its end).
   (`VirtualServer` has one build, and nothing of it is left to do in C++: its header
-  declares the third parameter and the rate's action already);
+  declares the third parameter and the rate's action already. Since this was written the
+  service has left the tree, its header with it: gofractally/psibase#3698);
 - the checkers the C++ services build are other code than the Rust builds measured here,
   with other ids: what each uses is to be measured as 4.1 does before a signer is told
   what a check by them needs;
@@ -9963,7 +9976,7 @@ reading named were read; the others are listed from the search. BY KEEPER:
   `{service: account, rawData}` and `aggregateFinality` as an optional account, and is
   strict by its own words (read); `inclusion-proof.test.ts`; `consent.ts`,
   `evidence.test.ts` and `transaction.ts` beside it;
-  `packages/user/Supervisor/ui/src/queries/record.graphql`;
+  `packages/user/Vault/ui/src/queries/record.graphql`;
   `packages/user/Host/plugin/types/wit/world.wit`, whose claim has a `checker` of
   "EXACTLY 8 BYTES" (read): what that text says of `checker` after the width is its
   keeper's to write. With them the files of `Supervisor` (7) and `Vault` (6) in the first
@@ -9991,7 +10004,8 @@ reading named were read; the others are listed from the search. BY KEEPER:
       `new/src/account-hooks.js` 1;
     - `packages/user/Home/ui/`: `e2e/roles.mjs` 1, `src/intro-wire.ts` 1,
       `src/roles-core.test.ts` 2, `src/roles-core.ts` 2, `src/roles-hooks.test.ts` 1;
-    - `packages/user/Supervisor/ui/src/`: `auth-record.ts` 2, `auth-record.test.ts` 2,
+    - `packages/user/Supervisor/ui/src/`: `auth-record.ts` 2, `auth-record.test.ts` 2
+      (the two are in `packages/user/Vault/ui/src/` since),
       `host-submit.test.ts` 4, `host/publish-roots.ts` 1, `host/publish-roots.test.ts` 2,
       `host/publish-roots-doors.ts` 1, `host/publish-roots-doors.test.ts` 2,
       `host/roles-wire.ts` 2, `host/roles-wire.test.ts` 1, `sign-in/device.ts` 3,

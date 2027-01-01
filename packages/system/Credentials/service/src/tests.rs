@@ -103,7 +103,8 @@ mod tests {
         }
     }
 
-    /// The accounts of the billing service, of the wallet and of Nft.
+    /// The account a billing service has had, and those of the wallet and
+    /// of Nft.
     const LEFT_OUT: [&str; 3] = ["vserver", "tokens", "nft"];
 
     /// FAULT: the smallest set installing the billing service or the
@@ -213,28 +214,21 @@ mod tests {
     // whatever account that is; where it names nobody, nothing is asked of
     // anybody and a credential works all the same.
     //
-    // The credential in these cases is issued by the account `accounts`
+    // The credential in the case below is issued by the account `accounts`
     // for its action `exists`: an account that holds a service on every
     // chain, and an action anybody may send, so the transaction the
     // credential signs is a whole one (its authority checked by this
     // service, its action run) and no service is written for the test.
     //
-    // NOT HELD HERE: a billing service under ANOTHER NAME than `vserver`.
-    // The base has one billing service, and its code refuses to be started
-    // unless `transact` names the account `vserver`
-    // (packages/system/VirtualServer/service/src/lib.rs, `startBilling`),
-    // so no second account can be named with real code on a chain of this
-    // tree.
-    //
-    // A RESERVE THAT IS BILLED (billing switched on, the reserve paid) is
-    // the last case here: the credential's transaction goes through on its
-    // reserve alone. What a reserve cannot be made to pay for (another
-    // credential's action): packages/system/Credentials/service/cpp/test.
+    // NOT HELD IN THIS TREE: what is asked of a billing service that
+    // `transact` names (whether billing is on, a reserve billed for its
+    // credential's transaction, a reserve emptied at a consume, and that
+    // no other account is asked). The base has no billing service: those
+    // cases are owed where one lives (tools/basesdk/untested-in-the-base.txt).
 
     use p256::ecdsa::{signature::hazmat::PrehashSigner, Signature, SigningKey};
     use psibase::services::transact;
-    use psibase::tester::PRODUCER_ACCOUNT;
-    use psibase::{ActionTrace, InnerTraceEnum, MethodNumber, TransactionTrace};
+    use psibase::{MethodNumber, TransactionTrace};
 
     const CRED_SYS: AccountNumber = crate::CRED_SYS;
     const ISSUER: AccountNumber = accounts::SERVICE;
@@ -298,30 +292,6 @@ mod tests {
         trace
     }
 
-    /// Every action a trace holds that was sent to `service`, at any depth:
-    /// (its sender, its method).
-    fn sent_to(trace: &TransactionTrace, service: AccountNumber) -> Vec<(AccountNumber, String)> {
-        fn walk(
-            action: &ActionTrace,
-            service: AccountNumber,
-            out: &mut Vec<(AccountNumber, String)>,
-        ) {
-            if action.action.service == service {
-                out.push((action.action.sender, action.action.method.to_string()));
-            }
-            for inner in &action.inner_traces {
-                if let InnerTraceEnum::ActionTrace(below) = &inner.inner {
-                    walk(below, service, out);
-                }
-            }
-        }
-        let mut out = Vec::new();
-        for action in &trace.action_traces {
-            walk(action, service, &mut out);
-        }
-        out
-    }
-
     fn who_bills(chain: &Chain) -> AccountNumber {
         transact::Wrapper::push_from(chain, ORDINARY)
             .getBillingService()
@@ -334,16 +304,15 @@ mod tests {
     /// transaction and is consumed.
     ///
     /// The chain is booted here: the chain `psibase::test_case` gives holds
-    /// TestDefault whatever the case names, and TestDefault names the
-    /// billing package.
+    /// TestDefault whatever the case names, which is more than the
+    /// smallest set.
     ///
     /// FAULT: this service asked the account `vserver` by its name whether
     /// billing is on, at every transaction a credential signs, and told it
     /// to empty the reserve of every credential consumed. An action sent
     /// to an account that holds no code fails its transaction: on a chain
     /// without that account no credential could be used or consumed, so no
-    /// invite either. (And the package named VirtualServer among its
-    /// dependencies, so a chain with credentials always had the account.)
+    /// invite either.
     #[test]
     fn a_credential_is_used_and_consumed_where_nobody_bills() -> Result<(), psibase::Error> {
         let chain = Chain::new();
@@ -385,244 +354,6 @@ mod tests {
                 .is_some_and(|text| text.contains("Claim uses an invalid credential")),
             "after it was consumed: {:?}",
             again.error_text()
-        );
-        Ok(())
-    }
-
-    /// THE ACCOUNT `transact` NAMES IS ASKED, AND NO OTHER. On a chain with
-    /// the billing package, first while `transact` names its account, then
-    /// after `transact` was told that nobody bills: the account `vserver`
-    /// still holds its code then, and is sent nothing.
-    ///
-    /// FAULT: the billing account called by its name, whoever `transact`
-    /// names: a consumed credential's reserve was emptied at `vserver`
-    /// (and a credential's transaction asked `vserver`) on a chain where
-    /// it bills nobody.
-    #[psibase::test_case(packages("Credentials", "VirtualServer", "StagedTx"))]
-    fn what_is_a_billing_services_is_asked_of_the_account_transact_names(
-        chain: psibase::Chain,
-    ) -> Result<(), psibase::Error> {
-        chain.new_account(ORDINARY)?;
-        assert_eq!(who_bills(&chain), VSERVER, "who bills after the boot");
-
-        // While it is named: the reserve of a consumed credential is
-        // emptied there, as `cred-sys`.
-        let (signing, public) = key(7);
-        let id = issue(&chain, &public);
-        let used = use_credential(&chain, &signing, &public);
-        assert_eq!(
-            used.error_text(),
-            None,
-            "a credential's transaction, `vserver` named"
-        );
-        let consumed = crate::Wrapper::push_from(&chain, ISSUER).consume(id);
-        assert_eq!(
-            consumed.trace.error_text(),
-            None,
-            "consume, `vserver` named"
-        );
-        assert_eq!(
-            sent_to(&consumed.trace, VSERVER)
-                .into_iter()
-                .filter(|(_, method)| method == "del_res_sub")
-                .collect::<Vec<_>>(),
-            vec![(CRED_SYS, "del_res_sub".to_string())],
-            "what consume sent the billing service"
-        );
-        chain.start_block();
-
-        // `transact` is told that nobody bills.
-        chain
-            .propose::<transact::Wrapper>(PRODUCER_ACCOUNT, transact::SERVICE)
-            .setBillingService(AccountNumber::new(0))
-            .get()?;
-        chain.start_block();
-        assert_eq!(
-            (who_bills(&chain), chain.code_hash_of(VSERVER).is_some()),
-            (AccountNumber::new(0), true),
-            "(who bills, whether `vserver` still holds code)"
-        );
-
-        let (signing, public) = key(8);
-        let id = issue(&chain, &public);
-        let used = use_credential(&chain, &signing, &public);
-        assert_eq!(
-            used.error_text(),
-            None,
-            "a credential's transaction, nobody named"
-        );
-        assert_eq!(
-            sent_to(&used, VSERVER),
-            vec![],
-            "what a credential's transaction sent `vserver`, which bills nobody"
-        );
-        let consumed = crate::Wrapper::push_from(&chain, ISSUER).consume(id);
-        assert_eq!(consumed.trace.error_text(), None, "consume, nobody named");
-        assert_eq!(
-            sent_to(&consumed.trace, VSERVER),
-            vec![],
-            "what consume sent `vserver`, which bills nobody"
-        );
-        Ok(())
-    }
-
-    /// WITH BILLING ON, THE TRANSACTION A CREDENTIAL SIGNS IS PAID BY THE
-    /// CREDENTIAL'S RESERVE, ALL OF IT, ITS BYTES TOO, on a chain where
-    /// `cred-sys` holds no fuel of its own. The reserve is named in the
-    /// CHECK OF THE FIRST ACTION'S AUTHORITY (`checkAuthSys` of this
-    /// service calls the billing service's `bill_to_sub` as `cred-sys`):
-    /// not by an action of the payer's own, which is the only way the
-    /// billing service's own tests name one.
-    ///
-    /// FAULT: the billing service charged a transaction's size to the
-    /// payer's own fuel whatever reserve the transaction was billed to
-    /// (from 8f0b45bc3e, which moved that charge to the transaction's
-    /// end). The payer of a credential's transaction is `cred-sys`,
-    /// which holds no fuel on a fresh chain: the transaction was refused
-    /// at its end, "cred-sys has insufficient resource balance", with
-    /// the reserve paid and untouched. No credential could sign anything
-    /// on a network that bills, so no invite could be used there. This
-    /// case would have been red from that commit on.
-    ///
-    /// (Billing is switched on as the billing service's own tests do it:
-    /// a token of the token service that its issuer can no longer take,
-    /// freeze or cancel; `init_billing`; fuel for the producer, whose
-    /// proposal switches billing on. The credential is issued and its
-    /// reserve paid before that, so that nobody else sends a transaction
-    /// while billing is on.)
-    #[psibase::test_case(packages("Credentials", "VirtualServer", "StagedTx"))]
-    fn a_credentials_reserve_pays_all_of_its_transaction_where_cred_sys_holds_no_fuel(
-        chain: psibase::Chain,
-    ) -> Result<(), psibase::Error> {
-        use psibase::services::token_types::{Precision, Quantity};
-        use psibase::services::tokens::{self, Address, STATE_ACCEPT};
-        use psibase::services::virtual_server::{self, fuel_address};
-        type Tokens = tokens::Wrapper;
-        type Billing = virtual_server::Wrapper;
-        const MINTER: AccountNumber = account!("minter");
-        const FEES: AccountNumber = account!("fees");
-
-        chain.new_account(ORDINARY)?;
-        for name in [MINTER, FEES] {
-            chain.new_account(name)?;
-        }
-        let supply: u64 = 21_000_000_000_0000;
-        let token = Tokens::push_from(&chain, MINTER)
-            .create(Precision::new(4).unwrap(), Quantity::from(supply))
-            .get()?;
-        Tokens::push_from(&chain, MINTER)
-            .mint(token, Quantity::from(supply), "".into())
-            .get()?;
-        for setting in [
-            tokens::TokenSettings::UNRECALLABLE,
-            tokens::TokenSettings::UNFREEZABLE,
-            tokens::TokenSettings::UNCANCELLABLE,
-        ] {
-            Tokens::push_from(&chain, MINTER)
-                .setTokenConf(token, setting)
-                .get()?;
-        }
-        for account in [FEES, PRODUCER_ACCOUNT] {
-            Tokens::push_from(&chain, account).accept(token).get()?;
-            Tokens::push_from(&chain, account)
-                .setState(token, STATE_ACCEPT)
-                .get()?;
-        }
-        chain.finish_block();
-
-        Billing::push(&chain).init().get()?;
-        chain.finish_block();
-        chain
-            .propose::<Billing>(PRODUCER_ACCOUNT, VSERVER)
-            .init_billing(FEES, token)
-            .get()?;
-
-        // What is in an escrow, asked as a query, which is not billed.
-        let escrow = |address: Address| -> u64 {
-            let trace = chain.run_action(
-                psibase::RunMode::RPC,
-                false,
-                Tokens::pack_from(address.beneficiary).getEscrow(token, address),
-            );
-            assert!(trace.error.is_none(), "{:?}", trace.error_text());
-            psio::from_pssz::<tokens::Escrow>(&trace.action_traces[0].raw_retval)
-                .unwrap()
-                .amount
-                .value
-        };
-        // What `cred-sys` itself has to pay with, as the billing service
-        // tells it to that account alone: (the fuel its transactions are
-        // charged to, what waits in its fuel escrow). Asked as a query.
-        let own_fuel = || -> (u64, u64) {
-            let trace = chain.run_action(
-                psibase::RunMode::RPC,
-                false,
-                Billing::pack_from(CRED_SYS).get_resources(CRED_SYS),
-            );
-            assert!(trace.error.is_none(), "{:?}", trace.error_text());
-            let has = psio::from_pssz::<virtual_server::Fuel>(&trace.action_traces[0].raw_retval)
-                .unwrap();
-            (has.fuel, has.escrow)
-        };
-        let pay = |to: Address, amount: u64| {
-            Tokens::push_from(&chain, MINTER)
-                .transfer(
-                    token,
-                    Address::own(MINTER),
-                    to,
-                    amount.into(),
-                    "".into(),
-                    vec![],
-                    tokens::TransferFlags::NONE,
-                    tokens::Terms::NONE,
-                )
-                .get()
-        };
-
-        // The credential, and its reserve: the reserve of `cred-sys`
-        // named by the credential's number. Nothing is paid into the fuel
-        // of `cred-sys` itself, here or anywhere on this chain.
-        let (signing, public) = key(9);
-        let id = issue(&chain, &public);
-        let name = id.to_string();
-        let reserve = fuel_address(CRED_SYS, Some(name.as_str()));
-        const PAID: u64 = 100_0000;
-        pay(reserve, PAID)?;
-        pay(fuel_address(PRODUCER_ACCOUNT, None), 1000_0000)?;
-
-        // (Asked while a transaction is still free: `transact` names the
-        // billing service from the boot on.)
-        assert_eq!(who_bills(&chain), VSERVER, "who bills");
-
-        chain
-            .propose::<Billing>(PRODUCER_ACCOUNT, VSERVER)
-            .enable_billing()
-            .get()?;
-        chain.start_block();
-        // THE CASE'S GROUND, held and not taken for granted: `cred-sys`
-        // itself can pay for nothing, and the reserve is paid.
-        assert_eq!(
-            (own_fuel(), escrow(reserve)),
-            ((0, 0), PAID),
-            "((the fuel of `cred-sys` itself, what waits in its fuel escrow), \
-             what waits in the reserve) before the credential is used"
-        );
-
-        let used = use_credential(&chain, &signing, &public);
-        assert_eq!(
-            used.error_text(),
-            None,
-            "the transaction the credential signed, billed to its reserve"
-        );
-        // The reserve was drawn on (its escrow is taken whole into the
-        // credential's fuel when the transaction is first billed to it).
-        // `cred-sys` itself had nothing and has nothing: the reserve is
-        // the only fuel there was to pay for the transaction's bytes.
-        assert_eq!(
-            (escrow(reserve), own_fuel()),
-            (0, (0, 0)),
-            "(what waits in the reserve, (the fuel of `cred-sys` itself, what \
-             waits in its fuel escrow)) after it"
         );
         Ok(())
     }

@@ -400,7 +400,6 @@ await step(a, `${CAROL}, an account of the command line, makes a gift invite of 
     const pay = (to, units) => ({ sender: "prod", service: "tokens", method: "transfer", data: { token_id: token, from: own("prod"), to, amount: { value: units }, memo: "for a test", data: "", flags: 0, terms: 0 } });
     for (const name of [CAROL, DAVE]) {
         P(["create", ...signing, "-k", accountKey, name]);
-        push([pay({ trustee: "vserver", beneficiary: name, kind: 31, tag: "0" }, 50_000_000)]);
     }
     push([
         { sender: CAROL, service: "tokens", method: "accept", data: { token_id: token } },

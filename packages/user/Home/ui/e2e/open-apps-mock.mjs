@@ -46,7 +46,7 @@ const NAMES = { tokens: "Wallet", mail: "Mail", forum: "Forum" };
 /** The apps that are open behind Home when the sample is first shown, the one most recently in front first. */
 const OPEN = ["mail", "forum", "tokens"];
 /** Never arranged, by somebody who had starred PsiTube, Activity and Forum, in that order: those, then the rest in the store's order. */
-const STARRED = ["psitube", "activity", "forum", "tokens", "mail", "chat", "ipfs", "exchange", "appstore", "profiles", "contacts", "vserver", "accounts", "config", "teams", "invite"];
+const STARRED = ["psitube", "activity", "forum", "tokens", "mail", "chat", "ipfs", "exchange", "appstore", "profiles", "contacts", "hosts", "accounts", "config", "teams", "invite"];
 /** Arranged (the sample's layout), by somebody who had starred Polls first of all and got Names and Polls since: the layout, then the two in the store's order. */
 const ARRANGED = ["tokens", "mail", "chat", "ipfs", "forum", "exchange", "appstore", "profiles", "contacts", "psitube", "f:1", "teams", "invite", "activity", "names", "polls"];
 

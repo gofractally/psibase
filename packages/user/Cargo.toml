@@ -3,7 +3,6 @@ resolver = "2"
 members = [
     "Branding",
     "Branding/service",
-    "Branding/plugin",
     "BrotliSvc",
     "BrotliSvc/service",
     "KeyRoots",

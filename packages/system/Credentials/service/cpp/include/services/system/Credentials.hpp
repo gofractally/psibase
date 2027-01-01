@@ -50,8 +50,8 @@ namespace SystemService
                      const std::vector<psibase::MethodNumber>& allowed_actions);
 
       // A credential's fuel is the reserve of `cred-sys` named by the credential's
-      // id, with the account that bills (`Transact::getBillingService`):
-      // `VirtualServer::fuelAddress(billing, CREDENTIAL_SENDER, std::to_string(id))`.
+      // id, with the account that bills (`Transact::getBillingService`): the escrow
+      // it holds for `cred-sys` under the reserve's kind and the tag of the id.
       // Whoever funds a credential transfers into it, in the token resources are
       // billed in. Where nobody bills a credential has no fuel, and is used all
       // the same.

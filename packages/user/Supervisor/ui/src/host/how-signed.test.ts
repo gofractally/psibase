@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { recordRequest } from "../auth-record";
+import { recordRequest } from "../../../../Vault/ui/src/auth-record";
 import { readSigner } from "./how-signed";
 
 // THE AUTH SERVICE'S OWN ANSWERS (packages/system/AuthSig/test/vectors/record-pql.json; read, not copied): written by

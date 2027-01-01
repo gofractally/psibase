@@ -1,4 +1,0 @@
-query($count: Int!, $before: String!) {
-  user
-  history(count: $count, before: $before) { rows { block time kinds action diskText tokensText reservedText inUseText avgCostText detail reserved inUse } more cursor }
-}

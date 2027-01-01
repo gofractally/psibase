@@ -492,14 +492,14 @@ void TestChain::install(const PackagedService& package, bool installUI)
 
 std::vector<std::string> DefaultTestChain::defaultPackages()
 {
-   // VirtualServer is named for itself: tests on the default chain rely on
-   // billing being in force, and this list had it only through the list of
-   // Explorer's package, which names more than Explorer needs
-   // (gofractally/psibase#3646).
+   // No billing service: the base has none, and the default chain names
+   // none. A test about billing gives an account a stand-in and has the
+   // transaction service name it (packages/system/Transact/test/
+   // Transact-test.cpp, `addStandIn`).
    return {"Accounts",  "AuthAny",  "AuthDelegate", "AuthNone",   "AuthSig",
            "CommonApi", "CpuLimit", "Credentials",  "Events",     "Explorer",
            "Nft",       "Packages", "Producers",    "HttpServer", "Sites",
-           "SetCode",   "StagedTx", "Tokens",       "Transact",   "VirtualServer"};
+           "SetCode",   "StagedTx", "Tokens",       "Transact"};
 }
 
 // A DefaultTestChain is a TEST NODE's chain: its vault is unlocked as

@@ -33,19 +33,7 @@ opens the app directly. Every app's page shows the account and a way back:
 
 ## What a new account can do without topping up
 
-Billing is on, as DevDefault boots it. Sign-up gives a new account one
-standard buffer of fuel (and 100 psi that wait until the account accepts
-psi in the wallet). On that buffer the browser test does, as one new
-account: a folder in Files, a contact (kept on the device: no fuel), a
-display name in Profile, Favor's first screen. It
-also pays for small files, moves and copies in Files. It does NOT pay for a
-file over 1 MiB (2 MiB go into one transaction). More fuel, from the
-treasury the boot gave `prod`:
-
-```sh
-PSIBASE_HOST=apps.lvh.me tools/apps-demo/fuel.sh \
-    <build> /tmp/apps-chain <your account>
-```
+A chain of this tree names no billing service, so an account needs no fuel.
 
 ## The node
 
@@ -73,7 +61,7 @@ PSIBASE_HOST=apps.lvh.me tools/apps-demo/fuel.sh \
   ```
 
   It boots DevDefault (which has the four apps), installs the sign-up
-  service with the development provider, makes and funds the account it
+  service with the development provider, makes the account it
   invites new accounts as, and turns the identity gate on.
 
 ## Tests
