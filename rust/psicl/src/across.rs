@@ -33,7 +33,7 @@
 
 use crate::apps::{Apps, NodeArgs};
 use crate::config::{Home, Session};
-use crate::driver::renewal::{last_sign_in, LastSignIn};
+use crate::driver::renewal::{last_sign_in, EndedInTheSignIn, LastSignIn};
 use crate::driver::{Driver, Known, Unattended};
 use crate::networks::{self, Place, SentTo};
 use crate::reflect;
@@ -403,13 +403,20 @@ const IF_IT_WAS_NOT: &str =
 ///   - The call there ended with no answer.
 const NO_ANSWER_THERE: &str = "No answer came on {network}, so it waits there.";
 
-/// WHAT IS SAID WHERE A SIGN-IN THIS TERMINAL MADE FOR THE ACCOUNT'S
-/// SESSION ON `{network}` CAME TO NOTHING ([`LastSignIn::CameToNothing`]):
-/// where the open of the side there ended in it ([`begun_there`]), and to a
-/// carry that is asked for while the record of it stands ([`asked`]). One
-/// sentence for the three ways it comes to nothing.
+/// WHAT IS SAID WHERE THIS TERMINAL COULD NOT SIGN IN FOR THE ACCOUNT'S
+/// SESSION ON `{network}`: where the open of the side there ENDED IN THE
+/// SIGN-IN ([`begun_there`]: whichever session it is, and whether a
+/// sign-in was begun and came to nothing or none could be begun), and to
+/// a carry that is asked for while the record of a sign-in that came to
+/// nothing stands ([`asked`], [`LastSignIn::CameToNothing`]). One
+/// sentence for every way it ends there.
 const NOT_SIGNED_IN_THERE: &str =
     "This terminal has not been able to sign in on {network}, so it waits there.";
+
+/// WHAT IS SAID WHERE THE SIDE ON `{network}` COULD NOT BE OPENED AND THE
+/// OPEN DID NOT END IN THE SIGN-IN: its session could not be begun
+/// ([`open_there`]), or its open failed otherwise ([`begun_there`]).
+const NOT_REACHED_THERE: &str = "{network} could not be reached, so it waits there.";
 
 /// THE DELIVERY'S CALL ON `network` WAS REFUSED (the bridge's
 /// `receive_given` there), in the words `refusal`: what is said of it.
@@ -583,7 +590,7 @@ async fn open_there(
     match Side::session(setup, there, false, false).await {
         Ok(driver) => begun_there(there, driver, network, link, holder),
         Err(error) => Err(waits(
-            format!("{network} could not be reached, so it waits there."),
+            NOT_REACHED_THERE.replace("{network}", network),
             network,
             link,
             vec![format!("{error:#}")],
@@ -595,20 +602,25 @@ async fn open_there(
 /// the network a transfer is for. `holder`: set to the holder of that
 /// side's token BEFORE THE SIDE MAKES A REQUEST, for a session beside the
 /// home's own: it says how the sign-ins made for the side stand, whenever
-/// it is asked ([`last_sign_in`]). (The home's own holder is the living
-/// session's, and what was signed for that is not a carry's: not handed
-/// out.)
+/// it is asked ([`last_sign_in`]). THAT IS WHAT A CARRY'S RECORD IS
+/// COUNTED BY ([`finish`]), AND NOTHING HERE IS SAID BY IT. (The home's
+/// own holder is the living session's, and what was signed for that is
+/// not a carry's: not handed out.)
 ///
 /// WHERE THE SIDE COULD NOT BE OPENED, what is said, and that it waits
-/// there (`link`: what it arrives by):
-///   - A SIGN-IN THIS TERMINAL MADE FOR IT CAME TO NOTHING
-///     ([`LastSignIn::CameToNothing`]): that ([`NOT_SIGNED_IN_THERE`]).
-///     The open ended in the sign-in: the node refused the bridge's
-///     plugin for the session's token, and the sign-in it came to could
-///     not be made, or was refused, or gave a token the node refused too.
-///   - OTHERWISE, that the network could not be reached: the open failed
-///     before any sign-in (its node did not answer, the plugin is not
-///     there), or after one that was made.
+/// there (`link`: what it arrives by). THE SENTENCE GOES BY HOW THE OPEN
+/// ENDED, whichever session the side is of, the home's own too:
+///   - THE OPEN ENDED IN THE SIGN-IN ([`EndedInTheSignIn`], which says
+///     every way): that this terminal has not been able to sign in there
+///     ([`NOT_SIGNED_IN_THERE`]). The node refused the bridge's plugin
+///     for what the session asked with, and the sign-in it came to could
+///     not be made, or was refused, or gave a token the node refused too;
+///     or none was begun for it, as where the key is locked or the
+///     session's file says no token.
+///   - OTHERWISE, that the network could not be reached
+///     ([`NOT_REACHED_THERE`]): the open failed before any sign-in (its
+///     node did not answer, the plugin is not there), or after one that
+///     was made.
 pub(crate) fn begun_there(
     there: &Place,
     driver: Driver,
@@ -620,10 +632,11 @@ pub(crate) fn begun_there(
         *holder = Some(driver.apps.node.token.clone());
     }
     Side::with_the_bridge(there, driver).map_err(|error| {
-        let text = match holder.as_ref().map(last_sign_in) {
-            Some(LastSignIn::CameToNothing) => NOT_SIGNED_IN_THERE.replace("{network}", network),
-            _ => format!("{network} could not be reached, so it waits there."),
+        let said = match error.is::<EndedInTheSignIn>() {
+            true => NOT_SIGNED_IN_THERE,
+            false => NOT_REACHED_THERE,
         };
+        let text = said.replace("{network}", network);
         waits(text, network, link, vec![format!("{error:#}")])
     })
 }

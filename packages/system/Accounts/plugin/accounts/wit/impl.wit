@@ -9,6 +9,5 @@ world impl {
 
     import host:login/admin;
 
-    export api;
     export admin;
 }
