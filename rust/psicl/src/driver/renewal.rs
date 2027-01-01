@@ -7951,12 +7951,50 @@ mod tests {
         );
     }
 
-    /// WHERE THE SIDE ON THE OTHER NETWORK CANNOT BE OPENED, THE LINE SAYS
-    /// WHETHER A SIGN-IN OF THIS TERMINAL'S WAS WHY
+    /// WHOSE SESSION THE SIDE ON THE OTHER NETWORK IS, AND WHAT IS IN THE
+    /// WAY OF A SIGN-IN FOR IT, in the rows of
+    /// [`where_the_side_there_cannot_be_opened_the_line_goes_by_how_the_open_ended`].
+    #[derive(Clone, Copy)]
+    enum Whose {
+        /// A session beside the home's own, with the token [`OLD`] and
+        /// its key open ([`the_homes_session_and_one_beside`]).
+        Beside,
+        /// THE HOME'S OWN SESSION: the home's session file names the
+        /// test's node, with the token [`OLD`], and no file is beside it.
+        TheHomesOwn,
+        /// A session beside the home's own WHOSE KEY IS LOCKED by the time
+        /// its side is opened.
+        BesideKeyLocked,
+        /// A session beside the home's own WHOSE FILE SAYS NO TOKEN.
+        BesideNoToken,
+    }
+
+    /// The home of such a row, and the place of the session its side is
+    /// of ([`Whose`]), as the home says it.
+    fn a_home_with(name: &str, whose: Whose) -> (OwnHome, crate::networks::Place) {
+        let token = match whose {
+            Whose::TheHomesOwn => {
+                let (home, proxy) = a_short_home(name);
+                let dir = Home(home.0.clone());
+                let homes = alices("http://psibase.localhost/", Some(proxy), "c0ffee", 4, OLD);
+                homes.save(&dir).unwrap();
+                let place =
+                    crate::networks::on(&dir, AT_THE_SOCKET).expect("the home's own session");
+                return (home, place);
+            }
+            Whose::BesideNoToken => None,
+            Whose::Beside | Whose::BesideKeyLocked => Some(OLD),
+        };
+        let (home, place, _files) = the_homes_session_and_one_beside(name, token);
+        (home, place)
+    }
+
+    /// WHERE THE SIDE ON THE OTHER NETWORK CANNOT BE OPENED, THE LINE GOES
+    /// BY HOW THE OPEN ENDED, NOT BY WHOSE HOLDER IT IS
     /// ([`crate::across::begun_there`]). The node of each side has no
     /// plugin of the bridge's, so no side is opened; before it says so it
-    /// refuses the plugin for the token it is asked with as the test
-    /// says:
+    /// refuses the plugin for what it is asked with as the test says. A
+    /// session beside the home's own, its key open:
     ///   - not at all, and nothing is signed: the network "could not be
     ///     reached";
     ///   - once, and the sign-in is made (the file is asked for once more
@@ -7967,29 +8005,51 @@ mod tests {
     ///   - once, and the node refuses the sign-in: the same;
     ///   - twice, the second time for the token the sign-in gave: the
     ///     same.
+    /// THE SAME SENTENCE WHERE THE OPEN ENDED IN THE SIGN-IN AND NO HOLDER
+    /// SAYS THAT ONE CAME TO NOTHING ([`Whose`]), the plugin refused once
+    /// in each:
+    ///   - THE HOME'S OWN SESSION is the side there (what a send from
+    ///     another network to the home's own opens), and the sign-in
+    ///     cannot be made: no holder is handed out for that side;
+    ///   - the key is locked by the time the side is opened: no sign-in
+    ///     is begun, and the holder says none;
+    ///   - the session's file says no token, and the node answers the
+    ///     request that carried none 401: no sign-in is begun, and the
+    ///     holder says none.
     /// With each line, what the holder handed out for that side says
-    /// once the side is gone. THE FAULTS: either sentence put in the
-    /// other's place.
+    /// once the side is gone (none: no holder was handed out). THE
+    /// FAULTS: either sentence put in the other's place; the sentence
+    /// chosen by what the holder says of a sign-in (the last three rows
+    /// read "could not be reached").
     #[tokio::test]
-    async fn where_the_side_there_cannot_be_opened_the_line_says_whether_a_sign_in_was_why() {
+    async fn where_the_side_there_cannot_be_opened_the_line_goes_by_how_the_open_ended() {
         const REACHED: &str = "psibase.localhost could not be reached, so it waits there.";
         const SIGNED: &str =
             "This terminal has not been able to sign in on psibase.localhost, so it waits there.";
-        let roads: [(&str, SignIn, &[Then]); 5] = [
-            ("o-none", SignIn::Gives, &[]),
-            ("o-made", SignIn::Gives, &[Then::Refused]),
-            ("o-not-made", SignIn::Fails, &[Then::Refused]),
-            ("o-refused", SignIn::Refuses, &[Then::Refused]),
-            ("o-no-help", SignIn::Gives, &[Then::Refused, Then::Refused]),
+        // (How often the node refuses the plugin before it says that it
+        // has none.)
+        let (once, twice): (&[Then], &[Then]) = (&[Then::Refused], &[Then::Refused; 2]);
+        let roads: [(&str, Whose, SignIn, &[Then]); 8] = [
+            ("o-none", Whose::Beside, SignIn::Gives, &[]),
+            ("o-made", Whose::Beside, SignIn::Gives, once),
+            ("o-not-made", Whose::Beside, SignIn::Fails, once),
+            ("o-refused", Whose::Beside, SignIn::Refuses, once),
+            ("o-no-help", Whose::Beside, SignIn::Gives, twice),
+            ("o-home", Whose::TheHomesOwn, SignIn::Fails, once),
+            ("o-locked", Whose::BesideKeyLocked, SignIn::Gives, once),
+            ("o-no-token", Whose::BesideNoToken, SignIn::Gives, once),
         ];
         let mut said = Vec::new();
-        for (name, sign_in, files) in roads {
-            let (home, place, _files) = the_homes_session_and_one_beside(name, Some(OLD));
+        for (name, whose, sign_in, files) in roads {
+            let (home, place) = a_home_with(name, whose);
             let vault = alices_vault(&home);
             let takes = Takes::of(&[GIVEN]);
             takes.the_next_plugin_files_go(files);
             let (_played, _apart) = the_node_in(&home, &vault, sign_in, &takes);
             let (driver, _plugin) = a_side_at(&home, &place, &vault).await;
+            if matches!(whose, Whose::BesideKeyLocked) {
+                vault.lock_now().unwrap();
+            }
             let mut holder = None;
             let opened =
                 crate::across::begun_there(&place, driver, AT_THE_SOCKET, "a link", &mut holder);
@@ -8004,7 +8064,10 @@ mod tests {
                 (line(REACHED), Some(LastSignIn::Made)),
                 (line(SIGNED), Some(LastSignIn::CameToNothing)),
                 (line(SIGNED), Some(LastSignIn::CameToNothing)),
-                (line(SIGNED), Some(LastSignIn::CameToNothing))
+                (line(SIGNED), Some(LastSignIn::CameToNothing)),
+                (line(SIGNED), None),
+                (line(SIGNED), Some(LastSignIn::None)),
+                (line(SIGNED), Some(LastSignIn::None))
             ]
         );
     }
