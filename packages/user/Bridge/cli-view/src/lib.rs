@@ -208,7 +208,8 @@ struct Ui {
     reads: u64,
     /// THE MARKED ROW WENT AWAY: the number of the place it had on its
     /// screen, for ↑ and ↓ ([`moved`]). Read only while nothing is
-    /// marked: a read that finds a marked row gone writes it anew.
+    /// marked: a read that finds a marked row gone writes it anew, and
+    /// so does `f` on a transfer that is only shown.
     gone: Option<usize>,
     /// A TRANSFER JUST OPENED BY ITS LINK: the read that shows it marks
     /// it ([`load`]). Wanted until the first read that began after the
