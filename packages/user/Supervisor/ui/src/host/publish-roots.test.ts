@@ -17,6 +17,7 @@ import { fakeIndexedDb, fakeKeyRange } from "./idb-fake";
 import { MARKS_TABLE, isOtherMark, isRemovedMark, markBytes, markKey, removedMark } from "./publications";
 import { type KeyRow, ListChanged, OutcomeUnknown, type PressedRow, type RootsDoors, keyRowsAsked, keyRowsFailed, packRemove, packRemoveAccount, rootsWhose } from "./publish-roots";
 import { rootsDoors } from "./publish-roots-doors";
+import { setFold } from "./signed-log";
 import { HOST_OWN_APP, HOST_TABLES_DB, HOST_TABLES_ROWS, HOST_TABLES_VERSION } from "./storage-keys";
 import { MAX_PAGE, OpenHeldUp, indexedDbBackend } from "./tables";
 import { accountNumber, actionsOf, claimsOf, methodNumber, signedOf, taposOf } from "./transaction";
@@ -55,6 +56,10 @@ const made = (
 ) => {
     let rows: KeyRow[] | Error = o.rows ?? [];
     const asked: string[] = [];
+    // WHAT THE DOORS THAT ONLY LOOK WERE ASKED (a mark, the list of marks, the holds, the account's own row, the key
+    // it signs with), in a list of their own: `asked` is compared whole and in order by many cases, and these doors
+    // are asked between its entries. A case that holds "nothing is read" compares both.
+    const looked: string[] = [];
     const pushed: Uint8Array[] = [];
     const held = new Set<string>();
     const others = new Set<string>(o.others ?? []);
@@ -77,7 +82,7 @@ const made = (
             if (rows instanceof Error) throw rows;
             return rows.map((row) => ({ ...row }));
         },
-        activeKey: async () => ({ checker: "checker" in o ? o.checker : P256, der: ("der" in o ? o.der : bytes(DER)) as Uint8Array }),
+        activeKey: async (account) => (looked.push(`activeKey ${account}`), { checker: "checker" in o ? o.checker : P256, der: ("der" in o ? o.der : bytes(DER)) as Uint8Array }),
         head: async () => (asked.push("head"), o.head ?? HEAD),
         push: async (signed) => {
             if (o.push) throw o.push;
@@ -90,19 +95,19 @@ const made = (
         },
         hold: async (account, app) => void (asked.push(`hold ${account} ${app}`), held.add(app)),
         release: async (account, app) => void (asked.push(`release ${account} ${app}`), held.delete(app), others.delete(app)),
-        accountRow: async () => accountRow,
-        others: async () => [...others],
+        accountRow: async (account) => (looked.push(`accountRow ${account}`), accountRow),
+        others: async (account) => (looked.push(`others ${account}`), [...others]),
         // (What the chain and the vault say now of a row: by default a marked row is not this device's.)
-        rootsMarked: async () => o.rootsMarked ?? false,
+        rootsMarked: async (account) => (looked.push(`rootsMarked ${account}`), o.rootsMarked ?? false),
         rootsMine: async (account) => (asked.push(`rootsMine ${account}`), o.rootsMine === "untold" || o.rootsMine === undefined ? undefined : o.rootsMine),
         mine: async (account, app) => (asked.push(`mine ${account} ${app}`), o.mine === "untold" ? undefined : (o.mine ?? !others.has(app))),
-        held: async () => [...held],
-        markFor: async (_account, app) => (held.has(app) ? "removed" : others.has(app) ? "other" : undefined),
+        held: async (account) => (looked.push(`held ${account}`), [...held]),
+        markFor: async (account, app) => (looked.push(`markFor ${account} ${app}`), held.has(app) ? "removed" : others.has(app) ? "other" : undefined),
         now: () => now,
         // (The marks' doors as the frame has them, where a test brings them: they take the place of the six made here.)
         ...o.marks,
     };
-    return { doors, asked, pushed, held, others, hasAccountRow: () => accountRow, later: (ms: number) => void (now += ms) };
+    return { doors, asked, looked, pushed, held, others, hasAccountRow: () => accountRow, later: (ms: number) => void (now += ms) };
 };
 /**
  * THE ROW A PRESS NAMES, WITH WHAT IT SHOWED: the row's own kind as the dock's panel was given it (0: a removed app,
@@ -694,11 +699,18 @@ describe("a press on an app's row is done only while the row is as the press say
     ];
     /** WHAT THE DOCK IS TOLD of a press that says nothing of what its row showed, whole: a plain failure's code, and the sentence of its own. */
     const UNSAID = { code: "unavailable", message: "host: nothing was done, because this page did not say what the list showed when the button was pressed. Load this page again." };
-    it.each(NOTHING_SHOWN)("A PRESS THAT SAYS NOTHING OF WHAT ITS ROW SHOWED (%s): it fails IN A SENTENCE OF ITS OWN, under the code of any other failure and not as a list that changed, before anything is read; nothing is written, the vault is not asked and nothing is sent", async (_which, app, world, holds) => {
+    it.each(NOTHING_SHOWN)("A PRESS THAT SAYS NOTHING OF WHAT ITS ROW SHOWED (%s): it fails IN A SENTENCE OF ITS OWN, under the code of any other failure and not as a list that changed, before anything is read (no door is asked: not the rows, not a mark, not the account's own row); nothing is written, the vault is not asked and nothing is sent", async (_which, app, world, holds) => {
         const h = made(world);
         if (holds) h.held.add("chat");
         const before = [[...h.held], [...h.others], h.hasAccountRow()];
-        expect([await press(h, on(app)), asked(h), h.pushed.length, [[...h.held], [...h.others], h.hasAccountRow()]]).toEqual([UNSAID, [], 0, before]);
+        // (`asked` and `looked`: every door of the double writes into one of the two, but `push`, which has `pushed`,
+        // and the clock, which reads nothing that is kept.)
+        expect([await press(h, on(app)), asked(h), h.looked, h.pushed.length, [[...h.held], [...h.others], h.hasAccountRow()]]).toEqual([UNSAID, [], [], 0, before]);
+    });
+
+    it("THAT SENTENCE PASSES THE DOCK'S PANEL WHOLE: the panel puts its few words before a failure (13 characters, 'Not removed: ' or 'Not changed: ') and cuts the line at 200, so the sentence the frame throws is 187 characters at most", async () => {
+        const said = (await press(made({ rows: ROWS }), on("chat"))) as { message: string };
+        expect(said.message.length).toBeLessThanOrEqual(200 - "Not removed: ".length);
     });
 
     it("THE ACCOUNT'S OWN ROW IS NOT COMPARED: its press is its one Remove (removeAccount), whatever number the press says the row showed", async () => {
@@ -735,7 +747,11 @@ describe("the hold of a Remove: when it is taken back, and what the dock is told
         expect([await press(h, on("chat", 2)), marks(h), [...h.held]]).toEqual([NOT_KNOWN, ["hold bob chat", "sign"], ["chat"]]);
     });
 
-    // (The case below puts a `fetch` and a page's address among the globals.)
+    // (The case below puts a `fetch` and a page's address among the globals. The frame's own `push` notes what it
+    // sends and what is answered in the log of signed transactions, and a noted answer starts the log's fold, which
+    // loads a module and asks a node on its own, waited for by nothing: it is turned off, as the doors' own cases
+    // turn it off. Nothing of the log is these cases'.)
+    beforeAll(() => setFold(undefined));
     afterEach(() => vi.unstubAllGlobals());
     it("A REMOVE THE NODE REFUSES WITH STATUS 500 AND ITS REFUSAL OBJECT (the frame's own `push` against such an answer: the transaction's time has passed): THE HOLD THIS PRESS WROTE IS TAKEN BACK, the dock is told a plain failure in the object's words, and the row is listed as before", async () => {
         // (The frame's `push` asks the node at an address beside the page's own, and this file's cases run with no page.)
