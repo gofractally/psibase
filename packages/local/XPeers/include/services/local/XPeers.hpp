@@ -50,7 +50,7 @@ namespace LocalService
                       psibase::CompositeKey<&PeerConnection::outgoing, &PeerConnection::socket>{}>;
    PSIO_REFLECT_TYPENAME(PeerConnectionTable)
 
-   // Accept p2p connections from these users
+   // Accept p2p connections from these users, but from none its owner froze
    struct PeerUsernameRow
    {
       psibase::AccountNumber name;
