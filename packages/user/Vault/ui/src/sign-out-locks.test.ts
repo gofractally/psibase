@@ -1224,7 +1224,9 @@ describe("FRAMES KEPT APART, AND AN OPEN VAULT IS HELD TO ITS ACCOUNT'S EPOCH IT
 // AN ACCOUNT'S EPOCH THAT IS BEGUN ANEW, ITS COOKIE BEING GONE (gofractally/psibase#3454). While the cookie is gone,
 // every copy that is looked at is removed: missing counts as behind. A copy in a place where nothing looks meanwhile is
 // judged by the epoch as the next writer begins it, which is at the device's clock (enter/epoch.ts) and so above the
-// epoch that copy was kept at: it goes at its place's next look.
+// epoch that copy was kept at: it goes at its place's next look. WHERE THE EPOCH BEGUN ANEW IS UNDER THE ONE THE COPY
+// WAS KEPT AT (the clock was set back since, or raises outran its seconds) THE COPY GOES ALL THE SAME: a copy stands
+// only at the very epoch it was kept at (keystore.ts `keptStands`; enter/kept.ts `usable`).
 describe("THE ACCOUNT'S EPOCH IS BEGUN ANEW WHERE ITS COOKIE IS GONE, AND NOTHING THAT WAS KEPT AT THE EPOCH BEFORE STANDS BY IT, in places where nothing looked while the cookie was gone: the account's key and its open vault in the vault's own storage, its key and a key file's key under the sign-in page, and its grant under an app's page", () => {
     const COOKIE = `__Host-VE-${ACCOUNT}`;
     /** The device's clock reads `ms` from now on. */
@@ -1241,6 +1243,29 @@ describe("THE ACCOUNT'S EPOCH IS BEGUN ANEW WHERE ITS COOKIE IS GONE, AND NOTHIN
             FIRST_EPOCH - 3595,
             (by) => {
                 clock(CLOCK_MS - 3_600_000);
+                by.epoch.presentEpoch(ACCOUNT);
+                for (let raise = 0; raise < 3; ++raise) by.epoch.raiseEpoch(ACCOUNT);
+            },
+        ],
+    ];
+    /**
+     * THE SAME, FOR AN EPOCH THAT IS ABOVE THE ONE THE CLOCK BEGINS ANEW: one begun while this device's clock was an
+     * hour ahead (it was set back since); or one begun at this very second and raised three times, so that the raises
+     * outran the clock's seconds.
+     */
+    const ABOVE: typeof BEFORE = [
+        [
+            "one begun while the clock was an hour ahead",
+            FIRST_EPOCH + 3600,
+            (by) => {
+                clock(CLOCK_MS + 3_600_000);
+                by.epoch.presentEpoch(ACCOUNT);
+            },
+        ],
+        [
+            "one begun at this very second and raised three times",
+            FIRST_EPOCH + 5,
+            (by) => {
                 by.epoch.presentEpoch(ACCOUNT);
                 for (let raise = 0; raise < 3; ++raise) by.epoch.raiseEpoch(ACCOUNT);
             },
@@ -1310,19 +1335,28 @@ describe("THE ACCOUNT'S EPOCH IS BEGUN ANEW WHERE ITS COOKIE IS GONE, AND NOTHIN
         return { stamps, before, epochNow: jar.value(COOKIE), after: await looks() };
     };
 
+    /** For each epoch of `had`: all of it kept at that epoch, the cookie gone, the epoch begun anew by `anew` at `begun`. Each place stood before the cookie went, and none stands after. */
+    const nothingStands = async (had: typeof BEFORE, anew: (frame: Place) => void, begun: number) => {
+        const said: unknown[] = [];
+        for (const [name, , come] of had) said.push({ name, ...(await keptThenAnew(come, anew)) });
+        expect(said).toEqual(
+            had.map(([name, then]) => ({
+                name,
+                stamps: { own: [then, then], under: [then, then], app: [then] },
+                before: { own: { named: [], keys: 1, vault: "unlocked" }, under: { keeps: true, signs: true, signsBrought: true }, app: { held: [ACCOUNT] } },
+                epochNow: String(begun),
+                after: { own: { named: [ACCOUNT], keys: 0, vault: "locked" }, under: { keeps: false, signs: "no-key", signsBrought: "no-key" }, app: { held: [] } },
+            })),
+        );
+    };
+
     for (const [how, anew, begun] of ANEW) {
         it(`${how}: whatever epoch the account had, the one begun is the clock's and above it; the vault's own page that starts takes the key and locks the vault, the frame under the sign-in page says it keeps no key and signs with neither, and the frame under the app's page holds nobody's grant. Before the cookie went each of them stood`, async () => {
-            const said: unknown[] = [];
-            for (const [name, , come] of BEFORE) said.push({ name, ...(await keptThenAnew(come, anew)) });
-            expect(said).toEqual(
-                BEFORE.map(([name, then]) => ({
-                    name,
-                    stamps: { own: [then, then], under: [then, then], app: [then] },
-                    before: { own: { named: [], keys: 1, vault: "unlocked" }, under: { keeps: true, signs: true, signsBrought: true }, app: { held: [ACCOUNT] } },
-                    epochNow: String(begun),
-                    after: { own: { named: [ACCOUNT], keys: 0, vault: "locked" }, under: { keeps: false, signs: "no-key", signsBrought: "no-key" }, app: { held: [] } },
-                })),
-            );
+            await nothingStands(BEFORE, anew, begun);
+        });
+
+        it(`${how}, AND THE EPOCH BEGUN IS UNDER THE ONE ALL OF IT WAS KEPT AT (the clock was set back since that epoch was begun; or raises outran the clock's seconds): nothing of it stands either, place by place as above. A copy stands only at the very epoch it was kept at`, async () => {
+            await nothingStands(ABOVE, anew, begun);
         });
     }
 });

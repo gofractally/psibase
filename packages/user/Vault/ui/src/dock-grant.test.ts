@@ -272,11 +272,16 @@ describe("the vault's own record that an app was given an account (enter/make-gr
         expect((await kept.grantOf(hex(CHAIN), "bob", { bob: RAISED_FIRST }))?.app).toBe("tokens");
     });
 
-    it("BOB'S EPOCH IS BEGUN ANEW, ITS COOKIE BEING GONE (enter/epoch.ts; gofractally/psibase#3454), whatever epoch his key and the record of an app were kept at: the epoch begun is the clock's and above it, by an asking of his present epoch and by a raise. The record then says an epoch that is not his present one, so the sign-in page's note does not decide there (enter/again.ts `noteDecides`), and no grant is made with the key from before. Before the cookie went the note decided", async () => {
+    it("BOB'S EPOCH IS BEGUN ANEW, ITS COOKIE BEING GONE (enter/epoch.ts; gofractally/psibase#3454), whatever epoch his key and the record of an app were kept at, UNDER THE ONE THAT IS BEGUN OR ABOVE IT: the epoch begun is the clock's, by an asking of his present epoch and by a raise. The record then says an epoch that is not his present one, so the sign-in page's note does not decide there (enter/again.ts `noteDecides`), and no grant is made with the key from before (keystore.ts `keptStands`: a key stands only at the very epoch it was kept at). Before the cookie went the note decided", async () => {
         const COOKIE = "__Host-VE-bob";
         const { noteDecides } = await import("./enter/again");
         const { epochs, presentEpoch, raiseEpoch } = await import("./enter/epoch");
-        /** The epoch bob has as his key is kept and the app is given him, each with how it came to be: a small number, written by hand; or one begun at the clock an hour before and raised three times. */
+        /**
+         * The epoch bob has as his key is kept and the app is given him, each with how it came to be. UNDER THE ONE
+         * THE CLOCK BEGINS ANEW: a small number, written by hand; one begun at the clock an hour before and raised
+         * three times. ABOVE IT: one begun while the clock was an hour ahead (it was set back since); one begun at
+         * this very second and raised three times (the raises outran the clock's seconds).
+         */
         const BEFORE: [name: string, epoch: number, come: (jar: ReturnType<typeof fakeJar>) => void][] = [
             ...[1, 2, 7].map((small): [string, number, (jar: ReturnType<typeof fakeJar>) => void] => [`${small}, a small number`, small, (jar) => jar.rewrite(COOKIE, String(small))]),
             [
@@ -285,6 +290,24 @@ describe("the vault's own record that an app was given an account (enter/make-gr
                 (jar) => {
                     jar.remove(COOKIE);
                     vi.spyOn(Date, "now").mockReturnValue(CLOCK_MS - 3_600_000);
+                    presentEpoch("bob");
+                    for (let raise = 0; raise < 3; ++raise) raiseEpoch("bob");
+                },
+            ],
+            [
+                "one begun while the clock was an hour ahead",
+                FIRST_EPOCH + 3600,
+                (jar) => {
+                    jar.remove(COOKIE);
+                    vi.spyOn(Date, "now").mockReturnValue(CLOCK_MS + 3_600_000);
+                    presentEpoch("bob");
+                },
+            ],
+            [
+                "one begun at this very second and raised three times",
+                FIRST_EPOCH + 5,
+                (jar) => {
+                    jar.remove(COOKIE);
                     presentEpoch("bob");
                     for (let raise = 0; raise < 3; ++raise) raiseEpoch("bob");
                 },
@@ -627,6 +650,18 @@ describe("WHEN IT GOES: the dock's grant, and P with it", () => {
         chainSays = { active: again.key };
         await expect(asked(roots, {})).rejects.toMatchObject(apart);
         expect(grantRow(again.place)).toBeUndefined();
+    });
+    it("THE ACCOUNT'S EPOCH IS UNDER THE ONE THE GRANT WAS MADE AT (the epoch's cookie went and the epoch was begun anew under it; or the cookie is of an older state than this storage): nothing is answered and the grant is deleted, as where the epoch moved on. A grant stands only at the very epoch it was made at (enter/kept.ts `usable`), and there it is answered from", async () => {
+        const k = passkey(0x2a, "bob");
+        at(T0 + 60);
+        const { place, key } = await placed(k, "home", true);
+        chainSays = { active: key };
+        const atItsEpoch = Object.keys((await asked(roots, { bob: 3 })) as object).includes("enc");
+        const under = await asked(roots, { bob: 2 }).then(
+            () => "answered",
+            (e: unknown) => (e as { code?: unknown }).code,
+        );
+        expect({ atItsEpoch, under, kept: grantRow(place) !== undefined }).toEqual({ atItsEpoch: true, under: "not-here", kept: false });
     });
     it("and by a frame of the vault's as it starts under the page (`dropFallenApart`), with nothing asked: a grant that still stands is left; in the vault's own storage nothing is looked at", async () => {
         const k = passkey(0x2a, "bob");

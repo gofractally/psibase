@@ -347,8 +347,8 @@ const KEY_NOT_OUT = {
  *   code here tells the two apart: the place a sentence is said at does.
  * NOT SO WHERE THE RECORD UNDER THE KEY'S ID IS THE ACCOUNT'S OWN (the key file's key is the one its passkey made, kept
  * here already): that record gains nothing and keeps the stamp it had (`keepBroughtKey`). The keep then answers the
- * key's name all the same, and a stamp the epoch has moved past stays so; a use of the account's passkey keeps that
- * key anew (`keepActiveKey`).
+ * key's name all the same, and a stamp that is not the account's epoch stays so; a use of the account's passkey keeps
+ * that key anew (`keepActiveKey`).
  */
 const TRY_AGAIN = " Try again.";
 /**

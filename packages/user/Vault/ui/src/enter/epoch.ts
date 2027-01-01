@@ -7,13 +7,18 @@ import { fromB64Url, toB64Url } from "../passkey/labels";
 // An account's EPOCH in this browser: a number, raised when the account is
 // signed out of the browser everywhere or when keys of its vault are
 // destroyed. A grant carries the epoch it was made at; a frame drops a
-// grant that is behind (gofractally/psibase#2334, section 4).
+// grant whose epoch is not the account's present one
+// (gofractally/psibase#2334, section 4).
 //
 // WHERE THE ACCOUNT HAS NO EPOCH (none was written in this browser yet, or its cookie is there no longer), THE WRITER
 // THAT COMES NEXT BEGINS IT AT THIS DEVICE'S CLOCK (`fromTheClock`; gofractally/psibase#3454): its seconds since
 // `FIRST_DAY_S`. An epoch made anew is above every epoch the account had here before, for as long as the clock was
 // not set back under them and raises did not outrun its seconds. Nothing is converted: an epoch that is there goes on
 // from the number it has.
+//
+// WHAT WAS KEPT AT AN EPOCH STANDS ONLY WHILE THE EPOCH IS THAT VERY NUMBER (../keystore.ts `keptStands`; kept.ts
+// `usable`): so where an epoch made anew is under an epoch the account had here before, or the same cookie reads a
+// lower number than it did, what was kept at the higher one does not stand either.
 //
 // EVEN OR ODD SAYS WHICH WRITER LEFT IT. An epoch made where there was none is EVEN (`presentEpoch`), and a raise
 // leaves an ODD one (`raiseEpoch`: one more than an even epoch, two more than an odd one). What began where the

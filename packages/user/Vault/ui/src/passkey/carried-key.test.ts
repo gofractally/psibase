@@ -547,10 +547,15 @@ describe("what the frame does not keep (`pk/key-finish` answers that it kept not
         expect(kept(unread.frame)).toEqual([]);
     });
 
-    it("THE ACCOUNT'S EPOCH WAS BEGUN ANEW SINCE THE KEY WAS SEALED, ITS COOKIE HAVING GONE (../enter/epoch.ts; gofractally/psibase#3454), whatever epoch the key was kept and sealed at: the epoch begun is the clock's and above it, by an asking of the present epoch and by a raise, and the frame keeps nothing of what was sealed. With the cookie as it was, the frame keeps the key at the epoch it was sealed at", async () => {
+    it("THE ACCOUNT'S EPOCH WAS BEGUN ANEW SINCE THE KEY WAS SEALED, ITS COOKIE HAVING GONE (../enter/epoch.ts; gofractally/psibase#3454), whatever epoch the key was kept and sealed at, UNDER THE ONE THAT IS BEGUN OR ABOVE IT: the epoch begun is the clock's, by an asking of the present epoch and by a raise, and the frame keeps nothing of what was sealed (a carried key is kept only at the very epoch it was sealed at: ../keystore.ts `keptStands`). With the cookie as it was, the frame keeps the key at the epoch it was sealed at", async () => {
         const COOKIE = "__Host-VE-alice";
         const clock = (ms: number) => vi.spyOn(Date, "now").mockReturnValue(ms);
-        /** The epoch alice has as her key is kept and sealed, each with how it came to be (`by`: a document of the host): a small number, written by hand; or one begun at the clock a minute before and raised three times. */
+        /**
+         * The epoch alice has as her key is kept and sealed, each with how it came to be (`by`: a document of the
+         * host). UNDER THE ONE THE CLOCK BEGINS ANEW: a small number, written by hand; one begun at the clock a minute
+         * before and raised three times. ABOVE IT: one begun while the clock was a minute ahead (it was set back
+         * since); one begun at this very second and raised three times (the raises outran the clock's seconds).
+         */
         const BEFORE: [name: string, epoch: number, come: (by: Place) => void][] = [
             ...[1, 2, 7].map((small): [string, number, () => void] => [`${small}, a small number`, small, () => jar.rewrite(COOKIE, String(small))]),
             [
@@ -558,6 +563,22 @@ describe("what the frame does not keep (`pk/key-finish` answers that it kept not
                 FIRST_EPOCH - 55,
                 (by) => {
                     clock(CLOCK_MS - 60_000);
+                    by.epoch.presentEpoch("alice");
+                    for (let raise = 0; raise < 3; ++raise) by.epoch.raiseEpoch("alice");
+                },
+            ],
+            [
+                "one begun while the clock was a minute ahead",
+                FIRST_EPOCH + 60,
+                (by) => {
+                    clock(CLOCK_MS + 60_000);
+                    by.epoch.presentEpoch("alice");
+                },
+            ],
+            [
+                "one begun at this very second and raised three times",
+                FIRST_EPOCH + 5,
+                (by) => {
                     by.epoch.presentEpoch("alice");
                     for (let raise = 0; raise < 3; ++raise) by.epoch.raiseEpoch("alice");
                 },

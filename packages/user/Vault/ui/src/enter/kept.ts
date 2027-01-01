@@ -6,9 +6,10 @@
 //
 // A grant is checked every time it is used and dropped when it no longer
 // stands (by age only where it carries the vault secret, below):
-// - the account's epoch moved past it (the account was signed out of this
-//   browser everywhere, its vault was locked by its holder, or keys were
-//   destroyed): `usable`;
+// - the account's epoch is not the one it was made at (the account was
+//   signed out of this browser everywhere, its vault was locked by its
+//   holder, or keys were destroyed; or the epoch's cookie went and the
+//   epoch was begun anew, epoch.ts): `usable`;
 // - a newer one is placed for the same account: it takes the older one's
 //   place (`keepGrant`);
 // - the chain names another signing key: a signature is then asked for by
@@ -95,9 +96,12 @@ export const keepGrant = async (grant: Grant): Promise<void> => {
 const usable = async (kept: KeptGrant | undefined, epochs: Epochs): Promise<KeptGrant | undefined> => {
     if (!kept) return undefined;
     const now = epochs[kept.account];
-    if (now === undefined || kept.epoch < now) {
-        // Behind: the account was signed out everywhere or keys were
-        // destroyed since. (An epoch that cannot be read counts as that.)
+    if (kept.epoch !== now) {
+        // Not the account's present epoch: the account was signed out
+        // everywhere or keys were destroyed since, or the epoch's cookie
+        // went and the epoch was begun anew (epoch.ts). (An epoch that
+        // cannot be read counts as that.) The one question of a kept key
+        // (keystore.ts `keptStands`).
         await store.deleteRecord(kept.id);
         return undefined;
     }
