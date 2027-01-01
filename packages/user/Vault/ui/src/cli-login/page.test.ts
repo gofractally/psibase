@@ -23,12 +23,14 @@
 // another page, for a page that opened it, from a link that is no terminal's of this version, and in a browser that
 // offers no passkeys. ON ITS FIRST SCREEN it takes no name that no account can have and no code but the terminal's for
 // the account, before anything is read and before the device is asked. AN APPROVAL THAT IS NOT GIVEN hands nothing
-// over: the device's prompt is left or fails, or the screen that asks for the secret key is left by its Back; and a
-// second press while one approval is under way sets nothing off. NOR ONE THAT THE OPENING OF THE VAULT ENDS: the node
-// does not say which network it is; the account's epoch was raised from elsewhere while the device asked (a sign-out
-// made where the vault's own storage is not reached); this browser keeps no cookie of the vault's. AFTER A HAND-OVER
-// the text to paste is shown for the approved account's name and for no other; five minutes on the approval is
-// forgotten, and what sent it and showed it does nothing more; and a clipboard that takes no text is said.
+// over: the device's prompt is left or fails, the screen that asks for a passkey's password is left by its Cancel
+// (which the page tells from a prompt that was left: there a passkey was used, and no password given), or the screen
+// that asks for the secret key is left by its Back; and a second press while one approval is under way sets nothing
+// off. NOR ONE THAT THE OPENING OF THE VAULT ENDS: the node does not say which network it is; the account's epoch was
+// raised from elsewhere while the device asked (a sign-out made where the vault's own storage is not reached); this
+// browser keeps no cookie of the vault's. AFTER A HAND-OVER the text to paste is shown for the approved account's name
+// and for no other; five minutes on the approval is forgotten, and what sent it and showed it does nothing more; and
+// a clipboard that takes no text is said.
 //
 // WHAT "THIS BROWSER KEEPS" IS, IN THIS FILE: the rows of the vault's object store (the vaults, the signing keys and
 // the notes beside them: ../store.ts), what the window's own storage holds, and the cookies of the vault's host that
@@ -627,10 +629,18 @@ describe("WHAT IS TYPED ON THE FIRST SCREEN IS NOT AN ACCOUNT'S NAME AND THE TER
 });
 
 describe("THE APPROVAL IS NOT GIVEN, though what would be given makes both keys the chain names: the first screen again, with what the page says of it where it says anything, no link, and nothing was done, as above", () => {
+    /** What a browser ends the device's prompt with where it is left with no passkey chosen: a request that was not allowed. */
+    const LEFT = new DOMException("The operation either timed out or was not allowed.", "NotAllowedError");
+    /** The screen that asks for the passkey's password is up, and its Cancel is pressed. */
+    const leavesPassword = async () => {
+        await vi.waitFor(() => expect(screen()).toBe("password"), WAIT);
+        byId("pw-cancel").fire("click");
+    };
+
     it("THE DEVICE'S PROMPT IS LEFT WITH NO PASSKEY CHOSEN (the browser ends it as a request that was not allowed): no passkey was used, so nothing was handed over", { timeout: 60_000 }, async () => {
         await vaultOfPasskey();
         chain = keysOf(rootOfPasskey(PASSKEY.answers));
-        ends = new DOMException("The operation either timed out or was not allowed.", "NotAllowedError");
+        ends = LEFT;
         const { before, rest } = await approve();
         expect(atRest(rest)).toEqual({ ...stopped("No passkey was used, so nothing was handed over.", before, []), asked: 1 });
     });
@@ -641,6 +651,40 @@ describe("THE APPROVAL IS NOT GIVEN, though what would be given makes both keys 
         ends = new DOMException("", "UnknownError");
         const { before, rest } = await approve();
         expect(atRest(rest)).toEqual({ ...stopped("Something went wrong. Nothing was handed over.", before, []), asked: 1 });
+    });
+
+    it("THE PASSKEY GIVES NO SECRET, AND THE SCREEN THAT ASKS FOR ITS PASSWORD IS LEFT BY ITS CANCEL: no password was given for that passkey, so nothing was handed over; the device was asked once, and the window's own storage has no note of this passkey", { timeout: 60_000 }, async () => {
+        await vaultOf(rootOfKey(HERS), new Uint8Array(16).fill(PASSKEY.id));
+        chain = keysOf(rootOfKey(HERS));
+        answers = false;
+        const { before, rest } = await approve("button", leavesPassword);
+        expect(atRest(rest)).toEqual({ ...stopped("No password was given for that passkey, so nothing was handed over.", before, []), asked: 1 });
+    });
+
+    it("IN ONE PAGE'S LIFE, THREE APPROVALS THAT ARE NOT GIVEN: the device's prompt is left, then the passkey gives no secret and its password's screen is left by its Cancel, then the device's prompt is left again: each time the page says which was left, and of the prompt left last it says nothing of a password", { timeout: 60_000 }, async () => {
+        await vaultOf(rootOfKey(HERS), new Uint8Array(16).fill(PASSKEY.id));
+        chain = keysOf(rootOfKey(HERS));
+        const before = await opened();
+        /** The first screen is pressed, `then` is done on the screen that follows, and the page is on its first screen again: what it says there. */
+        const pressed = async (then?: () => Promise<void>) => {
+            presses();
+            await then?.();
+            await vi.waitFor(() => expect(screen() === "start" && up("notice"), `the page is on "${screen()}"`).toBe(true), WAIT);
+            return text("notice");
+        };
+        const said: string[] = [];
+        ends = LEFT;
+        said.push(await pressed());
+        ends = undefined;
+        answers = false;
+        said.push(await pressed(leavesPassword));
+        ends = LEFT;
+        said.push(await pressed());
+        expect({ said, ...atRest(seen()) }).toEqual({
+            said: ["No passkey was used, so nothing was handed over.", "No password was given for that passkey, so nothing was handed over.", "No passkey was used, so nothing was handed over."],
+            ...stopped("No passkey was used, so nothing was handed over.", before, []),
+            asked: 3,
+        });
     });
 
     it("THE SCREEN THAT ASKS FOR HER SECRET KEY IS LEFT BY ITS BACK: the first screen again, and nothing is said on it; the device was asked nothing", { timeout: 60_000 }, async () => {
