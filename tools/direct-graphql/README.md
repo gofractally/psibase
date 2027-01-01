@@ -245,10 +245,11 @@ already, one of pages (`packages/shared-ui/lib/plugins/authorized-graphql-plugin
 plugins (the old sender's own endpoint, `packages/user/Host/plugin/http/src/lib.rs`), so the ceiling
 became 43, 48 and 5: 96 in all. They were lowered when five old plugins stopped handing GraphQL text
 on for their callers (those of Accounts, Registry, SetCode, Sites and Transact, a place each): 43,
-43 and 5, 91 in all. They were lowered again when Home's page stopped asking the accounts service
-itself whom an account's signing is done by (two calls of `asked` in
-`packages/user/Home/ui/src/roles-hooks.ts`; the accounts client plugin reads it): 41, 43 and 5 now,
-89 in all, in 48 files.
+43 and 5, 91 in all, in 48 files. They were lowered again when AuthDyn's old plugin left whole (a
+place, and its file): 43, 42 and 5, 90 in all, in 47 files; and again when Home's page stopped
+asking the accounts service itself whom an account's signing is done by (two calls of `asked` in
+`packages/user/Home/ui/src/roles-hooks.ts`; the accounts client plugin reads it): 41, 42 and 5 now,
+88 in all, in 47 files.
 
 **`--base FILE`**, an older list. A line that is not in the base, or is higher than in the base,
 fails. To hold a change to the list it started from:
