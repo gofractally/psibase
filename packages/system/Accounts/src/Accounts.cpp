@@ -89,13 +89,23 @@
 //   `checkAuthSys` and `ownerAuth` refuse it (a held account first), and
 //   `recoveryOf` answers `frozen` from the bit. `unfreeze` clears bit 0
 //   and no other bit. No action clears bit 2. `codeChanged` refuses an
-//   account whose row has bit 2, after its return for an account that
-//   has no row: `setcode` then undoes the change of code, so a consent
-//   to code given ahead of the freeze in its transaction gives no code
-//   after it. A release refuses a mark that is after its block's time.
+//   account whose row has bit 2: `setcode` then undoes the change of
+//   code, so a consent to code given ahead of the freeze in its
+//   transaction gives no code after it. A release refuses a mark that is
+//   after its block's time.
+// - the freeze reaches the account's sub-accounts: one function answers
+//   whether an account is frozen by its owner, by bit 2 of its own row
+//   or, for a sub-account, of its primary account's row. `decider`,
+//   `checkAuthSys`, `ownerAuth`, `recoveryOf` and `codeChanged` read it.
+//   `codeChanged` refuses ahead of its return for an account that has no
+//   row: code is set for a sub-account that was never made. `ownerFreeze`
+//   is refused while one of the account's sub-accounts, `+1` to `+255`,
+//   runs code, row or no row: one pass over the native code table, whose
+//   keys are in the order of the account's number. The hold (bit 0) does
+//   not reach a sub-account.
 //   doc/consensus/vectors/owner-change.json is the least this form is held
-//   to for the two items above: its cases, step by step, with the owner's
-//   row as bytes.
+//   to for the three items above: its cases, step by step, with the
+//   owner's row as bytes.
 #include <services/system/Accounts.hpp>
 #include <services/system/AccountIndex.hpp>
 

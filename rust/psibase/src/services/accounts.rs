@@ -95,6 +95,15 @@ pub const ACTS_AS_PRIMARY: u8 = 2;
 /// stays open, as under [`HELD`]. No action clears the bit: not the
 /// owner's, not the auth service's, and not `unfreeze`, which releases
 /// the hold of administration and nothing else.
+///
+/// THE FREEZE REACHES THE ACCOUNT'S SUB-ACCOUNTS, every one, made before
+/// the freeze or after it. The bit is in the primary account's row
+/// alone, and each of `<account>+1` to `+255` is judged by it: nothing
+/// is sent as one (`decider` answers `accounts` for it, which says no),
+/// the code of one is not changed (`codeChanged`), and an account is not
+/// frozen while one of them runs code (`ownerFreeze`). The hold of
+/// administration ([`HELD`]) does not reach them: a sub-account of a
+/// held account is as it was.
 pub const OWNER_FROZEN: u8 = 4;
 
 /// Who owns an account. One kind so far: a key. A later kind is one more
@@ -271,8 +280,10 @@ pub struct Recovery {
     pub noticeDelay: u32,
     /// The same for an account under its owner's freeze.
     pub frozenNoticeDelay: u32,
-    /// The account's owner froze it (`ownerFreeze`). Read from the
-    /// account's state ([`OWNER_FROZEN`]) when `recoveryOf` answers.
+    /// The account's owner froze it (`ownerFreeze`), or, for a
+    /// sub-account, the owner of its primary account froze that one.
+    /// Read from the primary account's state ([`OWNER_FROZEN`]) when
+    /// `recoveryOf` answers.
     pub frozen: bool,
 }
 
@@ -500,8 +511,9 @@ mod service {
     }
 
     /// The terms `account` is changed and recovered under, and whether
-    /// its owner froze it. Answered for any name: one that is no account
-    /// has the terms of an account that has set none.
+    /// its owner froze it; a sub-account is frozen while its primary
+    /// account is. Answered for any name: one that is no account has the
+    /// terms of an account that has set none.
     #[action]
     fn recoveryOf(account: AccountNumber) -> Recovery {
         unimplemented!()
@@ -524,9 +536,22 @@ mod service {
     /// caller names, and would go on acting as the frozen account by
     /// calling that code. The owner removes the code through the entry
     /// ahead of the freeze, in one transaction (`setcode::setCode` with
-    /// no code). In this order: it refuses a send that is not the
-    /// owner's entry; then an account that runs code; then an account
-    /// that has no owner.
+    /// no code).
+    ///
+    /// AND WHILE ONE OF ITS SUB-ACCOUNTS RUNS CODE, one that was never
+    /// made too (code is set for a sub-account that has no row): the
+    /// refusal names the first of them, in the order of their numbers.
+    /// A sub-account's code is removed by the sub-account's own send,
+    /// and the owner makes that send through the entry: `asOwner` of
+    /// `transact::runAs` of `setcode::setCode` with no code, sent as the
+    /// sub-account (a primary account runs an action as its sub-account
+    /// with nobody asked). `runAs` is refused for a sub-account that has
+    /// no row, so the owner makes that one first (`newAccount`, through
+    /// the entry). All of it ahead of the freeze, in one transaction.
+    ///
+    /// In this order: it refuses a send that is not the owner's entry;
+    /// then an account that runs code; then an account one of whose
+    /// sub-accounts runs code; then an account that has no owner.
     ///
     /// Sets [`OWNER_FROZEN`](super::OWNER_FROZEN) in the account's row,
     /// ends each request of the account (`requestEnded` with
@@ -545,9 +570,14 @@ mod service {
     /// Sign-ins made before go on reading: the freeze leaves
     /// the account's auth service and `authSequence` as they were (the
     /// removal of code ahead of it moves that number, as every change of
-    /// an account's code does). The row of each sub-account is left too:
-    /// one that had the leave to act as the account is refused as every
-    /// other send as it is.
+    /// an account's code does).
+    ///
+    /// THE FREEZE REACHES THE ACCOUNT'S SUB-ACCOUNTS
+    /// ([`OWNER_FROZEN`](super::OWNER_FROZEN)). The row of each is left
+    /// as it is, and from here on nothing is sent as one and nobody gives
+    /// one code: every sub-account, one made after the freeze too. One
+    /// that had the leave to act as the account is refused as every
+    /// other.
     ///
     /// UNTIL THE TRANSACTION THAT FREEZES IT ENDS, code the account ran
     /// earlier in that transaction still answers a call, though its code
@@ -624,7 +654,8 @@ mod service {
 
     /// Who decides what may be done as the account: its auth service,
     /// or `accounts` itself while the account is held (`HELD`) or frozen
-    /// by its owner (`OWNER_FROZEN`). Every service that asks another
+    /// by its owner (`OWNER_FROZEN`), and, for a sub-account, while its
+    /// primary account is frozen by its owner. Every service that asks another
     /// account's auth service for a decision
     /// (`checkAuthSys`, `isAuthSys`, `isRejectSys`, `getDlgsSys`) asks
     /// the service this names.
@@ -700,7 +731,8 @@ mod service {
     }
 
     /// The auth interface, as `accounts` answers it for an account that
-    /// is held or frozen by its owner (see `decider`): no. Asked by
+    /// is held or frozen by its owner, and for a sub-account of a frozen
+    /// account (see `decider`): no. Asked by
     /// `transact`, which refuses the action on a no, it aborts with the
     /// reason in words; any other asker is answered `false`.
     #[action]
@@ -966,19 +998,23 @@ mod service {
     /// names it as its auth service is
     /// touched. An account that has no row (a service of a chain's
     /// first block, before `init`) has no number to move, and nothing is
-    /// done.
+    /// written.
     ///
     /// REFUSED FOR AN ACCOUNT ITS OWNER FROZE
-    /// ([`OWNER_FROZEN`](super::OWNER_FROZEN)): `setcode` then undoes the
+    /// ([`OWNER_FROZEN`](super::OWNER_FROZEN)) AND FOR EACH OF ITS
+    /// SUB-ACCOUNTS, one that has no row too: `setcode` then undoes the
     /// change of code whole, whoever sent it and by whichever of its
-    /// actions. So a frozen account is given no code: not by a send as
-    /// the account, which is refused before, and not by another account
-    /// that uses up a consent (`setcode::authCode`) the account gave
-    /// earlier in the transaction that freezes it.
+    /// actions. So a frozen account and its sub-accounts are given no
+    /// code: not by a send as the account, which is refused before, and
+    /// not by another account that uses up a consent
+    /// (`setcode::authCode`, which a primary account gives for its
+    /// sub-account too) given earlier in the transaction that freezes
+    /// the account.
     ///
     /// Aborts: `only setcode may report code changes`; `<account> is
-    /// frozen by its owner: the code it runs is not changed`; `auth
-    /// sequence exhausted`.
+    /// frozen by its owner: the code it runs is not changed`; `<account>
+    /// is a sub-account of <primary>, which is frozen by its owner: the
+    /// code it runs is not changed`; `auth sequence exhausted`.
     #[action]
     fn codeChanged(account: AccountNumber) {
         unimplemented!()

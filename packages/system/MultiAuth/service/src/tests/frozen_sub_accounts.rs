@@ -1,0 +1,784 @@
+use super::frozen_address::request;
+use super::owner::{as_owner, module_of};
+use super::owner_change::{alice_and_her_owner, each_once, told, Told};
+use super::owner_freeze::{
+    by_its_code, decider_of, freeze, frozen, given_code, hold, is_frozen, row_of, NOT_THE_ACCOUNT,
+};
+use super::*;
+use psibase::services::accounts::NewAccountMode;
+use psibase::services::{r_ipfs, setcode, staged_tx};
+
+const ALICES: AccountNumber = account!("alice+1");
+const ALICES_UNMADE: AccountNumber = account!("alice+7");
+const CAROLS: AccountNumber = account!("carol+1");
+const CAROLS_UNMADE: AccountNumber = account!("carol+7");
+
+fn stopped(sub: AccountNumber, so: &str) -> String {
+    let primary = sub.base();
+    format!("{sub} is a sub-account of {primary}, which is frozen by its owner: {so}")
+}
+
+fn sends_nothing(sub: AccountNumber) -> String {
+    stopped(sub, "nothing can be done as it")
+}
+
+fn takes_no_code(sub: AccountNumber) -> String {
+    stopped(sub, "the code it runs is not changed")
+}
+
+fn a_sub_account_runs_code(sub: AccountNumber) -> String {
+    let primary = sub.base();
+    format!("{sub}, a sub-account of {primary}, runs code: remove it first")
+}
+
+fn makes(sub: AccountNumber, by: AccountNumber) -> Action {
+    accounts::Wrapper::pack_from(by).newAccount(sub, auth_any::SERVICE, NewAccountMode::RequireNew)
+}
+
+fn exists(chain: &Chain, account: AccountNumber) -> bool {
+    accounts::Wrapper::push_from(chain, ASKER)
+        .exists(account)
+        .get()
+        .unwrap()
+}
+
+fn goes_under_its_own_key(chain: &Chain, sub: AccountNumber, key: &SigningKey) {
+    let spec = || auth_sig::KeySpec::of(public(key).into());
+    ok(push(
+        chain,
+        vec![
+            auth_sig::Wrapper::pack_from(sub).setKeys(spec(), spec()),
+            accounts::Wrapper::pack_from(sub).setAuthServ(auth_sig::SERVICE),
+        ],
+        &[],
+    ));
+}
+
+fn alice_and_carol_each_with_a_sub_account(
+    chain: &Chain,
+) -> ([SigningKey; 4], SigningKey, [SigningKey; 2]) {
+    let (keys, owner) = alice_and_her_owner(chain);
+    let of_the_subs = [key(5), key(6)];
+    for (sub, primarys, its_own) in [
+        (ALICES, &keys[0], &of_the_subs[0]),
+        (CAROLS, &keys[2], &of_the_subs[1]),
+    ] {
+        ok(push(chain, vec![makes(sub, sub.base())], &[primarys]));
+        goes_under_its_own_key(chain, sub, its_own);
+    }
+    (keys, owner, of_the_subs)
+}
+
+struct Code {
+    size: u32,
+    bytes: Vec<u8>,
+    hash: Checksum256,
+}
+
+fn the_test_services_code(chain: &Chain) -> Code {
+    let module = module_of(chain, DEFINER);
+    let bytes = psibase::compress_code_quick(&module);
+    Code {
+        size: module.len() as u32,
+        hash: psibase::sha256(&bytes),
+        bytes,
+    }
+}
+
+fn consents(by: AccountNumber, to_code_of: AccountNumber, code: &Code) -> Action {
+    setcode::Wrapper::pack_from(by).authCode(to_code_of, code.hash.clone(), 0, 0)
+}
+
+fn sets(by: AccountNumber, code_of: AccountNumber, code: &Code) -> Action {
+    setcode::Wrapper::pack_from(by).setCode(code_of, 0, 0, code.size, code.bytes.clone().into())
+}
+
+fn by_its_primary(action: Action) -> Action {
+    transact::Wrapper::pack_from(action.sender.base()).runAs(action, vec![])
+}
+
+fn removes_the_code_of(sub: AccountNumber) -> Action {
+    as_owner(by_its_primary(psibase::remove_code_action(sub)))
+}
+
+fn asks_the_file_store(app: AccountNumber, as_who: AccountNumber) -> Action {
+    r_ipfs::Wrapper::pack_from(as_who).serveAppFile(
+        app,
+        DAVE,
+        "picture.png".to_string(),
+        request(app, "GET", "/picture.png"),
+    )
+}
+
+fn not_the_app(who: AccountNumber, app: AccountNumber) -> String {
+    format!("{who} is not the app {app} nor its server")
+}
+
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn nothing_is_sent_as_a_sub_account_of_a_frozen_account(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let ([a, _, c, _], owner, [alices, carols]) = alice_and_carol_each_with_a_sub_account(&chain);
+    for (sub, its_own, primarys, id) in [(ALICES, &alices, &a, 1101), (CAROLS, &carols, &c, 1103)] {
+        ok(push(&chain, vec![mint(sub, id)], &[its_own]));
+        ok(push(
+            &chain,
+            vec![by_its_primary(mint(sub, id + 1))],
+            &[primarys],
+        ));
+        assert_eq!(decider_of(&chain, sub), auth_sig::SERVICE, "{sub}");
+        assert!(!is_frozen(&chain, sub), "{sub}");
+    }
+    let before = row_of(&chain, ALICES);
+    told(&chain);
+
+    ok(push(&chain, vec![as_owner(freeze(ALICE))], &[&owner]));
+    assert_eq!(told(&chain), each_once(&[Told::Froze(ALICE)]));
+    assert_eq!(row_of(&chain, ALICES), before);
+    assert_eq!(decider_of(&chain, ALICES), accounts::SERVICE);
+    assert!(is_frozen(&chain, ALICES));
+    let no = sends_nothing(ALICES);
+    refused(push(&chain, vec![mint(ALICES, 1105)], &[&alices]), &no);
+    refused(
+        push(&chain, vec![mint(ALICES, 1105)], &[&alices, &owner]),
+        &no,
+    );
+    refused(
+        push(&chain, vec![as_owner(mint(ALICES, 1105))], &[&owner]),
+        &no,
+    );
+    refused(
+        push(&chain, vec![by_its_primary(mint(ALICES, 1105))], &[&a]),
+        &frozen(ALICE),
+    );
+    assert_eq!(issuer_of(&chain, 1105), None);
+
+    ok(push(&chain, vec![mint(CAROLS, 1106)], &[&carols]));
+    ok(push(
+        &chain,
+        vec![by_its_primary(mint(CAROLS, 1107))],
+        &[&c],
+    ));
+    assert_eq!(decider_of(&chain, CAROLS), auth_sig::SERVICE);
+    assert!(!is_frozen(&chain, CAROLS));
+    Ok(())
+}
+
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn what_is_set_up_in_the_freezes_own_transaction_sends_nothing_after_it(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (_, owner, [alices, carols]) = alice_and_carol_each_with_a_sub_account(&chain);
+    let made_ahead = account!("alice+2");
+    let ahead_of_the_freeze = || {
+        vec![
+            mint(ALICES, 1111),
+            as_owner(makes(made_ahead, ALICE)),
+            mint(made_ahead, 1112),
+            as_owner(freeze(ALICE)),
+        ]
+    };
+    let and_then = |last: Action| {
+        let mut actions = ahead_of_the_freeze();
+        actions.push(last);
+        actions
+    };
+
+    for sub in [ALICES, made_ahead] {
+        refused(
+            push(&chain, and_then(mint(sub, 1113)), &[&alices, &owner]),
+            &sends_nothing(sub),
+        );
+        assert!(!is_frozen(&chain, ALICE), "{sub}");
+        assert!(!exists(&chain, made_ahead), "{sub}");
+        assert_eq!(issuer_of(&chain, 1111), None, "{sub}");
+    }
+
+    ok(push(
+        &chain,
+        and_then(mint(CAROLS, 1113)),
+        &[&alices, &owner, &carols],
+    ));
+    assert!(is_frozen(&chain, ALICE));
+    assert_eq!(issuer_of(&chain, 1111), Some(ALICES));
+    assert_eq!(issuer_of(&chain, 1112), Some(made_ahead));
+    assert_eq!(issuer_of(&chain, 1113), Some(CAROLS));
+    refused(
+        push(&chain, vec![mint(ALICES, 1114)], &[&alices]),
+        &sends_nothing(ALICES),
+    );
+    refused(
+        push(&chain, vec![mint(made_ahead, 1114)], &[]),
+        &sends_nothing(made_ahead),
+    );
+    assert_eq!(issuer_of(&chain, 1114), None);
+    Ok(())
+}
+
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn a_sub_account_of_a_frozen_account_decides_for_nobody_and_nobody_for_it(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let ([a, b, c, d], owner, [alices, carols]) = alice_and_carol_each_with_a_sub_account(&chain);
+    open_account(&chain, ERIN);
+    let under = |account: AccountNumber, decider: AccountNumber| {
+        vec![
+            auth_delegate::Wrapper::pack_from(account).setOwner(decider),
+            accounts::Wrapper::pack_from(account).setAuthServ(auth_delegate::SERVICE),
+        ]
+    };
+    let [alices_under_erin, carols_under_erin] = [account!("alice+2"), account!("carol+2")];
+    for (sub, primarys) in [(alices_under_erin, &a), (carols_under_erin, &c)] {
+        ok(push(&chain, vec![makes(sub, sub.base())], &[primarys]));
+        ok(push(&chain, under(sub, ERIN), &[]));
+    }
+    ok(push(&chain, under(DAVE, ALICES), &[&d]));
+    ok(push(&chain, under(BOB, CAROLS), &[&b]));
+    let erin_runs = |sub: AccountNumber, id: u32| {
+        transact::Wrapper::pack_from(ERIN).runAs(mint(sub, id), vec![])
+    };
+    ok(push(&chain, vec![mint(DAVE, 1121)], &[&alices]));
+    ok(push(&chain, vec![mint(alices_under_erin, 1122)], &[]));
+    ok(push(&chain, vec![erin_runs(alices_under_erin, 1123)], &[]));
+    assert_eq!(issuer_of(&chain, 1123), Some(alices_under_erin));
+
+    ok(push(&chain, vec![as_owner(freeze(ALICE))], &[&owner]));
+    refused(
+        push(&chain, vec![mint(DAVE, 1124)], &[&alices]),
+        &no_authority(DAVE),
+    );
+    assert!(!is_frozen(&chain, DAVE));
+    refused(
+        push(&chain, vec![mint(alices_under_erin, 1124)], &[]),
+        &sends_nothing(alices_under_erin),
+    );
+    refused(
+        push(&chain, vec![erin_runs(alices_under_erin, 1124)], &[]),
+        NOT_BY_A_WALK,
+    );
+    assert_eq!(issuer_of(&chain, 1124), None);
+
+    ok(push(&chain, vec![mint(BOB, 1125)], &[&carols]));
+    ok(push(&chain, vec![mint(carols_under_erin, 1126)], &[]));
+    ok(push(&chain, vec![erin_runs(carols_under_erin, 1127)], &[]));
+    assert_eq!(issuer_of(&chain, 1127), Some(carols_under_erin));
+    Ok(())
+}
+
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn the_key_of_a_member_that_is_a_sub_account_of_a_frozen_account_is_no_approval(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let ([_, b, ..], owner, [alices, carols]) = alice_and_carol_each_with_a_sub_account(&chain);
+    role(&chain, BOARD, &[ALICES, CAROLS, BOB], 2);
+    ok(push(&chain, vec![mint(BOARD, 1191)], &[&alices, &b]));
+    ok(push(&chain, vec![mint(BOARD, 1192)], &[&carols, &b]));
+
+    ok(push(&chain, vec![as_owner(freeze(ALICE))], &[&owner]));
+    refused(
+        push(&chain, vec![mint(BOARD, 1193)], &[&alices, &b]),
+        &no_authority(BOARD),
+    );
+    assert_eq!(issuer_of(&chain, 1193), None);
+    ok(push(&chain, vec![mint(BOARD, 1193)], &[&carols, &b]));
+    Ok(())
+}
+
+#[psibase::test_case(packages(
+    "MultiAuth",
+    "TestDefiner",
+    "AuthSig",
+    "AuthDelegate",
+    "Nft",
+    "StagedTx"
+))]
+fn a_staged_transaction_of_a_sub_account_is_not_run_once_its_primary_is_frozen(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (_, owner, [alices, carols]) = alice_and_carol_each_with_a_sub_account(&chain);
+    let staged_and_accepted = |sub: AccountNumber, its_own: &SigningKey, mints: u32| {
+        chain.start_block();
+        let id = staged_tx::Wrapper::push_from(&chain, ASKER)
+            .propose(vec![mint(sub, mints)], false)
+            .get()
+            .unwrap();
+        let txid = staged_tx::Wrapper::push(&chain)
+            .get_staged_tx(id)
+            .get()
+            .unwrap()
+            .txid;
+        ok(push(
+            &chain,
+            vec![staged_tx::Wrapper::pack_from(sub).accept(id, txid.clone())],
+            &[its_own],
+        ));
+        (id, txid)
+    };
+    let of_alices = staged_and_accepted(ALICES, &alices, 1131);
+    let of_carols = staged_and_accepted(CAROLS, &carols, 1132);
+    let execute = |(id, txid): &(u32, Checksum256)| {
+        chain.start_block();
+        staged_tx::Wrapper::push_from(&chain, ASKER).execute(*id, txid.clone())
+    };
+
+    ok(push(&chain, vec![as_owner(freeze(ALICE))], &[&owner]));
+    execute(&of_alices).match_error(&format!("Authorization for {ALICES} failed"))?;
+    assert_eq!(issuer_of(&chain, 1131), None);
+
+    execute(&of_carols).get()?;
+    assert_eq!(issuer_of(&chain, 1132), Some(CAROLS));
+    Ok(())
+}
+
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn the_file_store_is_not_asked_as_a_sub_account_of_a_frozen_app(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let ([_, b, ..], owner, [alices, carols]) = alice_and_carol_each_with_a_sub_account(&chain);
+    for (app, sub, its_own) in [(ALICE, ALICES, &alices), (CAROL, CAROLS, &carols)] {
+        ok(push(
+            &chain,
+            vec![asks_the_file_store(app, sub)],
+            &[its_own],
+        ));
+        refused(
+            push(&chain, vec![asks_the_file_store(app, BOB)], &[&b]),
+            &not_the_app(BOB, app),
+        );
+    }
+
+    ok(push(&chain, vec![as_owner(freeze(ALICE))], &[&owner]));
+    refused(
+        push(&chain, vec![asks_the_file_store(ALICE, ALICES)], &[&alices]),
+        &sends_nothing(ALICES),
+    );
+    ok(push(
+        &chain,
+        vec![asks_the_file_store(CAROL, CAROLS)],
+        &[&carols],
+    ));
+    Ok(())
+}
+
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn the_file_store_is_not_asked_by_the_code_of_a_sub_account_of_a_frozen_app(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (_, owner, [alices, carols]) = alice_and_carol_each_with_a_sub_account(&chain);
+    for (sub, its_own) in [(ALICES, &alices), (CAROLS, &carols)] {
+        given_code(&chain, sub, its_own);
+        ok(push(
+            &chain,
+            vec![by_its_code(sub, asks_the_file_store(sub.base(), sub))],
+            &[],
+        ));
+    }
+    refused(
+        push(
+            &chain,
+            vec![by_its_code(CAROLS, asks_the_file_store(ALICE, CAROLS))],
+            &[],
+        ),
+        &not_the_app(CAROLS, ALICE),
+    );
+
+    refused(
+        push(&chain, vec![as_owner(freeze(ALICE))], &[&owner]),
+        &a_sub_account_runs_code(ALICES),
+    );
+    ok(push(
+        &chain,
+        vec![removes_the_code_of(ALICES), as_owner(freeze(ALICE))],
+        &[&owner],
+    ));
+    assert!(is_frozen(&chain, ALICE));
+    assert_eq!(chain.code_hash_of(ALICES), None);
+    let asked = push(
+        &chain,
+        vec![by_its_code(ALICES, asks_the_file_store(ALICE, ALICES))],
+        &[],
+    );
+    assert!(asked.error.is_some());
+    ok(push(
+        &chain,
+        vec![by_its_code(CAROLS, asks_the_file_store(CAROL, CAROLS))],
+        &[],
+    ));
+    Ok(())
+}
+
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn a_frozen_account_makes_no_sub_account(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let ([a, _, c, _], owner) = alice_and_her_owner(&chain);
+    let (alices, carols) = (account!("alice+2"), account!("carol+2"));
+    ok(push(&chain, vec![as_owner(freeze(ALICE))], &[&owner]));
+
+    let no = frozen(ALICE);
+    refused(push(&chain, vec![makes(alices, ALICE)], &[&a]), &no);
+    refused(
+        push(&chain, vec![as_owner(makes(alices, ALICE))], &[&owner]),
+        &no,
+    );
+    assert!(!exists(&chain, alices));
+
+    ok(push(&chain, vec![makes(carols, CAROL)], &[&c]));
+    assert!(exists(&chain, carols));
+    Ok(())
+}
+
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn a_sub_account_made_after_the_freeze_by_an_earlier_approval_is_frozen_from_the_start(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let ([a, b, c, d], owner) = alice_and_her_owner(&chain);
+    let (alices, carols) = (account!("alice+2"), account!("carol+2"));
+    let code = the_test_services_code(&chain);
+    let approved_and_then_made = |sub: AccountNumber, freezes: bool| {
+        let primary = sub.base();
+        let mut actions = vec![
+            accounts::Wrapper::pack_from(primary).preapproveAcc(sub),
+            consents(primary, sub, &code),
+        ];
+        if freezes {
+            actions.push(as_owner(freeze(ALICE)));
+        }
+        actions.push(makes(sub, BOB));
+        actions
+    };
+    let and_then = |mut actions: Vec<Action>, then: Vec<Action>| {
+        actions.extend(then);
+        actions
+    };
+
+    ok(push(
+        &chain,
+        and_then(
+            approved_and_then_made(carols, false),
+            vec![mint(carols, 1141), sets(DAVE, carols, &code)],
+        ),
+        &[&c, &b, &d],
+    ));
+    assert_eq!(issuer_of(&chain, 1141), Some(carols));
+    assert!(chain.code_hash_of(carols).is_some());
+
+    refused(
+        push(
+            &chain,
+            and_then(
+                approved_and_then_made(alices, true),
+                vec![mint(alices, 1142)],
+            ),
+            &[&a, &owner, &b],
+        ),
+        &sends_nothing(alices),
+    );
+    refused(
+        push(
+            &chain,
+            and_then(
+                approved_and_then_made(alices, true),
+                vec![sets(DAVE, alices, &code)],
+            ),
+            &[&a, &owner, &b, &d],
+        ),
+        &takes_no_code(alices),
+    );
+    assert!(!is_frozen(&chain, ALICE));
+    assert!(!exists(&chain, alices));
+
+    ok(push(
+        &chain,
+        approved_and_then_made(alices, true),
+        &[&a, &owner, &b],
+    ));
+    assert!(is_frozen(&chain, ALICE));
+    assert!(exists(&chain, alices));
+    assert_eq!(decider_of(&chain, alices), accounts::SERVICE);
+    refused(
+        push(&chain, vec![mint(alices, 1143)], &[]),
+        &sends_nothing(alices),
+    );
+    assert_eq!(chain.code_hash_of(alices), None);
+    assert_eq!(issuer_of(&chain, 1143), None);
+    Ok(())
+}
+
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn a_consent_given_ahead_of_the_freeze_gives_a_sub_account_no_code_after_it(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let ([_, b, c, _], owner, [alices, _]) = alice_and_carol_each_with_a_sub_account(&chain);
+    let code = the_test_services_code(&chain);
+    let stored = chain
+        .kv_get::<CodeRow, _>(CodeRow::DB, &code_key(DEFINER))
+        .unwrap()
+        .expect("the test service runs code");
+    let consent_and_code = |sub: AccountNumber, consenter: AccountNumber, of_stored_code: bool| {
+        if !of_stored_code {
+            return (consents(consenter, sub, &code), sets(BOB, sub, &code));
+        }
+        let (hash, version) = (stored.codeHash.clone(), stored.vmVersion);
+        (
+            setcode::Wrapper::pack_from(consenter).authCode(sub, hash.clone(), 0, version),
+            setcode::Wrapper::pack_from(BOB).setCodeByHash(sub, hash, 0, version),
+        )
+    };
+
+    let [carols_second, carols_third] = [account!("carol+2"), account!("carol+3")];
+    for sub in [carols_second, carols_third] {
+        ok(push(&chain, vec![makes(sub, CAROL)], &[&c]));
+    }
+    let with_no_freeze = [
+        (CAROLS, CAROL, false),
+        (carols_second, CAROL, true),
+        (carols_third, carols_third, false),
+        (CAROLS_UNMADE, CAROL, false),
+        (account!("carol+8"), CAROL, true),
+    ];
+    for (sub, consenter, of_stored_code) in with_no_freeze {
+        let (consent, code_by_bob) = consent_and_code(sub, consenter, of_stored_code);
+        ok(push(&chain, vec![consent, code_by_bob], &[&c, &b]));
+        assert!(chain.code_hash_of(sub).is_some(), "{sub}");
+    }
+    let rows_before = (row_of(&chain, ALICE), row_of(&chain, ALICES));
+    told(&chain);
+
+    let with_the_freeze_between = [
+        (ALICES, ALICE, false),
+        (ALICES, ALICE, true),
+        (ALICES, ALICES, false),
+        (ALICES_UNMADE, ALICE, false),
+        (ALICES_UNMADE, ALICE, true),
+    ];
+    for (sub, consenter, of_stored_code) in with_the_freeze_between {
+        let (consent, code_by_bob) = consent_and_code(sub, consenter, of_stored_code);
+        let consent = if consenter == ALICE {
+            as_owner(consent)
+        } else {
+            consent
+        };
+        refused(
+            push(
+                &chain,
+                vec![consent, as_owner(freeze(ALICE)), code_by_bob],
+                &[&owner, &alices, &b],
+            ),
+            &takes_no_code(sub),
+        );
+        assert!(!is_frozen(&chain, ALICE), "{sub}");
+        assert_eq!(chain.code_hash_of(sub), None, "{sub}");
+    }
+    assert_eq!((row_of(&chain, ALICE), row_of(&chain, ALICES)), rows_before);
+    assert!(!exists(&chain, ALICES_UNMADE));
+    assert_eq!(told(&chain), (vec![], vec![]));
+
+    ok(push(&chain, vec![as_owner(freeze(ALICE))], &[&owner]));
+    refused(
+        push(&chain, vec![sets(BOB, ALICES, &code)], &[&b]),
+        NOT_THE_ACCOUNT,
+    );
+    refused(
+        push(&chain, vec![sets(ALICES, ALICES, &code)], &[&alices]),
+        &sends_nothing(ALICES),
+    );
+    assert_eq!(chain.code_hash_of(ALICES), None);
+    Ok(())
+}
+
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn the_accounts_service_itself_runs_an_action_as_a_sub_account_of_a_frozen_account(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (_, owner, [alices, _]) = alice_and_carol_each_with_a_sub_account(&chain);
+    let code = the_test_services_code(&chain);
+    ok(push(&chain, vec![as_owner(freeze(ALICE))], &[&owner]));
+    refused(
+        push(&chain, vec![mint(ALICES, 1181)], &[&alices]),
+        &sends_nothing(ALICES),
+    );
+    let runs =
+        |action: Action| transact::Wrapper::pack_from(accounts::SERVICE).runAs(action, vec![]);
+
+    ok(push(&chain, vec![runs(mint(ALICES, 1181))], &[]));
+    assert_eq!(issuer_of(&chain, 1181), Some(ALICES));
+    assert!(is_frozen(&chain, ALICES));
+
+    refused(
+        push(&chain, vec![runs(sets(ALICES, ALICES, &code))], &[]),
+        &takes_no_code(ALICES),
+    );
+    assert_eq!(chain.code_hash_of(ALICES), None);
+    Ok(())
+}
+
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn an_account_is_not_frozen_while_a_sub_account_runs_code(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let ([a, _, c, _], owner, [alices, _]) = alice_and_carol_each_with_a_sub_account(&chain);
+    let code = the_test_services_code(&chain);
+    let before = row_of(&chain, ALICE);
+    told(&chain);
+    let the_freeze_is_refused_for = |sub: AccountNumber| {
+        refused(
+            push(&chain, vec![as_owner(freeze(ALICE))], &[&owner]),
+            &a_sub_account_runs_code(sub),
+        );
+        assert!(!is_frozen(&chain, ALICE), "{sub}");
+        assert_eq!(row_of(&chain, ALICE), before, "{sub}");
+    };
+
+    ok(push(
+        &chain,
+        vec![
+            consents(ALICE, ALICES_UNMADE, &code),
+            sets(CAROL, ALICES_UNMADE, &code),
+        ],
+        &[&a, &c],
+    ));
+    assert!(!exists(&chain, ALICES_UNMADE));
+    the_freeze_is_refused_for(ALICES_UNMADE);
+
+    given_code(&chain, ALICES, &alices);
+    the_freeze_is_refused_for(ALICES);
+    assert_eq!(told(&chain), (vec![], vec![]));
+    for (sub, id) in [(ALICES, 1151), (ALICES_UNMADE, 1152)] {
+        ok(push(&chain, vec![by_its_code(sub, mint(sub, id))], &[]));
+        assert_eq!(issuer_of(&chain, id), Some(sub));
+    }
+    Ok(())
+}
+
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn the_owner_removes_the_code_of_each_sub_account_and_freezes_in_one_transaction(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let ([a, _, c, _], owner, [alices, carols]) = alice_and_carol_each_with_a_sub_account(&chain);
+    let code = the_test_services_code(&chain);
+    given_code(&chain, CAROLS, &carols);
+    given_code(&chain, ALICES, &alices);
+    ok(push(
+        &chain,
+        vec![
+            consents(ALICE, ALICES_UNMADE, &code),
+            sets(CAROL, ALICES_UNMADE, &code),
+        ],
+        &[&a, &c],
+    ));
+    let whole = || {
+        vec![
+            removes_the_code_of(ALICES),
+            as_owner(makes(ALICES_UNMADE, ALICE)),
+            removes_the_code_of(ALICES_UNMADE),
+            as_owner(freeze(ALICE)),
+        ]
+    };
+    let without = |left_out: usize| {
+        let mut actions = whole();
+        actions.remove(left_out);
+        actions
+    };
+    let (removal_of_the_made, the_making, removal_of_the_unmade) = (0, 1, 2);
+
+    refused(
+        push(&chain, without(removal_of_the_made), &[&owner]),
+        &a_sub_account_runs_code(ALICES),
+    );
+    refused(
+        push(&chain, without(removal_of_the_unmade), &[&owner]),
+        &a_sub_account_runs_code(ALICES_UNMADE),
+    );
+    refused(
+        push(&chain, without(the_making), &[&owner]),
+        &format!("account {ALICES_UNMADE} does not exist"),
+    );
+    assert!(!is_frozen(&chain, ALICE));
+    assert!(!exists(&chain, ALICES_UNMADE));
+    for sub in [ALICES, ALICES_UNMADE] {
+        assert!(chain.code_hash_of(sub).is_some(), "{sub}");
+    }
+
+    ok(push(&chain, whole(), &[&owner]));
+    assert!(is_frozen(&chain, ALICE));
+    assert!(exists(&chain, ALICES_UNMADE));
+    for sub in [ALICES, ALICES_UNMADE] {
+        assert_eq!(chain.code_hash_of(sub), None, "{sub}");
+        let called = push(&chain, vec![by_its_code(sub, mint(sub, 1161))], &[]);
+        assert!(called.error.is_some(), "{sub}");
+        assert_eq!(issuer_of(&chain, 1161), None, "{sub}");
+    }
+    assert!(chain.code_hash_of(CAROLS).is_some());
+    ok(push(
+        &chain,
+        vec![by_its_code(CAROLS, mint(CAROLS, 1162))],
+        &[],
+    ));
+    Ok(())
+}
+
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn a_code_row_that_names_no_code_does_not_stop_the_freeze(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let ([a, _, c, _], owner) = alice_and_her_owner(&chain);
+    let code = the_test_services_code(&chain);
+    let (with_flags_alone, with_code) = (account!("alice+3"), account!("alice+255"));
+    ok(push(
+        &chain,
+        vec![setcode::Wrapper::pack_from(setcode::SERVICE)
+            .setFlags(with_flags_alone, CodeRow::ALLOW_SUBJECTIVE_MODE)],
+        &[],
+    ));
+    let code_row_of = |account: AccountNumber| {
+        chain
+            .kv_get::<CodeRow, _>(CodeRow::DB, &code_key(account))
+            .unwrap()
+    };
+    assert!(code_row_of(with_flags_alone).is_some());
+    assert_eq!(chain.code_hash_of(with_flags_alone), None);
+    ok(push(
+        &chain,
+        vec![
+            consents(ALICE, with_code, &code),
+            sets(CAROL, with_code, &code),
+        ],
+        &[&a, &c],
+    ));
+
+    refused(
+        push(&chain, vec![as_owner(freeze(ALICE))], &[&owner]),
+        &a_sub_account_runs_code(with_code),
+    );
+    assert!(!is_frozen(&chain, ALICE));
+
+    ok(push(
+        &chain,
+        vec![
+            as_owner(makes(with_code, ALICE)),
+            removes_the_code_of(with_code),
+            as_owner(freeze(ALICE)),
+        ],
+        &[&owner],
+    ));
+    assert!(is_frozen(&chain, ALICE));
+    assert!(code_row_of(with_flags_alone).is_some());
+    Ok(())
+}
+
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn the_administrations_hold_does_not_reach_a_sub_account(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let ([_, _, c, _], _, [_, carols]) = alice_and_carol_each_with_a_sub_account(&chain);
+    hold(&chain, CAROL, true);
+    refused(
+        push(&chain, vec![mint(CAROL, 1171)], &[&c]),
+        "carol is held",
+    );
+
+    ok(push(&chain, vec![mint(CAROLS, 1172)], &[&carols]));
+    assert_eq!(decider_of(&chain, CAROLS), auth_sig::SERVICE);
+    assert!(!is_frozen(&chain, CAROLS));
+    given_code(&chain, CAROLS, &carols);
+    Ok(())
+}

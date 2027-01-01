@@ -208,10 +208,13 @@ pub mod service {
         ))
     }
 
-    fn is_frozen(account: AccountNumber) -> ! {
+    fn is_frozen(account: AccountNumber, frozen: AccountNumber, so: &str) -> ! {
+        if frozen == account {
+            abort_message(&format!("{} is frozen by its owner: {}", account, so))
+        }
         abort_message(&format!(
-            "{} is frozen by its owner: nothing can be done as it",
-            account
+            "{} is a sub-account of {}, which is frozen by its owner: {}",
+            account, frozen, so
         ))
     }
 
@@ -226,18 +229,31 @@ pub mod service {
         }
     }
 
+    // SAFETY OF THE OWNER'S FREEZE: the one reading of it. An account is
+    // frozen with its primary account; a sub-account's own row never has
+    // the bit (it takes no owner).
+    fn frozen_by_owner_of(account: AccountNumber, state: u8) -> Option<AccountNumber> {
+        let primary = account.base();
+        let deciding = if account.is_subaccount() {
+            state_of(primary)
+        } else {
+            state
+        };
+        (deciding & OWNER_FROZEN != 0).then_some(primary)
+    }
+
     fn neither_held_nor_frozen(account: AccountNumber) {
         let state = state_of(account);
         if state & HELD != 0 {
             is_held(account)
         }
-        if state & OWNER_FROZEN != 0 {
-            is_frozen(account)
+        if let Some(frozen) = frozen_by_owner_of(account, state) {
+            is_frozen(account, frozen, "nothing can be done as it")
         }
     }
 
     fn decider_of(row: &Account) -> AccountNumber {
-        if row.state & (HELD | OWNER_FROZEN) != 0 {
+        if row.state & HELD != 0 || frozen_by_owner_of(row.accountNum, row.state).is_some() {
             SERVICE
         } else {
             row.authService
@@ -818,7 +834,7 @@ pub mod service {
     #[action]
     fn recoveryOf(account: AccountNumber) -> Recovery {
         Recovery {
-            frozen: state_of(account) & OWNER_FROZEN != 0,
+            frozen: frozen_by_owner_of(account, state_of(account)).is_some(),
             ..Recovery::of(account)
         }
     }
@@ -865,6 +881,21 @@ pub mod service {
         code.is_some_and(|code| code.codeHash != Checksum256::default())
     }
 
+    fn sub_account_that_runs_code(primary: AccountNumber) -> Option<AccountNumber> {
+        let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
+        let mut from = psio::to_key(&code_key(primary.with_subaccount(Subaccount(1))));
+        let past_the_last = prefix_end(&from[..from.len() - 1]);
+        loop {
+            let (reached, row) = kv_first(&native, &from, &past_the_last)?;
+            let code: CodeRow = psio::from_pssz(&row).unwrap();
+            if code.codeHash != Checksum256::default() {
+                return Some(code.codeNum);
+            }
+            from = reached;
+            from.push(0);
+        }
+    }
+
     #[action]
     fn ownerFreeze() {
         let account = as_its_owner("ownerFreeze");
@@ -872,6 +903,12 @@ pub mod service {
             abort_message(&format!(
                 "{} runs code: remove it first (setcode::setCode with no code through transact::asOwner, ahead of ownerFreeze in the same transaction)",
                 account
+            ));
+        }
+        if let Some(sub) = sub_account_that_runs_code(account) {
+            abort_message(&format!(
+                "{}, a sub-account of {}, runs code: remove it first (setcode::setCode with no code, run as the sub-account by transact::runAs through transact::asOwner, ahead of ownerFreeze in the same transaction)",
+                sub, account
             ));
         }
         let mut record = owner_of(account);
@@ -1368,27 +1405,28 @@ pub mod service {
     //
     // An account with no row has no number: the services of a chain's
     // first block get their code, and code again, before `init` gives
-    // them rows. Nothing is done for one.
+    // them rows. Nothing is written for one.
     //
-    // AN ACCOUNT ITS OWNER FROZE IS REFUSED, and `setcode` then undoes the
-    // change whole. This is what keeps a frozen account without code:
+    // AN ACCOUNT ITS OWNER FROZE IS REFUSED, AND SO IS EACH OF ITS
+    // SUB-ACCOUNTS, and `setcode` then undoes the change whole. This is
+    // what keeps a frozen account and its sub-accounts without code:
     // `ownerFreeze` looks at the code once, and `setcode` keeps a consent
     // to code (`authCode`) for its whole transaction, which another
-    // account uses up after the freeze. The bit is in the row, so the
-    // refusal stands after the return for an account that has none.
+    // account uses up after the freeze. The refusal stands ahead of the
+    // return for an account that has no row: code is set for a
+    // sub-account that was never made.
     #[action]
     fn codeChanged(account: AccountNumber) {
         check(get_sender() == SETCODE, ONLY_SETCODE);
         let rows = AccountTable::read_write();
-        let Some(mut row) = rows.get_index_pk().get(&account) else {
+        let row = rows.get_index_pk().get(&account);
+        let state = row.as_ref().map_or(0, |row| row.state);
+        if let Some(frozen) = frozen_by_owner_of(account, state) {
+            is_frozen(account, frozen, "the code it runs is not changed")
+        }
+        let Some(mut row) = row else {
             return;
         };
-        if row.state & OWNER_FROZEN != 0 {
-            abort_message(&format!(
-                "{} is frozen by its owner: the code it runs is not changed",
-                account
-            ));
-        }
         advance_auth_seq(&mut row);
         row.state &= !ACTS_AS_PRIMARY;
         rows.put(&row).unwrap();
