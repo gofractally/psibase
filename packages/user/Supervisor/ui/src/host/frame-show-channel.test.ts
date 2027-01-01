@@ -23,6 +23,7 @@ const host = vi.hoisted(() => ({
     names: [] as unknown[],
     proceeds: [] as unknown[],
     undecideds: [] as unknown[],
+    fronts: [] as unknown[],
 }));
 vi.mock("./worker.ts?worker&url", () => ({ default: "worker.js" }));
 vi.mock("./deps", () => ({ makeDeps: async (given: unknown) => given }));
@@ -57,6 +58,9 @@ vi.mock("./host", async (original) => ({
         }
         undecided(channel: Channel) {
             host.undecideds.push({ channel, user: this.user });
+        }
+        pageFront(channel: Channel) {
+            host.fronts.push({ channel, user: this.user });
         }
         notBelow() {}
         settled() {
@@ -131,6 +135,23 @@ const shows = async (app: string, ticket: bigint) => {
     return `show/${ticket}`;
 };
 const REFUSED = (action: string, app: string) => `client host: \`${action}\` on a channel that shows a stored action of ${app}: refused (such a channel asks a call, a live query and the network's name)`;
+
+// THE WINDOW COMES TO THE FRONT (frame.ts, `visibilitychange`): the frame names ONE of its pages to each host they are
+// on, the first it has there. (This case stands first: here the page that was opened before the channel that shows
+// has closed, so that channel is the first this frame has on its host.)
+describe("the window comes to the front, in a frame whose first channel on a host shows one stored action", () => {
+    it("the host is told for the page the dock carries, not for the channel that shows: that one is nobody's moment, and named in the page's place it would leave the host's pages without theirs", async () => {
+        await carries("chat", "chat:0:main");
+        await shows("shop", 6n);
+        await carries("shop", "shop:0:main");
+        dock("chat:0:main", { action: "close" });
+        await until(() => paged(host.detached, "chat").length > 0);
+        Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "visible" });
+        document.dispatchEvent(new Event("visibilitychange"));
+        await until(() => host.fronts.length > 0);
+        expect((host.fronts as Handed[]).map((front) => ({ app: front.channel.app, page: front.channel.page, ticket: front.channel.ticket }))).toEqual([{ app: "shop", page: true, ticket: undefined }]);
+    });
+});
 
 describe("the vault's door and the person's log, on a channel that shows one stored action", () => {
     it("`seal`, `unseal` and `signed` are each answered refused by the frame itself, with or without a press, and the vault is not asked; on a page of the same app that the dock carries the vault is asked", async () => {

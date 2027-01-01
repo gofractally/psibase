@@ -94,9 +94,10 @@ const made = () => {
             token = "the wallet's second token";
             host.renewed();
         }, 2);
-    const page = (app: string) => {
+    /** A page of `app`; with `shows`, the channel of a frame that shows one stored action of it, as the dock names it on this host. */
+    const page = (app: string, shows: Partial<Channel> = {}) => {
         const said: Payload[] = [];
-        const channel: Channel = channelOf({ app, send: (payload) => void said.push(payload) });
+        const channel: Channel = channelOf({ app, ...shows, send: (payload) => void said.push(payload) });
         const states = () => said.flatMap((p) => (p.kind === "state" ? [`${p.state.status}${p.state.reason ? `: ${p.state.reason}` : ""}`] : []));
         return { channel, states };
     };
@@ -157,5 +158,37 @@ describe("a token the node retired while the host held it, found out by a third 
         // What the first serving of the third page would have said is not said later either.
         for (const t of h.timers) t.run();
         expect(other.states().some((s) => /stale|not-signed-in/.test(s))).toBe(false);
+    });
+
+    it("A CHANNEL THAT SHOWS ONE STORED ACTION is told what a page is told: one that was live is `starting` while the socket is made again and `live` after; one whose app's plugin was refused with the retired token is served again with the new one", async () => {
+        const h = made();
+        const SHOWS = { shell: "home", ticket: 7n, session: 1 };
+        // 1. the wallet's page, live, its plugin following its service; and a frame that shows a stored action of the shop, live.
+        const wallet = h.page("tokens");
+        const shop = h.page("echo", SHOWS);
+        h.host.attach(wallet.channel);
+        h.host.attach(shop.channel);
+        await turns();
+        h.subscribe("tokens");
+        h.connections[0].onopen({});
+        h.connections[0].onmessage({ data: new ArrayBuffer(1) });
+        const before = shop.states().length;
+        // 2. the token is retired; 3. a frame that shows a stored action of a third app, whose plugin is asked for with it.
+        h.retire();
+        const other = h.page("echob", { ...SHOWS, ticket: 8n });
+        h.host.attach(other.channel);
+        await turns();
+        h.connections[1].onopen({});
+        h.connections[1].onmessage({ data: new ArrayBuffer(1) });
+        expect([shop.states().slice(0, before), shop.states().slice(before)]).toEqual([
+            ["starting", "live"],
+            ["starting", "live"],
+        ]);
+        // (What the first serving of the third app's frame would have said, were it not served again, is said when its time is up.)
+        for (const t of h.timers) t.run();
+        expect([h.asked.slice(-2), other.states()]).toEqual([
+            ["echob with the wallet's first token", "echob with the wallet's second token"],
+            ["starting", "starting", "starting", "live"],
+        ]);
     });
 });

@@ -278,7 +278,8 @@ export type RequestWaiting = {
  * `ticket`: THE CHANNEL OF A FRAME THAT SHOWS ONE STORED ACTION of `app`, by the word of the frame that made it
  * (frame.ts: a name of the dock's own, `show/<ticket>`; no page names one). Every call and every live query on it is
  * entered under that ticket (`ClientHost.call`, `live`), and the broker enters it only with an open ticket of `app`'s
- * own. Never with `page`: nothing is put over it, and nothing is signed through it.
+ * own. Never with `page`: nothing is put over it, and nothing is signed through it. The host keeps it apart from the
+ * pages, and it is a page of `app` to nothing that walks them (`ClientHost.shows`).
  *
  * `session`: beside a `ticket`, and only there, THE HOST THE TICKET WAS SAID ON, by that host's number (`deps.session`,
  * which the `dock-show` the ticket came in said; the dock says it back where it names the channel, frame.ts `open`).
@@ -742,7 +743,30 @@ export class ClientHost {
      * start. Until the page goes.
      */
     private apart = new Map<Channel, string>();
+    /**
+     * THE PAGES: every attached channel but one that shows a stored action (`shows`). EVERY WALK OVER AN APP'S PAGES
+     * GOES THROUGH THIS SET, and a channel that shows is never in it.
+     */
     private channels = new Set<Channel>();
+    /**
+     * THE ATTACHED CHANNELS THAT SHOW ONE STORED ACTION (`Channel.ticket`), KEPT APART FROM THE PAGES. The dock puts
+     * such a frame up at ANOTHER app's asking: nobody opened its app. So it is A PAGE OF ITS APP TO NOTHING THAT
+     * WALKS THE PAGES: it is sent no event of its app's plugin, no `present` and no hint that a request waits, and
+     * the dock is not told of a background transaction on it; with only such a channel attached its app HAS NO PAGE
+     * here (a `present` of its own finds nobody to decide; any page's connect and any page's moment are its app's:
+     * `fresh`, `momentFor`); and nothing on it is a person's moment (`momentOn`, `pageFront`).
+     * WHAT IT HAS AS A PAGE HAS (`everyAttached`): its `state` (where it is served, and the socket's word as that
+     * changes), the answers to what it asks, and a floor.
+     */
+    private shows = new Set<Channel>();
+    /** Whether `channel` is attached here: a page, or a channel that shows a stored action. */
+    private attached(channel: Channel): boolean {
+        return this.channels.has(channel) || this.shows.has(channel);
+    }
+    /** Every attached channel: the pages, then the channels that show a stored action. */
+    private everyAttached(): Channel[] {
+        return [...this.channels, ...this.shows];
+    }
     /** A page's open calls, by the broker's request number. */
     private open = new Map<number, Open>();
     /**
@@ -946,8 +970,8 @@ export class ClientHost {
 
     /**
      * THE APPS A MOMENT OF `app`'s PAGE IS ONE FOR: `app`, and EVERY APP THAT HAS NO CHANNEL OF ITS OWN IN THIS HOST
-     * (no page of it, and not the dock's channel to its plugin) and has something waiting for a moment: a record, a
-     * held call, or a count above nought (`unattended`).
+     * (no page of it, and not the dock's channel to its plugin; a channel that shows a stored action of it is none:
+     * `shows`) and has something waiting for a moment: a record, a held call, or a count above nought (`unattended`).
      *
      * Such an app's plugin runs here because ANOTHER app's plugin addressed it (`load_plugin`: the names another
      * app's plugin asks it for, the balances an exchange reads): a person uses it through the pages of the apps
@@ -969,7 +993,7 @@ export class ClientHost {
     /**
      * THE WINDOW OF THE PAGE `channel` CAME TO THE FRONT (the frame saw its document become visible: frame.ts). A
      * person looks at it again: a moment, held under the socket's floor like a call, for what the page shows was
-     * asked before. Only for a page that is attached here.
+     * asked before. Only for a page that is attached here: a channel that shows a stored action is none (`shows`).
      */
     pageFront(channel: Channel) {
         if (this.channels.has(channel)) this.moment(channel.app);
@@ -981,17 +1005,27 @@ export class ClientHost {
         // another host the same number is another show's ticket, or none. It is not attached, and is told that its
         // session ended.
         if (channel.ticket !== undefined && channel.session !== this.deps.session) return tellSessionEnded(channel);
-        this.channels.add(channel);
-        this.moment(channel.app, true);
+        // (Apart from the pages: `shows`.)
+        (channel.ticket !== undefined ? this.shows : this.channels).add(channel);
+        this.momentOn(channel, true);
         // A new page view has no floor: it takes the node's head from its first answer (floor.ts).
         if (!this.floors.has(channel)) this.floors.set(channel, 0);
         this.fresh(channel);
         this.serve(channel);
     }
 
+    /**
+     * A MOMENT ON `channel` (`moment`): its page connected, or called, or opened a live query. NOT ON A CHANNEL THAT
+     * SHOWS A STORED ACTION: its frame is put up at another app's asking, and what is asked on it is the frame's own
+     * doing. Its app's moments are its pages', and with none open any page's (`momentFor`).
+     */
+    private momentOn(channel: Channel, page = false) {
+        if (channel.ticket === undefined) this.moment(channel.app, page);
+    }
+
     /** Whether `channel` is one that shows a stored action and is not attached here: nothing is entered under its ticket. */
     private notShownHere(channel: Channel): boolean {
-        return channel.ticket !== undefined && !this.channels.has(channel);
+        return channel.ticket !== undefined && !this.shows.has(channel);
     }
 
     /** How often each attached page has been served: what an earlier serving of a page finds out is not told after a later one began. */
@@ -1003,7 +1037,7 @@ export class ClientHost {
     private serve(channel: Channel) {
         const turn = (this.served.get(channel) ?? 0) + 1;
         this.served.set(channel, turn);
-        const mine = () => this.channels.has(channel) && this.served.get(channel) === turn;
+        const mine = () => this.attached(channel) && this.served.get(channel) === turn;
         this.unstarted.delete(channel);
         channel.send({ kind: "state", state: this.stateFor(channel.app, false) });
         void this.pluginFor(channel).then((there) => {
@@ -1042,6 +1076,7 @@ export class ClientHost {
 
     detach(channel: Channel) {
         this.channels.delete(channel);
+        this.shows.delete(channel);
         this.served.delete(channel);
         this.unstarted.delete(channel);
         this.floors.delete(channel);
@@ -1133,7 +1168,7 @@ export class ClientHost {
         // was said on this host): any other enters nothing, and no plugin is started for it. Asked again when the
         // plugin is there: the channel may have gone meanwhile.
         if (this.notShownHere(channel)) return fail("session-ended", SESSION_ENDED);
-        this.moment(channel.app);
+        this.momentOn(channel);
         void this.pluginFor(channel).then(
             (there) => {
                 if (this.ended || this.notShownHere(channel)) return fail("session-ended", SESSION_ENDED);
@@ -1217,11 +1252,11 @@ export class ClientHost {
         let mine = this.lives.get(channel);
         if (mine?.has(id)) return;
         // (A channel that shows and is not attached here: as its call is answered.)
-        if (!this.channels.has(channel)) return end(channel.ticket !== undefined ? SESSION_ENDED : "the page is not attached");
+        if (!this.attached(channel)) return end(channel.ticket !== undefined ? SESSION_ENDED : "the page is not attached");
         if ((mine?.size ?? 0) >= MAX_LIVE_PER_PAGE) return end(`too many live queries are open on this page (${MAX_LIVE_PER_PAGE}): stop one first`);
         if (!mine) this.lives.set(channel, (mine = new Map()));
         mine.set(id, undefined);
-        this.moment(channel.app);
+        this.momentOn(channel);
         /** Whether the page still wants it: not stopped, and not gone, while its plugin was started. */
         const wanted = () => this.lives.get(channel) === mine && mine!.has(id) && mine!.get(id) === undefined;
         const fail = (message: string) => {
@@ -1306,7 +1341,7 @@ export class ClientHost {
             // no plugin (the node said "not there") is not asked about again. (WHATEVER THE SOCKET'S MAKING
             // AGAIN THROWS: it ends every subscription, and whoever is told of one carries out a plugin's
             // turn, which can throw. The throw comes up after the pages are served.)
-            for (const channel of this.channels) if (!this.plugins.has(channel.app)) this.serve(channel);
+            for (const channel of this.everyAttached()) if (!this.plugins.has(channel.app)) this.serve(channel);
         }
     }
 
@@ -1328,6 +1363,7 @@ export class ClientHost {
         this.asks.clear();
         this.lives.clear();
         this.channels.clear();
+        this.shows.clear();
         this.served.clear();
         this.floors.clear();
         this.apart.clear();
@@ -1427,7 +1463,7 @@ export class ClientHost {
             // not left "stale" with the old reason when the plugin now runs.
             void started.then(
                 () => {
-                    for (const channel of [...this.unstarted]) if (channel.app === app && this.channels.has(channel)) this.serve(channel);
+                    for (const channel of [...this.unstarted]) if (channel.app === app && this.attached(channel)) this.serve(channel);
                 },
                 () => undefined,
             );
@@ -1514,7 +1550,7 @@ export class ClientHost {
         });
     }
 
-    /** Whether an attached channel is `app`'s: a page of it, or the dock's own channel to its plugin. */
+    /** Whether an attached channel is `app`'s: a page of it, or the dock's own channel to its plugin. (Not one that shows a stored action of it: `shows`.) */
     private hasPage(app: string): boolean {
         for (const channel of this.channels) if (channel.app === app) return true;
         return false;
@@ -1906,12 +1942,12 @@ export class ClientHost {
                             told();
                         };
                         void body.then((json) => {
-                            if (this.channels.has(asked.channel)) {
+                            if (this.attached(asked.channel)) {
                                 if (epoch === this.epoch) send(json);
                                 else unavailable();
                             }
                         }, () => {
-                            if (this.channels.has(asked.channel)) unavailable();
+                            if (this.attached(asked.channel)) unavailable();
                         });
                     }
                 }
@@ -3044,12 +3080,16 @@ export class ClientHost {
 
     private pushedIn(block: number) {
         if (block > this.pushed.block) this.pushed = { block, at: this.deps.now() };
-        this.raise(this.channels, block);
+        this.raise(this.everyAttached(), block);
     }
 
-    /** The page views a read by `app`'s plugin is for: the app's own pages, and the page whose call is at the root of what it serves. */
+    /**
+     * The page views a read by `app`'s plugin is for: the app's own pages, and the page whose call is at the root of
+     * what it serves. (A channel that shows a stored action of the app is among them: what it is answered comes of
+     * what its app's plugin read, and it does not read below that.)
+     */
     private pagesFor(app: string, root: number): Channel[] {
-        const pages = [...this.channels].filter((channel) => channel.app === app);
+        const pages = this.everyAttached().filter((channel) => channel.app === app);
         const asked = root ? this.open.get(root)?.channel : undefined;
         if (asked && !pages.includes(asked)) pages.push(asked);
         return pages;
@@ -3065,7 +3105,7 @@ export class ClientHost {
 
     /** The highest floor of any page view open now: what the host's own questions carry when they are for no one page. */
     private anyFloor(): number {
-        return this.floorOf(this.channels);
+        return this.floorOf(this.everyAttached());
     }
 
     /** Something of `block` was shown to `pages` (an event, an answer): their floors rise to it. */
@@ -3357,7 +3397,7 @@ export class ClientHost {
                     // second time at every load, and whoever asks once at each "live" asked twice.)
                     const now = this.socketWord();
                     if (now.status === before.status && now.reason === before.reason) return;
-                    for (const channel of this.channels)
+                    for (const channel of this.everyAttached())
                         if (this.plugins.has(channel.app) && !this.apart.has(channel))
                             channel.send({ kind: "state", state: this.stateTo(channel) });
                 },
@@ -3431,7 +3471,7 @@ export class ClientHost {
                     // transaction's events when it is applied, which is before its block is the head a query
                     // is answered from: asked plainly, that read was of the block before, and nothing asked
                     // again (floor.ts, 1). A block's notice with no event of this service in it raises nothing.
-                    if (bodies.length > 0) this.raise(this.channels, block);
+                    if (bodies.length > 0) this.raise(this.everyAttached(), block);
                     // (A notice with nothing in it, of a block the subscriber was told of already, is not said again.)
                     if (!tellsOf(sub, block, bodies.length)) return;
                     this.next(number, sub, block, time, null, bodies.map(toHex));

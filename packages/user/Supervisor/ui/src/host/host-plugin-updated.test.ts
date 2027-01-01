@@ -154,6 +154,8 @@ const made = (user = "alice") => {
         },
         /** (A call made on a channel of the dock's.) */
         callShown: (app: string, method: string) => broker.call(app, method),
+        /** (A call made on the channel of a frame that shows one stored action.) */
+        callTicket: (app: string, method: string) => broker.call(app, method),
         /** A live query: its first answer is the version that runs, and it stays open. */
         live: (app: string) => {
             const asked = ++request;
@@ -1136,6 +1138,17 @@ describe("a plugin that runs with no page of its own (another app's plugin addre
         expect(h.starts).toEqual(["exchange v1", "tokens v1"]);
         expect(wallet.states()).toEqual([]);
         expect(await wallet.call()).toBe('1 ok "v1"');
+    });
+
+    it("A MARKED PLUGIN WHOSE ONLY CHANNEL SHOWS ONE STORED ACTION has no page of its own: another app's page connecting asks for it again; the channel that shows is told nothing, and is answered by the plugin that runs now", async () => {
+        const { h } = await addressed();
+        const shows = h.page("tokens", { shell: "home", ticket: 7n, session: 1 });
+        await shows.connect();
+        shows.said.length = 0;
+        upgraded(h, "tokens", 12);
+        await h.page("exchange").connect();
+        expect([h.node.asked, h.starts]).toEqual([['tokens if not "file-1" at 12'], ["exchange v1", "tokens v1", "tokens v2"]]);
+        expect([shows.states(), await shows.call()]).toEqual([[], '1 ok "v2"']);
     });
 
     it("NOTHING MARKED, and the host hears the node: a page's connect asks for no plugin at all, and is made to wait for nothing", async () => {

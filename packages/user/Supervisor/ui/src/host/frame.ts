@@ -1256,9 +1256,11 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
     // at it again. Each host a page of this frame is on is told once (host.ts `pageFront`): where the node had no
     // place for the host's event socket, that is one of the moments at which it is asked again (events.ts). Nothing
     // is said when the window is hidden, and nothing is scheduled.
+    // THE ONE NAMED FOR A HOST IS A PAGE, never a channel that shows a stored action: that one is nobody's moment to
+    // its host, and named for it the host's pages would have none.
     document.addEventListener("visibilitychange", () => {
         if (document.visibilityState !== "visible") return;
-        for (const page of onePageEach(pages.values())) page.host!.pageFront(page.channel);
+        for (const page of onePageEach([...pages.values()].filter((page) => pageSide(page.channel)))) page.host!.pageFront(page.channel);
     });
     window.addEventListener("storage", (event) => {
         if (event.storageArea !== window.localStorage) return;
