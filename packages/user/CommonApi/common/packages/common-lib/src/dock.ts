@@ -166,13 +166,25 @@ export const dockOrigin = (at: { protocol: string; host: string } = window.locat
  * The browser's own word on whether this page is framed by the dock:
  * true or false where it lists the page's ancestors; undefined where it
  * does not (then the hello decides). A page that is not framed: false.
+ *
+ * TRUE FOR EXACTLY TWO LISTS, AND FOR NO OTHER. The dock's origin alone:
+ * the dock's top page is this page's parent. And the dock's origin twice:
+ * this page's parent is a frame of the dock's own origin, made by the
+ * dock's top page, which is the top. That is how the dock draws a frame
+ * that shows one stored action: a supervisor frame inside such a document
+ * counts three ancestors, and is given nothing (Supervisor host/origin.ts
+ * `underDock`, which takes exactly two). It is NOT "some ancestor is the
+ * dock's": a page of another origin between the dock and this one, the
+ * dock under another site's page, and the dock's origin three times are
+ * each false.
  */
 export const framedByDock = (w: Pick<Window, "parent" | "location"> & { self?: unknown } = window): boolean | undefined => {
     if (w.parent === (w as unknown)) return false;
     const above = w.location.ancestorOrigins as DOMStringList | undefined;
     if (!above) return undefined;
     const dockAt = dockOrigin(w.location);
-    return dockAt !== undefined && above.length === 1 && above[0] === dockAt;
+    if (dockAt === undefined || above[0] !== dockAt) return false;
+    return above.length === 1 || (above.length === 2 && above[1] === dockAt);
 };
 
 /**
