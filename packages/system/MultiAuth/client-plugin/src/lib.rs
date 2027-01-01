@@ -1789,7 +1789,7 @@ async fn evaluate(query: &[u8]) -> Result<Live> {
 }
 
 psibase_client_plugin::export! {
-    contract: 4,
+    contract: 6,
     interfaces: [api::api::Tag, api::events::api::Tag],
     tables: [],
     dispatch: |m: psibase_client_plugin::Incoming| async move { api::api_dispatch(&AuthMulti, &m.method, &m.body).await },

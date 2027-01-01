@@ -33,12 +33,15 @@ describe("the byte values of a page's call through the dock", () => {
     it("go on the page's own channel (the app is the dock's word) with the bytes as they came, beside the JSON", () => {
         const { carry, posted } = made();
         carry.from(1, "profiles", ask("open"));
-        const beside = { marker: MARK, bytes: [BYTES, new Uint8Array(0)] };
+        // (The two arrays, each kept in a name of its own BEFORE the call: what went on is held against these, not
+        // against what the list the dock was handed holds afterwards.)
+        const [image, thumb] = [BYTES, new Uint8Array(0)];
+        const beside = { marker: MARK, bytes: [image, thumb] };
         const args = `{"image":"${MARK}00000000","thumb":"${MARK}00000001"}`;
         carry.from(1, "profiles", ask("call", { id: 4, method: "set_picture", args, beside, app: "chat", view: "chat" }));
         expect(posted.slice(1)).toEqual([{ type: REQUEST, channel: "profiles:1:c1", action: "call", id: 4, method: "set_picture", args, beside }]);
-        // (The same bytes, not a text or a list of them.)
-        expect((posted[1].beside as typeof beside).bytes[0]).toBe(BYTES);
+        // (THOSE arrays, each in its place: not a text, a list or a copy of one. `toEqual` finds any two arrays of the same bytes equal.)
+        expect((posted[1].beside as typeof beside).bytes.map((sent, at) => sent === [image, thumb][at])).toEqual([true, true]);
     });
 
     it("a call without byte values is carried as the message it was", () => {
@@ -77,16 +80,19 @@ describe("the byte values of a page's call through the dock", () => {
         const { carry, told } = made();
         carry.from(1, "profiles", ask("open"));
         carry.from(2, "chat", ask("open"));
-        const first = new Uint8Array([1, 0xff, 0, 0x80]);
-        const beside = { marker: MARK, bytes: [first, new Uint8Array([9])] };
+        // (Both arrays, and their buffers, kept in names of their own BEFORE the reply comes: as for a call, above.)
+        const [first, second] = [new Uint8Array([1, 0xff, 0, 0x80]), new Uint8Array([9])];
+        const buffers = [first.buffer, second.buffer];
+        const beside = { marker: MARK, bytes: [first, second] };
         const payload = { kind: "reply", id: 4, ok: true, json: `["${MARK}00000000","${MARK}00000001"]`, beside };
         carry.back(back("profiles:1:c1", payload));
         expect(told).toHaveLength(1);
         expect(told[0].page).toBe(1);
         expect(told[0].message).toEqual({ type: MESSAGE, channel: "c1", payload });
-        expect((told[0].message.payload.beside as typeof beside).bytes[0]).toBe(first);
+        // (THOSE arrays, the second as the first, each in its place: no copy of one.)
+        expect((told[0].message.payload.beside as typeof beside).bytes.map((sent, at) => sent === [first, second][at])).toEqual([true, true]);
         // (THOSE buffers and no others, each in its place: `toEqual` finds any two ArrayBuffers equal.)
-        expect(told[0].transfer?.map((handed, at) => handed === beside.bytes[at].buffer)).toEqual([true, true]);
+        expect(told[0].transfer?.map((handed, at) => handed === buffers[at])).toEqual([true, true]);
         carry.back(back("profiles:1:c1", { kind: "reply", id: 5, ok: true, json: "1" }));
         expect(told[1].message.payload).toEqual({ kind: "reply", id: 5, ok: true, json: "1" });
         expect(told[1].transfer).toBeUndefined();

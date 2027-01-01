@@ -8,7 +8,72 @@
 // - the auth interface (`checkAuthSys`, `canAuthUserSys`, `getDlgsSys`,
 //   `isAuthSys`, `isRejectSys`), by which `accounts` says no for a held
 //   account;
-// - the refusal of `accounts` as an account's auth service.
+// - the refusal of `accounts` as an account's auth service;
+// - the refusal, at `setAuthServ`, of an auth service that has no row
+//   (`unknown auth service`), which `newAccount` refuses here too: code
+//   can run as an account that has no row, and no account takes such a
+//   one as its auth service;
+// - a sub-account's own name (gofractally/psibase#3612): the actions
+//   `setSubName` and `getSub`, the index of labels (table 4), a
+//   sub-account's `fullName` as its own label and 0 at first (this form
+//   writes the primary's name there, `fullName` below), and no
+//   sub-account without its primary's row, at `newAccount` and at `init`;
+// - the checked addition to `authSequence` (gofractally/psibase#3612): the
+//   Rust form refuses a move of a number that is at its end (`auth
+//   sequence exhausted`), where `++` here wraps it to 0. One addition is
+//   not refused there: where a primary takes back the bit by which a
+//   sub-account acts as it (the two items below), the bit of a
+//   sub-account whose number is at its end is cleared and the number is
+//   left, and the sub-account is not told: a primary is never locked by
+//   a sub-account's row;
+// - the action `codeChanged(account)`, by which `setcode` says that the
+//   code an account runs changed: the account's `authSequence` moves by
+//   one and bit 1 of `state` (the sub-account acts as its primary) is
+//   cleared, as `setAuthServ` clears it; an account with no row is left;
+// - the action `setActAs(child, enabled, expectedAuth, expectedSeq)`
+//   (gofractally/psibase#3612), by which a primary account lets one of
+//   its sub-accounts act as it, or no more: it sets and clears bit 1 of
+//   `state`, with the number. It SETS it for the account whose auth
+//   service and `authSequence` the primary names (`stale subaccount
+//   authority` for another), and asks the sub-account's auth service
+//   (`canActAsSys`). To CLEAR it the two that are named are not compared
+//   with the row: the bit is taken back from whatever account the
+//   sub-account is now, since its auth service moves its number when it
+//   likes. Nothing sets the bit here;
+// - the end of that bit with the primary that gave it
+//   (gofractally/psibase#3612): wherever a PRIMARY account's own
+//   `authSequence` moves (`setAuthServ`, `incAuthSeq`, `signOut`,
+//   `codeChanged`), the Rust form clears bit 1 of every sub-account of
+//   that primary that has it, in the same action, and moves each such
+//   sub-account's number by one, telling it (`end_acting_as`: one pass
+//   over the rows of the primary's sub-accounts, 255 at most);
+// - an account's owner: table 2 (`OwnerTable`: account, `ownerSequence`,
+//   the owner, which is a key as a claim; the number the FrozenTable has
+//   here, which goes with the hold above), the actions `newOwned`,
+//   `claimOwner`, `ownerOf` and `ownerAuth`, the history event
+//   `ownerChanged` and the UI event `OwnerChanged` (bit 4). An owner's
+//   key must name the code a verifier allowed for its type holds when the
+//   owner is set, and the service holds that code (`SetCode::holdCode`);
+//   `claimOwner` is refused while the sender is held. A sub-account
+//   takes no owner, by either action.
+// - a change of owner: the actions `changeOwner`, `acceptOwner`,
+//   `cancelRequest` and `settle`, and the reads `recoveryOf` and
+//   `requestsOf`. The owner's row keeps the count of the requests ever
+//   made for the account and the one that is pending (`requests`,
+//   `pending`: one at most). A request is due seven days on, is settled
+//   only from that time and only once the key it names has signed for
+//   it, and `settle` writes the owner and `ownerSequence` and nothing
+//   else of the account. A hold stops a request's clock (`heldAt`:
+//   `freeze` marks it, `unfreeze` moves `due` out by the hold's length).
+//   Each step is told: the history events `requestMade`,
+//   `requestAccepted` and `requestEnded`, the UI events of bits 5 to 7,
+//   and `ownerChanged` with cause 2. `changeOwner` and `cancelRequest`
+//   are taken only as the action of the sender's own owner's entry, and
+//   `acceptOwner` only as an action of a transaction itself or the
+//   action of an owner's entry: by what `Transact::callFrame` answers,
+//   asked in the service's outermost running action alone (the Rust
+//   library's `psibase_service::call_frame`; a form that lets itself be
+//   entered again must answer a deeper call with neither).
 #include <services/system/Accounts.hpp>
 #include <services/system/AccountIndex.hpp>
 
@@ -223,7 +288,8 @@ namespace SystemService
       auto account      = accountTable.getIndex<0>().get(name);
       check(account.has_value(), "account " + name.str() + " does not exist");
 
-      // TODO(cpp-catch-up): `accounts` itself is refused as the auth service
+      // TODO(cpp-catch-up): `accounts` itself is refused as the auth service,
+      // and so is an account that has no row (`unknown auth service`)
       to<AuthInterface>(authService).canAuthUserSys(name);
 
       account->authService = authService;

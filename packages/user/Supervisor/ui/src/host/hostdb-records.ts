@@ -232,7 +232,7 @@ export const hostRecords = (rows: RowStore, sealer: Sealer) => {
                 const sought = new Uint8Array(key);
                 return (await read(app, table)).find(([k]) => equalBytes(k, sought))?.[1] ?? null;
             },
-            range: async (app: string, table: string, page: Page): Promise<Connection> => {
+            scan: async (app: string, table: string, page: Page): Promise<Connection> => {
                 const bounds = { ...page, before: page.before && new Uint8Array(page.before), after: page.after && new Uint8Array(page.after) };
                 return pageOf(await read(app, table), bounds);
             },

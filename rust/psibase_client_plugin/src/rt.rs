@@ -624,7 +624,7 @@ pub unsafe fn schema_raw(out: *mut u8, schema: &[u8]) -> usize {
 /// running task is serving, with more to follow. The request ends as any
 /// other does, when the task that serves it returns.
 ///
-/// Only a module exported with `contract: 4` is carried more than one
+/// Only a module exported with `contract: 6` is carried more than one
 /// answer of.
 #[inline]
 pub fn next(body: Vec<u8>) -> Result<()> {

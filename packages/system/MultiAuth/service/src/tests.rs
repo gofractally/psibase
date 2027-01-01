@@ -6,6 +6,8 @@
 mod billing;
 mod demo;
 mod invites;
+mod owner;
+mod owner_change;
 mod queries;
 mod site;
 mod story;
@@ -73,12 +75,35 @@ pub fn sign(key: &SigningKey, digest: &[u8]) -> Vec<u8> {
 /// Pushes `actions` as one transaction signed with `keys` (and carrying
 /// their claims): with none, UNSIGNED, with no claim at all.
 pub fn push(chain: &Chain, actions: Vec<Action>, keys: &[&SigningKey]) -> TransactionTrace {
+    let claims = keys.iter().map(|k| claim(chain, k)).collect();
+    push_claimed(chain, actions, claims, keys)
+}
+
+/// `push`, with the claim of each key as given, in the keys' order: for a
+/// key whose claim names other code than its type's checker holds now.
+pub fn push_claimed(
+    chain: &Chain,
+    actions: Vec<Action>,
+    claims: Vec<Claim>,
+    keys: &[&SigningKey],
+) -> TransactionTrace {
     // (A new block: the same actions pushed again are another transaction.)
     chain.start_block();
+    push_in_block(chain, actions, claims, keys)
+}
+
+/// `push_claimed` in the block that is being built: for two transactions
+/// of one block.
+pub fn push_in_block(
+    chain: &Chain,
+    actions: Vec<Action>,
+    claims: Vec<Claim>,
+    keys: &[&SigningKey],
+) -> TransactionTrace {
     let mut tx = Transaction {
         tapos: Default::default(),
         actions,
-        claims: keys.iter().map(|k| claim(chain, k)).collect(),
+        claims,
     };
     chain.fill_tapos(&mut tx, 2);
     // (A claim names code by its hash here, and no need goes by a hash:

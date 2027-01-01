@@ -55,7 +55,7 @@ If these rules leave a gap, describe it and ask. Do not invent a mechanism or by
 
 Copy only the part named in each row. Other packages and the basic package template may use older patterns:
 
-- A plugin exported without `contract: 4` predates live queries.
+- A plugin exported without `contract: 6` predates live queries.
 - For packaged pages, use [Preparing queries](../psibase-client-state/references/live-queries.md#preparing-queries), not a package's temporary Vite script.
 - Images stored in the plugin's picture, as in Profiles, are moving to Files.
 

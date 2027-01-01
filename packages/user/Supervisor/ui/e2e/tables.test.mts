@@ -354,7 +354,7 @@ for (const name of chosen) {
                                 keys = values = requests = 0;
                                 const asked = reverse ? { last: 50, before: key(49050), first: null, after: null }
                                     : { first: 50, after: key(48999), last: null, before: null };
-                                const result = await store.range("mail", "Headers", asked);
+                                const result = await store.scan("mail", "Headers", asked);
                                 // (The window: rows 49000 to 49049, in the keys' order, either way.)
                                 const window = result.edges.every((edge, i) => number(edge.cursor) === 49000 + i) ? result.edges.length : -1;
                                 pages.push({ fallback, reverse, window, keys, values, requests });
@@ -376,14 +376,16 @@ for (const name of chosen) {
             });
 
             await t.test("both directions match pageOf, with gaps, bounds, the empty key and the neighbouring tables", async () => {
-                const wrong = await page.evaluate(async () => {
+                const result = await page.evaluate(async () => {
                     const { createTableStore, indexedDbBackend, pageOf } = window.tables;
                     type Connection = ReturnType<typeof pageOf>;
                     const db = indexedDbBackend("chain", "alice");
                     const store = createTableStore("alice", db);
                     const b = (...n: number[]) => new Uint8Array(n);
+                    // (A page's end is null where the page has no rows, and the key of no bytes is an end: `[]`.)
+                    const end = (key: Uint8Array | null) => key && Array.from(key);
                     const said = (c: Connection) =>
-                        JSON.stringify([c.edges.map((e) => [Array.from(e.cursor), Array.from(e.node)]), c.pageInfo.hasPreviousPage, c.pageInfo.hasNextPage, Array.from(c.pageInfo.startCursor), Array.from(c.pageInfo.endCursor)]);
+                        JSON.stringify([c.edges.map((e) => [Array.from(e.cursor), Array.from(e.node)]), c.pageInfo.hasPreviousPage, c.pageInfo.hasNextPage, end(c.pageInfo.startCursor), end(c.pageInfo.endCursor)]);
                     const rows = [b(), b(0), b(0, 0), b(1), b(5), b(255), b(255, 255)].map((key): [Uint8Array, Uint8Array] => [key, key]);
                     await db("app", "T").put(rows);
                     // A row beside it in every part of the key: another chain, user, app, and a table whose name begins with this one's.
@@ -397,12 +399,81 @@ for (const name of chosen) {
                             for (const size of [0, 2, 101])
                                 for (const reverse of [true, false]) {
                                     const asked = { after, before, first: reverse ? null : size, last: reverse ? size : null };
-                                    const got = await store.range("app", "T", asked).then(said, (e: Error) => "was refused: " + e.name);
+                                    const got = await store.scan("app", "T", asked).then(said, (e: Error) => "was refused: " + e.name);
                                     if (got !== said(pageOf(rows, asked))) wrong.push(JSON.stringify([after && Array.from(after), before && Array.from(before), size, reverse]) + " gave " + got);
                                 }
-                    return wrong;
+                    // And four pages as they are, by the store alone: a bound of no bytes is the key of no bytes (the
+                    // page after it begins at the next row, and nothing is before it), a bound that is not there is
+                    // none, and a page of no rows has no ends.
+                    // (A page that is refused is said as that, as above.)
+                    const keys = (asked: { first: number | null; after: Uint8Array | null; last: number | null; before: Uint8Array | null }) =>
+                        store.scan("app", "T", asked).then(
+                            (c) => ({ rows: c.edges.map((e) => Array.from(e.cursor)), ends: [end(c.pageInfo.startCursor), end(c.pageInfo.endCursor)] }),
+                            (e: Error) => "was refused: " + e.name,
+                        );
+                    const pages = [
+                        await keys({ first: 2, after: null, last: null, before: null }),
+                        await keys({ first: 2, after: b(), last: null, before: null }),
+                        await keys({ first: 2, after: b(255, 255), last: null, before: null }),
+                        await keys({ first: null, after: null, last: 2, before: b() }),
+                    ];
+                    return { wrong, pages };
                 });
-                assert.deepEqual(wrong, []);
+                assert.deepEqual(result, {
+                    wrong: [],
+                    pages: [
+                        { rows: [[], [0]], ends: [[], [0]] },
+                        { rows: [[0], [0, 0]], ends: [[0], [0, 0]] },
+                        { rows: [], ends: [null, null] },
+                        { rows: [], ends: [null, null] },
+                    ],
+                });
+            });
+
+            await t.test("a page ends before the row that would pass 32 MiB of values and says that rows lie beyond it, by either way of reading; rows of exactly 32 MiB together are one page", async () => {
+                const { bulk, ways } = await page.evaluate(async () => {
+                    const { createTableStore, indexedDbBackend } = window.tables;
+                    const db = indexedDbBackend("chain", "alice");
+                    const store = createTableStore("alice", db);
+                    const b = (...n: number[]) => new Uint8Array(n);
+                    // Five rows of 8 MiB each, at the keys 1 to 5: four of them are 32 MiB together.
+                    const ROW = 8 * 1024 * 1024;
+                    for (const n of [1, 2, 3, 4, 5]) await db("big", "T").put([[b(n), new Uint8Array(ROW)]]);
+                    const proto = IDBObjectStore.prototype as IDBObjectStore & { getAllRecords?: unknown };
+                    const { getAllRecords } = proto;
+                    const said = async (asked: { first: number | null; after: Uint8Array | null; last: number | null; before: Uint8Array | null }) => {
+                        const c = await store.scan("big", "T", asked);
+                        return { rows: c.edges.map((e) => e.cursor[0]), whole: c.edges.every((e) => e.node.length === ROW), before: c.pageInfo.hasPreviousPage, after: c.pageInfo.hasNextPage };
+                    };
+                    try {
+                        const ways = [];
+                        // By the engine's one-request window where it has one, and by a cursor (where it has none, only so).
+                        for (const fallback of getAllRecords ? [false, true] : [true]) {
+                            if (fallback) proto.getAllRecords = undefined;
+                            ways.push({
+                                fallback,
+                                pages: [
+                                    await said({ first: 5, after: null, last: null, before: null }),
+                                    await said({ first: 5, after: b(4), last: null, before: null }),
+                                    await said({ first: null, after: null, last: 5, before: null }),
+                                    // (Between two keys, which is read as a group of reads is.)
+                                    await said({ first: 5, after: b(0), last: null, before: b(6) }),
+                                ],
+                            });
+                        }
+                        return { bulk: !!getAllRecords, ways };
+                    } finally {
+                        if (getAllRecords) proto.getAllRecords = getAllRecords;
+                        else delete proto.getAllRecords;
+                    }
+                });
+                const pages = [
+                    { rows: [1, 2, 3, 4], whole: true, before: false, after: true },
+                    { rows: [5], whole: true, before: true, after: false },
+                    { rows: [2, 3, 4, 5], whole: true, before: true, after: false },
+                    { rows: [1, 2, 3, 4], whole: true, before: false, after: true },
+                ];
+                assert.deepEqual(ways, (bulk ? [false, true] : [true]).map((fallback) => ({ fallback, pages })));
             });
 
             await t.test("a stored row holds its own bytes only, key and value", async () => {
@@ -448,21 +519,30 @@ for (const name of chosen) {
                 assert.deepEqual(result, { first: [100], second: [9] });
             });
 
-            // THROUGH THE STORE, as the host calls it: its `apply` hands the write to the lock of the user and app, and
-            // the browser grants a lock in a later turn than the request. So the reads of the call's own turn are one
-            // group, whose transaction is made before the write's.
-            await t.test("a read, a write and a read asked of the store in one turn: both reads are answered from before the write, and a read asked once the write was answered sees it", async () => {
+            // WHAT THE STORE'S LOCK IS FOR, through the store as the host calls it: its `apply` hands the write to the
+            // lock of the user and app, so two of them do not cross. Shown on A TABLE THAT IS BOUND TO AN ADAPTER, where
+            // the lock alone does it: there a batch's check and its write are two calls of the adapter (here each a
+            // transaction of its own in IndexedDB), and nothing else makes them one. Both writes are asked in one turn
+            // and both expect the row as it is. WHICH OF THE TWO WINS IS NOT HELD, and no order of a read and a write
+            // asked in one turn is: only that the other one sees the winner's result and is refused by its check, that
+            // the winner's write is not lost, and that a read asked once both were answered sees it.
+            await t.test("two checked writes of one app asked of the store in one turn, on a table an adapter keeps, do not cross: one is applied, the other sees its result and is refused by its check, and no write is lost", async () => {
                 const result = await page.evaluate(async () => {
                     const { createTableStore, indexedDbBackend } = window.tables;
-                    const store = createTableStore("alice", indexedDbBackend("chain", "alice"));
+                    const db = indexedDbBackend("chain", "alice");
+                    const store = createTableStore("alice", db);
+                    const kept = db("locked", "T");
+                    store.bind("locked", "T", { rows: () => kept.rows(), get: (key) => kept.get(key), put: (rows) => kept.put(rows) });
                     const b = (...n: number[]) => new Uint8Array(n);
-                    const plain = (v: Uint8Array | null) => v && Array.from(v);
-                    const row = (value: number) => [{ table: "T", key: b(0), value: b(value), check: false, expect: null }];
-                    await store.apply("locked", row(100));
-                    const [first, applied, second] = await Promise.all([store.get("locked", "T", b(0)), store.apply("locked", row(9)), store.get("locked", "T", b(0))]);
-                    return { first: plain(first), applied, second: plain(second), then: plain(await store.get("locked", "T", b(0))) };
+                    const write = (to: number) => [{ table: "T", key: b(0), value: b(to), check: true, expect: b(100) }];
+                    await kept.put([[b(0), b(100)]]);
+                    const applied = await Promise.all([store.apply("locked", write(1)), store.apply("locked", write(2))]);
+                    const then = await store.get("locked", "T", b(0));
+                    return { applied, then: then && Array.from(then) };
                 });
-                assert.deepEqual(result, { first: [100], applied: true, second: [100], then: [9] });
+                // (Exactly one was applied, and the row is that one's.)
+                const won = result.applied.indexOf(true);
+                assert.deepEqual(result, { applied: [won === 0, won === 1], then: [won + 1] });
             });
 
             await t.test("point reads issued in one turn are combined and give each its own row", async () => {

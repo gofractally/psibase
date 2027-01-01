@@ -48,12 +48,116 @@ pub struct Gateway {
     pub signedIn: Option<AccountNumber>,
 }
 
+/// What [callFrame](crate::services::transact::Actions::callFrame) answers
+/// the service that asks it, about the action now running in that
+/// service.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct CallFrame {
+    /// The action is one of the transaction's own actions: `transact`
+    /// called it from the transaction's list, after the check of its
+    /// sender.
+    pub top: bool,
+    /// The action is the one an owner's entry runs
+    /// ([asOwner](crate::services::transact::Actions::asOwner)), for
+    /// this account, which is its sender.
+    pub owner: Option<AccountNumber>,
+}
+
 /// Authenticate actions
 ///
 /// [transact](crate::services::transact::Actions)
 /// calls into auth services using `auth_interface` to authenticate
 /// senders of top-level actions and uses of
 /// [runAs](crate::services::transact::Actions::runAs).
+///
+/// A top-level action whose sender is a sub-account is held to the
+/// account the sub-account was when the question was asked: where the
+/// auth service, the `authSequence` or the `state` of its row is other
+/// after `checkAuthSys` returned than before it was called, the action
+/// is refused ("subaccount authority changed"). An auth service that
+/// changes the account it decides for while it is asked has decided
+/// nothing.
+///
+/// A top-level action whose sender is a sub-account that acts as its
+/// primary account (bit 1 of the `state` of its row, set by the primary:
+/// `accounts::setActAs`) is run WITH THE PRIMARY ACCOUNT AS ITS SENDER,
+/// where all of this holds. The order is the order of the list, and the
+/// first that does not hold is the refusal:
+///
+/// 1. the primary has a row and is not held ("delegation unavailable");
+/// 2. the action is not one of the `accounts` service, nor of a service
+///    that can itself act as another account: one whose code holds the
+///    privilege (`CodeRow::IS_PRIVILEGED`, by which the node lets a
+///    service call another as any sender), as `setcode`, `staged-tx` and
+///    `transact` do ("a sub-account that acts as its primary cannot call
+///    accounts or a service that can act as any account"). An action
+///    sent by a sub-account as its primary never reaches a service that
+///    can itself act as another account, nor the accounts service: such
+///    a service would do as the primary what is refused here. So a
+///    sub-account acting as its primary can never give the primary
+///    code: every action to a privileged service is refused. The rule
+///    is by what a service can do, and a service that is given the
+///    privilege is under it from then on. Nobody is asked about these;
+/// 3. who decides for the sub-account says yes: `checkAuthSys`, asked
+///    about the sub-account as for every sender;
+/// 4. who decides for the PRIMARY (`accounts::decider`) says that the
+///    primary's own word is enough for the action: `isAuthSys(primary,
+///    [primary], the action's service and method)`, the question the
+///    acceptance of a staged transaction asks ("the primary's auth
+///    service does not let a sub-account do this as the primary"). So an
+///    auth service that answers `isAuthSys` says by that answer, too,
+///    what a sub-account may do as an account of its own: what it keeps
+///    for the account's keys, and everything while it holds the account
+///    back, is a no. (A service that itself looks for its sender's keys
+///    among the claims of the transaction, as `auth-sig` and `auth-multi`
+///    do where an account changes a record that is in force for it,
+///    refuses such a call without the question too: the claims are those
+///    of the sub-account's transaction, which has a key of the primary
+///    only where one signs it as well. An action that takes its sender's
+///    word has this question alone between it and the sub-account:
+///    `auth-delg`'s `setOwner`; `auth-sig`'s `setKeys`, and
+///    `auth-multi`'s `setRecord` and `setDefiner`, for an account that
+///    is not under that service; `setDefiner` as an account's definer
+///    sends it; `auth-dyn`'s `set_mgmt`, which an account sends for its
+///    first manager and its manager after. `auth-sig` and `auth-multi`
+///    keep each of these for control, and answer no. So has the stop of
+///    an owner that is paused or frozen, for an account it owns. A
+///    pause of the primary itself moves its number, which takes the bit
+///    from its sub-accounts: `accounts::ACTS_AS_PRIMARY`.) The call has
+///    three members, as
+///    the other callers
+///    of `isAuthSys` make it; a service that declares two reads the
+///    first two and is asked about every action alike;
+/// 5. both rows, the sub-account's and the primary's, are after both
+///    questions what they were before the first ("subaccount authority
+///    changed"), whichever service changed one.
+///
+/// An action that `runAs` runs, an action a service calls (a staged
+/// transaction's among them) and a question that runs nothing
+/// (`checkFirstAuth`) are the sub-account's own: the primary's name is
+/// taken nowhere else, and the primary's auth service is asked nowhere
+/// else. So `checkFirstAuth` can say yes to a transaction of such a
+/// sub-account that is then refused when it is applied: it asks who
+/// decides for the sub-account, and nothing of the list above.
+///
+/// What a primary gives by the bit is said where it sets it
+/// (`accounts::setActAs`): a sub-account that acts as its primary does
+/// what the primary's active key can do, in other accounts' records too.
+/// The primary is told nothing of it: that a transaction was applied is
+/// said to the account that sent it (the sub-account), and the action's
+/// trace names the primary.
+///
 /// Any service may become an auth service by implementing
 /// `auth_interface`. Any account may select any service to be
 /// its authenticator. Be careful; this allows that service to
@@ -175,6 +279,25 @@ pub mod auth_interface {
         unimplemented!()
     }
 
+    /// Whether this service, as the auth service of the sub-account
+    /// `child`, takes it that `child` acts as its primary account
+    /// `parent`: that what it says yes to for `child` is then done as
+    /// `parent`.
+    ///
+    /// Called by Accounts (`setActAs`), when the primary account sets the
+    /// bit, and only then. Only `true` is a yes. An auth service that was
+    /// not written for it does not have the action, and the call fails:
+    /// no auth service needs to add it. A service that answers `true`
+    /// says yes, from then on, to actions that are run as another
+    /// account than the one it is asked about: it has to hold each
+    /// answer to the chain, the sub-account, its primary, the
+    /// sub-account's `authSequence` and the whole action, and say no to
+    /// everything it was not written to let through.
+    #[action]
+    fn canActAsSys(child: crate::AccountNumber, parent: crate::AccountNumber) -> bool {
+        unimplemented!()
+    }
+
     /// Get the accounts this auth service delegates authority to for a sender.
     #[action]
     fn getDlgsSys(
@@ -239,7 +362,7 @@ pub mod auth_interface {
 #[crate::service(name = "transact", dispatch = false, psibase_mod = "crate")]
 #[allow(non_snake_case, unused_variables)]
 mod service {
-    use super::{AuthTarget, CallbackType, Gateway};
+    use super::{AuthTarget, CallFrame, CallbackType, Gateway};
     use crate::{AccountNumber, Action, Checksum256, Transaction};
 
     /// Only called once, immediately after the boot transaction.
@@ -408,6 +531,65 @@ mod service {
         action: crate::Action,
         allowedActions: Vec<crate::services::transact::ServiceMethod>,
     ) -> Vec<u8> {
+        unimplemented!()
+    }
+
+    /// Runs `action` by the word of its sender's owner, and returns
+    /// what it returns.
+    ///
+    /// For an account that has a key as its owner
+    /// (`accounts::ownerOf`). The sender's auth service is not asked
+    /// about this action, whatever it would answer: the transaction
+    /// carries the owner's claim instead, with the same 32 bytes of its
+    /// checker's code hash and the same bytes of the key, so the owner's
+    /// key has signed the transaction (`accounts::ownerAuth`).
+    ///
+    /// The owner of an account so takes it back from an auth service
+    /// that refuses. In one transaction, each action through `asOwner`,
+    /// it writes the account's record at the auth service it moves the
+    /// account to (`auth-sig::setKeys`), removes or replaces the code
+    /// the account runs (`setcode::setCode`), and then switches
+    /// (`accounts::setAuthServ`). `asOwner(accounts::setAuthServ(..))`
+    /// alone leaves the account to whoever wrote the record that service
+    /// keeps for it, or gave it its code.
+    ///
+    /// Refused unless all of these hold. While the chain checks no
+    /// action's authority (as it boots), it does not ask the last two:
+    /// * it is one of the transaction's own actions, called by nobody
+    /// * `action.sender` is the sender of `asOwner`
+    /// * that account has an owner, whose claim the transaction carries
+    /// * that account is not held (`accounts::freeze`)
+    ///
+    /// A sub-account that acts as its primary account does not reach
+    /// it, whatever its transaction carries: no action of this service
+    /// is run on such a send.
+    ///
+    /// The service `action` is sent to learns that it runs for the
+    /// owner from [callFrame](Self::callFrame). What that service calls
+    /// in turn runs as any call does.
+    #[action]
+    fn asOwner(action: Action) -> Vec<u8> {
+        unimplemented!()
+    }
+
+    /// Tells the service that asks about the action now running in it
+    /// ([CallFrame]): whether it is one of the transaction's own
+    /// actions (`top`), or the action an owner's entry runs and for
+    /// which account (`owner`). Neither for a call made by a service,
+    /// and neither for an action run through [runAs](Self::runAs), also
+    /// one run under an owner's entry. For an action that a sub-account
+    /// sent as its primary account (`accounts::setActAs`) the answer is
+    /// `top` and no `owner`, and the service sees the primary as the
+    /// sender: nothing tells it that a sub-account sent the action.
+    ///
+    /// The answer is by the service that asks, not by the call: a
+    /// service that lets itself be called again while such an action
+    /// runs in it is answered the same in the deeper call. So a service
+    /// does not call this itself: it asks `psibase_service::call_frame`,
+    /// which answers this for the service's outermost running action
+    /// and neither for a deeper one.
+    #[action]
+    fn callFrame() -> CallFrame {
         unimplemented!()
     }
 

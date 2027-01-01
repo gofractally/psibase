@@ -300,6 +300,8 @@ import { accountNumber } from "../../../../shared-ui/lib/account-codec.ts";
 import { checkerAccounts } from "../../../CommonApi/common/packages/common-lib/src/verifier.ts";
 import { CHECKERS_PATH, readCheckers } from "../../../CommonApi/common/packages/common-lib/src/checkers.ts";
 import { readTransaction } from "../../../CommonApi/common/packages/common-lib/src/transaction-bytes.ts";
+// (The database of the plugins' tables, its version and its one store, as the host names them: handed into a page as values.)
+import { HOST_TABLES_DB, HOST_TABLES_ROWS, HOST_TABLES_VERSION } from "../src/host/storage-keys.ts";
 // Method numbers as the Rust type gave them (src/host/transaction.fixture.json).
 const { methods } = JSON.parse(fs.readFileSync(path.join(here, "../src/host/transaction.fixture.json"), "utf8"));
 const METHOD = { transfer: BigInt(methods.transfer), refresh_res: BigInt(methods.refresh_res) };
@@ -758,16 +760,21 @@ await step('eraseHostKept(), as "Erase what this browser kept" calls it, while a
     const other = await context.newPage();
     await hostKeptPage(other);
     const rowsBefore = await other.evaluate(
-        () =>
-            new Promise((resolve) => {
-                // (At the host's version, src/host/storage-keys.ts `HOST_TABLES_VERSION`, with the host's step, `upgradeHostTables`: the store made where it lacks, emptied below version 2.)
-                const open = indexedDB.open("psibase-client-plugin-tables", 2);
-                open.onupgradeneeded = (event) => (!open.result.objectStoreNames.contains("rows") ? open.result.createObjectStore("rows") : event.oldVersion < 2 ? open.transaction.objectStore("rows").clear() : undefined);
+        ([tables, version, rows]) =>
+            new Promise((resolve, reject) => {
+                // (THE STEP IS A COPY of the host's, src/host/storage-keys.ts `upgradeHostTables` (the store made where it lacks, emptied below version 2): it runs inside the page, where only text and values reach.)
+                const open = indexedDB.open(tables, version);
+                open.onupgradeneeded = (event) => (!open.result.objectStoreNames.contains(rows) ? open.result.createObjectStore(rows) : event.oldVersion < 2 ? open.transaction.objectStore(rows).clear() : undefined);
+                // (AN OPEN THAT IS REFUSED OR HELD UP ENDS THE STEP IN WORDS: with neither of these two the step waited without a word.)
+                open.onerror = () => reject(new Error(`the tables' database could not be opened for the count of its rows: ${open.error?.name}: ${open.error?.message}`));
+                open.onblocked = () => reject(new Error("the open of the tables' database for the count of its rows is held up: another connection to it, at an older version, has not closed"));
                 open.onsuccess = () => {
-                    const count = open.result.transaction("rows").objectStore("rows").count();
+                    const count = open.result.transaction(rows).objectStore(rows).count();
                     count.onsuccess = () => (open.result.close(), resolve(count.result));
+                    count.onerror = () => (open.result.close(), reject(new Error(`the rows of the tables' database could not be counted: ${count.error?.name}: ${count.error?.message}`)));
                 };
             }),
+        [HOST_TABLES_DB, HOST_TABLES_VERSION, HOST_TABLES_ROWS],
     );
     expect(rowsBefore > 0, "the plugin kept nothing on the device, so the step proves nothing");
     // The records of the last transaction's block (floor-record.ts) go with the host's session part: this
@@ -787,7 +794,7 @@ await step('eraseHostKept(), as "Erase what this browser kept" calls it, while a
     const left = await other.evaluate(async () => (await indexedDB.databases()).map((d) => d.name));
     await other.close();
     expect(took < 1500, `it took ${took} ms: the deletion was held up`);
-    expect(!left.includes("psibase-client-plugin-tables"), "the database is still there");
+    expect(!left.includes(HOST_TABLES_DB), "the database is still there");
     // The plugin's persistent tables are written and read again afterwards.
     await page.evaluate(() => window.plugin.call("watch", { token: 1, on: true }));
     const got = await page.evaluate(() => window.plugin.call("balances", window.page1));

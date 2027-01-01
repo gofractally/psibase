@@ -14,7 +14,13 @@ import { S, SIGN_IN, T, app, buttonSays, carryOn, check, done, notice, passkeys,
 // (The account's name is drawn of the READABLE kind, as sign-in-flow.mjs draws its names and for its reason: the
 // library holds a session's subject against the name's text. Run from a flat copy, names.mjs is beside this AS A LINK
 // to the tree's packages/user/Tokens/ui/e2e/names.mjs.)
-const { readableName } = await import("../../../Tokens/ui/e2e/names.mjs").catch(() => import("./names.mjs"));
+// THE FILE BESIDE THIS ONE IS TAKEN ONLY WHERE THE TREE'S IS NOT THERE (the import's own code for a module that is
+// not found): any other failure of the first import is thrown as it came.
+// (A file that names.mjs imports itself, where not found, gives that same code: the one beside is tried then too.)
+const { readableName } = await import("../../../Tokens/ui/e2e/names.mjs").catch((e) => {
+    if (e?.code !== "ERR_MODULE_NOT_FOUND") throw e;
+    return import("./names.mjs");
+});
 const C = readableName("np1");
 const VAULT_HOST = `vault.${root}`;
 const c = await person("C", false);

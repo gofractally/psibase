@@ -1,4 +1,4 @@
-//! What the key roots directory (`key-roots`) and its client plugin both
+//! What the key directory (`key-roots`) and its client plugin both
 //! say: the kinds of a published key, and the service's UI events.
 //! Declarations only: the service emits a value, the plugin decodes the
 //! same value, and what each does with it is its own code.

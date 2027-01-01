@@ -13,19 +13,23 @@
 //! that is not the registered spelling is refused, and a name nobody has is
 //! `no-account`. Its `account_names` answers as `host::account_names` says
 //! a host does: the registered spelling, else the text of the number, and
-//! a refusal of more than 64 numbers at once. It keeps the name of every
+//! a refusal of more numbers at once than one call names (the library's
+//! `MAX_ACCOUNT_NAMES`). It keeps the name of every
 //! table the plugin names to it, the name it was handed in each of the
 //! vault's calls, and how many numbers each `account_names` asked about.
 
 use key_roots_client_api::{
-    changed, fingerprint, first_contact_key, key_kind, key_state, state, Changed, ChangedKeys,
-    ChangedSeen, Entry, KeyOf, Remembered, MAX_REMEMBERED_BY_APP, NO_APP,
+    account_text, changed, fingerprint, first_contact_key, key_kind, key_state, state, AskMade,
+    Changed, ChangedKeys, ChangedSeen, Entry, KeyOf, Remembered, MAX_REMEMBERED_BY_APP, NO_APP,
+    SERVICE,
 };
 use key_roots_client_plugin::__dispatcher as plugin;
 use psibase::AccountNumber;
 use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, OK};
 use psibase_client_plugin::host::api::args;
 use psibase_client_plugin::host::{MadeAsk, OpenedAnswer};
+use psibase_client_plugin::names::MAX_ACCOUNT_NAMES;
+use psibase_client_plugin::page::MAX_PAGE;
 use psibase_client_plugin::rt::testing as broker;
 use psibase_client_plugin::stamp::{Stamp, Stamped};
 use psibase_client_plugin::store::{Store, Write};
@@ -95,6 +99,10 @@ enum Names {
 /// The words of the refusal of a list of names that is not one name for each number asked.
 const ANOTHER_LENGTH: &str = "the host answered another number of account names than were asked";
 
+/// The words `key_reply` refuses a caller in that does not hand over for its own app.
+const NOT_ITS_OWN: &str =
+    "an app hands over what came in its own messages: the app is the one whose plugin calls";
+
 struct Host {
     store: Store,
     /// Whether somebody is signed in. With nobody, this host refuses to say what an account is called, in words
@@ -111,8 +119,8 @@ struct Host {
     queries: Vec<String>,
     /// How often `account_names` was asked.
     named: usize,
-    /// How many numbers each `account_names` asked about, in order. (More than 64 at once this host refuses, as a
-    /// host does.)
+    /// How many numbers each `account_names` asked about, in order. (More at once than `MAX_ACCOUNT_NAMES` this
+    /// host refuses, as a host does.)
     names_asked: Vec<usize>,
     /// EVERY TABLE THE PLUGIN NAMED TO THE HOST, in a read of a row, a walk or a write.
     tables: BTreeSet<String>,
@@ -273,18 +281,18 @@ impl Host {
                     "table_get" => {
                         let a: args::table_get = psio::from_pssz(&envelope.body).unwrap();
                         self.tables.insert(a.table.clone());
-                        psio::to_pssz(&self.store.get(&a.table, &a.key))
+                        psio::to_pssz(&self.store.get(&a.table, &a.key).unwrap())
                     }
-                    "table_range" => {
-                        let a: args::table_range = psio::from_pssz(&envelope.body).unwrap();
+                    "table_scan" => {
+                        let a: args::table_scan = psio::from_pssz(&envelope.body).unwrap();
                         self.tables.insert(a.table.clone());
-                        psio::to_pssz(&self.store.range(&a.table, &a.page).unwrap())
+                        psio::to_pssz(&self.store.scan(&a.table, &a.page).unwrap())
                     }
                     "table_apply" => {
                         let a: args::table_apply = psio::from_pssz(&envelope.body).unwrap();
                         self.tables
                             .extend(a.writes.iter().map(|write| write.table.clone()));
-                        psio::to_pssz(&self.store.apply(&a.writes))
+                        psio::to_pssz(&self.store.apply(&a.writes).unwrap())
                     }
                     "ask" => {
                         let a: args::ask = psio::from_pssz(&envelope.body).unwrap();
@@ -320,8 +328,10 @@ impl Host {
                             refuse("host: account_names: no account to read as");
                             continue;
                         }
-                        if a.numbers.len() > 64 {
-                            refuse("host: at most 64 accounts are named at once");
+                        if a.numbers.len() > MAX_ACCOUNT_NAMES {
+                            refuse(&format!(
+                                "host: at most {MAX_ACCOUNT_NAMES} accounts are named at once"
+                            ));
                             continue;
                         }
                         if let Names::NoCall = self.names {
@@ -489,6 +499,9 @@ fn a_key_remembered_under_one_text_is_said_changed_under_the_other() {
             (key_state::CHANGED, changed::ACCOUNT, 0),
             "remembered as {one}, asked as {other}"
         );
+        // (THE NOTE OF IT WAS WRITTEN, and its table named to the host for that: so far the table has been written
+        // and nothing else, neither read nor walked.)
+        assert!(host.tables.contains(ChangedSeen::NAME), "{one}");
         // And under the text it was remembered by.
         let said = host.key_of(one).unwrap();
         assert_eq!(
@@ -593,7 +606,7 @@ fn a_call_about_an_account_the_host_cannot_name_fails_in_words_and_the_directory
         // The account is there, and this device has used its key (asked about by its name).
         host.account(NAME, &first);
         host.key_of(NAME).unwrap();
-        let asked = host.queries.len();
+        let (asked, before) = (host.queries.len(), host.store.clone());
         // THE HOST CANNOT SAY WHAT THE NUMBER IS CALLED, and each call about the account is made under the text of
         // the number: the app's two, and the panel's press for the account's own key and for its key in the app.
         host.names = unnamed;
@@ -606,11 +619,41 @@ fn a_call_about_an_account_the_host_cannot_name_fails_in_words_and_the_directory
                 .map(|_| ()),
         ];
         // EACH FAILS, saying that, with the text it was asked under. None answers "no account": that is the
-        // directory's word, and the directory was not asked.
-        assert_eq!(said, [(); 4].map(|_| Err(no_name_for(NUMBER))));
-        // THE DIRECTORY WAS NOT ASKED: it takes a name, and no other text is tried on it.
-        assert_eq!(host.queries.len(), asked);
+        // directory's word, and THE DIRECTORY WAS NOT ASKED: it takes a name, and no other text is tried on it.
+        // AND THE DEVICE HOLDS WHAT IT HELD: no table was written by any of the four.
+        assert_eq!(
+            (said, host.queries.len(), &host.store),
+            ([(); 4].map(|_| Err(no_name_for(NUMBER))), asked, &before)
+        );
     }
+}
+
+#[test]
+fn the_press_for_the_own_key_of_an_account_this_device_never_used_answers_false_and_asks_nobody() {
+    let first = published(0);
+    let mut host = Host::start();
+    // A hashed account that is there, WHOSE KEY THIS DEVICE NEVER USED; and a host that cannot say what a number
+    // is called (it has no such call).
+    host.account(NAME, &first);
+    host.names = Names::NoCall;
+    let before = host.store.clone();
+    // THE PANEL'S PRESS for the account's own key, under the text of its number.
+    let said = host.press("adopt_key", NUMBER, "", &fingerprint(&first));
+    // FALSE, and not a failure for want of a name: there is nothing to adopt, which is found by the number before
+    // a name is needed. NOBODY WAS ASKED (not the host for a name, not the directory, not the person), AND THE
+    // DEVICE HOLDS WHAT IT HELD: no table was written. (The table of what is remembered of an account WAS named
+    // to the host, for the read that found nothing: the last member.)
+    assert_eq!(
+        (
+            said,
+            host.named,
+            host.queries.len(),
+            host.asked.len(),
+            host.store,
+            host.tables.contains(Remembered::NAME)
+        ),
+        (Ok(false), 0, 0, 0, before, true)
+    );
 }
 
 #[test]
@@ -695,6 +738,10 @@ const NO_ACCOUNTS: [&str; 8] = [
 #[test]
 fn a_text_that_is_no_accounts_or_no_apps_is_refused_at_the_edge_of_every_call_and_nobody_is_asked()
 {
+    // (WHY THE LAST OF THE EIGHT IS AMONG THEM. `#aaaaaaaaaaaaa` is not a text that is merely wrong, as `#` is: it
+    // is how the number 0 is written wherever a text of it is written at all. The number 1, the first numbered
+    // account of 0, is that text with `+1`. So it reads to 0, the number no account has.)
+    assert_eq!(account_text(1), "#aaaaaaaaaaaaa+1");
     let mut host = Host::start();
     host.account("bob", &published(0));
     host.account(NAME, &published(0));
@@ -808,6 +855,33 @@ fn a_text_that_is_no_accounts_or_no_apps_is_refused_at_the_edge_of_every_call_an
             host.tables.len()
         ),
         (0, 0, 0, 0)
+    );
+}
+
+#[test]
+fn a_call_refused_for_the_apps_text_has_not_asked_the_host_what_the_account_is_called() {
+    let mut host = Host::start();
+    // A hashed account that is registered: asked, the host would say its name.
+    host.account(NAME, &published(0));
+    let no_app = "Not A Name";
+    // THE PANEL names the account by the text of its number and the app by a text that is no app's name: in the
+    // two calls it shares with an app's plugin, and in its own press.
+    let named = (NUMBER.to_string(), no_app.to_string());
+    let said = [
+        host.call::<_, KeyOf>(PANEL, "key_of", named.clone())
+            .map(|_| ()),
+        host.call::<_, bool>(PANEL, "review_key", named).map(|_| ()),
+        host.press("adopt_key", NUMBER, no_app, "0000 0000 0000 0000")
+            .map(|_| ()),
+    ];
+    // EACH IS REFUSED FOR THE APP'S TEXT, AND THE HOST WAS ASKED FOR NO NAME: a call reads both texts before it
+    // asks anybody.
+    assert_eq!(
+        (said, host.named),
+        (
+            [(); 3].map(|_| Err(format!("{no_app:?} is not an app's name"))),
+            0
+        )
     );
 }
 
@@ -1095,6 +1169,84 @@ fn nobody_signed_in_is_said_before_the_host_is_asked_for_a_name() {
     }
 }
 
+#[test]
+fn nobody_signed_in_is_said_before_a_text_of_the_call_is_read_to_its_number_at_the_edge() {
+    let mut host = Host::start_as("");
+    // A TEXT THAT IS NO ACCOUNT'S (with somebody signed in it is refused as that, at the call's edge), handed to the
+    // app's two calls with nobody signed in, by the app's own plugin about its own app: each says that nobody is
+    // signed in, and nothing of the text. (The APP'S text was read before: who may ask comes first, the next case.)
+    let said = [
+        host.key_of("Not A Name").map(|_| ()).unwrap_err(),
+        host.review_key("Not A Name").map(|_| ()).unwrap_err(),
+    ];
+    assert!(
+        said.iter().all(|words| words.starts_with("not-signed-in")),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn a_plugin_that_does_not_name_its_own_app_is_told_who_may_ask_with_nobody_signed_in_too() {
+    let mut host = Host::start_as("");
+    // AN APP'S PLUGIN THAT NAMES ANOTHER APP, AND ONE THAT HANDS OVER A TEXT THAT IS NO APP'S NAME, with nobody
+    // signed in, in the two calls that answer an app about its own app.
+    let said = ["chat", "Not A Name"].map(|app| {
+        let named = ("bob".to_string(), app.to_string());
+        [
+            host.call::<_, KeyOf>(APP, "key_of", named.clone())
+                .map(|_| ()),
+            host.call::<_, bool>(APP, "review_key", named).map(|_| ()),
+        ]
+    });
+    // EACH IS TOLD THAT THE APP MUST BE ITS OWN, in the words it is told with somebody signed in, and not that
+    // nobody is signed in: who may ask is said first. THE TEXT THAT IS NO NAME IS TOLD THE SAME, and not that it is
+    // no app's name: who may ask is said before a text is read at the call's edge.
+    assert_eq!(
+        said,
+        [(); 2].map(|_| [(); 2].map(|_| Err(
+            "an app's plugin is answered for its own app: the app is the one whose plugin calls"
+                .to_string()
+        )))
+    );
+}
+
+#[test]
+fn key_reply_says_who_may_ask_before_it_says_that_nobody_is_signed_in() {
+    let mut host = Host::start_as("");
+    // (Neither an ask nor an answer is handed over.)
+    let none = None::<Vec<u8>>;
+    // AN APP'S PLUGIN THAT NAMES ANOTHER APP, and one that hands over a text that is no app's name, with nobody
+    // signed in.
+    let others = ["chat", "Not A Name"].map(|app| {
+        let handed = (
+            "bob".to_string(),
+            app.to_string(),
+            none.clone(),
+            none.clone(),
+        );
+        host.call::<_, Option<Vec<u8>>>(APP, "key_reply", handed)
+    });
+    // AND NAMING ITS OWN APP, with a text in the account's place that is no account's (with somebody signed in the
+    // call is refused for the text).
+    let handed = (
+        "Not A Name".to_string(),
+        APP.to_string(),
+        none.clone(),
+        none,
+    );
+    let own: Result<Option<Vec<u8>>, String> = host.call(APP, "key_reply", handed);
+    // THE FIRST TWO ARE TOLD THAT THE APP MUST BE ITS OWN, in the words they are told with somebody signed in: who
+    // may ask is said first, and a text that is no app's name is told the same. THE LAST IS TOLD THAT NOBODY IS
+    // SIGNED IN, and nothing of the text: that is said before the account's text is read.
+    assert_eq!(
+        (
+            others,
+            own.map_err(|words| words.starts_with("not-signed-in"))
+        ),
+        ([(); 2].map(|_| Err(NOT_ITS_OWN.to_string())), Err(true))
+    );
+}
+
 /// What a press of the panel came to with nobody signed in: whether it failed as `not-signed-in` (else what it
 /// answered), and the tables that were named to the host for it.
 fn pressed_by_nobody(method: &str, app: &str) -> (Result<bool, bool>, BTreeSet<String>) {
@@ -1188,34 +1340,38 @@ fn noted(host: &mut Host, count: usize, first: &[u8], second: &[u8]) -> Vec<Stri
             app: NO_APP,
         }));
     }
-    host.store.apply(&rows);
+    host.store.apply(&rows).unwrap();
     names
 }
 
-/// The accounts the panel's list says, in the order of the alphabet.
-fn listed_accounts(host: &mut Host) -> Vec<String> {
-    let mut accounts: Vec<String> = host
-        .changed_keys()
-        .keys
-        .into_iter()
-        .map(|key| key.account)
-        .collect();
+/// The accounts the panel's list says, in the order of the alphabet; or the words the list failed with.
+fn listed_accounts(host: &mut Host) -> Result<Vec<String>, String> {
+    let listed: ChangedKeys = host.call(PANEL, "changed_keys", ())?;
+    let mut accounts: Vec<String> = listed.keys.into_iter().map(|key| key.account).collect();
     accounts.sort();
-    accounts
+    Ok(accounts)
 }
+
+/// The most notes one page of the table holds: the library's bound, as the plugin walks by it.
+const PAGE: usize = MAX_PAGE as usize;
+
+// THE TWO CASES THAT FOLLOW take both bounds from the library, as the plugin does, so a change of either moves them
+// along with it. They lean on one thing between the two, which does not compile otherwise: one more account than
+// one call names is still one page, and a full page is more than one call names.
+const _: () = assert!(MAX_ACCOUNT_NAMES < PAGE);
 
 #[test]
 fn more_noted_accounts_than_one_call_names_are_asked_in_two_calls_and_every_note_is_listed() {
     let (first, second) = (published(0), published(1));
     let mut host = Host::start();
-    // ONE MORE hashed account with a note than one `account_names` names (64): they are one page of the table.
-    let names = noted(&mut host, 65, &first, &second);
+    // ONE MORE hashed account with a note than one `account_names` names: they are one page of the table.
+    let names = noted(&mut host, MAX_ACCOUNT_NAMES + 1, &first, &second);
     // EVERY NOTE IS LISTED, by its account's name; and the host was asked TWICE for the names, for the most one
     // call takes and then for the one that was left. (Each of the names is a hashed account's: a readable one
     // would not have been asked about.)
     assert_eq!(
         (listed_accounts(&mut host), host.names_asked),
-        (names, vec![64, 1])
+        (Ok(names), vec![MAX_ACCOUNT_NAMES, 1])
     );
 }
 
@@ -1223,13 +1379,19 @@ fn more_noted_accounts_than_one_call_names_are_asked_in_two_calls_and_every_note
 fn a_second_page_of_notes_is_listed_too_and_each_page_asks_for_its_own_names() {
     let (first, second) = (published(0), published(1));
     let mut host = Host::start();
-    // ONE MORE note than a page of the table holds (100).
-    let names = noted(&mut host, 101, &first, &second);
-    // ALL ARE LISTED; and the host was asked THREE times for names: twice for the first page (its hundred are
-    // more than one call takes), once for the one on the second page.
+    // ONE MORE note than a page of the table holds.
+    let names = noted(&mut host, PAGE + 1, &first, &second);
+    // ALL ARE LISTED; and the host was asked for the names of each page by itself: for the first page in as many
+    // calls as its notes need at the most one call takes (more than one), then once for the one on the second
+    // page.
+    let mut calls: Vec<usize> = vec![(); PAGE]
+        .chunks(MAX_ACCOUNT_NAMES)
+        .map(<[()]>::len)
+        .collect();
+    calls.push(1);
     assert_eq!(
         (listed_accounts(&mut host), host.names_asked),
-        (names, vec![64, 36, 1])
+        (Ok(names), calls)
     );
 }
 
@@ -1467,12 +1629,16 @@ fn rows_kept_under_the_tables_old_names_are_not_read_and_not_changed_and_decide_
         });
         planted.push(write);
     }
-    host.store.apply(&planted);
+    host.store.apply(&planted).unwrap();
 
     // THE PANEL LISTS: no key that changed, and no app that is full. The old notes and the old counts are not
-    // gone through.
+    // gone through. (WHAT WAS GONE THROUGH is the table of the notes under its name of now: it was named to the
+    // host for the walk, the one thing asked of the host about a table so far.)
     let listed: Result<ChangedKeys, String> = host.call(PANEL, "changed_keys", ());
-    assert_eq!(listed, Ok(ChangedKeys::default()));
+    assert_eq!(
+        (listed, host.tables.contains(ChangedSeen::NAME)),
+        (Ok(ChangedKeys::default()), true)
+    );
 
     // UNDER THE NEW NAMES THE DEVICE STARTS ANEW: a first contact, by the app's child of the key the chain holds
     // (read, the old rows would say CHANGED, or the app's old row, or its old answer), remembered (read, the old
@@ -1520,7 +1686,7 @@ fn rows_kept_under_the_tables_old_names_are_not_read_and_not_changed_and_decide_
         .collect();
     let touched: Vec<&str> = planted
         .iter()
-        .filter(|write| host.store.get(&write.table, &write.key) != write.value)
+        .filter(|write| host.store.get(&write.table, &write.key).unwrap() != write.value)
         .map(|write| &write.table[..])
         .collect();
     assert_eq!((named, touched), (Vec::<&str>::new(), Vec::<&str>::new()));
@@ -1545,7 +1711,7 @@ fn plant_before(host: &mut Host, held: &[u8], first: &[u8], tables: &[&str]) {
             planted.push(write);
         }
     }
-    host.store.apply(&planted);
+    host.store.apply(&planted).unwrap();
 }
 
 /// What `key_of` says to seal to: the state, the kind of key, and the key.
@@ -1642,6 +1808,275 @@ fn an_answer_that_differed_and_was_shown_before_no_longer_withholds_the_key() {
     assert_eq!(
         sealed_to(host.key_of(NAME)),
         Ok((key_state::KEY, key_kind::FIRST_CONTACT, plain(&first, APP)))
+    );
+}
+
+#[test]
+fn an_answer_that_differed_before_where_the_app_has_a_row_gives_way_to_the_row_and_no_ask_is_made()
+{
+    let first = published(0);
+    let row = plain(&first, "one");
+    let mut host = Host::start();
+    host.account(NAME, &first);
+    // BEFORE: an ask was made for the account; the account published a row in the app, `one`, and this device
+    // used it; the account's answer to the ask then said ANOTHER key, `two`. That differed and WAS SHOWN in the
+    // panel, and `key_of` answered CHANGED with no key.
+    plant_before(
+        &mut host,
+        &first,
+        &first,
+        &[
+            "AccountKey",
+            "AppKey",
+            "DifferingAnswer",
+            "ChangedKey",
+            "Ask",
+        ],
+    );
+    host.row(NAME, &row);
+    // NOW it answers the app's published row, AND NO ASK: one is made only while the key is the first-contact
+    // child. The vault was asked for none.
+    let said = host
+        .key_of(NAME)
+        .map(|said| (said.state, said.kind, said.key, said.ask));
+    assert_eq!(
+        (said, host.asks.len()),
+        (Ok((key_state::KEY, key_kind::PLAIN, row, None)), 0)
+    );
+}
+
+#[test]
+fn the_directorys_own_view_asking_about_an_app_is_given_no_ask() {
+    let first = published(0);
+    let mut host = Host::start();
+    host.account("bob", &first);
+    // THE PANEL asks what to seal to for bob in the app, on a device that never used his key: the first-contact
+    // child, as the app's own plugin would be answered.
+    let said: KeyOf = host
+        .call(PANEL, "key_of", ("bob".to_string(), APP.to_string()))
+        .unwrap();
+    // AND NO ASK: an ask is made for the app whose plugin or view asks about its own app, and the directory's view
+    // is no app's. The vault was asked for none.
+    assert_eq!(
+        (said.state, said.kind, said.ask, host.asks.len()),
+        (key_state::KEY, key_kind::FIRST_CONTACT, None, 0)
+    );
+}
+
+#[test]
+fn the_directorys_own_view_is_given_no_ask_about_its_own_app_either() {
+    let first = published(0);
+    let mut host = Host::start();
+    host.account("bob", &first);
+    // THE PANEL has asked about bob in an app before: this device uses his key, and that is counted under the
+    // directory, whose view asked.
+    let _: KeyOf = host
+        .call(PANEL, "key_of", ("bob".to_string(), APP.to_string()))
+        .unwrap();
+    let before = host.store.clone();
+    // NOW IT ASKS ABOUT HIM IN THE APP `key-roots`, the directory's own. The answer is the first-contact child
+    // there too (the directory holds no row of bob's under that name).
+    let said: KeyOf = host
+        .call(PANEL, "key_of", ("bob".to_string(), SERVICE.to_string()))
+        .unwrap();
+    // AND NO ASK, though the app it names is the one its own asks are counted under: the view is no app's plugin,
+    // whatever app it names. The vault was asked for none; AND THE DEVICE HOLDS WHAT IT HELD: no ask was written,
+    // and the count kept under `key-roots` is what it was.
+    assert_eq!(
+        (
+            said.state,
+            said.kind,
+            said.key,
+            said.ask,
+            host.asks.len(),
+            &host.store
+        ),
+        (
+            key_state::KEY,
+            key_kind::FIRST_CONTACT,
+            plain(&first, SERVICE),
+            None,
+            0,
+            &before
+        )
+    );
+}
+
+#[test]
+fn key_reply_refuses_the_directorys_own_view_about_its_own_app_too() {
+    let first = published(0);
+    let mut host = Host::start();
+    host.account("bob", &first);
+    // THIS DEVICE USES BOB'S KEY (the panel asked about him in an app), AND IT HOLDS AN ASK MADE FOR HIM IN THE APP
+    // `key-roots` (put there by hand: no request of the view makes one). The vault would open an answer to it.
+    let _: KeyOf = host
+        .call(PANEL, "key_of", ("bob".to_string(), APP.to_string()))
+        .unwrap();
+    let made = vec![7u8; 49];
+    host.store
+        .apply(&[kept(&AskMade {
+            account: AccountNumber::from_exact("bob").unwrap(),
+            app: AccountNumber::from_exact(SERVICE).unwrap(),
+            first_contact: first.clone(),
+            ask: made.clone(),
+        })])
+        .unwrap();
+    host.opens_as = Some((key_kind::PLAIN, plain(&first, "one")));
+    let before = host.store.clone();
+    // THE VIEW NAMES THE APP `key-roots`, which is what its own address reads as: once with an ask handed over,
+    // once with an answer that names the ask this device holds.
+    let (theirs, answer) = (Some(vec![3u8; 49]), Some(answer_to(&made, 1)));
+    let handed = [(theirs, None), (None, answer)];
+    let said = handed.map(|(ask, answer)| {
+        host.call::<_, Option<Vec<u8>>>(
+            PANEL,
+            "key_reply",
+            ("bob".to_string(), SERVICE.to_string(), ask, answer),
+        )
+    });
+    // REFUSED BOTH TIMES, in the words of any caller that does not hand over for its own app: the view is no app's
+    // plugin, whatever app it names. THE VAULT WAS CALLED FOR NEITHER (not to answer the ask, not to open the
+    // answer), AND THE DEVICE HOLDS WHAT IT HELD.
+    assert_eq!(
+        (said, host.answered.len(), host.opened.len(), &host.store),
+        ([(); 2].map(|_| Err(NOT_ITS_OWN.to_string())), 0, 0, &before)
+    );
+}
+
+#[test]
+fn key_reply_refuses_the_directorys_own_view_in_the_same_words_with_nobody_signed_in() {
+    let mut host = Host::start_as("");
+    // THE VIEW NAMES THE APP `key-roots` WITH NOBODY SIGNED IN. (Neither an ask nor an answer is handed over.)
+    let said: Result<Option<Vec<u8>>, String> = host.call(
+        PANEL,
+        "key_reply",
+        (
+            "bob".to_string(),
+            SERVICE.to_string(),
+            None::<Vec<u8>>,
+            None::<Vec<u8>>,
+        ),
+    );
+    // REFUSED AS NO APP'S PLUGIN, in the words it is refused in with somebody signed in, and not told that nobody is
+    // signed in: the refusal is the call's first decision.
+    assert_eq!(said, Err(NOT_ITS_OWN.to_string()));
+}
+
+#[test]
+fn key_reply_asks_the_host_nothing_for_the_directorys_own_view() {
+    let mut host = Host::start();
+    // (A hashed account, handed over by the text of its number: a call that reads on has the host say its name.)
+    host.account(NAME, &published(0));
+    // THE VIEW hands over an ask and an answer for it, naming the app `key-roots`.
+    let said: Result<Option<Vec<u8>>, String> = host.call(
+        PANEL,
+        "key_reply",
+        (
+            NUMBER.to_string(),
+            SERVICE.to_string(),
+            Some(vec![3u8; 49]),
+            Some(vec![5u8; 66]),
+        ),
+    );
+    // REFUSED, AND THE HOST WAS ASKED NOTHING FOR IT. Every call this host answers is kept in one of these: no table
+    // was named to it (for a read, a walk or a write), the directory was not asked, no name was asked for, the
+    // person was asked nothing, and the vault was called for nothing.
+    assert_eq!(
+        (
+            said,
+            host.tables.len(),
+            host.queries.len(),
+            host.named,
+            host.asked.len(),
+            host.asks.len(),
+            host.answered.len(),
+            host.opened.len()
+        ),
+        (Err(NOT_ITS_OWN.to_string()), 0, 0, 0, 0, 0, 0, 0)
+    );
+}
+
+#[test]
+fn key_reply_tells_the_directorys_own_view_by_who_sent_and_not_by_the_app_that_is_named() {
+    let mut host = Host::start();
+    host.account("bob", &published(0));
+    // (An ask that came in a message from bob.)
+    let theirs = vec![3u8; 49];
+    let mut hands_over = |from: &str, app: &str| {
+        host.call::<_, Option<Vec<u8>>>(
+            from,
+            "key_reply",
+            (
+                "bob".to_string(),
+                app.to_string(),
+                Some(theirs.clone()),
+                None::<Vec<u8>>,
+            ),
+        )
+    };
+    // SENT BY THE DIRECTORY'S OWN VIEW, naming another app than `key-roots`: refused.
+    let by_the_view = hands_over(PANEL, APP);
+    // NOT SENT BY THAT VIEW, naming the app `key-roots`: the sender is the address of the directory's own plugin,
+    // which sends requests to the host alone. It is the one sender that a rule by the app's name would answer
+    // otherwise: NOT REFUSED, and given the vault's answer to the ask.
+    let by_another = hands_over(SERVICE, SERVICE);
+    assert_eq!(
+        (by_the_view, by_another, &host.answered),
+        (
+            Err(NOT_ITS_OWN.to_string()),
+            Ok(Some(vec![5u8; 66])),
+            &vec![("bob".to_string(), SERVICE.to_string(), theirs)]
+        )
+    );
+}
+
+#[test]
+fn key_reply_refuses_the_directorys_own_view_whatever_text_is_in_the_apps_place() {
+    let mut host = Host::start();
+    host.account("bob", &published(0));
+    // THE VIEW hands over a text that is no app's name in the app's place. (The four calls in which it may name an
+    // app tell it that the text is no app's name: the case of the texts refused at the edge, above.)
+    let said: Result<Option<Vec<u8>>, String> = host.call(
+        PANEL,
+        "key_reply",
+        (
+            "bob".to_string(),
+            "Not A Name".to_string(),
+            None::<Vec<u8>>,
+            None::<Vec<u8>>,
+        ),
+    );
+    // HERE IT IS REFUSED AS NO APP'S PLUGIN, in the words of any caller that does not hand over for its own app, and
+    // is not told that the text is no name: `key_reply` is no call of the view's, whatever is in the app's place.
+    assert_eq!(said, Err(NOT_ITS_OWN.to_string()));
+}
+
+/// A broker carries a view's request to its own app's plugin and to no other, so no host hands the directory's
+/// plugin a request from `notes/view`: the case holds the plugin's own rule, whatever a host delivers.
+#[test]
+fn an_apps_own_view_hands_over_in_key_reply_as_its_plugin_does() {
+    let mut host = Host::start();
+    host.account("bob", &published(0));
+    // THE VIEW OF THE APP hands over an ask that came in a message from bob, naming its own app.
+    let theirs = vec![3u8; 49];
+    let said: Result<Option<Vec<u8>>, String> = host.call(
+        "notes/view",
+        "key_reply",
+        (
+            "bob".to_string(),
+            APP.to_string(),
+            Some(theirs.clone()),
+            None::<Vec<u8>>,
+        ),
+    );
+    // THE VAULT'S ANSWER TO IT, to put in the message being sent: a view of an app is the app, as its plugin is.
+    // (This host's vault answers every ask with these bytes.)
+    assert_eq!(
+        (said, &host.answered),
+        (
+            Ok(Some(vec![5u8; 66])),
+            &vec![("bob".to_string(), APP.to_string(), theirs)]
+        )
     );
 }
 

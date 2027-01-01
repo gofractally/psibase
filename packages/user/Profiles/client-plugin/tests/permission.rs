@@ -34,6 +34,7 @@ fn app(name: &str) -> Vec<u8> {
 fn row(host: &Host, name: &str) -> Option<Vec<u8>> {
     host.store
         .get("Permission", &psio::to_key(&name.to_string()))
+        .unwrap()
 }
 
 #[test]

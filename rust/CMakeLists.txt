@@ -2,12 +2,23 @@ enable_testing()
 
 # The C++ node and the Rust node build against the same psitri and the same
 # wasm engine revision (gofractally/psibase#2389).
+#
+# The engine's revision on the C++ side is read from psizam's sources, which
+# only a build of the C++ node fetches (external/psizam-core.cmake). Without
+# PSIBASE_BUILD_CPP_NODE a source tree that never fetched them has nothing to
+# read: the entry then compares psitri, says that the engine was not checked
+# and reads as SKIPPED (exit code 77), never as passed. Where the sources are
+# there they are read, whatever this build builds. (gofractally/psibase#3667.)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(pins_agree_args)
+if(NOT PSIBASE_BUILD_CPP_NODE)
+    list(APPEND pins_agree_args --engine-sources-optional)
+endif()
 add_test(
     NAME pins-agree
-    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/cmake/dependencies/check-pins.py ${CMAKE_SOURCE_DIR}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/cmake/dependencies/check-pins.py ${pins_agree_args} ${CMAKE_SOURCE_DIR}
 )
-set_tests_properties(pins-agree PROPERTIES LABELS rust-node)
+set_tests_properties(pins-agree PROPERTIES LABELS rust-node SKIP_RETURN_CODE 77)
 
 # A collision can silently dispatch another table's state deltas to the
 # wrong validator. Check the two registries before compiling either node.
@@ -778,7 +789,7 @@ set_tests_properties(Home-ui-tests PROPERTIES TIMEOUT 600)
 set(PAGE_UNIT_TESTS_PACKAGES ${CMAKE_CURRENT_SOURCE_DIR}/../packages)
 include(${CMAKE_CURRENT_SOURCE_DIR}/page-unit-tests.cmake)
 
-# A page's live query through the `supervisor.wasm` this build ships and a real client plugin of contract 4
+# A page's live query through the `supervisor.wasm` this build ships and a real client plugin of contract 6
 # (packages/user/Supervisor/ui/src/host/live-wasm.test.ts). That test skips itself where its modules are not
 # built, and no build of the tree makes its plugin (rust/psibase_broker/tests/live-plugin, a workspace of its
 # own): the two set-up entries build it, with streams and without, and the test is given the three files
@@ -1362,6 +1373,36 @@ set_tests_properties(rust-node-cpp-verify-k1 PROPERTIES
 )
 if(NOT PSIBASE_FORM_VerifyK1 STREQUAL "cpp" AND NOT PSIBASE_BUILD_CPP_NODE)
     set_property(TEST rust-node-cpp-verify-k1 PROPERTY FIXTURES_REQUIRED wasm-tests)
+endif()
+
+# The query service of accounts is written in C++ and has no Rust form
+# (RAccounts.wasm, of this build's wasm project), and it reads the rows
+# that the Rust form of accounts writes: the ignored test
+# the_cpp_query_service_names_a_sub_account_by_its_primarys_row of
+# psinode-native/tests/system_services.rs, with the build directory named.
+# It runs the stored module of the Rust form of accounts with the built
+# RAccounts.wasm and Db.wasm on the Rust node, and holds every answer that
+# names a sub-account to the primary's name, from the primary's row, and
+# the sub-account's number (gofractally/psibase#3612). THE ENTRY FAILS
+# WHERE ONE OF THE TWO FILES IS NOT THERE: the test reads both.
+# RAccounts.wasm is of the default build. So is Db.wasm where the build
+# packs the C++ form of db (the default, cmake/ServiceForms.cmake); where
+# it packs the Rust form (-DPSIBASE_FORM_Db=rust) the target wasm-tests
+# makes that module, and the entry requires that fixture.
+add_test(
+    NAME rust-node-cpp-raccounts
+    COMMAND ${CMAKE_COMMAND} -E env ${rust_node_env} PSIBASE_ACCOUNT_WASM=${CMAKE_BINARY_DIR}
+            cargo test -r --locked --manifest-path ${rust_node_manifest} --target-dir ${rust_node_target}
+            -p psinode-native --test system_services
+            -- --ignored --exact the_cpp_query_service_names_a_sub_account_by_its_primarys_row --nocapture
+)
+set_tests_properties(rust-node-cpp-raccounts PROPERTIES
+    RESOURCE_LOCK rust-node-target
+    LABELS rust-node
+    TIMEOUT 3600
+)
+if(NOT PSIBASE_FORM_Db STREQUAL "cpp")
+    set_property(TEST rust-node-cpp-raccounts PROPERTY FIXTURES_REQUIRED wasm-tests)
 endif()
 
 # The three entries below compare the Rust side with a program written in

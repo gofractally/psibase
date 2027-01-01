@@ -436,7 +436,7 @@ describe("A KEEP WRITES A RECORD ONLY WHERE THE ONE UNDER THE KEY'S ID IS STILL 
     const pem = pemOf(keyOf("k1"));
     const SIGNS = { answered: { signature: signatureOf("k1") } };
     /** What a keep ends with where what is kept under the key's id changed while the key was being sealed. */
-    const REFUSED = { code: undefined, message: "What is kept for this key changed while the key was being kept, and nothing was written. Try again.", detail: undefined };
+    const REFUSED = { code: undefined, message: "What this browser keeps changed while the key was being kept, and the key was not kept this time. Try again.", detail: undefined };
     /** `other` is done, whole, WHILE THE NEXT KEY IS BEING SEALED: the sealing waits for it. (A keep reads the record under the id, seals the key, and then writes.) */
     const whileSealing = (other: () => Promise<unknown>) => {
         const seal = crypto.subtle.encrypt.bind(crypto.subtle);
@@ -541,6 +541,65 @@ describe("A KEEP WRITES A RECORD ONLY WHERE THE ONE UNDER THE KEY'S ID IS STILL 
         await originKey();
         rows.set(id, { id, iv: "no bytes", data: new Uint8Array(48) });
         expect({ ended: await ending(keystore.keepGivenKey(pem)), signed: await signed("k1") }).toEqual({ ended: { answered: idOfPrivate(keyOf("k1")) }, signed: SIGNS });
+    });
+});
+
+describe("A REMOVAL THAT FOLLOWS A LOOK AT THE RECORD JUDGES THE RECORD AS IT IS AT THE REMOVAL, by the test the look applied (store.ts `changeRecord`): another record is written under the id right after the look, and it is left where the test does not name it", () => {
+    const SIGNS = { answered: { signature: signatureOf("k1") } };
+    /**
+     * `made` IS WRITTEN UNDER THE K1 KEY'S ID BY ANOTHER WRITER, in a transaction of its own (the store's own put):
+     * STARTED, ONCE, AS THE RECORD UNDER THE ID IS ABOUT TO BE READ, so that it has its turn right after the transaction
+     * that reads. Once it is done: whether it was started, and whether the row under the id is still the very row it wrote.
+     */
+    const writtenAsItIsRead = (made: unknown) => {
+        let write: Promise<unknown> | undefined;
+        let written: unknown;
+        onRead = (at) => {
+            if (at === id) write ??= store.putRecord(made as { id: string }).then(() => void (written = rows.get(id)));
+        };
+        return async () => {
+            await write;
+            onRead = undefined;
+            return { started: write !== undefined, stays: written !== undefined && rows.get(id) === written };
+        };
+    };
+    /** The record a keep of the k1 key as `account`'s own writes at `epoch` (`keepAccountKey`), taken from the storage. */
+    const ownAt = async (account: string, epoch: number) => {
+        await keystore.keepAccountKey(account, keyOf("k1"), epoch);
+        return rows.get(id);
+    };
+
+    it("THE SIGN-OUT'S OWN (`forgetAccountKey`): bob's own record is under the id, and right after bob's sign-out looked at it THE SAME KEY IS KEPT THERE AS CAROL'S OWN. A record that is not the account's any more is left as it is: the row is the very one that was written, and it signs", async () => {
+        const carols = await ownAt("carol", 5);
+        await ownAt("bob", 3);
+        const other = writtenAsItIsRead(carols);
+        await keystore.forgetAccountKey("bob");
+        expect({ ...(await other()), signed: await signed("k1") }).toEqual({ started: true, stays: true, signed: SIGNS });
+    });
+
+    it("AN ACCOUNT'S KEY FROM BEFORE, AS ITS NEW KEY IS KEPT (`keepAccountKey`): bob's own record is under the k1 key's id, bob's r1 key is kept, and right after that keep looked at the k1 record THE K1 KEY IS KEPT THERE AS CAROL'S OWN. It is left as it is, and signs; bob's new key is kept and signs", async () => {
+        const carols = await ownAt("carol", 5);
+        await ownAt("bob", 3);
+        const other = writtenAsItIsRead(carols);
+        await keystore.keepAccountKey("bob", keyOf("r1"), 4);
+        expect({ ...(await other()), signed: await signed("k1"), bobs: await signed("r1") }).toEqual({ started: true, stays: true, signed: SIGNS, bobs: { answered: { signature: signatureOf("r1") } } });
+    });
+
+    it("THE STALE KEYS AT A PAGE'S START (`forgetStaleKeys`): bob's own record was kept at epoch 3 and his epoch reads 4, and right after the page looked at it HIS KEY IS KEPT ANEW AT EPOCH 4. The record written anew is judged by ITS stamp: it stays and signs, and bob is not named as one whose key went", async () => {
+        const anew = await ownAt("bob", 4);
+        await ownAt("bob", 3);
+        const other = writtenAsItIsRead(anew);
+        const gone = await keystore.forgetStaleKeys({ bob: 4 });
+        expect({ ...(await other()), gone, signed: await signed("k1") }).toEqual({ started: true, stays: true, gone: [], signed: SIGNS });
+    });
+
+    it("A SIGNATURE ASKED FOR WHERE THE STORAGE IS KEPT APART (`ks/sign` in a frame; `signWithKept`): bob's own record was kept at epoch 3 and his epoch reads 4 there, and right after the signing read it HIS KEY IS KEPT ANEW AT EPOCH 4. The record written anew is judged by ITS stamp and stays; this call is answered by the record it read, as where no key is kept, and the next one signs", async () => {
+        await load(false);
+        const anew = await ownAt("bob", 4);
+        await ownAt("bob", 3);
+        const other = writtenAsItIsRead(anew);
+        const { code, message } = (await signed("k1", { bob: 4 })) as { code?: unknown; message?: unknown };
+        expect({ ...(await other()), said: { code, message }, next: await signed("k1", { bob: 4 }) }).toEqual({ started: true, stays: true, said: { code: NO_KEY.code, message: NO_KEY.message }, next: SIGNS });
     });
 });
 

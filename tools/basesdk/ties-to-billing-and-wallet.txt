@@ -24,7 +24,11 @@ stays    packages/system/VirtualServer/Cargo.toml:18 VirtualServer names Tokens
 stays    TestDefault names Tokens and Nft, and VirtualServer itself since the cut (it had
          it through Minimal): tests of Tokens and of Relay on this set use `vserver`
 stays    :2266-2267 DevDefault, :2290-2291 ProdDefault, :2307-2308 PrivDefault name all four
-cut      Explorer named VirtualServer and Tokens (for its plugin's imports, below)
+stays    Explorer :2280 names VirtualServer, Tokens and fifteen more: the list it had
+         before its page moved onto its client plugin, which needs four (Accounts, Host,
+         HttpServer, Ipfs). Not of the closure. Tests that boot with Explorer have billing
+         through this list (WHAT A BOOT OR A TEST INSTALLS BY NAME, below): it is cut
+         when each names what it needs (gofractally/psibase#3646)
 stays    TestUsers :1988, and by their manifests AppStore, Bridge, Credentials, Hosts,
          MultiAuth: each names one or more; none is in the closure
 With the four cuts Minimal's closure is 37 packages (40 less VirtualServer, Tokens, Nft). No
@@ -103,8 +107,21 @@ stays    src/trace.rs reads the `endTransaction` that `transact` sends in a trac
 WHAT A BOOT OR A TEST INSTALLS BY NAME
 stays    rust/psibase/src/main.rs:1551: `psibase boot` with no package named takes DevDefault
 stays    rust/psibase/src/tester.rs:183, :235 and the test_case macro: TestDefault
-c++      libraries/psibase/tester/src/DefaultTestChain.cpp:381-385 names Nft, Tokens,
-         Credentials, Explorer; tester/include/psibase/tester.hpp:17 includes VirtualServer.hpp
+c++      libraries/psibase/tester/src/DefaultTestChain.cpp:493-503 names Nft, Tokens,
+         Credentials, Explorer, and VirtualServer itself (it had it only through
+         Explorer's list): Transact's tests and the service-count tests, on the default
+         chain, rely on billing, and with Explorer's list at its four they failed (shown);
+         tester/include/psibase/tester.hpp:17 includes VirtualServer.hpp
+stays    rust/node/psinode/live/delta_join_live.py:181 boots Minimal, Explorer, TestUsers
+         and has VirtualServer through Explorer's list. Shown, three boots on one build:
+         as head has it, phase a passed; Explorer's list at its four, a's base stayed at
+         block 3 and the wait for a base that moved ended at its limit; the four and
+         VirtualServer named in the boot, passed
+stays    more boot lists name Explorer and are not run with its list at the four: 33 files
+         of programs/psinode/tests (the C++ node's, which no default build runs), eleven
+         more Python files under rust/node (among them delta_attest_live.py:277, :418,
+         state_delta_merge_live.py:86 and sync_live.py's eight) and
+         packages/psibase_tests/programs/generate_verify_with_call.cpp:21
 no tie   the node's Rust tests boot from the stored modules (tools/check-stored-modules.py
          --list, 18 rows): none is of the four
 stays    rust/node/psinode-difftest/fixtures/single/meta.json:23-26: a recording, as it was

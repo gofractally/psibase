@@ -202,8 +202,8 @@ if(DEFINED IS_WASM)
     add_usr_cargo_psibase_test(AppStore)
     add_usr_cargo_psibase_test(Profiles)
     add_usr_cargo_psibase_test(Registry)
-    # The key roots directory: who writes an account's row, its versions,
-    # what it refuses, and its queries.
+    # The key directory: who writes an account's row, its versions, what
+    # it refuses, and its queries.
     add_usr_cargo_psibase_test(KeyRoots)
     # The registry of hosts (who is one, its listing, domains and key, an
     # account's own list, deposits and notices) and the mailbox's entries

@@ -6,7 +6,10 @@
 //! doc/consensus/claims-build.md, 3.3), and an account has further code
 //! entries beside its code row, the folder of its pages first (`setEntry`,
 //! `authEntry`; gofractally/psibase#3374). Privileged: it writes the
-//! native code tables.
+//! native code tables. And two things more of gofractally/psibase#3612:
+//! an account takes code that is stored by its hash (`setCodeByHash`), and
+//! every change of the code an account runs is told to `accounts`
+//! (`codeChanged`), which moves the account's `authSequence`.
 //!
 //! THE BUILT MODULE HOLDS ONE LINE NUMBER OF THIS FILE: where `setEntry`
 //! inserts into the list of entries, an insert that can panic, and the
@@ -238,8 +241,13 @@ pub mod service {
         "an account whose primary is 0 is no account: it has no code entries";
     const ENTRY_NOT_AUTHORISED: &str = "sender must match the account, or the account must have authorised this entry, with this kind and hash, (authEntry) in this transaction";
     const ENTRY_AUTH_BY: &str = "only the account itself, or the primary account of a sub-account, may authorise its code entries";
+    // Code taken by its hash (`setCodeByHash`)
+    const NO_HASH: &str = "empty code hash";
+    const HASH_NOT_STORED: &str = "code is not stored";
+    const NOT_THE_ACCOUNT: &str = "sender must match service account, or the account must have authorised this code, with this vmType and vmVersion, (authCode) in this transaction";
     const CODE_SET_DAYS: u16 = 30;
     const TRANSACT: AccountNumber = account!("transact");
+    const ACCOUNTS: AccountNumber = account!("accounts");
     // The place of EventIndexerTable among transact's tables
     const TRANSACT_EVENT_INDEXER_TABLE: u16 = 5;
     const EVENT_KIND_UI: u32 = 0;
@@ -547,6 +555,27 @@ pub mod service {
         );
     }
 
+    // THE ACCOUNTS SERVICE IS TOLD THAT THE CODE AN ACCOUNT RUNS CHANGED
+    // (`accounts::codeChanged`): once for each change of an account's code
+    // row to other code, to its first code or to none, by whichever action
+    // makes it, and never for a write that leaves the row as it was, for
+    // staged code, for a hold, or for the removal of code from an account
+    // that has none. It is told last, after the row and the code itself
+    // are written and the proof is emitted: the change may be of the code
+    // of `accounts`, which this call then runs. A failure there fails the
+    // change whole. So does a change of code made WHILE AN ACTION OF
+    // `accounts` RUNS (one that `accounts` calls out for, as it asks an
+    // auth service, and that has an account's code set): `accounts` is not
+    // entered a second time while it runs (`Cannot reenter service`), and
+    // the call here is such an entry. Nothing of the change stays. A chain
+    // that has no `accounts` (no code under that account) has nobody to
+    // tell.
+    fn tell_accounts(native: &KvHandle, service: AccountNumber) {
+        if code_row(native, ACCOUNTS).is_some_and(|code| code.codeHash != NO_CODE) {
+            psibase::services::accounts::Wrapper::call().codeChanged(service);
+        }
+    }
+
     // The consents given with authCode in this transaction that no setCode
     // has used yet. In memory only: a service's instance lives for one
     // transaction, and a transaction in which any call fails is undone
@@ -625,7 +654,7 @@ pub mod service {
         if get_sender() != service {
             check(
                 take_code_auth(service, code_hash, vmType, vm_version),
-                "sender must match service account, or the account must have authorised this code, with this vmType and vmVersion, (authCode) in this transaction",
+                NOT_THE_ACCOUNT,
             );
         }
 
@@ -655,6 +684,7 @@ pub mod service {
 
         increment_verify_seq(account.flags);
 
+        let ran = account.codeHash;
         account.codeHash = code_hash;
         account.vmType = vmType;
         account.vmVersion = vm_version;
@@ -671,6 +701,11 @@ pub mod service {
             put_code(&native, code_hash, vmType, vm_version, inflatedSize, code);
         }
         prove_code(&account);
+        // (no code where there was none is no change of the code the
+        // account runs, whatever version the request names)
+        if ran != NO_CODE || code_hash != NO_CODE {
+            tell_accounts(&native, service);
+        }
     }
 
     #[action]
@@ -798,6 +833,7 @@ pub mod service {
         kv_put(&native, &code_key(service), &account);
         code_changed(&account);
         prove_code(&account);
+        tell_accounts(&native, service);
     }
 
     // THE SENDER HOLDS CODE THAT IS STORED: one more holder of it, so the
@@ -1020,5 +1056,68 @@ pub mod service {
             .get_index_pk()
             .get(&())
             .map_or(0, |row| row.seq)
+    }
+
+    // AN ACCOUNT TAKES CODE THAT IS STORED, NAMED BY ITS HASH: no bytes are
+    // sent and no size is stated, the code is the one some account runs,
+    // staged or holds. `vmType` and `vmVersion` are the ones the code is
+    // stored under, exactly: no default is put in the version's place (as
+    // `holdCode` names it; a chain whose default is 0 stores code under 0).
+    // The sender is the account, or anyone the account gave its consent to
+    // for exactly this code (`authCode`); the consent is used up here,
+    // whether or not the row then changes.
+    //
+    // The account is one more holder of the code, as after `setCode`, and
+    // lets go of the code it ran. Its flags stay its own: nothing of
+    // another account that runs the code comes with it. The tuple it runs
+    // already changes nothing and is told to nobody.
+    #[action]
+    fn setCodeByHash(service: AccountNumber, codeHash: Checksum256, vmType: u8, vmVersion: u8) {
+        check(
+            vmType == 0 && vmVersion <= VM_VERSION_TAIL_CALLS,
+            "unsupported type or version",
+        );
+        check(codeHash != NO_CODE, NO_HASH);
+        if get_sender() != service {
+            check(
+                take_code_auth(service, codeHash, vmType, vmVersion),
+                NOT_THE_ACCOUNT,
+            );
+        }
+        let refs = CodeRefCountTable::read_write();
+        let native = native(KvMode::ReadWrite);
+        let Some(size) = stored_size(&refs, &native, codeHash, vmType, vmVersion) else {
+            abort_message(HASH_NOT_STORED)
+        };
+
+        let mut account = code_row(&native, service).unwrap_or_else(|| new_code_row(service));
+        if vmType == account.vmType
+            && vmVersion == account.vmVersion
+            && codeHash == account.codeHash
+        {
+            return;
+        }
+
+        // The new code is counted before the old one is let go of.
+        increment_ref_count(&refs, codeHash, vmType, vmVersion, size);
+        if account.codeHash != NO_CODE {
+            decrement_ref_count(
+                &refs,
+                &native,
+                account.codeHash,
+                account.vmType,
+                account.vmVersion,
+            );
+        }
+
+        increment_verify_seq(account.flags);
+
+        account.codeHash = codeHash;
+        account.vmType = vmType;
+        account.vmVersion = vmVersion;
+        kv_put(&native, &code_key(service), &account);
+        code_changed(&account);
+        prove_code(&account);
+        tell_accounts(&native, service);
     }
 }

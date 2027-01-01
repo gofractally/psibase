@@ -316,7 +316,20 @@ runs it in a separate process (`psicl vault serve`, started when a key is
 first needed, found beside the binary or by `$PSICL_VAULT_WASM`) that owns
 the key files and listens on `~/.psicl/vault.sock` (0600; the peer's user
 is checked, and that its program is this psicl, which stops only a casual
-script). The process stays, like an agent, until `psicl vault stop`.
+script). The process stays, like an agent, until `psicl vault stop`. A
+home has one: the process holds a lock on `~/.psicl/vault.process.lock`
+(0600) from its start as long as it lives, and one that is started while
+another holds it (one that runs, is starting, or is ending) says so in
+one line and ends. Where nothing answers at the socket although a process
+holds the lock, that process has to be ended before a new one of this
+psicl can serve. `psicl vault stop`, `vault lock` and
+`vault status` say it of such a home (nothing answers at the socket, the
+lock is held): what may hold the lock (a vault process that is starting
+or ending, one that runs without its socket, another program), to do it
+again in a moment, and where it says the same, to end the process that
+holds the file. `stop` and `lock` end with status 1 there, and `lock`
+does not say that the vault is locked; `reset` stops first, so it fails
+the same way and drops nothing.
 
 The process runs the module only if it is this psicl's. The module answers
 which vault it is (its export `form`: `psibase_vault::FORM`, written in that
@@ -590,6 +603,92 @@ same call is asked when a terminal is there). A subscription's end has one too:
 asked again (30 to 60 s, spread) is psicl's, for every plugin; a plugin
 subscribes again at once and is answered when the node can be asked.
 
+## How a command's run ends
+
+A command (`psicl call`, `psicl <app> <command>`) that waits for its
+plugin while a subscription of its own is on hold, with nothing on its way
+that could bring the answer, ends at once in a failure of the kind
+`not-live` (`not-live: updates of <app> are on hold …`).
+
+The run's exit status says what is known of the transactions that were
+sent while the command ran:
+
+- `0`: the command was answered.
+- `1`: the command failed; no transaction sent while it ran is known to
+  be applied, and none has an outcome that is not known.
+- `3`: the command failed, and a transaction sent while it ran (by the
+  command, or by a plugin of its own accord) was applied. Its block is
+  said (`psicl: applied in block N`; of one a plugin sent of its own
+  accord the line names the app) and written down for the next command,
+  as after a success.
+- `4`: the command failed, and the outcome of a transaction sent while it
+  ran is not known; none is known to be applied. Look before sending it
+  again.
+
+Where one was applied and the outcome of another is not known the status
+is `3` and both are said. A transaction that another view's request sent
+never counts. Whatever the failure was (the end at the hold, the plugin's
+own failure, the request's time), the status is by this rule. `2` is no
+command's: a line psicl does not take as its own, or a sign-in that no
+browser reached in time.
+
+What a run says of an applied transaction is a line of the error stream
+that begins `psicl: applied in block N`. A command says it whether it was
+answered or failed, in three forms:
+
+- `psicl: applied in block N`, the bare line: a transaction of the
+  command's own was applied, and N is the block it is in.
+- `psicl: applied in block N: of the 3 transactions this command sent, 1
+  was applied (the newest in this block)`: the same line where the command
+  sent several. After the colon it counts them; N is the block of the
+  newest that was applied.
+- `psicl: applied in block N: a transaction <app> sent of its own accord
+  while this command ran`: a line more, one for each app whose plugin
+  sent one of its own accord. Where several of that app's were applied it
+  reads `…: the newest of 2 applied transactions <app> sent of its own
+  accord while this command ran`. It is not the command's line, and it is
+  said also where no transaction of the command's own was applied.
+
+The command's own line comes before any app's. Whoever reads the block
+of the command's own transaction takes the line that is bare or goes on
+with `: of the`, and the number before any colon.
+
+In `psicl session` the `error` line of a `call` says the same of the
+transactions sent while that call ran, beside `error`:
+`"transaction":"applied","block":N` where one was applied, and
+`"transaction":"unknown-outcome"` where none is known to be applied and
+the outcome of one is not known. An `ok` line says neither.
+
+`psicl send` ends by this rule too, by the transactions that were sent
+while it ran on the network it leaves from. A send that fails ends `1`,
+`3` or `4` and its run says the same lines. That is so whether it fails
+in words of its own or after "Sent …", where the transfer was not
+delivered on the other network although an account is signed in there,
+or its number could not be read, or nobody is signed in there and no
+link could be made for it: that one ends `3`, since the send was
+applied. Where the delivery's call was refused on the other network, the
+send's line says "It was not received on …" only where no transaction
+that was sent there while it ran is known to be applied and none has an
+outcome that is not known (where that call ended at the hold: "No answer
+came on …, so it waits there."). Where one was applied there, or the
+outcome of one is not known, the line says that it is not known whether
+the transfer was received there. Each of these ends `3`. Where a call
+the delivery makes before that one ended at the hold, the line says that
+no answer came ("No answer came on this network, so it waits on …." of
+the network the send leaves from; "No answer came on …, so it waits
+there." of the other) and none of the hold's words: `--details` shows
+them. A refusal of the send itself is said after "Nothing was sent: "
+only where the status is `1`, and in its own words alone otherwise. Where
+that refusal is the end at the hold and the status is `3` or `4`, the
+hold's words are not said (`--details` shows them): the send says "No
+answer came on this network, so the send was not finished from here:
+`psicl bridge` shows under Sent what was sent.", and its run says an
+unknown outcome as after any other failure. A
+send that comes to its end (it arrived; or nobody is signed in on the
+other network, psicl said so before it asked, and the link is printed)
+ends `0` and says none of those lines, and no send writes a block down
+for the next command.
+
 ## JSON (`call`, `session`, `describe --typescript`)
 
 psio's interoperable form: bytes are one string of hex digits, a 64-bit
@@ -711,7 +810,8 @@ the request the opener was serving.
 
 ## Where this has been run
 
-**The terminal client has so far been run on macOS only** (arm64). What is written for
+**The terminal client's live drivers (`wallet_test.py`, `pty_test.py`,
+`landing_many_apps.py`) have so far been run on macOS only** (arm64). What is written for
 macOS alone has its other beside it: who a peer's program is (`vaultd.rs`: `LOCAL_PEERPID`
 there, `SO_PEERCRED` and `/proc/<pid>/exe` on Linux), where a key's passphrase is kept
 (`keep.rs`: the Keychain there, a file elsewhere) and what opens a browser (`signin.rs`:
@@ -719,11 +819,11 @@ there, `SO_PEERCRED` and `/proc/<pid>/exe` on Linux), where a key's passphrase i
 `UnixStream::peer_cred` (`SO_PEERCRED` on Linux, `getpeereid` on macOS:
 `tokio/src/net/unix/ucred.rs`), the file modes and `symlink_metadata` are std's, `getuid` /
 `setsid` / `dup2` are POSIX, and `pty_test.py` waits for a process with a pidfd where
-there is no kqueue. But none of it has been built or run on Linux yet. psicl is in the
-CMake build: the `rust` step of the top CMakeLists.txt builds it with `psibase` (one cargo
-command) and puts `vault.wasm` beside them, and ctest's `rs-test-terminal` runs its tests
-with those of the crates the keys and names come from. (Remove this paragraph when a Linux
-run is in.) On an x86 Linux server, from the repository's root,
+there is no kqueue. psicl is in the CMake build: the `rust` step of the top CMakeLists.txt
+builds it with `psibase` (one cargo command) and puts `vault.wasm` beside them, and ctest's
+`rs-test-terminal` runs its tests with those of the crates the keys and names come from.
+That unit entry runs in the Linux build; the live drivers have not run there. (Remove this
+paragraph when they have.) On an x86 Linux server, from the repository's root,
 with `external/psio` present (the CMake configure fetches it) and the rust targets
 `wasm32-unknown-unknown` and `wasm32-wasip1` installed:
 

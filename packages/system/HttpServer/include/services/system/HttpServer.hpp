@@ -221,7 +221,8 @@ namespace SystemService
       /// included, before `common-api`, the registered server (if any), or
       /// the account's site is asked.
       ///
-      /// A caller may not redirect to its own subdomain.
+      /// A caller may not redirect to its own subdomain, nor to a
+      /// sub-account, which has no subdomain.
       void setRedirect(psibase::AccountNumber destination);
 
       /// Removes the redirect set with `setRedirect` for the sender's subdomain. No-op if none is set.

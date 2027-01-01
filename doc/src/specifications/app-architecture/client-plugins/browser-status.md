@@ -151,11 +151,16 @@ for the owning plugin. A `vouch` or `unvouch` name in the Tokens test stub
 `host/tables.ts` keeps the plugins' tables in one IndexedDB store. A row's key is
 `[chain id, user, app, table, key bytes]` and its value is the row's bytes. Keys order as
 unsigned bytes, a key before every longer key that begins with it. The key of no bytes is a
-key, and a row of no bytes is a row. A page holds at most 100 rows. A `table_apply` reads
-its checks and makes its writes in one IndexedDB transaction, and is applied whole or not
-at all.
+key, and a row of no bytes is a row. A `table_apply` reads its checks and makes its writes
+in one IndexedDB transaction, and is applied whole or not at all.
 
-A plugin's `table_get`, `table_range` and `table_apply` reach the host packed, and are
+A page of this store holds at most 100 rows, and the values of its rows are together at
+most 33,554,432 bytes (32 MiB; the keys are not counted). A page ends before the row that
+would pass that figure and says that rows lie beyond it (after it for a page of `first`,
+before it for a page of `last`). A page that has a row to give holds at least one, whatever
+that row's size, so paging on always moves.
+
+A plugin's `table_get`, `table_scan` and `table_apply` reach the host packed, and are
 answered packed. The broker hands each call out as one packed record and takes one packed
 record for its answer (`table_reply` in `rust/psibase_broker/src/wasm.rs`); `host/table-wire.ts`
 reads the one and writes the other. A key, a row and a cursor are bytes in those records:
@@ -163,35 +168,48 @@ nothing of a table call is JSON, and nothing of it is hex text. The broker takes
 answer for a table call, and the host does not start on a `supervisor.wasm` that has no
 `table_reply`.
 
-A `table_get` and a `table_apply` are handed on as the plugin packed them. A plugin holds a
-cursor as text, so the broker turns the cursors of a `table_range` into their keys' bytes
-for the host, and the cursors of the answered page back into text
-(`rust/psibase_broker/src/table_wire.rs`). A cursor of no text is no cursor, and for the host
-a cursor of no bytes is none. A `table_range` whose cursor is not one an answer handed out
-is handed to the host with no record, and the host refuses it before the store is called,
-with `table_range: unreadable arguments`, as it does a record it cannot read. The records
-are declared in Rust, and
-`rust/psibase_broker/tests/data/packed-tables.json` holds both sides to the same bytes: the
-broker's test writes it and `host/table-wire.test.ts` reads it. The terminal's host reads
-the plugin's own records and its tables are the plugin library's store
-(`rust/psicl/src/driver.rs`).
+Each of the three is handed on as the plugin packed it
+(`rust/psibase_broker/src/table_wire.rs`). A `table_scan` names its page with the plugin
+library's `ScanPage`: a size, `first` or `last`, and two bounds, `after` and `before`, each
+a key's bytes. A bound that is not there is no bound, and a bound of no bytes is the key of
+no bytes. It is answered with the library's `ScanConnection`: the rows, whether rows lie
+after the page and before it, and the page's two ends, which are the keys of its first and
+its last row. A page of no rows has no ends, and an end of no bytes is the row at the key
+of no bytes: a page that ends at that row is paged past like any other. A page with no
+size, and one with both sizes, is refused by the store in the library's words. The records
+are the library's, and two files hold both sides to the same bytes: the library's own
+cases of a scan (`rust/psibase_client_plugin/tests/data/packed-scan.json`) and the broker's
+cases of a get, a group of writes and their answers
+(`rust/psibase_broker/tests/data/packed-tables.json`, which the broker's test writes);
+`host/table-wire.test.ts` reads both. The terminal's host reads the same records and its
+tables are the plugin library's store (`rust/psicl/src/driver.rs`).
 
-A stated limit follows from two of these rules: the key of no bytes is a key, and a cursor
-of no text is no cursor. Through a plugin's call, the cursor of the row at the key of no
-bytes is the empty text, which is no cursor: a page that ends at that row cannot be paged
-past, because a page asked after its cursor begins at the table's first row again. The
-store itself pages past that row.
+Before any host is handed a table call, the broker reads it once and holds it to its mosts
+(`rust/psibase_broker/src/table_bounds.rs`). The call's packed arguments are together at
+most 33,554,432 bytes (32 MiB), which is held first, by their length alone. Then: a table's
+name is at most 64 bytes, a key at most 1024 bytes and a row at most 8,388,608 bytes (the
+plugin library's two figures; a row is the value a write puts, and the value it expects),
+and at most 1024 writes are applied together. A call over one of them is refused whole to
+the plugin, and no host is handed it; so is a call whose bytes are not the call's record as
+the plugin library packs it (`host: <method>: unreadable arguments`). Which words a call
+over a most is refused in follows from where the bounded thing is. A table's name and the
+count of a group's writes are held by the broker's own figures, in words that name the most
+and its figure (`host: table_apply: a table's name is at most 64 bytes`). A `table_get`'s
+key is an argument by itself and is refused in the library's words
+(`host: table_get: a table's key is at most 1024 bytes`). A bound of a `table_scan`, the key
+of a write and the two values of a write (the row it puts, the row it expects) are members
+of the library's records, which do not read with a longer one, so such a call is refused as
+unreadable (`host: table_scan: unreadable arguments`,
+`host: table_apply: unreadable arguments`). The
+terminal's host is behind the same broker, so both hosts refuse the same call with the same
+words. The mosts bound one call and one page: nothing bounds what one app has kept
+altogether.
 
-Before any host is handed a table call, the broker reads it once and holds it to four mosts
-(`rust/psibase_broker/src/table_bounds.rs`): a table's name is at most 64 bytes, a key at
-most 1024 bytes, a row at most 8,388,608 bytes (the value a write puts, and the value it
-expects), and at most 1024 writes are applied together. A call over one of them is refused
-whole to the plugin, in words that name the most and its figure
-(`host: table_apply: a row is at most 8388608 bytes`), and no host is handed it; so is a call
-whose bytes are not the call's record as the plugin library packs it
-(`host: <method>: unreadable arguments`). The terminal's host is behind the same broker, so
-both hosts refuse the same call with the same words. The mosts bound one call: nothing
-bounds what one app has kept altogether.
+Only an app has tables. The host refuses a table call whose stamp from the broker is not
+an app's name, before the store is called
+(`host: <method>: only an app has tables, and the call's stamp is no app's name`). The
+host's own rows are kept in the same store under a name that is no app's name, so no
+plugin's call reaches them.
 
 The database is at version 2. Version 1 kept keys and rows as hex text. A database of
 version 1 is emptied when it is first opened, and is at version 2 after. A tab that still
@@ -199,19 +217,51 @@ runs the older host closes its connection when another tab takes that step, and 
 call after that asks for version 1 again, which the browser refuses (`VersionError`): the
 table calls of that tab's plugins fail until the tab is loaded again.
 
+The tab that takes the step: its open cannot run the step while another connection to the
+database has not closed yet, and the browser tells it so (`blocked`) and goes on waiting.
+That is all the browser says: the connection may be another tab's, and a frame or a
+worker of the same tab that still runs the older host holds one too. Whether that
+connection will close is not known then: one that closes is closed only when its own
+transactions have ended, and one that does not listen stays. The host does not wait. The
+table call that made the open fails at once, and so does each table call that comes while
+the open is held up, in words a person can read: what the apps saved on this device could
+not be opened, it is still open elsewhere in this browser, and the person can close the
+other tabs of this network and load the page again, and then try again. The words do not
+say where it is open: the browser does not say it. The steps are for a connection that does
+not close by itself, another tab's or this tab's own, and neither answers a call: the call
+is made again after them. So a call can be refused that a moment's wait would have
+answered. Once the other connection has closed the step runs, and the tab's next table call
+opens the database anew and is answered.
+
 Reads of one app that are started in the same turn share one read-only IndexedDB
 transaction, point reads and pages alike, up to 64 of them; the 65th starts another, and so
 does a read of another app. A write is a transaction of its own. In the backend, a read
 started before a write and a read started after it are not in one transaction. A caller of
 the store does not start the write where it calls `apply`: the store hands the write to a
-lock for the user and app, and the browser grants a lock in a later turn. As the store is
-built, reads asked of it in the same turn as an `apply`, before the call or after it, share
+lock for the user and app, and a lock is granted in a later turn (by the browser where it
+has Web Locks, else by the store's own chain: below). As the store is built, reads asked
+of it in the same turn as an `apply`, before the call or after it, share
 one transaction that is made before the write's, and are answered from the rows as they
-were. For a read asked after the call in that turn this is how the store is built and not a
-rule: neither order is promised, and such a read may be answered from the rows as they were
-or with the write in them. What is promised: a read asked once the `apply` was answered
-sees the write. If a shared transaction aborts, every read in it fails, and the next read
-opens a new one.
+were. That is how the store is built and not a rule, for a read asked before the call as
+for one asked after it: between an `apply` and a read asked in the same turn no order is
+promised, and such a read may be answered from the rows as they were or with the write in
+them. What is promised: a read asked once the `apply` was answered sees the write. What the
+lock is for: two `apply` calls of one user and app do not cross. The second begins when the
+first is done. So the second is checked against the rows as the first left them, and is
+refused where its check expects otherwise; the first sees nothing of the second; and no
+write is lost. That holds also in a table that is bound to an adapter, where a check and
+its write are two calls of the adapter and nothing else makes them one.
+
+Where that holds across tabs. Where the browser has Web Locks the lock is the browser's,
+and it orders the `apply` calls of one user and app of every tab's host. In a browser
+without them the lock is one chain of this page: it orders the `apply` calls made through
+this page's host, of every user and app alike, and no other tab's. Across tabs two `apply`
+calls are then ordered only by what keeps the table. In the IndexedDB tables that is one
+read-write transaction for the checks and the writes of a batch, and the browser runs the
+read-write transactions of one object store one after another, so the two do not cross
+there either. A table that is bound to an adapter has nothing of the kind.
+
+If a shared transaction aborts, every read in it fails, and the next read opens a new one.
 
 In such a transaction the pages of one table share one probe of the table's first key and
 one of its last key, for the flag of the side a page does not read. Point reads and bounded

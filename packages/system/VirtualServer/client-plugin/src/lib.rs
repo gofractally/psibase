@@ -1582,7 +1582,7 @@ impl ApiHandler for Vserver {
 
 psibase_client_plugin::export! {
     // (It answers live queries: a request answered more than once.)
-    contract: 4,
+    contract: 6,
     interfaces: [api::Tag, events::api::Tag],
     tables: [Charge, AutoFill],
     dispatch: |m: psibase_client_plugin::Incoming| async move { api_dispatch(&Vserver, &m.method, &m.body).await },

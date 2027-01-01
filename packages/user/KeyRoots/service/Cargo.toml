@@ -1,6 +1,6 @@
 [package]
 name = "key-roots"
-description = "The directory of accounts' key roots: two extended public keys an account, set only by the account, every earlier pair kept"
+description = "The key directory: accounts' key roots, two extended public keys an account, set only by the account, every earlier pair kept"
 version.workspace = true
 rust-version.workspace = true
 edition.workspace = true

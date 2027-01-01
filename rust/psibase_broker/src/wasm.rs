@@ -16,7 +16,9 @@
 //!   memory
 //!   alloc(len) -> ptr                  where the host writes what it passes in
 //!   sent(ptr, len)                     during `deliver` only: one packed envelope the module sent
-//!                                      (ptr from `alloc(len)`, len; this module keeps it)
+//!                                      (ptr from `alloc(len)`, len; this module keeps it). One over
+//!                                      an envelope's most (`send_bounds`) is freed, and the
+//!                                      delivery fails
 //!   start(user, chain)                 (each a ptr, len of text) once, first
 //!   add_plugin(app, member, schema, now) -> out     the app's client plugin was instantiated as
 //!                                      `member`; `schema` is what its `schema` export gave.
@@ -58,7 +60,7 @@
 //!   listen(app)                        a view of `app` is attached: its events come out
 //!   call(app, method, json, now) -> out    a view of `app` calls its own app's plugin;
 //!                                      `request` in the outcome is the number its reply carries.
-//!                                      A plugin of contract 4 may answer more than once: each
+//!                                      A plugin of contract 6 may answer more than once: each
 //!                                      answer but the last has `method` "next", and the request
 //!                                      stays open until one that has not, or until
 //!   beside(ptr, len)                   one BYTE VALUE of the call made next with `call_beside`
@@ -81,7 +83,7 @@
 //!                                      plugin that serves it is told
 //!   live(app, query, now) -> out       (app: ptr, len of text; query: ptr, len of BYTES) a view of
 //!                                      `app` opens a live query on its own app's plugin, which
-//!                                      must be of contract 4: `query` is the bytes the page
+//!                                      must be of contract 6: `query` is the bytes the page
 //!                                      prepared, passed as they are (the crate's `live`).
 //!                                      `request` in the outcome numbers its answers. Each answer
 //!                                      comes in `outside` with `method` "next" and `live`:
@@ -95,7 +97,7 @@
 //!                                      after; it ends by `cancel`
 //!   member_contract(member, contract)  before `add_plugin`: what the module the host numbered
 //!                                      `member` gave from its export `contract`. A host that
-//!                                      never says is taken to run modules of contract 3.
+//!                                      never says is taken to run modules of contract 5.
 //!   host_reply(id, method, json, now) -> out   the answer to a host call: `method` is "ok",
 //!                                      "error" (json: a string) or "next"; json is the
 //!                                      result by the host interface's schema. NOT A
@@ -111,11 +113,12 @@
 //!                                      call but no `submit`, fail that call's module in words,
 //!                                      and the outcome's `error` says why
 //!   table_reply(id, failed, body, now) -> out  the answer to the table call (`table_get`,
-//!                                      `table_range`, `table_apply`) numbered `id`, and the only
+//!                                      `table_scan`, `table_apply`) numbered `id`, and the only
 //!                                      way one is given: `body` (ptr from `alloc(len)`, len; this
 //!                                      module keeps it) is ONE PACKED RECORD. failed 0: the
 //!                                      result, a row or none (`Option<Vec<u8>>`), whether a group
-//!                                      was applied (`bool`), or a page (`Rows`, table_wire.rs).
+//!                                      was applied (`bool`), or a page (the plugin library's
+//!                                      `page::ScanConnection`).
 //!                                      failed 1: the packed text of why the call failed. Bytes
 //!                                      that are not exactly that record, or an `id` that is an
 //!                                      open host call but no table call, fail that call's module
@@ -143,15 +146,14 @@
 //! calls, `json` is the arguments by name and `packed` is null.
 //!
 //! A TABLE CALL IS HANDED OUT PACKED, AND AS NOTHING ELSE. For `table_get`,
-//! `table_range` and `table_apply`, `json` is the empty text and `packed`
+//! `table_scan` and `table_apply`, `json` is the empty text and `packed`
 //! says where ONE PACKED RECORD is in this module's memory, valid until the
-//! next call (table_wire.rs says whose form each is): a key, a row and a
-//! cursor are BYTES in it, and none is hex text. `packed` is null where the
-//! call cannot be handed on (a `table_range` whose cursor is not one an
-//! answer handed out): the host refuses it. Its answer comes back by
-//! `table_reply`, packed, and by no other way. (A table call that is over
-//! a most, or whose bytes are not the call's record, is no host call at
-//! all: the broker refuses it before, table_bounds.rs.)
+//! next call: the call's arguments as the plugin packed them, in the plugin
+//! library's form (table_wire.rs). A key and a row are BYTES in it, and
+//! none is hex text. `packed` is never null for a table call. Its answer
+//! comes back by `table_reply`, packed, and by no other way. (A table call
+//! that is over a most, or whose bytes are not the call's record, is no
+//! host call at all: the broker refuses it before, table_bounds.rs.)
 //!
 //! A TRANSACTION IS HANDED OUT PACKED, AND AS NOTHING ELSE. For the host
 //! call `submit`, `json` is the empty text and `packed` says where ONE
@@ -188,6 +190,7 @@
 use crate::broker::{not_a_result, Broker, HostCall, ModuleIo, Outside, SUBMIT, SUBMIT_BY_APPLIED};
 use crate::live::{LiveCalls, LiveOut};
 use crate::reflect::{quoted, Reflect};
+use crate::send_bounds;
 use crate::table_wire::{self, Answer};
 use psibase_client_plugin::envelope::{view_address, Envelope, ERROR, NEXT, OK};
 use psibase_client_plugin::host;
@@ -207,6 +210,9 @@ thread_local! {
     /// What the host said each module declared (`member_contract`).
     static CONTRACTS: RefCell<HashMap<u32, u32>> = RefCell::new(HashMap::new());
     static SENT: RefCell<Vec<Vec<u8>>> = RefCell::new(Vec::new());
+    /// Why an envelope the host handed over in this delivery was not kept
+    /// (`sent`): the first one's words.
+    static NOT_KEPT: RefCell<Option<String>> = RefCell::new(None);
     static STATE: RefCell<Option<State>> = RefCell::new(None);
     static OUT: RefCell<Vec<u8>> = RefCell::new(Vec::new());
     /// The bytes of the live answers of the outcome given last (`LiveItemOut`),
@@ -221,8 +227,14 @@ impl ModuleIo for Member {
     fn deliver(&mut self, envelope: &Envelope) -> anyhow::Result<Vec<Envelope>> {
         let packed = psio::to_pssz(envelope);
         SENT.with(|s| s.borrow_mut().clear());
+        NOT_KEPT.with(|why| why.borrow_mut().take());
         let trapped = unsafe { deliver(self.0, packed.as_ptr(), packed.len()) };
         let sent = SENT.with(|s| std::mem::take(&mut *s.borrow_mut()));
+        // An envelope over its most fails the delivery, as a trap does: the
+        // broker ends the instance, and its log says which most.
+        if let Some(why) = NOT_KEPT.with(|why| why.borrow_mut().take()) {
+            anyhow::bail!("{why}");
+        }
         if trapped != 0 {
             anyhow::bail!("the module trapped");
         }
@@ -277,9 +289,8 @@ struct HostCallOut {
     notification: bool,
     /// Where the call's one packed record is, in this module's memory until
     /// the next call. `submit`: `SubmitCall` (broker.rs); all a host decides
-    /// a transaction by is in it. A table call: the record table_wire.rs
-    /// names, or null where the call cannot be handed on. Null for every
-    /// other call.
+    /// a transaction by is in it. A table call: its arguments as the plugin
+    /// packed them (table_wire.rs). Null for every other call.
     packed: Option<BytesAt>,
 }
 
@@ -390,16 +401,9 @@ impl State {
             // until the next call. It is not read here, and nothing of it
             // is written as JSON.
             //
-            // SO IS A TABLE CALL: the record a host reads it by
-            // (table_wire.rs), in which a key, a row and a cursor are
-            // bytes. One that cannot be handed on has no record, and the
-            // host refuses it: the refusal is then counted against the
-            // plugin there, as every refusal of a host call is.
-            let record = if call.method == SUBMIT {
-                Some(call.body)
-            } else {
-                table_wire::call(&call.method, call.body)
-            };
+            // SO IS A TABLE CALL: the record the plugin packed, byte for
+            // byte (table_wire.rs says whose form it is), in which a key
+            // and a row are bytes.
             return HostCallOut {
                 id: call.id,
                 from: call.from,
@@ -410,7 +414,7 @@ impl State {
                 method: call.method,
                 json: String::new(),
                 notification: call.notification,
-                packed: record.map(kept),
+                packed: Some(kept(call.body)),
             };
         }
         let json = if call.method == crate::broker::LOAD_FUEL
@@ -619,9 +623,20 @@ pub extern "C" fn alloc(len: usize) -> *mut u8 {
 /// During the import `deliver`: one envelope the module sent. `ptr` is from
 /// `alloc(len)` and is this module's from here on: every row a plugin
 /// writes comes this way, and what is copied here and left is never freed.
+///
+/// AN ENVELOPE'S MOST IS ASKED HERE ONCE MORE (`send_bounds`; the host's
+/// own `send` asks it before it copies). One over it is not kept: its
+/// buffer is freed here, and the delivery it came in fails
+/// (`Member::deliver`).
 #[no_mangle]
 pub unsafe extern "C" fn sent(ptr: *mut u8, len: usize) {
-    SENT.with(|s| s.borrow_mut().push(taken(ptr, len)));
+    let envelope = taken(ptr, len);
+    match send_bounds::refusal(len, 0) {
+        Some(why) => NOT_KEPT.with(|kept| {
+            kept.borrow_mut().get_or_insert(why);
+        }),
+        None => SENT.with(|s| s.borrow_mut().push(envelope)),
+    }
 }
 
 #[no_mangle]
@@ -1151,14 +1166,14 @@ pub unsafe extern "C" fn host_applied(
     })
 }
 
-/// THE ANSWER TO A TABLE CALL: to the host call `table_get`, `table_range`
+/// THE ANSWER TO A TABLE CALL: to the host call `table_get`, `table_scan`
 /// or `table_apply` numbered `id`. `body` (from `alloc`, this module's from
 /// here on) is one packed record: the result, or with `failed` the packed
-/// text of why the call failed. What is taken and how the plugin is handed
-/// it is `table_wire::answer`'s: bytes that are not exactly the record of
-/// that call, or an `id` that is an open host call but no table call, fail
-/// that call's module in words, and the outcome's `error` says why. An `id`
-/// that is no open host call is nothing, as for `host_reply`.
+/// text of why the call failed. What is taken is `table_wire::answer`'s,
+/// and the plugin is handed the very bytes: bytes that are not exactly the
+/// record of that call, or an `id` that is an open host call but no table
+/// call, fail that call's module in words, and the outcome's `error` says
+/// why. An `id` that is no open host call is nothing, as for `host_reply`.
 #[no_mangle]
 pub unsafe extern "C" fn table_reply(
     id: u64,

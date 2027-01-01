@@ -56,6 +56,21 @@ describe("a page whose app's client plugin could not be had", () => {
         h.timers[0].run();
         expect(shop.states().length).toBe(3);
     });
+    it("because the node refused the token, and the socket's making again throws when the token is renewed (whoever is told that a subscription ended threw): the page is served again all the same, and the throw comes up", async () => {
+        const h = made(["refused", "none"]);
+        const shop = h.page("shop");
+        h.host.attach(shop.channel);
+        await turns();
+        // (The host of `made` has no socket: this one's making again throws, as a socket's does where whoever it tells throws.)
+        (h.host as unknown as { socket: unknown }).socket = {
+            reconnect: () => {
+                throw new Error("the plugin's module trapped");
+            },
+        };
+        expect(() => h.host.renewed()).toThrow("the plugin's module trapped");
+        await turns();
+        expect([h.loads(), shop.states()]).toEqual([2, ["starting", "starting", "stale: shop has no client plugin"]]);
+    });
     it("because the node refused the token and NOTHING followed (no token renewed, the session not ended): the page is told of the refusal then, not left `starting` for ever", async () => {
         const h = made(["refused"]);
         const shop = h.page("shop");

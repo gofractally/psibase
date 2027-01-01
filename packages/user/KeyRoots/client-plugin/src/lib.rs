@@ -1,4 +1,4 @@
-//! The key roots directory's client plugin: `key-roots`'s
+//! The key directory's client plugin: `key-roots`'s
 //! `/client/client-plugin.wasm`.
 //!
 //! For any app's plugin: what to seal to for an account IN ITS OWN APP
@@ -74,8 +74,15 @@ impl Who {
     }
 }
 
+/// The two refusals of a text, each written here and nowhere else: at the
+/// call's edge ([`account_at`], [`app_at`]) and where a name is written
+/// into a query's text ([`account_query`]) the words are the same words.
 fn not_an_account(text: &str) -> Error {
     Error::new(format!("{text:?} is not an account name"))
+}
+
+fn not_an_app(name: &str) -> Error {
+    Error::new(format!("{name:?} is not an app's name"))
 }
 
 /// THE CALL'S EDGE FOR AN ACCOUNT: the one place a text of it is read to
@@ -86,7 +93,7 @@ fn account_at(text: &str) -> Result<Named<'_>> {
 
 /// The same for an app, which a call names by its NAME and no other text.
 fn app_at(name: &str) -> Result<Named<'_>> {
-    Named::app(name).ok_or_else(|| Error::new(format!("{name:?} is not an app's name")))
+    Named::app(name).ok_or_else(|| not_an_app(name))
 }
 
 fn signed_in() -> Result<()> {
@@ -179,9 +186,20 @@ async fn asked_names(
 }
 
 /// The account a call named ([`account_at`]), with its NAME: the text
-/// itself where that is a name (see [`who_is`] for why nobody is asked
-/// about it); FOR THE TEXT OF A HASHED NUMBER what the host says the
-/// account is called ([`asked_names`]).
+/// itself where that is a name; FOR THE TEXT OF A HASHED NUMBER what the
+/// host says the account is called ([`asked_names`]).
+///
+/// A NAME that is handed over is taken as the account's name and the host
+/// is not asked about it, because the directory's service refuses a hashed
+/// name that is not the registered spelling in the very call that answers
+/// about it, and that refusal is the one guard against a second spelling
+/// of a hashed number: asked here as well, the rule would stand in two
+/// places.
+///
+/// THIS IS THE ONE STEP OF A CALL'S EDGE THAT MAY ASK THE HOST. So it comes
+/// LAST there, after every text the call was handed was read to its number
+/// ([`account_at`], [`app_at`]): a call that is refused for one of its
+/// texts has asked nobody anything.
 async fn named(account: Named<'_>) -> Result<Who> {
     if account.is_name() {
         return Ok(Who {
@@ -198,18 +216,6 @@ async fn named(account: Named<'_>) -> Result<Who> {
         number: account.number,
         name,
     })
-}
-
-/// THE ACCOUNT `text` IS OF: read to its number here, once
-/// ([`account_at`]), and named ([`named`]).
-///
-/// A NAME it is handed is taken as the account's name and the host is not
-/// asked about it, because the directory's service refuses a hashed name
-/// that is not the registered spelling in the very call that answers about
-/// it, and that refusal is the one guard against a second spelling of a
-/// hashed number: asked here as well, the rule would stand in two places.
-async fn who_is(text: &str) -> Result<Who> {
-    named(account_at(text)?).await
 }
 
 /// The query for these names. A name is checked to be one before it is
@@ -244,7 +250,7 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
 /// The entries of an answer, which must be about exactly `accounts`, in
 /// order. An answer that is anything else is an error: nothing is guessed.
 pub fn read_answer(accounts: &[String], answer: &str) -> Result<Vec<Entry>> {
-    let bad = |what: &str| Error::new(format!("the key roots directory's answer: {what}"));
+    let bad = |what: &str| Error::new(format!("the key directory's answer: {what}"));
     let value: serde_json::Value =
         serde_json::from_str(answer).map_err(|_| bad("not an answer"))?;
     if let Some(errors) = value
@@ -313,13 +319,15 @@ pub fn read_answer(accounts: &[String], answer: &str) -> Result<Vec<Entry>> {
 }
 
 /// The query for an account's published keys as `app` reads them. The
-/// names are checked to be names before they are written into the text.
+/// names are checked to be names before they are written into the text:
+/// this is where a text meets the query's text, so the check is made here
+/// whatever was checked before, and refused in the edge's own words.
 pub fn account_query(account: &str, app: &str) -> Result<String> {
     if api::number_of(account).is_none() {
-        return Err(Error::new(format!("{account:?} is not an account name")));
+        return Err(not_an_account(account));
     }
     if api::number_of(app).is_none() {
-        return Err(Error::new(format!("{app:?} is not an app's name")));
+        return Err(not_an_app(app));
     }
     Ok(format!("query {{ keysOf(accounts: [\"{account}\"], app: \"{app}\") {{ account state kind key firstContact }} }}"))
 }
@@ -328,7 +336,7 @@ pub fn account_query(account: &str, app: &str) -> Result<String> {
 /// about `account`. Anything else is an error: nothing is guessed.
 /// (The directory's suite is the one there is: it writes no other.)
 pub fn read_account(account: &str, answer: &str, block: u32) -> Result<AccountRead> {
-    let bad = |what: &str| Error::new(format!("the key roots directory's answer: {what}"));
+    let bad = |what: &str| Error::new(format!("the key directory's answer: {what}"));
     let value: serde_json::Value =
         serde_json::from_str(answer).map_err(|_| bad("not an answer"))?;
     if let Some(errors) = value
@@ -461,7 +469,7 @@ fn own_view_only() -> Result<()> {
         Ok(())
     } else {
         Err(Error::new(
-            "only the account's own panel opens a live query of the key roots directory",
+            "only the account's own panel opens a live query of the key directory",
         ))
     }
 }
@@ -532,12 +540,10 @@ fn asker(app: Named<'_>) -> AccountNumber {
 ///
 /// THE VAULT'S CALL IS NAMED BY THE ACCOUNT'S NAME (`Who::name`), like the service's query: the host reads the
 /// account's published key by it, and the service answers a name only. It is handed a name or it is not made.
-async fn ask_for(
-    account: &Who,
-    app: Named<'_>,
-    read: &AccountRead,
-    by: AccountNumber,
-) -> Result<Option<Vec<u8>>> {
+///
+/// THE ASK IS COUNTED UNDER THE APP IT IS MADE FOR: only the app's own plugin or view is given one (`key_of`), so
+/// the app that asks is `app` itself.
+async fn ask_for(account: &Who, app: Named<'_>, read: &AccountRead) -> Result<Option<Vec<u8>>> {
     let asks = Table::<api::AskMade>::new();
     let key = (account.number, app.number);
     let before = asks.get(&key).await?;
@@ -548,7 +554,7 @@ async fn ask_for(
         return Ok(Some(made.ask.clone()));
     }
     let asked = Table::<api::AskedBy>::new();
-    let counted = asked.get(&by).await?;
+    let counted = asked.get(&app.number).await?;
     let count = counted.as_ref().map_or(0, |row| row.remembered);
     // (An ask made anew for an account whose published key changed takes the old one's place: nothing more is kept.)
     if before.is_none() && !api::may_remember(count, 1) {
@@ -570,7 +576,7 @@ async fn ask_for(
     if before.is_none() {
         asked
             .put(&api::AskedBy {
-                app: by,
+                app: app.number,
                 remembered: count.saturating_add(1),
                 full: counted.is_some_and(|row| row.full),
             })
@@ -1027,13 +1033,18 @@ impl KeyRoots {
 
 impl ApiHandler for KeyRoots {
     async fn key_of(&self, account: String, app: String) -> Result<KeyOf> {
+        // WHO MAY ASK, FIRST. (For an app's plugin this check reads the app's text already: against the app whose
+        // plugin calls, and as an app's name.)
         asked_about(&app)?;
+        // SOMEBODY IS SIGNED IN: asked here, before a text is read to its number at the edge and before the host is
+        // asked for a name.
+        signed_in()?;
         // THE CALL'S EDGE: the account, whichever of its texts the app's plugin handed over, and the app, are read
         // to their numbers here, once. Everything below is by the two numbers; no text of either is read again.
-        // (A `#` text and nobody signed in: `who_is` answers that before the host is asked for the name.)
-        let who = who_is(&account).await?;
-        signed_in()?;
-        let app = app_at(&app)?;
+        // BOTH TEXTS ARE READ BEFORE ANYBODY IS ASKED ANYTHING: a call refused for either has not had the host
+        // asked what the account is called. THEN THE NAME (`named`), which for the text of a number the host says.
+        let (at, app) = (account_at(&account)?, app_at(&app)?);
+        let who = named(at).await?;
         let read = account_now(&who, app.text).await?;
         let (accounts, apps) = (Table::<Remembered>::new(), Table::<RememberedApp>::new());
         let key = (who.number, app.number);
@@ -1144,13 +1155,16 @@ impl ApiHandler for KeyRoots {
         // THE ASK rides while the key is the first-contact child: for the app whose plugin asks about its own app,
         // about somebody else (by number: the user's name and the text handed over may be two texts of one account;
         // the user's number is the kit's to say, `rt::user_number`, and no text is read for it here).
-        // (The directory's own view, asking about an app, is given none.)
+        // (The directory's own view, asking about an app, is given none: WHATEVER APP IT NAMES, ITS OWN AMONG THEM.
+        // It is told by who sent the request, as `own_view` tells it, and not by the number its asks are counted
+        // under, which is the number of the app `key-roots` too. Anybody else who came this far is an app's plugin
+        // or view asking about its own app: `asked_about`.)
         if answer.state == key_state::KEY
             && answer.kind == api::key_kind::FIRST_CONTACT
-            && by == app.number
+            && !is_own_view(&host::sender())
             && rt::user_number() != who.number
         {
-            answer.ask = ask_for(&who, app, &read, by).await?;
+            answer.ask = ask_for(&who, app, &read).await?;
         }
         // WHAT THIS DEVICE HELD BEFORE IS THE PERSON'S TO SEE, in their account's panel: an app's plugin or view
         // is told neither the block a key was first read at nor the key that was used before. (The account's key
@@ -1172,11 +1186,18 @@ impl ApiHandler for KeyRoots {
         ask: Option<Vec<u8>>,
         answer: Option<Vec<u8>>,
     ) -> Result<Option<Vec<u8>>> {
-        signed_in()?;
-        let Some(app) = Named::app(&app).filter(|app| api::asking_app(&host::sender()) == app.text)
+        // WHO MAY ASK, FIRST, as in `key_of` and `review_key`: a plugin that names another app than its own is told
+        // so whether or not somebody is signed in. THE DIRECTORY'S OWN VIEW IS NO APP'S PLUGIN, whatever app it
+        // names: its address reads as the app `key-roots`, so it is told apart by who sent the request, as `key_of`
+        // tells it, and is refused in the same words.
+        let sender = host::sender();
+        let Some(app) = Named::app(&app)
+            .filter(|app| !is_own_view(&sender) && api::asking_app(&sender) == app.text)
         else {
             return Err(Error::new("an app hands over what came in its own messages: the app is the one whose plugin calls"));
         };
+        // THEN THAT SOMEBODY IS SIGNED IN, before the account's text is read to its number.
+        signed_in()?;
         // THE CALL'S EDGE: the account's text is read to its number here, once.
         let account = account_at(&account)?;
         // (By number: the user's name and the text handed over may be two texts of one account.)
@@ -1210,10 +1231,10 @@ impl ApiHandler for KeyRoots {
 
     async fn review_key(&self, account: String, app: String) -> Result<bool> {
         asked_about(&app)?;
-        // (The call's edge, as in `key_of`.)
-        let who = who_is(&account).await?;
+        // (Sign-in, then the call's edge, in the order of `key_of`: both texts before the name.)
         signed_in()?;
-        let app = app_at(&app)?;
+        let (at, app) = (account_at(&account)?, app_at(&app)?);
+        let who = named(at).await?;
         let read = account_now(&who, app.text).await?;
         picture::looked(&(who.number, NO_APP), &read);
         picture::looked(&(who.number, app.number), &read);
@@ -1370,7 +1391,7 @@ impl ApiHandler for KeyRoots {
                 edge.push(account_at(account)?);
             }
             // ONE CALL OF THE HOST for the names of all that were handed over as the text of a number, never one
-            // for each. (A name is taken as it is: see `who_is`.)
+            // for each. (A name is taken as it is: see `named`.)
             let said = asked_names(
                 edge.iter()
                     .filter(|account| !account.is_name())
@@ -1429,7 +1450,7 @@ impl ApiHandler for KeyRoots {
 }
 
 psibase_client_plugin::export! {
-    contract: 4,
+    contract: 6,
     interfaces: [api::api::Tag],
     tables: [Remembered, RememberedApp, api::ChangedSeen, api::AskedBy, api::RememberedAnswer, api::DifferingAnswer, api::AskMade, api::DismissedAnswer],
     dispatch: |m: psibase_client_plugin::Incoming| async move {

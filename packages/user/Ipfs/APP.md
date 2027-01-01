@@ -155,8 +155,16 @@ manifest names neither.
   A step is an action that the app's account sends each time the app is
   installed, after its code is set: `service`, the account it is sent
   to; `method`, the action's name; and `arguments`, the action's
-  arguments by name, left out where it has none. No step names a sender:
-  it is the app's account in every step, so the member needs `account`.
+  arguments by name, left out where it has none. An argument is a text,
+  a whole number, yes or no, or a list or a table of those. A build
+  writes a whole number only under 2^53 either side of nought, so that a
+  script reads the number that is written, and has a larger one said as
+  a text; that is the rule of the reader of `app.toml`, and the tool
+  holds a file written by hand to it as well: where `psibase.json` is
+  read, a whole number of 2^53 or more is refused, and so are a number
+  written with a fraction or an exponent, and null. No step
+  names a sender: it is the app's account in every step, so the member
+  needs `account`.
   **The rule for whoever writes a step: it is done again at every
   install, so it is written so that doing it again changes nothing**
   (an `init` that makes what is missing and leaves what is there).
@@ -168,8 +176,22 @@ reading (`AppManifest::parse`) begins with `psibase.json: ` and the
 member; the examples are filled in.
 
 - The file is not text: "psibase.json is not text".
-- It is not JSON of this form, or has an unknown member: `psibase.json: `
-  and the JSON reader's own words.
+- The file is longer than 16,384 bytes, as it is at hand: "psibase.json:
+  it is 16385 bytes, and a psibase.json is at most 16384".
+- It is not JSON, has an unknown member, or has a value of the wrong
+  kind: `psibase.json: ` and the JSON reader's own words. (A member
+  written twice and a list where members are read by name are told in
+  the tool's words, next.)
+- A member is written twice: at the top, in `code`, `site` or
+  `dependencies`, in one dependency, in a step, or among a step's
+  arguments however deep. "psibase.json: "account" is written twice";
+  "psibase.json: code: "server/a.wasm" is written twice";
+  "psibase.json: install: step 1: arguments: "rows": entry 2: "name" is
+  written twice" (the second entry of the list `rows`).
+- A list stands where members are read by name: the file itself,
+  `site`, a dependency, a step, a step's `arguments`. "psibase.json:
+  install: step 1: arguments is written as a list ([...]), not as
+  members by name ({...})".
 - `account` is no account's name: "psibase.json: account: "My App" is not
   an account name". It is a sub-account: "psibase.json: account: the
   app's account is a primary account, not todo+1".
@@ -206,15 +228,44 @@ member; the examples are filled in.
   sha-256 in hex".
 - There is `install` and no `account`: "psibase.json: an app with install
   steps says which account sends them ("account")".
-- A step's `service` is no account's name, by the rule `account` is held
-  to: "psibase.json: install: step 2 is sent to "My App", which is not an
-  account name". Its `method` is empty or is no method's name, by the
-  rule an action's name is read by everywhere (`MethodNumber`'s reading
-  of a text): "psibase.json: install: step 1 sends "bad name", which is
-  not a method's name". The steps are counted from 1.
+- A step's `service` is no account's name (it may be a sub-account,
+  `chat+1`, which `account` may not): "psibase.json: install: step 2 is
+  sent to "My App", which is not an account name". Its `method` is
+  empty, is the `#` spelling of a method's number, or is no method's
+  name by the rule an action's name is read by everywhere
+  (`MethodNumber`'s reading of a text, which takes the `#` spelling; a
+  step does not): "psibase.json: install: step 1 sends "bad name", which
+  is not a method's name". The steps are counted from 1.
 - A step has a member other than `service`, `method` and `arguments`
   (`sender` among them), or lacks one of the first two: `psibase.json: `
   and the JSON reader's own words.
+- There are more than 16 steps: "psibase.json: install: step 17 is one
+  more than an app has: at most 16 install steps".
+- A step is more than 4,096 bytes as a build writes it, from its opening
+  brace to its closing one, however the file at hand spells it:
+  "psibase.json: install: step 1 comes to 4097 bytes as a build writes
+  it, and a step is at most 4096".
+- Lists and tables among a step's arguments are more than 8 deep:
+  "psibase.json: install: step 1: arguments: "deep" holds lists and
+  tables more than 8 deep". The argument named is the outermost one.
+- An argument holds what a step does not say. The place is the
+  argument's name, then `: "NAME"` or `: entry K` for each level down.
+  A number written with a fraction, with an exponent or as `-0`:
+  "psibase.json: install: step 1: arguments: "rate" holds a number
+  written with a fraction, with an exponent or as -0, which a step does
+  not say as such: write a whole number in digits alone, and any other
+  number as a text in quotes". A whole number of 2^53 or more either
+  side of nought (and a number written with an exponent that comes to
+  as much): "psibase.json: install: step 1: arguments: "rows": entry 3
+  holds a whole number of 2^53 or more either side of nought, which a
+  script that reads psibase.json cannot hold: write it as a text in
+  quotes". Null: "psibase.json: install: step 1: arguments: "to":
+  "room" holds null, which a step does not say: an argument is a text,
+  a whole number, true or false, or a list or a table of those".
+- A step is sent to the app's own account, or to a sub-account of it,
+  and `code` names no file as that account's code: "psibase.json:
+  install: step 1 is sent to chat+2, an account of this app, and "code"
+  names no file as that account's code".
 
 And of the file held to the folder and to the account that deploys
 (`AppManifest::check_folder`):
@@ -264,7 +315,8 @@ makes a site folder an app folder for the serving rule.
 any JSON and passes unknown members over, reads `dependencies` only (the
 first 16; a name that is no account's is passed over; each `reason`
 without control characters and cut to 160 characters), and reads the
-file only where it is one chunk of at most 16 KiB. Where it finds no
+file only where it is one chunk of at most 16 KiB (a build writes no
+longer one: "must match", item 2). Where it finds no
 `psibase.json` that it can read, it still looks for a file `app.json`,
 an earlier name that nothing writes.
 
@@ -635,8 +687,22 @@ never read two ways. What a build then WRITES is held to this list:
 2. **`psibase.json`, byte for byte.** It is the text the reader gives
    (`app_reader::manifest`: four spaces a level; `account`, `code`,
    `site`, `dependencies`, `install` in that order, each only where the
-   app has what it says; one line break at the end). A build writes that
-   text and makes none of its own.
+   app has what it says; one line break at the end). In a text a quote
+   and a backslash have a backslash before them; a line break, a
+   carriage return and a tab are `\n`, `\r` and `\t`; every other
+   control character (U+0000 to U+001F, so U+0008 and U+000C too, and
+   U+007F to U+009F), the separators U+2028 and U+2029, and a character
+   that turns the reading order (U+061C, U+200E, U+200F, U+202A to
+   U+202E, U+2066 to U+2069) are `\u` and four hex digits in lower
+   case; every other character is written as it is, one beyond U+FFFF
+   too. A build writes that text and makes none of its own. The text is
+   at most 16,384 bytes (`MOST_MANIFEST_BYTES`), which is what the App
+   Store reads of the file: the reader refuses a description that comes
+   to more, and one test holds its number to the store's
+   (`rust/app-reader/tests/store.rs`). The tool refuses a longer
+   `psibase.json` too, of the file at hand.
+   The description itself is at most 65,536 bytes
+   (`MOST_DESCRIPTION_BYTES`).
 3. **Each schema in the one fixed layout** (`schema_layout`,
    `rust/app-build/src/layout.rs`), beside its code file.
 4. **The plugin and the terminal view compressed by the file store's
@@ -679,17 +745,39 @@ never read two ways. What a build then WRITES is held to this list:
     not the app's own account, and `arguments`. The reader gives them in
     the order written (`App::install`) and writes them into
     `psibase.json`; a build adds none and leaves none out. The reader
-    refuses, where it reads the description: a step in an app with no
-    account; the key `sender`, and any key it does not know; more than
-    16 steps (`MOST_STEPS`); a step of more than 4,096 bytes as
+    refuses, where it reads the description: `install` written in any
+    way but `[[install]]`; a step in an app with no account; a step with
+    no `method`; a `method` or a `service` that is not a text, or is
+    empty; a `method` that begins with `#`, which is how a method's
+    number is written (a step names its method by name, and the tool
+    refuses the same step); `arguments` that is not a table; the key
+    `sender`, and any
+    key it does not know; a step sent to the app's own account or a
+    sub-account of it where no part of the app is that account's code
+    (`[service]`, `[query]`, `[index.N]`, `[validate]`); more than 16
+    steps (`MOST_STEPS`); a step of more than 4,096 bytes as
     `psibase.json` says it, from its opening brace to its closing one
     (`MOST_STEP_BYTES`); lists and tables more than 8 deep among the
-    arguments (`MOST_NESTING`); and an argument that is a number with a
-    fraction or a date, which is said as a text. The reader links
-    nothing of the chain, so of `service` and `method` it asks only a
-    text that is not empty: that one is an account's name and the other
-    a method's is the tool's refusal, where `psibase.json` is read
-    ("What the tool refuses", above).
+    arguments (`MOST_NESTING`); and an argument that is a number not
+    written as a whole number (`0.5`, and `2.0` and `1e3` too), a whole
+    number of 2^53 or more, a date or a time, each of which is said as a
+    text. The three mosts of a step are each its own and are not reached
+    together: the whole file as a build writes it is at most 16,384
+    bytes, so three steps of 4,096 bytes fit and four do not. (The tool
+    measures a step as a build writes it and the file as it is at hand,
+    so a file packed by hand is taken with steps that no build writes
+    together.) One step at the most, and the
+    `psibase.json` the reader writes of it, are two files that any
+    other reader of a step may hold itself to
+    (`rust/app-reader/tests/step-at-the-most/`); the step's first text
+    holds every character that the reader writes as its number beyond
+    the control characters, and a test of the reader holds the file to
+    the reader's list of them. The reader links
+    nothing of the chain, so of `service` it asks only a text that is
+    not empty, and of `method` that and no `#` at its start: that one
+    is an account's name and the other a method's is the tool's
+    refusal, where `psibase.json` is read ("What the tool refuses",
+    above).
 
 What a compiler makes of the source is not on the list: the bytes of a
 wasm are the compiler's.

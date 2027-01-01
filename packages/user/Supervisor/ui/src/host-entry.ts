@@ -44,6 +44,7 @@ import { ownRows } from "./host/signed-reader";
 import { endSession, endSessionAs, signOutOf } from "./host/sign-out";
 import { frameDoors } from "./host/sign-out-frame";
 import { DOCK_APP, ofThisNetwork, serviceFromOrigin, underDock } from "./host/origin";
+import type { PressedRow } from "./host/publish-roots";
 import { browserEnv, readIdentity } from "./host/token-reader";
 import { signedButApart, takesUp, vaultSaid } from "./signed-mark";
 
@@ -130,13 +131,13 @@ const learn = (account: string, token: () => Promise<string | undefined>) => {
 };
 
 /** THE ACCOUNT'S OWN PUBLISHED KEYS (host/publish-roots.ts `keyRowsAsked`), for the dock's `key-rows` request and for nothing else. */
-const keyRows = async (account: string, token: () => Promise<string | undefined>, remove: string | undefined, press: boolean, marked: boolean) => {
+const keyRows = async (account: string, token: () => Promise<string | undefined>, row: PressedRow | undefined, press: boolean, marked: boolean) => {
     const chain = await chainId;
     const [{ keyRowsAsked }, { rootsDoors }, { vaultRequest }] = await Promise.all([import("./host/publish-roots"), import("./host/publish-roots-doors"), import("./vault-client")]);
     // (The vault's frame is asked as Supervisor's own `host`, and its answers' bytes are handed on as they are: the
     // account's keys to be compared with the chain's, and the signature.)
     const vault = (request: Record<string, unknown>) => vaultRequest("host", "host", request);
-    return keyRowsAsked(account, remove, press, rootsDoors(chain, token, vault, vault), marked);
+    return keyRowsAsked(account, row, press, rootsDoors(chain, token, vault, vault), marked);
 };
 
 const host = createClientPluginHost(

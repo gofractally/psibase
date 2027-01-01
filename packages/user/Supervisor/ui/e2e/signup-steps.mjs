@@ -13,7 +13,8 @@
 //
 // `carryOn` HAS A CHECK OF ITS OWN, carry-on.selftest.mjs: the function is
 // run in a headless browser over stand-in pages (no chain, and nothing
-// that listens), and held to pressing a screen's button once.
+// that listens), and held to pressing a screen's button once, and to the
+// one line it writes where it ends well.
 //   PLAYWRIGHT_CORE=<a folder that holds node_modules/playwright-core> node carry-on.selftest.mjs
 
 export const S = "https";
@@ -193,6 +194,10 @@ const vaultButton = () => {
  * the names of the things done once and nothing of that button: walks count it and compare it. What this throws
  * carries both (`error.did`, `error.pressed`; and `error.screen`, where a screen came back).
  *
+ * A CARRYING THAT ENDS WELL WRITES ONE LINE on standard output, a detail line of the walk, in the words of what it
+ * throws: `     carried on and came to <the app's name>: did: ...; pressed on the vault's page: "<button>" under
+ * "<heading>", ...`; a carrying that throws writes none, and nothing is written when this file is loaded.
+ *
  * `limit`: how long it carries on before it gives up, in milliseconds.
  */
 export const carryOn = async (p, name, { password, host, switching = false, atHome, limit = 90000 } = {}) => {
@@ -227,7 +232,11 @@ export const carryOn = async (p, name, { password, host, switching = false, atHo
         const arrived = (u) => u.host === host && !u.pathname.startsWith("/common/enter");
         if (arrived(at) && !(await visible(page, "#signin"))) {
             await page.waitForTimeout(400);
-            if (arrived(new URL(page.url()))) return did;
+            if (arrived(new URL(page.url()))) {
+                // (A detail line of the walk, five spaces in. The app by its name alone: its host up to the first dot.)
+                console.log(`     carried on and came to ${host.split(".")[0]}: ${said()}`);
+                return did;
+            }
         }
         if (await visible(page, "#fb-keep:not([hidden]) #fb-kept")) {
             // A passkey that gives no secret: its password, shown once.

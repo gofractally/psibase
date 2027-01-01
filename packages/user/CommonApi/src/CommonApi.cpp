@@ -13,6 +13,7 @@
 #include <services/system/Transact.hpp>
 
 #include <algorithm>
+#include <set>
 #include <string_view>
 
 static constexpr bool enable_print = false;
@@ -873,9 +874,11 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
       //
       // An account's name AS IT IS WRITTEN is `text`. It is the sign-up
       // service's rule (XSignup.cpp, serveCheckName): a text that can be
-      // an account's, the row its number names, and that row's own
-      // spelling. So a name too long for a number, which is kept as a
-      // hash, is compared as it is written; and an account's number
+      // an account's, the row its number names, and the name that
+      // account's number is written with (services/system/Accounts.hpp,
+      // numberedName). So a name too long for a number, which is kept as a
+      // hash, is compared as it is written; a sub-account holds
+      // `<primary>+N`, whatever label it has; and an account's number
       // written out ("#" and 13 characters) is nobody's name.
       //
       // Asked of the chain's account service as the head is now, by both
@@ -885,8 +888,7 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
       {
          if (text.empty() || text.starts_with('#') || !isAccountNumberText(text))
             return false;
-         auto row = to<Accounts>().getAccount(AccountNumber{text});
-         return row && row->displayName() == text;
+         return numberedName(AccountNumber{text}) == text;
       }
 
       // NO SESSION AT A NAME NO ACCOUNT HOLDS (gofractally/psibase#3443).
@@ -958,11 +960,22 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
       // values: the slots are cookies, sent with every request to the host.
       constexpr std::size_t transitBudget = 4096;
 
+      // How many transit slots one request clears at most. The bound is of
+      // the reply: one header for each name.
+      constexpr std::size_t mostTransitNames = 256;
+
       // The names (without the `__Host-` prefix) of the transit cookies a
       // request carries: `TRANSIT-<slot>`, slot as the transit routes take it.
+      // Each name once, in the request's order. Where a request carries
+      // more than `mostTransitNames`, the LAST that many: a browser lists a
+      // host's cookies oldest first (RFC 6265, 5.4; one written again keeps
+      // its place), and what was left most lately is what a sign-out is for
+      // (a signed sign-in left for an app lives five minutes). The names
+      // before them are left to their own time.
       std::vector<std::string> transitCookies(const HttpRequest& req)
       {
          std::vector<std::string>   names;
+         std::set<std::string_view> seen;
          constexpr std::string_view prefix = "__Host-TRANSIT-";
          for (const auto& header : req.headers)
          {
@@ -983,10 +996,12 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
                if (!slot.empty() && slot.size() <= 31 &&
                    std::ranges::all_of(slot, [](char c)
                                        { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'; }) &&
-                   names.size() < 24)
+                   seen.insert(slot).second)
                   names.push_back("TRANSIT-" + std::string{slot});
             }
          }
+         if (names.size() > mostTransitNames)
+            names.erase(names.begin(), names.end() - static_cast<std::ptrdiff_t>(mostTransitNames));
          return names;
       }
 

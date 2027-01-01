@@ -13,7 +13,7 @@ import { ERASABLE, IMPORTED, type KeyRef, Keys, VaultError } from "./core";
 import { type Epochs, grantOf, wipeGrant } from "./enter/kept";
 import { requestForNoKey } from "./enter/request";
 import { signedTicket } from "./enter/ticket";
-import { accountNumber } from "./derive";
+import { accountNumber, nameFault, pathFault, suiteFault } from "./derive";
 import { type KeyStoreOp, bytesOf, keyStoreOp } from "./keystore";
 import { WALLET_FIELDS } from "./keystore-wire";
 import { chainId, createErasable, keysOf, ownStateOf, ticketFor } from "./session";
@@ -79,9 +79,18 @@ const hasMembers = (value: unknown): boolean => typeof value === "object" && val
  * THAT NAMES NO KEY IS REFUSED HERE, in these words: none, what has no members, or a key whose sub-seed's name is no
  * text (so `{}` and `[]`). A key is named by its sub-seed first: where that name is no text, no grant is opened and
  * the vault's keys are not made.
+ *
+ * AND WHAT NAMES A KEY IS HELD TO ITS RULES HERE, each refused `invalid-input` in the sentence the rule has where a
+ * key is made (derive.ts): the sub-seed's name is 1 to 32 bytes, the suite is one of the two words, and the path is a
+ * list of at most 32 numbers of 32 bits. So none of these gets as far as a grant or the vault's keys.
+ * (AN IMPORTED PHRASE'S NAME IS NOT HELD TO THE NAME'S RULE: no sub-seed is made from it. It is looked up as it is
+ * written, among names that were taken by their length as text, at most 32, which may be more than 32 bytes:
+ * session.ts `importPhrase`.)
  */
 const refOf = (wire: WireRef): KeyRef => {
     if (!hasMembers(wire) || typeof wire.seed !== "string") throw new VaultError("invalid-input", "the key is not named");
+    const fault = (wire.seed.startsWith(IMPORTED) ? undefined : nameFault(wire.seed)) ?? suiteFault(wire.suite) ?? pathFault(wire.path);
+    if (fault !== undefined) throw new VaultError("invalid-input", fault);
     return {
         seed: wire.seed,
         suite: wire.suite,
@@ -91,10 +100,18 @@ const refOf = (wire: WireRef): KeyRef => {
     };
 };
 
+/** THE TWO KINDS OF A SIGNING ITEM: what `kind` says of an item, by which what it signs is read (a digest or a message). */
+const KINDS = ["ecdsa", "schnorr"] as const;
+/** WHY `kind` IS NO KIND OF A SIGNING ITEM; nothing where it is one. THE ONE RULE AND ITS ONE SENTENCE. */
+const kindFault = (kind: unknown): string | undefined => ((KINDS as readonly unknown[]).includes(kind) ? undefined : "an item's kind is ecdsa or schnorr");
+
 /**
  * A WALLET'S REQUEST WITH EVERY BYTE MEMBER READ: the key's, and what each item signs. `answer` does this BEFORE a
  * grant is opened or the vault's keys are made, so a request that is not well formed reaches no key. Any other
  * request holds no bytes and comes back as it is.
+ *
+ * AN ITEM'S `kind` IS ONE OF THE TWO WORDS (`KINDS`): any other, and none, is refused here as `invalid-input`, before
+ * the item's key and what it signs are read. No word is read as the other kind.
  */
 const readOf = (request: Op): Op => {
     switch (request.op) {
@@ -108,6 +125,8 @@ const readOf = (request: Op): Op => {
                 ...request,
                 items: request.items.map((item) => {
                     if (!hasMembers(item)) throw new VaultError("invalid-input", "an item names its key and what it signs");
+                    const fault = kindFault(item.kind);
+                    if (fault !== undefined) throw new VaultError("invalid-input", fault);
                     return item.kind === "ecdsa"
                         ? { kind: "ecdsa" as const, key: refOf(item.key), digest: bytesOf(ITEM.digest, item.digest) }
                         : { kind: "schnorr" as const, key: refOf(item.key), message: bytesOf(ITEM.message, item.message) };
@@ -234,9 +253,11 @@ export const answer = async (service: string, account: string, request: Op, epoc
     }
 
     if (request.op === "create-erasable") {
-        if (typeof request.seed !== "string" || !request.seed.startsWith(ERASABLE) || request.seed.length > 32)
+        if (typeof request.seed !== "string" || !request.seed.startsWith(ERASABLE))
             throw new VaultError("invalid-input", `an erasable sub-seed's name starts with ${ERASABLE}`);
         try {
+            // (Its maker holds the name to a sub-seed name's one rule before it looks at the vault, and that rule's
+            // sentence is answered here as `invalid-input`: session.ts `createErasable`.)
             await createErasable(account, service, request.seed);
         } catch (e) {
             const message = e instanceof Error ? e.message : String(e);

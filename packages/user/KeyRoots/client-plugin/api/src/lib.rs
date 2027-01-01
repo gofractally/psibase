@@ -1,4 +1,4 @@
-//! The key roots directory, for an app's client plugin.
+//! The key directory, for an app's client plugin.
 //!
 //! WHAT AN APP DOES WITH IT (`packages/user/Vault/README.md`, "Key roots"):
 //!
@@ -1054,8 +1054,9 @@ interface! {
         /// THE CALL FAILS, saying that the host could not say what the
         /// account is called: the directory was not asked, and no answer
         /// is made in its place ([`review_key`] and [`adopt_key`] fail the
-        /// same way). The answer's `account` is the text that was asked
-        /// under.
+        /// same way; or, for the account's own key with nothing remembered
+        /// of the account, [`adopt_key`] answers false). The answer's
+        /// `account` is the text that was asked under.
         fn key_of(account: String, app: String) -> KeyOf;
 
         /// THE ASK'S TWO VALUES, HANDED OVER BY THE APP THAT CARRIES THEM

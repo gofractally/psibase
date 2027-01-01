@@ -1,6 +1,6 @@
 [package]
 name = "key-roots-client-api"
-description = "The interface of the key roots directory's client plugin, and what an app does with a directory entry: the peer's key in the app, a note sealed to it, a signature checked"
+description = "The interface of the key directory's client plugin, and what an app does with a directory entry: the peer's key in the app, a note sealed to it, a signature checked"
 version.workspace = true
 rust-version.workspace = true
 edition.workspace = true

@@ -4,7 +4,7 @@ import { scryptAsync } from "@noble/hashes/scrypt";
 import { bytesToHex, hexToBytes, utf8ToBytes } from "@noble/hashes/utils";
 
 import { ERASABLE, IMPORTED, Keys, VaultError, cleanPhrase } from "./core";
-import { accountNumber, portableWrapKey, serviceSecret, settingsKey, stateKey } from "./derive";
+import { accountNumber, nameFault, portableWrapKey, serviceSecret, settingsKey, stateKey } from "./derive";
 import { type AnswerKind, answer as answerAsk, answerSecret, ask as makeAsk, openAnswer } from "./ask";
 import { type Whose, childPrivate, extendedPrivate, extensionOf, firstContactPrivate, masterFrom, plainPrivate, publicKeyOf } from "./app-keys";
 import { type AppScope, type RootKind, type Xprv, appNumber, appPrivate, appPublic, decapsulate, encodeXpub, publicOf, rootPrivate, signFor } from "./key-roots";
@@ -79,9 +79,16 @@ const keysFrom = (v: Uint8Array, scope: { chainId: Uint8Array; account: string }
  * the vault's state. From then on they are something that must not be lost
  * while the keys under them are needed. The vault must be the account's
  * own (store.ts `recallOwn`), and unlocked.
+ *
+ * THE NAME IS HELD TO A SUB-SEED NAME'S ONE RULE, in its one sentence
+ * (derive.ts `nameFault`: by its bytes), before the vault is looked at: a
+ * request that names a key is read by the same rule (answer.ts `refOf`),
+ * so a key can be asked for under every sub-seed that is made here.
  */
 export const createErasable = async (account: string, service: string, name: string) => {
-    if (!name.startsWith(ERASABLE) || name.length > 32) throw new Error("That is not a name for an erasable sub-seed.");
+    if (!name.startsWith(ERASABLE)) throw new Error("That is not a name for an erasable sub-seed.");
+    const fault = nameFault(name);
+    if (fault !== undefined) throw new Error(fault);
     const id = await idOf(account);
     const v = await store.recallOwn(id);
     if (!v) throw new Error("the vault is locked");

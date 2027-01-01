@@ -68,8 +68,9 @@ fn sig_key(app: &str) -> [u8; 33] {
     .unwrap()
 }
 
-/// Serves what the plugin asks of the registry, the key roots and the
-/// vault. THE VAULT signs with alice's key in the app that ASKS: `chat`.
+/// Serves what the plugin asks of the registry, the key directory and
+/// the vault. THE VAULT signs with alice's key in the app that ASKS:
+/// `chat`.
 fn serve(request: Option<u64>) -> Option<Envelope> {
     let mut reply = None;
     for _ in 0..2000 {

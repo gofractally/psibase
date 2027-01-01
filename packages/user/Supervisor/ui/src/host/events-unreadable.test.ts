@@ -21,6 +21,8 @@ const setup = () => {
     const timers: { run: () => void; ms: number }[] = [];
     const states: SocketState[] = [];
     const ended: string[] = [];
+    /** What whoever is told of an ended subscription does in the same turn. */
+    const then: { onEnded?: () => void } = {};
     const socket = createEventSocket(
         {
             // The codec itself: what cannot be read is what IT cannot read.
@@ -51,10 +53,13 @@ const setup = () => {
             head: () => undefined,
             answer: () => undefined,
             events: () => undefined,
-            ended: (sub, reason) => void ended.push(`${sub} ${reason}`),
+            ended: (sub, reason) => {
+                ended.push(`${sub} ${reason}`);
+                then.onEnded?.();
+            },
         },
     );
-    return { socket, made, timers, states, ended };
+    return { socket, made, timers, states, ended, then };
 };
 
 describe("a message from the node that cannot be read", () => {
@@ -89,5 +94,18 @@ describe("a message from the node that cannot be read", () => {
         s.made[0].onopen!({});
         s.made[0].onmessage!({ data: fromHex(EVENTS_BEFORE_2659) });
         expect(s.states.map((state) => state.status)).toEqual(["connecting", "not live"]);
+    });
+
+    it("whoever is told that its subscription ended throws: the connection is closed all the same, the state is `not live`, the one timer is set, and the throw comes up", () => {
+        const s = setup();
+        s.socket.subscribe(1, "tokens", "{ q }");
+        s.made[0].onopen!({});
+        s.made[0].onmessage!({ data: fromHex(SUBSCRIBED) });
+        s.then.onEnded = () => {
+            throw new Error("the plugin's module trapped");
+        };
+        expect(() => s.made[0].onmessage!({ data: fromHex(EVENTS_BEFORE_2659) })).toThrow("the plugin's module trapped");
+        expect(s.made[0].closed).toBe(true);
+        expect([s.states.at(-1)?.status, s.timers.map((t) => t.ms)]).toEqual(["not live", [30_000]]);
     });
 });

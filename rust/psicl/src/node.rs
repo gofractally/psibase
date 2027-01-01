@@ -2364,8 +2364,16 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
         node_playing_with_sockets(play, None).await
     }
 
+    /// ONE CONNECTION OF A TEST'S NODE, whichever way its client came: to
+    /// a port, or to a unix socket ([`node_at_a_unix_socket`]).
+    pub(crate) trait Conn:
+        tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send
+    {
+    }
+    impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> Conn for T {}
+
     /// The node's end of an event socket a client opened at a test's node.
-    pub(crate) type FarEnd = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
+    pub(crate) type FarEnd = tokio_tungstenite::WebSocketStream<Box<dyn Conn>>;
 
     /// As [`node_playing`], at a node that HAS AN EVENT SOCKET where
     /// `sockets` is given: a request to make the connection a WebSocket is
@@ -2394,7 +2402,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
     pub(crate) struct HeldBack {
         /// The request, whole, as the node got it.
         pub(crate) request: Vec<u8>,
-        socket: tokio::net::TcpStream,
+        socket: Box<dyn Conn>,
     }
 
     impl HeldBack {
@@ -2408,7 +2416,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
     /// A test's node writes its answer to a request and ends the
     /// connection.
     async fn answer_on(
-        socket: &mut tokio::net::TcpStream,
+        socket: &mut Box<dyn Conn>,
         (status, head, body): (&'static str, String, Vec<u8>),
     ) {
         use tokio::io::AsyncWriteExt;
@@ -2442,17 +2450,90 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
         std::sync::Arc<std::sync::Mutex<Vec<String>>>,
         std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
     ) {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        use tokio_tungstenite::tungstenite::{handshake::derive_accept_key, protocol::Role};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
+        let (seen, whole) = serves(Listens::Port(listener), play, sockets, held);
+        (
+            Node::new(
+                &format!("http://psibase.localhost:{port}/"),
+                None,
+                None,
+                false,
+            )
+            .unwrap(),
+            seen,
+            whole,
+        )
+    }
+
+    /// As [`node_holding_back`], A NODE THAT LISTENS ON A UNIX SOCKET, at
+    /// `path`, and binds no port. Its client reaches it as psicl reaches
+    /// a node through such a socket (`--proxy unix:<path>`): every
+    /// request, and the event socket. (A socket's path has a small bound:
+    /// the test gives a short one, in a folder it removes.)
+    pub(crate) fn node_at_a_unix_socket(
+        path: &std::path::Path,
+        play: impl Fn(&str, &[u8]) -> (&'static str, String, Vec<u8>) + Send + 'static,
+        sockets: Option<tokio::sync::mpsc::UnboundedSender<FarEnd>>,
+        held: Option<tokio::sync::mpsc::UnboundedSender<HeldBack>>,
+    ) -> (
+        Node,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
+    ) {
+        let listener = tokio::net::UnixListener::bind(path).unwrap();
+        let (seen, whole) = serves(Listens::Socket(listener), play, sockets, held);
+        let proxy = format!("unix:{}", path.display());
+        (
+            Node::new("http://psibase.localhost/", Some(&proxy), None, false).unwrap(),
+            seen,
+            whole,
+        )
+    }
+
+    /// Where a test's node listens.
+    enum Listens {
+        Port(tokio::net::TcpListener),
+        Socket(tokio::net::UnixListener),
+    }
+
+    impl Listens {
+        /// The next connection a client makes. None: no more come.
+        async fn accept(&self) -> Option<Box<dyn Conn>> {
+            match self {
+                Listens::Port(listener) => {
+                    let (socket, _) = listener.accept().await.ok()?;
+                    Some(Box::new(socket))
+                }
+                Listens::Socket(listener) => {
+                    let (socket, _) = listener.accept().await.ok()?;
+                    Some(Box::new(socket))
+                }
+            }
+        }
+    }
+
+    /// A TEST'S NODE SERVES what comes to `listener`, as
+    /// [`node_holding_back`] says: every request line it got, and every
+    /// request whole.
+    fn serves(
+        listener: Listens,
+        play: impl Fn(&str, &[u8]) -> (&'static str, String, Vec<u8>) + Send + 'static,
+        sockets: Option<tokio::sync::mpsc::UnboundedSender<FarEnd>>,
+        held: Option<tokio::sync::mpsc::UnboundedSender<HeldBack>>,
+    ) -> (
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio_tungstenite::tungstenite::{handshake::derive_accept_key, protocol::Role};
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let lines = seen.clone();
         let whole = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let requests = whole.clone();
         tokio::spawn(async move {
             loop {
-                let Ok((mut socket, _)) = listener.accept().await else {
+                let Some(mut socket) = listener.accept().await else {
                     return;
                 };
                 let mut request = Vec::new();
@@ -2518,17 +2599,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
                 answer_on(&mut socket, answer).await;
             }
         });
-        (
-            Node::new(
-                &format!("http://psibase.localhost:{port}/"),
-                None,
-                None,
-                false,
-            )
-            .unwrap(),
-            seen,
-            whole,
-        )
+        (seen, whole)
     }
 
     /// THE REQUEST THAT OPENS THE EVENT SOCKET NAMES NO PAGE: it carries

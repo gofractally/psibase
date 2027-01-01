@@ -1,6 +1,6 @@
 [package]
 name = "key-roots-pkg"
-description = "Key roots: each account's two extended public keys (one to seal to, one that signs), from which anybody derives its key in any app"
+description = "Key Directory: each account's two extended public keys (one to seal to, one that signs), from which anybody derives its key in any app"
 version.workspace = true
 rust-version.workspace = true
 edition.workspace = true
