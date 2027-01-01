@@ -19,6 +19,45 @@ The page entry point is `packages/user/CommonApi/common/packages/common-lib/src/
 Examples include `packages/shared-ui/lib/host-session.ts`, `host-only.ts`, `supervisor.ts`
 and `packages/user/Chat/ui/src/identity.ts`.
 
+## Browser transaction submission
+
+Use a client plugin for a normal transaction. The page asks Home, which carries
+the request to its Supervisor frame. Supervisor checks the transaction and
+uses the ordinary approval and Vault path. The browser host refuses a raw
+plugin push outside a checked transaction.
+
+For independent signatures, a signed-in foreground app can ask
+`dock.submitSigned(bytes)` with a complete signed transaction of up to
+16 KiB. This gives the app no key. Home identifies the app by its window
+and origin, shows the senders and actions from the bytes, and explains
+what independent signing permits. Allow once covers one submission.
+Trust or refusal is scoped to that account and open frame. Settings →
+Apps can revoke it. A new document or account starts without a grant.
+The browser host records the app, shell, local account, actual actions and
+node response through the existing Activity log. A recorded node response
+by itself does not establish finality. This local log covers sends through
+that Supervisor. It cannot identify a separate client's submissions.
+
+`HttpServer` enforces the browser boundary at the resolved target.
+An app proxy and the event socket cannot submit. The browser origins
+allowed to post directly are this network's Supervisor and its operator
+console, which can bootstrap the dock. Native clients with no browser
+context can submit directly. The origin check is a browser policy.
+Transact still checks authority and proofs for every client.
+
+Run `python3 -I tools/check-browser-submissions.py` with optional standalone
+Git checkout paths to flag literal routes and use of the old RPC helper.
+Review any hits in native tools and test observers. For an isolated node
+test, call `Home/ui/e2e/independent.mjs`'s `independent` in Chromium and WebKit
+with a signed-in Home page, its foreground app frame, a test account and
+one fresh signed `accounts.getAccount` transaction.
+
+Home tracks the controlling service worker from before installation.
+A first claim leaves the document intact. A dock flow that holds one-use
+state can call `deferAutomaticReload(signal)` until it finishes or is
+cancelled. While held, automatic updates wait for an explicit choice.
+Independent submission holds this guard through review and the reply.
+
 ## Sessions and permissions
 
 - **Nothing of a credential is kept at rest by the host.** The token is read from the legacy

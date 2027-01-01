@@ -1242,6 +1242,32 @@ export const hostsOf = (deps: { hello: () => Promise<unknown>; inDock: () => boo
 };
 
 export const dock = {
+    /** Submit an independently signed transaction. Home asks the user before forwarding it.
+     * Prefer a client plugin's ordinary transaction API for user actions. No key is supplied. */
+    async submitSigned(proof: Uint8Array): Promise<{ status: number; applied: boolean; error?: string }> {
+        if (!(proof instanceof Uint8Array) || !proof.length || proof.length > 16384)
+            throw Error("Expected a signed transaction of at most 16 KiB.");
+        const signed = new Uint8Array(proof);
+        const target = dockOrigin();
+        if (!target || window.parent !== window.top || window === window.top || !(await start())?.account)
+            throw Error("Open this app in Home and sign in.");
+        return new Promise((resolve, reject) => {
+            const { port1, port2 } = new MessageChannel();
+            const timer = setTimeout(() => {
+                port1.close();
+                reject(Error("No confirmation. Check Activity before trying again."));
+            }, 100000);
+            port1.onmessage = ({ data }) => {
+                clearTimeout(timer);
+                port1.close();
+                if (!Number.isInteger(data?.status) || !data.status)
+                    return reject(Error(data?.error || "Home did not confirm this transaction."));
+                resolve({ status: data.status, applied: data.applied === true, error: data.error });
+            };
+            window.parent.postMessage({ dock: DOCK_PROTOCOL, type: "submit-signed", signed }, target,
+                [port2, signed.buffer]);
+        });
+    },
     /** The dock's account name. */
     app: DOCK_APP,
     /** Whether this page is in the dock, as known now: at once where the browser lists the page's ancestors. */

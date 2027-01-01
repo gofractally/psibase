@@ -3,6 +3,7 @@
 
 #include <psibase/tester.hpp>
 #include <services/system/HttpServerRequest.hpp>
+#include <services/system/BrowserSubmission.hpp>
 
 #include <catch2/catch_all.hpp>
 
@@ -645,4 +646,27 @@ TEST_CASE("acceptWeight")
       CHECK(acceptWeight(headers, "text", "html") == 1000);
       CHECK(acceptWeight(headers, "text", "plain") == 800);
    }
+}
+
+TEST_CASE("only the dock's host and the operator console may submit from a browser")
+{
+   auto may = [](std::vector<HttpHeader> headers, bool proxy = false, bool unknown = false)
+   {
+      auto request = asked("transact", "POST", "/push_transaction?wait_for=block", headers);
+      return hd::maySubmit(request, proxy, unknown, origin);
+   };
+   CHECK(may({}));
+   CHECK_FALSE(may({}, true));
+   CHECK(may({{"Origin", origin("supervisor")}}));
+   CHECK(may({{"Origin", origin("x-admin")}}));
+   CHECK_FALSE(may({{"Origin", origin("supervisor")}}, true));
+   CHECK_FALSE(may({{"Origin", origin("supervisor")}}, false, true));
+   for (auto app : {"home", "x-sample", "tokens", "invite", "transact"})
+      CHECK_FALSE(may({{"Origin", origin(app)}}));
+   CHECK_FALSE(may({{"Origin", "null"}}));
+   CHECK_FALSE(may({{"Origin", "http://supervisor.psibase.io"}}));
+   CHECK_FALSE(may({{"Origin", "https://supervisor.psibase.io:8888"}}));
+   CHECK_FALSE(may({{"Origin", "https://supervisor.psibase.io.example.org"}}));
+   for (auto header : {"Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest", "Referer"})
+      CHECK_FALSE(may({{header, "present"}}));
 }

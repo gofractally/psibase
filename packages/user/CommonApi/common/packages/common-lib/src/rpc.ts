@@ -385,6 +385,7 @@ export async function pushPackedSignedTransactionToBlock(
     baseUrl: string,
     packed: any,
 ): Promise<PushReply> {
+    if (typeof window !== "undefined") throw Error("Use a client plugin or dock.submitSigned from Home.");
     const url = siblingUrl(baseUrl, "transact", "/push_transaction?wait_for=block");
     const response = await fetch(
         url,

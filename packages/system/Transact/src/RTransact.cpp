@@ -232,7 +232,7 @@ namespace
    // Transact is told as `gateway`, and tells every auth service it asks.
    //
    // `gatewayPush`: a transaction a client pushed to this node over HTTP
-   // (POST /push_transaction, at transact's own host or through an app's,
+   // (POST /push_transaction, at transact's own host,
    // and a push that was held, when it is tried). The node's gateway asks,
    // and NOBODY IS SIGNED IN: no sign-in is taken from the request. An
    // account that is left to its host (auth-any, with host data) sends no

@@ -51,7 +51,7 @@ describe("a plugin's push is written down before it leaves, with what the node a
         setFold(undefined);
         answer = { status: 200, text: "" };
         notedWhenSent = -1;
-        sendingFor = undefined;
+        sendingFor = { app: "wallet" };
         vi.stubGlobal(
             "XMLHttpRequest",
             class {
@@ -82,6 +82,12 @@ describe("a plugin's push is written down before it leaves, with what the node a
         vi.restoreAllMocks();
         if (before) Object.defineProperty(globalThis, "localStorage", before);
         else delete (globalThis as { localStorage?: unknown }).localStorage;
+    });
+
+    it("rejects a raw push when there is no checked transaction", () => {
+        sendingFor = undefined;
+        expect(() => host.sendRequest(push())).toThrow(/dock.submitSigned/);
+        expect(notedNames()).toEqual([]);
     });
 
     const theNote = () => {
