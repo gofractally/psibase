@@ -793,7 +793,8 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                 (rows) => ({ ok: true as const, rows }),
                 // (The failure's words, and its code: `changed` where the press was refused because the list changed,
                 // `not-known` where a Remove's outcome is not known, `hold-stands` where its hold could not be taken
-                // back. What a failure carries as its cause goes to the console: `keyRowsFailed`.)
+                // back, `refused-unread` where the node refused a Remove and its row could not then be read. What a
+                // failure carries as its cause goes to the console: `keyRowsFailed`.)
                 (e: unknown) => ({ ok: false as const, ...keyRowsFailed(e) }),
             );
             if (page.closed || page.user !== whose.account) return;

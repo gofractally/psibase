@@ -41,9 +41,11 @@
 // THE PERSON'S REMOVE HOLDS (`removed`, written by the dock's door when their press removes an app's row:
 // ./publish-roots.ts): the app's `app_publish` is answered `removed`, nothing is queued and nothing rides, FOR AS
 // LONG AS THE MARK IS THERE. It does not lapse. WHAT TAKES IT AWAY: the person's own press in their account's panel
-// ("Publish again"); and the door's taking back of a hold THAT THE SAME PRESS WROTE, where its Remove failed with
-// nothing left for the node (./publish-roots.ts `keyRowsAsked`: a hold that stood before the press stays, and so
-// does the hold of a Remove that left for the node with its outcome not known). NO MARK THIS HOST WRITES IS WRITTEN
+// ("Publish again"); and the door's taking back of a hold THAT THE SAME PRESS WROTE, where its Remove failed and
+// the row is known to be as it was: nothing left for the node, or the node refused and the row, read after the
+// refusal, is still there (./publish-roots.ts `keyRowsAsked`: a hold that stood before the press stays, and so do
+// the hold of a Remove that left for the node with its outcome not known and the hold of a Remove the node refused
+// whose row is gone or could not be read). NO MARK THIS HOST WRITES IS WRITTEN
 // OVER IT (`write`). THE STORE'S STEP TO VERSION 2
 // EMPTIES THE STORE (./storage-keys.ts `upgradeHostTables`), SO A HOLD MADE BEFORE THAT STEP IS GONE WITH IT: the
 // app can publish its row again from this device, and the person presses Remove again to hold it. It is THIS

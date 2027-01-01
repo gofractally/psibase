@@ -31,7 +31,7 @@
 // The same for every way an app is asked for: the tab's address, Back and
 // Forward, a row of the dock's own, and another app's page (`dock.open`, a
 // link). There is no "try before adding".
-import { KeyRowsChanged, KeyRowsHoldStands, KeyRowsNotKnown, KeyRowsUnanswered } from "./carry";
+import { KeyRowsChanged, KeyRowsHoldStands, KeyRowsNotKnown, KeyRowsRefusedUnread, KeyRowsUnanswered } from "./carry";
 import { KEYS_APP } from "./desk";
 import { STORE_APP, storePage } from "./store";
 
@@ -509,6 +509,14 @@ export const removedKeyWords = (app: string): string =>
 const REMOVAL_NOT_KNOWN = "It is not known yet whether the key was removed: the removal may still happen. Leave Settings and open it again to see how it is listed now.";
 const ALLOWING_NOT_KNOWN = "It is not known yet whether publishing was allowed again: that may still happen. Leave Settings and open it again to see how the key is listed now.";
 export const notKnownWords = (again: boolean): string => (again ? ALLOWING_NOT_KNOWN : REMOVAL_NOT_KNOWN);
+/**
+ * WHETHER THE KEY WAS REMOVED IS NOT KNOWN, AND IT IS NOT SAID THAT IT MAY STILL BE: what the person is told, whole,
+ * where THE NODE REFUSED THE REMOVE AND THE FRAME COULD NOT THEN READ THE ROW (carry.ts `KeyRowsRefusedUnread`). The
+ * node answered, and after an answer that the transaction's time has passed nothing can still happen: the key is
+ * gone or it is listed as before, and the list read again says which. A road of a Remove only ("Publish again"
+ * sends nothing).
+ */
+const REMOVAL_REFUSED_UNREAD = "It is not known yet whether the key was removed. Leave Settings and open it again to see how it is listed now.";
 
 /**
  * WHAT THE PERSON IS TOLD AFTER THE WORDS OF A REMOVE THAT FAILED, WHERE THE FRAME COULD NOT TAKE BACK THE HOLD IT
@@ -523,6 +531,9 @@ export const holdStandsWords = (app: string): string => `This device could not t
  * - THE WAIT ENDED WITH NO ANSWER (carry.ts `KeyRowsUnanswered`): `notKnownWords`, with nothing before it.
  * - THE ANSWER'S CODE SAYS THAT A REMOVE'S OUTCOME IS NOT KNOWN (`KeyRowsNotKnown`): the same sentence, in its
  *   Remove form whatever the press was (what left for the node is a removal). The frame's own words are not shown.
+ * - THE ANSWER'S CODE SAYS THAT THE NODE REFUSED A REMOVE AND ITS ROW COULD NOT THEN BE READ (`KeyRowsRefusedUnread`):
+ *   the sentence of its own, which does not say that the removal may still happen, with nothing before it. The
+ *   frame's own words are not shown.
  * - THE ANSWER'S CODE SAYS THAT THE LIST CHANGED (`KeyRowsChanged`): the frame's own sentence AS IT IS, with nothing
  *   before it. Nothing was tried there, so there is no removal or change for a lead-in to name.
  * - EVERY OTHER FAILURE: "Not removed: " (after "Publish again": "Not changed: ") and the failure's words.
@@ -534,6 +545,7 @@ export const holdStandsWords = (app: string): string => `This device could not t
 export const pressFailedWords = (again: boolean, failure: unknown, app: string): string => {
     if (failure instanceof KeyRowsUnanswered) return notKnownWords(again).slice(0, 200);
     if (failure instanceof KeyRowsNotKnown) return notKnownWords(false).slice(0, 200);
+    if (failure instanceof KeyRowsRefusedUnread) return REMOVAL_REFUSED_UNREAD.slice(0, 200);
     if (failure instanceof KeyRowsChanged) return failure.message.slice(0, 200);
     const line = `${again ? "Not changed" : "Not removed"}: ${failure instanceof Error ? failure.message : String(failure)}`.slice(0, 200);
     return failure instanceof KeyRowsHoldStands ? `${line}${/[.!?]$/.test(line) ? "" : "."} ${holdStandsWords(app)}` : line;

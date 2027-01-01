@@ -73,7 +73,8 @@ const DUPLICATE = "duplicate transaction";
  * applied, so the same bytes arriving a second time after the transaction's time has passed are answered
  * "transaction has expired" also where the first arrival applied; and a sequenced transaction whose sequence is
  * used is refused in words that say that it or a later one of its account was applied. `push` below makes one
- * `fetch` for the bytes and no second.
+ * `fetch` for the bytes and no second. WHAT IS DONE AFTER A REFUSAL DOES NOT REST ON THAT ALONE: the press reads
+ * the row before it takes a hold back or says that the Remove failed (./publish-roots.ts `thereAfter`).
  * `not-known`: EVERYTHING ELSE.
  * - STATUS 500 AND WORDS (a body that is no JSON). The node answers 500 with words where it says nothing of what
  *   became of the transaction (a reply whose trace has no JSON text, whatever its outcome; a request that closes

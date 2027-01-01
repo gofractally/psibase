@@ -300,8 +300,9 @@ export interface Carrier {
      * the person made. No page's request for this is carried (`CARRIED`). Rejects where it could not be read or done;
      * with `KeyRowsUnanswered` where the wait ended with no answer: whether it was done is not known then; with
      * `KeyRowsChanged` where the answer's code says that the list changed: nothing was sent; with `KeyRowsNotKnown`
-     * where it says that a Remove left for the node and its outcome is not known; and with `KeyRowsHoldStands` where
-     * it says that a Remove failed and the frame's hold for it could not be taken back.
+     * where it says that a Remove left for the node and its outcome is not known; with `KeyRowsHoldStands` where
+     * it says that a Remove failed and the frame's hold for it could not be taken back; and with
+     * `KeyRowsRefusedUnread` where it says that the node refused a Remove and its row could not then be read.
      */
     /** `marked`: the dock's look at its start, answered only from a mark the supervisor's frame keeps (no rows, and nothing asked of the node, where there is none). */
     keyRows(as: string, row: KeyRow | undefined, press: boolean, marked?: boolean): Promise<KeyRow[]>;
@@ -493,11 +494,19 @@ export class KeyRowsNotKnown extends Error {}
  * never by its words; its words are what the Remove failed with.
  */
 export class KeyRowsHoldStands extends Error {}
+/**
+ * A PRESS ON A PUBLISHED KEY WAS ANSWERED UNDER THE CODE `refused-unread`: the node refused its Remove, and the frame
+ * could not then read the row that would say whether the key is gone. WHETHER IT WAS REMOVED IS NOT KNOWN, and it is
+ * not said that it may still be: the node answered. A failure of a kind of its own, known by the answer's code and
+ * never by its words; its words are what the node refused with, which the panel does not show.
+ */
+export class KeyRowsRefusedUnread extends Error {}
 /** THE KIND A FAILED ANSWER ABOUT THE PUBLISHED KEYS IS OF, BY ITS CODE (the Supervisor's host/publish-roots.ts `keyRowsFailed`). A code that is none of these: a plain failure. */
 const FAILED_AS = new Map<unknown, new (message: string) => Error>([
     [CHANGED, KeyRowsChanged],
     ["not-known", KeyRowsNotKnown],
     ["hold-stands", KeyRowsHoldStands],
+    ["refused-unread", KeyRowsRefusedUnread],
 ]);
 
 /** How long the dock waits for an answer to a question of its own. */

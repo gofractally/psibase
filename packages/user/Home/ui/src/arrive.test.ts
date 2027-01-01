@@ -923,6 +923,13 @@ describe("the line under the published keys for a press that failed (pressFailed
         const { KeyRowsNotKnown } = await import("./carry");
         expect(pressFailedWords(again, new KeyRowsNotKnown("chain: the node answered 502"), "chat")).toBe(REMOVAL_NOT_KNOWN);
     });
+    /** WHAT THE PERSON READS WHERE THE NODE REFUSED A REMOVE AND ITS ROW COULD NOT THEN BE READ, whole: it does not say that the removal may still happen. */
+    const REMOVAL_REFUSED_UNREAD = "It is not known yet whether the key was removed. Leave Settings and open it again to see how it is listed now.";
+    it.each(PRESSES)("THE NODE REFUSED A REMOVE AND ITS ROW COULD NOT THEN BE READ, the answer's code said (after %s): A SENTENCE OF ITS OWN, whole and with no lead-in, which is not the one that says the removal may still happen; the frame's own words are not shown", async (_press, again) => {
+        const { pressFailedWords } = await import("./arrive");
+        const { KeyRowsRefusedUnread } = await import("./carry");
+        expect(pressFailedWords(again, new KeyRowsRefusedUnread("chain: transaction has expired"), "chat")).toBe(REMOVAL_REFUSED_UNREAD);
+    });
     /** What follows the failure's words where the hold stands, whole, for the app `notes`. */
     const HOLD_STANDS = "This device could not take back its own note that the key is removed, so notes is kept from publishing it here: press Remove again.";
     it("THE HOLD STANDS, the answer's code said: the failure's line as of any failure, then THAT SENTENCE WHOLE with the row's app in it; a full stop between the two where the line does not end a sentence", async () => {
