@@ -396,9 +396,14 @@ describe("NO SIGN-OUT OF ALICE: her unlock lands as ever (it is not the look at 
     it("WHAT THAT FIRST SIGN-IN LEAVES IS STAMPED WITH THE EPOCH IT BEGAN HER AT, the clock's number: her key's record and her vault's opening both say it, and a page of the vault that starts takes nothing and leaves the vault open", async () => {
         await own.ops.adopt(await used(own), "alice", 0n, 0n, await own.ops.unlockBegins("alice"), true);
         const key = [...own.rows].filter(([id]) => id.startsWith("key:")).map(([, row]) => (row as { epoch?: number }).epoch);
-        expect({ epoch: jar.value(EPOCH), key, opening: vault()?.cache?.epoch }).toEqual({ epoch: String(FIRST_EPOCH), key: [FIRST_EPOCH], opening: FIRST_EPOCH });
-        expect(await inPlace(own, () => own.keystore.forgetStaleKeys(own.epoch.epochs()))).toEqual([]);
-        expect({ open: await isOpen(), keys: keysIn(own) }).toEqual({ open: true, keys: 1 });
+        const stamped = { epoch: jar.value(EPOCH), key, opening: vault()?.cache?.epoch };
+        const took = await inPlace(own, () => own.keystore.forgetStaleKeys(own.epoch.epochs()));
+        expect({ stamped, took, open: await isOpen(), keys: keysIn(own) }).toEqual({
+            stamped: { epoch: String(FIRST_EPOCH), key: [FIRST_EPOCH], opening: FIRST_EPOCH },
+            took: [],
+            open: true,
+            keys: 1,
+        });
     });
 });
 
@@ -472,7 +477,7 @@ describe("AN UNLOCK KEEPS ALICE'S SIGNING KEY ONLY WHERE SHE WAS NOT SIGNED OUT 
         at(signIn);
         const begun = await signIn.ops.unlockBegins("alice");
         const kept = await used(signIn);
-        expect(jar.names()).toEqual([]);
+        const cookiesBegun = jar.names();
         // (The keep reads her cookie where it looks at her epoch, and next where it stamps: the raise lands right
         // before that second read.)
         let reads = 0;
@@ -494,7 +499,8 @@ describe("AN UNLOCK KEEPS ALICE'S SIGNING KEY ONLY WHERE SHE WAS NOT SIGNED OUT 
         const ended = await ending(signIn.ops.adopt(kept, "alice", 0n, 0n, begun, true));
         meanwhile = undefined;
         jar.reads = undefined;
-        expect({ landed: reads >= 2, ended, keys: keysIn(signIn), lay, stands: await stands(signIn), epochNow: jar.value(EPOCH) }).toEqual({
+        expect({ cookiesBegun, landed: reads >= 2, ended, keys: keysIn(signIn), lay, stands: await stands(signIn), epochNow: jar.value(EPOCH) }).toEqual({
+            cookiesBegun: [],
             landed: true,
             ended: LOCKED_MEANWHILE,
             keys: 1,
@@ -579,15 +585,13 @@ describe("THE OPENING OF ALICE'S VAULT IS STAMPED BY THE RULE HER KEY IS STAMPED
         const ended = await ending(opening.open(kept, true));
         meanwhile = undefined;
         const { cache: lies } = vault()!;
-        expect({ landed, ended, open: await isOpen(), stamp: lies?.epoch, epochNow: jar.value(EPOCH) }).toEqual({
-            landed: true,
-            ended: LOCKED_MEANWHILE,
-            open: true,
-            stamp: FIRST_EPOCH + 100,
-            epochNow: String(FIRST_EPOCH + 101),
+        const ends = { landed, ended, open: await isOpen(), stamp: lies?.epoch, epochNow: jar.value(EPOCH) };
+        const took = await inPlace(own, () => own.keystore.forgetStaleKeys(own.epoch.epochs()));
+        expect({ ends, took, openAfter: await isOpen() }).toEqual({
+            ends: { landed: true, ended: LOCKED_MEANWHILE, open: true, stamp: FIRST_EPOCH + 100, epochNow: String(FIRST_EPOCH + 101) },
+            took: ["alice"],
+            openAfter: false,
         });
-        expect(await inPlace(own, () => own.keystore.forgetStaleKeys(own.epoch.epochs()))).toEqual(["alice"]);
-        expect(await isOpen()).toBe(false);
     });
 });
 

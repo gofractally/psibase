@@ -38,16 +38,14 @@ afterEach(() => {
 
 describe("WHERE ALICE HAS NO EPOCH, THE WRITER THAT COMES NEXT BEGINS IT AT THE DEVICE'S CLOCK", () => {
     it("HER PRESENT EPOCH IS ASKED (`presentEpoch`): it is the clock's seconds since the first day of 2026, an even number; the cookie's text is that number, and it is read back", () => {
-        expect(jar.names()).toEqual([]);
-        expect(presentEpoch("alice")).toBe(FIRST_EPOCH);
-        expect(jar.value(EPOCH)).toBe("31536010");
-        expect(epochs()).toEqual({ alice: FIRST_EPOCH });
+        const before = jar.names();
+        const answered = presentEpoch("alice");
+        expect({ before, answered, text: jar.value(EPOCH), read: epochs() }).toEqual({ before: [], answered: FIRST_EPOCH, text: "31536010", read: { alice: FIRST_EPOCH } });
     });
 
     it("HER EPOCH IS RAISED (`raiseEpoch`): it is one more than the clock's number, an odd one; the raise answers that it is done, and the number is read back", () => {
-        expect(raiseEpoch("alice")).toBe(true);
-        expect(jar.value(EPOCH)).toBe("31536011");
-        expect(epochs()).toEqual({ alice: RAISED_FIRST });
+        const answered = raiseEpoch("alice");
+        expect({ answered, text: jar.value(EPOCH), read: epochs() }).toEqual({ answered: true, text: "31536011", read: { alice: RAISED_FIRST } });
     });
 
     it("THE NUMBER IS THE LAST EVEN SECOND: the same through the two seconds that begin at it, to their last millisecond, and two more at the next", () => {
