@@ -2608,6 +2608,152 @@ mod tests {
         tokio::task::LocalSet::new().run_until(outside).await;
     }
 
+    /// A PRESENTATION THAT IS QUEUED WHILE A TERMINAL OF THE BROKER
+    /// PROCESS TAKES ONE IS TAKEN WITH NO RECORD OF THE TERMINAL'S. One
+    /// terminal is attached, by its hello, and sends nothing after it. An
+    /// app's view on that terminal, played, asks its plugin for a
+    /// decision, and asks again each time that asking is refused. Its
+    /// plugin, played, has the app's view presented for a request it
+    /// names and refuses the asking as one the person has to decide
+    /// first (the broker keeps it while the presentation is open). The
+    /// terminal takes the presentation in its turn; it has nothing to
+    /// start this app's view from, so it ends the presentation undecided.
+    /// The view is answered and asks again, and the next presentation is
+    /// queued WHILE THE FIRST IS BEING TAKEN: it is there when that turn
+    /// is over. THE LOOP GIVES THE DRIVER'S NEXT STEP NO TIME TO WAIT
+    /// THEN, the terminal's turn comes, and the second is taken; the
+    /// third can only be made after that. SEEN: the host takes in a third
+    /// presentation of the plugin's for the terminal. (The loop of a
+    /// broker process, on a unix socket of this test's own.)
+    ///
+    /// The terminal is connected, and its hello lies in the socket,
+    /// before the process has its first turn. Where the driver carries a
+    /// burst before that hello is read, no terminal is there yet: the
+    /// plugin's presentation is refused as nobody's, and the view asks
+    /// again until one is. The view has an end of its own for that, far
+    /// past one burst. The bound is for the fault alone: what is seen
+    /// is waited for as it happens.
+    ///
+    /// FAULT CAUGHT: the loop giving the driver's step its whole time
+    /// where a presentation is queued for a terminal (the second stays
+    /// queued until something else comes, and no third is made).
+    #[tokio::test]
+    async fn a_presentation_queued_while_a_terminal_of_the_broker_process_takes_one_is_taken_with_no_record_of_the_terminals(
+    ) {
+        use crate::driver::tests::{to_the_host, Acting};
+        use psibase_client_plugin::envelope::{Envelope, ERROR, LOGIN, OK};
+        const ASKS: &str = "asks";
+        struct AsksAgain {
+            /// How many of its plugin's presentations the host took in.
+            taken: std::rc::Rc<std::cell::Cell<u64>>,
+            most: u64,
+            asked: u64,
+            far: u64,
+        }
+        impl psibase_broker::ModuleIo for AsksAgain {
+            fn deliver(&mut self, envelope: &Envelope) -> anyhow::Result<Vec<Envelope>> {
+                // (At its start, and each time its asking is refused.)
+                let asks = match envelope.in_reply_to {
+                    None => envelope.method == LOGIN,
+                    Some(_) => envelope.method == ERROR,
+                };
+                if !asks || self.taken.get() >= self.most || self.asked >= self.far {
+                    return Ok(vec![]);
+                }
+                self.asked += 1;
+                Ok(vec![Envelope {
+                    instance: envelope.instance,
+                    request: self.asked,
+                    to: ASKS.to_string(),
+                    method: "decide".to_string(),
+                    ..Envelope::default()
+                }])
+            }
+        }
+        let (mut driver, listener, _home, socket) = a_process_of_alice("pq");
+        let most = 3;
+        let taken = std::rc::Rc::new(std::cell::Cell::new(0));
+        let last = std::rc::Rc::new(tokio::sync::Notify::new());
+        let (counted, said) = (taken.clone(), last.clone());
+        // (Its call to the host that is open, and the asking it serves.)
+        let mut presenting: Option<(u64, u64)> = None;
+        let mut number = 0;
+        let plugin = Acting::of(move |instance, heard| {
+            if heard.in_reply_to.is_none() && heard.method == "decide" {
+                number += 1;
+                presenting = Some((number, heard.request));
+                let arguments = ("decide".to_string(), format!("r{number}"));
+                let body = psio::to_pssz(&arguments);
+                return vec![to_the_host(
+                    instance,
+                    Some(heard.request),
+                    number,
+                    "present",
+                    body,
+                )];
+            }
+            // (The host's word on its presentation: taken in for a
+            // terminal, or nobody's. Either way the person has not decided.)
+            let Some((call, asking)) =
+                presenting.filter(|(call, _)| heard.in_reply_to == Some(*call))
+            else {
+                return vec![];
+            };
+            presenting = None;
+            if heard.method == OK {
+                counted.set(counted.get() + 1);
+                if counted.get() == most {
+                    said.notify_one();
+                }
+            }
+            let refusal =
+                psibase_client_plugin::Error::needs_user(ASKS, &format!("r{call}"), "decide");
+            vec![Envelope {
+                instance,
+                in_reply_to: Some(asking),
+                method: ERROR.to_string(),
+                body: psio::to_pssz(&refusal.to_string()),
+                ..Envelope::default()
+            }]
+        });
+        assert!(driver.broker.add_plugin(ASKS, Box::new(plugin)));
+        let view = AsksAgain {
+            taken: taken.clone(),
+            most,
+            asked: 0,
+            far: 8 * u64::from(psibase_broker::broker::MAX_IN_A_PASS),
+        };
+        driver.open_view(1, ASKS, Box::new(view));
+        let process = serve_on(
+            driver,
+            listener,
+            Vec::new(),
+            "psibase.test".to_string(),
+            Duration::from_secs(600),
+        );
+        let outside = async {
+            let stream = UnixStream::connect(&socket).await.unwrap();
+            let (read, mut write) = stream.into_split();
+            let hello = Hello {
+                version: VERSION,
+                cols: 100,
+                rows: 30,
+                ..Hello::default()
+            };
+            write.write_all(&packed(kind::HELLO, &hello)).await.unwrap();
+            let _process = tokio::task::spawn_local(process);
+            // NOTHING MORE IS SENT.
+            let third = tokio::time::timeout(Duration::from_secs(20), last.notified()).await;
+            assert_eq!(
+                (third.is_ok(), taken.get()),
+                (true, most),
+                "(the last presentation was taken in, and how many were)"
+            );
+            drop((read, write));
+        };
+        tokio::task::LocalSet::new().run_until(outside).await;
+    }
+
     /// What is in a terminal's socket NOW, read without waiting for
     /// anything: what was written to it before this moment and not read.
     fn in_the_socket_now(read: OwnedReadHalf, write: OwnedWriteHalf) -> Vec<u8> {
