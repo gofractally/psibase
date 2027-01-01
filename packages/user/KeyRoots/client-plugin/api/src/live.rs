@@ -1,4 +1,4 @@
-//! What a live query of the key roots directory's plugin selects from
+//! What a live query of the key directory's plugin selects from
 //! (`live(query)`).
 //!
 //! The plugin publishes ONE schema ([`SCHEMA`], the file `schema.bin`

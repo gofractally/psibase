@@ -1,6 +1,6 @@
 [package]
 name = "key-roots-client-plugin"
-description = "The key roots directory's client plugin (/client/client-plugin.wasm): any app's plugin asks it for accounts' roots"
+description = "The key directory's client plugin (/client/client-plugin.wasm): any app's plugin asks it for accounts' roots"
 version.workspace = true
 rust-version.workspace = true
 edition.workspace = true

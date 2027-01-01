@@ -1,6 +1,6 @@
 [package]
 name = "r-key-roots"
-description = "The key roots directory's queries"
+description = "The key directory's queries"
 version.workspace = true
 rust-version.workspace = true
 edition.workspace = true
