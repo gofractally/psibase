@@ -244,18 +244,18 @@ and the events' part of `proofs` is then chain state alone.
 
 ### The start of a block
 
-The range tree grows by one leaf a block. The chain calls the `events`
-service at the start of every block; `events` calls `blockStart` on the
-service that asked it to (`events.callAtBlockStart`, from the `merkle`
-account alone), which the merkle package does when it is installed. A
-block cannot start if that call fails.
+The range tree grows by one leaf a block. `merkle` is the event indexer
+the chain has registered (`transact.regEvIdx`, in the merkle package's
+install script), and the chain calls `startBlock` on the registered
+indexer at the start of every block. A block cannot start if that call
+fails.
 
 | Rule | |
 |---|---|
-| Only a service that asked is called | A merkle service without `blockStart` never asks. An `events` service that is ahead of it calls nothing, and the chain's blocks start as before |
-| A merkle service that has asked must keep `blockStart` | Replacing it with code that lacks the action, while it is registered, stops the chain. It asks to be called no more (`callAtBlockStart(false)`) before such a change |
-| `blockStart` cannot fail on any state | It requires no row to exist or to be well formed, no number can overflow, and a row it cannot read is treated as absent |
-| Cost | At a block's start `events` reads one more row of its own. `merkle.blockStart` reads three rows (the status row, the range length, the range now growing) and in a range with no merkle event writes nothing |
+| Only a registered service is called | On a chain where no indexer is registered nothing is called, and the chain's blocks start as before |
+| The registered indexer must keep `startBlock` and `saveMerkle` | Replacing `merkle` with code that lacks either, while it is registered, stops the chain |
+| `startBlock` cannot fail on any state | It requires no row to exist or to be well formed, no number can overflow, and a row it cannot read is treated as absent |
+| Cost | `merkle.startBlock` reads three rows (the status row, the range length, the range now growing) and in a range with no merkle event writes nothing |
 
 ### What the node must make readable
 

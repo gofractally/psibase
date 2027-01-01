@@ -56,7 +56,14 @@ PSIO_REFLECT(Merkle, method(emit, thread, key, value, days))
 ```
 
 `events.event` refuses `EventDb::merkleEvent` ("a merkle event is emitted
-with merkle.emit"). `events.merkleLeaf(leaf) -> u32` is for `merkle` only.
+with merkle.emit"). The tree of a block's merkle events is `merkle`'s own:
+no other service puts a leaf in it.
+
+`merkle.merkleOpen() -> bool`: whether a merkle event can be emitted now
+(the tree was opened by `merkle.init`, which the package's install script
+calls). Where it is false `emit` fails; a service that emits on a change
+that also happens while a chain boots asks first. `startBlock()` and
+`saveMerkle() -> Checksum256` are for `transact` only.
 
 ## What `emit` does
 

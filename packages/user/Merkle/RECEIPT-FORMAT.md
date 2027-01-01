@@ -140,6 +140,6 @@ block `block.number` and compares its id.
   `doc/consensus/vectors/` and read by a C++ test (`psibase::Merkle` over
   the `trees` leaves' `packed` bytes gives each `root`; `hash_leaf` of a
   leaf gives each `hash`) beside the Rust one that writes it.
-- In `doc/consensus/paths.txt`: `packages/user/Events/src/EventConfig.cpp`
-  (the tree and `saveMerkle`) and `packages/user/Merkle/` (the leaf) are
-  consensus that exists once, as services; they are not listed today.
+- In `doc/consensus/paths.txt`: `packages/user/Merkle/` (the leaf, the
+  tree and `saveMerkle`) is consensus that exists once, as a service; it
+  is not listed today.

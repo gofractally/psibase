@@ -51,14 +51,16 @@ Checked against phase 1's rules:
    `transact` writes its root to the status row after every transaction, as
    before this branch, because today's nodes close and sign a header before
    the indexer is given the block. The receipt is the same either way.
-2. **Who holds the tree.** `merkle` forms the leaf and hands its hash to
-   `events` (`events.merkleLeaf`, callable by `merkle` only); the tree's row
-   stays in `events`. Reason: `transact` asks the registered event indexer
-   (`events`) for the root in every transaction, and the names a transaction
-   calls are pinned in `doc/consensus/vectors/service-count.json`
-   (`chain.after: ["cpu-limit", "events"]`, of which `events` is the one
-   counted). Registering `merkle` instead would put `merkle` in its place
-   (counts unchanged). Not done; a decision below.
+2. **Who holds the tree.** `merkle` does (gofractally/psibase#3769): it
+   forms the leaf and puts its hash in the block's tree, one row of its
+   own. `merkle` is the event indexer `transact` has registered: `transact`
+   tells it of every block's start (`startBlock`) and asks it for the root
+   as the last thing of every transaction (`saveMerkle`). The names a
+   transaction calls are pinned in
+   `doc/consensus/vectors/service-count.json`, where `merkle` stands in the
+   place `events` had (counts unchanged). The row is written once in a
+   transaction that put a leaf in the tree, at the save, and in no other:
+   the row names its block, and in any other block the tree is empty.
 3. **One partition, no combined root** (PB-E-O5 is not approved). The
    header's root is partition 0's tree root as it is.
 4. **The count is not in the root** (PB-E-O30, proposed, not decided). A
@@ -133,8 +135,8 @@ with queries that then require a login.
     `merkle_core::partition_root(count, root of the leaf hashes)`, the zero
     hash for a block with no merkle event. The node writes it where
     `transact` writes it today (`eventMerkleRoot`); `transact` then stops
-    calling `events.saveMerkle`, `events` loses its tree, and the pinned
-    list of what a transaction calls loses `events`.
+    calling `merkle.saveMerkle`, `merkle` loses its tree's row, and the
+    pinned list of what a transaction calls loses `merkle`.
   - *What it may read and write:* a database that is its own in that run
     and no other: the kept events, the key index and the queue of expiries
     (`merkle_core::index`: each insert first drops up to two expired
