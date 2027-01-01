@@ -21,9 +21,9 @@
 // signed in and no account listed. Nobody signs up; no passkey is made or asked for; no transaction is sent.
 //
 // WHAT IS ASKED, from that page's own document, by the page's own means:
-//   a. a synchronous XMLHttpRequest with `withCredentials`, POST to the accounts host's `/graphql` (the query the
-//      sign-in page itself asks there for a name, device.ts `accountExists`; the answer's body is not read), with
-//      `Authorization: Bearer <the made-up bearer>`;
+//   a. a synchronous XMLHttpRequest with `withCredentials`, POST to the accounts host's `/graphql` (a question for a
+//      name, as text; the sign-in page asks the same host for a name by a prepared query at its `/pql`, device.ts
+//      `accountExists`; the answer's body is not read), with `Authorization: Bearer <the made-up bearer>`;
 //   b. the same request by `fetch` with `credentials: "include"`;
 //   c. THE CONTROL: the request of a once more with NO `Authorization` header and nothing else changed. The node
 //      passed no token over there, so its answer should carry no sign: a line that could not say "no" would tell
@@ -70,7 +70,7 @@ const madeUpBearer = () => {
     const second = Buffer.from(JSON.stringify({ sub: MADE_UP_NAME, aud: "a-walk", exp: 4102444800, gst: "", jti: "1", anon: "" })).toString("base64url");
     return `${first}.${second}.${"A".repeat(43)}`;
 };
-/** The query the sign-in page itself asks the accounts host for a name (Supervisor ui src/sign-in/device.ts `accountExists`). */
+/** A question to the accounts host for a name, as text. (The sign-in page asks its own prepared, at `/pql`: Supervisor ui src/sign-in/device.ts `accountExists`.) */
 const QUERY = `query { getAccount(accountName: ${JSON.stringify(MADE_UP_NAME)}) { accountNum } }`;
 
 /**
