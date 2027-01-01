@@ -24,8 +24,13 @@ query with `host::subscribe`: the node answers at a block and follows with
 the service's events from the next block. `logic::view_from_snapshot` and
 `logic::apply_bodies` fold them into a `View`; after each step the view is
 written out as rows, compared with what the tables hold, and what changed
-is written in one batch and told to the views (`balance_changed`,
-`escrow_changed`, `token_changed`, then `synced(block)`). When the
+is written in one batch and told to the views (`token_changed`,
+`balance_changed`, `escrow_changed`, then `synced(block)`). One step tells
+at most 64 of each of the three one by one (`events::MAX_OF_A_KIND`): where
+more of a kind changed, it says `many_tokens_changed`,
+`many_balances_changed` or `many_escrows_changed` once in their place.
+Those three name nothing, so a view cannot apply them: it reads again what
+it shows. When the
 subscription ends (the connection dropped, a fork, the node could not keep
 up) it says `stale(reason)` and subscribes again; the host answers when the
 node is reachable. Nothing polls.
@@ -594,6 +599,11 @@ Reads: `summary`, `groups`, `figures`, `balances`, `waiting`, `held_for_me`, `su
 `request_changed`, `issued_changed`, `history_changed`, `permission_changed`,
 `decisions_changed`, `notice`. All of these but the sub-account methods and
 `set_offer` were in `tokens-client-api` before this table was written.
+Four more events: `many_tokens_changed`, `many_balances_changed` and
+`many_escrows_changed` (each sent once in a step in which more than 64 of
+its kind changed, in the place of the single events; it names nothing, and
+a view reads again: `docs/tokens.md`, "The most of a step"), and
+`liveness_changed` (the liveness changed its state).
 
 **Sub-accounts are our reading of the owner's request**, confirmed by the
 tokens session against the service ("named sub-accounts became escrows"):

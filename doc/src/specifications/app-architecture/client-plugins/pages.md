@@ -13,6 +13,7 @@ const tokens = clientPlugin<Methods, Events>();   // this page's own app; nothin
 
 // Subscribe first, then read: events are not replayed, and both come through one ordered channel.
 tokens.on("balance_changed", ({ balance }) => apply(balance));
+tokens.on("many_balances_changed", () => readEverythingAgain()); // too many for one event each: none is named
 tokens.on("synced", ({ block }) => asOf(block));        // the plugin's state is current as of `block`
 tokens.on("stale", ({ reason }) => banner(reason));     // what is shown is from before; it recovers by itself
 tokens.onState((s) => banner(s.status, s.reason));      // "starting" | "live" | "stale" | "not live"

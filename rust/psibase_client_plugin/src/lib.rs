@@ -119,27 +119,34 @@ pub const CONTRACT: u32 = 5;
 /// source that still says `contract: 4` does not compile.
 pub const CONTRACT_STREAMS: u32 = 6;
 
+// THE NEWEST CONTRACT OF THIS LIBRARY IS `CONTRACT_STREAMS`: the rule of
+// a build's override (`__said_contract`) is stated by it, and this does
+// not compile where a renumbering makes it untrue.
+const _: () = assert!(CONTRACT < CONTRACT_STREAMS);
+
 /// The number a module's export `contract` answers: its `own`, or the one
 /// a BUILD says in its place (`PSIBASE_CLIENT_CONTRACT` in the build's
 /// environment). The override is for one thing: building a module that
-/// says a number NO client knows, for the test that a client refuses such
-/// a module in words.
+/// says a number NO client knows yet, for the test that a client refuses
+/// such a module in words.
 ///
 /// LOOKED AT WHEN THE MODULE IS BUILT: `export!` calls this in a `const`,
 /// so what it refuses does not compile.
 /// - Text that is not decimal digits, or a number too large for 32 bits.
 ///   (It was passed by in silence, and the module said its own number: a
 ///   build meant to be refused was run.)
-/// - 5 and 6, the two contracts of this library. A source that names no
-///   contract and is built to say 6 has the dispatcher of 5, which does
-///   not drop a request its asker withdrew; one that says `contract: 6`
-///   and is built to say 5 is the other way round. A module says which
-///   contract it is of in its source, and there only.
+/// - EVERY NUMBER UP TO AND INCLUDING THIS LIBRARY'S NEWEST CONTRACT
+///   ([`CONTRACT_STREAMS`]): 0 among them, and the two contracts of this
+///   library, and every older one. A module built to say an older number
+///   would be TAKEN by a client that still runs that contract, with the
+///   dispatcher of this library's contracts in it. One built to say the
+///   other of this library's two has the wrong dispatcher too: a source
+///   that names no contract has the one that does not drop a request its
+///   asker withdrew. A module says which contract it is of in its
+///   source, and there only.
 ///
-/// NOT REFUSED: any other number, an OLDER contract's (4 and below) among
-/// them. The rule knows this library's two contracts and cannot see which
-/// numbers a client still runs: whoever sets the variable chooses one
-/// that no client does.
+/// TAKEN: a number above [`CONTRACT_STREAMS`]. No client built with this
+/// library knows one.
 #[doc(hidden)]
 pub const fn __said_contract(own: u32, in_its_place: Option<&str>) -> u32 {
     let Some(text) = in_its_place else {
@@ -165,10 +172,12 @@ pub const fn __said_contract(own: u32, in_its_place: Option<&str>) -> u32 {
         };
         at += 1;
     }
-    if said == CONTRACT || said == CONTRACT_STREAMS {
+    if said <= CONTRACT_STREAMS {
         panic!(
-            "PSIBASE_CLIENT_CONTRACT is for a number no client knows: 5 and 6 are this \
-             library's contracts, and a module says which it is of in its source (`export!`)"
+            "PSIBASE_CLIENT_CONTRACT is for a number no client knows yet: one above every \
+             contract of this library. A client that runs an older contract would take a \
+             module built to say its number; a module says which contract it is of in its \
+             source (`export!`)"
         );
     }
     said

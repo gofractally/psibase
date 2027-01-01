@@ -153,30 +153,54 @@ fn a_module_exported_without_a_contract_is_of_contract_5() {
 
 /// THE FAULT THIS CATCHES: a build's override of the number a module
 /// says (`PSIBASE_CLIENT_CONTRACT`) taken when it is no number (the module
-/// then said its own, in silence), or when it is 5 or 6: a real contract's
-/// number on a module with the other one's dispatcher.
+/// then said its own, in silence), or when it is a number some client may
+/// run: this library's two contracts, and every number below them. A
+/// module built to say an older contract's number would be taken by a
+/// client that still runs that contract, with this library's dispatcher
+/// in it.
 ///
 /// The function is the one `export!` calls in a `const`: where it panics
 /// here, a module with that override DOES NOT BUILD.
 #[test]
-fn a_builds_override_of_the_contract_is_a_number_and_neither_of_this_librarys_two() {
+fn a_builds_override_of_the_contract_is_a_number_above_every_contract_of_this_library() {
     let said = |own: u32, text: Option<&'static str>| {
         std::panic::catch_unwind(move || pcp::__said_contract(own, text))
             .map_err(|why| *why.downcast::<&'static str>().expect("fixed words"))
     };
+    let both = [pcp::CONTRACT, pcp::CONTRACT_STREAMS];
     // No override: the module's own number, whichever it is.
     assert_eq!(said(pcp::CONTRACT, None), Ok(5));
     assert_eq!(said(pcp::CONTRACT_STREAMS, None), Ok(6));
-    // A number no client knows, over either contract.
-    assert_eq!(said(pcp::CONTRACT, Some("99")), Ok(99));
-    assert_eq!(said(pcp::CONTRACT_STREAMS, Some("99")), Ok(99));
-    assert_eq!(said(pcp::CONTRACT, Some("4294967295")), Ok(u32::MAX));
-    // AN OLDER CONTRACT'S NUMBER IS TAKEN TOO: the rule refuses this
-    // library's two and knows of no other. Whether a client still runs 4
-    // is not something it can see; whoever sets the variable chooses a
-    // number that none does.
-    assert_eq!(said(pcp::CONTRACT, Some("4")), Ok(4));
-    assert_eq!(said(pcp::CONTRACT_STREAMS, Some("3")), Ok(3));
+    // The newest contract of this library is the one that carries
+    // streams, and the rule is stated by it: that number is refused, and
+    // the one above it is the first that is taken.
+    let newest = pcp::CONTRACT_STREAMS;
+    assert!(pcp::CONTRACT < newest);
+    let written = |number: u32| -> &'static str { Box::leak(number.to_string().into_boxed_str()) };
+    // A number no client knows yet, over either contract: taken.
+    for (text, number) in [
+        (written(newest + 1), newest + 1),
+        ("7", 7),
+        ("99", 99),
+        ("4294967295", u32::MAX),
+    ] {
+        for own in both {
+            assert_eq!(said(own, Some(text)), Ok(number), "{text}");
+        }
+    }
+    // EVERY NUMBER UP TO AND INCLUDING THE NEWEST IS REFUSED, in the one
+    // set of fixed words, over either contract: an older contract's (4,
+    // 3), nothing (0), this library's two (5, 6), however written.
+    for text in [written(newest), "6", "5", "4", "3", "0", "05", "0006", "00"] {
+        for own in both {
+            let why = said(own, Some(text)).expect_err(text);
+            assert!(
+                why.starts_with("PSIBASE_CLIENT_CONTRACT is for a number no client knows yet")
+                    && why.contains("one above every contract of this library"),
+                "{text:?}: {why}"
+            );
+        }
+    }
     // Text that is no number.
     for text in ["", "abc", "9x", " 99", "99 ", "+99", "-1", "0x63", "9.0"] {
         for own in [pcp::CONTRACT, pcp::CONTRACT_STREAMS] {
@@ -189,13 +213,6 @@ fn a_builds_override_of_the_contract_is_a_number_and_neither_of_this_librarys_tw
     }
     let why = said(pcp::CONTRACT, Some("4294967296")).expect_err("one over 32 bits");
     assert!(why.contains("too large"), "{why}");
-    // 5 and 6, however written, over either contract: also a module's own.
-    for text in ["5", "6", "05", "0006"] {
-        for own in [pcp::CONTRACT, pcp::CONTRACT_STREAMS] {
-            let why = said(own, Some(text)).expect_err(text);
-            assert!(why.contains("5 and 6 are this"), "{text:?}: {why}");
-        }
-    }
     // What this module says is its own number, unless THIS build was
     // given an override (which then passed the rule above to compile).
     assert_eq!(
