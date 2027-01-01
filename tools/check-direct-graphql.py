@@ -90,8 +90,10 @@ KINDS = ["a page", "an old plugin", "the old plugin library", "a client plugin",
 
 OLD_LIBRARY = "rust/psibase_plugin/"
 CLIENT_LIBRARY = "rust/psibase_client_plugin/"
-# A client plugin is a folder named `client-plugin` (its terminal view: `cli-view`), and this one.
+# A client plugin is a folder named `client-plugin` (its terminal view: `cli-view`), a folder whose name
+# ends in one of those after a `-` (`shop-client-plugin`), and this one.
 CLIENT_FOLDERS = {"client-plugin", "cli-view"}
+CLIENT_FOLDER_ENDINGS = ("-client-plugin", "-cli-view")
 CLIENT_OTHER = ("packages/local/XFiles/client/",)
 
 
@@ -110,7 +112,7 @@ def kind_of(path):
             return PLUGINS, "the old plugin library"
         if path.startswith(CLIENT_LIBRARY):
             return PLUGINS, "the client plugin library"
-        if any(f in CLIENT_FOLDERS for f in folders) or path.startswith(CLIENT_OTHER):
+        if any(f in CLIENT_FOLDERS or f.endswith(CLIENT_FOLDER_ENDINGS) for f in folders) or path.startswith(CLIENT_OTHER):
             return PLUGINS, "a client plugin"
         if "plugin" in folders:
             return PLUGINS, "an old plugin"

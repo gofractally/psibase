@@ -321,6 +321,28 @@ class Check(unittest.TestCase):
         said = self.broken(CLIENT + " is not on the list and holds 1: a file that is not listed has none (line 10 the address)")
         self.assertIn("  packages/user/Shop (a client plugin)\n    client-plugin/src/lib.rs", said)
 
+    def test_a_folder_whose_name_ends_as_a_client_plugins_does_is_one(self):
+        # Read through the host: none. Posted by the plugin itself: counted, as a client plugin's.
+        posts = "pub async fn other() -> Result<Vec<u8>> {\n    ask(Request { path: \"/graphql\".to_string(), body }).await\n}\n"
+        self.put("rust/shop-client-plugin/src/lib.rs", CLIENT_TEXT)
+        self.put("rust/shop-cli-view/src/lib.rs", CLIENT_TEXT)
+        # Not such a name: it does not END so, or it is no folder's name.
+        self.put("rust/shop-client-plugin-notes/src/lib.rs", posts)
+        self.put("rust/shopclient-pluginx/src/shop-client-plugin.rs", posts)
+        self.assertIn(TOTAL, self.holds())
+        self.put("rust/shop-client-plugin/src/lib.rs", CLIENT_TEXT + posts)
+        self.put("rust/shop-cli-view/src/lib.rs", posts)
+        # (A folder named `plugin` inside one is the client plugin's still, not an old plugin.)
+        self.put("apps/shop-client-plugin/plugin/src/lib.rs", "fn a() -> Result<String, Error> {\n    post_graphql_get_json(\"{ a }\")\n}\n")
+        said = self.broken(
+            "3 thing(s) break",
+            "rust/shop-client-plugin/src/lib.rs is not on the list and holds 1: a file that is not listed has none (line 7 the address)",
+            "rust/shop-cli-view/src/lib.rs is not on the list and holds 1: a file that is not listed has none (line 2 the address)",
+            "apps/shop-client-plugin/plugin/src/lib.rs is not on the list and holds 1: a file that is not listed has none (line 2 a call of post_graphql_get_json)")
+        for owner in ("rust/shop-client-plugin", "rust/shop-cli-view", "apps/shop-client-plugin"):
+            self.assertIn("  %s (a client plugin)\n" % owner, said)
+        self.assertNotIn("shop-client-plugin (an old plugin)", said)
+
     def test_a_host_door_is_a_group_of_its_own(self):
         said = self.holds()
         pages, plugins, doors = (said.index("== %s ==" % check.TITLE[group]) for group in check.GROUPS)

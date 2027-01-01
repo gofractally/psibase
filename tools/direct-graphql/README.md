@@ -29,7 +29,7 @@ A file is read by its path from the top of the tree:
 | a page source | `.ts` `.tsx` `.js` `.jsx` `.mjs` `.cjs` under `packages/`, `examples/` and `package-templates/` |
 | an old plugin | `.rs` under a folder named `plugin` |
 | the old plugin library | `.rs` under `rust/psibase_plugin/` |
-| a client plugin | `.rs` under a folder named `client-plugin` or `cli-view`, and under `packages/local/XFiles/client/` |
+| a client plugin | `.rs` under a folder named `client-plugin` or `cli-view`, or whose name ends in `-client-plugin` or `-cli-view`; and under `packages/local/XFiles/client/` |
 | the client plugin library | `.rs` under `rust/psibase_client_plugin/` |
 | a host | `.rs` under `rust/psicl/` and `rust/psibase_broker/`; of the page host, the three files `deps.ts`, `events.ts` and `pql.ts` of `packages/user/Supervisor/ui/src/host/` |
 
