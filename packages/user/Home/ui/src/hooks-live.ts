@@ -2,7 +2,8 @@
 // supervisor (carry.ts), as that app's own view.
 //
 // AS IT IS ANSWERED TODAY, behind a watch. The values a plugin answers live (the store's lists and cards, where an
-// account is reached, whom an account's signing is done by: `lively`, below) are live queries of that app's
+// account is reached, what the signed-in account shows of itself, whom an account's signing is done by: `lively`,
+// below) are live queries of that app's
 // own view. Each other value (the keys that changed, the accounts one may act as, the settings file) is a question
 // put when the watch is opened and put again when whoever watches opens it again, for who is signed in then: such an
 // answer does not say whose it is, and the session does (`read`). No plugin's event has one asked again: an event is
@@ -32,7 +33,7 @@ import type { PqlPrepared, PqlResponse } from "../../../../../external/psio/js/s
 import { accountNamePattern, appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 import { ACCOUNTS_APP, HOSTS_APP, KEY_ROOTS_APP, PROFILE_APP, REGISTRY_APP } from "./asks";
 import { DOCK } from "./carry";
-import type { BackgroundActed, BackgroundAsked, BackgroundOver, BackgroundRow, ChangedKey, ChangedKeys, Door, HomeHooks, Live, Receipt, SignedAsked, SignedElsewhere, SignedLine, SignedMissed, SignedOver, Watch } from "./hooks";
+import type { BackgroundActed, BackgroundAsked, BackgroundOver, BackgroundRow, ChangedKey, ChangedKeys, Door, HomeHooks, Live, Profile, Receipt, SignedAsked, SignedElsewhere, SignedLine, SignedMissed, SignedOver, Watch } from "./hooks";
 import { claimantsOf } from "./hosts-core";
 import { MEMBERS_CHANGED, SESSION_ENDED } from "./roles-core";
 import { rolesAnswered } from "./roles-hooks";
@@ -49,6 +50,8 @@ export type Prepared<Values extends object, Data> = Pick<PqlPrepared<Values, Dat
  */
 export type Queries = {
     provider: Prepared<{ account: string }, { provider: string | null }>;
+    /** profiles' own view (queries/profiles/profile.graphql). `profile` null with no reason among the answer's errors: the account has made none. */
+    profile: Prepared<{ account: string }, { profile: Profile | null }>;
     /** appstore's own view (queries/appstore/*.graphql). A card: its account, name, one line and picture. A member that is null failed (the reason is among the answer's errors), or is on its way; `app` null with no reason: the store does not list it. */
     featured: Prepared<object, { featured: unknown[] | null }>;
     categories: Prepared<object, { categories: unknown[] | null }>;
@@ -518,6 +521,20 @@ export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): HomeHook
                     // (A field that failed is null in the data, and its reason is the answer's first error.)
                     const named = answer.data?.provider;
                     return typeof named === "string" ? { data: named } : { reason: answer.errors?.[0]?.message ?? UNREAD };
+                }),
+            ),
+
+        // LIVE, AND IT IS: profiles' own view, `profile(account)` (queries/profiles/profile.graphql). The plugin follows
+        // the service's event of a profile's change and answers again when the name or the picture changes. Null with
+        // no reason among the answer's errors: the account has made no profile. Null with one: it failed, and nothing
+        // is concluded.
+        profile: (of) =>
+            fetched((queries) =>
+                lively(PROFILE_APP, queries.profile, { account: of }, (answer): Said<Profile | null> => {
+                    const data = answer.data;
+                    if (!data) return { reason: answer.errors?.[0]?.message ?? UNREAD };
+                    const why = data.profile === null || data.profile === undefined ? failedAt(answer, "profile") : undefined;
+                    return why !== undefined ? { reason: why } : { data: data.profile ?? null };
                 }),
             ),
 
