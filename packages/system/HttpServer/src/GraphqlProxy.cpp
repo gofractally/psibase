@@ -102,6 +102,16 @@ namespace SystemService
       if (!schema)
          return {.noSchema = true};
 
+      // The media type without its parameters (`; charset=utf-8`)
+      {
+         std::string_view type{request.contentType};
+         type = type.substr(0, type.find(';'));
+         while (!type.empty() && (type.front() == ' ' || type.front() == '\t'))
+            type.remove_prefix(1);
+         while (!type.empty() && (type.back() == ' ' || type.back() == '\t'))
+            type.remove_suffix(1);
+         request.contentType = std::string{type};
+      }
       auto asked = psibase::detail::parseGraphQLRequest(request);
       if (asked.kind == psibase::detail::GraphQLRequest::getSchema)
          return {.reply = answer(HttpStatus::ok, "text/plain", pql::to_sdl(*schema))};

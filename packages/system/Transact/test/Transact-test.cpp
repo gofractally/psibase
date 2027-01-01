@@ -40,6 +40,7 @@
 #include <psio/json.hpp>
 #include <psio/json_value.hpp>
 #include <span>
+#include "PqlOnly.hpp"
 #include <cstdlib>
 #include <fcntl.h>
 #include <unistd.h>
@@ -10342,4 +10343,92 @@ TEST_CASE("r-transact answers the reads of transact-pql.json byte for byte")
       writeFile(vectorPath, laidOut);
       FAIL("PSIO_WRITE_FIXTURES=1: wrote " << vectorPath << "; run again without it to compare");
    }
+}
+
+// TEXT SENT TO A SERVICE THAT ANSWERS PREPARED QUERIES ONLY (`PqlOnly`: a
+// schema, `/pql`, and no reader of text). The node compiles the text
+// against the schema the service publishes, which it reads once for each
+// version of the service's code and keeps.
+namespace text_of_a_pql_only_service
+{
+   struct Chain
+   {
+      DefaultTestChain    t{std::vector<std::string>{"Minimal"}};
+      const AccountNumber service = t.addService(PqlOnly::service, "PqlOnly.wasm");
+
+      Chain() { REQUIRE(t.from(service).to<HttpServer>().registerServer(service).succeeded()); }
+
+      // The status and the body of what is answered to `body` POSTed to
+      // the service's `/graphql`
+      std::string posted(std::string             contentType,
+                         std::string_view        body,
+                         std::vector<HttpHeader> headers = {})
+      {
+         auto reply = t.http(HttpRequest{.host        = "pql-only.psibase.io",
+                                         .method      = "POST",
+                                         .target      = "/graphql",
+                                         .contentType = std::move(contentType),
+                                         .headers     = std::move(headers),
+                                         .body        = {body.begin(), body.end()}});
+         return std::to_string(static_cast<int>(reply.status)) + " " + replyText(reply);
+      }
+      std::string text(std::vector<HttpHeader> headers = {})
+      {
+         return posted("application/graphql", "{ word }", std::move(headers));
+      }
+      bool schemaReadFails(bool fails)
+      {
+         return t.from(service).to<PqlOnly>().failSchemaRead(fails).succeeded();
+      }
+   };
+   // The one field of the service, as the node writes a pql answer
+   const std::string answered = R"(200 {"data":{"word":"answered"}})";
+}  // namespace text_of_a_pql_only_service
+
+// Fails when the schema is read with the headers of the request that
+// happens to come first: a conditional one is then answered without a
+// schema, "no schema" is kept for the code, and every text after it is
+// passed to a door the service does not have (404, all three).
+TEST_CASE("Text sent first with If-None-Match is answered from the schema and so is the next")
+{
+   using namespace text_of_a_pql_only_service;
+   Chain c;
+   CHECK(c.text({HttpHeader{"If-None-Match", "*"}}) == answered);
+   CHECK(c.text() == answered);
+   c.t.finishBlock();
+   CHECK(c.text() == answered);
+}
+
+// Fails when a read of the schema that failed is kept as "no schema": the
+// text after it is then 404 although the service answers its schema again.
+TEST_CASE("A schema read that fails is not kept: the next text is asked of the schema again")
+{
+   using namespace text_of_a_pql_only_service;
+   Chain c;
+   REQUIRE(c.schemaReadFails(true));
+   // Nothing to compile against: the text goes to the service's own
+   // door, which it does not have.
+   CHECK(c.text().starts_with("404 "));
+   CHECK(c.text().starts_with("404 "));
+   REQUIRE(c.schemaReadFails(false));
+   CHECK(c.text() == answered);
+   // Once read, the schema is kept for this code: it is not read again.
+   REQUIRE(c.schemaReadFails(true));
+   CHECK(c.text() == answered);
+}
+
+// Fails when the content type is compared with its parameters: such a
+// body is then "not a query" and passed to the service's own door (404).
+TEST_CASE("A query posted with a charset parameter is compiled as a query")
+{
+   using namespace text_of_a_pql_only_service;
+   Chain                  c;
+   const std::string_view json = R"({"query":"{ word }"})";
+   CHECK(c.posted("application/json", json) == answered);
+   CHECK(c.posted("application/json; charset=utf-8", json) == answered);
+   CHECK(c.posted("application/json ;charset=utf-8", json) == answered);
+   CHECK(c.posted("application/graphql; charset=utf-8", "{ word }") == answered);
+   // What is no query stays the service's own
+   CHECK(c.posted("application/jsonl", json).starts_with("404 "));
+   CHECK(c.posted("text/plain; charset=utf-8", "{ word }").starts_with("404 "));
 }
