@@ -5052,8 +5052,9 @@ impl Driver {
     // is asked for again 300 ms later, up to 34 times ([`ASK_AGAIN`]); and
     // the event socket connects again by itself after a lost connection,
     // on its own pause, and asks for what was subscribed to meanwhile
-    // (`events`: at the drop every subscription it had is over, and one
-    // made during the pause is kept for the next connection).
+    // (`events`: at the drop every subscription it had is over, and of
+    // those made during the pause the newest of each service is kept for
+    // the next connection).
     //
     // WHERE THIS HOST DIFFERS FROM THE BROWSER HOST (each as it is here,
     // and there):
@@ -5083,8 +5084,10 @@ impl Driver {
     //     whether it ends the record, whether it was kept, when the
     //     row's entry is made); there ONE reading judges all three.
     //   - An answer that cannot be read with what its query was compiled
-    //     with is counted ([`Driver::socket_event`]); there the call is
-    //     failed and nothing is counted.
+    //     with is counted, the first such answer too
+    //     ([`Driver::socket_event`]); there the first such answer of an
+    //     app's goes free and the second in a row is counted. Both fail
+    //     that call with the kind `refused` and forget the schema.
     //   - A subscription that ends because the network no longer takes
     //     the sign-in it went with is counted (`renewal`: `ended`); there
     //     a subscription the socket ended counts nothing.
@@ -5143,6 +5146,12 @@ impl Driver {
     //     only a held subscription is left ([`Driver::not_live`]: a
     //     subscription that was sent and not yet answered is waited for;
     //     one that was answered is not); a browser has no such thing.
+    //   - NO MOST OF ITS OWN is kept here: nothing counts what a plugin
+    //     asked of the node with nobody acting, and an app is held only
+    //     by its record ([`Driver::held_now`]). There the subscribe
+    //     queries handed to the socket since the person's last moment
+    //     for the app are counted, and at the figure (`MOST_UNATTENDED`)
+    //     the app is held as after a refusal.
 
     /// Whether a subscription was answered and has been kept for
     /// [`KEPT_MS`] SINCE ITS FIRST ANSWER: it was of use to its plugin.

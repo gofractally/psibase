@@ -141,14 +141,15 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   held: UNLESS a subscription of its own was answered after them and kept in between, and
   the host looked at it in one of those three ways once it was kept, while no call of the
   app's was held. Then the row and the count ended, and whatever the plugin subscribes to
-  next is passed on at once, until one of the app's comes to nothing again or the app is
-  at the most of its own (below); a query that cannot be made ready, or that the node
-  refuses, does so in a later
+  next is passed on at once, until one of the app's comes to nothing again or, in the
+  browser host, the app is at the most of its own (below); a query that cannot be made
+  ready, or that the node refuses, does so in a later
   turn of the host, so every one asked for in the turn before was passed on. So a query
   that keeps coming to nothing beside others that are answered and kept is let through,
   without a person's moment, in at most one such stretch in a kept time (a second): what
   is bounded there is how often the row and the count end; how often the plugin asks in
-  between is bounded by the most of its own. One that was kept (a second since its first
+  between is bounded by the most of its own in the browser host, and is not bounded in the
+  terminal host ((18) below). One that was kept (a second since its first
   answer, however lately the node
   answered it again) and does not end them changes nothing when it is let go of: it is not
   counted as short-lived either. One that ends at the socket is never counted as
@@ -186,7 +187,8 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   and sent where a connection is open, BEFORE the older one's plugin is told that it was
   replaced, so what that plugin asks on hearing it takes the newer one's place in its
   turn, and no two of an app are followed. A plugin that keeps two subscriptions of one
-  service up, and asks each again when it is replaced, is held at the most of its own.
+  service up, and asks each again when it is replaced, is held, in the browser host, at
+  the most of its own.
   A replacement by a query not yet let go
   of in the row does not lengthen the wait: the same query asked again, and the first hold
   at the bound, wait 2 s. WHILE one is held the browser host SAYS SO, for the plugin is told
@@ -204,7 +206,9 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   on, so the browser host's sentence ("... until your next action here") is not so there.
   THE TWO HOSTS DIFFER in these points, the terminal host first in each.
   (1) An answer it cannot read with what it compiled the query with is one that came to
-  nothing, and holds every next one; the browser host fails that call and counts nothing.
+  nothing, the first such answer too, and holds every next one; the browser host lets the
+  first such answer of an app's go free and counts the second in a row like a refusal, as
+  said above. Both fail that call with the kind `refused` and forget the schema.
   (2) A subscription that ends because the network no longer takes the sign-in it went
   with is one that came to nothing; one the browser host's socket ended counts nothing.
   (3) No step loads account names for a subscription's answer; the browser host counts one
@@ -260,13 +264,23 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   whatever the request for its service's door comes to: only one whose plugin still waits
   is counted; the browser host counts its compile step's failure whether or not anybody
   still waits for that call.
-  BOTH EVENT SOCKETS KEEP ONE SUBSCRIPTION FOR A SERVICE: a newer one takes the older
-  one's place, and the older one's call is failed in the words `replaced by a newer
-  subscription` and counts nothing. So a held subscription that a moment passes on takes
-  the place of the one that stood, and where that one was answered after the row and kept,
-  the row and the count end there: the person asked for it, and the wait does not double
-  on that road. And in the terminal a subscription comes to nothing BESIDE one of its
-  service that stands only where it was never sent: the request for its door failed.
+  (18) It keeps NO MOST OF ITS OWN: nothing there counts what a plugin asked of the node
+  with nobody acting, an app is held only by its row and its count, and nothing said
+  above of that most, of its figure and of a hold made at it is so there. Where the row
+  and the count ended, whatever the plugin subscribes to next is passed on at once,
+  however often, until one of the app's comes to nothing again: what is bounded is how
+  often the row and the count end, not how often the plugin asks in between. The browser
+  host counts what it hands to its socket and holds the app at the figure, as said above.
+  THE TERMINAL HOST'S EVENT SOCKET TOO LETS A NEWER SUBSCRIPTION TAKE THE PLACE OF THE
+  OLDER ONE OF ITS SERVICE, as said above of the browser host's, wherever it lists one (a
+  connection open, the pause before the next one, the wait for a sign-in after the node
+  closed a connection for it): in both hosts the older one's call is failed in the words
+  `replaced by a newer subscription`, and it is not one that came to nothing. So a held
+  subscription that a moment passes on takes the place of the one that stood, and where
+  that one was answered after the row and kept, the row and the count end there: the
+  person asked for it, and the wait does not double on that road. And in the terminal a
+  subscription comes to nothing BESIDE one of its service that stands only where it was
+  never sent: the request for its door failed.
   A COMMAND IN A VIEW'S PLACE (`psicl <app> <command>`, `psicl call`, a line of `psicl
   session`, and `psicl send` to another network, which calls the plugin of the app that
   carries it there: `reflect::Plugin::call`) has no bar to say "not live" on. Where it
