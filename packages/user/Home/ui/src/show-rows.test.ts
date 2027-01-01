@@ -74,6 +74,8 @@ const known = (facts: Facts = {}): Known => ({
             account: !facts.none?.includes(app),
         }),
 });
+/** What Home knows at a press, as `rowPressed` is handed it: the account's list is read (or not), and the facts. */
+const knowing = (facts: Facts = {}, listRead = true) => ({ listRead, known: known(facts) });
 const row = (ticket: number, app: string, says = true): RowRead => ({ ticket: BigInt(ticket), app, says });
 const show = (rows: RowRead[], over: Partial<ShowCame> = {}): ShowCame => ({ page: 1, app: "proposals", channel: "proposals:1:main", rows, ...over });
 /** Things as they are when a show is drawn: Home's clock says `at`, and the page that asked is in front. */
@@ -92,25 +94,25 @@ const two = () => showCame(noRows(), show([row(1, "accounts"), row(2, "tokens")]
 
 describe("ONE ROW OPEN AT A TIME, and by the person's press (rowPressed)", () => {
     it("row 1 pressed, then row 2: ONE row is open, row 2, and ONE frame is there, row 2's", () => {
-        const state = rowPressed(rowPressed(two(), 1, 1n), 1, 2n);
+        const state = rowPressed(rowPressed(two(), 1, 1n, knowing()), 1, 2n, knowing());
         expect([openOf(state), framed(state)]).toEqual([[[2, "waiting"]], [[1, "tokens", 2]]]);
     });
 
     it("the open row pressed: it is closed, and no frame is there", () => {
-        const state = rowPressed(rowPressed(two(), 1, 1n), 1, 1n);
+        const state = rowPressed(rowPressed(two(), 1, 1n, knowing()), 1, 1n, knowing());
         expect([openOf(state), framed(state)]).toEqual([[], []]);
     });
 
     it("EACH OPENING IS A LOAD OF ITS OWN: a row closed and opened again has another load, and so has the next row opened", () => {
-        const first = rowPressed(two(), 1, 1n);
-        const again = rowPressed(rowPressed(first, 1, 1n), 1, 1n);
-        const other = rowPressed(again, 1, 2n);
+        const first = rowPressed(two(), 1, 1n, knowing());
+        const again = rowPressed(rowPressed(first, 1, 1n, knowing()), 1, 1n, knowing());
+        const other = rowPressed(again, 1, 2n, knowing());
         expect([framesOf(first), framesOf(again), framesOf(other)].map((frames) => frames.map((frame) => frame.load))).toEqual([[1], [2], [3]]);
     });
 
     it("a press for a page that has no rows, or for a ticket the page does not have, changes nothing", () => {
         const state = two();
-        expect([rowPressed(state, 2, 1n), rowPressed(state, 1, 9n)].map((after) => [openOf(after), openOf(after, 2), framed(after)])).toEqual([
+        expect([rowPressed(state, 2, 1n, knowing()), rowPressed(state, 1, 9n, knowing())].map((after) => [openOf(after), openOf(after, 2), framed(after)])).toEqual([
             [[], [], []],
             [[], [], []],
         ]);
@@ -120,7 +122,7 @@ describe("ONE ROW OPEN AT A TIME, and by the person's press (rowPressed)", () =>
 describe("A FRAME ONLY FOR AN APP HOME MAY FRAME, which says what its stored actions are", () => {
     it("a row whose owner Home may not frame, one of whose owner a question is still open, one that does not say, one Home cannot name: each pressed, none is open and no frame is there", () => {
         let state = showCame(noRows(), show([row(1, "profiles"), row(2, "shop"), row(3, "symbol", false), row(4, "")]), now(T));
-        for (const ticket of [1n, 2n, 3n, 4n]) state = rowPressed(state, 1, ticket);
+        for (const ticket of [1n, 2n, 3n, 4n]) state = rowPressed(state, 1, ticket, knowing());
         expect([openOf(state), framed(state)]).toEqual([[], []]);
     });
 
@@ -138,7 +140,7 @@ describe("A LIST OF ONE IS OPEN FROM THE START, unless its app showed a moment a
 
     it("NOT WHERE THE PAGE THAT ASKED IS NOT IN FRONT: its one row is drawn closed, and a press opens it", () => {
         const state = showCame(noRows(), show([row(1, "accounts")]), now(T, { inFront: false }));
-        expect([openOf(state), openOf(rowPressed(state, 1, 1n))]).toEqual([[], [[1, "waiting"]]]);
+        expect([openOf(state), openOf(rowPressed(state, 1, 1n, knowing()))]).toEqual([[], [[1, "waiting"]]]);
     });
 
     it("THE TWO-SECOND RULE: a list of one that replaces one drawn 1999 ms before is closed; drawn 2000 ms before, it is open", () => {
@@ -177,7 +179,7 @@ describe("A LIST OF ONE IS OPEN FROM THE START, unless its app showed a moment a
 
 describe("ONE SHOW FOR A PAGE, THE LATEST: a new show replaces; a show of nothing, the show over and the page gone leave no rows", () => {
     /** Page 1 with its row 1 open, and page 2 of another app with one row. */
-    const both = () => showCame(rowPressed(two(), 1, 1n), show([row(7, "tokens")], { page: 2, app: "board", channel: "board:2:main" }), now(T, { inFront: false }));
+    const both = () => showCame(rowPressed(two(), 1, 1n, knowing()), show([row(7, "tokens")], { page: 2, app: "board", channel: "board:2:main" }), now(T, { inFront: false }));
 
     it("a new show for the page: its rows are the new ones, the row that was open has no frame, and another page's rows stay", () => {
         const state = showCame(both(), show([row(3, "tokens"), row(4, "accounts")]), now(T + 5000));
@@ -257,8 +259,8 @@ describe("WHICH ELEMENT A DRAWN ROW IS: one through every turn of the row, and a
     const of = (state: ShowRows) => pictureOf(state, 1, named).map(elementOf);
 
     it("A ROW THAT OPENS IS ONE ELEMENT THROUGH EVERY TURN: closed, open with its page waited for, shown, failed, closed again (its frame is put into that element, and a frame that is moved loads again)", () => {
-        const waits = rowPressed(two(), 1, 1n);
-        const turns = [two(), waits, pageGreeted(waits, 1), pageFailed(waits, 1), rowPressed(waits, 1, 1n)];
+        const waits = rowPressed(two(), 1, 1n, knowing());
+        const turns = [two(), waits, pageGreeted(waits, 1), pageFailed(waits, 1), rowPressed(waits, 1, 1n, knowing())];
         expect([pictureOf(pageFailed(waits, 1), 1, named)[0].at, new Set(turns.map((state) => of(state)[0])).size]).toEqual(["failed", 1]);
     });
 
@@ -323,8 +325,8 @@ describe("THE OPEN ROW'S PAGE: it said hello, its wait ran out, it left (pageGre
     });
 
     it("the failed row pressed: closed. Pressed again: open, as a new load, its page waiting", () => {
-        const shut = rowPressed(pageFailed(both(), 1), 1, 1n);
-        const again = rowPressed(shut, 1, 1n);
+        const shut = rowPressed(pageFailed(both(), 1), 1, 1n, knowing());
+        const again = rowPressed(shut, 1, 1n, knowing());
         expect([openOf(shut), openOf(again), framesOf(again).map((frame) => [frame.page, frame.load])]).toEqual([[], [[1, "waiting"]], [[1, 3], [2, 2]]]);
     });
 });
@@ -336,7 +338,7 @@ describe("WHAT HOME MAY FRAME CHANGED: an open row goes where a loaded frame of 
     const COULD_NOT = "Home could not check @auth-sig just now, so its page is not opened here.";
 
     it("the owner leaves the account's list while its row is open: the row is closed, no frame is there, and it says that the app is not one of the person's", () => {
-        const state = again(rowPressed(two(), 1, 1n), { dock: ["tokens"], lists: ["accounts"] });
+        const state = again(rowPressed(two(), 1, 1n, knowing()), { dock: ["tokens"], lists: ["accounts"] });
         expect([openOf(state), framed(state), lines(state)]).toEqual([[], [], ["Action 1 of 2 · @accounts is not one of your apps, so its page is not opened here.", 'Action 2 of 2 · @tokens ("Wallet")']]);
     });
 
@@ -344,11 +346,11 @@ describe("WHAT HOME MAY FRAME CHANGED: an open row goes where a loaded frame of 
         const state = showCame(noRows(), show([row(1, "shop")]), now(T));
         const yes = again(state, { ours: ["shop"] });
         const no = again(state, { lists: ["shop"] });
-        expect([lines(yes), openOf(yes), openOf(rowPressed(yes, 1, 1n)), lines(no)]).toEqual([["@shop"], [], [[1, "waiting"]], ["@shop is not one of your apps, so its page is not opened here."]]);
+        expect([lines(yes), openOf(yes), openOf(rowPressed(yes, 1, 1n, knowing({ ours: ["shop"] }))), lines(no)]).toEqual([["@shop"], [], [[1, "waiting"]], ["@shop is not one of your apps, so its page is not opened here."]]);
     });
 
     it("an open row that still opens stays open: the same load, its page as it was", () => {
-        const before = pageGreeted(rowPressed(two(), 1, 2n), 1);
+        const before = pageGreeted(rowPressed(two(), 1, 2n, knowing()), 1);
         const state = again(before, {});
         expect([openOf(state), framesOf(state).map((frame) => frame.load)]).toEqual([[[2, "shown"]], [1]]);
     });
@@ -367,12 +369,52 @@ describe("WHAT HOME MAY FRAME CHANGED: an open row goes where a loaded frame of 
     });
 
     it("A ROW THAT IS NOT OPEN IS WHAT HOME KNOWS OF ITS OWNER NOW, a service of the stack that is confirmed again too: it says that Home could not check, and a press opens nothing. So too while the account's list is not read", () => {
-        const shut = rowPressed(shownOne(), 1, 1n);
-        const states = [again(shut, { lists: ["auth-sig"], stack: { confirmed: false, auth: ["auth-sig"] } }), again(shut, { dock: ["auth-sig"] }, false)];
-        expect(states.map((state) => [lines(state), openOf(rowPressed(state, 1, 1n))])).toEqual([
+        const shut = rowPressed(shownOne(), 1, 1n, knowing({ dock: ["auth-sig"] }));
+        const then: [Facts, boolean][] = [
+            [{ lists: ["auth-sig"], stack: { confirmed: false, auth: ["auth-sig"] } }, true],
+            [{ dock: ["auth-sig"] }, false],
+        ];
+        expect(then.map(([facts, listRead]) => again(shut, facts, listRead)).map((state, i) => [lines(state), openOf(rowPressed(state, 1, 1n, knowing(...then[i])))])).toEqual([
             [[COULD_NOT], []],
             [[COULD_NOT], []],
         ]);
+    });
+});
+
+describe("A PRESS OPENS BY WHAT HOME KNOWS AT THE PRESS, not by what the row was before: whether the press or the change of what Home may frame came first decides nothing (rowPressed)", () => {
+    const again = (state: ShowRows, facts: Facts) => ruledAgain(state, knowing(facts));
+    /** One row, of `auth-sig`, open from the start, its page shown: Home may frame that app as the show comes. */
+    const shownOne = () => pageGreeted(showCame(noRows(), show([row(1, "auth-sig")]), now(T, { knows: knows(["auth-sig"]) })), 1);
+    const COULD_NOT = "Home could not check @auth-sig just now, so its page is not opened here.";
+    /** A role is in use; `auth-sig` is a service of its stack as last confirmed, and the stack is being confirmed again: it is not known. */
+    const AGAIN: Facts = { lists: ["auth-sig"], stack: { confirmed: false, auth: ["auth-sig"] } };
+
+    it("RULED AGAIN WHILE OPEN AND LEFT OPEN (its owner is not known: a service of the stack that is confirmed again), THEN CLOSED BY A PRESS, THEN PRESSED: no frame is made, and the row says what a closed row of an owner that is not known says. Closed first and ruled again then, it ends the same", () => {
+        const kept = again(shownOne(), AGAIN);
+        const shut = rowPressed(kept, 1, 1n, knowing(AGAIN));
+        const pressed = rowPressed(shut, 1, 1n, knowing(AGAIN));
+        const other = again(rowPressed(shownOne(), 1, 1n, knowing({ dock: ["auth-sig"] })), AGAIN);
+        expect([openOf(kept), [openOf(shut), framed(shut), lines(shut)], [openOf(pressed), framed(pressed), lines(pressed)], shut, pressed]).toEqual([[[1, "shown"]], [[], [], [COULD_NOT]], [[], [], [COULD_NOT]], other, other]);
+    });
+
+    it("the same for an open row whose page failed: left open when the rows are ruled again, closed by a press, pressed: no frame is made", () => {
+        const kept = again(pageFailed(shownOne(), 1), AGAIN);
+        const pressed = rowPressed(rowPressed(kept, 1, 1n, knowing(AGAIN)), 1, 1n, knowing(AGAIN));
+        expect([openOf(kept), openOf(pressed), framed(pressed), lines(pressed)]).toEqual([[[1, "failed"]], [], [], [COULD_NOT]]);
+    });
+
+    it("THE ROWS WERE NOT RULED AGAIN BETWEEN: a closed row that opened as it was drawn, pressed when Home may no longer frame its owner, opens nothing and says why; the row that was open stays open, its load the same", () => {
+        const before = pageGreeted(rowPressed(two(), 1, 2n, knowing()), 1);
+        // (`accounts` has left the account's list, and the store lists it: it is not one of the person's apps.)
+        const pressed = rowPressed(before, 1, 1n, knowing({ dock: ["tokens"], lists: ["accounts"] }));
+        expect([openOf(pressed), framesOf(pressed).map((frame) => frame.load), lines(pressed)]).toEqual([[[2, "shown"]], [1], ["Action 1 of 2 · @accounts is not one of your apps, so its page is not opened here.", 'Action 2 of 2 · @tokens ("Wallet")']]);
+    });
+
+    it("A ROW THAT A PRESS ON ANOTHER ROW CLOSES IS WHAT HOME KNOWS OF ITS OWNER NOW: left open when the rows were ruled again, its owner not known, it says that Home could not check once the other row is opened", () => {
+        const drawn = showCame(noRows(), show([row(1, "auth-sig"), row(2, "accounts")]), now(T, { knows: knows(["auth-sig", "accounts"]) }));
+        const kept = again(pageGreeted(rowPressed(drawn, 1, 1n, knowing({ dock: ["auth-sig", "accounts"] })), 1), AGAIN);
+        const pressed = rowPressed(kept, 1, 2n, knowing(AGAIN));
+        expect([openOf(kept), openOf(pressed), framed(pressed), lines(pressed)]).toEqual([[[1, "shown"]], [[2, "waiting"]], [[1, "accounts", 2]], [`Action 1 of 2 · ${COULD_NOT}`, "Action 2 of 2 · @accounts"]]);
     });
 });
 
@@ -406,7 +448,7 @@ describe("what Home knows of an owner now: the list's wait, and then the tree's 
     });
 });
 
-describe("THE WAIT BEFORE A SHOW IS DRAWN: the stack's confirmation, the accounts service, the store, then the chain, and no row before (showWaits)", () => {
+describe("THE WAIT BEFORE A SHOW IS DRAWN: the account's list first, then the stack's confirmation, the accounts service, the store, then the chain, and no row before (showWaits)", () => {
     type Standing = { there: boolean; producers: boolean };
     const deferred = <A>() => {
         let done!: (value: A) => void;
@@ -734,7 +776,16 @@ describe("THE WAIT BEFORE A SHOW IS DRAWN: the stack's confirmation, the account
         expect([before, did, lines(), open()]).toEqual([[[`held ${SHARED_AUTH}`, "stack"], []], [`held ${SHARED_AUTH}`, "stack", `draw ${SHARED_AUTH}`], [`@${SHARED_AUTH}`], [[1, "waiting"]]]);
     });
 
-    it("THE ORDER OF A PAGE'S ARRIVAL: the stack's confirmation, then the accounts service, then the store and the chain about an owner that is still not known", async () => {
+    it("THE STACK'S ONE OWNER IS KNOWN AT THE CONFIRMATION, THE ACCOUNTS SERVICE NOT ANSWERED: the show is drawn at the confirmation, and the accounts service is not asked for it", async () => {
+        const { did, waits, lines, open, confirm } = home({ stack: [SHARED_AUTH], unanswered: true, auth: () => deferred<boolean>().promise });
+        waits.take(show([row(1, SHARED_AUTH)]));
+        await turn();
+        confirm();
+        await turn();
+        expect([did, lines(), open()]).toEqual([[`held ${SHARED_AUTH}`, "stack", `draw ${SHARED_AUTH}`], [`@${SHARED_AUTH}`], [[1, "waiting"]]]);
+    });
+
+    it("THE ORDER ONCE THE LIST IS READ, WHICH IS A PAGE'S ARRIVAL'S FOR THESE: the stack's confirmation, then the accounts service, then the store and the chain about an owner that is still not known", async () => {
         const { did, waits, confirm } = home({ stack: [], unanswered: true });
         waits.take(show([row(1, SHARED_AUTH)]));
         await turn();

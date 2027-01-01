@@ -53,8 +53,8 @@ const REGION = `el("p", { class: "show-under", role: "status" })`;
 const PLACE = "place: (i: number, n: number): string => `Action ${i} of ${n}`,";
 const BY_ITSELF = `const byItself = rows.length === 1 && rows[0].is === "opens" && now.inFront && !(last !== undefined && now.at - last < ASK_AGAIN_MS);`;
 const OPENS_ONLY = `if (!shown || !row || row.is !== "opens") return state;`;
-const OPENS = "const opens = !row.open;";
-const OTHERS = "} : closed(one)));";
+const OPENS = `const opens = !row.open && isOf(row, knows) === "opens";`;
+const OTHERS = "const others = (one: Row): Row => (opens && one.open ? shut(one) : one);";
 const BOUNDS = "Math.min(Math.max(Math.ceil(said), ROW_FRAME.least), ROW_FRAME.most)";
 const TITLE = "title: (app: string): string => `@${app}'s own page: what this action does`,";
 const TICKET = "ticket=${ticket.toString(10)}";
@@ -109,7 +109,7 @@ const FAULTS = [
         file: MOUNT,
         find: HEARS,
         put: `closest(".show-line")`,
-        also: [{ file: RULE, find: OPENS_ONLY, put: "if (!shown || !row) return state;" }],
+        also: [{ file: RULE, find: `${OPENS_ONLY}\n    ${OPENS}`, put: "if (!shown || !row) return state;\n    const opens = !row.open;" }],
     },
     { name: "mount: an owner's frame is put over its row's line", file: MOUNT, find: UNDER_LINE, put: "        row?.prepend(holder);\n" },
     { name: "mount: a frame is never made as tall as its page says", file: MOUNT, find: HEIGHT, put: "" },
@@ -152,8 +152,8 @@ const FAULTS = [
     { name: "rule: exactly two seconds later is still a moment ago", file: RULE, find: BY_ITSELF, put: BY_ITSELF.replace("last < ASK_AGAIN_MS", "last <= ASK_AGAIN_MS") },
     { name: "rule: a list of one has a place", file: RULE, find: ONE_PLACE, put: "const place = rows.length > 0 ? " },
     { name: "rule: a press opens nothing", file: RULE, find: OPENS, put: "const opens = false;" },
-    { name: "rule: a failed row pressed opens anew at once", file: RULE, find: OPENS, put: `const opens = !row.open || row.open.at === "failed";` },
-    { name: "rule: a press does not close the other rows", file: RULE, find: OTHERS, put: "} : one));" },
+    { name: "rule: a failed row pressed opens anew at once", file: RULE, find: OPENS, put: `const opens = (!row.open || row.open.at === "failed") && isOf(row, knows) === "opens";` },
+    { name: "rule: a press does not close the other rows", file: RULE, find: OTHERS, put: "const others = (one: Row): Row => one;" },
     { name: "rule: a frame is as tall as its page says, with no most", file: RULE, find: BOUNDS, put: "Math.max(Math.ceil(said), ROW_FRAME.least)" },
     { name: "rule: the frame's title names no app", file: RULE, find: TITLE, put: `title: (app: string): string => (app ? "A page: what this action does" : ""),` },
     { name: "rule: a ticket goes through a number that rounds", file: RULE, find: TICKET, put: "ticket=${Number(ticket).toString(10)}" },

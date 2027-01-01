@@ -182,7 +182,7 @@ export const mountShowRows = (deps: ShowRowsDeps) => {
         const row = (event.target as Element).closest("button.show-line")?.parentElement;
         const list = row?.parentElement;
         if (!row || !list) return;
-        state = rowPressed(state, Number(list.dataset.page), BigInt(row.dataset.ticket ?? ""));
+        state = rowPressed(state, Number(list.dataset.page), BigInt(row.dataset.ticket ?? ""), knowing());
         draw();
     });
 

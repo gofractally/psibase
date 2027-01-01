@@ -19,11 +19,12 @@
 // so a stored action is no way around "only an app the person has added is framed": a row whose owner Home may not
 // frame opens nothing, and says so.
 //
-// ONE OPEN AT A TIME, AND BY THE PERSON'S PRESS. A press on a closed row opens it and closes every other row of the
-// page; a press on the open row closes it. A LIST OF ONE IS OPEN FROM THE START, with no press, only where the page
-// that asked is in front and Home drew no list for that app less than `ASK_AGAIN_MS` before (`showCame`). THAT IS A
-// FLOOR BETWEEN TWO DRAWS FOR ONE ASKING APP, AND NO MORE: an app's page decides when it shows, and a list of one that
-// it shows is open at each draw that keeps the floor, its owner's page loaded anew with no press.
+// ONE OPEN AT A TIME, AND BY THE PERSON'S PRESS. A press on a closed row opens it, where Home may frame its owner AT
+// THE PRESS (`rowPressed`), and closes the row of the page that was open; a press on the open row closes it. A LIST
+// OF ONE IS OPEN FROM THE START, with no press, only where the page that asked is in front and Home drew no list for
+// that app less than `ASK_AGAIN_MS` before (`showCame`). THAT IS A FLOOR BETWEEN TWO DRAWS FOR ONE ASKING APP, AND NO
+// MORE: an app's page decides when it shows, and a list of one that it shows is open at each draw that keeps the
+// floor, its owner's page loaded anew with no press.
 //
 // EACH EVENT IS "STATE IN, STATE OUT" (`showCame`, `rowPressed`, `pageGreeted`, `pageFailed`, `waitOver`,
 // `showOver`, `pageGone`, `allGone`, `ruledAgain`). What is drawn, and which frames there are, is read from the
@@ -167,16 +168,24 @@ export const showCame = (state: ShowRows, show: ShowCame, now: { knows: (app: st
 };
 
 /**
- * A ROW IS PRESSED. A row that does not open: nothing. The open row: closed. A closed row: it is open, as a new
- * load, AND EVERY OTHER ROW OF THE PAGE IS CLOSED.
+ * A ROW IS PRESSED. `now`: what Home knows AT THE PRESS, as `knowsOf` is handed it. A PRESS OPENS BY THAT, not by
+ * what the row was before: whether the press or `ruledAgain` came first decides nothing.
+ * A row that does not open: nothing. The open row: closed. A closed row whose owner Home may frame now: it is open,
+ * as a new load, AND THE ROW THAT WAS OPEN IS CLOSED. A closed row whose owner Home may not frame now, or does not
+ * know: nothing opens, no frame is made, and no other row changes.
+ * A ROW THAT THE PRESS LEAVES CLOSED (the row pressed, or the one closed for it) IS WHAT HOME KNOWS OF ITS OWNER NOW,
+ * as a row that is not open is after `ruledAgain`.
  */
-export const rowPressed = (state: ShowRows, page: number, ticket: bigint): ShowRows => {
+export const rowPressed = (state: ShowRows, page: number, ticket: bigint, now: { listRead: boolean; known: Known }): ShowRows => {
     const shown = state.pages.find((one) => one.page === page);
     const row = shown?.rows.find((one) => one.ticket === ticket);
+    const knows = (app: string) => knowsOf(app, now);
+    const shut = (one: Row): Row => ({ ...closed(one), is: isOf(one, knows) });
     if (!shown || !row || row.is !== "opens") return state;
-    const opens = !row.open;
+    const opens = !row.open && isOf(row, knows) === "opens";
     const loads = opens ? state.loads + 1 : state.loads;
-    const rows = shown.rows.map((one): Row => (one === row && opens ? { ...closed(one), open: { load: loads, at: "waiting" } } : closed(one)));
+    const others = (one: Row): Row => (opens && one.open ? shut(one) : one);
+    const rows = shown.rows.map((one): Row => (one !== row ? others(one) : opens ? { ...closed(one), open: { load: loads, at: "waiting" } } : shut(one)));
     return { ...state, loads, pages: state.pages.map((one) => (one === shown ? { ...shown, rows } : one)) };
 };
 
@@ -361,14 +370,15 @@ export type WaitDoings<S, C> = {
  * THE WAIT BEFORE A SHOW IS DRAWN. Whether a row opens rests on what Home may frame, and Home has some of the
  * answers that rests on only once somebody asked or waited for them. Drawn at once, a row would say "is not one of
  * your apps" of the account's own sign-in page, or of a page of the network's own, by the order of what the person
- * did before. So `take(show)` WAITS FOR WHAT THE RULE FOR FRAMING CALLS NOT KNOWN (`knowsOf`), AS A PAGE'S ARRIVAL
- * DOES (main.ts `show`), for the DISTINCT owners of the rows that say and have a name:
+ * did before. So `take(show)` WAITS FOR WHAT THE RULE FOR FRAMING CALLS NOT KNOWN (`knowsOf`), for the DISTINCT
+ * owners of the rows that say and have a name. THE WAITS AND THE ASKINGS ARE THE ONES A PAGE'S ARRIVAL MAKES (main.ts
+ * `show`); THE LIST'S WAIT COMES FIRST HERE, and third in an arrival (after the stack and the accounts service):
  *
  *   - for the account's list to be read, as a frame does (`listRead()` says that it is);
- *   - then, where an owner is not known: for the frame to confirm the stack in use (`whenStack`); then for the
- *     accounts service's answer about the account in use (`askAuth`); then, about each owner that is still not
- *     known, the store and then the chain, the same two questions in the same order as for a page, each answer kept
- *     as for a page, and then what waited is settled;
+ *   - then, where an owner is not known: for the frame to confirm the stack in use (`whenStack`); then, WHERE AN
+ *     OWNER IS STILL NOT KNOWN AFTER THAT, for the accounts service's answer about the account in use (`askAuth`);
+ *     then, about each owner that is still not known, the store and then the chain, the same two questions in the
+ *     same order as for a page, each answer kept as for a page, and then what waited is settled;
  *   - and then has the show drawn. A SHOW WHOSE OWNERS ARE ALL KNOWN IS DRAWN AT THE EVENT, with no wait, and so is a
  *     show of nothing.
  *
@@ -422,10 +432,12 @@ export const showWaits = <S, C>(d: WaitDoings<S, C>) => {
     const go = (show: ShowCame): void => {
         /** The owners of which the rule for framing says "not known", as things are when this is asked. */
         const open = () => owners(show).filter((app) => framingOf(app, d.known()) === "not-known");
-        if (!open().length) {
+        /** The show waits no longer, and is drawn. */
+        const drawn = (): void => {
             waiting.delete(show.page);
-            return d.draw(show);
-        }
+            d.draw(show);
+        };
+        if (!open().length) return drawn();
         // (A show that waited for the list is held already.)
         if (waiting.get(show.page)?.show !== show) d.held(show);
         waiting.set(show.page, { show, forList: false });
@@ -438,12 +450,14 @@ export const showWaits = <S, C>(d: WaitDoings<S, C>) => {
                 // (Nothing is settled for a load that is over: what was kept in it was kept before it ended.)
                 if (mine !== load) return;
                 if (kept.some((one) => one)) d.settle();
-                if (waiting.get(show.page)?.show !== show) return;
-                waiting.delete(show.page);
-                d.draw(show);
+                if (waiting.get(show.page)?.show === show) drawn();
             });
-        /** THE ACCOUNTS SERVICE, where its answer for the account in use is not kept; then the owners. */
+        /**
+         * THE ACCOUNTS SERVICE, where its answer for the account in use is not kept; then the owners. IT LOOKS AGAIN
+         * FIRST: after the stack's confirmation every owner may be known, and then nobody is asked.
+         */
         const askAuth = (): void => {
+            if (!open().length) return drawn();
             if (d.known().sessionAuth) return askOwners();
             void put(mine, async () => ({ answer: await d.askAuth() })).then((said) => {
                 if (!still()) return;
