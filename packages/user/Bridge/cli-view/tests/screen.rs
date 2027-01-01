@@ -1051,6 +1051,19 @@ const SENT_KEYS: &str =
 const SENT_KEYS_NO_ROW: &str = "↑↓ a transfer   r read again   Esc back";
 const SENT_10: &str = "Sent 10 cfe to bob@chain-b.example. It is on its way. Finish it on the bridge's page: https://home.chain-a.example/@bridge/";
 
+/// What the send form shows in one of its fields.
+#[track_caller]
+fn field(screen: &str, label: &str) -> String {
+    screen
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix(&format!("  {label}"))
+                .filter(|rest| rest.is_empty() || rest.starts_with(' '))
+        })
+        .map(|rest| rest.trim().to_string())
+        .unwrap_or_else(|| panic!("the form has no field {label}:\n{screen}"))
+}
+
 /// The send form filled, ready for Enter.
 fn form_filled(played: &mut Played) {
     played.key("s");
@@ -4311,6 +4324,28 @@ fn the_first_read_opens_no_screen_over_one_the_person_chose_meanwhile() {
     );
 }
 
+/// The menu the person came back to is not the menu the view opened on:
+/// the first read opens no screen over it either.
+#[test]
+fn the_first_read_opens_no_screen_over_the_menu_the_person_came_back_to() {
+    let mut played = Played {
+        deposits: deposits_of(2),
+        hold_load: Some(1),
+        ..Default::default()
+    }
+    .open();
+    played.key("s");
+    played.key("Esc");
+    assert!(played.screen.starts_with("Bridge"), "{}", played.screen);
+    // The read comes: the menu stays, and says what arrived.
+    played.let_go();
+    assert!(played.screen.starts_with("Bridge"), "{}", played.screen);
+    assert_eq!(
+        played.row_with("  w   "),
+        "w Received, not yet in your balance 2 to take"
+    );
+}
+
 /// AND FOR A SEND: where the form was left while the call was out, the
 /// screen of what is on its way is not opened; that it was sent is said.
 /// A network not sent to before: the form is not put back, and it is
@@ -4377,6 +4412,186 @@ fn a_send_form_left_while_the_send_is_out_is_not_put_back_and_opens_no_screen() 
             said("meet", "new.example")
         ]
     );
+}
+
+/// A FORM LEFT AND ANOTHER OPENED IS ANOTHER FORM: the answer to the
+/// first one's Enter does not put its fields back over the new one, and
+/// opens no screen over it.
+#[test]
+fn a_form_left_and_another_opened_is_not_put_back_over_the_new_one() {
+    let mut played = Played::default().open();
+    let form_filled = |played: &mut Played, to: &str| {
+        played.key("s");
+        played.keys("cfe");
+        played.key("Tab");
+        played.keys("10");
+        played.key("Tab");
+        played.keys(to);
+    };
+    let typed = |played: &Played| {
+        assert!(
+            played.screen.starts_with("Send to another network"),
+            "{}",
+            played.screen
+        );
+        (
+            field(&played.screen, "Token"),
+            field(&played.screen, "Amount"),
+            field(&played.screen, "To"),
+        )
+    };
+    let as_typed = ("te".to_string(), String::new(), String::new());
+    // A network not sent to before is looked at first: that answer is
+    // held back. The person leaves the form, opens another and types.
+    form_filled(&mut played, "bob@new.example");
+    played.hold = Some("meet");
+    played.key("Enter");
+    played.key("Esc");
+    played.key("s");
+    played.keys("te");
+    played.asked();
+    // The answer comes. THE NEW FORM STAYS AS TYPED: the fields of the
+    // one that was left are not put back over it.
+    played.let_go();
+    assert_eq!(typed(&played), as_typed);
+    assert_eq!(
+        played.green,
+        "Not sent. You have not sent to new.example before."
+    );
+    // And Enter on it is the new form's: the network the old one named
+    // is not kept, and the old one's transfer is not sent.
+    played.refuse = Some("write who receives it as name@network".to_string());
+    played.key("Enter");
+    assert_eq!(played.asked(), [said("send_to", "te|||7")]);
+    played.refuse = None;
+    played.key("Esc");
+    // A send is out: its answer is held back. The person leaves the
+    // form, opens another and types. The answer comes: THE SCREEN OF
+    // WHAT IS ON ITS WAY DOES NOT OPEN OVER THE NEW FORM; that it was
+    // sent is said.
+    form_filled(&mut played, "bob@chain-b.example");
+    played.hold = Some("send_to");
+    played.key("Enter");
+    played.key("Esc");
+    played.key("s");
+    played.keys("te");
+    played.let_go();
+    assert_eq!(typed(&played), as_typed);
+    assert!(
+        played
+            .green
+            .starts_with("Sent 10 cfe to bob@chain-b.example"),
+        "{}",
+        played.green
+    );
+}
+
+/// THE SAME FOR THE TWO FIELDS of the first screen: one that was left,
+/// and opened again, is not closed by the answer to the first one's
+/// Enter, and what is typed in it stays.
+#[test]
+fn a_field_left_and_opened_again_is_not_closed_by_the_first_ones_answer() {
+    let mut played = Played {
+        waiting: vec![waiting(4, state::READY), waiting(5, state::READY)],
+        found: Some(waiting(9, state::READY)),
+        ..Default::default()
+    }
+    .open_at(120, 60);
+    // A link is typed, and Enter opens it: the answer is held back. Esc
+    // gives the field up, l opens it again, and another link is begun.
+    played.key("w");
+    played.key("l");
+    played.keys(&link_of(&there(), 9));
+    played.hold = Some("add_link");
+    played.key("Enter");
+    played.key("Esc");
+    played.key("l");
+    played.keys("/receive?from=");
+    // The answer comes: the link is kept, and its transfer listed. THE
+    // FIELD STAYS OPEN, with what was typed in it.
+    played.let_go();
+    assert_eq!(given(&played.screen), ["4", "5", "9"]);
+    assert!(
+        played.screen.contains("Open a transfer by its link"),
+        "{}",
+        played.screen
+    );
+    assert_eq!(played.row_with("  Link   "), "Link /receive?from=");
+    // Esc goes back to the row that was marked, not to the new transfer.
+    played.key("Esc");
+    assert_eq!(played.row_with("▸"), "▸ 10.00 #12 for bob number 4");
+    // THE ADDRESS'S FIELD: Enter keeps an address, and that answer is
+    // held back. Esc, and p opens the field again; a letter is typed.
+    played.key("p");
+    played.keys("new.example");
+    played.hold = Some("set_provider");
+    played.key("Enter");
+    played.key("Esc");
+    played.key("p");
+    played.keys("x");
+    // The answer comes: it is said that the address is kept, and THE
+    // FIELD STAYS OPEN, with what was typed in it.
+    played.let_go();
+    assert_eq!(played.green, "Kept: that network is at new.example.");
+    assert!(
+        played.screen.contains("Where that network is"),
+        "{}",
+        played.screen
+    );
+    assert_eq!(played.row_with("  Root host   "), "Root host new.examplex");
+}
+
+/// AND FOR p: where the list was left and opened again while its call
+/// was out, the answer opens no field over it.
+#[test]
+fn an_answer_to_p_opens_no_field_over_the_list_opened_again() {
+    let mut played = Played {
+        waiting: vec![waiting(4, state::READY), waiting(5, state::READY)],
+        ..Default::default()
+    }
+    .open_at(120, 60);
+    played.key("w");
+    played.hold = Some("provider");
+    played.key("p");
+    played.key("Esc");
+    played.key("w");
+    played.key("Down");
+    played.let_go();
+    assert!(
+        played.screen.contains("Waiting for you")
+            && !played.screen.contains("Where that network is"),
+        "{}",
+        played.screen
+    );
+    assert_eq!(played.row_with("▸"), "▸ 10.00 #12 for bob number 5");
+}
+
+/// AND FOR b on the tokens' screen, which asks where the token's home
+/// network is before it opens the form: where that screen was left
+/// meanwhile, no form opens.
+#[test]
+fn b_opens_no_form_where_the_tokens_screen_was_left_meanwhile() {
+    let mut played = Played {
+        holdings: holdings(),
+        ..Default::default()
+    }
+    .open();
+    played.key("h");
+    played.hold = Some("used_providers");
+    played.key("b");
+    played.key("Esc");
+    assert!(played.screen.starts_with("Bridge"), "{}", played.screen);
+    played.let_go();
+    assert!(played.screen.starts_with("Bridge"), "{}", played.screen);
+    // (With its answer at once the form opens, as ever.)
+    played.key("h");
+    played.key("b");
+    assert!(
+        played.screen.starts_with("Send to another network"),
+        "{}",
+        played.screen
+    );
+    assert_eq!(field(&played.screen, "To"), "@chain-b.example");
 }
 
 /// WHAT IS SAID STAYS where the answer to p comes after the list was
