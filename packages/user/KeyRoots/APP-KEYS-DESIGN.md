@@ -722,15 +722,28 @@ publications. It is in memory only: nothing is lost with it, because each entry 
   `app_publish` does NOT queue the row again: it is answered `removed` (a code of its own, 5), nothing rides, and
   what was queued is dropped. The hold does not lapse. WHAT TAKES IT AWAY: the person's own press in the same
   panel, where the app stays listed as "Removed — Publish again"; and the frame's taking back of a hold that
-  the very press wrote, where its Remove failed with nothing left for the node (the vault did not sign, a
-  failure before the push, or the node's answer that the transaction did not apply and will not). THAT ANSWER
+  the very press wrote, where its Remove failed and the row is known to be as it was: nothing left for the
+  node (the vault did not sign, a failure before the push), or the node answered that the transaction did not
+  apply and will not AND THE APP'S ROW, READ AFTER THAT ANSWER, IS STILL THERE. THAT ANSWER
   IS ONE OF TWO: status 200 and a failed trial, a failure in its block or an expiry; or status 500 with the
   node's refusal object as the whole body and a service as its cause (the push refused in its first look,
   before anything of it is kept: its time has passed, its sender's authorization). Not counted as that answer
   is one whose words end in "duplicate transaction". THE SECOND OF THE TWO SPEAKS FOR THE REQUEST IT ANSWERS:
   it says so of the transaction only where its bytes reached the node once, and only for a transaction that is
   not sequenced, as this one is not. The same bytes arriving a second time after the 8 seconds are answered
-  "transaction has expired" also where the first arrival applied; the frame sends them once. A hold that stood
+  "transaction has expired" also where the first arrival applied; the frame sends them once. SO THE FRAME
+  DOES NOT GO BY THAT ANSWER ALONE: after it, and before the hold is taken back, it reads the account's rows
+  once. THE APP'S ROW IS THERE: the hold is taken back and the press fails in the answer's words. THE ROW IS
+  GONE (by this Remove or by another device's): the hold stays, and the rows are answered as after a Remove
+  that applied, no failure. THE ROWS CANNOT BE READ: the hold stays, the dock is told under a code of its own
+  (`refused-unread`), and the person reads "It is not known yet whether the key was removed. Leave Settings
+  and open it again to see how it is listed now.": the node answered, so it is not said there that the removal
+  may still happen. A
+  failure from before the push sent nothing, and no row is read for it. (The panel's two other sends go the
+  same way after that answer, with a mark in the hold's place: a wrong key's Remove of an app's row, by the
+  same read of the rows, and the Remove of the account's own row, by the directory's own answer of whether
+  that row is there. The row is there: the press fails and the mark stays. Gone: the mark is taken away as
+  after a Remove that applied. Not read: `refused-unread`, and the mark stays.) A hold that stood
   before the press stays, whatever its
   Remove does; and so does the hold of a Remove that left for the node with its outcome not known (no answer,
   an answer that could not be read, status 500 with words or with the node as the refusal's cause, any other

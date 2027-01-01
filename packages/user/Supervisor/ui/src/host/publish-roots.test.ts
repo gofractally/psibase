@@ -50,11 +50,30 @@ type Marks = Pick<RootsDoors, "hold" | "release" | "held" | "others" | "markFor"
 /**
  * `checker`: what the account's record answers beside the key it signs with (not given: verify-r1's above).
  * `marks`: the marks' doors as the frame has them (publish-roots-doors.ts), in place of the ones made here.
+ * `push`: the push fails with this, and the chain takes nothing. `applied`: THE CHAIN TAKES THE TRANSACTION (its row
+ * is gone) AND THE PUSH THEN FAILS WITH THIS: what the sender is answered where the same bytes arrive a second time.
+ * `unread`: from the first push on, the rows and the account's own row cannot be read: both reads fail with this.
  */
 const made = (
-    o: { signs?: AppKeySaid; push?: Error; rows?: KeyRow[] | Error; others?: string[]; accountRow?: boolean; mine?: boolean | "untold"; rootsMarked?: boolean; rootsMine?: boolean | "untold"; head?: SigningHead; checker?: unknown; der?: unknown; marks?: Marks } = {},
+    o: {
+        signs?: AppKeySaid;
+        push?: Error;
+        applied?: Error;
+        unread?: Error;
+        rows?: KeyRow[] | Error;
+        others?: string[];
+        accountRow?: boolean;
+        mine?: boolean | "untold";
+        rootsMarked?: boolean;
+        rootsMine?: boolean | "untold";
+        head?: SigningHead;
+        checker?: unknown;
+        der?: unknown;
+        marks?: Marks;
+    } = {},
 ) => {
     let rows: KeyRow[] | Error = o.rows ?? [];
+    let unread: Error | undefined;
     const asked: string[] = [];
     // WHAT THE DOORS THAT ONLY LOOK WERE ASKED (a mark, the list of marks, the holds, the account's own row, the key
     // it signs with), in a list of their own: `asked` is compared whole and in order by many cases, and these doors
@@ -79,12 +98,14 @@ const made = (
         },
         rows: async (account) => {
             asked.push(`rows ${account}`);
+            if (unread) throw unread;
             if (rows instanceof Error) throw rows;
             return rows.map((row) => ({ ...row }));
         },
         activeKey: async (account) => (looked.push(`activeKey ${account}`), { checker: "checker" in o ? o.checker : P256, der: ("der" in o ? o.der : bytes(DER)) as Uint8Array }),
         head: async () => (asked.push("head"), o.head ?? HEAD),
         push: async (signed) => {
+            unread = o.unread;
             if (o.push) throw o.push;
             pushed.push(signed);
             // (What the chain does with it: a `removeAppKey` takes that app's row away, a `removeAccount` the account's.)
@@ -92,10 +113,15 @@ const made = (
             if (sent.method === methodNumber("removeAccount")) accountRow = false;
             else if (sent.method === methodNumber("removeAppKey") && !(rows instanceof Error)) rows = rows.filter((r) => hex(packRemove(r.app)!) !== hex(sent.data));
             else throw new Error(`the door sent ${String(sent.method)}: it sends removes and nothing else`);
+            if (o.applied) throw o.applied;
         },
         hold: async (account, app) => void (asked.push(`hold ${account} ${app}`), held.add(app)),
         release: async (account, app) => void (asked.push(`release ${account} ${app}`), held.delete(app), others.delete(app)),
-        accountRow: async (account) => (looked.push(`accountRow ${account}`), accountRow),
+        accountRow: async (account) => {
+            looked.push(`accountRow ${account}`);
+            if (unread) throw unread;
+            return accountRow;
+        },
         others: async (account) => (looked.push(`others ${account}`), [...others]),
         // (What the chain and the vault say now of a row: by default a marked row is not this device's.)
         rootsMarked: async (account) => (looked.push(`rootsMarked ${account}`), o.rootsMarked ?? false),
@@ -721,8 +747,9 @@ describe("a press on an app's row is done only while the row is as the press say
     });
 });
 
-// THE REMOVE OF THIS DEVICE'S OWN KEY WRITES ITS HOLD BEFORE IT SENDS. That hold is taken back only where nothing
-// left for the node, and only where the press wrote it; a Remove whose outcome is not known leaves it, and the dock
+// THE REMOVE OF THIS DEVICE'S OWN KEY WRITES ITS HOLD BEFORE IT SENDS. That hold is taken back only where the row is
+// known to be as it was (nothing left for the node; or the node refused, and the row read after the refusal is still
+// there), and only where the press wrote it; a Remove whose outcome is not known leaves it, and the dock
 // is told so under a code of its own. (What the doors' `push` takes for "not known": publish-roots-doors.test.ts.)
 describe("the hold of a Remove: when it is taken back, and what the dock is told where the outcome is not known", () => {
     const ROWS: KeyRow[] = [
@@ -763,6 +790,72 @@ describe("the hold of a Remove: when it is taken back, and what the dock is told
         const h = made({ rows: ROWS });
         h.doors.push = rootsDoors("c0ffee", async () => undefined, unasked, unasked).push;
         expect([await press(h, on("chat", 2)), marks(h), [...h.held], await keyRowsAsked("bob", undefined, false, h.doors)]).toEqual([{ code: "unavailable", message: `chain: ${words}` }, ["hold bob chat", "sign", "release bob chat"], [], ROWS]);
+    });
+
+    // A REFUSAL SPEAKS FOR THE REQUEST IT ANSWERS: the same bytes arriving a second time after the transaction's time
+    // are refused as expired also where the first arrival applied (publish-roots-doors.ts `pushSaid`). So after a
+    // refusal the row is read once, and what is undone goes by that read (publish-roots.ts `thereAfter`). The
+    // double's `applied` is such a push: the chain takes the row away, and the push then fails as a refusal does.
+    describe("after the node refused a Remove, its row is read once before anything is undone", () => {
+        // (`keyRowsFailed` writes a failure's cause to the console: a case that looks at it listens in its place.)
+        afterEach(() => vi.restoreAllMocks());
+        const expired = () => new Error("chain: transaction has expired");
+        /** WHAT THE DOCK IS TOLD where the row could not be read after that refusal: a code of its own (not the one of an outcome that is not known), and the refusal's own words. */
+        const REFUSED_UNREAD = { code: "refused-unread", message: "chain: transaction has expired" };
+        /** What the read of the rows, and of the account's own row, fails with from the push on (the double's `unread`). */
+        const UNREAD = new Error("host: the directory did not answer");
+        const LOCKED: AppKeySaid = { ok: false, code: "locked", message: "locked" };
+        /** What the doors that write into `asked` were asked, whole and in order (a signature as the one word). */
+        const asked = (h: ReturnType<typeof made>) => h.asked.map((a) => (a.startsWith("sign") ? "sign" : a));
+        /** How often the rows were read, and how often the account's own row was looked for. */
+        const reads = (h: ReturnType<typeof made>) => [h.asked.filter((a) => a.startsWith("rows")).length, h.looked.filter((a) => a.startsWith("accountRow")).length];
+
+        it("THE APP'S ROW IS GONE AFTER THE REFUSAL (the chain took the Remove, and the push failed as expired): THE HOLD STAYS, no release is asked, and the press answers the rows as after a Remove that applied", async () => {
+            const h = made({ rows: ROWS, applied: expired() });
+            expect([await press(h, on("chat", 2)), marks(h), [...h.held]]).toEqual([[{ app: "notes-x", kind: 1 }, { app: "chat", kind: 0 }], ["hold bob chat", "sign"], ["chat"]]);
+        });
+
+        it("THE ROWS CANNOT BE READ AFTER THE REFUSAL: THE HOLD STAYS, no release is asked, the dock is told under a code of its own (`refused-unread`) in the refusal's words, and the read's failure goes to the console", async () => {
+            const debug = vi.spyOn(console, "debug").mockImplementation(() => undefined);
+            const h = made({ rows: ROWS, applied: expired(), unread: UNREAD });
+            expect([await press(h, on("chat", 2)), debug.mock.calls.map((call) => call[1] === UNREAD), marks(h), [...h.held]]).toEqual([REFUSED_UNREAD, [true], ["hold bob chat", "sign"], ["chat"]]);
+        });
+
+        // THE PANEL'S TWO OTHER SENDS go by the same rule, with the mark of another passkey's key in the hold's place:
+        // a wrong key's Remove of an app's row by the same read of the rows, the Remove of the account's own row by the
+        // read that says whether that row is there (`accountRow`).
+        /** A send: the pressed row and what it showed; the world it is pressed in; the rows answered once it is gone; and how often each read is made where the node refuses (the rows, the account's own row). */
+        const SENDS: [which: string, app: string, shown: number, world: { accountRow?: boolean; others: string[] }, rows: KeyRow[], read: number[]][] = [
+            ["a wrong key's Remove of an app's row", "chat", 2, { others: ["chat"] }, [{ app: "notes-x", kind: 1 }], [2, 0]],
+            ["the Remove of the account's own row", "", 3, { accountRow: true, others: [""] }, ROWS, [0, 2]],
+        ];
+
+        it.each(SENDS)("%s, THE ROW GONE AFTER THE REFUSAL: the mark is taken away and the press answers the rows, as after a Remove that applied", async (_which, app, shown, world, rows) => {
+            const h = made({ rows: ROWS, ...world, applied: expired() });
+            expect([await press(h, on(app, shown, true)), marks(h), [...h.others]]).toEqual([rows, ["sign", `release bob ${app}`], []]);
+        });
+
+        it.each(SENDS)("%s, THE ROW NOT READ AFTER THE REFUSAL: the dock is told under that code (`refused-unread`) in the refusal's words, and the mark stays", async (_which, app, shown, world) => {
+            const debug = vi.spyOn(console, "debug").mockImplementation(() => undefined);
+            const h = made({ rows: ROWS, ...world, applied: expired(), unread: UNREAD });
+            expect([await press(h, on(app, shown, true)), debug.mock.calls.map((call) => call[1] === UNREAD), marks(h), [...h.others]]).toEqual([REFUSED_UNREAD, [true], ["sign"], [app]]);
+        });
+
+        it.each(SENDS)("%s, THE ROW STILL THERE AFTER THE REFUSAL: the press fails in the refusal's words, a plain failure, and the mark stays; the row was looked for by its own read, once", async (_which, app, shown, world, _rows, read) => {
+            const h = made({ rows: ROWS, ...world, push: expired() });
+            expect([await press(h, on(app, shown, true)), marks(h), [...h.others], reads(h)]).toEqual([{ code: "unavailable", message: "chain: transaction has expired" }, ["sign"], [app], read]);
+        });
+
+        it.each([
+            ["the Remove of this device's own key, and the vault does not sign", "chat", 2, false, { signs: LOCKED }, ["rows bob", "hold bob chat", "head", "sign", "release bob chat"], [1, 0]],
+            ["the Remove of this device's own key, and the vault's answer is no signature", "chat", 2, false, { signs: { ok: true, value: {} } as AppKeySaid }, ["rows bob", "hold bob chat", "head", "sign", "release bob chat"], [1, 0]],
+            ["a wrong key's Remove of an app's row, and the vault does not sign", "chat", 2, true, { others: ["chat"], signs: LOCKED }, ["rows bob", "mine bob chat", "head", "sign"], [1, 0]],
+            ["the Remove of the account's own row, and the vault does not sign", "", 3, true, { accountRow: true, others: [""], signs: LOCKED }, ["mine bob ", "head", "sign"], [0, 1]],
+        ])("A FAILURE FROM BEFORE THE PUSH SENT NOTHING, AND NO ROW IS READ AFTER IT (%s): the doors were asked what they are asked before a send, and nothing more", async (_which, app, shown, other, world, doors, read) => {
+            const h = made({ rows: ROWS, ...world });
+            const said = (await press(h, on(app, shown, other))) as { code?: string };
+            expect([said.code, h.pushed.length, asked(h), reads(h)]).toEqual(["unavailable", 0, doors, read]);
+        });
     });
 
     it.each([
