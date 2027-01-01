@@ -244,7 +244,7 @@ fn a_snapshot_holds_of_the_write_only_database_the_bytes_of_the_replicated_chunk
     );
     assert_eq!(
         first_replicated_chunk_without_bytes(&database).unwrap(),
-        Some(files_format::sha256(&plugin))
+        Some(files_format::sha256(&plugin)).map(Into::into)
     );
     assert_eq!(replicated_chunk_count(&database).unwrap(), 3);
     // The same of the chunk whose count is 0.

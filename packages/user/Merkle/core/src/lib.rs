@@ -50,7 +50,7 @@ pub fn leaf_hash(leaf: &Leaf) -> Checksum256 {
 /// The root of a block's leaves, in order. No leaves: the zero hash.
 pub fn root(leaves: &[Checksum256]) -> Checksum256 {
     match leaves.len() {
-        0 => [0u8; 32],
+        0 => [0u8; 32].into(),
         1 => leaves[0],
         n => {
             let left = split(n);
@@ -267,10 +267,10 @@ impl Receipt {
         let hashed = psibase::header_without_auth_code(header)?;
         Ok(Receipt {
             format: FORMAT.into(),
-            chain: hex(chain),
+            chain: hex(&chain[..]),
             block: BlockJson {
                 number: psibase::packed_header_block_num(&hashed)?,
-                id: hex(&psibase::packed_header_block_id(&hashed)?),
+                id: hex(&psibase::packed_header_block_id(&hashed)?[..]),
                 header: hex(&hashed),
             },
             leaf: LeafJson {
@@ -280,7 +280,7 @@ impl Receipt {
             },
             event,
             count,
-            path: path.iter().map(|hash| hex(hash)).collect(),
+            path: path.iter().map(|hash| hex(&hash[..])).collect(),
         })
     }
 

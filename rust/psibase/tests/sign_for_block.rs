@@ -10,10 +10,10 @@ use std::str::FromStr;
 
 /// The hash these tests give a key's claim (what it is, and where a tool
 /// reads it, is tests/claim_hashes.rs).
-const CHECKER: Checksum256 = [
+const CHECKER: Checksum256 = Checksum256([
     0x93, 0xa4, 0x4b, 0xbb, 0x96, 0xc7, 0x51, 0x21, 0x8e, 0x4c, 0x00, 0xd4, 0x79, 0xe4, 0xc1, 0x43,
     0x58, 0x12, 0x2a, 0x38, 0x9a, 0xcc, 0xa1, 0x62, 0x05, 0xb1, 0xe4, 0xd0, 0xdc, 0x5f, 0x94, 0x76,
-];
+]);
 
 /// The keys as they sign: each with the hash its claim names.
 fn signing(keys: &[AnyPrivateKey]) -> Vec<CheckedKey> {
@@ -30,7 +30,7 @@ fn verifies(key: &AnyPrivateKey, hash: &Checksum256, proof: &[u8]) -> bool {
     let Ok(signature) = secp256k1::ecdsa::Signature::from_compact(proof) else {
         return false;
     };
-    let message = secp256k1::Message::from_slice(hash).unwrap();
+    let message = secp256k1::Message::from_slice(&hash[..]).unwrap();
     secp256k1::SECP256K1
         .verify_ecdsa(&message, &signature, &public)
         .is_ok()
@@ -46,7 +46,7 @@ fn a_key() -> AnyPrivateKey {
 fn block_id(number: u32, fill: u8) -> Checksum256 {
     let mut id = [fill; 32];
     id[..4].copy_from_slice(&number.to_be_bytes());
-    id
+    id.into()
 }
 
 fn head_at(id: &Checksum256) -> SigningHead {
@@ -286,7 +286,7 @@ fn the_budget_stated_covers_what_each_keys_verifier_needs_and_no_more() {
     // By the key's type, whatever code its claim names and wherever the
     // hash was read: a claim holds the hash of its code, and no number
     // goes by one.
-    let other_code: Checksum256 = [0x4f; 32];
+    let other_code: Checksum256 = [0x4f; 32].into();
     // (Which accounts `auth-sig` was asked about is for what a person is
     // told; no number goes by it either.)
     let asked = SignsFor::of_accounts(&[], &[]);

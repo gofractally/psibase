@@ -272,7 +272,7 @@ fn plain(
     let name = |account: u64| psibase::AccountNumber::new(account).to_string();
     let key = |key: &auth_sig_record::Key| StatusKey {
         key: key.pem(),
-        checker: key.checker,
+        checker: key.checker.into(),
         seq: key.seq,
     };
     Status {

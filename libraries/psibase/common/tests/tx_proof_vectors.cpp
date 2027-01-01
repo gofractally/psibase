@@ -537,17 +537,20 @@ TEST_CASE("The answer of /tx_proof is packed as written out by hand", "[tx-proof
       CHECK(psio::from_pssz<TxProofAnswer>(packed) == answer);
       // The same answer as JSON reads back as itself, by the reader of
       // the form the node writes (psio::ijson: hashes and bytes are hex
-      // strings). The plain reader (psio::from_json) does not read it
-      // where a hash is in it: there a hash is a list of numbers.
+      // strings). The plain reader (psio::json) reads a hash from the
+      // same text and does not read a proof: there bytes are a list of
+      // numbers.
       {
          const auto    text = jsonOf(answer);
          TxProofAnswer back;
          REQUIRE(psio::decode_json_checked(psio::ijson{}, std::span<const char>{text}, back).ok());
          CHECK(back == answer);
-#ifndef COMPILING_WASM
-         if (answer.block)
-            CHECK_THROWS(psio::from_json<TxProofAnswer>(text));
-#endif
+         TxProofAnswer plain;
+         const bool    read =
+             psio::decode_json_checked(psio::json{}, std::span<const char>{text}, plain).ok();
+         CHECK(read == !answer.proof);
+         if (read)
+            CHECK(plain == answer);
       }
       if (c.proof)
       {

@@ -234,7 +234,9 @@ fn what_a_key_signs_changes_with_every_part() {
     changed("an action's service", &|a| a.actions[0].service = 2.into());
     changed("an action's method", &|a| a.actions[0].method = 3.into());
     changed("a claim's data", &|a| a.claims[0].rawData = vec![0]);
-    changed("a claim's verifier", &|a| a.claims[0].verifier = [0x11; 32]);
+    changed("a claim's verifier", &|a| {
+        a.claims[0].verifier = [0x11; 32].into()
+    });
     changed("no claim", &|a| a.claims.clear());
     changed("a sequence kept", &|a| {
         a.sequenced = Some(Sequenced {

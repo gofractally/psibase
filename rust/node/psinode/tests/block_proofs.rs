@@ -55,7 +55,7 @@ fn block(previous: &Checksum256, num: u32, n: u8) -> SignedBlock {
                     rawData: vec![i ^ num as u8; 150],
                 }],
                 claims: vec![Claim {
-                    verifier: [0x5c; 32],
+                    verifier: [0x5c; 32].into(),
                     rawData: vec![3; 60],
                 }],
             })
@@ -476,20 +476,20 @@ fn the_body_is_held_to_the_tree_of_its_transactions() {
         let leaf = |i: usize| {
             let id = sha256(block.transactions[i].bytes());
             let subjective = sha256(&list(&block.subjectiveData[i]));
-            sha256(&[&[0x00][..], &id, &subjective].concat())
+            sha256(&[&[0x00][..], &id[..], &subjective[..]].concat())
         };
         let node = sha256(
             &[
                 &[0x01][..],
-                previous,
+                &previous[..],
                 &le32(1),
                 &le32(0),
-                &leaf(0),
-                &leaf(1),
+                &leaf(0)[..],
+                &leaf(1)[..],
             ]
             .concat(),
         );
-        sha256(&[&node[..16], &block.proofHash].concat())
+        sha256(&[&node[..16], &block.proofHash[..]].concat())
     };
     let row = |block: &Block| -> Checksum256 {
         let mut rows = Vec::new();
@@ -498,7 +498,7 @@ fn the_body_is_held_to_the_tree_of_its_transactions() {
             rows.extend_from_slice(transaction.bytes());
             rows.extend_from_slice(&list(subjective));
         }
-        sha256(&[&sha256(&rows)[..], &block.proofHash].concat())
+        sha256(&[&sha256(&rows)[..], &block.proofHash[..]].concat())
     };
     for (what, taken) in [
         ("the tree", true),

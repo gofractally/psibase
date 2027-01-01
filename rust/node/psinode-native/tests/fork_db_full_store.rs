@@ -40,7 +40,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::rc::Rc;
 
-const GENESIS: Checksum256 = [0u8; 32];
+const GENESIS: Checksum256 = Checksum256([0u8; 32]);
 const LIMIT: u64 = 256 << 20;
 
 /// What the test tells the executor, and what the executor did.
@@ -71,7 +71,7 @@ fn write_a_mebibyte(shared: &SharedDatabase, key: u32) -> psinode_native::db::Re
     database.kv_put_raw(DbId::Service, &key.to_be_bytes(), &vec![key as u8; 1 << 20])?;
     let mut id = [0xee; 32];
     id[..4].copy_from_slice(&key.to_be_bytes());
-    let revision = session.write_revision(&id)?;
+    let revision = session.write_revision(&id.into())?;
     shared.set_head(&writer, revision)
 }
 

@@ -816,7 +816,7 @@ mod tests {
                     &writer,
                     &id,
                     &psibase::StateDeltaRef {
-                        id: [7; 32],
+                        id: [7; 32].into(),
                         size: 9
                     }
                 )
@@ -826,8 +826,8 @@ mod tests {
             id,
             state: Some(psibase::SnapshotStateItem {
                 state: StateChecksum {
-                    serviceRoot: [1; 32],
-                    nativeRoot: [2; 32],
+                    serviceRoot: [1; 32].into(),
+                    nativeRoot: [2; 32].into(),
                     eventsRoots: None,
                     headDelta: None,
                 },
@@ -1269,8 +1269,8 @@ mod tests {
         out.write(&SnapshotHeader::VERSION.to_le_bytes()).unwrap();
         out.row(2, &[0, 1, 0], &[9; 5]).unwrap();
         let state = StateChecksum {
-            serviceRoot: [1; 32],
-            nativeRoot: [2; 32],
+            serviceRoot: [1; 32].into(),
+            nativeRoot: [2; 32].into(),
             eventsRoots: None,
             headDelta: None,
         };

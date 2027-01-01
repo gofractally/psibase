@@ -2488,7 +2488,7 @@ its two parts and under that pair (`key_check_need_parts`, `CheckNeed::under`,
 `key_check_need` and so stated the pages at the default price whatever the pair, which was
 wrong in two directions. Under a `setup` LARGER than the default it was under what the
 check is charged, and a node refuses such a transaction: under the default limit, first at
-a `setup` of 19,115,342 for a K1 key, 35,036,470 for an R1 key and 156,208,362 for a P-384
+a `setup` of 19,112,008 for a K1 key, 35,036,413 for an R1 key and 156,208,305 for a P-384
 key (the pattern's rounding lets some later values through; from 19,128,450, 35,062,686
 and 156,313,226 on, every one is over). Under a `setup` SMALLER than the default it was
 over what the check needs: nothing was refused, and the sender stated room that no check
@@ -4068,13 +4068,23 @@ from one of the trees: an accepted check counted 13,043,687 (K1), 27,611,120 (R1
 866,949,969 and 866,945,014 (BLS `verifySys` and `verifyPop`) and 127,942,902 (P-384), a
 module's `start` 6,603, and the most the node drew for one check was 13,464,847,
 27,984,226, 867,199,969 and 128,192,902, the same to the unit in the three runs. THE
-FOUR MODULES ARE BUILT AGAIN SINCE, with the claim that names its code by the whole hash
-(H.2), and measured again, on the arm64 Mac only so far: an accepted check counts
+FOUR MODULES WERE BUILT AGAIN, with the claim that names its code by the whole hash
+(H.2), and measured again, on the arm64 Mac only: an accepted check counted
 13,050,785 (K1), 27,618,218 (R1), 866,957,006 and 866,944,949 (BLS `verifySys` and
 `verifyPop`) and 127,950,060 (P-384), a module's `start` 6,603 (K1, R1, BLS) and 6,169
-(P-384), and the most the node draws for one check is 13,471,945, 27,991,324,
-867,207,006 and 128,200,060. Those four are what the library records and what "The
-numbers", 1, is made from; the needs made from them by the rule are the same as before.
+(P-384), and the most the node drew for one check was 13,471,945, 27,991,324,
+867,207,006 and 128,200,060. THEY ARE BUILT AGAIN SINCE, with the 32-byte hash as a
+type of its own (`Checksum256`), and measured again, on the arm64 Mac only so far: an
+accepted check counts 13,050,856 (K1), 27,618,289 (R1), 866,957,013 and 866,944,739 (BLS
+`verifySys` and `verifyPop`) and 127,950,131 (P-384), a module's `start` as before, and
+the most the node draws for one check is 13,472,016, 27,991,395, 867,207,013 and
+128,200,131. EVERY CHECK OF A MODULE MOVED BY ONE AMOUNT, accepted or refused: +71 for K1,
+R1 and P-384, +7 for BLS `verifySys` and -210 for `verifyPop`. The K1 check that is
+refused for a proof one byte short counted 55,479 and counts 55,550, as the accepted one
+went from 13,221,945 to 13,222,016: the difference is in what every call of the module
+runs before the check's own work, not in the check. Those four are what the library
+records and what "The numbers", 1, is made from; the needs made from them by the rule are
+the same as before.
 The x86-64 host's run of the same test on these modules is owed: it fails there where a
 figure differs by one unit. On the x86-64 host a unit of a checker took, with the
 modules of before, 0.017 ns (K1, R1), 0.010 ns (BLS) and 0.058 ns
@@ -4265,10 +4275,10 @@ before: 4.9). Each can change as is said with it.
 
    | Verifier | The most the node drew for one check: the count with its call, and the pages | A signer states |
    |---|---|---|
-   | `verify-k1` | 13,471,945 | 18,000,000 |
-   | `verify-r1` | 27,991,324 | 36,500,000 |
-   | `verify-bls` (`verifySys`, one key) | 867,207,006 | 1,127,500,000 |
-   | `verify-384` | 128,200,060 | 167,000,000 |
+   | `verify-k1` | 13,472,016 | 18,000,000 |
+   | `verify-r1` | 27,991,395 | 36,500,000 |
+   | `verify-bls` (`verifySys`, one key) | 867,207,013 | 1,127,500,000 |
+   | `verify-384` | 128,200,131 | 167,000,000 |
 
    **ONE RULE MAKES ALL FOUR. DECIDED.** A need is THE MOST THE NODE DREW FROM THE RUN OF
    ONE CHECK by that checker as measured, over accepted and refused inputs: the count with
@@ -8134,8 +8144,10 @@ step, from this text and the vector files:
   | `verify-384` | 100,873,863 | 127,942,902 | 1.27 |
 
   (Both columns are of the modules as they were stored when the weights changed. Built
-  again with the claim that names its code by the whole hash, H.2, the same four count
-  13,221,945, 27,741,324, 866,957,006 and 127,950,060 under these weights: 4.1.)
+  again with the claim that names its code by the whole hash, H.2, the same four counted
+  13,221,945, 27,741,324, 866,957,006 and 127,950,060 under these weights; built again
+  with the hash as a type of its own, they count 13,222,016, 27,741,395, 866,957,013 and
+  127,950,131: 4.1.)
 
   The Rust library's four figures, from which what a signer states is made (4.1, "The
   numbers"), WERE older than both columns: they were measured while every operator
@@ -8147,7 +8159,7 @@ step, from this text and the vector files:
   PASSES IS REFUSED (`a run is over the budget`), on every node that counts. THE
   FIGURES HAVE FOLLOWED: the library recorded the right column with the one page of each
   (the node drew 13,464,847, 27,984,226, 867,199,969 and 128,192,902; of the modules
-  built again, 13,471,945, 27,991,324, 867,207,006 and 128,200,060), and its signers
+  built again, 13,472,016, 27,991,395, 867,207,013 and 128,200,131), and its signers
   state 18,000,000, 36,500,000, 1,127,500,000 and 167,000,000 (4.1, "The numbers", 1).
   The two tests of the Rust node program that were red until then pass:
   `named_block::a_transaction_is_taken_only_on_the_fork_that_has_the_block_it_was_signed_for`
@@ -10581,7 +10593,7 @@ number, the same in both node programs, which no chain's record changes:
     the ceiling of a listed run = 68,719,476,736 units (2^36)
 
 That is 16 times what one transaction can state under the default pair, and about 79
-times the count of the largest standard check (`verify-bls`, 866,957,006). It is counted
+times the count of the largest standard check (`verify-bls`, 866,957,013). It is counted
 by 4.1's table and by nothing else: no `setup` is drawn for the code or for a code it
 calls, and no page has a price. A run over it refuses the signature, at the same unit on
 every node, with `a producer's check is over the ceiling of a listed run`. THE NUMBER IS A

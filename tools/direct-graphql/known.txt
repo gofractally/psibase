@@ -1,0 +1,94 @@
+# The direct GraphQL use the tree still holds: a line a file, `path count`.
+# Kept by tools/check-direct-graphql.py; what is counted is in tools/direct-graphql/README.md.
+# A file has exactly the count its line says, and a file without a line has none.
+# The list only shrinks: when a place goes, lower its line, and delete a line that reaches none.
+
+# == pages that ask /graphql themselves ==
+# A page source that spells the address `/graphql` (or the string `graphql` alone, which is
+# the address without its slash), or calls a helper that sends a GraphQL request for it.
+# The count of a file is all of them together.
+# packages/local/XAdmin (a page)
+packages/local/XAdmin/ui/src/hooks/use-network-variables.ts 1
+packages/local/XAdmin/ui/src/hooks/use-packages.ts 1
+packages/local/XAdmin/ui/src/hooks/use-server-specs.ts 1
+packages/local/XAdmin/ui/src/lib/admin-graphql.ts 1
+packages/local/XAdmin/ui/src/lib/chain-endpoints.ts 4
+packages/local/XAdmin/ui/src/lib/producer-account.ts 2
+# packages/local/XProxy (a page)
+packages/local/XProxy/ui/src/app.tsx 1
+# packages/shared-ui (a page)
+packages/shared-ui/hooks/use-profile.ts 1
+packages/shared-ui/lib/graphql.ts 1
+packages/shared-ui/lib/pictures.ts 3
+packages/shared-ui/lib/plugins/authorized-graphql-plugin.ts 1
+# packages/user/CommonApi (a page)
+packages/user/CommonApi/common/default-pages/page.js 3
+packages/user/CommonApi/common/packages/common-lib/src/rpc.ts 1
+packages/user/CommonApi/common/resources/useGraphQLQuery.mjs 2
+# packages/user/Home (a page)
+packages/user/Home/ui/src/brand.ts 1
+packages/user/Home/ui/src/main.ts 1
+packages/user/Home/ui/src/roles-hooks.ts 5
+# packages/user/Supervisor (a page)
+packages/user/Supervisor/ui/src/host/files-door.ts 1
+packages/user/Supervisor/ui/src/host/frame.ts 1
+packages/user/Supervisor/ui/src/host/publish-roots-doors.ts 1
+packages/user/Supervisor/ui/src/own-events.ts 1
+packages/user/Supervisor/ui/src/plugin/service-context.ts 2
+packages/user/Supervisor/ui/src/sign-in/device.ts 1
+packages/user/Supervisor/ui/src/sign-in/main.ts 1
+packages/user/Supervisor/ui/src/sign-in/owner-tx.ts 1
+packages/user/Supervisor/ui/src/supervisor.ts 1
+packages/user/Supervisor/ui/src/utils.ts 2
+# packages/user/Vault (a page)
+packages/user/Vault/ui/src/cli-login/chain-record.ts 1
+
+# == plugins that send GraphQL text ==
+# A plugin source that sends GraphQL text itself: a call of the old plugin library's sender,
+# a body made as GraphQL text, or the address, spelled as a page may spell it. A client
+# plugin that reads through its host is not one of these; one that posts to `/graphql`
+# itself is.
+# package-templates/basic-01 (an old plugin)
+package-templates/basic-01/{{project-name | upper_camel_case}}/plugin/src/lib.rs 1
+# packages/system/Accounts (an old plugin)
+packages/system/Accounts/plugin/accounts/src/interfaces/admin.rs 1
+packages/system/Accounts/plugin/query/src/lib.rs 1
+# packages/system/AuthDelegate (an old plugin)
+packages/system/AuthDelegate/plugin/src/lib.rs 2
+# packages/system/AuthDyn (an old plugin)
+packages/system/AuthDyn/plugin/src/lib.rs 1
+# packages/system/AuthSig (an old plugin)
+packages/system/AuthSig/plugin/src/helpers.rs 2
+# packages/system/MultiAuth (an old plugin)
+packages/system/MultiAuth/plugin/src/lib.rs 1
+# packages/system/VirtualServer (an old plugin)
+packages/system/VirtualServer/plugin/src/lib.rs 1
+packages/system/VirtualServer/plugin/src/query.rs 4
+# packages/user/Branding (an old plugin)
+packages/user/Branding/plugin/src/lib.rs 1
+# packages/user/Host (an old plugin)
+packages/user/Host/plugin/http/src/lib.rs 2
+# packages/user/Packages (an old plugin)
+packages/user/Packages/plugin/src/lib.rs 3
+# packages/user/Tokens (an old plugin)
+packages/user/Tokens/plugin/src/plugin.rs 20
+# rust/psibase_plugin (the old plugin library)
+rust/psibase_plugin/src/wasm/host.rs 1
+# packages/user/Bridge (a client plugin)
+packages/user/Bridge/client-plugin/src/lib.rs 1
+# packages/user/Relay (a client plugin)
+packages/user/Relay/client-plugin/src/other.rs 1
+
+# == a host's door for a plugin's read ==
+# NOT a page that went round its client plugin. Here a read that DID go through a client
+# plugin is sent on by the host, and still ends at `/graphql` where the service publishes no
+# PQL schema. These stay until the services behind them publish one.
+# packages/user/Supervisor (a host)
+packages/user/Supervisor/ui/src/host/deps.ts 1
+packages/user/Supervisor/ui/src/host/events.ts 1
+# rust/psicl (a host)
+# (One place of this file is no plugin's read: the development switch `to_break`, set by
+# PSICL_BREAK_QUERY, sends a query the service refuses to `/graphql`. It is part of the
+# program people run, so it is counted; it stays whatever the services publish.)
+rust/psicl/src/driver.rs 2
+rust/psicl/src/node.rs 1

@@ -39,6 +39,7 @@ psio_pql_macros::pql_query! {
     schema = "../schema.bin",
     scalars(
         AccountNumber = u64,
+        Checksum256 = [u8; 32],
         SubjectPublicKeyInfo = Vec<u8>,
         AccountState = u8,
         ChangeKind = u8,
@@ -61,6 +62,7 @@ psio_pql_macros::pql_query! {
     schema = "../schema.bin",
     scalars(
         AccountNumber = u64,
+        Checksum256 = [u8; 32],
         SubjectPublicKeyInfo = Vec<u8>,
         AccountState = u8,
         ChangeKind = u8,

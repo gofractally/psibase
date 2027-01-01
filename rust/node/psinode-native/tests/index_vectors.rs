@@ -329,7 +329,7 @@ fn index_bytes_vectors() {
             } else {
                 text.join(",")
             },
-            hex(&root_of(rows))
+            hex(&root_of(rows)[..])
         ));
     }
     let (service_root, native_root) = ([0x11u8; 32], [0x22u8; 32]);
@@ -345,13 +345,17 @@ fn index_bytes_vectors() {
         ([root_of(&rows[..1]), root_of(&rows[1..2]), some], [1, 1, 5]),
     ] {
         let head_delta = psibase::StateDeltaRef {
-            id: [0x33; 32],
+            id: [0x33; 32].into(),
             size: 0x0102_0304,
         };
         for head_delta in [None, Some(head_delta)] {
-            let checksum =
-                psibase::StateChecksum::with_events(service_root, native_root, roots, counts)
-                    .with_head_delta(head_delta);
+            let checksum = psibase::StateChecksum::with_events(
+                service_root.into(),
+                native_root.into(),
+                roots,
+                counts,
+            )
+            .with_head_delta(head_delta);
             assert!(checksum.is_canonical());
             let packed = psio::to_pssz(&checksum);
             // The fixed part: its size, the two roots, then a place of
@@ -379,15 +383,15 @@ fn index_bytes_vectors() {
                 } else {
                     format!(
                         "{{\"events1\": \"{}\", \"events2\": \"{}\", \"events3\": \"{}\"}}",
-                        full(&roots[0]),
-                        full(&roots[1]),
-                        full(&roots[2])
+                        full(&roots[0][..]),
+                        full(&roots[1][..]),
+                        full(&roots[2][..])
                     )
                 };
                 let delta = match &head_delta {
                     Some(named) => format!(
                         "{{\"id\": \"{}\", \"size\": {}}}",
-                        full(&named.id),
+                        full(&named.id[..]),
                         named.size
                     ),
                     None => "null".to_string(),
@@ -410,14 +414,14 @@ fn index_bytes_vectors() {
                 "state-checksum\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                 hex(&service_root),
                 hex(&native_root),
-                hex(&roots[0]),
-                hex(&roots[1]),
-                hex(&roots[2]),
+                hex(&roots[0][..]),
+                hex(&roots[1][..]),
+                hex(&roots[2][..]),
                 counts[0],
                 counts[1],
                 counts[2],
                 match &head_delta {
-                    Some(named) => format!("{}/{}", hex(&named.id), named.size),
+                    Some(named) => format!("{}/{}", hex(&named.id[..]), named.size),
                     None => "-".to_string(),
                 },
                 hex(&packed)
@@ -431,7 +435,7 @@ fn index_bytes_vectors() {
             events3: empty,
         }),
         headDelta: None,
-        ..psibase::StateChecksum::without_events(service_root, native_root)
+        ..psibase::StateChecksum::without_events(service_root.into(), native_root.into())
     };
     assert!(!twice.is_canonical());
     lines.push(format!(
@@ -469,11 +473,11 @@ fn index_bytes_vectors() {
             let checksum: psibase::StateChecksum = psio::from_pssz(&packed).unwrap();
             assert!(checksum.is_canonical());
             assert_eq!(
-                full(&checksum.serviceRoot),
+                full(&checksum.serviceRoot[..]),
                 case["serviceRoot"].as_str().unwrap()
             );
             assert_eq!(
-                full(&checksum.nativeRoot),
+                full(&checksum.nativeRoot[..]),
                 case["nativeRoot"].as_str().unwrap()
             );
             assert_eq!(
@@ -482,21 +486,24 @@ fn index_bytes_vectors() {
             );
             if let Some(roots) = &checksum.eventsRoots {
                 assert_eq!(
-                    full(&roots.events1),
+                    full(&roots.events1[..]),
                     case["eventsRoots"]["events1"].as_str().unwrap()
                 );
                 assert_eq!(
-                    full(&roots.events2),
+                    full(&roots.events2[..]),
                     case["eventsRoots"]["events2"].as_str().unwrap()
                 );
                 assert_eq!(
-                    full(&roots.events3),
+                    full(&roots.events3[..]),
                     case["eventsRoots"]["events3"].as_str().unwrap()
                 );
             }
             assert_eq!(checksum.headDelta.is_some(), !case["headDelta"].is_null());
             if let Some(named) = &checksum.headDelta {
-                assert_eq!(full(&named.id), case["headDelta"]["id"].as_str().unwrap());
+                assert_eq!(
+                    full(&named.id[..]),
+                    case["headDelta"]["id"].as_str().unwrap()
+                );
                 assert_eq!(named.size, case["headDelta"]["size"].as_u64().unwrap());
             }
             assert_eq!(packed.len() as u64, case["size"].as_u64().unwrap());
@@ -741,7 +748,7 @@ impl Bench {
         // (also bytes that are no module: what is refused is running them).
         let stored = has_record.then(|| CodeByHashRow::of_module(&bytes, vm_type, 1));
         let hash = match (&stored, code) {
-            (_, Code::NoCode) => [0u8; 32],
+            (_, Code::NoCode) => [0u8; 32].into(),
             (Some(row), _) => row.codeHash,
             (None, _) => psibase::sha256(&bytes),
         };

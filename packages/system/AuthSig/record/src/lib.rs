@@ -71,6 +71,7 @@ psio_pql_macros::pql_query! {
     schema = "../schema.bin",
     scalars(
         AccountNumber = u64,
+        Checksum256 = [u8; 32],
         SubjectPublicKeyInfo = Vec<u8>,
         AccountState = u8,
         ChangeKind = u8,
@@ -390,11 +391,10 @@ pub fn not_signed_in_as(account: impl Display) -> String {
 /// A CHECKER IS EVER TAKEN: the parameter's type is those 32 bytes, and
 /// nothing is filled up or cut.
 ///
-/// The type the reader gives `checker` is not written in this crate:
-/// `pql_query!` takes it from the schema file the service publishes
-/// (`../schema.bin`), when this crate is built. That file gives 32 bytes.
-/// Under a schema file whose `checker` is of another width this crate
-/// does not build.
+/// The schema file the service publishes (`../schema.bin`) names the type
+/// of `checker`: the scalar `Checksum256`, which the questions here read
+/// as 32 bytes (`scalars`). Under a schema file that names another type
+/// for `checker` this crate does not build.
 fn key(place: &'static str, checker: [u8; 32], key: Vec<u8>, seq: u64) -> Result<Key, NotRecord> {
     if checker == [0; 32] {
         return Err(NotRecord::NoCode { key: place });
@@ -581,6 +581,7 @@ psio_pql_macros::pql_query! {
     schema = "../schema.bin",
     scalars(
         AccountNumber = u64,
+        Checksum256 = [u8; 32],
         SubjectPublicKeyInfo = Vec<u8>,
         AccountState = u8,
         ChangeKind = u8,

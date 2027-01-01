@@ -52,7 +52,7 @@ pub fn header(
 /// header that names another is refused by every node, so none is made.
 pub fn proof_input(head: &SigningHead, packed: &[u8]) -> Option<[u8; 32]> {
     head.bytes_to_sign(packed)
-        .map(|bytes| psibase::sha256(&bytes))
+        .map(|bytes| psibase::sha256(&bytes).into())
 }
 
 /// SEQUENCED where the first action is sent by the account this browser is

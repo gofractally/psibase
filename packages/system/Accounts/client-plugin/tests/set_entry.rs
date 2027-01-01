@@ -219,7 +219,7 @@ fn the_action_is_setcodes_set_entry_of_the_account_the_pages_kind_and_the_hash()
             method!("setEntry"),
             "alice".to_string(),
             psibase::SITE_KIND,
-            OTHER_FOLDER
+            OTHER_FOLDER.into()
         )
     );
 }

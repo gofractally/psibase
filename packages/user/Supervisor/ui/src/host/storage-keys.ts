@@ -436,14 +436,23 @@ const browserKept = (): HostKept => {
 
 // LOGGING ONE APP OUT REMOVES NOTHING HERE. It does not clear what the app's plugin keeps on this device (the
 // user's kept choices survive signing back in). Some of what is kept are GRANTS another app relies on (tokens's
-// standing permissions, profiles' Permission table). That is safe only because a grant is honoured only while the
-// user is signed in to the app that keeps it. FOR A TRANSACTION that is enforced where it is signed: the check
-// (consent.ts, STANDING and JOINED) requires the key store to have the granting app entered as the same user, and
-// that is tested (the grant itself is the plugin's row and the plugin's decision). For a READ under a kept grant
-// (profiles' Permission) it is NOT yet enforced by the host: a plugin no page opened is not loaded in the browser
-// host, so nothing can exercise one today; it MUST be enforced (a check of the granting app's session before any
-// cross-app delivery, with a test) in the same change that builds loading such a plugin. If that check is ever not
-// possible, the one-app logout must remove that app's rows, of every user and network, instead.
+// standing permissions and its read grant, profiles' Permission table). A grant is a row of the plugin that keeps
+// it, filed under the chain's id and the account's name, and a host opens the rows of the ONE account its plugins
+// are told (deps.ts `makeDeps`; which host a page is on follows who its own app is entered as, frame.ts `enter`):
+// IT IS NEVER ANOTHER ACCOUNT'S ROWS. FOR A TRANSACTION a grant is honoured only while the user is signed in to the
+// app that keeps it: the check where it is signed (consent.ts, STANDING and JOINED) requires the key store to have
+// the granting app entered as the same user, and that is tested (the grant itself is the plugin's row and the
+// plugin's decision). FOR A READ IT IS NOT SO. The host starts the plugin of an app that another plugin addresses
+// (host.ts `load_plugin`) and reads no session for it, and the broker routes the call inside itself. So a read
+// under a kept grant is answered while the ASKING app's page is entered as the account, whether or not the
+// granting app still is, from what the granting app's plugin keeps on this device and from the node, which the
+// host asks with ONE token for every app (deps.ts `authorized`): the token a frame of the account stated, which is
+// the account's from the key store while that frame's page's app is entered as it (frame.ts `tokenOf`; a token the
+// node no longer takes is asked of the frames again, remote.ts `serveHost`). An app's own "Log out" therefore
+// stops what is SIGNED under its grants and not what is READ under them; the person's sign-out at the dock ends
+// the account's session at every app (sign-out.ts) and so ends both, and so does taking the grant back in the
+// granting app. NOT BUILT (gofractally/psibase#3707 lists the ways): a check of the granting app's session before
+// such a read; a one-app logout that removes that app's rows.
 
 /**
  * THE HOST'S SESSION PART: its records of its own running and of who was here go. Called from "SIGN OUT OF THIS

@@ -63,8 +63,9 @@ vault's own page placed with it:
 - under Supervisor's sign-in page, what a passkey just unlocked, carried the
   same way from `/passkey.html` (`passkey/held.ts carried`).
 
-A grant is dropped, never by age: when the account's **epoch** has moved past
-it (signed out of the browser, the vault locked by its holder, keys destroyed:
+A grant is dropped, never by age: when the account's **epoch** is not the one
+it was made at (signed out of the browser, the vault locked by its holder,
+keys destroyed, or the epoch begun anew after its cookie went:
 `enter/epoch.ts`); when a newer one for the same account takes its place; and
 a grant whose signing key is not the one the chain names is simply not the key
 that is asked for, which leads the visitor round by the entering page again.
