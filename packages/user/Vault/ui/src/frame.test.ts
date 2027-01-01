@@ -314,11 +314,13 @@ describe("THE PERSON SIGNED OUT OF THE DOCK as an account (`ks/left` for the doc
         expect(holds()).toEqual(HOLDS);
     };
 
+    // (Bob's epoch is 3 in these: an odd number, as a raise leaves it. The raise after it leaves the next odd one, 5:
+    // enter/epoch.ts `raiseEpoch`.)
     it("the dock at the top: the worker is told with the raised number, so what it drops is judged by it too", async () => {
         jar.rewrite("__Host-VE-bob", "3");
         await load({ top: false, ancestors: [SUPERVISOR, HOME] });
         hand("1", "host", { op: "ks/left", app: "home", account: "bob" });
-        expect(forwarded().map((t) => ({ epochs: t.message.epochs, cookies: t.cookies }))).toEqual([{ epochs: { bob: 4 }, cookies: "__Host-VE-bob=4" }]);
+        expect(forwarded().map((t) => ({ epochs: t.message.epochs, cookies: t.cookies }))).toEqual([{ epochs: { bob: 5 }, cookies: "__Host-VE-bob=5" }]);
     });
 
     it("AND EVERYTHING A PASSKEY UNLOCKED BEFORE STOPS BEING HELD (gofractally/psibase#3451): every hold secret is out of the host's cookies BEFORE the worker is told", async () => {
@@ -326,7 +328,7 @@ describe("THE PERSON SIGNED OUT OF THE DOCK as an account (`ks/left` for the doc
         twoHolds();
         await load({ top: false, ancestors: [SUPERVISOR, HOME] });
         hand("1", "host", { op: "ks/left", app: "home", account: "bob" });
-        expect(forwarded().map((t) => t.cookies)).toEqual(["__Host-VE-bob=4"]);
+        expect(forwarded().map((t) => t.cookies)).toEqual(["__Host-VE-bob=5"]);
     });
 
     it("A BROWSER THAT REFUSES A COOKIE'S WRITE WITH AN ERROR: the worker is told of the sign-out all the same, with the number as it stands, and its answer is posted to the supervisor", async () => {
@@ -784,7 +786,7 @@ describe("NO REQUEST IS LEFT WITHOUT AN ANSWER where the worker fails or the pas
             signsOut = () => new Promise<void>((done) => (ends = done));
             hand("1", "host", LEFT);
             await vi.waitFor(() => expect(signedOut).toEqual(["bob"]));
-            expect({ epoch: jar.value("__Host-VE-bob"), replies: repliesTo("1"), handed: forwarded().map((t) => t.message.id) }).toEqual({ epoch: "4", replies: [], handed: [] });
+            expect({ epoch: jar.value("__Host-VE-bob"), replies: repliesTo("1"), handed: forwarded().map((t) => t.message.id) }).toEqual({ epoch: "5", replies: [], handed: [] });
             ends();
             await vi.waitFor(() => expect(repliesTo("1")).toEqual([failed("1", WORKER_FAILED)]));
             expect(warned.mock.calls).toEqual([]);
@@ -816,7 +818,7 @@ describe("NO REQUEST IS LEFT WITHOUT AN ANSWER where the worker fails or the pas
             });
             workerFails(FAILURE);
             hand("1", "host", LEFT);
-            expect({ epoch: jar.value("__Host-VE-bob"), replies: repliesTo("1"), signedOut, handed: forwarded().map((t) => t.message.id) }).toEqual({ epoch: "4", replies: [failed("1", WORKER_FAILED)], signedOut: [], handed: [] });
+            expect({ epoch: jar.value("__Host-VE-bob"), replies: repliesTo("1"), signedOut, handed: forwarded().map((t) => t.message.id) }).toEqual({ epoch: "5", replies: [failed("1", WORKER_FAILED)], signedOut: [], handed: [] });
             loads();
             await vi.waitFor(() => expect(signedOut).toEqual(["bob"]));
             expect(repliesTo("1")).toEqual([failed("1", WORKER_FAILED)]);

@@ -358,4 +358,19 @@ describe("the cookie jar: it reads what a script writes as a browser reads it, a
         expect(() => (document.cookie = `__Host-VE-alice=; ${WRITE}; Max-Age=0`)).toThrow(JAR_THREW);
         expect(document.cookie).toBe("__Host-VE-alice=2");
     });
+
+    it("A TEST IS TOLD AS A DOCUMENT IS ABOUT TO READ ITS COOKIES, and what another document writes then is what that read finds; a write tells it nothing, nor does a document the jar is not shown to, nor the test's own looks", () => {
+        const jar = fakeJar();
+        const [document, other, blind] = [jar.document(), jar.document(), jar.document(true)];
+        document.cookie = `__Host-VE-alice=2; ${WRITE}; Max-Age=34560000`;
+        let told = 0;
+        jar.reads = () => {
+            ++told;
+            jar.reads = undefined;
+            other.cookie = `__Host-VE-alice=3; ${WRITE}; Max-Age=34560000`;
+        };
+        document.cookie = `__Host-VE-bob=4; ${WRITE}; Max-Age=34560000`;
+        expect([blind.cookie, jar.value("__Host-VE-alice"), jar.names().length, told]).toEqual(["", "2", 2, 0]);
+        expect([document.cookie, told]).toEqual(["__Host-VE-alice=3; __Host-VE-bob=4", 1]);
+    });
 });

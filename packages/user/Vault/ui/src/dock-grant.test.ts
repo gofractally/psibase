@@ -10,7 +10,7 @@ import { bytesToHex, randomBytes, utf8ToBytes } from "@noble/hashes/utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { accountName } from "../../../../shared-ui/lib/account-codec.ts";
-import { fakeIndexedDBOver, fakeJar } from "./browser.testkit";
+import { CLOCK_MS, FIRST_EPOCH, RAISED_FIRST, fakeIndexedDBOver, fakeJar } from "./browser.testkit";
 import { accountNumber, serviceSecret, settingsKey } from "./derive";
 import { decodeGrant } from "./enter/grant";
 import { type PrivateKey, publicPem } from "./keystore-codec";
@@ -160,7 +160,11 @@ describe("who is given P: the grant the vault's own page makes (enter/make-grant
 });
 
 describe("the vault's own record that an app was given an account (enter/make-grant.ts; gofractally/psibase#3208)", () => {
-    /** The vault's own storage with bob's vault open and a signing key kept, the cookies of its host, and the making of a grant for a frame's request. */
+    /**
+     * The vault's own storage with bob's vault open and a signing key kept, the cookies of its host, and the making of a
+     * grant for a frame's request. BOB HAD NO EPOCH: the keep begins it at the clock, which these set (`CLOCK_MS`), so
+     * it is `FIRST_EPOCH`; the sign-out after it leaves `RAISED_FIRST`.
+     */
     const own = async () => {
         const place = browser();
         place.use();
@@ -168,6 +172,7 @@ describe("the vault's own record that an app was given an account (enter/make-gr
         // (The host's cookies: the jar the vault's tests share, browser.testkit.ts.)
         const jar = fakeJar();
         vi.stubGlobal("document", jar.document());
+        vi.spyOn(Date, "now").mockReturnValue(CLOCK_MS);
         /** The account's signing key kept at its present epoch, as its passkey keeps it (passkey/ops.ts `keepActiveKey`); `at`: at that epoch instead, or with none. */
         const keep = async (at?: number | "none") =>
             (await import("./keystore")).keepAccountKey("bob", signing(), at === "none" ? undefined : (at ?? (await import("./enter/epoch")).presentEpoch("bob")));
@@ -186,11 +191,11 @@ describe("the vault's own record that an app was given an account (enter/make-gr
         return { place, jar, give, keep, record };
     };
     const signOut = async () => (await import("./enter/epoch")).raiseEpoch("bob");
-    it("says the EPOCH THE GRANT WAS MADE AT, for that app and no other: the account's first is 1", async () => {
+    it("says the EPOCH THE GRANT WAS MADE AT, for that app and no other: the account's first is the clock's number", async () => {
         const { give, record } = await own();
         expect(record("tokens")).toBeUndefined();
         await give("tokens");
-        expect(record("tokens")?.epoch).toBe(1);
+        expect(record("tokens")?.epoch).toBe(FIRST_EPOCH);
         expect(record("notes")).toBeUndefined();
     });
     it("after the account was signed out of this browser (its epoch raised) the record still says the epoch that no longer stands, until a grant is made again, with the key its passkey has put here since: then the new one, under the same partition secret", async () => {
@@ -198,14 +203,14 @@ describe("the vault's own record that an app was given an account (enter/make-gr
         await give("tokens");
         const secret = hex(record("tokens")!.secret);
         await signOut();
-        expect(jar.value("__Host-VE-bob")).toBe("2");
-        expect(record("tokens")?.epoch).toBe(1);
+        expect(jar.value("__Host-VE-bob")).toBe(String(RAISED_FIRST));
+        expect(record("tokens")?.epoch).toBe(FIRST_EPOCH);
         await keep();
         await give("notes");
-        expect(record("tokens")?.epoch).toBe(1);
-        expect(record("notes")?.epoch).toBe(2);
+        expect(record("tokens")?.epoch).toBe(FIRST_EPOCH);
+        expect(record("notes")?.epoch).toBe(RAISED_FIRST);
         await give("tokens");
-        expect(record("tokens")?.epoch).toBe(2);
+        expect(record("tokens")?.epoch).toBe(RAISED_FIRST);
         expect(hex(record("tokens")!.secret)).toBe(secret);
     });
     it("a grant that COULD NOT BE MADE is not recorded as given: a first one leaves a record with no epoch, a later one leaves the epoch of the grant that was made", async () => {
@@ -214,11 +219,11 @@ describe("the vault's own record that an app was given an account (enter/make-gr
         expect(record("tokens")).toBeDefined();
         expect(record("tokens")).not.toHaveProperty("epoch");
         await give("tokens");
-        expect(record("tokens")?.epoch).toBe(1);
+        expect(record("tokens")?.epoch).toBe(FIRST_EPOCH);
         await signOut();
         await keep();
         await expect(give("tokens", true)).rejects.toThrow();
-        expect(record("tokens")?.epoch).toBe(1);
+        expect(record("tokens")?.epoch).toBe(FIRST_EPOCH);
     });
 
     // A PAGE DECIDES THAT A GRANT MAY BE MADE, MAY SHOW A QUESTION FOR MINUTES, AND MAKES IT AFTER THE ANSWER. What
@@ -229,7 +234,7 @@ describe("the vault's own record that an app was given an account (enter/make-gr
         await signOut();
         await expect(give("tokens")).rejects.toThrow("no signing key for bob that stands");
         await expect(give("notes")).rejects.toThrow("no signing key for bob that stands");
-        expect(record("tokens")?.epoch).toBe(1);
+        expect(record("tokens")?.epoch).toBe(FIRST_EPOCH);
         expect(record("notes")).toBeUndefined();
     });
     it("nor with a key that was kept with NO epoch, nor where the account's epoch CANNOT BE READ now: and the epoch is not made anew for the asking", async () => {
@@ -253,18 +258,66 @@ describe("the vault's own record that an app was given an account (enter/make-gr
         };
         const grant = await (await give("tokens")).opened();
         expect(landed).toBeGreaterThan(0);
-        expect(jar.value("__Host-VE-bob")).toBe("2");
-        expect(grant.epoch).toBe(1);
-        expect(record("tokens")?.epoch).toBe(1);
+        expect(jar.value("__Host-VE-bob")).toBe(String(RAISED_FIRST));
+        expect(grant.epoch).toBe(FIRST_EPOCH);
+        expect(record("tokens")?.epoch).toBe(FIRST_EPOCH);
         // (Under the app's pages, with the account's epoch as it reads there now: enter/kept.ts.)
         browser().use();
         await load(false);
         const kept = await import("./enter/kept");
         await kept.keepGrant(grant);
-        expect(await kept.grantOf(hex(CHAIN), "bob", { bob: 2 })).toBeUndefined();
+        expect(await kept.grantOf(hex(CHAIN), "bob", { bob: RAISED_FIRST })).toBeUndefined();
         // (One made at the epoch that stands is kept and answered from.)
-        await kept.keepGrant({ ...grant, epoch: 2 });
-        expect((await kept.grantOf(hex(CHAIN), "bob", { bob: 2 }))?.app).toBe("tokens");
+        await kept.keepGrant({ ...grant, epoch: RAISED_FIRST });
+        expect((await kept.grantOf(hex(CHAIN), "bob", { bob: RAISED_FIRST }))?.app).toBe("tokens");
+    });
+
+    it("BOB'S EPOCH IS BEGUN ANEW, ITS COOKIE BEING GONE (enter/epoch.ts; gofractally/psibase#3454), whatever epoch his key and the record of an app were kept at: the epoch begun is the clock's and above it, by an asking of his present epoch and by a raise. The record then says an epoch that is not his present one, so the sign-in page's note does not decide there (enter/again.ts `noteDecides`), and no grant is made with the key from before. Before the cookie went the note decided", async () => {
+        const COOKIE = "__Host-VE-bob";
+        const { noteDecides } = await import("./enter/again");
+        const { epochs, presentEpoch, raiseEpoch } = await import("./enter/epoch");
+        /** The epoch bob has as his key is kept and the app is given him, each with how it came to be: a small number, written by hand; or one begun at the clock an hour before and raised three times. */
+        const BEFORE: [name: string, epoch: number, come: (jar: ReturnType<typeof fakeJar>) => void][] = [
+            ...[1, 2, 7].map((small): [string, number, (jar: ReturnType<typeof fakeJar>) => void] => [`${small}, a small number`, small, (jar) => jar.rewrite(COOKIE, String(small))]),
+            [
+                "one begun at the clock an hour before and raised three times",
+                FIRST_EPOCH - 3595,
+                (jar) => {
+                    jar.remove(COOKIE);
+                    vi.spyOn(Date, "now").mockReturnValue(CLOCK_MS - 3_600_000);
+                    presentEpoch("bob");
+                    for (let raise = 0; raise < 3; ++raise) raiseEpoch("bob");
+                },
+            ],
+        ];
+        const ANEW = [
+            ["asked", () => void presentEpoch("bob"), FIRST_EPOCH],
+            ["raised", () => void raiseEpoch("bob"), RAISED_FIRST],
+        ] as const;
+        const said: unknown[] = [];
+        for (const [name, , come] of BEFORE)
+            for (const [anew, begin] of ANEW) {
+                const { jar, give, keep, record } = await own();
+                come(jar);
+                await keep();
+                await give("tokens");
+                /** Whether the note decides, all else being so: the page's own copy was whole, and the address carries a mark. */
+                const decides = () => noteDecides({ withoutPasskey: true, given: record("tokens"), epoch: epochs().bob, mark: "A".repeat(22) });
+                const before = { given: record("tokens")?.epoch, decides: decides() };
+                jar.remove(COOKIE);
+                vi.spyOn(Date, "now").mockReturnValue(CLOCK_MS);
+                begin();
+                const made = await give("notes").then(
+                    () => "made",
+                    (e: unknown) => (e instanceof Error ? e.message : String(e)),
+                );
+                said.push({ name, anew, before, epochNow: jar.value(COOKIE), decides: decides(), made });
+            }
+        expect(said).toEqual(
+            BEFORE.flatMap(([name, then]) =>
+                ANEW.map(([anew, , begun]) => ({ name, anew, before: { given: then, decides: true }, epochNow: String(begun), decides: false, made: "This browser's vault has no signing key for bob that stands." })),
+            ),
+        );
     });
 });
 

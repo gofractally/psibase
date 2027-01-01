@@ -3,8 +3,9 @@
 //
 // An opening is written with a stamp or not at all (store.ts `remember`). So a test that only needs a vault made or
 // open hands what an unlock hands: the vault's count of locks, and a stamp. THE COUNT is the vault's as it reads where
-// the door is entered, unless the test read it itself (`begun`). THE STAMP is 1 unless the test says another: what a
-// first reader makes an account's epoch (enter/epoch.ts `presentEpoch`).
+// the door is entered, unless the test read it itself (`begun`). THE STAMP is 1 unless the test says another: a number
+// of the test's own. A test whose opening is to stand by the account's epoch as the browser keeps it says that epoch
+// (`stamp`), which is begun at the clock where the account has none (enter/epoch.ts `presentEpoch`).
 //
 // The modules are the test's own: most tests load them anew for each browser they stand up.
 import type * as Session from "./session";

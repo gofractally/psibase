@@ -14,7 +14,7 @@
 import { bytesToHex, randomBytes } from "@noble/hashes/utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { type Jar, fakeIndexedDBOver, fakeJar } from "../browser.testkit";
+import { CLOCK_MS, FIRST_EPOCH, type Jar, RAISED_FIRST, fakeIndexedDBOver, fakeJar } from "../browser.testkit";
 import { accountNumber } from "../derive";
 import { type PrivateKey, idOfPrivate, signedBy } from "../keystore-codec";
 import { openVault } from "../vault.testkit";
@@ -82,6 +82,9 @@ beforeEach(() => {
     asked = [];
     jar = fakeJar();
     vi.stubGlobal("document", jar.document());
+    // (The device's clock: an epoch that is begun where the account has none is `FIRST_EPOCH` by it, and a sign-out
+    // of the account after that leaves `RAISED_FIRST`.)
+    vi.spyOn(Date, "now").mockReturnValue(CLOCK_MS);
     vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
         if (url === "/common/chainid") return new Response(JSON.stringify(bytesToHex(now.chain)));
         const method = init?.method ?? "GET";
@@ -178,7 +181,7 @@ describe("the frame's request for an account's signing key (`pk/key-begin`)", ()
         expect(request).toMatch(frame.transport.REQUEST);
         expect(frame.transport.decodeRequest(request)?.shared).toBe(false);
         expect(frame.rows.has("signer-key")).toBe(true);
-        expect(kept(frame)).toEqual([{ account: "alice", key: idOfPrivate(old), epoch: 1 }]);
+        expect(kept(frame)).toEqual([{ account: "alice", key: idOfPrivate(old), epoch: FIRST_EPOCH }]);
         // (Nothing of it is asked of the node.)
         expect(asked).toEqual([]);
     });
@@ -202,7 +205,7 @@ describe("the frame's request for an account's signing key (`pk/key-begin`)", ()
         const request = await begin(frame, "alice", true);
         expect(request, "the frame gave no request").toBeDefined();
         expect(await finish(frame, "alice", await seal(own, request, "alice"))).toBe(true);
-        expect(kept(frame)).toEqual([{ account: "alice", key: idOfPrivate(present), epoch: 1 }]);
+        expect(kept(frame)).toEqual([{ account: "alice", key: idOfPrivate(present), epoch: FIRST_EPOCH }]);
         const digest = randomBytes(32);
         const signature = await at(frame).keystore.signAsAccount("alice", digest);
         expect(signature && signedBy(present, digest, signature)).toBe(true);
@@ -246,7 +249,7 @@ describe("the vault's own page seals the account's active key to that request (`
         asked.length = 0;
         expect(await finish(frame, "4you", sealed)).toBe(true);
         expect(asked).toEqual(["POST /common/transit/signer/take"]);
-        expect(kept(frame)).toEqual([{ account: "4you", key: idOfPrivate(key), epoch: 1 }]);
+        expect(kept(frame)).toEqual([{ account: "4you", key: idOfPrivate(key), epoch: FIRST_EPOCH }]);
         expect(kept(frame)).toEqual(kept(own));
         const digest = randomBytes(32);
         const signature = await at(frame).keystore.signAsAccount("4you", digest);
@@ -266,7 +269,7 @@ describe("the vault's own page seals the account's active key to that request (`
         const { openWith, decodeCarriedKey, CARRIED_KEY } = frame.transport;
         const plain = await openWith(pending.privateKey, { publicHalf: pending.publicHalf, nonce: pending.nonce, shared: false }, CARRIED_KEY, "alice", { message: sealed, key: transit.get("signer")! });
         expect(plain.length).toBe(1 + 32 + 1 + "alice".length + 4 + 1 + 32);
-        expect(decodeCarriedKey(plain)).toEqual({ chainId: CHAIN, account: "alice", epoch: 1, curve: "k1", secret: key.secret });
+        expect(decodeCarriedKey(plain)).toEqual({ chainId: CHAIN, account: "alice", epoch: FIRST_EPOCH, curve: "k1", secret: key.secret });
     });
 
     it("NOTHING IS SEALED where the vault's own page keeps no key for the account, where the account's vault was locked by its holder, and for a request that says its frame shares the vault's storage; the node is left nothing", async () => {
@@ -324,10 +327,10 @@ describe("A SIGN-OUT THAT LANDS WHILE THE VAULT'S OWN PAGE WAITS ON ITS QUESTION
         const sealed = (await seal(own, request, "alice"))!;
         own.reads = undefined;
         expect(landed).toBeGreaterThan(0);
-        expect(jar.value("__Host-VE-alice")).toBe("2");
+        expect(jar.value("__Host-VE-alice")).toBe(String(RAISED_FIRST));
         const { openWith, decodeCarriedKey, CARRIED_KEY } = frame.transport;
         const plain = await openWith(pending.privateKey, { publicHalf: pending.publicHalf, nonce: pending.nonce, shared: false }, CARRIED_KEY, "alice", { message: sealed, key: transit.get("signer")! });
-        expect(decodeCarriedKey(plain).epoch).toBe(1);
+        expect(decodeCarriedKey(plain).epoch).toBe(FIRST_EPOCH);
         expect(frame.rows.has("signer-key")).toBe(true);
         expect(await finish(frame, "alice", sealed)).toBe(false);
         expect(kept(frame)).toEqual([]);
@@ -359,7 +362,7 @@ describe("A SIGN-OUT THAT LANDS WHILE THE VAULT'S OWN PAGE WAITS ON ITS QUESTION
         await signOut(frame, "alice");
         expect(frame.rows.has("signer-key")).toBe(true);
         expect(await finish(frame, "bob", await seal(own, request, "bob"))).toBe(true);
-        expect(kept(frame)).toEqual([{ account: "bob", key: idOfPrivate(key), epoch: 1 }]);
+        expect(kept(frame)).toEqual([{ account: "bob", key: idOfPrivate(key), epoch: FIRST_EPOCH }]);
     });
 });
 
@@ -390,7 +393,7 @@ describe("THE ACCOUNT WAS SIGNED OUT OF THIS BROWSER SINCE THE FRAME KEPT ITS KE
         expect(request).toMatch(frame.transport.REQUEST);
         const key = await signedIn(own, "alice", 0x2a);
         await finish(frame, "alice", await seal(own, request, "alice"));
-        expect(kept(frame)).toEqual([{ account: "alice", key: idOfPrivate(key), epoch: 2 }]);
+        expect(kept(frame)).toEqual([{ account: "alice", key: idOfPrivate(key), epoch: RAISED_FIRST }]);
     });
 });
 
@@ -405,7 +408,7 @@ describe("THE BROWSER DOES NOT KEEP THE RAISED EPOCH (its cookie is refused): th
         const frame = await open(false);
         frame.epoch.presentEpoch("alice");
         expect(frame.epoch.raiseEpoch("alice")).toBe(true);
-        expect(frame.epoch.epochs()).toEqual({ alice: 2 });
+        expect(frame.epoch.epochs()).toEqual({ alice: RAISED_FIRST });
         jar.refuses = "writes";
         expect(frame.epoch.raiseEpoch("alice")).toBe(false);
         jar.refuses = "nothing";
@@ -429,7 +432,7 @@ describe("THE BROWSER DOES NOT KEEP THE RAISED EPOCH (its cookie is refused): th
         const frame = await open(false);
         frame.epoch.presentEpoch("alice");
         await expect(signOut(frame, "alice")).resolves.toEqual({});
-        expect(jar.value("__Host-VE-alice")).toBe("2");
+        expect(jar.value("__Host-VE-alice")).toBe(String(RAISED_FIRST));
     });
 });
 
@@ -514,7 +517,7 @@ describe("what the frame does not keep (`pk/key-finish` answers that it kept not
         const frame = await open(false);
         const request = frame.transport.decodeRequest(await begin(frame, "alice"))!;
         const { sealFor, encodeCarriedKey, CARRIED_KEY } = own.transport;
-        const made = await sealFor(request, CARRIED_KEY, "alice", encodeCarriedKey({ chainId: CHAIN, account: "bob", epoch: 1, curve: "k1", secret: randomBytes(32) }));
+        const made = await sealFor(request, CARRIED_KEY, "alice", encodeCarriedKey({ chainId: CHAIN, account: "bob", epoch: FIRST_EPOCH, curve: "k1", secret: randomBytes(32) }));
         transit.set("signer", made.key);
         at(frame).epoch.presentEpoch("alice");
         expect(await finish(frame, "alice", made.message)).toBe(false);
@@ -544,6 +547,57 @@ describe("what the frame does not keep (`pk/key-finish` answers that it kept not
         expect(kept(unread.frame)).toEqual([]);
     });
 
+    it("THE ACCOUNT'S EPOCH WAS BEGUN ANEW SINCE THE KEY WAS SEALED, ITS COOKIE HAVING GONE (../enter/epoch.ts; gofractally/psibase#3454), whatever epoch the key was kept and sealed at: the epoch begun is the clock's and above it, by an asking of the present epoch and by a raise, and the frame keeps nothing of what was sealed. With the cookie as it was, the frame keeps the key at the epoch it was sealed at", async () => {
+        const COOKIE = "__Host-VE-alice";
+        const clock = (ms: number) => vi.spyOn(Date, "now").mockReturnValue(ms);
+        /** The epoch alice has as her key is kept and sealed, each with how it came to be (`by`: a document of the host): a small number, written by hand; or one begun at the clock a minute before and raised three times. */
+        const BEFORE: [name: string, epoch: number, come: (by: Place) => void][] = [
+            ...[1, 2, 7].map((small): [string, number, () => void] => [`${small}, a small number`, small, () => jar.rewrite(COOKIE, String(small))]),
+            [
+                "one begun at the clock a minute before and raised three times",
+                FIRST_EPOCH - 55,
+                (by) => {
+                    clock(CLOCK_MS - 60_000);
+                    by.epoch.presentEpoch("alice");
+                    for (let raise = 0; raise < 3; ++raise) by.epoch.raiseEpoch("alice");
+                },
+            ],
+        ];
+        /** What becomes of her cookie between the sealing and the frame's keeping, each with the epoch that is begun then (none: hers is as it was). */
+        const SINCE = [
+            ["nothing: the cookie is as it was", undefined, undefined],
+            ["it went, and her present epoch was asked", (by: Place) => void by.epoch.presentEpoch("alice"), FIRST_EPOCH],
+            ["it went, and she was signed out", (by: Place) => void by.epoch.raiseEpoch("alice"), RAISED_FIRST],
+        ] as const;
+        const said: unknown[] = [];
+        for (const [name, , come] of BEFORE)
+            for (const [since, anew] of SINCE) {
+                jar = fakeJar();
+                vi.stubGlobal("document", jar.document());
+                clock(CLOCK_MS);
+                come(await open(false));
+                const { frame, key, sealed } = await sealedFor("alice");
+                if (anew) {
+                    jar.remove(COOKIE);
+                    clock(CLOCK_MS);
+                    anew(await open(false));
+                }
+                const answered = await finish(frame, "alice", sealed);
+                said.push({ name, since, epochNow: jar.value(COOKIE), answered, keeps: kept(frame).map((row) => ({ account: row.account, epoch: row.epoch, sealedKey: row.key === idOfPrivate(key) })) });
+            }
+        expect(said).toEqual(
+            BEFORE.flatMap(([name, then]) =>
+                SINCE.map(([since, anew, begun]) => ({
+                    name,
+                    since,
+                    epochNow: String(begun ?? then),
+                    answered: !anew,
+                    keeps: anew ? [] : [{ account: "alice", epoch: then, sealedKey: true }],
+                })),
+            ),
+        );
+    });
+
     it("THE ACCOUNT WAS SIGNED OUT BETWEEN THE FRAME'S LOOK AT ITS EPOCH AND ITS WRITE OF THE KEY (told to a frame of the vault's under another site's page, as the key's row is about to be read for the write): THE EPOCH IS ASKED AGAIN RIGHT AFTER THE WRITE, the key just written is taken away again, and the frame answers that it kept nothing", async () => {
         const { frame, sealed } = await sealedFor("alice");
         const elsewhere = await open(false);
@@ -553,7 +607,7 @@ describe("what the frame does not keep (`pk/key-finish` answers that it kept not
         };
         const said = await finish(frame, "alice", sealed);
         frame.reads = undefined;
-        expect({ landed: landed > 0, epochNow: jar.value("__Host-VE-alice"), said, kept: kept(frame) }).toEqual({ landed: true, epochNow: "2", said: false, kept: [] });
+        expect({ landed: landed > 0, epochNow: jar.value("__Host-VE-alice"), said, kept: kept(frame) }).toEqual({ landed: true, epochNow: String(RAISED_FIRST), said: false, kept: [] });
     });
 
     it("ONCE: the same sealed text a second time, and a second key sealed to the request that was answered", async () => {
@@ -588,7 +642,7 @@ describe("what the frame does not keep (`pk/key-finish` answers that it kept not
         const frame = await open(false);
         const request = frame.transport.decodeRequest(await begin(frame, "alice"))!;
         const { sealFor, encodeCarriedKey } = own.transport;
-        const made = await sealFor(request, "grant", "alice", encodeCarriedKey({ chainId: CHAIN, account: "alice", epoch: 1, curve: "k1", secret: randomBytes(32) }));
+        const made = await sealFor(request, "grant", "alice", encodeCarriedKey({ chainId: CHAIN, account: "alice", epoch: FIRST_EPOCH, curve: "k1", secret: randomBytes(32) }));
         transit.set("signer", made.key);
         at(frame).epoch.presentEpoch("alice");
         expect(await finish(frame, "alice", made.message)).toBe(false);

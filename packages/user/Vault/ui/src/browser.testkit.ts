@@ -242,6 +242,21 @@ export const fakeIndexedDBOver = (rows: Map<string, unknown>, reads?: (id: strin
  */
 /** What a browser that refuses a cookie's write with an error says (the jar's `"throws"`). */
 export const JAR_THREW = "SecurityError: the browser refused the cookie's write";
+/**
+ * THE DEVICE'S CLOCK FOR A TEST THAT HOLDS AN ACCOUNT'S EPOCH BY ITS NUMBER (`Date.now()`; it is not the jar's clock):
+ * ten seconds into the first day of 2027, UTC. An epoch is begun at the clock where the account has none
+ * (enter/epoch.ts), so a test that says which number that is sets the clock first:
+ * `vi.spyOn(Date, "now").mockReturnValue(CLOCK_MS)`.
+ */
+export const CLOCK_MS = Date.UTC(2027, 0, 1, 0, 0, 10);
+/**
+ * WHAT AN ACCOUNT'S EPOCH IS BEGUN AT BY THAT CLOCK: its seconds since the first day of 2026, UTC (365 days and ten
+ * seconds), an even number. WRITTEN OUT, not worked out from the vault's own figure for that day, so that a change
+ * of that figure is seen. A raise where the account has none leaves one more (`RAISED_FIRST`), and a raise of
+ * `FIRST_EPOCH` leaves that too.
+ */
+export const FIRST_EPOCH = 31_536_010;
+export const RAISED_FIRST = FIRST_EPOCH + 1;
 export const fakeJar = () => {
     let now = 0;
     const kept = new Map<string, { value: string; until?: number }>();
@@ -257,6 +272,12 @@ export const fakeJar = () => {
          * goes on reading what is there.
          */
         refuses: "nothing" as "nothing" | "writes" | "removals" | "throws",
+        /**
+         * Called as a document the jar is shown to is about to read its cookies, for a test that has another
+         * document write between two statements of one: what it changes is what that read finds. (The test's own
+         * looks, `names` and `value`, do not call it.)
+         */
+        reads: undefined as (() => void) | undefined,
         /** The names of the cookies that live now. */
         names: (): string[] => [...live().keys()],
         /** The value of a cookie that lives now. */
@@ -270,7 +291,9 @@ export const fakeJar = () => {
         /** `document`, as a document of the host finds it. `blind`: a document the browser does not show this jar: it reads no cookie, and what it writes is not kept. */
         document: (blind = false) => ({
             get cookie(): string {
-                return blind ? "" : [...live()].map(([name, cookie]) => `${name}=${cookie.value}`).join("; ");
+                if (blind) return "";
+                jar.reads?.();
+                return [...live()].map(([name, cookie]) => `${name}=${cookie.value}`).join("; ");
             },
             set cookie(text: string) {
                 if (jar.refuses === "throws") throw new Error(JAR_THREW);

@@ -4,10 +4,20 @@ import { fromB64Url, toB64Url } from "../passkey/labels";
 // WHAT THE VAULT KEEPS IN ITS HOST'S COOKIES: an account's epoch, and the secret of each hold of what a passkey
 // unlocked. This is the one file of the vault that names the browser's cookies (rules.test.ts holds that).
 //
-// An account's EPOCH in this browser: a number that only goes up, raised
-// when the account is signed out of the browser everywhere or when keys of
-// its vault are destroyed. A grant carries the epoch it was made at; a
-// frame drops a grant that is behind (gofractally/psibase#2334, section 4).
+// An account's EPOCH in this browser: a number, raised when the account is
+// signed out of the browser everywhere or when keys of its vault are
+// destroyed. A grant carries the epoch it was made at; a frame drops a
+// grant that is behind (gofractally/psibase#2334, section 4).
+//
+// WHERE THE ACCOUNT HAS NO EPOCH (none was written in this browser yet, or its cookie is there no longer), THE WRITER
+// THAT COMES NEXT BEGINS IT AT THIS DEVICE'S CLOCK (`fromTheClock`; gofractally/psibase#3454): its seconds since
+// `FIRST_DAY_S`. An epoch made anew is above every epoch the account had here before, for as long as the clock was
+// not set back under them and raises did not outrun its seconds. Nothing is converted: an epoch that is there goes on
+// from the number it has.
+//
+// EVEN OR ODD SAYS WHICH WRITER LEFT IT. An epoch made where there was none is EVEN (`presentEpoch`), and a raise
+// leaves an ODD one (`raiseEpoch`: one more than an even epoch, two more than an odd one). What began where the
+// account had none tells by that whether a raise came since (`madeWhereNone`; passkey/ops.ts `signedOutSince`).
 //
 // It has to be readable from every partition, and nothing a frame stores
 // is. PROVISIONAL: it is kept in a cookie on the vault's host
@@ -22,8 +32,16 @@ const cookieOf = (account: string) => `__Host-VE-${account}`;
 const KEEP_S = 400 * 24 * 60 * 60;
 /** What every cookie of the vault's is written with: for this host alone, over https, and sent with no request another site starts. */
 const ATTRIBUTES = "Path=/; Secure; SameSite=Strict";
+/** The day the clock's seconds are counted from where an epoch is begun (`fromTheClock`): the first of 2026, UTC, in seconds. WRITTEN HERE AND NOWHERE ELSE. */
+const FIRST_DAY_S = Date.UTC(2026, 0, 1) / 1000;
+/** The most an epoch is: what 32 bits hold. A grant and a key carried to the sign-in frame take no more (grant.ts, transport.ts). */
+const MOST = 0xffffffff;
 
-/** The present epoch of every account this browser has one for. */
+/**
+ * The present epoch of every account this browser has one for: a cookie of an account's name whose value is ONE TO
+ * TEN DIGITS AND NO MORE THAN `MOST`. Every number `fromTheClock` gives is such a one, so what a writer begins an
+ * epoch at is read back whatever the clock says. Anything else is none.
+ */
 export const epochs = (): Record<string, number> => {
     const found: Record<string, number> = {};
     let cookies = "";
@@ -34,12 +52,26 @@ export const epochs = (): Record<string, number> => {
     }
     for (const part of cookies.split(";")) {
         const [name, value] = part.trim().split("=");
-        if (!name?.startsWith("__Host-VE-") || !/^\d{1,9}$/.test(value ?? "")) continue;
+        if (!name?.startsWith("__Host-VE-") || !/^\d{1,10}$/.test(value ?? "")) continue;
         const account = name.slice("__Host-VE-".length);
-        if (NAME.test(account)) found[account] = Number(value);
+        const epoch = Number(value);
+        if (NAME.test(account) && epoch <= MOST) found[account] = epoch;
     }
     return found;
 };
+
+/**
+ * THE EPOCH AN ACCOUNT THAT HAS NONE IS BEGUN AT: the last EVEN second of this device's clock, counted from
+ * `FIRST_DAY_S`. At least 2 (a clock set at that day or before it) and at most one less than `MOST`: even at both
+ * ends, and a number `epochs` takes.
+ */
+const fromTheClock = (): number => Math.min(Math.max(2 * Math.floor((Date.now() / 1000 - FIRST_DAY_S) / 2), 2), MOST - 1);
+
+/**
+ * WHETHER `epoch` IS ONE THAT WAS MADE WHERE THE ACCOUNT HAD NONE AND THAT NO RAISE MOVED SINCE: it is even. (A raise
+ * leaves an odd one, whatever it found: `raiseEpoch`.) Not so of none.
+ */
+export const madeWhereNone = (epoch: number | undefined): boolean => epoch !== undefined && epoch % 2 === 0;
 
 const epochCookie = (account: string, epoch: number) => `${cookieOf(account)}=${epoch}; ${ATTRIBUTES}; Max-Age=${KEEP_S}`;
 const write = (account: string, epoch: number) => {
@@ -57,10 +89,13 @@ const tryWrite = (cookie: string) => {
     }
 };
 
-/** The account's present epoch, made 1 if it has none yet: what a new grant is made at. */
+/**
+ * The account's present epoch: what a new grant is made at. BEGUN AT THE CLOCK WHERE THE ACCOUNT HAS NONE
+ * (`fromTheClock`: an even number); one that is there is written again as it is, with its whole life.
+ */
 export const presentEpoch = (account: string): number => {
     if (!NAME.test(account)) throw new Error("not an account name");
-    const now = epochs()[account] ?? 1;
+    const now = epochs()[account] ?? fromTheClock();
     write(account, now);
     const kept = epochs()[account];
     if (kept !== now) throw new Error("This browser did not keep what the vault has to remember about the account.");
@@ -161,11 +196,16 @@ export const holdSecret = (id: unknown): Uint8Array | undefined => {
  * a passkey unlocked to be opened. Either has not done what a sign-out says. A browser that refuses a write with an
  * error has done neither, and the answer is false as well: nothing is thrown. False too for a name that is no
  * account's.
+ *
+ * THE EPOCH IT LEAVES IS ODD AND ABOVE THE ONE IT FOUND: one more than an even epoch, two more than an odd one. WHERE
+ * THE ACCOUNT HAS NONE, one more than the clock's number (`fromTheClock`): so a raise made after the epoch's cookie
+ * went leaves an epoch above the ones the account had here before, as `presentEpoch` does there.
  */
 export const raiseEpoch = (account: string): boolean => {
     if (!NAME.test(account)) return false;
     for (const [name] of holdCookies()) tryWrite(`${name}=; ${ATTRIBUTES}; Max-Age=0`);
-    const next = (epochs()[account] ?? 1) + 1;
+    const found = epochs()[account] ?? fromTheClock();
+    const next = found + (madeWhereNone(found) ? 1 : 2);
     tryWrite(epochCookie(account, next));
     return (epochs()[account] ?? 0) >= next && holdCookies().length === 0;
 };

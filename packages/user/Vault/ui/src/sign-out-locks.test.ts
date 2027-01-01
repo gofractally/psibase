@@ -39,7 +39,7 @@
 import { bytesToHex, hexToBytes, utf8ToBytes } from "@noble/hashes/utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { type Jar, type Stored, fakeIndexedDB, fakeJar, rowsOf } from "./browser.testkit";
+import { CLOCK_MS, FIRST_EPOCH, type Jar, RAISED_FIRST, type Stored, fakeIndexedDB, fakeJar, rowsOf } from "./browser.testkit";
 import { accountNumber } from "./derive";
 import { DOCK_APP, leftDockAs } from "./enter/dock";
 import type { KeyStoreOp } from "./keystore";
@@ -144,6 +144,8 @@ beforeEach(() => {
     failing = [];
     jar = fakeJar();
     vi.stubGlobal("document", jar.document());
+    // (The device's clock: an epoch that is begun where the account has none is `FIRST_EPOCH` by it.)
+    vi.spyOn(Date, "now").mockReturnValue(CLOCK_MS);
     vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
         asked.push(`${init?.method ?? "GET"} ${url}`);
         if (offline) throw new TypeError("Failed to fetch");
@@ -580,7 +582,7 @@ describe("THE SIGN-IN PAGE'S SIGN-OUT GOES ON AFTER A STEP THAT FAILS (passkey/o
             const ids = [...rows(frame).keys()];
             return { key: ids.some((id) => id.startsWith("key:")), request: ids.includes("signer-key"), epoch: frame.epoch.epochs()[ACCOUNT] };
         };
-        expect(holds(), "before the sign-out").toEqual({ key: true, request: true, epoch: 1 });
+        expect(holds(), "before the sign-out").toEqual({ key: true, request: true, epoch: FIRST_EPOCH });
         failing = [...where];
         jar.refuses = cookie;
         asked = [];
@@ -591,31 +593,31 @@ describe("THE SIGN-IN PAGE'S SIGN-OUT GOES ON AFTER A STEP THAT FAILS (passkey/o
     };
 
     it("ONE OF THE THREE FAILS (the key's deletion): the waiting request is dropped, the account's epoch is raised and the node is asked to end the host's session all the same, and the sign-out fails with that failure", async () => {
-        expect(await signedOutWhile([KEY])).toEqual({ ended: storeFailed(KEY), key: true, request: false, epoch: 2, asked: ENDS_SESSION });
+        expect(await signedOutWhile([KEY])).toEqual({ ended: storeFailed(KEY), key: true, request: false, epoch: RAISED_FIRST, asked: ENDS_SESSION });
     });
 
     it("THE WAITING REQUEST'S DELETION FAILS: the key is gone, the account's epoch is raised and the node is asked all the same, and the sign-out fails with that failure", async () => {
-        expect(await signedOutWhile([REQUEST])).toEqual({ ended: storeFailed(REQUEST), key: false, request: true, epoch: 2, asked: ENDS_SESSION });
+        expect(await signedOutWhile([REQUEST])).toEqual({ ended: storeFailed(REQUEST), key: false, request: true, epoch: RAISED_FIRST, asked: ENDS_SESSION });
     });
 
     it("THE BROWSER REFUSES THE EPOCH'S COOKIE WITH AN ERROR: the key and the request are gone, the node is asked all the same, and the sign-out fails as where the browser keeps no write, with the sentence that says copies still stand (the browser's error is nobody's to read: enter/epoch.ts `raiseEpoch`)", async () => {
-        expect(await signedOutWhile([], "throws")).toEqual({ ended: NOT_RAISED, key: false, request: false, epoch: 1, asked: ENDS_SESSION });
+        expect(await signedOutWhile([], "throws")).toEqual({ ended: NOT_RAISED, key: false, request: false, epoch: FIRST_EPOCH, asked: ENDS_SESSION });
     });
 
     it("THE KEY'S DELETION AND THE REQUEST'S BOTH FAIL AND THE EPOCH IS NOT RAISED (the browser does not keep its cookie): the node is asked all the same, and the sign-out fails with the key's failure, the first of the three as they are handed on", async () => {
-        expect(await signedOutWhile([KEY, REQUEST], "writes")).toEqual({ ended: storeFailed(KEY), key: true, request: true, epoch: 1, asked: ENDS_SESSION });
+        expect(await signedOutWhile([KEY, REQUEST], "writes")).toEqual({ ended: storeFailed(KEY), key: true, request: true, epoch: FIRST_EPOCH, asked: ENDS_SESSION });
     });
 
     it("THE REQUEST'S DELETION FAILS AND THE EPOCH IS NOT RAISED: the sign-out fails with the request's failure, the first of the two as they are handed on, and not with the sentence about the epoch", async () => {
-        expect(await signedOutWhile([REQUEST], "writes")).toEqual({ ended: storeFailed(REQUEST), key: false, request: true, epoch: 1, asked: ENDS_SESSION });
+        expect(await signedOutWhile([REQUEST], "writes")).toEqual({ ended: storeFailed(REQUEST), key: false, request: true, epoch: FIRST_EPOCH, asked: ENDS_SESSION });
     });
 
     it("ONLY THE EPOCH IS NOT RAISED: all the rest is done, and the sign-out fails with the sentence that says copies of the account's keys under other pages still stand", async () => {
-        expect(await signedOutWhile([], "writes")).toEqual({ ended: NOT_RAISED, key: false, request: false, epoch: 1, asked: ENDS_SESSION });
+        expect(await signedOutWhile([], "writes")).toEqual({ ended: NOT_RAISED, key: false, request: false, epoch: FIRST_EPOCH, asked: ENDS_SESSION });
     });
 
     it("NOTHING FAILS: the key and the request are gone, the epoch is raised by one, the node is asked once, and the sign-out is answered", async () => {
-        expect(await signedOutWhile([])).toEqual({ ended: "answered", key: false, request: false, epoch: 2, asked: ENDS_SESSION });
+        expect(await signedOutWhile([])).toEqual({ ended: "answered", key: false, request: false, epoch: RAISED_FIRST, asked: ENDS_SESSION });
     });
 });
 
@@ -1116,7 +1118,7 @@ describe("FRAMES KEPT APART, AND AN OPEN VAULT IS HELD TO ITS ACCOUNT'S EPOCH IT
         const root = rootOfSeed(CHAIN, seedOf(CHAIN, new Uint8Array(32).fill(PASSKEY)));
         await openVault(own.session, own.store, ACCOUNT, vaultWrapKey(CHAIN, root, n), new Uint8Array(16).fill(PASSKEY), { derived: vaultSecretOf(CHAIN, root, n), foundOwn: true });
         stampTakenOut(own);
-        // (The account's epoch reads 1, as its first reader makes it.)
+        // (The account's epoch is begun here, at the clock's number.)
         own.epoch.presentEpoch(ACCOUNT);
         expect(await vault(own)).toBe("unlocked");
         expect(await pageStarts(own)).toEqual([ACCOUNT]);
@@ -1163,7 +1165,7 @@ describe("FRAMES KEPT APART, AND AN OPEN VAULT IS HELD TO ITS ACCOUNT'S EPOCH IT
         expect(own.epoch.epochs(), "no epoch is read for the account").toEqual({});
         expect([await pageStarts(own), await vault(own)]).toEqual([[ACCOUNT], "locked"]);
         expect(await opensOnly(own)).toBe("unlocked");
-        expect([own.epoch.epochs(), await pageStarts(own), await vault(own)]).toEqual([{ [ACCOUNT]: 1 }, [], "unlocked"]);
+        expect([own.epoch.epochs(), await pageStarts(own), await vault(own)]).toEqual([{ [ACCOUNT]: FIRST_EPOCH }, [], "unlocked"]);
     });
 
     it("THE SAME NAME HAS AN OPEN VAULT FOR ANOTHER CHAIN HERE (the host was moved to a new chain), each opened by its passkey: nobody signed out, and neither is locked; after the sign-out both are, whatever chain each was made for, and the account is named once", async () => {
@@ -1199,13 +1201,13 @@ describe("FRAMES KEPT APART, AND AN OPEN VAULT IS HELD TO ITS ACCOUNT'S EPOCH IT
         expect([await pageStarts(own), await vault(own)]).toEqual([[], "unlocked"]);
     });
 
-    it("THE EPOCH'S COOKIE IS WRITTEN WHERE A VAULT IS OPENED OR MADE, AND NOT BEFORE: a page that only begins an unlock (all it has is an address with a name in it) leaves no cookie for the name; the passkey that makes the vault leaves it, at 1", async () => {
+    it("THE EPOCH'S COOKIE IS WRITTEN WHERE A VAULT IS OPENED OR MADE, AND NOT BEFORE: a page that only begins an unlock (all it has is an address with a name in it) leaves no cookie for the name; the passkey that makes the vault leaves it, at the clock's number", async () => {
         const own = await open("own");
         await own.ops.beginUnlock(ACCOUNT);
         const begun = await unlockBegun(own);
         expect(own.epoch.epochs(), "begun, and the passkey not yet answered").toEqual({});
         expect(await begun.open(await own.passkey.unlockWith(usedOf(PASSKEY)), true)).toBe("created");
-        expect(own.epoch.epochs()).toEqual({ [ACCOUNT]: 1 });
+        expect(own.epoch.epochs()).toEqual({ [ACCOUNT]: FIRST_EPOCH });
     });
 
     it("NOR DOES A PASSKEY THAT OPENS NOTHING LEAVE THE COOKIE: the account has a locked vault here and no epoch, and a passkey that is not the vault's is used for it; the vault's own passkey then opens it and leaves the cookie", async () => {
@@ -1215,6 +1217,112 @@ describe("FRAMES KEPT APART, AND AN OPEN VAULT IS HELD TO ITS ACCOUNT'S EPOCH IT
         expect(await ending(opensOnly(own))).toBe(NOT_OPENED);
         jar.refuses = "nothing";
         expect({ ended: await ending(opensOnly(own, NEW_PASSKEY)), epochs: own.epoch.epochs(), vault: await vault(own) }).toEqual({ ended: "wrong-passkey", epochs: {}, vault: "locked" });
-        expect({ ended: await opensOnly(own), epochs: own.epoch.epochs() }).toEqual({ ended: "unlocked", epochs: { [ACCOUNT]: 1 } });
+        expect({ ended: await opensOnly(own), epochs: own.epoch.epochs() }).toEqual({ ended: "unlocked", epochs: { [ACCOUNT]: FIRST_EPOCH } });
     });
+});
+
+// AN ACCOUNT'S EPOCH THAT IS BEGUN ANEW, ITS COOKIE BEING GONE (gofractally/psibase#3454). While the cookie is gone,
+// every copy that is looked at is removed: missing counts as behind. A copy in a place where nothing looks meanwhile is
+// judged by the epoch as the next writer begins it, which is at the device's clock (enter/epoch.ts) and so above the
+// epoch that copy was kept at: it goes at its place's next look.
+describe("THE ACCOUNT'S EPOCH IS BEGUN ANEW WHERE ITS COOKIE IS GONE, AND NOTHING THAT WAS KEPT AT THE EPOCH BEFORE STANDS BY IT, in places where nothing looked while the cookie was gone: the account's key and its open vault in the vault's own storage, its key and a key file's key under the sign-in page, and its grant under an app's page", () => {
+    const COOKIE = `__Host-VE-${ACCOUNT}`;
+    /** The device's clock reads `ms` from now on. */
+    const clock = (ms: number) => vi.spyOn(Date, "now").mockReturnValue(ms);
+    /**
+     * THE EPOCH THE ACCOUNT HAS AS ALL OF IT IS KEPT, each with how it came to be (`by`: a document of the host): a
+     * small number, as a browser has it from before an epoch was begun at the clock, written here by hand; or one
+     * begun at the clock an hour before and raised three times since.
+     */
+    const BEFORE: [name: string, epoch: number, come: (by: Place) => void][] = [
+        ...[1, 2, 7].map((small): [string, number, () => void] => [`${small}, a small number`, small, () => jar.rewrite(COOKIE, String(small))]),
+        [
+            "one begun at the clock an hour before and raised three times",
+            FIRST_EPOCH - 3595,
+            (by) => {
+                clock(CLOCK_MS - 3_600_000);
+                by.epoch.presentEpoch(ACCOUNT);
+                for (let raise = 0; raise < 3; ++raise) by.epoch.raiseEpoch(ACCOUNT);
+            },
+        ],
+    ];
+    /** The two writers that begin an epoch where the account has none, each in a frame of the vault's under another page, with the epoch it begins by the clock. */
+    const ANEW = [
+        ["its present epoch is asked (`presentEpoch`)", (frame: Place) => void frame.epoch.presentEpoch(ACCOUNT), FIRST_EPOCH],
+        ["the account is signed out (`raiseEpoch`)", (frame: Place) => void frame.epoch.raiseEpoch(ACCOUNT), RAISED_FIRST],
+    ] as const;
+    /** The key of a key file, made up here. */
+    const BROUGHT: PrivateKey = { curve: "k1", secret: new Uint8Array(32).fill(9) };
+    /** Every epoch something is kept at in `place`: a key's, each account's that a brought key names, a grant's, and the open vault's own. */
+    const stampsIn = (place: Place): number[] =>
+        [...rows(place).values()].flatMap((row) => {
+            const { epoch, broughtFor, cache } = row as { epoch?: unknown; broughtFor?: { epoch?: unknown }[]; cache?: { epoch?: unknown } };
+            return [epoch, ...(broughtFor ?? []).map((named) => named.epoch), cache?.epoch].filter((stamp): stamp is number => typeof stamp === "number");
+        });
+
+    /**
+     * THREE PLACES, EACH WITH STORAGE OF ITS OWN, and what the vault's own code keeps in each at the epoch the account
+     * has: in the vault's own storage its signing key and its open vault (it signed in there); under the sign-in page
+     * its signing key and a key file's key; under an app's page its grant. THEN THE COOKIE GOES, NOTHING LOOKS, and the
+     * epoch is begun anew by `anew` with the clock at its hour. What each place was stamped with, what each found
+     * before the cookie went, the epoch after, and what each finds at its next look.
+     */
+    const keptThenAnew = async (come: (by: Place) => void, anew: (frame: Place) => void) => {
+        // (A browser of its own for each: no cookie is there yet, and the clock is at its hour.)
+        jar = fakeJar();
+        vi.stubGlobal("document", jar.document());
+        clock(CLOCK_MS);
+        const own = await open("own");
+        const under = await open("frame");
+        const app = await open("frame");
+        come(own);
+        await signIn(own, PASSKEY);
+        await signIn(under, PASSKEY);
+        await at(under).ops.passkeyOp({ op: "pk/keep-brought", account: ACCOUNT, privateKey: exportedKeyPem(BROUGHT.secret) });
+        await at(app).grants.keepGrant({
+            chainId: CHAIN,
+            account: ACCOUNT,
+            app: "notes",
+            epoch: app.epoch.presentEpoch(ACCOUNT),
+            time: Math.floor(Date.now() / 1000),
+            partitionSecret: new Uint8Array(32).fill(1),
+            signingKey: signingKey(PASSKEY),
+            serviceSecret: new Uint8Array(32).fill(2),
+            settingsKey: new Uint8Array(32).fill(3),
+            imported: {},
+            erasable: {},
+        });
+        /** What each place finds as it next looks: a page of the vault that starts; the frame under the sign-in page asked whether it keeps the account's key and asked to sign with each key; the frame under the app's page asked whose grants it holds. */
+        const looks = async () => ({
+            own: { named: await pageStarts(own), keys: [...rows(own).keys()].filter((id) => id.startsWith("key:")).length, vault: await vault(own) },
+            under: {
+                keeps: ((await at(under).ops.passkeyOp({ op: "pk/keeps-account-key", account: ACCOUNT })) as { kept: boolean }).kept,
+                signs: await signs(under, signingKey(PASSKEY)),
+                signsBrought: await signs(under, BROUGHT),
+            },
+            app: { held: (await at(app).grants.heldFor("notes", app.epoch.epochs())).map((held) => held.account) },
+        });
+        const stamps = { own: stampsIn(own), under: stampsIn(under), app: stampsIn(app) };
+        const before = await looks();
+        jar.remove(COOKIE);
+        clock(CLOCK_MS);
+        anew(await open("frame"));
+        return { stamps, before, epochNow: jar.value(COOKIE), after: await looks() };
+    };
+
+    for (const [how, anew, begun] of ANEW) {
+        it(`${how}: whatever epoch the account had, the one begun is the clock's and above it; the vault's own page that starts takes the key and locks the vault, the frame under the sign-in page says it keeps no key and signs with neither, and the frame under the app's page holds nobody's grant. Before the cookie went each of them stood`, async () => {
+            const said: unknown[] = [];
+            for (const [name, , come] of BEFORE) said.push({ name, ...(await keptThenAnew(come, anew)) });
+            expect(said).toEqual(
+                BEFORE.map(([name, then]) => ({
+                    name,
+                    stamps: { own: [then, then], under: [then, then], app: [then] },
+                    before: { own: { named: [], keys: 1, vault: "unlocked" }, under: { keeps: true, signs: true, signsBrought: true }, app: { held: [ACCOUNT] } },
+                    epochNow: String(begun),
+                    after: { own: { named: [ACCOUNT], keys: 0, vault: "locked" }, under: { keeps: false, signs: "no-key", signsBrought: "no-key" }, app: { held: [] } },
+                })),
+            );
+        });
+    }
 });
