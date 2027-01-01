@@ -44,6 +44,9 @@ const HEARS = `closest("button.show-line")`;
 const RULED = "            state = ruledAgain(state, knowing());\n";
 const OVER = "            state = showOver(state, page, channel);\n";
 const ELEMENT = "const key = elementOf(row);";
+const BUSY = `if (row.at === "waiting") at.setAttribute("aria-busy", "true");`;
+const BUSY_OVER = `else at.removeAttribute("aria-busy");`;
+const REGION = `el("p", { class: "show-under", role: "status" })`;
 /** The rule's lines. */
 const PLACE = "place: (i: number, n: number): string => `Action ${i} of ${n}`,";
 const BY_ITSELF = `const byItself = rows.length === 1 && rows[0].is === "opens" && now.inFront && !(last !== undefined && now.at - last < ASK_AGAIN_MS);`;
@@ -125,6 +128,9 @@ const FAULTS = [
     { name: "mount: told that what Home may frame changed, it makes every row again: an open row's frame is out of the document", file: MOUNT, find: RULED, put: `${RULED}            on.replaceChildren();\n` },
     { name: "mount: told that a show is over, it does nothing", file: MOUNT, find: OVER, put: "" },
     { name: "mount: a row whose kind changes keeps its element: a button stays one, and what is none stays none", file: MOUNT, find: ELEMENT, put: "const key = `${row.ticket}:${row.app}`;" },
+    { name: "mount: a row whose page is waited for is not marked busy", file: MOUNT, find: BUSY, put: `if (row.at === "busy") at.setAttribute("aria-busy", "true");` },
+    { name: "mount: a row stays marked busy once its page is shown", file: MOUNT, find: BUSY_OVER, put: `else at.removeAttribute("aria-busied");` },
+    { name: "mount: the sentence under a line stands in no region that is read out", file: MOUNT, find: REGION, put: `el("p", { class: "show-under" })` },
     // ---- the rule ----
     { name: "rule: a row's place counts from nought", file: RULE, find: PLACE, put: "place: (i: number, n: number): string => `Action ${i - 1} of ${n}`," },
     { name: "rule: a list of several is open at its first row from the start", file: RULE, find: BY_ITSELF, put: BY_ITSELF.replace("rows.length === 1", "rows.length >= 1") },

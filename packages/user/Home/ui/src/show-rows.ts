@@ -21,8 +21,9 @@
 //
 // ONE OPEN AT A TIME, AND BY THE PERSON'S PRESS. A press on a closed row opens it and closes every other row of the
 // page; a press on the open row closes it. A LIST OF ONE IS OPEN FROM THE START, with no press, only where the page
-// that asked is in front and Home drew no list for that app less than `ASK_AGAIN_MS` before (`showCame`): an app's
-// page decides when it shows, and may not have an added app's page loaded again and again with no press.
+// that asked is in front and Home drew no list for that app less than `ASK_AGAIN_MS` before (`showCame`). THAT IS A
+// FLOOR BETWEEN TWO DRAWS FOR ONE ASKING APP, AND NO MORE: an app's page decides when it shows, and a list of one that
+// it shows is open at each draw that keeps the floor, its owner's page loaded anew with no press.
 //
 // EACH EVENT IS "STATE IN, STATE OUT" (`showCame`, `rowPressed`, `pageGreeted`, `pageFailed`, `waitOver`,
 // `showOver`, `pageGone`, `allGone`, `ruledAgain`). What is drawn, and which frames there are, is read from the
@@ -30,7 +31,7 @@
 // that one exists. What a frame's load and its page's words do is ruled here too (`frameLoaded`, `frameSaid`).
 import { accountName } from "../../../../shared-ui/lib/account-codec.ts";
 import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
-import type { Show } from "../../../../shared-ui/lib/show-record.ts";
+import { type Show, ticketOf } from "../../../../shared-ui/lib/show-record.ts";
 import { ASK_AGAIN_MS, type AskedOf, type Framing, namedApp, nextAsking, waitsForList } from "./arrive";
 import { type Slot, askPage, posts, slotAsked, slotHello, slotLoaded } from "./slot";
 import { type Known, frameGoes, framingOf } from "./what-goes";
@@ -96,11 +97,12 @@ export type RowRead = { ticket: bigint; app: string; says: boolean };
 /**
  * THE ROWS OF A RECORD, in its order. An owner is named through the tree's one codec, and only a name an app's
  * account can have is one (as everywhere an app is framed): any other number spells none.
- * UNDEFINED: THE RECORD IS NOT THE BROKER'S AND IS DROPPED WHOLE: it holds more rows than `MOST_ROWS`, or one ticket
- * twice (a ticket is the broker's own and never used twice; a row is known by it).
+ * UNDEFINED: THE RECORD IS NOT THE BROKER'S AND IS DROPPED WHOLE: it holds more rows than `MOST_ROWS`, or a number
+ * that is no ticket (the record's own rule, `ticketOf`: a ticket is from 1 on), or one ticket twice (a ticket is the
+ * broker's own and never used twice; a row is known by it).
  */
 export const rowsRead = (show: Pick<Show, "items">): RowRead[] | undefined => {
-    if (show.items.length > MOST_ROWS) return undefined;
+    if (show.items.length > MOST_ROWS || show.items.some((item) => ticketOf(item.ticket.toString(10)) === undefined)) return undefined;
     const rows = show.items.map((item) => {
         const name = accountName(item.app);
         return { ticket: item.ticket, app: appNamePattern.test(name) ? name : "", says: item.says };

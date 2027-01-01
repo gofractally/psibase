@@ -90,7 +90,8 @@ export const mountShowRows = (deps: ShowRowsDeps) => {
         // (An owner Home cannot name has no app's picture: a blank one.)
         const inside = [row.app ? deps.mark(row.app) : el("span", { class: "mark plain", "aria-hidden": "true" }), el("span", { class: "show-words" })];
         const line = row.at ? el("button", { class: "show-line", type: "button" }, ...inside, el("span", { class: "show-turn", "aria-hidden": "true" }, "›")) : el("div", { class: "show-line" }, ...inside);
-        return el("div", { class: "show-row", "data-ticket": row.ticket.toString(), "data-key": key }, line, el("div", { class: "show-wait", "aria-hidden": "true" }, el("i")), el("p", { class: "show-under" }));
+        // (The sentence's place is a status region: what comes to stand in it is read out when it appears.)
+        return el("div", { class: "show-row", "data-ticket": row.ticket.toString(), "data-key": key }, line, el("div", { class: "show-wait", "aria-hidden": "true" }, el("i")), el("p", { class: "show-under", role: "status" }));
     };
 
     /** The frame of an open row is made, with its slot, and put under the row's line. */
@@ -139,6 +140,9 @@ export const mountShowRows = (deps: ShowRowsDeps) => {
                 const [line, bar, under] = [...at.children] as HTMLElement[];
                 (line.children[1] as HTMLElement).textContent = row.line;
                 if (row.at) line.setAttribute("aria-expanded", String(row.at !== "closed"));
+                // (The bar has no words: a row whose page Home waits for is marked busy for whoever does not see it.)
+                if (row.at === "waiting") at.setAttribute("aria-busy", "true");
+                else at.removeAttribute("aria-busy");
                 bar.hidden = row.at !== "waiting";
                 under.hidden = !row.under;
                 under.textContent = row.under ?? "";

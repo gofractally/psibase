@@ -38,6 +38,7 @@ import {
     showWaits,
     waitOver,
 } from "./show-rows";
+import { SAMPLE_CASTS } from "./show-rows-mock";
 import { askPage, slotMade } from "./slot";
 import { STORE_APP } from "./store";
 import type { Known } from "./what-goes";
@@ -876,10 +877,22 @@ describe("THE BOUNDS: the rows of one record, and the height of a row's frame", 
         expect([rowsRead({ items: twice }), rowsRead({ items: items(3) })?.length]).toEqual([undefined, 3]);
     });
 
+    it("a record with the ticket 0 is not the broker's either (a ticket is a number from 1 on, by the record's own rule), and is dropped whole; the greatest ticket is read", () => {
+        const nought = [...items(2), { ticket: 0n, app: accountNumber("tokens"), says: true }];
+        const greatest = [{ ticket: 18446744073709551615n, app: accountNumber("tokens"), says: true }];
+        expect([rowsRead({ items: nought }), rowsRead({ items: greatest })?.map((one) => one.ticket)]).toEqual([undefined, [18446744073709551615n]]);
+    });
+
     it("an owner is named by the tree's one codec, and only a name an app's account can have is one: any other number spells none", () => {
         const none = [0n, accountNumber("accounts") + 1n, accountNumber("7up"), 17047781856039680768n, 18446744073709551615n];
         const read = rowsRead({ items: [accountNumber("accounts"), accountNumber(SHARED_AUTH), ...none].map((app, i) => ({ ticket: BigInt(i + 1), app, says: true })) });
         expect(read?.map((one) => one.app)).toEqual(["accounts", SHARED_AUTH, "", "", "", "", ""]);
+    });
+
+    it("THE DUMMY PAGE'S SAMPLE OWNERS, of its short states and of its long ones, are owners a record can name: each goes through the tree's codec and comes back itself (a number spells only a name whose code fits it)", () => {
+        const owners = SAMPLE_CASTS.flatMap((cast) => [cast.first, cast.second, cast.quiet, cast.other, cast.unchecked]);
+        const read = rowsRead({ items: owners.map((name, i) => ({ ticket: BigInt(i + 1), app: accountNumber(name), says: true })) });
+        expect([owners.length, read?.map((one) => one.app)]).toEqual([10, owners]);
     });
 
     it("a frame is as tall as its page says, up to a whole pixel, and never less than the least", () => {

@@ -5,7 +5,9 @@
 // document and no more; that nothing of a frame is drawn before its page said hello; that the rows scroll and the
 // page that asked keeps its half; that the rows are moved to a row once, when its page is first shown under the
 // page in front, and stay where the person scrolled them otherwise; that a row whose kind changes under the person's
-// eyes is a button exactly while it opens, with what is read out of its turn right; a phone's width, light and dark.
+// eyes is a button exactly while it opens, with what is read out of its turn right; that a row is marked busy while
+// its page is waited for, and that the sentence under a line stands in a status region; a phone's width, light and
+// dark.
 //
 //   node e2e/show-rows-mock.mjs <chromium|webkit> [the page: mock-dist/index.html] [a folder for pictures | none]
 //
@@ -63,16 +65,16 @@ const LONG = {
     long: true,
     askerCalled: "Tool Library Co-operative",
     alsoCalled: "Village Hall Committee",
-    first: "community-workshop-desk2",
-    firstNamed: '@community-workshop-desk2 ("Community Workshop Bench, Lathe and Kiln")',
+    first: "lathe-lessons",
+    firstNamed: '@lathe-lessons ("Community Workshop Bench, Lathe and Kiln")',
     firstLetter: "C",
-    second: "saturday-morning-market1",
-    secondNamed: '@saturday-morning-market1 ("Saturday Market")',
-    quietNamed: '@neighbourhood-tool-shed9 ("Tool Shed")',
+    second: "market-stalls",
+    secondNamed: '@market-stalls ("Saturday Market")',
+    quietNamed: '@the-toolshed ("Tool Shed")',
     quietLetter: "T",
-    other: "members-and-volunteers-7",
-    unchecked: "allotment-seed-exchange3",
-    uncheckedNamed: "@allotment-seed-exchange3",
+    other: "member-roster",
+    unchecked: "seed-sharers",
+    uncheckedNamed: "@seed-sharers",
     ticket: "18446744073709551615",
 };
 const WORDS = {
@@ -140,6 +142,8 @@ const now = (page) =>
             const inside = frame?.contentDocument;
             return {
                 ticket: row.dataset.ticket,
+                busy: row.getAttribute("aria-busy"),
+                region: under.getAttribute("role"),
                 words: line.querySelector(".show-words").textContent,
                 button: line.tagName === "BUTTON",
                 open: line.getAttribute("aria-expanded"),
@@ -550,6 +554,7 @@ const loading =
         if (still) check(!!row?.bar && row.bar.runs.length === 0, "with reduced motion the bar stands still", row?.bar?.runs);
         else check(JSON.stringify(row?.bar?.runs) === JSON.stringify(["show-wait running"]), "the bar moves", row?.bar?.runs);
         check(row?.under === null, "no sentence stands under its line");
+        check(row?.busy === "true", "the bar has no words: the row is marked busy while its page is waited for", row?.busy);
 
         // ---- its hello, with the word of its load, as said by a document of another origin ----
         if (!(await press(ELSEWHERE))) return;
@@ -567,6 +572,7 @@ const loading =
         const shown = await now(page);
         await picture("2-the-page-spoke");
         check(greeted && shown.rows[0]?.frame?.drawn === true && shown.rows[0].frame.inert === false && shown.rows[0].bar === null, "the page says hello: it is drawn, the bar is gone, and Home answered it", { frame: shown.rows[0]?.frame, bar: shown.rows[0]?.bar });
+        check(greeted && shown.rows[0]?.busy === null, "and the row is no longer marked busy", shown.rows[0]?.busy);
         const own = await inFrame(FRAME(1), "#more", "the owner's page's own press");
         const grew = own && (await until(page, (selector) => document.querySelector(selector)?.contentDocument?.getElementById("key")?.hidden === false, FRAME(1)));
         check(grew, "and the page takes its own press now");
@@ -580,6 +586,7 @@ const waitsOut =
         const failed = await now(page);
         await picture("1-could-not-show");
         check(failed.rows[0]?.under === WORDS.failed(cast.first) && failed.rows[0].bar === null && failed.frames === 0, "Home's wait runs out: the row says under its line that its owner could not show this, and no frame is kept", { under: failed.rows[0]?.under, bar: failed.rows[0]?.bar, frames: failed.frames });
+        check(failed.rows[0]?.region === "status", "the sentence stands in a status region: it is read out when it appears", failed.rows[0]?.region);
         check(failed.rows[0]?.button === true && failed.rows[0].open === "true" && failed.rows.length === 1, "the row is still a button, and still open; there is no other");
         if (!(await row(1, "the row that failed"))) return;
         const shut = await now(page);

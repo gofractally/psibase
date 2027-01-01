@@ -31,8 +31,8 @@
 // Noted on the page (`data-shows`), for whoever counts: the frames the mount made and has not taken away; the origin
 // each word of a load was posted for; how many hellos were handed over as said by another origin.
 //
-// THE STATES (a fragment of the address; each also with `-long`: the longest accounts there are, a long name, the
-// greatest ticket, and an owner's page taller than a row's frame may be):
+// THE STATES (a fragment of the address; each also with `-long`: long accounts, a long name, the greatest ticket,
+// and an owner's page taller than a row's frame may be):
 //   #show-one       one stored action, whose owner's page opens: open from the start
 //   #show-three     three: one that opens, one whose owner does not say, one whose owner Home cannot name
 //   #show-mixed     four: two that open, one of an app that is not the person's, one of an app Home could not check
@@ -52,8 +52,11 @@ type Mark = (account: string, label: string, cls?: string) => Node;
 /** The sample apps of a state: the one whose page asks; in the state "two", another whose page asks as well; two whose pages open; one that does not say what its stored actions are; one that is not the person's; one Home could not check. */
 type Cast = { asker: string; also: string; first: string; second: string; quiet: string; other: string; unchecked: string };
 const SHORT: Cast = { asker: "proposals", also: "budgets", first: "accounts", second: "tokens", quiet: "ipfs", other: "polls", unchecked: "calendar" };
-// (Each 24 characters: the longest account there is.)
-const LONG: Cast = { asker: "tool-library-cooperative", also: "village-hall-committee-4", first: "community-workshop-desk2", second: "saturday-morning-market1", quiet: "neighbourhood-tool-shed9", other: "members-and-volunteers-7", unchecked: "allotment-seed-exchange3" };
+// (An owner comes out of a record as its account's number, and a number spells only a name whose code fits it: the
+// owners are long names that a number still spells. The two whose pages ask are named by their pages.)
+const LONG: Cast = { asker: "tool-library-cooperative", also: "village-hall-committee-4", first: "lathe-lessons", second: "market-stalls", quiet: "the-toolshed", other: "member-roster", unchecked: "seed-sharers" };
+/** The sample apps of the short states and of the long ones, for the case that holds each owner to what a record can name. */
+export const SAMPLE_CASTS = [SHORT, LONG];
 /** What each app's listing calls it. */
 const NAMES: Record<string, string> = {
     proposals: "Proposals",
@@ -218,7 +221,7 @@ export const showRowsState = (hash: string, el: El, mark: Mark, inFront: (app: {
     const cast = state[2] ? LONG : SHORT;
     up = { cast, silent: state[1] === "loading" || state[1] === "two", tall: !!state[2] };
     if (!rows) {
-        // (Home's page has the rows' element in its markup, in the stage.)
+        // (The rows' element is made here, in the stage: Home's own page has none.)
         const on = stage.appendChild(el("div", { id: "shows", hidden: "" }));
         rows = mountShowRows({
             on,
