@@ -1549,10 +1549,22 @@ impl ViewHandler for View {
                     }
                     "f" => {
                         if let Some(row) = link {
+                            // A TRANSFER THAT IS ONLY SHOWN (it stands
+                            // after those kept) is taken from the screen:
+                            // nothing is kept, so nothing is asked and no
+                            // read follows. ITS ROW IS GONE, so nothing is
+                            // marked, and its place is kept for ↑ and ↓,
+                            // as after a read that finds a marked row
+                            // gone. (f on another row leaves it shown.)
                             if with(|ui| {
-                                ui.shown.take().is_some_and(|shown| {
-                                    shown.seq == row.seq && shown.from_chain == row.from_chain
-                                })
+                                let shown = ui.shown.is_some()
+                                    && selected == before_links(ui) + ui.waiting.len();
+                                if shown {
+                                    ui.shown = None;
+                                    ui.mode = Mode::Waiting(NO_ROW);
+                                    ui.gone = Some(selected);
+                                }
+                                shown
                             }) {
                                 say(Ok(String::new()));
                             } else {

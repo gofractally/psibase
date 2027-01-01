@@ -2137,6 +2137,69 @@ fn a_link_shown_to_somebody_signed_out_meanwhile_is_marked_where_it_stands() {
     assert_eq!(played.row_with("▸"), "▸ 10.00 #12 for bob number 9");
 }
 
+/// f ON A TRANSFER THAT IS ONLY SHOWN takes its row from the screen, and
+/// NOTHING IS MARKED then, as after any row that went away: a read that
+/// brings rows later marks none of them by itself. f on another row
+/// leaves the shown one where it is.
+#[test]
+fn f_on_a_transfer_that_is_only_shown_leaves_nothing_marked() {
+    let mut played = Played {
+        deposits: deposits_of(2),
+        waiting: vec![waiting(4, state::READY)],
+        found: Some(api::Waiting {
+            kept: false,
+            ..waiting(9, state::READY)
+        }),
+        ..Default::default()
+    }
+    .open_at(120, 60);
+    // The account was signed out elsewhere, and a link is opened: it is
+    // shown under the transfer listed, and marked.
+    played.signed_out = true;
+    played.key("l");
+    played.keys(&link_of(&there(), 9));
+    played.key("Enter");
+    assert_eq!(given(&played.screen), ["4", "9"]);
+    assert_eq!(played.row_with("▸"), "▸ 10.00 #12 for bob number 9");
+    // f ON THE OTHER TRANSFER forgets that one. The lists are read again
+    // (nobody is signed in: they are empty), and the shown one stays.
+    played.key("Up");
+    assert_eq!(played.row_with("▸"), "▸ 10.00 #12 for bob number 4");
+    played.asked();
+    played.key("f");
+    assert_eq!(
+        played.asked(),
+        [said("forget_link", &format!("{}|4", there()))]
+    );
+    assert_eq!(given(&played.screen), ["9"]);
+    assert_eq!(marked(&played.screen), Vec::<String>::new());
+    // f ON THE SHOWN ONE: it is gone, and nothing was asked. Nothing is
+    // marked, and the line of keys names no key of a row.
+    played.key("Down");
+    assert_eq!(played.row_with("▸"), "▸ 10.00 #12 for bob number 9");
+    played.key("f");
+    assert_eq!(played.asked(), Vec::<(String, String)>::new());
+    assert_eq!(given(&played.screen), Vec::<String>::new());
+    assert_eq!(played.hint, "l open a link   r read again   Esc back");
+    // The account is signed in again elsewhere, and everything is read:
+    // two deposits are listed. NEITHER IS MARKED BY ITSELF, and Enter
+    // takes nothing.
+    played.signed_out = false;
+    client::request(view, PLUGIN, 0, "transfers_changed", psio::to_pssz(&()));
+    played.serve();
+    assert_eq!(listed(&played.screen, TAKE), ["#1", "#2"]);
+    assert_eq!(marked(&played.screen), Vec::<String>::new());
+    assert_eq!(played.hint, RECEIVED_KEYS_NO_ROW);
+    played.key("Enter");
+    assert_eq!(played.asked(), Vec::<(String, String)>::new());
+    // The place the shown row had is known: ↑ marks the row before it.
+    played.key("Up");
+    assert_eq!(
+        marked(&played.screen),
+        ["▸ 1.00 #1 Enter take into balance"]
+    );
+}
+
 #[test]
 fn a_paste_arrives_a_key_a_character_and_its_line_end_opens_the_link() {
     // HOW A PASTE REACHES A VIEW: psicl reads the terminal a key at a time
