@@ -36,6 +36,13 @@
 //! kept and asked with the next one, its plugin told nothing; what it had
 //! answered is over, as at any drop.
 //!
+//! ONE SUBSCRIPTION PER SERVICE IS ON THE SOCKET'S LIST, IN EVERY STATE OF
+//! THE SOCKET ([`lists`]): a newer one takes the place of the older one of
+//! its service, which is ended in the words `replaced by a newer
+//! subscription`, while a connection is open, in the pause before the next
+//! one, and in the wait for the driver's word. So a connection that opens
+//! is sent one query for a service: the newest that was asked for.
+//!
 //! A CONNECTION THE NODE CLOSES WITH ITS CODE FOR THE RULE BETWEEN TWO
 //! APPS' HOSTS ([`BETWEEN_HOSTS`]) asked what the page that opened the
 //! socket may not ask. Nothing a client says changes that, a sign-in
@@ -300,6 +307,53 @@ struct Wanted {
     answered: bool,
 }
 
+impl Wanted {
+    /// A subscription as it is asked for: not sent on any connection yet.
+    fn asked(
+        service: String,
+        target: String,
+        query: Vec<u8>,
+        content_type: Option<String>,
+    ) -> Wanted {
+        Wanted {
+            service,
+            target,
+            query,
+            content_type,
+            sent: false,
+            carried: None,
+            answered: false,
+        }
+    }
+}
+
+/// A SUBSCRIPTION IS PUT ON THE SOCKET'S LIST (`want`, as the number
+/// `sub`). ONE SUBSCRIPTION PER SERVICE ON A SOCKET, IN EVERY STATE OF IT:
+/// while a connection is open, in the pause before the next one, and in
+/// the wait for the driver's word ([`the_drivers_word`]). The new one
+/// takes the place of every OTHER number of its service: each leaves the
+/// list and is over, and is said to be, in one sentence. THE SAME NUMBER
+/// ASKED AGAIN is no new one: it is listed anew, as not sent, and nothing
+/// is over.
+fn lists(
+    wanted: &mut HashMap<u32, Wanted>,
+    events: &mpsc::UnboundedSender<Event>,
+    sub: u32,
+    want: Wanted,
+) {
+    let replaced: Vec<u32> = wanted
+        .iter()
+        .filter(|(old, listed)| **old != sub && listed.service == want.service)
+        .map(|(old, _)| *old)
+        .collect();
+    for old in replaced {
+        wanted.remove(&old);
+        let reason = failure(kind::HOST, "replaced by a newer subscription");
+        let _ = events.send(Event::Ended { sub: old, reason });
+    }
+    wanted.insert(sub, want);
+}
+
 fn pack(request: &EventSocketRequest) -> Message {
     Message::Binary(psio::to_pssz(request).into())
 }
@@ -436,7 +490,8 @@ pub async fn run(
         if events.send(Event::State(state)).is_err() {
             return;
         }
-        // Subscriptions asked for meanwhile are kept for the next connection.
+        // Subscriptions asked for meanwhile are kept for the next
+        // connection: of each service the newest ([`lists`]).
         let mut sleep = clock(Duration::from_millis(pause));
         loop {
             tokio::select! {
@@ -444,7 +499,7 @@ pub async fn run(
                 command = commands.recv() => match command {
                     None => return,
                     Some(Command::Subscribe { sub, service, target, query, content_type }) => {
-                        wanted.insert(sub, Wanted { service, target, query, content_type, sent: false, carried: None, answered: false });
+                        lists(&mut wanted, &events, sub, Wanted::asked(service, target, query, content_type));
                     }
                     Some(Command::Unsubscribe { sub }) => { wanted.remove(&sub); }
                     Some(Command::Connect) => {}
@@ -463,8 +518,9 @@ pub async fn run(
 /// be complete: it is over, as at any drop, in the ordinary sentence with
 /// the code alone (the node's text is never shown). What it had not
 /// answered is kept for the next connection, and so is what is asked for
-/// meanwhile. The driver is told, and NOTHING CONNECTS UNTIL IT SAYS SO:
-/// no pause, no clock. `false`: the command channel closed.
+/// meanwhile, of each service the newest ([`lists`]). The driver is told,
+/// and NOTHING CONNECTS UNTIL IT SAYS SO: no pause, no clock. `false`: the
+/// command channel closed.
 async fn the_drivers_word(
     token: String,
     commands: &mut mpsc::UnboundedReceiver<Command>,
@@ -499,16 +555,8 @@ async fn the_drivers_word(
                 query,
                 content_type,
             }) => {
-                let want = Wanted {
-                    service,
-                    target,
-                    query,
-                    content_type,
-                    sent: false,
-                    carried: None,
-                    answered: false,
-                };
-                wanted.insert(sub, want);
+                let want = Wanted::asked(service, target, query, content_type);
+                lists(wanted, events, sub, want);
             }
             Some(Command::Unsubscribe { sub }) => {
                 wanted.remove(&sub);
@@ -685,21 +733,15 @@ async fn serve(
                 None => return Ended::Shutdown,
                 Some(Command::Subscribe { sub, service, target, query, content_type }) => {
                     // One subscription per service on a socket: a new one
-                    // replaces the old, which is over. THE SAME NUMBER
-                    // ASKED AGAIN is no new one: its query goes once more
-                    // (with the token held now), and nothing is over.
-                    let replaced: Vec<u32> =
-                        wanted.iter().filter(|(old, w)| **old != sub && w.service == service).map(|(sub, _)| *sub).collect();
-                    for old in replaced {
-                        wanted.remove(&old);
-                        let _ = events.send(Event::Ended { sub: old, reason: failure(kind::HOST, "replaced by a newer subscription") });
+                    // replaces the old, which is over ([`lists`]). THE SAME
+                    // NUMBER ASKED AGAIN is no new one: its query goes once
+                    // more (with the token held now), and nothing is over.
+                    lists(wanted, events, sub, Wanted::asked(service, target, query, content_type));
+                    if let Some(want) = wanted.get_mut(&sub) {
+                        if let Err(error) = send_query(node, socket, sub, want).await {
+                            return closed(&error);
+                        }
                     }
-                    let mut want = Wanted { service, target, query, content_type, sent: false, carried: None, answered: false };
-                    if let Err(error) = send_query(node, socket, sub, &mut want).await {
-                        wanted.insert(sub, want);
-                        return closed(&error);
-                    }
-                    wanted.insert(sub, want);
                 }
                 Some(Command::Unsubscribe { sub }) => {
                     if let Some(want) = wanted.remove(&sub) {
@@ -789,6 +831,7 @@ async fn serve(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::node::tests::{node_at_a_unix_socket, FarEnd};
 
     /// The token a message names that a client sent on the event socket,
     /// read as the node reads the message: for a test that plays the
@@ -2018,6 +2061,310 @@ pub(crate) mod tests {
                     Some("alices-session".to_string())
                 ]
             )
+        );
+    }
+
+    /// THE SOCKET OF ALICE'S SESSION AT A NODE THAT LISTENS ON A UNIX
+    /// SOCKET, in a folder the test makes, and binds no port
+    /// ([`node_at_a_unix_socket`]). It runs on a clock of the test's own.
+    /// The test has the node's end of each connection the socket makes,
+    /// and says what the node does on it. The socket's task ends, and the
+    /// folder is removed, with this.
+    struct AtASocket {
+        dir: std::path::PathBuf,
+        node: Node,
+        commands: mpsc::UnboundedSender<Command>,
+        events: mpsc::UnboundedReceiver<Event>,
+        sets: mpsc::UnboundedReceiver<Set>,
+        far_ends: mpsc::UnboundedReceiver<FarEnd>,
+        running: tokio::task::JoinHandle<()>,
+    }
+
+    impl Drop for AtASocket {
+        fn drop(&mut self) {
+            self.running.abort();
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    impl AtASocket {
+        /// `name`: the folder's, apart from every other test's.
+        fn begins(name: &str) -> AtASocket {
+            let dir = format!("/tmp/psicl-ns-{}-{name}", std::process::id());
+            let dir = std::path::PathBuf::from(dir);
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let (sockets, far_ends) = mpsc::unbounded_channel();
+            let play = |_: &str, _: &[u8]| ("404 Not Found", String::new(), Vec::new());
+            let (node, _, _) = node_at_a_unix_socket(&dir.join("node"), play, Some(sockets), None);
+            node.token.set(Some("alices-session".to_string()));
+            let (clock, sets) = a_clock_of_the_tests();
+            let (commands, receiver) = mpsc::unbounded_channel();
+            let (events_tx, events) = mpsc::unbounded_channel();
+            let running = tokio::spawn(run(node.clone(), receiver, events_tx, clock));
+            AtASocket {
+                dir,
+                node,
+                commands,
+                events,
+                sets,
+                far_ends,
+                running,
+            }
+        }
+
+        /// The node's end of the next connection the socket makes, its
+        /// first message read. None: none came within 20 s.
+        async fn the_next_connection(&mut self) -> Option<FarEnd> {
+            let came = async {
+                let mut far = self.far_ends.recv().await?;
+                far.next().await?.ok()?;
+                Some(far)
+            };
+            let within = Duration::from_secs(20);
+            tokio::time::timeout(within, came).await.ok().flatten()
+        }
+
+        /// A subscription of `service`'s is asked for, as the number
+        /// `sub`, with the query `query`.
+        fn asks(&self, sub: u32, service: &str, query: &str) {
+            let _ = self.commands.send(Command::Subscribe {
+                sub,
+                service: service.to_string(),
+                target: "/graphql".to_string(),
+                query: query.as_bytes().to_vec(),
+                content_type: None,
+            });
+        }
+
+        /// THE SOCKET RUNS UNTIL IT IS WHERE `when` SAYS, after what the
+        /// node said on the first connection: for the pause, until its
+        /// wait is set on the clock (that wait's end, which the test
+        /// holds); for the driver's word, until the socket says that the
+        /// token is not taken. None: no wait stands on the clock.
+        async fn is_there(&mut self, when: When) -> Option<tokio::sync::oneshot::Sender<()>> {
+            if let When::Open = when {
+                return None;
+            }
+            loop {
+                match what_came(&mut self.events, &mut self.sets).await {
+                    Some(Came::Set((_, end))) => return Some(end),
+                    Some(Came::Said(Event::NotTaken { .. })) | None => return None,
+                    Some(Came::Said(_)) => {}
+                }
+            }
+        }
+
+        /// The next subscription the socket says is over, as a word
+        /// ([`word_of`]). None: it said none within 20 s.
+        async fn the_next_end(&mut self) -> Option<String> {
+            loop {
+                match what_came(&mut self.events, &mut self.sets).await {
+                    Some(Came::Said(said @ Event::Ended { .. })) => return word_of(said),
+                    Some(_) => {}
+                    None => return None,
+                }
+            }
+        }
+
+        /// The subscriptions the socket said were over by now, as words.
+        fn the_ends_so_far(&mut self) -> Vec<String> {
+            let mut over = Vec::new();
+            while let Ok(said) = self.events.try_recv() {
+                if let Event::Ended { .. } = said {
+                    over.extend(word_of(said));
+                }
+            }
+            over
+        }
+    }
+
+    /// When a socket is asked for subscriptions.
+    #[derive(Clone, Copy)]
+    enum When {
+        /// A connection is open.
+        Open,
+        /// The node closed the connection as it goes away: the pause
+        /// before the next one stands on the test's clock.
+        InThePause,
+        /// The node closed the connection 4401: the socket waits for the
+        /// driver's word.
+        BeforeTheDriversWord,
+    }
+
+    /// A query a node was sent: its number, its service and its text.
+    type Asked = (u32, String, String);
+
+    fn asked(sub: u32, service: &str, query: &str) -> Asked {
+        (sub, service.to_string(), query.to_string())
+    }
+
+    /// The number of the query a test asks for last, on an open
+    /// connection, to know that the node has every query sent before it.
+    const THE_TESTS_LAST: u32 = 99;
+
+    /// The queries the node is sent on `far` before the test's last one
+    /// ([`THE_TESTS_LAST`]), in the order they come. (Where that one does
+    /// not come within 20 s of the one before, a last entry says so.)
+    async fn the_queries_before_the_last(far: &mut FarEnd) -> Vec<Asked> {
+        let mut sent = Vec::new();
+        let within = Duration::from_secs(20);
+        while let Ok(Some(Ok(message))) = tokio::time::timeout(within, far.next()).await {
+            let Ok(request) = psio::from_pssz::<EventSocketRequest>(&message.into_data()) else {
+                continue;
+            };
+            let Some(query) = request.query else {
+                continue;
+            };
+            if query.sub == THE_TESTS_LAST {
+                return sent;
+            }
+            let text = String::from_utf8_lossy(&query.body.unwrap_or_default()).to_string();
+            sent.push((query.sub, query.service.to_string(), text));
+        }
+        sent.push(asked(0, "", "the test's last query did not come"));
+        sent
+    }
+
+    /// THE SOCKET IS ASKED FOR `asks` (each a number, a service and a
+    /// query's text, in that order) `when`. Where no connection was open
+    /// then, the wait ends after it (the pause, on the test's clock; the
+    /// wait for the driver's word, at that word, with another token) and
+    /// the next connection opens. WHAT COMES OF IT: the subscriptions the
+    /// socket said were over, as words, in the order it said so; and the
+    /// queries the node was sent on the connection that is open at the
+    /// end, in the order they came.
+    ///
+    /// THE PAUSE ENDS ON A CLOCK, beside which the socket takes what it is
+    /// asked: so the test ends it only when the socket said that a
+    /// subscription is over (or said nothing for 20 s). The driver's word
+    /// comes to the socket behind what it was asked, by the same way.
+    async fn asked_when(name: &str, when: When, asks: &[Asked]) -> (Vec<String>, Vec<Asked>) {
+        let mut at = AtASocket::begins(name);
+        let Some(mut far) = at.the_next_connection().await else {
+            return (vec!["no connection came".to_string()], Vec::new());
+        };
+        let _ = match when {
+            When::Open => far.send(nodes_subscribed(7)).await,
+            When::InThePause => far.send(nodes_close(1001, "going away")).await,
+            When::BeforeTheDriversWord => far.send(nodes_close(4401, "invalid_token")).await,
+        };
+        let pause = at.is_there(when).await;
+        for (sub, service, query) in asks {
+            at.asks(*sub, service, query);
+        }
+        let mut over = Vec::new();
+        match when {
+            When::Open => {}
+            When::InThePause => {
+                over.extend(at.the_next_end().await);
+                drop(pause.map(|end| end.send(())));
+            }
+            When::BeforeTheDriversWord => {
+                at.node.token.set(Some("the-next".to_string()));
+                let _ = at.commands.send(Command::Connect);
+            }
+        }
+        if !matches!(when, When::Open) {
+            far = match at.the_next_connection().await {
+                Some(far) => far,
+                None => return (vec!["no second connection came".to_string()], Vec::new()),
+            };
+        }
+        at.asks(THE_TESTS_LAST, "mark", "{ last }");
+        let sent = the_queries_before_the_last(&mut far).await;
+        over.extend(at.the_ends_so_far());
+        (over, sent)
+    }
+
+    /// What a subscription is told whose place a newer one of its service
+    /// took: the kind `host`, and the sentence.
+    const REPLACED: &str = "host: replaced by a newer subscription";
+
+    /// Shop's subscription as 1, bank's as 3, and shop's again as 2.
+    fn two_of_shops_and_one_of_banks() -> [Asked; 3] {
+        [
+            asked(1, "shop", "{ one }"),
+            asked(3, "bank", "{ three }"),
+            asked(2, "shop", "{ two }"),
+        ]
+    }
+
+    /// TWO OF ONE SERVICE ASKED FOR IN THE PAUSE: THE NEWER ONE TAKES THE
+    /// OLDER ONE'S PLACE THERE. The node closed the connection as it goes
+    /// away, and the pause before the next one stands. Shop's subscription
+    /// is asked for as 1, bank's as 3, and shop's again as 2. The socket
+    /// says that 1 is over, in the words of a replacement, and says so of
+    /// no other; and when the pause ends and the next connection opens the
+    /// node is sent ONE query of shop's, the newer one, and bank's. THE
+    /// FAULTS: nothing replaced in the pause; one replaced whatever its
+    /// service; other words.
+    #[tokio::test]
+    async fn two_of_one_service_asked_for_in_the_pause_leave_the_newer_one_listed() {
+        let asks = two_of_shops_and_one_of_banks();
+        let (over, mut sent) = asked_when("ev-pause", When::InThePause, &asks).await;
+        sent.sort();
+        assert_eq!(
+            (over, sent),
+            (
+                vec![format!("ended 1: {REPLACED}")],
+                vec![asked(2, "shop", "{ two }"), asked(3, "bank", "{ three }")]
+            )
+        );
+    }
+
+    /// THE SAME IN THE WAIT FOR THE DRIVER'S WORD. The node closed the
+    /// connection 4401, and nothing connects until the driver says so.
+    /// Shop's subscription is asked for as 1, bank's as 3, and shop's
+    /// again as 2; then the driver's word comes, with another token. The
+    /// socket says that 1 is over, in the words of a replacement, and says
+    /// so of no other; the node is sent ONE query of shop's on the next
+    /// connection, the newer one, and bank's. THE FAULTS: nothing replaced
+    /// in that wait; one replaced whatever its service; other words.
+    #[tokio::test]
+    async fn two_of_one_service_asked_for_before_the_drivers_word_leave_the_newer_one_listed() {
+        let asks = two_of_shops_and_one_of_banks();
+        let (over, mut sent) = asked_when("ev-word", When::BeforeTheDriversWord, &asks).await;
+        sent.sort();
+        assert_eq!(
+            (over, sent),
+            (
+                vec![format!("ended 1: {REPLACED}")],
+                vec![asked(2, "shop", "{ two }"), asked(3, "bank", "{ three }")]
+            )
+        );
+    }
+
+    /// THE SAME NUMBER ASKED AGAIN IN SUCH A WAIT IS NO NEW ONE. The node
+    /// closed the connection 4401. Shop's subscription is asked for as 1,
+    /// and as 1 again with another query; then the driver's word comes.
+    /// NOTHING IS OVER, one is listed, and the node is sent one query on
+    /// the next connection: number 1, as it was asked last. THE FAULT: the
+    /// number asked again taken for a newer subscription, so that its own
+    /// call is told that it was replaced.
+    #[tokio::test]
+    async fn the_same_number_asked_again_before_the_drivers_word_ends_nothing() {
+        let asks = [asked(1, "shop", "{ one }"), asked(1, "shop", "{ again }")];
+        let (over, sent) = asked_when("ev-same", When::BeforeTheDriversWord, &asks).await;
+        assert_eq!(
+            (over, sent),
+            (Vec::<String>::new(), vec![asked(1, "shop", "{ again }")])
+        );
+    }
+
+    /// AND ON A CONNECTION THAT IS OPEN, as before. Shop's subscription is
+    /// asked for as 1, bank's as 3, and shop's again as 2. Each query is
+    /// sent as it is asked for, the socket says that 1 is over, in the
+    /// words of a replacement, and says so of no other. THE FAULTS:
+    /// nothing replaced on an open connection; one replaced whatever its
+    /// service; other words.
+    #[tokio::test]
+    async fn two_of_one_service_asked_for_on_an_open_connection_end_the_older_one() {
+        let asks = two_of_shops_and_one_of_banks();
+        let (over, sent) = asked_when("ev-open", When::Open, &asks).await;
+        assert_eq!(
+            (over, sent),
+            (vec![format!("ended 1: {REPLACED}")], asks.to_vec())
         );
     }
 }
