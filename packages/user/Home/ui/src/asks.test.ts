@@ -18,7 +18,7 @@ describe("a visitor's Home asks nothing of other apps", () => {
         expect(throughHome("alice", "appstore", "/graphql")).toBe("/proxy/appstore/graphql");
         for (const nobody of VISITORS) {
             expect(mayAskApps(nobody), String(nobody)).toBe(false);
-            for (const [app, path] of [["appstore", "/graphql"], ["appstore", "/listing/tokens/icon"], ["branding", "/graphql"], ["ipfs", "/@home/downloads/downloads.pjson"], ["tokens", "/"]])
+            for (const [app, path] of [["appstore", "/graphql"], ["appstore", "/listing/tokens/icon"], ["branding", "/pql"],["ipfs", "/@home/downloads/downloads.pjson"], ["tokens", "/"]])
                 expect(throughHome(nobody, app, path), `${String(nobody)} ${app}${path}`).toBeUndefined();
         }
     });
