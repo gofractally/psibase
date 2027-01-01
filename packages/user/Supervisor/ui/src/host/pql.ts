@@ -35,7 +35,7 @@
 import { methodName, methodNumber } from "../method-number";
 import * as psio from "../../../../../../external/psio/js/src/index";
 import { accountName, accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
-import { accountResolver } from "../../../../../shared-ui/lib/account-resolver";
+import { accountResolver, namesQuery } from "../../../../../shared-ui/lib/account-resolver";
 import { cidFromText, cidText } from "../../../../CommonApi/common/packages/common-lib/src/cid";
 import { PQL } from "./door";
 import { viewDirectory } from "./view-accounts";
@@ -237,8 +237,10 @@ export const createPql = (deps: PqlDeps) => {
     // answer that needs no request to Accounts comes sooner than one that does, so with one store an app
     // could tell which accounts ANOTHER app had named. An app asking about a number another app already
     // asked about has the node asked again.
-    const lookup = async (query: string, block?: number) => {
-        const { body } = await deps.post("accounts", GRAPHQL, text(query), false, block);
+    // (The resolver hands the numbers; the text sent to Accounts for them is written here, with the resolver's
+    // own `namesQuery`.)
+    const lookup = async (ids: bigint[], block?: number) => {
+        const { body } = await deps.post("accounts", GRAPHQL, text(namesQuery(ids)), false, block);
         return JSON.parse(new TextDecoder().decode(body)).data?.accountNames;
     };
     let resolvers = new Map<string, ReturnType<typeof accountResolver>>();

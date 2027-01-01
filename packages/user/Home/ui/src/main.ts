@@ -55,7 +55,7 @@ import { type AskedFrom, type Carried, accountControl, knownWho, welcomeShown, a
 import { askWaits } from "./ask-waits";
 import { type Goes, type Known, blockAsker, carrying as carryingFor, whatGoes } from "./what-goes";
 import { type Entered, type Relay, proposedWords,  roleWordFor, sendHold, roleLeftWords, confirmDown, saysUnread, cantConfirmWords, readThrough, askTillAnswered, oneAnswer, rolesAsked, rolesDrawn, ROLES_AGAIN, ROLE_KEY, stackOnStart, stackFor, notEnteredWords, type RoleNote, roleNoteOf, roleNoteAfter, sendAfterConfirm, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, roleRowLabel, rowsListed, MORE_WORDS, enteredFrom, mustApprove, approvalOf, keysAfterApproval, relayAnswerAsked, type ApprovalSheet } from "./roles-core";
-import { type Action, type Role, type Standing, connectAuths, connectRoles, connectRolesSend, makeAccountWays, makeWaysAsker, menuOffers, roles, tellRole } from "./roles-hooks";
+import { type Action, type Role, type Standing, CHAIN_ASK_MS, connectAuths, connectRoles, connectRolesSend, makeAccountWays, makeWaysAsker, menuOffers, roles, tellRole } from "./roles-hooks";
 import { accountWayRows } from "./account-ways";
 import { ACCOUNT_ROW, KIND_ROOTS, KeyRowsChanged, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, pressedRow, startCarrier } from "./carry";
 import { PROFILE_APP, dockMayAsk, mayAskApps, throughHome } from "./asks";
@@ -65,6 +65,7 @@ import type { ChangedKey } from "./hooks";
 // (`always`: a watch of what is known without asking. Named so here, where `known` is the start's own word.)
 import { asked, known as always, mapped } from "./watch";
 import { introLink } from "./intro-link";
+import { introNames } from "./intro-names";
 import { isAccount, peerRouter } from "./peer";
 import { schemaCheck } from "./peer-schema";
 // (The one list of what each app is called: read as text, as it is written.)
@@ -737,13 +738,9 @@ const peer = peerRouter({
             ticket: () => (carry && peerReady() && who === as ? carry.ticket(as, provider) : Promise.reject(new Error("the supervisor is not this account's yet"))),
             open: (url) => new WebSocket(url) as unknown as import("./intro-link").SocketLike,
             // (psio, which packs the records, is most of what the introducer weighs: loaded when the dock first connects.)
-            codec: () => import("./intro-codec").then((m) => m.resolvedIntroCodec(async (query) => {
-                const address = throughHome(who, "accounts", "/graphql");
-                if (!address || who !== as) throw new Error("the account has changed");
-                const reply = await fetch(address, { method: "POST", headers: { "Content-Type": "application/graphql" }, body: query, signal: AbortSignal.timeout(10_000) });
-                if (!reply.ok) throw new Error("account names unavailable");
-                return (await reply.json()).data?.accountNames;
-            })),
+            // WHAT AN ACCOUNT ON THE CONNECTION IS CALLED is asked of the accounts plugin (intro-names.ts), each asking
+            // with the time the dock gives one request about the chain.
+            codec: () => import("./intro-codec").then((m) => m.resolvedIntroCodec(introNames({ as, who: () => who, names: hooks.accountNames, until: () => AbortSignal.timeout(CHAIN_ASK_MS) }))),
             delivery,
             opened,
             later: (run, ms) => {

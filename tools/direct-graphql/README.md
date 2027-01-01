@@ -248,8 +248,10 @@ on for their callers (those of Accounts, Registry, SetCode, Sites and Transact, 
 43 and 5, 91 in all, in 48 files. They were lowered again when AuthDyn's old plugin left whole (a
 place, and its file): 43, 42 and 5, 90 in all, in 47 files; and again when Home's page stopped
 asking the accounts service itself whom an account's signing is done by (two calls of `asked` in
-`packages/user/Home/ui/src/roles-hooks.ts`; the accounts client plugin reads it): 41, 42 and 5 now,
-88 in all, in 47 files.
+`packages/user/Home/ui/src/roles-hooks.ts`; the accounts client plugin reads it): 41, 42 and 5, 88
+in all, in 47 files; and again when Home's page stopped asking the accounts service itself what an
+account given by a hashed number is called (the one place of `packages/user/Home/ui/src/main.ts`;
+the accounts client plugin asks its host): 40, 42 and 5 now, 87 in all, in 46 files.
 
 **`--base FILE`**, an older list. A line that is not in the base, or is higher than in the base,
 fails. To hold a change to the list it started from:
