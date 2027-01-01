@@ -190,6 +190,8 @@ packages/psibase_tests/src/MockCpuLimit.cpp
 #     rust/psicl/tests/two_networks_test.py
 #     packages/user/Home/ui/e2e/roles.mjs
 #     packages/user/Home/ui/e2e/roles-x.mjs
+#     tools/check-app (its check `deploys`, for the app's account; found by a later search
+#       for callers of the four, and not changed)
 #   They pay nobody for fuel any more (gofractally/psibase#3698). Each is here still for
 #   what it asks that no chain of this tree has:
 #     packages/user/Ipfs/ui/e2e/files.mjs, packages/user/Ipfs/ui/e2e/link.mjs: each signs a
