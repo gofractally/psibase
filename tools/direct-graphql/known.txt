@@ -8,9 +8,8 @@
 # the address without its slash), or calls a helper that sends a GraphQL request for it.
 # The count of a file is all of them together.
 # packages/local/XAdmin (a page)
-packages/local/XAdmin/ui/src/hooks/use-network-variables.ts 1
 packages/local/XAdmin/ui/src/hooks/use-packages.ts 1
-packages/local/XAdmin/ui/src/hooks/use-server-specs.ts 1
+packages/local/XAdmin/ui/src/hooks/use-server-specs.ts 2
 packages/local/XAdmin/ui/src/lib/admin-graphql.ts 1
 packages/local/XAdmin/ui/src/lib/chain-endpoints.ts 4
 packages/local/XAdmin/ui/src/lib/producer-account.ts 2
@@ -59,9 +58,6 @@ packages/system/AuthDelegate/plugin/src/lib.rs 2
 packages/system/AuthSig/plugin/src/helpers.rs 2
 # packages/system/MultiAuth (an old plugin)
 packages/system/MultiAuth/plugin/src/lib.rs 1
-# packages/system/VirtualServer (an old plugin)
-packages/system/VirtualServer/plugin/src/lib.rs 1
-packages/system/VirtualServer/plugin/src/query.rs 4
 # packages/user/Branding (an old plugin)
 packages/user/Branding/plugin/src/lib.rs 1
 # packages/user/Host (an old plugin)
