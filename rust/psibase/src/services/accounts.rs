@@ -534,20 +534,24 @@ mod service {
     /// the account, so no freeze stops it: whoever held a key of the
     /// account before could have given it code that sends what its
     /// caller names, and would go on acting as the frozen account by
-    /// calling that code. The owner removes the code through the entry
-    /// ahead of the freeze, in one transaction (`setcode::setCode` with
-    /// no code).
+    /// calling that code.
     ///
     /// AND WHILE ONE OF ITS SUB-ACCOUNTS RUNS CODE, one that was never
     /// made too (code is set for a sub-account that has no row): the
     /// refusal names the first of them, in the order of their numbers.
-    /// A sub-account's code is removed by the sub-account's own send,
-    /// and the owner makes that send through the entry: `asOwner` of
-    /// `transact::runAs` of `setcode::setCode` with no code, sent as the
-    /// sub-account (a primary account runs an action as its sub-account
-    /// with nobody asked). `runAs` is refused for a sub-account that has
-    /// no row, so the owner makes that one first (`newAccount`, through
-    /// the entry). All of it ahead of the freeze, in one transaction.
+    ///
+    /// The owner removes all of that code through the entry ahead of
+    /// the freeze, in one transaction of two actions: `asOwner` of
+    /// `setcode::removeAllCode`, then `asOwner` of this action. The
+    /// first is taken whatever code is there, and where there is none:
+    /// the owner does not list what it saw, so whoever holds the
+    /// manager's key does not make the owner's transaction fail by
+    /// giving one more sub-account code in the meantime. (The code of
+    /// one name alone is removed by that name's own `setcode::setCode`
+    /// with no code. For a sub-account the owner makes that send by
+    /// `asOwner` of `transact::runAs`, which is refused for a
+    /// sub-account that has no row: the owner makes that one first,
+    /// `newAccount` through the entry.)
     ///
     /// In this order: it refuses a send that is not the owner's entry;
     /// then an account that runs code; then an account one of whose

@@ -875,40 +875,19 @@ pub mod service {
         OwnerTable::read_write().put(&record).unwrap();
     }
 
-    fn runs_code(account: AccountNumber) -> bool {
-        let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
-        let code = kv_get::<CodeRow, _>(&native, &code_key(account)).unwrap();
-        code.is_some_and(|code| code.codeHash != Checksum256::default())
-    }
-
-    fn sub_account_that_runs_code(primary: AccountNumber) -> Option<AccountNumber> {
-        let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
-        let mut from = psio::to_key(&code_key(primary.with_subaccount(Subaccount(1))));
-        let past_the_last = prefix_end(&from[..from.len() - 1]);
-        loop {
-            let (reached, row) = kv_first(&native, &from, &past_the_last)?;
-            let code: CodeRow = psio::from_pssz(&row).unwrap();
-            if code.codeHash != Checksum256::default() {
-                return Some(code.codeNum);
-            }
-            from = reached;
-            from.push(0);
-        }
-    }
-
     #[action]
     fn ownerFreeze() {
         let account = as_its_owner("ownerFreeze");
-        if runs_code(account) {
+        let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
+        if let Some(runs) = running_code_under(&native, account).next() {
+            let named = if runs == account {
+                account.to_string()
+            } else {
+                format!("{}, a sub-account of {},", runs, account)
+            };
             abort_message(&format!(
-                "{} runs code: remove it first (setcode::setCode with no code through transact::asOwner, ahead of ownerFreeze in the same transaction)",
-                account
-            ));
-        }
-        if let Some(sub) = sub_account_that_runs_code(account) {
-            abort_message(&format!(
-                "{}, a sub-account of {}, runs code: remove it first (setcode::setCode with no code, run as the sub-account by transact::runAs through transact::asOwner, ahead of ownerFreeze in the same transaction)",
-                sub, account
+                "{} runs code: remove it first (setcode::removeAllCode through transact::asOwner, ahead of ownerFreeze in the same transaction)",
+                named
             ));
         }
         let mut record = owner_of(account);

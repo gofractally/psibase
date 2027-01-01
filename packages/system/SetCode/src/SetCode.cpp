@@ -6,6 +6,12 @@
 // - the telling of `accounts` (`codeChanged`) after every change of the
 //   code an account runs, by `setCode` and `setCodeStaged`, which moves
 //   the account's `authSequence`.
+// And of the pull request by which an owner's freeze reaches sub-accounts:
+// - the action `removeAllCode()`: the sender, which is no sub-account,
+//   has the code it runs and the code each of its sub-accounts `+1` to
+//   `+255` runs removed, row of `accounts` or none, each as `setCode`
+//   with no code removes it, in one pass over the native code rows; no
+//   code under any of the names is no error.
 #include <psibase/UiEvent.hpp>
 #include <psibase/api.hpp>
 #include <psibase/dispatch.hpp>

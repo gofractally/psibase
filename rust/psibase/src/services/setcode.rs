@@ -26,6 +26,36 @@ mod service {
         unimplemented!()
     }
 
+    /// Removes the code the sender runs and the code each of its
+    /// sub-accounts `+1` to `+255` runs, one that the accounts service has
+    /// no row for too: every name under the sender whose code row names
+    /// code, found by one pass over the native code rows
+    /// (`running_code_under`). For each such name it does what `setCode`
+    /// of that name with no code does: the code is let go of, the row
+    /// names no code (and goes, where it has no flags), the change is told
+    /// as every change of code is, and `accounts` is told (`codeChanged`),
+    /// which moves the name's `authSequence`. A code row that names no
+    /// code is left as it is.
+    ///
+    /// Where no name runs code, nothing is done and nothing is refused:
+    /// the same send is taken whatever code is there. That is what it is
+    /// for. An owner who freezes an account removes its code first
+    /// (`transact::asOwner` of this action, then of
+    /// `accounts::ownerFreeze`, in one transaction), and whoever holds the
+    /// manager's key cannot make that transaction fail by giving one more
+    /// sub-account code after the owner looked.
+    ///
+    /// It gives the sender no new power: an account already sets the code
+    /// of each of its sub-accounts (`authCode`).
+    ///
+    /// Aborts: for a sender that is a sub-account, which has no
+    /// sub-accounts and removes its own code with `setCode`; and as
+    /// `setCode` does for the removal of one name's code.
+    #[action]
+    fn removeAllCode() {
+        unimplemented!()
+    }
+
     /// The sender's consent, for the rest of this transaction, to one
     /// `setCode` of `service` (the sender, or one of its numbered
     /// sub-accounts) by any sender, with code whose SHA256 is `codeHash`,

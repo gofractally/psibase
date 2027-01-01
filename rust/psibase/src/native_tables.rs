@@ -2282,6 +2282,35 @@ pub fn stored_code_size(
         head[AT + 3],
     ]))
 }
+/// The names under an account that run code: the account itself and its
+/// sub-accounts `+1` to `+255`, each one whose code row names code, in
+/// the order of their numbers. A name runs code whether or not the
+/// accounts service has a row for it, and a code row that names no code
+/// (flags alone) is passed over. `account` is the primary account; for a
+/// sub-account the names are those of its primary.
+///
+/// The key of a code row ends in the account's number, most significant
+/// byte first ([`code_key`]), so these rows lie together and no other
+/// account's lies among them: one pass. Each step searches again from
+/// behind the row it gave last, so the caller may change or remove that
+/// row before it asks for the next. For a service: `native` is its
+/// handle of the `native` database.
+pub fn running_code_under(
+    native: &crate::KvHandle,
+    account: AccountNumber,
+) -> impl Iterator<Item = AccountNumber> + '_ {
+    let mut from = psio::to_key(&code_key(account.base()));
+    let past_the_last = crate::prefix_end(&from[..from.len() - 1]);
+    std::iter::from_fn(move || loop {
+        let (reached, row) = crate::kv_first(native, &from, &past_the_last)?;
+        from = reached;
+        from.push(0);
+        let code: CodeRow = psio::from_pssz(&row).unwrap();
+        if code.codeHash != Checksum256::default() {
+            return Some(code.codeNum);
+        }
+    })
+}
 /// The keys of the code of `services`, sorted and without duplicates
 /// (C++ `getCodeKeys`).
 pub fn get_code_keys(
