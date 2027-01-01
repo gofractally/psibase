@@ -5,9 +5,10 @@
 // (device-mark.ts says so of the one reading it holds apart). The supervisor's frame has to WRITE one thing of the
 // record by itself, there and then, with no module to load first: which account an app is entered as, where the
 // node answered the request that set the app's session (../host/session-line.ts; ../supervisor.ts
-// `sessionAnswered`). So the record as it is stored, its one writer and the choice made for an app are here, in a
-// module that imports the notes, the mark and the name of the record and nothing of the keys. device.ts writes every
-// other change of the record through these same functions, and exports `rememberChoice` as it did.
+// `sessionAnswered`). WHETHER that frame writes at all in the storage it sees is asked there, before it calls
+// (`writesLineHere`), never here. So the record as it is stored, its one writer and the choice made for an app are
+// here, in a module that imports the notes, the mark and the name of the record and nothing of the keys. device.ts
+// writes every other change of the record through these same functions, and exports `rememberChoice` as it did.
 import { takeUpArrivals } from "../arrived-list";
 import { markSigned, seesOwnPage } from "../signed-mark";
 import type { DeviceAccounts } from "./device";

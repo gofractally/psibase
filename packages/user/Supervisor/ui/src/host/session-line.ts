@@ -1,5 +1,5 @@
-// A SESSION THE KEY STORE SETS AT AN APP'S HOST GETS ITS LINE IN THE SIGN-IN PAGES' RECORD, BY THIS FRAME
-// (gofractally/psibase#3742).
+// A SESSION THE KEY STORE SETS AT AN APP'S HOST GETS ITS LINE IN THE SIGN-IN PAGES' RECORD, BY THIS FRAME, WHERE THE
+// RECORD THIS FRAME SEES IS ONE IT WRITES (gofractally/psibase#3742).
 //
 // THE RECORD (sign-in/device.ts: `apps`, app -> account) is what the dock's sign-out reads to know which apps'
 // sessions to end for the account that leaves (./sign-out.ts `enteredIn`). A session that has no line there is left
@@ -13,9 +13,41 @@
 // and every request of a plugin leaves through this frame (plugin/plugin-host.ts `sendRequest`). WHERE THE NODE
 // ANSWERED THAT REQUEST 2xx, THE RECORD SAYS THE APP IS ENTERED AS THE ACCOUNT, there and then: before the plugin has
 // the answer in hand, so that nothing later is waited for. A plugin that fails after the cookie was set, a call that
-// is cut off to be made again, a frame that is gone before its call ended: the line is written all the same. A line
-// with no session behind it costs the sign-out one request and ends nothing that stands; a session with no line is
-// the fault.
+// is cut off to be made again, a frame that is gone before its call ended: the line is written all the same.
+//
+// WHAT A LINE DOES, AND NO MORE. The dock's sign-out as that account ASKS for the session at the app to be ended
+// (./sign-out.ts `signOutOf`, its door `end`). Whether it is ended is that door's own rule (`endSessionAs`): it is,
+// where this frame's key store has the app entered as that account or as nobody; where the key store names ANOTHER
+// account, the session is taken for that account's and its cookie stays. So the line of a log-in that failed after
+// its cookie was set, at an app the key store still has entered as somebody else, does not get that session ended.
+// And a line is the choice made for the app, as every line of the record is: a sign-in page enters the app as that
+// account with no question (sign-in/main.ts `goToDestination`). A line with no session behind it costs the sign-out
+// one request and stands as that choice until the app is left; a session with no line is the fault.
+//
+// WHERE THE LINE IS WRITTEN, AND WHERE NOT (`writesLineHere`): only where a record under that name was ever this
+// frame's to write.
+//   - Where the storage this frame sees is the sign-in pages' own (../signed-mark.ts `seesOwnPage`: a frame that
+//     finds their mark). The line goes into the record the pages and the dock's sign-out read.
+//   - Where this frame is under an app's page that the dock shows (./origin.ts `underDock`), whatever storage it
+//     sees. Kept apart there, the frame has a copy of the record of its own (an app the dock shows is written into
+//     it: ../signed-mark.ts says how that came), and the dock's sign-out, in that same storage, reads it.
+// A FRAME KEPT APART UNDER ANY OTHER PAGE IS WRITTEN NO LINE BY THIS RULE. Under an app's own page nothing is kept
+// under the record's name at all (../arrived-list.ts `keepArrival` says so of an arrival), and the app's own
+// "Log out" counts on it: finding no record, it notes the app for the sign-in pages (./sign-out.ts `signOutOf`),
+// which then say in THEIR record that the app was left. A copy made there by this rule is taken for a record, the
+// note is not written, and the next round through a sign-in page enters the app again as the account that logged
+// out. THE DOCK'S OWN PAGE IS SUCH ANOTHER PAGE TOO: `underDock` asks for an app's page under the dock's, and the
+// frame whose page is the dock's itself, kept apart, is written no line for a sign-in it takes up for the dock.
+// WHAT THAT COSTS: a frame that finds no mark and is not under the dock writes no line ALSO IN A BROWSER THAT SHARES
+// STORAGE, as long as nothing has left the mark (no page of this origin listed an account at the top of a tab, and
+// no frame heard the vault's frame say that it is not kept apart). A session set in that state has no line. WHO
+// CAN SET ONE THERE: not this frame's taking up of a sign-in (supervisor.ts `seedFromVault` asks the vault's frame
+// first, leaves the mark where that frame says it is not kept apart, and tells the plugins only where it says it
+// is). An arrival hears the vault's frame first as well, and where its storage is the pages' its line is written
+// by its own writer whatever this rule does (../arrive.ts; ../arrived-list.ts `keepArrival`). A page's call is
+// served after `seedFromVault` asked. So what is left is a page's log-in in a browser where the vault's frame gave
+// no answer, or that holds no sign of being signed in (../signed-mark.ts `signed`) while an account can still be
+// connected.
 //
 // WHOSE THE SESSION IS, is the key store's word: the account host:login names to host:auth IN THE VERY CALL that
 // posts (`set-session(user, app, token)`, which this frame carries from one plugin to the other: supervisor.ts
@@ -39,7 +71,8 @@
 // THE PLUGIN'S SIDE IS MIRRORED BY NAME AND BY ORDER (the constants below, each naming the file it mirrors): change
 // both or neither. A change there alone stops the line being written and fails nothing here.
 import type { HttpRequest, HttpResponse } from "../host-interface";
-import { SUPERVISOR_APP, serviceFromOrigin } from "./origin";
+import { seesOwnPage } from "../signed-mark";
+import { SUPERVISOR_APP, serviceFromOrigin, underDock } from "./origin";
 
 /** The key store's plugin that sets a session, and its function. Mirrors `set-session`, packages/user/Host/plugin/auth/wit/world.wit. */
 const SETS = { service: "host", plugin: "auth", intf: "api", method: "set-session" } as const;
@@ -85,3 +118,11 @@ export const sessionSet = (call: SessionCall | undefined, req: HttpRequest, resp
         return undefined;
     }
 };
+
+/**
+ * WHETHER A LINE IS WRITTEN IN THE STORAGE THIS FRAME SEES (the header: "where the line is written, and where not"):
+ * that storage is the sign-in pages' own, or this frame is under an app's page that the dock shows. Asked where the
+ * line is written and nowhere else (supervisor.ts `sessionAnswered`), once the node has set a session. The record's
+ * writer asks nothing of the kind: the sign-in pages write through it too.
+ */
+export const writesLineHere = (): boolean => seesOwnPage() || underDock();

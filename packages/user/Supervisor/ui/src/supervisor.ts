@@ -68,7 +68,7 @@ import type { Ask, AskPrepared } from "./host/key-ids";
 import { type Maker, loadMaker } from "./host/maker";
 import { keepSequence, keptSequence, raiseSequence } from "./host/sequence-kept";
 import { noteAnswered, noteSending } from "./host/signed-log";
-import { type SessionCall, sessionCallOf, sessionSet } from "./host/session-line";
+import { type SessionCall, sessionCallOf, sessionSet, writesLineHere } from "./host/session-line";
 import { rememberChoice } from "./sign-in/device-store";
 
 const toHex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
@@ -1017,7 +1017,9 @@ export class Supervisor implements AppInterface {
         const p = this.plugins.getAssertPlugin({ service, plugin });
 
         // (THE KEY STORE'S OWN `set-session`, for as long as it is the call on top: `sessionAnswered`. A plugin's call
-        // made inside it is another call.)
+        // made inside it BY THIS FUNCTION is another call, and the session's call stands again once that one ends. A
+        // call on a resource (`callResource`) leaves it as it is: a request sent inside such a call is still read
+        // as one of the session's call.)
         const outer = this.settingSession;
         this.settingSession = sessionCallOf(this.context.stack.peek(0)?.service, args);
         this.context.stack.push(args.service, toString(args));
@@ -1038,9 +1040,13 @@ export class Supervisor implements AppInterface {
     /**
      * A PLUGIN'S REQUEST WAS ANSWERED (plugin/plugin-host.ts `sendRequest`). Where it is the key store's own request
      * that set an app's session, THE SIGN-IN PAGES' RECORD SAYS THE APP IS ENTERED AS THAT ACCOUNT, NOW: the dock's
-     * sign-out ends the sessions that record lists, and one with no line there was left standing
+     * sign-out asks for the sessions that record lists to be ended, and one with no line there was left standing
      * (gofractally/psibase#3742). host/session-line.ts says by what the session and its account are known, and why
      * the line waits for nothing that follows (the plugin may fail, the call may be cut off, this frame may go).
+     * ONLY WHERE THE RECORD THIS FRAME SEES IS ONE IT WRITES (`writesLineHere`: the sign-in pages' own storage, or
+     * under an app's page the dock shows). A frame kept apart under any other page writes nothing under the
+     * record's name: the app's own "Log out" there counts on finding none (that file says how). HERE IS THE ONE
+     * PLACE THAT ASKS IT; the record's writer does not.
      * The record's own writer writes it, as a sign-in page writes the choice made on it. A record that cannot be
      * written fails nothing of the plugin's: the node has answered, and the plugin is handed its answer as ever.
      * With no such call on top this is one comparison and a return, and must stay so: it is on the path of every
@@ -1048,7 +1054,7 @@ export class Supervisor implements AppInterface {
      */
     sessionAnswered(req: HttpRequest, response: HttpResponse): void {
         const set = sessionSet(this.settingSession, req, response);
-        if (!set) return;
+        if (!set || !writesLineHere()) return;
         try {
             rememberChoice(set.app, set.account);
         } catch (e) {
@@ -1243,7 +1249,8 @@ export class Supervisor implements AppInterface {
      * somebody else than `home` is, or as nobody, the plugins are told that the app is entered as the dock's
      * account, exactly as the sign-in page tells them (`login-for`: the vault signs the sign-in with the account's
      * key, which it holds; no key leaves it), and the public device record follows (`sessionAnswered`: the line
-     * this frame writes for every session the key store sets).
+     * this frame writes where the node sets a session for the key store; under the dock it is written whatever
+     * storage this frame sees, host/session-line.ts `writesLineHere`).
      *
      * WHAT IT RESTS ON. The dock is the network's own page (host/origin.ts says why it is admitted); it frames only
      * the apps of the network's list, each at its own origin; and the person is signed in to it. "An app learns of
@@ -1288,7 +1295,8 @@ export class Supervisor implements AppInterface {
         if (!page.app || page.app === DOCK_APP || page.user === dock.user) return;
         // As this origin's own page: only Supervisor may tell the plugins who an app is entered as.
         // (THE DEVICE'S RECORD IS WRITTEN IN THAT CALL, where the node answers the request that sets the app's
-        // session: `sessionAnswered`. Nothing is written here after it.)
+        // session: `sessionAnswered`, which writes under the dock also where this frame is kept apart. Nothing is
+        // written here after it.)
         await this.lockedEntry(
             window.origin,
             `${OWN_CALL}${window.crypto.randomUUID()}`,

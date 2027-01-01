@@ -4,11 +4,14 @@
 // at the top, the dock's; only for the page that embeds this frame; only when the app is not already entered as
 // the dock's account; once), and AS WHOM (who `home` is entered as, by the plugins' own word, never a message's).
 //
-// AND THAT THE DEVICE'S RECORD FOLLOWS, BY THE ONE RULE FOR EVERY SESSION THE KEY STORE SETS (host/session-line.ts;
+// AND THAT THE DEVICE'S RECORD FOLLOWS, BY THE ONE RULE FOR A SESSION THE KEY STORE SETS (host/session-line.ts;
 // gofractally/psibase#3742): `seedFromDock` once wrote the record's line itself, after its log-in. The frame now
 // writes it where the node answers the request that set the session, so THE LOG-IN HERE IS THE REAL ONE: the frame's
 // own call of host:login, carried to host:auth, whose request leaves through the plugins' host. The plugins and the
-// node's cookie door are played (test/played-key-store.ts).
+// node's cookie door are played (test/played-key-store.ts). UNDER THE DOCK THE LINE IS WRITTEN WHATEVER STORAGE THE
+// FRAME SEES (`writesLineHere`): the last case here is the frame kept apart, which finds no mark of the sign-in
+// pages and writes its own copy all the same. (Kept apart under any other page it writes none:
+// session-line.test.ts.)
 import { type Played, RECORD, frameOver, playDoors, played } from "@/test/played-key-store";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
