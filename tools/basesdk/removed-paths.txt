@@ -215,6 +215,11 @@ packages/psibase_tests/src/MockCpuLimit.cpp
 #     tools/tokens-demo/fund.sh: it reads the network's token from the file that
 #       tools/tokens-demo/demo-chain.sh writes, and that script stops where `genesis`, which
 #       it asks for the token, is not an account of the chain
+#     rust/node/psibrowser/dev/dummy-signup.sh: the script it calls to open sign-up,
+#       tools/signup/open-signup.sh, ends by waiting for the sign-up service to say that it
+#       is open, and that service says so only where an invite can be made: not where the
+#       invite service is not installed, and it is not of this tree. (The two-network demo
+#       above calls the same script, and goes on where it fails.)
 
 ## own repository: the apps outside the smallest boot
 # Eleven apps, each with its service, plugins and pages. None is among the 40 packages of
