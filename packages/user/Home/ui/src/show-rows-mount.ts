@@ -11,7 +11,7 @@
 // button. Under the line of an open row: a bar while its page has not said hello; the rule's sentence where its
 // page failed; else the owner's own page in its frame. A FRAME IS NEVER MOVED IN THE DOCUMENT (a frame that is
 // moved loads again): a row's element stays where it is while its ticket and owner are the same.
-import { type FrameDid, type Knows, ROW_FRAME, type RowPicture, type ShowCame, type ShowFrame, allGone, frameLoaded, frameSaid, framesOf, noRows, pageFailed, pageGone, pageGreeted, pictureOf, rowPressed, showCame, waitOver } from "./show-rows";
+import { type FrameDid, type Knows, ROW_FRAME, type RowPicture, type ShowCame, type ShowFrame, allGone, bringsToSight, frameLoaded, frameSaid, framesOf, noRows, pageFailed, pageGone, pageGreeted, pictureOf, rowPressed, showCame, waitOver } from "./show-rows";
 import { type Slot, slotMade } from "./slot";
 
 type El = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs?: Record<string, string>, ...kids: (Node | string)[]) => HTMLElementTagNameMap[K];
@@ -135,10 +135,10 @@ export const mountShowRows = (deps: ShowRowsDeps) => {
         }
         if (!what.now && what.tall === undefined) return;
         draw();
-        // (Its page is shown, or is another height: the row is brought to the top of the rows' place, so that the
-        // page under its line is in sight where the rows scroll.)
+        // (The rule says when the rows' place is moved to the row: it is brought to the top of that place, so that
+        // the page under its line is in sight where the rows scroll.)
         const row = one.holder.parentElement;
-        if (row) on.scrollTop = row.offsetTop;
+        if (row && bringsToSight(what, one.made.page, deps.front())) on.scrollTop = row.offsetTop;
     };
 
     on.addEventListener("click", (event) => {

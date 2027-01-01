@@ -17,6 +17,7 @@ import {
     type ShowCame,
     type ShowRows,
     allGone,
+    bringsToSight,
     frameHeight,
     frameLoaded,
     frameSaid,
@@ -649,6 +650,22 @@ describe("A ROW'S FRAME: the word of its one load, its page's hello and height, 
     it("NOTHING ELSE IT SAYS IS ACTED ON: the word and the path in a message that is no hello; a hello that is not the dock's kind of message; what is no message at all", () => {
         const said = [hello({ type: "go" }), hello({ dock: undefined }), null];
         expect(said.map((one) => came(frameSaid(loaded(), OWN, OWN, one)))).toEqual([NOTHING, NOTHING, NOTHING]);
+    });
+
+    /** What a frame can do once its page is shown that is no first showing: its hello said again, a height, a later load, its hello with another path. */
+    const later = () => [frameSaid(shown(), OWN, OWN, hello()), frameSaid(shown(), OWN, OWN, { dock: 1, type: "height", height: 300 }), frameLoaded(shown()), frameSaid(shown(), OWN, OWN, hello({ path: showPath(8n) }))];
+
+    it("ITS PAGE IS FIRST SHOWN at the hello that is taken, ONCE: said again it is answered and is no first showing; nor is a height, a later load, a hello that is refused", () => {
+        expect([frameSaid(loaded(), OWN, OWN, hello()), ...later()].map((did) => did.first)).toEqual([true, undefined, undefined, undefined, undefined]);
+    });
+
+    it("THE ROWS' PLACE IS MOVED TO A ROW when its page is first shown, AND ONLY UNDER THE PAGE IN FRONT: not for a page that is not in front, nor while no app's page is", () => {
+        const first = frameSaid(loaded(), OWN, OWN, hello());
+        expect([bringsToSight(first, 1, 1), bringsToSight(first, 1, 2), bringsToSight(first, 1, undefined)]).toEqual([true, false, false]);
+    });
+
+    it("WHERE THE PERSON SCROLLED TO IS THEIRS: a hello said again, a height, a page that left, a hello that is refused move nothing, under the page in front too", () => {
+        expect(later().map((did) => bringsToSight(did, 1, 1))).toEqual([false, false, false, false]);
     });
 });
 

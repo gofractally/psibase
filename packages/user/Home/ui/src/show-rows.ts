@@ -228,9 +228,18 @@ export const framesOf = (state: ShowRows): ShowFrame[] =>
 /**
  * WHAT HOME DOES ABOUT A FRAME after its load, or after what its page said. `slot`: the frame's slot from now on
  * (slot.ts). `word`: the word of its load is posted to it, for the owner's origin only. `tall`: its frame is made
- * that tall. `now`: its page is shown from now on ("greeted"), or could not show this ("failed").
+ * that tall. `now`: its page is shown from now on ("greeted"), or could not show this ("failed"). `first`: this is
+ * the hello by which its page is FIRST shown in this load (a hello said again is "greeted" and no first showing).
  */
-export type FrameDid = { slot: Slot; word?: string; tall?: number; now?: "greeted" | "failed" };
+export type FrameDid = { slot: Slot; word?: string; tall?: number; now?: "greeted" | "failed"; first?: true };
+
+/**
+ * WHETHER THE ROWS' PLACE IS MOVED TO A ROW, so that the page under its line is in sight where the rows scroll:
+ * ONCE, when that row's page is first shown, and only where the rows of the page that asked (`page`) are the ones
+ * drawn (`front`: the page in front; undefined: no app's page is). WHERE THE PERSON SCROLLED TO IS THEIRS: a height,
+ * a hello said again, a page that failed, and anything of a list that is not in front move nothing.
+ */
+export const bringsToSight = (did: FrameDid, page: number, front: number | undefined): boolean => did.first === true && page === front;
 
 /**
  * A ROW'S FRAME LOADED. It is a slot of its own, as an approval page's frame is (slot.ts `slotMade`, with a fresh
@@ -267,7 +276,9 @@ export const frameSaid = (slot: Slot, origin: string, own: string, said: unknown
     if (m.type !== "hello") return { slot };
     const next = slotHello(slot, origin, own, m.word, m.path);
     // (A hello that is nothing leaves the slot the one it was: slot.ts hands that very slot back.)
-    return next === slot ? { slot } : { slot: next, now: askPage(next) === "shown" ? "greeted" : "failed" };
+    if (next === slot) return { slot };
+    if (askPage(next) !== "shown") return { slot: next, now: "failed" };
+    return slot.greeted ? { slot: next, now: "greeted" } : { slot: next, now: "greeted", first: true };
 };
 
 /**

@@ -2,21 +2,25 @@
 // page that asked, by Home's own rule (show-rows.ts), Home's own mount (show-rows-mount.ts) and Home's own style
 // sheet. What is the mock's and not Home's:
 //   - THE PAGE THAT ASKED: a stand-in in the stage's front frame, "Proposal 7" of a sample app, with a press of its
-//     own. Home's number for that page is 1.
+//     own. Home's number for that page is 1. In the state "two" a second sample app's page asked as well, "Budget
+//     12", Home's number 2: one of the two is in front, and the other is kept as it was left.
 //   - AN OWNER'S PAGE in a row's frame: a stand-in handed over in place of an address, in its own colours. It says
 //     hello by itself, with the word Home posts at its load and the path Home started, and says how tall it is.
-//     In the state "loading" it says nothing until the strip's press, and then asks Home for the word.
+//     In the states "loading" and "two" it says nothing until the strip's press, and then asks Home for the word.
 //   - THE ORIGINS: names the mock made up (nothing here is served). What a frame's window says is handed to Home's
 //     mount as said by the made-up origin of that frame's owner.
 //   - THE CLOCK: a number that stands still, until "Later" puts it forward by Home's two seconds.
 //   - WHAT HOME KNOWS OF AN OWNER: written out here for each sample app.
-//   - THE STRIP'S PRESSES:
-//       "Show again"       the page that asked shows the same stored actions again
-//       "Later"            two seconds pass
-//       "Page says hello"  the silent owner's page speaks
-//       "Wait runs out"    Home's wait for a frame's hello runs out
-//       "Show nothing"     the page that asked shows no stored action
-//       "Page goes"        the page that asked is gone
+//   - THE STRIP'S PRESSES (each state's strip has its own: `STRIP`):
+//       "Show again"           the page that asked shows the same stored actions again
+//       "Later"                two seconds pass
+//       "Page says hello"      the silent owner's page speaks
+//       "Wait runs out"        Home's wait for a frame's hello runs out
+//       "Show nothing"         the page that asked shows no stored action
+//       "Page goes"            the page that asked is gone
+//       "Page says 200 tall"   each owner's page says that it is 200 tall (Home cannot measure another app's page:
+//                              its frame is made as tall as the page says)
+//       "Other page in front"  the page at the back comes to the front
 // What the mount was told of frames is noted on the page (`data-shows`), for whoever counts.
 //
 // THE STATES (a fragment of the address; each also with `-long`: the longest accounts there are, a long name, the
@@ -26,6 +30,8 @@
 //   #show-mixed     four: two that open, one of an app that is not the person's, one of an app Home could not check
 //   #show-loading   one, open, its owner's page silent
 //   #show-sixteen   sixteen that open
+//   #show-two       two pages have shown: the one in front, sixteen that open; the one at the back, one, which was
+//                   open before that page went to the back; every owner's page silent
 import { ASK_AGAIN_MS } from "./arrive";
 import type { Knows, RowRead, ShowCame, ShowFrame } from "./show-rows";
 import { mountShowRows } from "./show-rows-mount";
@@ -34,27 +40,31 @@ import { WORD_BYTES, wordOf } from "./slot";
 type El = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs?: Record<string, string>, ...kids: (Node | string)[]) => HTMLElementTagNameMap[K];
 type Mark = (account: string, label: string, cls?: string) => Node;
 
-/** The sample apps of a state: the one whose page asks; two whose pages open; one that does not say what its stored actions are; one that is not the person's; one Home could not check. */
-type Cast = { asker: string; first: string; second: string; quiet: string; other: string; unchecked: string };
-const SHORT: Cast = { asker: "proposals", first: "accounts", second: "tokens", quiet: "ipfs", other: "polls", unchecked: "calendar" };
+/** The sample apps of a state: the one whose page asks; in the state "two", another whose page asks as well; two whose pages open; one that does not say what its stored actions are; one that is not the person's; one Home could not check. */
+type Cast = { asker: string; also: string; first: string; second: string; quiet: string; other: string; unchecked: string };
+const SHORT: Cast = { asker: "proposals", also: "budgets", first: "accounts", second: "tokens", quiet: "ipfs", other: "polls", unchecked: "calendar" };
 // (Each 24 characters: the longest account there is.)
-const LONG: Cast = { asker: "tool-library-cooperative", first: "community-workshop-desk2", second: "saturday-morning-market1", quiet: "neighbourhood-tool-shed9", other: "members-and-volunteers-7", unchecked: "allotment-seed-exchange3" };
+const LONG: Cast = { asker: "tool-library-cooperative", also: "village-hall-committee-4", first: "community-workshop-desk2", second: "saturday-morning-market1", quiet: "neighbourhood-tool-shed9", other: "members-and-volunteers-7", unchecked: "allotment-seed-exchange3" };
 /** What each app's listing calls it. */
 const NAMES: Record<string, string> = {
     proposals: "Proposals",
+    budgets: "Budgets",
     accounts: "Accounts",
     tokens: "Wallet",
     ipfs: "Files",
     polls: "Polls",
     calendar: "Calendar",
     [LONG.asker]: "Tool Library Co-operative",
+    [LONG.also]: "Village Hall Committee",
     [LONG.first]: "Community Workshop Bench, Lathe and Kiln Booking Desk for Members and Their Guests",
     [LONG.second]: "Saturday Market",
     [LONG.quiet]: "Tool Shed",
 };
-/** Home's number for the page that asked, and the channel its show came on. */
+/** Home's numbers for the page that asked and for the second one of the state "two". A page's show comes on a channel of its own. */
 const PAGE = 1;
-const CHANNEL = "asker:1:main";
+const ALSO = 2;
+/** How tall an owner's page says it is at the strip's press (px): a height that no stand-in has by itself. */
+const SAID_TALL = 200;
 const PRESSES: [id: string, label: string][] = [
     ["mock-show-again", "Show again"],
     ["mock-show-later", "Later"],
@@ -62,13 +72,18 @@ const PRESSES: [id: string, label: string][] = [
     ["mock-show-wait", "Wait runs out"],
     ["mock-show-nothing", "Show nothing"],
     ["mock-show-goes", "Page goes"],
+    ["mock-show-tall", `Page says ${SAID_TALL} tall`],
+    ["mock-show-other", "Other page in front"],
 ];
+/** THE STRIP OF EACH STATE: a state with one page that asked has the first six presses; the other two are in the states they are for. */
+const ONE_PAGE = ["mock-show-again", "mock-show-later", "mock-show-hello", "mock-show-wait", "mock-show-nothing", "mock-show-goes"];
+const STRIP: Record<string, string[]> = { one: ONE_PAGE, three: ONE_PAGE, mixed: ONE_PAGE, loading: ONE_PAGE, sixteen: [...ONE_PAGE, "mock-show-tall"], two: ["mock-show-hello", "mock-show-tall", "mock-show-other"] };
 const originOf = (app: string) => `https://${app}.mock.example`;
 /** What Home knows of an owner, in the sample: it may frame the two whose pages open; of one a question is still open; it may frame no other. */
 const knowsOf = (cast: Cast | undefined, app: string): Knows => (app === cast?.first || app === cast?.second ? "may" : app === cast?.unchecked ? "not-known" : "may-not");
 
-/** The stand-in for the page that asked: a sample app's own page, in its own colours, with a press of its own. */
-const ASKING = `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="color-scheme" content="light dark">
+/** The stand-in for a page that asked: a sample app's own page under `heading`, in its own colours, with a press of its own. */
+const asking = (heading: string): string => `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="color-scheme" content="light dark">
 <style>
 body { margin: 0; padding: 24px; font: 15px/1.45 system-ui, sans-serif; background: #fbf6ec; color: #2b2417; }
 h1 { margin: 0 0 6px; font-size: 22px; }
@@ -76,7 +91,7 @@ p { margin: 0 0 14px; }
 button { min-height: 44px; padding: 0 18px; border: 0; border-radius: 10px; background: #8a5a12; color: #fff; font: inherit; }
 @media (prefers-color-scheme: dark) { body { background: #1d1a14; color: #efe8da; } button { background: #e2b163; color: #1d1a14; } }
 </style>
-<h1>Proposal 7</h1>
+<h1>${heading}</h1>
 <p id="said">Waiting for 2 more approvals.</p>
 <button id="approve" type="button">Approve</button>
 <script>
@@ -110,6 +125,8 @@ addEventListener("message", (event) => {
     if (event.source !== parent || !event.data) return;
     // (The mock's own word to a silent page: it starts now, and asks for the word of its load.)
     if (event.data.mock === "speak") { speaks = true; return up({ type: "ask-word" }); }
+    // (The mock's own word to any page: it says a height that is the mock's, whatever is drawn in it.)
+    if (event.data.mock === "tall") return up({ type: "height", height: event.data.height });
     if (event.data.dock !== 1) return;
     if (event.data.type === "word" && speaks) { up({ type: "hello", word: event.data.word, path: ${JSON.stringify(made.path)} }); tall(); }
     if (event.data.type === "hello") document.documentElement.dataset.answered = "1";
@@ -118,8 +135,9 @@ document.getElementById("more").addEventListener("click", () => { document.getEl
 </script>`;
 
 let rows: ReturnType<typeof mountShowRows> | undefined;
-/** The stand-in for the page that asked, while it is there. */
-let asker: HTMLIFrameElement | undefined;
+/** The stand-ins for the pages that asked, while they are there, by Home's number for each; and which of them is in front. */
+const askers = new Map<number, HTMLIFrameElement>();
+let front: number | undefined;
 /** The frames Home's mount made and has not taken away, each with what it is for. */
 const started = new Map<HTMLIFrameElement, ShowFrame>();
 /** Home's waits that have not run out. */
@@ -132,20 +150,25 @@ const note = () => {
     document.documentElement.dataset.shows = JSON.stringify({ frames: [...started.values()].map((made) => `${made.app} ${made.ticket}`) });
 };
 
-/** The mock's state for the fragment `hash`: the page that asked with Home's rows under it, and the strip's presses. The app whose page asks, for the bar; undefined for a fragment that names no such state: all of that is taken away. */
-export const showRowsState = (hash: string, el: El, mark: Mark): { app: string; name: string } | undefined => {
-    const state = /^#show-(one|three|mixed|loading|sixteen)(-long)?$/.exec(hash);
+/**
+ * The mock's state for the fragment `hash`: the page that asked with Home's rows under it, and the strip's presses.
+ * The app whose page is in front, for the bar (`inFront` is told when a press brings another page to the front);
+ * undefined for a fragment that names no such state: all of that is taken away.
+ */
+export const showRowsState = (hash: string, el: El, mark: Mark, inFront: (app: { app: string; name: string }) => void): { app: string; name: string } | undefined => {
+    const state = /^#show-(one|three|mixed|loading|sixteen|two)(-long)?$/.exec(hash);
     const stage = document.getElementById("stage");
     // (The same state however the page was left: nothing of a state before.)
     for (const [id] of PRESSES) document.getElementById(id)?.remove();
-    asker?.remove();
-    asker = undefined;
+    for (const frame of askers.values()) frame.remove();
+    askers.clear();
+    front = undefined;
     waits.length = 0;
     rows?.clear();
     delete document.body.dataset.mockShows;
     if (!state || !stage) return undefined;
     const cast = state[2] ? LONG : SHORT;
-    up = { cast, silent: state[1] === "loading", tall: !!state[2] };
+    up = { cast, silent: state[1] === "loading" || state[1] === "two", tall: !!state[2] };
     if (!rows) {
         // (Home's page has the rows' element in its markup, in the stage.)
         const on = stage.appendChild(el("div", { id: "shows", hidden: "" }));
@@ -156,7 +179,7 @@ export const showRowsState = (hash: string, el: El, mark: Mark): { app: string; 
             name: (app) => NAMES[app] ?? "",
             knows: (app) => knowsOf(up?.cast, app),
             now: () => clock,
-            front: () => (asker ? PAGE : undefined),
+            front: () => front,
             origin: originOf,
             word: () => wordOf(crypto.getRandomValues(new Uint8Array(WORD_BYTES))),
             start: (frame, made) => {
@@ -183,20 +206,39 @@ export const showRowsState = (hash: string, el: El, mark: Mark): { app: string; 
     }
     const ticket = (n: number) => (state[2] && n === 1 ? 18446744073709551615n : BigInt(n));
     const row = (n: number, app: string, says = true): RowRead => ({ ticket: ticket(n), app, says });
+    /** Sixteen that open, the first of them with the ticket `from`. */
+    const many = (from: number) => Array.from({ length: 16 }, (_, i) => row(from + i, i % 2 ? cast.second : cast.first));
+    /** What the page that asked shows, by the state. */
     const shown: Record<string, RowRead[]> = {
         one: [row(1, cast.first)],
         three: [row(1, cast.first), row(2, cast.quiet, false), row(3, "")],
         mixed: [row(1, cast.first), row(2, cast.second), row(3, cast.other), row(4, cast.unchecked)],
         loading: [row(1, cast.first)],
-        sixteen: Array.from({ length: 16 }, (_, i) => row(i + 1, i % 2 ? cast.second : cast.first)),
+        sixteen: many(1),
+        two: [row(1, cast.first)],
     };
-    const show = (some: RowRead[]): ShowCame => ({ page: PAGE, app: cast.asker, channel: CHANNEL, rows: some });
-    asker = el("iframe", { class: "on", title: NAMES[cast.asker], srcdoc: ASKING });
-    stage.insertBefore(asker, document.getElementById("shows"));
+    const appOf = (page: number) => (page === PAGE ? cast.asker : cast.also);
+    const named = (page: number) => ({ app: appOf(page), name: NAMES[appOf(page)] });
+    const show = (page: number, some: RowRead[]): ShowCame => ({ page, app: appOf(page), channel: `asker:${page}:main`, rows: some });
+    const toFront = (page: number) => {
+        front = page;
+        for (const [n, frame] of askers) frame.classList.toggle("on", n === page);
+    };
+    /** The stand-in for a page that asks is put up under Home's number `page`, in front. */
+    const put = (page: number, heading: string) => {
+        askers.set(page, stage.insertBefore(el("iframe", { title: NAMES[appOf(page)], srcdoc: asking(heading) }), document.getElementById("shows")));
+        toFront(page);
+    };
+    put(PAGE, "Proposal 7");
     document.body.dataset.mockShows = "1";
-    rows.came(show(shown[state[1]]));
+    rows.came(show(PAGE, shown[state[1]]));
+    if (state[1] === "two") {
+        // (The first page showed while it was in front: its one row is open. Then the other came to the front, and showed.)
+        put(ALSO, "Budget 12");
+        rows.came(show(ALSO, many(2)));
+    }
     const does: Record<string, () => void> = {
-        "mock-show-again": () => rows?.came(show(shown[state[1]])),
+        "mock-show-again": () => rows?.came(show(PAGE, shown[state[1]])),
         "mock-show-later": () => void (clock += ASK_AGAIN_MS),
         "mock-show-hello": () => {
             for (const frame of started.keys()) frame.contentWindow?.postMessage({ mock: "speak" }, "*");
@@ -204,19 +246,30 @@ export const showRowsState = (hash: string, el: El, mark: Mark): { app: string; 
         "mock-show-wait": () => {
             for (const over of waits.splice(0)) over();
         },
-        "mock-show-nothing": () => rows?.came(show([])),
+        "mock-show-nothing": () => rows?.came(show(PAGE, [])),
         "mock-show-goes": () => {
-            asker?.remove();
-            asker = undefined;
+            askers.get(PAGE)?.remove();
+            askers.delete(PAGE);
+            front = undefined;
             rows?.gone(PAGE);
+        },
+        "mock-show-tall": () => {
+            for (const frame of started.keys()) frame.contentWindow?.postMessage({ mock: "tall", height: SAID_TALL }, "*");
+        },
+        "mock-show-other": () => {
+            const next = front === PAGE ? ALSO : PAGE;
+            toFront(next);
+            rows?.draw();
+            inFront(named(next));
         },
     };
     const strip = document.getElementById("mock-foot");
     const before = strip?.querySelector(".grow") ?? null;
     for (const [id, label] of PRESSES) {
+        if (!STRIP[state[1]].includes(id)) continue;
         const press = el("button", { id, class: "mock-show", type: "button" }, label);
         press.addEventListener("click", does[id]);
         strip?.insertBefore(press, before);
     }
-    return { app: cast.asker, name: NAMES[cast.asker] };
+    return named(state[1] === "two" ? ALSO : PAGE);
 };

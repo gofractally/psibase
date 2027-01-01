@@ -3,12 +3,14 @@
 // stand-ins of the mock's). What a unit test cannot hold: where the rows are and that the page that asked ends
 // where they begin; that a row that opens nothing is no button and takes no press; that one owner's frame is in the
 // document and no more; that nothing of a frame is drawn before its page said hello; that the rows scroll and the
-// page that asked keeps its half; a phone's width, light and dark.
+// page that asked keeps its half; that the rows are moved to a row once, when its page is first shown under the
+// page in front, and stay where the person scrolled them otherwise; a phone's width, light and dark.
 //
 //   node e2e/show-rows-mock.mjs <chromium|webkit> [the page: mock-dist/index.html] [a folder for pictures | none]
 //
 // A PRESS ONLY ON WHAT IS IN SIGHT (launcher-steps.mjs `seen`; in a frame, `pressIn` below): a row, a press of the
-// strip (the mock's own: "Show again", "Later", "Page says hello", "Wait runs out", "Show nothing", "Page goes"),
+// strip (the mock's own: "Show again", "Later", "Page says hello", "Wait runs out", "Show nothing", "Page goes",
+// "Page says 200 tall", "Other page in front"),
 // a press of a stand-in page's own. NO SLEEP ANYWHERE: the mock's clock stands still until "Later", Home's wait
 // runs out at "Wait runs out", and the walk waits on what the page shows. Parts at 1280 wide (light) and at 390
 // wide (dark, touch), with short and with long names. THE SENTENCES ARE WRITTEN HERE, not read from the page.
@@ -39,10 +41,12 @@ let parts = 0;
 // ---------------------------------------------------------------------------------------------------------
 // WHAT THE WALK EXPECTS, written here: the sample's apps as Home names them, and Home's sentences.
 // ---------------------------------------------------------------------------------------------------------
-/** The sample's apps, short and long: the two whose pages open (account, as Home names it, its picture's letter); the one that does not say; the one that is not the person's; the one Home could not check; and row 1's ticket. */
-const SHORT = { long: false, first: "accounts", firstNamed: "@accounts", firstLetter: "A", second: "tokens", secondNamed: '@tokens ("Wallet")', quietNamed: '@ipfs ("Files")', quietLetter: "F", other: "polls", unchecked: "calendar", ticket: "1" };
+/** The sample's apps, short and long: what the listings call the two whose pages ask; the two whose pages open (account, as Home names it, its picture's letter); the one that does not say; the one that is not the person's; the one Home could not check; and row 1's ticket. */
+const SHORT = { long: false, askerCalled: "Proposals", alsoCalled: "Budgets", first: "accounts", firstNamed: "@accounts", firstLetter: "A", second: "tokens", secondNamed: '@tokens ("Wallet")', quietNamed: '@ipfs ("Files")', quietLetter: "F", other: "polls", unchecked: "calendar", ticket: "1" };
 const LONG = {
     long: true,
+    askerCalled: "Tool Library Co-operative",
+    alsoCalled: "Village Hall Committee",
     first: "community-workshop-desk2",
     firstNamed: '@community-workshop-desk2 ("Community Workshop Bench, Lathe and Kiln")',
     firstLetter: "C",
@@ -63,9 +67,12 @@ const WORDS = {
     failed: (app) => `@${app} could not show this here.`,
     title: (app) => `@${app}'s own page: what this action does`,
 };
-/** The bounds of a row's frame (px), and the sandbox of an approval page's frame. */
+/** The bounds of a row's frame (px), the height an owner's page says at the strip's press, and the sandbox of an approval page's frame. */
 const [LEAST, MOST] = [120, 480];
+const SAID = 200;
 const SANDBOX = "allow-scripts allow-same-origin allow-forms";
+/** The strip of a state with one page that asked. */
+const ONE_PAGE = ["Show again", "Later", "Page says hello", "Wait runs out", "Show nothing", "Page goes"];
 
 const ROW = (n) => `#shows > .shows-of:not([hidden]) > .show-row:nth-child(${n})`;
 const LINE = (n) => `${ROW(n)} > .show-line`;
@@ -77,6 +84,10 @@ const HELLO = ["#mock-show-hello", `"Page says hello", in the strip,`];
 const WAIT = ["#mock-show-wait", `"Wait runs out", in the strip,`];
 const NOTHING = ["#mock-show-nothing", `"Show nothing", in the strip,`];
 const GOES = ["#mock-show-goes", `"Page goes", in the strip,`];
+const TALL = ["#mock-show-tall", `"Page says 200 tall", in the strip,`];
+const OTHER = ["#mock-show-other", `"Other page in front", in the strip,`];
+/** A row of a page that is not in front. */
+const BACK = "#shows > .shows-of[hidden] > .show-row";
 
 // ---------------------------------------------------------------------------------------------------------
 // What the walk reads of the page (reading is not pressing).
@@ -141,11 +152,14 @@ const now = (page) =>
             asker: asker ? box(asker) : null,
             asked: asker?.contentDocument?.getElementById("said")?.textContent ?? null,
             rows,
+            // (The rows of a page that is not in front: where each one's page is, and how tall its frame is made.)
+            back: [...(shows?.querySelectorAll(":scope > .shows-of[hidden] > .show-row") ?? [])].map((row) => ({ at: row.dataset.at, tall: row.querySelector(":scope > .show-page")?.style.height ?? null })),
             frames: document.querySelectorAll("#shows iframe").length,
             told: JSON.parse(document.documentElement.dataset.shows ?? "{}").frames ?? [],
             window: { wide: innerWidth, tall: innerHeight },
             launcher: !document.getElementById("desktop").hidden,
-            presses: document.querySelectorAll("#mock-foot .mock-show").length,
+            here: document.querySelector("#here b")?.textContent ?? null,
+            strip: [...document.querySelectorAll("#mock-foot .mock-show")].map((press) => press.textContent),
         };
     });
 /** Waits until the page shows what `test` looks for; false: it did not within two and a half seconds (nothing of this page waits on a network). */
@@ -484,10 +498,10 @@ const waitsOut =
         check(anew.rows[0]?.open === "true" && anew.frames === 1 && !!anew.rows[0].bar && anew.rows[0].frame?.drawn === false, "pressed again: open, with a new frame, its page waited for", { opens: opens(anew), frames: anew.frames, bar: anew.rows[0]?.bar });
     };
 
-/** Sixteen rows: the page that asked keeps its half, the rows scroll, and a row far down is opened with its page in sight. `phone`: a phone's width with short labels. */
+/** Sixteen rows: the page that asked keeps its half, the rows scroll, a row far down is opened with its page in sight, and the rows stay where the person scrolls them after that. `phone`: a phone's width with short labels. */
 const sixteen =
     (cast, { phone = false } = {}) =>
-    async ({ page, check, row, picture }) => {
+    async ({ page, check, press, row, picture }) => {
         const first = await now(page);
         check(first.rows.length === 16 && first.rows[15].words === `${WORDS.place(16, 16)}${cast.secondNamed}`, "sixteen rows, the last of them the sixteenth", first.rows.map((each) => each.words).slice(-1));
         check(!!first.asker && first.asker.height >= first.stage.height / 2 - NEAR && Math.abs(first.asker.bottom - first.place.top) < NEAR, "the page that asked keeps at least half the stage, and ends where the rows begin", { asker: first.asker, place: first.place, stage: first.stage });
@@ -502,6 +516,55 @@ const sixteen =
         const frame = open.rows[15]?.frame;
         const inSight = frame ? Math.min(frame.box.bottom, open.place.bottom) - Math.max(frame.box.top, open.place.top) : 0;
         check(greeted && inSight >= LEAST - 1, "the last row pressed: its owner's page is shown, and is in sight in the rows' place", { frame: frame?.box, place: open.place, inSight });
+
+        // ---- the person scrolls on, and the open row's page says another height ----
+        if (!(await scrolledTo({ page, check }, LINE(6)))) throw new Error("the rows could not be scrolled back to row 6");
+        const left = await now(page);
+        if (!(left.scroll.top > 0)) throw new Error("row 6 is in sight with the rows not scrolled at all");
+        if (!(await press(TALL))) return;
+        const said = await until(page, ([selector, tall]) => document.querySelector(selector)?.getBoundingClientRect().height === tall, [FRAME(16), SAID]);
+        const after = await now(page);
+        check(said && Math.abs(after.scroll.top - left.scroll.top) < NEAR, "the person scrolled on, and the open row's page says another height: its frame is made that tall, and the rows stay where the person left them", { before: left.scroll, after: after.scroll, frame: after.rows[15]?.frame?.tall });
+    };
+
+/** Two pages have shown: the one in front sixteen rows; the one at the back one, open, its owner's page silent. What comes of the page at the back moves nothing in front; then the page at the back comes to the front. */
+const two =
+    (cast) =>
+    async ({ page, check, press, picture }) => {
+        const first = await now(page);
+        check(first.rows.length === 16 && first.back.length === 1 && first.back[0].at === "waiting" && first.frames === 1, "sixteen rows, those of the page in front; the one row of the page at the back is not drawn, and its owner's frame is kept", { rows: first.rows.length, back: first.back, frames: first.frames });
+        check(first.here === cast.alsoCalled, "the bar names the app whose page is in front", first.here);
+        if (!(await scrolledTo({ page, check }, LINE(16)))) throw new Error("the rows could not be scrolled to the last row");
+        const left = await now(page);
+        if (!(left.scroll.top > 0)) throw new Error("the last row is in sight with the rows not scrolled at all");
+        await picture("1-front-scrolled");
+
+        // ---- the owner's page under the page at the back is first shown ----
+        if (!(await press(HELLO))) return;
+        const greeted = await until(page, (selector) => document.querySelector(selector)?.dataset.at === "shown", BACK);
+        const shown = await now(page);
+        check(greeted && Math.abs(shown.scroll.top - left.scroll.top) < NEAR, "the owner's page under the page at the back is first shown: the rows in front stay where the person scrolled them", { before: left.scroll, after: shown.scroll, back: shown.back });
+
+        // ---- it says another height (the rows in front scrolled to their end again, where they were moved) ----
+        if (!(await scrolledTo({ page, check }, LINE(16)))) throw new Error("the rows could not be scrolled to the last row again");
+        const again = await now(page);
+        if (!(again.scroll.top > 0)) throw new Error("the last row is in sight with the rows not scrolled at all");
+        if (!(await press(TALL))) return;
+        const said = await until(page, ([selector, tall]) => document.querySelector(`${selector} > .show-page`)?.style.height === `${tall}px`, [BACK, SAID]);
+        const after = await now(page);
+        check(said && Math.abs(after.scroll.top - again.scroll.top) < NEAR, "it says another height: its frame is made that tall, and the rows in front do not move", { before: again.scroll, after: after.scroll, back: after.back });
+
+        // ---- the page at the back comes to the front ----
+        if (!(await press(OTHER))) return;
+        const swapped = await now(page);
+        await picture("2-other-page-in-front");
+        const frame = swapped.rows[0]?.frame;
+        check(
+            swapped.rows.length === 1 && swapped.rows[0].words === cast.firstNamed && swapped.rows[0].open === "true" && frame?.drawn === true && frame.tall === SAID && swapped.back.length === 16,
+            "the other page comes to the front: its one row is drawn, open, its owner's page as tall as it said at the back; the sixteen are not drawn",
+            { rows: swapped.rows.map((each) => [each.words, each.open, each.frame?.drawn, each.frame?.tall]), back: swapped.back.length },
+        );
+        check(swapped.here === cast.askerCalled, "the bar names the app whose page is in front now", swapped.here);
     };
 
 /** One state after another: nothing of a state before is left. */
@@ -512,10 +575,11 @@ const inTurn = async ({ page, check, row }) => {
     await until(page, () => document.querySelectorAll("#shows .show-row").length === 1);
     const next = await now(page);
     check(next.rows.length === 1 && next.rows[0].open === "true" && next.frames === 1 && JSON.stringify(next.told) === JSON.stringify(["accounts 1"]), "another state is the same however the page was left: one row, open from the start, and one owner's page", { opens: opens(next), frames: next.frames, told: next.told });
+    check(JSON.stringify(next.strip) === JSON.stringify(ONE_PAGE), "the strip has that state's presses, and no other state's", next.strip);
     await page.evaluate(() => (location.hash = "#show-none"));
     await until(page, () => !document.querySelector("#mock-foot .mock-show"));
     const none = await now(page);
-    check(!none.shown && none.frames === 0 && none.asker === null && none.launcher && none.presses === 0, "a fragment that names no such state: no rows, no page that asked, none of these presses, and Home's own page is back", { shown: none.shown, frames: none.frames, asker: none.asker, launcher: none.launcher, presses: none.presses });
+    check(!none.shown && none.frames === 0 && none.asker === null && none.launcher && none.strip.length === 0, "a fragment that names no such state: no rows, no page that asked, none of these presses, and Home's own page is back", { shown: none.shown, frames: none.frames, asker: none.asker, launcher: none.launcher, strip: none.strip });
 };
 
 const WIDE = { width: 1280, height: 800 };
@@ -535,6 +599,8 @@ try {
     await part(browser, "wide light, loading, the wait runs out", { ...WIDE, state: "#show-loading" }, waitsOut(SHORT));
     await part(browser, "wide light, sixteen, long", { ...WIDE, state: "#show-sixteen-long" }, sixteen(LONG));
     await part(browser, "phone dark, sixteen", { ...PHONE, state: "#show-sixteen" }, sixteen(SHORT, { phone: true }));
+    await part(browser, "wide light, two pages", { ...WIDE, state: "#show-two" }, two(SHORT));
+    await part(browser, "phone dark, two pages, long", { ...PHONE, state: "#show-two-long" }, two(LONG));
     await part(browser, "wide light, one state after another", { ...WIDE, state: "#show-mixed" }, inTurn);
 } catch (error) {
     bad++;

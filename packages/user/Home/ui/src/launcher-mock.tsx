@@ -72,9 +72,9 @@
 //                          asks a person to approve, as pictures (approvals-mock.ts)
 //   #sent, #sent-role      a transaction goes out as the account in use: the account button pulses, by Home's own
 //                          code; the strip has the presses that say so (sent-pulse-mock.ts)
-//   #show-one, #show-three, #show-mixed, #show-loading, #show-sixteen (each also with -long): an app's page has
-//                          shown stored actions of other apps: Home's rows under that page, by Home's own code;
-//                          the strip has the presses of these states and no other (show-rows-mock.ts)
+//   #show-one, #show-three, #show-mixed, #show-loading, #show-sixteen, #show-two (each also with -long): an app's
+//                          page has shown stored actions of other apps: Home's rows under that page, by Home's own
+//                          code; the strip has the presses of these states and no other (show-rows-mock.ts)
 import { approvalsState } from "./approvals-mock";
 import { namedApp } from "./arrive";
 import { mountBackground } from "./background";
@@ -737,7 +737,11 @@ const toState = () => {
     // (A transaction goes out as the account in use: sent-pulse-mock.ts says the states.)
     sentPulseState(location.hash, el, mark);
     // (An app's page has shown stored actions, with Home's rows under it: show-rows-mock.ts says the states.)
-    const shows = showRowsState(location.hash, el, mark);
+    const shows = showRowsState(location.hash, el, mark, (front) => {
+        // (Another of its pages is in front: the bar names that one's app.)
+        showing = front;
+        draw();
+    });
     if (shows || showing) {
         showing = shows;
         draw();

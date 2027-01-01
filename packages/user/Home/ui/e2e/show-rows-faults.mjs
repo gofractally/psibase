@@ -36,7 +36,8 @@ const MEASURED = "        deps.tall(on.hidden ? 0 : on.offsetHeight);\n";
 const HEIGHT = "        if (what.tall !== undefined) one.holder.style.height = `${what.tall}px`;\n";
 const PRESSES = `            one.frame.removeAttribute("inert");\n`;
 const ANSWER = "            deps.hello(one.frame, one.made);\n";
-const IN_SIGHT = "        if (row) on.scrollTop = row.offsetTop;\n";
+const IN_SIGHT = "        if (row && bringsToSight(what, one.made.page, deps.front())) on.scrollTop = row.offsetTop;\n";
+const IN_FRONT = "list.hidden = shown.page !== front;";
 const HEARS = `closest("button.show-line")`;
 /** The rule's lines. */
 const PLACE = "place: (i: number, n: number): string => `Action ${i} of ${n}`,";
@@ -56,12 +57,17 @@ const GONE = "export const pageGone = (state: ShowRows, page: number): ShowRows 
 const FAILED_ROW = `line, at: "failed", under: ROW_WORDS.failed(row.app) };`;
 const FAILED_WORDS = "failed: (app: string): string => `@${app} could not show this here.`,";
 const ASKED_WORD = "return word === undefined ? { slot } : { slot, word };";
+const MOVES_ROWS = "did.first === true && page === front;";
 /** The dummy-hooks page's own lines. */
 const RESIZE = `        window.addEventListener("resize", () => rows?.draw());\n`;
 const LATER = `"mock-show-later": () => void (clock += ASK_AGAIN_MS),`;
 const CLEAR = "    rows?.clear();\n";
-const ASKER_OFF = "    asker?.remove();\n    asker = undefined;\n    waits.length = 0;\n";
+const ASKER_OFF = "    for (const frame of askers.values()) frame.remove();\n";
 const STATE = `    document.body.dataset.mockShows = "1";\n`;
+const OWN_STRIP = "        if (!STRIP[state[1]].includes(id)) continue;\n";
+const BAR_FIRST = `return named(state[1] === "two" ? ALSO : PAGE);`;
+const BAR_TOLD = "            inFront(named(next));\n";
+const DRAWN_AGAIN = "            toFront(next);\n            rows?.draw();\n";
 
 /** `find` stands exactly once in `file`; `put` takes its place. */
 const FAULTS = [
@@ -102,6 +108,7 @@ const FAULTS = [
     { name: "mount: the rows' place is never hidden", file: MOUNT, find: HIDDEN, put: "        on.hidden = false;\n" },
     { name: "mount: how tall the rows are is never said", file: MOUNT, find: MEASURED, put: "" },
     { name: "mount: an opened row is not brought into sight", file: MOUNT, find: IN_SIGHT, put: "" },
+    { name: "mount: the rows of a page that is not in front are drawn too", file: MOUNT, find: IN_FRONT, put: "list.hidden = false;" },
     // ---- the rule ----
     { name: "rule: a row's place counts from nought", file: RULE, find: PLACE, put: "place: (i: number, n: number): string => `Action ${i - 1} of ${n}`," },
     { name: "rule: a list of several is open at its first row from the start", file: RULE, find: BY_ITSELF, put: BY_ITSELF.replace("rows.length === 1", "rows.length >= 1") },
@@ -125,11 +132,17 @@ const FAULTS = [
     { name: "rule: a row whose page failed is drawn closed", file: RULE, find: FAILED_ROW, put: `line, at: "closed", under: ROW_WORDS.failed(row.app) };` },
     { name: "rule: the sentence of a failed page names no app", file: RULE, find: FAILED_WORDS, put: `failed: (app: string): string => (app ? "It could not show this here." : ""),` },
     { name: "rule: a page that asks for the word of its load is given nothing", file: RULE, find: ASKED_WORD, put: "return word === undefined ? { slot } : { slot };" },
+    { name: "rule: a page first shown moves the rows, whichever page is in front", file: RULE, find: MOVES_ROWS, put: "did.first === true && page > 0;" },
+    { name: "rule: a height that a page says moves the rows", file: RULE, find: MOVES_ROWS, put: "(did.first === true && page === front) || did.tall !== undefined;" },
     // ---- the dummy-hooks page's own ----
     { name: "mock: the window's new size is not heard: the rows are not measured again", file: MOCK, find: RESIZE, put: "" },
     { name: "mock: \"Later\" is a millisecond short of two seconds", file: MOCK, find: LATER, put: `"mock-show-later": () => void (clock += ASK_AGAIN_MS - 1),` },
     { name: "mock: a state keeps what the state before drew", file: MOCK, find: CLEAR, put: "" },
-    { name: "mock: the stand-in for the page that asked is left in the stage", file: MOCK, find: ASKER_OFF, put: "    asker = undefined;\n    waits.length = 0;\n" },
+    { name: "mock: the stand-in for the page that asked is left in the stage", file: MOCK, find: ASKER_OFF, put: "" },
+    { name: "mock: every press is in every state's strip", file: MOCK, find: OWN_STRIP, put: "" },
+    { name: "mock: the bar names the first page's app, whichever page is in front", file: MOCK, find: BAR_FIRST, put: "return named(PAGE);" },
+    { name: "mock: the bar is not told that another page is in front", file: MOCK, find: BAR_TOLD, put: "" },
+    { name: "mock: the rows are not drawn again when another page comes to the front", file: MOCK, find: DRAWN_AGAIN, put: "            toFront(next);\n" },
     { name: "mock: an error is thrown whenever a state is drawn", file: MOCK, find: STATE, put: `${STATE}    queueMicrotask(() => {\n        throw new Error("planted");\n    });\n` },
 ];
 
