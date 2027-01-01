@@ -32,6 +32,7 @@ import { activeSecret, exportedKeyPem, ownerSecret, publicKeyHex, rootOfSeed, se
 import { userIdFor } from "./passkey/labels";
 import type { VaultRecord } from "./store";
 import { openVault } from "./vault.testkit";
+import { overWire } from "./wire.testkit";
 
 const CHAIN = new Uint8Array(32).fill(7);
 const idOf = (account: string) => `${bytesToHex(CHAIN)}:${account}`;
@@ -116,6 +117,8 @@ const ACCOUNT_PATH = [(H | 84) >>> 0, (H | 1) >>> 0, H >>> 0];
 const ref = (path: number[]) => ({ seed: "bitcoin", suite: "bip39-bip32-k1-v1", path });
 const CHILD = ref([...ACCOUNT_PATH, 0, 5]);
 const DIGEST = "11".repeat(32);
+/** The same digest as a wallet's request carries it: bytes. */
+const DIGEST_BYTES = new Uint8Array(32).fill(0x11);
 
 /** One request, as Supervisor passes it on, and what it is answered where the name has no vault here. */
 interface Leaf {
@@ -135,14 +138,16 @@ const forPlugin = (request: Record<string, unknown>, none: Leaf["none"]): Leaf =
     ask: () => answer("host", "host", { op: "ks/own", account: "alice", app: "notes", request } as never),
     none,
 });
+/** The plugins' key store, asked as Supervisor's host asks it. (The message carries bytes; what is written and compared here is their hex: wire.testkit.ts.) */
+const host = (request: Record<string, unknown>) => overWire((sent) => answer("host", "host", sent as never))({ account: "alice", ...request });
 /** Asked by Supervisor's host of the plugins' key store. */
-const ofKeyStore = (request: Record<string, unknown>): Leaf => ({ name: `\`${String(request.op)}\`, asked by the host`, ask: () => answer("host", "host", { account: "alice", ...request } as never), none: LOCKED });
+const ofKeyStore = (request: Record<string, unknown>): Leaf => ({ name: `\`${String(request.op)}\`, asked by the host`, ask: () => host(request), none: LOCKED });
 
 const LEAVES: Leaf[] = [
     asApp({ op: "status" }, NO_STATE),
     asApp({ op: "public-key", key: CHILD }, LOCKED),
     asApp({ op: "extended-public", key: ref(ACCOUNT_PATH) }, LOCKED),
-    asApp({ op: "sign", items: [{ kind: "ecdsa", key: CHILD, digest: DIGEST }] }, LOCKED),
+    asApp({ op: "sign", items: [{ kind: "ecdsa", key: CHILD, digest: DIGEST_BYTES }] }, LOCKED),
     asApp({ op: "derive-secret", seed: "bitcoin", label: "x", length: 32 }, LOCKED),
     asApp({ op: "list-imported" }, LOCKED),
     asApp({ op: "list-erasable" }, LOCKED),
@@ -152,7 +157,7 @@ const LEAVES: Leaf[] = [
     asApp({ op: "destroy-ticket", seed: `${ERASABLE}one` }, NO_VAULT_YET),
     forPlugin({ op: "status" }, NO_STATE),
     forPlugin({ op: "extended-public", key: ref(ACCOUNT_PATH) }, LOCKED),
-    forPlugin({ op: "sign", items: [{ kind: "ecdsa", key: CHILD, digest: DIGEST }] }, LOCKED),
+    forPlugin({ op: "sign", items: [{ kind: "ecdsa", key: CHILD, digest: DIGEST_BYTES }] }, LOCKED),
     forPlugin({ op: "list-imported" }, LOCKED),
     forPlugin({ op: "export-ticket", seed: "bitcoin" }, NO_VAULT_YET),
     forPlugin({ op: "import-ticket", seed: `${IMPORTED}one` }, NO_VAULT_YET),
@@ -201,12 +206,11 @@ const served = async () => {
         return "answered" in ended ? "answered" : `refused: ${String(ended.code)}`;
     };
     const app = (request: Record<string, unknown>) => answer("notes", "alice", request as never);
-    const host = (request: Record<string, unknown>) => answer("host", "host", { account: "alice", ...request } as never);
     const sealed = (await ending(host({ op: "ks/seal", app: "notes", name: "settings", data: "c0ffee" }))) as { answered?: { sealed: string } };
     return {
         state: ((await ending(app({ op: "status" }))) as { answered?: { state: string } }).answered?.state,
         publicKey: await answered(app({ op: "public-key", key: CHILD })),
-        sign: await answered(app({ op: "sign", items: [{ kind: "ecdsa", key: CHILD, digest: DIGEST }] })),
+        sign: await answered(app({ op: "sign", items: [{ kind: "ecdsa", key: CHILD, digest: DIGEST_BYTES }] })),
         createErasable: await answered(app({ op: "create-erasable", seed: `${ERASABLE}one` })),
         listErasable: ((await ending(app({ op: "list-erasable" }))) as { answered?: { names: string[] } }).answered?.names,
         exportTicket: await answered(app({ op: "export-ticket", seed: "bitcoin" })),

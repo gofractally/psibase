@@ -1,16 +1,7 @@
-import { blockNumFromId, isAccountName, isHash } from "./format";
-import {
-    fetchAccount,
-    fetchAccountsWithKey,
-    fetchBlock,
-} from "./queries";
+import { blockNumFromId, isHash } from "./format";
+import { fetchBlock } from "./queries";
 
-export type SearchKind =
-    | "block-number"
-    | "hash"
-    | "public-key"
-    | "account"
-    | "text";
+export type SearchKind = "block-number" | "hash" | "text";
 
 export const classify = (raw: string): { kind: SearchKind; term: string } => {
     const term = raw.trim();
@@ -19,18 +10,12 @@ export const classify = (raw: string): { kind: SearchKind; term: string } => {
     }
     const hex = term.replace(/^0x/i, "");
     if (isHash(hex)) return { kind: "hash", term: hex.toUpperCase() };
-    if (/^PUB_/.test(term) || /^-----BEGIN/.test(term)) {
-        return { kind: "public-key", term };
-    }
-    if (isAccountName(term)) return { kind: "account", term };
     return { kind: "text", term };
 };
 
 export type SearchResolution =
     | { type: "navigate"; to: string }
-    | { type: "accounts"; accounts: string[]; term: string }
-    | { type: "not-found"; term: string; kind: SearchKind }
-    | { type: "error"; term: string; kind: SearchKind; message: string };
+    | { type: "not-found"; term: string; kind: SearchKind };
 
 export const resolveSearch = async (raw: string): Promise<SearchResolution> => {
     const { kind, term } = classify(raw);
@@ -49,37 +34,6 @@ export const resolveSearch = async (raw: string): Promise<SearchResolution> => {
             }
         }
         return { type: "not-found", term, kind };
-    }
-
-    if (kind === "public-key") {
-        try {
-            const accounts = await fetchAccountsWithKey(term);
-            if (accounts.length === 1) {
-                return {
-                    type: "navigate",
-                    to: `/accounts/${accounts[0]}`,
-                };
-            }
-            return { type: "accounts", accounts, term };
-        } catch {
-            return { type: "not-found", term, kind };
-        }
-    }
-
-    if (kind === "account") {
-        try {
-            const account = await fetchAccount(term);
-            if (account) return { type: "navigate", to: `/accounts/${term}` };
-            return { type: "not-found", term, kind };
-        } catch (e) {
-            // Don't claim the account is missing when we simply couldn't ask.
-            return {
-                type: "error",
-                term,
-                kind,
-                message: e instanceof Error ? e.message : String(e),
-            };
-        }
     }
 
     return { type: "not-found", term, kind };

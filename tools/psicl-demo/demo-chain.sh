@@ -8,7 +8,7 @@
 #
 #   NODE    psinode, rust/release/psibase, share/psibase/packages   [~/psibase-psicl-node]
 #   MODULES what rust/psicl/dev-build.sh made                       [/tmp/psicl-dev]
-#   PSICL   the psicl binary                    [~/psibase-psicl-target/rust/release/psicl]
+#   PSICL   the psicl binary     [<tree>/build/psicl-dev-target/rust/release/psicl]
 #   PORT    [8693]     CHAIN  [/tmp/psicl-demo-chain]
 #   HOMES   where the two vaults go: $HOMES-alice, $HOMES-bob       [~/.psicl-demo]
 #   PASSPHRASE of both vaults                                       [demo]
@@ -19,7 +19,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 NODE=${NODE:-$HOME/psibase-psicl-node}
 MODULES=${MODULES:-/tmp/psicl-dev}
-PSICL=${PSICL:-$HOME/psibase-psicl-target/rust/release/psicl}
+PSICL=${PSICL:-$ROOT/build/psicl-dev-target/rust/release/psicl}
 PORT=${PORT:-8693}
 CHAIN=${CHAIN:-/tmp/psicl-demo-chain}
 HOMES=${HOMES:-$HOME/.psicl-demo}
@@ -51,11 +51,8 @@ push() { "$PSIBASE" push - "${API[@]}" > /dev/null; }
 "$PSIBASE" install --package-source "$NODE/share/psibase/packages" --local -y XIndex XEvents "${API[@]}" > /dev/null
 "$PSIBASE" install --package-source "$NODE/share/psibase/packages" -y Tokens "${API[@]}" > /dev/null
 
-# Each app's modules onto its own site. Billing is on: an app's account
-# needs fuel to store its files (what the billing service, `vserver`,
-# holds for it under its own kind 31).
+# Each app's modules onto its own site.
 for app in tokens profiles nft sites; do
-    echo "[{\"sender\":\"prod\",\"service\":\"tokens\",\"method\":\"transfer\",\"data\":{\"token_id\":1,\"from\":{\"trustee\":\"prod\",\"beneficiary\":\"prod\",\"kind\":0,\"tag\":\"0\"},\"to\":{\"trustee\":\"vserver\",\"beneficiary\":\"$app\",\"kind\":31,\"tag\":\"0\"},\"amount\":{\"value\":100000000},\"memo\":\"fuel\",\"data\":\"\",\"flags\":0,\"terms\":0}}]" | push
     for file in client/client-plugin.wasm cli/cli.wasm; do
         [ -e "$MODULES/$app/$file" ] || continue
         "$PSIBASE" upload -S "$app" -t application/wasm "$MODULES/$app/$file" "/$file" "${API[@]}" > /dev/null
@@ -64,19 +61,19 @@ for app in tokens profiles nft sites; do
 done
 
 # Two accounts, each with its key in a vault of its own, funded as a
-# sign-up is: fuel, and 100 psi that WAIT, held by genesis. Nothing is
+# sign-up is: 100 psi that WAIT, held by genesis. Nothing is
 # accepted for an account (gofractally/psibase#2404): each accepts psi and
 # claims the payment in its own wallet, as the lines printed at the end say.
 for who in alice bob; do
     export PSICL_HOME="$HOMES-$who" PSICL_PASSPHRASE="$PASSPHRASE"
     "$PSICL" "${API[@]}" key generate "$who" > "$CHAIN/$who.pub"
     "$PSIBASE" create -k "$CHAIN/$who.pub" "$who" "${API[@]}" > /dev/null
-    # (Fuel from the treasury, and 100 psi a producer releases from what
-    # genesis holds: they wait for the account, as a payment to an account
-    # that has not accepted psi does.)
-    echo "[{\"sender\":\"prod\",\"service\":\"tokens\",\"method\":\"transfer\",\"data\":{\"token_id\":1,\"from\":{\"trustee\":\"prod\",\"beneficiary\":\"prod\",\"kind\":0,\"tag\":\"0\"},\"to\":{\"trustee\":\"vserver\",\"beneficiary\":\"$who\",\"kind\":31,\"tag\":\"0\"},\"amount\":{\"value\":1000000},\"memo\":\"fuel\",\"data\":\"\",\"flags\":0,\"terms\":0}},{\"sender\":\"prod\",\"service\":\"genesis\",\"method\":\"release\",\"data\":{\"to\":\"$who\",\"amount\":{\"value\":1000000}}}]" | push
+    # (100 psi a producer releases from what genesis holds: they wait for
+    # the account, as a payment to an account that has not accepted psi
+    # does.)
+    echo "[{\"sender\":\"prod\",\"service\":\"genesis\",\"method\":\"release\",\"data\":{\"to\":\"$who\",\"amount\":{\"value\":1000000}}}]" | push
     "$PSICL" "${API[@]}" login "$who" > /dev/null
-    echo "  $who: fuel, and 100 psi waiting from genesis; key in the vault $PSICL_HOME (passphrase: $PASSPHRASE)"
+    echo "  $who: 100 psi waiting from genesis; key in the vault $PSICL_HOME (passphrase: $PASSPHRASE)"
 done
 unset PSICL_HOME PSICL_PASSPHRASE
 
@@ -89,7 +86,7 @@ The chain runs (pid $(cat "$CHAIN/psinode.pid")). Two terminals:
 
 FIRST, in each wallet:  2  is Waiting: "genesis sent you 100.0000 psi". Neither account has
 accepted psi, so its own balance is 0 and it can send nothing yet.  a  on that line agrees to
-psi's terms and claims it (one transaction, paid from the fuel the account was given).
+psi's terms and claims it (one transaction).
 
 In alice's wallet:  s  sends (bob 5, Enter on the last field; the vault's passphrase
 is asked once: $PASSPHRASE).  In bob's:  2  is Waiting,  a  accepts.

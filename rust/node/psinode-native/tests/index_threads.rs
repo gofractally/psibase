@@ -23,7 +23,7 @@ use psibase::{
     AccountNumber, Action, Block, BlockTime, Checksum256, Claim, CodeRow, DbId, GenesisActionData,
     GenesisService, SignedTransaction, Tapos, Transaction,
 };
-use psinode_native::block_context::BlockContext;
+use psinode_native::block_context::{BlockContext, StatedGas};
 use psinode_native::db::{ConstRevisionPtr, Database, SharedDatabase, WriterPtr};
 use psinode_native::index_threads::{unpack_record, IndexThreads, Spawn};
 use psinode_native::prover::FixedProver;
@@ -1652,7 +1652,7 @@ impl Node {
     fn apply_typed(&mut self, block: &Block) -> Result<Checksum256, psinode_native::error::Error> {
         let bc = self.context(false, Some(block));
         bc.start_block(block.clone())?;
-        bc.exec_all_in_block()?;
+        bc.exec_all_in_block(None)?;
         let (revision, id) =
             bc.write_revision(&FixedProver::new(Vec::new()), &Claim::default(), None)?;
         self.revision = revision;
@@ -1675,7 +1675,7 @@ impl Node {
         let bc = self.context(false, Some(block));
         bc.start_block(block.clone()).map_err(|e| e.to_string())?;
         change(&bc);
-        bc.exec_all_in_block().map_err(|e| e.to_string())?;
+        bc.exec_all_in_block(None).map_err(|e| e.to_string())?;
         let (revision, id) = bc
             .write_revision(&FixedProver::new(Vec::new()), &Claim::default(), None)
             .map_err(|e| e.to_string())?;
@@ -1947,7 +1947,10 @@ fn the_root_service_ends_every_block_and_its_root_is_the_headers() {
             root_of(count, ended),
             "{transactions} transactions"
         );
-        assert_eq!(threads.last_root, Some(root_of(count, ended)));
+        assert_eq!(
+            threads.last_root,
+            Some(root_of(count, ended)).map(Into::into)
+        );
         assert_eq!(ends(&threads), Some(ended));
         // (the end of a block is not an event: nothing failed, so no
         // block has a record; the count of requests below has none of it)
@@ -2569,7 +2572,7 @@ fn a_block_given_up_leaves_nothing_and_forks_have_their_own_events() {
         let (_, result) = bc.push_transaction(transaction(1000 + n), true, true);
         result.unwrap();
     }
-    let (_, result) = bc.exec(&Rc::new(transaction(2000)), true, false);
+    let (_, result) = bc.exec(&Rc::new(transaction(2000)), None, true, false);
     result.unwrap();
     assert_eq!(bc.index_event_count.get(), 24);
     drop(bc);
@@ -3702,10 +3705,17 @@ fn sha256_is_the_same_in_every_kind_of_run() {
             proofs: vec![Vec::new()],
             subjectiveData: None,
         });
-        bc.verify_proofs(trx.transaction.bytes(), &trx.proofs, None, None, &[])
-            .1
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+        bc.verify_proofs(
+            trx.transaction.bytes(),
+            &trx.proofs,
+            None,
+            None,
+            &[],
+            StatedGas::Held,
+        )
+        .1
+        .map(|_| ())
+        .map_err(|e| e.to_string())
     };
     assert_eq!(verify(&hashing_checker(false)), Ok(()));
     let error = verify(&hashing_checker(true)).unwrap_err();
@@ -3799,7 +3809,7 @@ fn trx_hash_by_the_rule(block: &Block) -> Checksum256 {
         }
         let level = k.trailing_zeros() + 1;
         let mut bytes = vec![0x01];
-        bytes.extend_from_slice(previous);
+        bytes.extend_from_slice(&previous[..]);
         bytes.extend_from_slice(&level.to_le_bytes());
         bytes.extend_from_slice(&((a >> level) as u32).to_le_bytes());
         bytes.extend_from_slice(&tree(previous, leaves, a, a + k));
@@ -3820,8 +3830,8 @@ fn trx_hash_by_the_rule(block: &Block) -> Checksum256 {
         .zip(&block.subjectiveData)
         .map(|(transaction, subjective)| {
             let mut bytes = vec![0x00];
-            bytes.extend_from_slice(&sha256(transaction.bytes()));
-            bytes.extend_from_slice(&sha256(&list(subjective)));
+            bytes.extend_from_slice(&sha256(transaction.bytes())[..]);
+            bytes.extend_from_slice(&sha256(&list(subjective))[..]);
             sha256(&bytes)
         })
         .collect();
@@ -3836,7 +3846,7 @@ fn trx_hash_by_the_rule(block: &Block) -> Checksum256 {
     } else {
         tree(&block.header.previous, &leaves, 0, leaves.len())
     };
-    hashed.extend_from_slice(&block.proofHash);
+    hashed.extend_from_slice(&block.proofHash[..]);
     sha256(&hashed)
 }
 
@@ -4870,7 +4880,7 @@ fn index_refusal_vectors() {
     let row_of = |account: AccountNumber, flags: u64| CodeRow {
         codeNum: account,
         flags,
-        codeHash: [1; 32],
+        codeHash: [1; 32].into(),
         vmType: 0,
         vmVersion: 0,
     };

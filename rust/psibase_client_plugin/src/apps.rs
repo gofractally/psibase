@@ -94,7 +94,6 @@ mod tests {
         assert_eq!(name_of("tokens"), "Wallet");
         assert_eq!(name_of("ipfs"), "Files");
         assert_eq!(name_of("relay"), "Networks");
-        assert_eq!(name_of("vserver"), "Resources");
         assert_eq!(name_of("profiles"), "Profile");
         // The two that the smallest set gives everybody: each by the title
         // its own terminal view has (packages/system/Accounts/cli-view,
@@ -118,6 +117,7 @@ mod tests {
     fn an_app_kept_in_a_repository_of_its_own_has_no_line() {
         let elsewhere = [
             "favor", "mining", "contacts", "forum", "invite", "cli", "chat", "teams", "mail",
+            "vserver",
         ];
         let listed: Vec<&str> = elsewhere
             .into_iter()

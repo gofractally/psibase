@@ -330,6 +330,10 @@ export class PluginHost implements HostInterface {
         );
         // A client plugin's transaction was pushed: the block the node says it is in (Supervisor.hostSubmit).
         this.supervisor.pushAnswered(req, response);
+        // The key store set an app's session: the sign-in pages' record gets its line, where the record this frame
+        // sees is one it writes (Supervisor.sessionAnswered; host/session-line.ts). (`?.`: a supervisor that keeps
+        // no such record.)
+        this.supervisor.sessionAnswered?.(req, response);
         if (cacheKey && response.status === 200) keepAnswer(cacheKey, response);
         return remember(response);
     }
@@ -412,8 +416,8 @@ export class PluginHost implements HostInterface {
                 // A PUSH THE NODE REFUSED: its answer, as the node sent it,
                 // under the code `REFUSED_PUSH`. The legacy `transact`
                 // plugin, which made the push, reads who refused, which
-                // action, the bytes and the words out of it (its
-                // refusal.rs) and hands them back typed (`finish-tx`).
+                // action, the bytes and the words out of it (the Rust
+                // library's reader) and hands them back typed (`finish-tx`).
                 if (isPush(req) && bytes) {
                     throw {
                         ...this.recoverableError(decodeText(bytes)),

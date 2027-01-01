@@ -129,7 +129,7 @@ Usage:
   PSICL_NODE=<build folder> python3 new_form_walk.py
 
 Environment:
-  PSICL_NODE        a build folder: rust/rust-node-target/release/psinode-rs,
+  PSICL_NODE        a build folder: rust/rust-node-target/release/psinoder,
                     rust/release/psibase, share/psibase/packages,
                     test-services/VerifyMirror.wasm and its -schema.json.
                     Nothing is written there            [none: must be given]
@@ -165,7 +165,7 @@ import time
 BUILD = os.environ.get('PSICL_NODE')
 if not BUILD:
     sys.exit('PSICL_NODE is not set: a build folder (see the head of rust/psicl/tests/new_form_walk.py)')
-NODE = BUILD + '/rust/rust-node-target/release/psinode-rs'
+NODE = BUILD + '/rust/rust-node-target/release/psinoder'
 PSIBASE = BUILD + '/rust/release/psibase'
 PSICL = os.environ.get('PSICL_WALK_PSICL') or BUILD + '/rust/release/psicl'
 PACKAGES = BUILD + '/share/psibase/packages'
@@ -175,7 +175,7 @@ LOG = os.environ.get('PSICL_WALK_LOG')
 # Where an account stands with the network's token, as the tokens service says: no row until it accepts it.
 BALANCE = 'query { address(tokenId: 1, trustee: "%s", beneficiary: "%s", kind: 0, tag: "0") { amount } }'
 # What an account's auth-sig record holds beside its owner key and beside its active key: `checker`, the 32 bytes each is
-# stored with (the hash of the code that checks its signatures; in a text answer a list of 32 numbers). The walk asks in
+# stored with (the hash of the code that checks its signatures; in a text answer its 64 hex digits). The walk asks in
 # text: it has no compiler for the prepared question psicl posts to /pql. psicl's own asking is what steps 1 to 5 run.
 RECORD = 'query { account(name: "%s") { owner { checker } active { checker } } }'
 # psicl's line in its own log for every claim it makes for a key (rust/psicl/src/checker.rs, `TakenFrom`): whose claim,
@@ -190,6 +190,10 @@ TOKEN = 'query { token(tokenId: %d) { issuer precision } }'
 # bytes each. (Where it was handed none the line ends otherwise, with what the node's reply looked like.)
 HANDED = re.compile(r"transaction [0-9a-f]{64}: applied in block (\d+)\. Actions pushed: (\d+); the submitting plugin's own: "
                     r"\[([0-9, ]*)\]; answers handed to it: (\d+), of \[([0-9, ]*)\] bytes$")
+# THE COMMAND'S OWN "applied in block N" LINE, as psicl says it on its error stream: bare, or with a colon and what it
+# counts where the command sent several transactions. The line more that psicl says for an app whose plugin sent one of
+# its own accord ("...: a transaction <app> sent of its own accord while this command ran") is not the command's: no match.
+OWN_APPLIED = re.compile(r'psicl: applied in block (\d+)(?:: of the \d+ transactions this command sent, .*)?$')
 # The planted faults are held too (`Walk.hold`).
 PLANTS = os.environ.get('PSICL_WALK_PLANTS') == '1'
 # What `say` never writes: the text of a private key the walk made for itself.
@@ -254,6 +258,13 @@ def said(result):
     for stream, text in (('out', result.stdout), ('err', result.stderr)):
         for line in text.strip().splitlines():
             say('      %s: %s' % (stream, line))
+
+
+def own_applied(stderr):
+    """psicl's line for THE COMMAND'S OWN applied transaction among what it wrote to its error stream (`OWN_APPLIED`),
+    whole. None where it said no such line: no transaction of the command's own was applied."""
+    own = [line for line in stderr.splitlines() if OWN_APPLIED.match(line)]
+    return own[-1] if own else None
 
 
 class OverSocket(http.client.HTTPConnection):
@@ -361,7 +372,7 @@ class Walk:
         None where the answer is no record with them."""
         try:
             record = json.loads(answer.split(' ', 1)[1])['data']['account']
-            return [bytes(record[place]['checker']).hex() for place in ('owner', 'active')]
+            return [bytes.fromhex(record[place]['checker']).hex() for place in ('owner', 'active')]
         except (IndexError, KeyError, TypeError, ValueError):
             return None
 
@@ -448,14 +459,14 @@ class Walk:
 
     def applied(self, what, expected, method, data, fault):
         """One transaction through the tokens plugin by whoever is signed in, which must be applied: psicl's own
-        words for it ("applied in block N")."""
+        words for it (the command's own "applied in block N" line: `own_applied`)."""
         called = self.signing(what, expected, 'call', 'tokens', method, json.dumps(data), '--yes', fault=fault)
         say('   %s: psicl call tokens %s %s --yes: exit %d' % (what, method, json.dumps(data), called.returncode))
         said(called)
-        applied = [line for line in called.stderr.splitlines() if line.startswith('psicl: applied in block ')]
+        applied = own_applied(called.stderr)
         if called.returncode != 0 or not applied:
             raise Failed(what + ' was not applied')
-        return applied[-1][len('psicl: '):]
+        return applied[len('psicl: '):]
 
     def balance_made(self, token, account, before):
         """The balance row a transaction of `account` made, asked of the node by the walk itself with the account's token."""
@@ -465,12 +476,34 @@ class Walk:
         if '"amount"' not in after:
             raise Failed('the node does not show the balance the transaction of %s makes: %s' % (account, after))
 
+    def bills(self):
+        """The account the chain names as billing, asked of the node by the walk itself as nobody (`billingService` of
+        transact's query service: the answer psicl's own read takes); '' where the chain names none. The walk holds
+        no name of its own for it, and an answer that does not say it ends the walk."""
+        status, body = self.ask('transact', 'POST', '/graphql', body=b'query { billingService }', headers={'Content-Type': 'application/graphql'})
+        try:
+            answer = json.loads(body)
+            said = 0 if answer.get('errors') else answer['data']['billingService']
+        except (ValueError, KeyError, TypeError, AttributeError):
+            said = 0
+        if said is not None and not isinstance(said, str):
+            raise Failed('the node did not say who bills: %d %s' % (status, body.decode(errors='replace').strip()[:300]))
+        return said or ''
+
     def fuel(self, account):
+        """Fuel for `account` from the treasury, into what the account the chain names as billing holds for it. WHERE
+        THE CHAIN NAMES NOBODY, nobody bills: nothing is sent, and the setup says so. Whether fuel was sent. (`bills`
+        and this were TURNED BY READING, NOT RUN, when the walk stopped naming the billing account.)"""
+        bills = self.bills()
+        if not bills:
+            say('  set up: no fuel for %s: the chain names no billing service' % account)
+            return False
         fuel = [{'sender': 'prod', 'service': 'tokens', 'method': 'transfer',
                  'data': {'token_id': 1, 'from': {'trustee': 'prod', 'beneficiary': 'prod', 'kind': 0, 'tag': '0'},
-                          'to': {'trustee': 'vserver', 'beneficiary': account, 'kind': 31, 'tag': '0'},
+                          'to': {'trustee': bills, 'beneficiary': account, 'kind': 31, 'tag': '0'},
                           'amount': {'value': 1000000}, 'memo': 'fuel', 'data': '', 'flags': 0, 'terms': 0}}]
         self.must(self.tool('push', '-', stdin=json.dumps(fuel)), 'fuel for %s, from the treasury' % account)
+        return True
 
     def vault_key(self, name):
         """A P-256 key made in the scratch vault under `name`: kept as an action's JSON writes it, its public text in
@@ -545,7 +578,8 @@ class Walk:
 
     def handed(self, applied, so_far):
         """What psicl's own log says the submitting plugin was handed for the transaction psicl just told the person
-        of (`applied`: "psicl: applied in block N"): where its own actions stand among those pushed, and how many
+        of (`applied`: the command's own "psicl: applied in block N" line, `own_applied`; its block is the number
+        before any colon): where its own actions stand among those pushed, and how many
         bytes each answer handed to it is. The log has one such line for each transaction applied through psicl,
         `so_far` of them by now. A line that says NO answers were handed on ends the walk, with the line: it says
         what the node's reply looked like."""
@@ -559,7 +593,7 @@ class Walk:
             raise Failed('psicl handed the plugin NO ANSWERS for an applied transaction: ' + lines[-1])
         block, pushed, own, count, lengths = found.groups()
         own, lengths = [int(n) for n in own.split(',') if n.strip()], [int(n) for n in lengths.split(',') if n.strip()]
-        if applied != 'psicl: applied in block ' + block:
+        if OWN_APPLIED.match(applied).group(1) != block:
             raise Failed('the line of psicl\'s log is of block %s, and psicl said: %s' % (block, applied))
         if not own or len(lengths) != len(own) or int(count) != len(own) or max(own) >= int(pushed):
             raise Failed('the plugin was not handed one answer for each action it added: ' + lines[-1])
@@ -628,15 +662,15 @@ class Walk:
                               'call', 'tokens', 'accept_token', json.dumps({'token': 1}), '--yes', fault=NO_RECORD % 'alice')
         say('   exit %d' % called.returncode)
         said(called)
-        applied = [line for line in called.stderr.splitlines() if line.startswith('psicl: applied in block ')]
+        applied = own_applied(called.stderr)
         if called.returncode != 0 or not applied:
             raise Failed('the transaction was not applied')
         after = self.until('the node showed what the transaction changed', lambda: [now for now in [self.balance(token)] if now != before], 30)[0]
         say('   after, the node says of that balance, asked by the walk itself: ' + after)
         if '"amount"' not in after:
             raise Failed('the node does not show the balance the transaction makes: ' + after)
-        say('   APPLIED (%s), and the node shows the balance it made.' % applied[-1][len('psicl: '):])
-        own, lengths = self.handed(applied[-1], 1)
+        say('   APPLIED (%s), and the node shows the balance it made.' % applied[len('psicl: '):])
+        own, lengths = self.handed(applied, 1)
         if any(lengths):
             raise Failed('`accept` returns nothing, and the plugin was handed an answer that is not empty: of %s bytes' % lengths)
         say('   HANDED: %d, one for each action the plugin added (at %s of the transaction), each empty: the action returns' % (len(own), own))
@@ -657,14 +691,14 @@ class Walk:
                             fault=NO_RECORD % 'alice')
         say('   exit %d' % made.returncode)
         said(made)
-        applied = [line for line in made.stderr.splitlines() if line.startswith('psicl: applied in block ')]
+        applied = own_applied(made.stderr)
         if made.returncode != 0 or not applied:
             raise Failed('the transaction was not applied')
         there = self.until('the node showed the token', lambda: [now for now in [self.token(number)] if '"token":null' not in now.replace(' ', '')], 30)[0]
         say('   after: ' + there)
         if '"issuer":"alice"' not in there.replace(' ', ''):
             raise Failed('the node does not show a token of alice\'s at that number: ' + there)
-        own, lengths = self.handed(applied[-1], 2)
+        own, lengths = self.handed(applied, 2)
         if len(own) != 1 or lengths[0] == 0:
             raise Failed('`create` returns the new token\'s number, and the plugin was not handed it: answers of %s bytes for its actions at %s' % (lengths, own))
         say('   HANDED: an answer of %d bytes for the one action the plugin added (at %d of the transaction): what `create`' % (lengths[0], own[0]))
@@ -711,14 +745,14 @@ class Walk:
                               'call', 'tokens', 'accept_token', json.dumps({'token': 1}), '--yes', fault=NO_RECORD % 'bob')
         say('   exit %d' % called.returncode)
         said(called)
-        applied = [line for line in called.stderr.splitlines() if line.startswith('psicl: applied in block ')]
+        applied = own_applied(called.stderr)
         if called.returncode != 0 or not applied:
             raise Failed('bob\'s transaction was not applied')
         after = self.until('the node showed what bob\'s transaction changed', lambda: [now for now in [self.balance(token, 'bob')] if now != before], 30)[0]
         say('   after, the node says of that balance, asked by the walk itself: ' + after)
         if '"amount"' not in after:
             raise Failed('the node does not show the balance bob\'s transaction makes: ' + after)
-        say('   TAKEN AND APPLIED (%s): both claims named the checker bob\'s record holds beside his key, and the node' % applied[-1][len('psicl: '):])
+        say('   TAKEN AND APPLIED (%s): both claims named the checker bob\'s record holds beside his key, and the node' % applied[len('psicl: '):])
         say('   counted them. (It counts no claim of that key that names verify-r1, the default of the key\'s type.)')
         # The token's name, as psicl's sentence for that transaction says it: what the wallet's view must list in step 6.
         named = ACCEPTED.search(called.stdout)
@@ -964,11 +998,12 @@ class Walk:
             raise Failed('alice\'s record does not hold, beside both keys, the hash of the code verify-r1 holds: this step has nothing to show')
         # WHO PAYS is not this step's subject. An account the chain's own packages made has nothing to pay with for a
         # transaction of its own (the node refuses it: "verify-r1 has insufficient resource balance"), so the walk sends
-        # it fuel from the treasury first, as it does for every account it makes.
-        self.fuel('verify-r1')
-        say('   (THE WALK PAID for what follows: verify-r1 was sent fuel from the treasury, as every account the walk makes is. An')
-        say('   account the chain\'s own packages made has nothing to pay with for a transaction of its own, and the node refuses')
-        say('   it then; who pays is not this step\'s subject.)')
+        # it fuel from the treasury first, as it does for every account it makes. (Where the chain names no billing
+        # service nothing is sent, and nothing is said of paying: nobody bills.)
+        if self.fuel('verify-r1'):
+            say('   (THE WALK PAID for what follows: verify-r1 was sent fuel from the treasury, as every account the walk makes is. An')
+            say('   account the chain\'s own packages made has nothing to pay with for a transaction of its own, and the node refuses')
+            say('   it then; who pays is not this step\'s subject.)')
         # The tool, as the account itself and with no key: the chain was booted with none, so anybody acts for the accounts
         # its own packages made.
         self.must(self.tool('deploy', 'verify-r1', MIRROR + '.wasm', MIRROR + '-schema.json'),

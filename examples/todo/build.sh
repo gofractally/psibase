@@ -22,9 +22,9 @@ fi
 
 # The tester `cargo psibase` runs: `psitest` of the build tree, or, where the
 # tree was configured for the Rust tester (PSIBASE_TESTER=rust) and has no
-# `psitest`, psitest-rs with the tree's data directory.
-if [ -z "${CARGO_PSIBASE_PSITEST:-}" ] && ! command -v psitest > /dev/null 2>&1 && [ -n "${PSIBASE_BUILD:-}" ] && [ -x "$PSIBASE_BUILD/rust/rust-node-target/release/psitest-rs" ]; then
-    CARGO_PSIBASE_PSITEST=$PSIBASE_BUILD/rust/rust-node-target/release/psitest-rs
+# `psitest`, psitestr with the tree's data directory.
+if [ -z "${CARGO_PSIBASE_PSITEST:-}" ] && ! command -v psitest > /dev/null 2>&1 && [ -n "${PSIBASE_BUILD:-}" ] && [ -x "$PSIBASE_BUILD/rust/rust-node-target/release/psitestr" ]; then
+    CARGO_PSIBASE_PSITEST=$PSIBASE_BUILD/rust/rust-node-target/release/psitestr
     PSIBASE_DATADIR=${PSIBASE_DATADIR:-$PSIBASE_BUILD/share/psibase}
     export CARGO_PSIBASE_PSITEST PSIBASE_DATADIR
 fi

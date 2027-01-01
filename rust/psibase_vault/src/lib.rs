@@ -12,6 +12,7 @@
 //! exports:   memory
 //!            alloc(len) -> ptr          where the host writes a request
 //!            call(ptr, len) -> u64      a packed Request in; (ptr << 32) | len of the packed Reply
+//!            form() -> u32              which vault this is: FORM
 //! ```
 //!
 //! What it needs of the world its host hands it in the request: the bytes
@@ -61,6 +62,19 @@ use std::collections::BTreeMap;
 
 /// How many times the passphrase is stretched for a new file.
 pub const ITERATIONS: u32 = 200_000;
+
+/// WHICH VAULT THIS IS, AS ONE NUMBER: raised whenever what a method is
+/// handed or what it answers changes its meaning, and whenever what the
+/// vault's host in a terminal, psicl's vault process, says with it does
+/// (rust/psicl/src/vaultd.rs `VERSION` names each step). 4: what
+/// `app-seal` answers and `app-open` is handed is one packed record
+/// ([`sealing::VaultEnvelope`]).
+///
+/// IT IS WRITTEN HERE AND NOWHERE ELSE. The built module answers it (its
+/// export `form`). A host that runs the module is linked with this crate
+/// and so holds the same constant: it runs a module only if the module
+/// answers this number, and this is the number the host gives for itself.
+pub const FORM: u32 = 4;
 
 pub mod method {
     /// `name`, `passphrase`, `entropy` (60 bytes), and `text`: a key to
@@ -116,6 +130,16 @@ pub mod method {
     /// `app-seal` (or the browser's vault) made. Gives (`bytes`) what was
     /// sealed, where it was sealed for that app, account and name.
     pub const APP_OPEN: &str = "app-open";
+    /// `bytes`: a packed [`crate::sealed_run::Records`], sealed by ONE
+    /// module of an app. Gives (`bytes`, a packed
+    /// [`crate::sealed_run::Opened`]) each as it was before it was
+    /// sealed, or which one that module did not seal for that app and
+    /// account. FOR THE VAULT'S HOST TO HAND THAT MODULE, and nobody else.
+    pub const SEALED_OPEN: &str = "sealed-open";
+    /// `bytes`: a packed [`crate::sealed_run::Records`], as a module
+    /// answered them; `entropy`: 12 bytes for each. Gives (`bytes`, a
+    /// packed `Vec<Vec<u8>>`) each sealed under that module's key.
+    pub const SEALED_SEAL: &str = "sealed-seal";
     /// Forgets the account's key roots (its signing key stays).
     pub const ROOTS_FORGET: &str = "roots-forget";
 }
@@ -364,17 +388,8 @@ fn decrypt(name: &str, passphrase: &str, file: &[u8]) -> Result<String, String> 
 
 pub mod derivation;
 pub mod roots;
+pub mod sealed_run;
 pub mod sealing;
-
-/// An account's name as its number, as `psibase_names` computes it: its
-/// two modules, by path (the crate itself brings what a module with no
-/// imports cannot have).
-#[allow(dead_code)]
-#[path = "../../psibase_names/src/account_number.rs"]
-mod account_number;
-#[allow(dead_code)]
-#[path = "../../psibase_names/src/name_encoder.rs"]
-mod name_encoder;
 
 /// The vault's state: the keys that are unlocked, and the accounts' key
 /// roots it was handed since it started. Nothing else.
@@ -584,6 +599,26 @@ impl Vault {
                     ..Reply::default()
                 })
             }
+            method::SEALED_OPEN | method::SEALED_SEAL => {
+                let held = self.roots.get(&r.name).ok_or_else(|| {
+                    format!(
+                        "{}: sign in to {} through the browser (`psicl login`)",
+                        roots::fault::NOT_HELD,
+                        r.name
+                    )
+                })?;
+                let asked: sealed_run::Records = psio::from_pssz(&r.bytes)
+                    .map_err(|e| format!("{}: {e}", sealed_run::fault::BAD))?;
+                let open = r.method == method::SEALED_OPEN;
+                let done = held.sealed_run(open, &r.name, &asked, &r.entropy)?;
+                Ok(Reply {
+                    bytes: match open {
+                        true => psio::to_pssz(&done),
+                        false => psio::to_pssz(&done.records),
+                    },
+                    ..Reply::default()
+                })
+            }
             other => Err(format!("the vault has no `{other}`")),
         }
     }
@@ -626,6 +661,13 @@ mod wasm {
             let out = out.borrow();
             ((out.as_ptr() as u64) << 32) | out.len() as u64
         })
+    }
+
+    /// Which vault this module is ([`FORM`]): what its host reads before it
+    /// asks anything of it.
+    #[no_mangle]
+    pub extern "C" fn form() -> u32 {
+        FORM
     }
 }
 

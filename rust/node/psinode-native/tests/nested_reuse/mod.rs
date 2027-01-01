@@ -31,7 +31,7 @@ use psibase::{
     AccountNumber, Action, Checksum256, Claim, CodeByHashRow, CodeRow, DbId, GenesisActionData,
     GenesisService, MethodNumber, SignedTransaction, Transaction,
 };
-use psinode_native::block_context::{claim_work, BlockContext, ProofsChecked};
+use psinode_native::block_context::{claim_work, BlockContext, ProofsChecked, StatedGas};
 use psinode_native::db::{ConstRevisionPtr, SharedDatabase};
 use psinode_native::system_context::SystemContext;
 use psinode_native::vm_engine::WasmCache;
@@ -574,13 +574,13 @@ impl Node {
         for trx in unchecked {
             let claims = psio::from_pssz::<Transaction>(trx.transaction.bytes())
                 .map_or(0, |t| t.claims.len());
-            bc.proofs_checked(ProofsChecked {
+            let said = ProofsChecked {
                 id: psibase::sha256(trx.transaction.bytes()),
                 gas: 0,
                 budget: 0xffff,
                 runs: vec![psibase::claim_gas::Run::default(); claims.max(1)],
-            });
-            let (trace, result) = bc.push_transaction(trx, true, true);
+            };
+            let (trace, result) = bc.push_transaction_checked(trx, said, true, true);
             result.unwrap_or_else(|e| panic!("a transaction run unchecked: {e}\n{trace}"));
         }
         drop(bc);
@@ -642,7 +642,9 @@ impl Node {
         let bc = BlockContext::new_read_only(&self.system_context, revision.clone()).unwrap();
         bc.start(None, AccountNumber::default(), 0, 0).unwrap();
         let id = psibase::sha256(trx.transaction.bytes());
-        bc.signed_hash_of(trx.transaction.bytes(), &id).unwrap()
+        bc.signed_hash_of(trx.transaction.bytes(), &id)
+            .unwrap()
+            .into()
     }
 
     /// The action a node runs for claim `claim` of `trx` on this state:
@@ -655,7 +657,7 @@ impl Node {
         claim: usize,
     ) -> Action {
         let signed = self.signed_hash(revision, trx);
-        psibase::make_verify_for(trx, &signed, claim).unwrap()
+        psibase::make_verify_for(trx, &signed.into(), claim).unwrap()
     }
 
     /// [`verify_action_of`](Self::verify_action_of) the first claim.
@@ -726,8 +728,15 @@ impl Node {
         let bc = BlockContext::new_read_only(&self.system_context, revision.clone()).unwrap();
         bc.start(None, AccountNumber::default(), 0, 0).unwrap();
         let before = claim_work().runs;
-        let (_traces, result) =
-            bc.verify_proofs(trx.transaction.bytes(), &trx.proofs, None, None, tokens);
+        let tokens: Vec<psibase::Checksum256> = tokens.iter().copied().map(Into::into).collect();
+        let (_traces, result) = bc.verify_proofs(
+            trx.transaction.bytes(),
+            &trx.proofs,
+            None,
+            None,
+            &tokens,
+            StatedGas::Held,
+        );
         Checked {
             result: result.map_err(|e| e.what()),
             runs: claim_work().runs - before,
@@ -806,7 +815,8 @@ pub enum Path {
     /// same transactions (`ForkDb::push_transaction`).
     Produced,
     /// A third node makes every block, and each of the two is GIVEN it
-    /// (`fork_db::validate_transaction_signatures`).
+    /// (`fork_db::validate_transaction_signatures`). A block that is given
+    /// is held to no count of a run (doc/consensus/claims.md, section 7).
     Received,
 }
 
@@ -815,9 +825,9 @@ pub enum Path {
 pub struct Said {
     /// The check of the transaction's proofs on the state the block starts
     /// from, handed what the node's callback hands it, asked directly
-    /// ([`Node::check_at`]) before the block: what it left, which is what
-    /// the transaction's sender is charged and what its runs are priced
-    /// at, or the words it refused with.
+    /// ([`Node::check_at`]) before the block, AS A NODE THAT DECIDES WHAT
+    /// IT TAKES ASKS IT, the runs held to the stated gas: what it left,
+    /// which is what its runs are priced at, or the words it refused with.
     pub checked: Result<ProofsChecked, String>,
     /// What the node's own path did with it. `None`: taken (it is in the
     /// block the node made, or the block it is in became the node's head).
@@ -893,6 +903,18 @@ impl Pair {
         assert_eq!((&without.refused, without.runs), (&None, 1));
         assert_eq!(with.checked, without.checked);
         pair
+    }
+
+    /// What each node's own path says of a transaction that the direct
+    /// check refuses in `words` FOR WHAT ITS RUNS USED
+    /// (doc/consensus/claims.md, section 7). `Produced`: a producer
+    /// declines it, in those words. `Received`: the block that holds it is
+    /// taken, for no block is refused by a node's count of a run.
+    pub fn over(&self, words: &'static str) -> Option<&'static str> {
+        match self.path {
+            Path::Produced => Some(words),
+            Path::Received => None,
+        }
     }
 
     /// The `refBlockIndex` that names the head of both nodes.
@@ -973,8 +995,9 @@ impl Pair {
     /// and that the block agrees with that check is asserted.
     ///
     /// `Received`: the third node puts the transaction in its block with
-    /// no check, and each of the two is given the block. A block they
-    /// refuse is the last of the pair.
+    /// no check, and each of the two is given the block, which they hold
+    /// to what the claims' code answers and to no count of a run. A block
+    /// they refuse is the last of the pair.
     pub fn claim(&mut self, trx: &SignedTransaction, token: [u8; 32]) -> [Said; 2] {
         self.claims(trx, &[token])
     }

@@ -49,7 +49,7 @@ pub const SEND_FILES_FLAG: u32 = 2;
 
 /// The `Server` field. (The C++ sends Beast's version string; plan 2.12
 /// lets it differ.)
-pub const SERVER: &str = concat!("psinode-rs/", env!("CARGO_PKG_VERSION"));
+pub const SERVER: &str = concat!("psinoder/", env!("CARGO_PKG_VERSION"));
 
 /// C++ `http_status`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

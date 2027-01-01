@@ -11,6 +11,7 @@ import { type EnteredPage, documentProofs, workerProofs } from "./signed-page";
 import { type AskDeps, askSoon, packRequest, readRequest, setProofsPage } from "./signed-proofs";
 import { memorySigned, rowOf } from "./signed-rows";
 import { packSignedTransaction, packTransaction } from "./transaction";
+import { named } from "../test/named";
 
 const CHAIN = "c0ffee";
 const ADDRESS = "https://transact.net.example/tx_proof";
@@ -18,7 +19,7 @@ const HOME = "https://home.net.example";
 const TAPOS = { expiration: 1_800_000_000n, flags: 0, refBlockIndex: 7, claimBudget: 0x2000 };
 /** The n-th transaction `sender` sent, never answered: its id, and its row (sent at 1000 + n: a higher n is a newer row). */
 const sentBy = (sender: string, n: number) => {
-    const tx = packTransaction([{ sender, service: "tokens", method: "transfer", data: Uint8Array.of(n) }], TAPOS, []);
+    const tx = packTransaction(named([{ sender, service: "tokens", method: "transfer", data: Uint8Array.of(n) }]), TAPOS, []);
     const bytes = packSignedTransaction(tx, [Uint8Array.of(4, 5, 6)]);
     const note: Note = { v: 1, at: 1000 + n, to: "", size: bytes.length, path: "plugin" };
     return { id: hex(sha256(tx)), row: rowOf(`${sender}${n}`, note, bytes, 2000) };

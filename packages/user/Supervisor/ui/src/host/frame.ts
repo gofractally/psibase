@@ -64,14 +64,16 @@ import { accountsOf } from "./accounts-of";
 import { refusedAs } from "./call-as";
 import { blockNumber } from "./floor";
 import { freshFloor, recordFloor } from "./floor-record";
-import { DOCK_APP, serviceFromOrigin, underDock } from "./origin";
+import { type App, DOCK_APP, appOf, serviceFromOrigin, underDock } from "./origin";
+import { SESSION_ENDED, hostNumber, hostNumberOf, tellSessionEnded } from "./host-number";
 import { hostSet, onePageEach } from "./host-set";
 import { NOT_SHARED, afterFailure, hostWay, madeHere, sharesHost } from "./one-host";
 import { type Acting, type NotConfirmed, actingOf, hostKey, readOf, stackVerdict, toldAs } from "./acting";
-import { viewOf } from "./shell";
-import { type VaultSaid, sealAnswer, sealWhose } from "./seal";
+import { markOf, viewOf } from "./shell";
+import { ticketOfChannel } from "./show";
+import { NOT_THAT_APPS, type VaultSaid, sealAnswer, sealWhose } from "./seal";
 import { askTicket, ticketWhose } from "./intro-ticket";
-import { type KeyRow, rootsWhose } from "./publish-roots";
+import { type KeyRow, type PressedRow, keyRowsFailed, rootsWhose } from "./publish-roots";
 import { type SessionRead, readSession } from "./session-reader";
 import { browserEnv } from "./token-reader";
 import workerUrl from "./worker.ts?worker&url";
@@ -112,7 +114,8 @@ export type Legacy = {
     /** `answers`: what each action of THAT transaction answered in the block, in its order, where the node's reply said (./answers.ts); absent: not said, or what went out was not this transaction. */
     /** `told`: the role account the plugin that made the transaction was told it runs as; absent: none; null: the app is the auth service of an account on the stack (it acts for the person). */
     /** `checked`: THE DOOR'S ANSWER for this transaction, as this frame's own check just gave it. What a role's send hands the dock is held to it (./roles-handed.ts). */
-    submit(origin: string, user: string, transaction: HostTransaction, told?: string | null, checked?: Checked): Promise<{ block: number; floor: number; answers?: Uint8Array[] }>;
+    /** `id`: the transaction's id (32 bytes) where whoever signed made the transaction itself and says it; absent: not said (the legacy plugin's road; a send that went to the dock in a role). */
+    submit(origin: string, user: string, transaction: HostTransaction, told?: string | null, checked?: Checked): Promise<{ block: number; floor: number; answers?: Uint8Array[]; id?: Uint8Array }>;
     /** Takes up, for `origin`'s app, a sign-in that this frame's own storage does not record yet (see `seeded`). Optional. */
     /** `again`: although it was taken up for this origin before (the app has just been entered as another account: `reread`). */
     /** `behind`: the key store's record of who the app is entered as is behind the sign-in pages' (./entered-as.ts `behind`). */
@@ -160,11 +163,11 @@ export type Legacy = {
      */
     learn?(account: string, token: () => Promise<string | undefined>): void;
     /**
-     * `account`'s OWN published keys, an app each (./publish-roots.ts `keyRowsAsked`); with `remove` and THE PERSON'S
-     * PRESS in the dock's panel, that app's row is removed first (one transaction). Called for the dock's `key-rows`
-     * request and for nothing else. Optional.
+     * `account`'s OWN published keys, an app each (./publish-roots.ts `keyRowsAsked`); with `row` and THE PERSON'S
+     * PRESS in the dock's panel, what that row's button said is done first, while the row is as the press says it
+     * showed (`row.shown`). Called for the dock's `key-rows` request and for nothing else. Optional.
      */
-    keyRows?(account: string, token: () => Promise<string | undefined>, remove: string | undefined, press: boolean, marked: boolean): Promise<KeyRow[]>;
+    keyRows?(account: string, token: () => Promise<string | undefined>, row: PressedRow | undefined, press: boolean, marked: boolean): Promise<KeyRow[]>;
 };
 
 type Page = {
@@ -193,10 +196,27 @@ type Page = {
     seen: string | undefined;
     /** Changes of the store are taken one at a time for a page. */
     changing: Promise<void>;
+    /**
+     * Only on a channel that shows a stored action: ITS SESSION ENDED HERE. The account in front of its origin
+     * changed, and such a channel is never entered a second time (`changed`): it is on no host from then on, and what
+     * it asks of one is answered so (`shows`).
+     */
+    over?: true;
 };
 
 /**
- * WHETHER A CALL OR A LIVE QUERY ONLY READS (host.ts `Open.reads`; ../../../DOCK-APPS.md, section 14). DECIDED HERE AND
+ * A CHANNEL THAT IS NOT ONE OF A FRAME THAT SHOWS A STORED ACTION: a page's, or one of the dock's own (`dock`,
+ * `dock/<app>`). The page's table of `handle` is served on these and no other, and what decides for a page (`onlyReads`,
+ * ./seal.ts `sealWhose`, ./signed-reader.ts `signedWhose`) takes a channel in this form, so that one with a ticket is
+ * not handed to it.
+ */
+type PageSide = Channel & { ticket?: undefined };
+const pageSide = (channel: Channel): channel is PageSide => channel.ticket === undefined;
+/** What a channel asks of its host: the tail of the page's table and of the show's (`asksHost`). */
+type HostAsk = Extract<ClientPluginRequest, { action: "call" | "live" | "live-stop" | "network-name" }>;
+
+/**
+ * WHETHER A CALL OR A LIVE QUERY ONLY READS (host.ts `ClientHost.call`; ../../../DOCK-APPS.md, section 14). DECIDED HERE AND
  * NOWHERE ELSE, where the channel is known: this frame made it, from the origin that posted.
  *   - ON THE DOCK'S OWN CHANNEL TO AN APP'S PLUGIN (`dock/<app>`: the dock's, no page of the app)
  *     the dock's page asks for itself, and the host takes it as that app's own view. THERE A LIVE QUERY
@@ -207,8 +227,11 @@ type Page = {
  *   - EVERYWHERE ELSE the call is the page's own, as ever, whatever the message says: a page of an app (at its own
  *     address, or carried by the dock) and the dock's own page with its own plugin (`dock/home`: a page of `home`).
  * What comes back is the host's word for the call: `true`, or none.
+ * (THE CHANNEL OF A FRAME THAT SHOWS ONE STORED ACTION, host.ts `Channel.ticket`, IS NOT ASKED HERE, and does not
+ * compile in: its own table hands the host no word (`shows`), the host enters every call and every live query there
+ * under the channel's ticket, and the broker holds those to what a call that shows may do, which is less.)
  */
-const onlyReads = (channel: Channel, request: { action: string }): true | undefined => {
+const onlyReads = (channel: PageSide, request: { action: string }): true | undefined => {
     const docksOwn = channel.shell === DOCK_APP && channel.page !== true;
     if (!docksOwn) return undefined;
     return request.action === "live" || (request as { intent?: unknown }).intent !== true ? true : undefined;
@@ -262,15 +285,17 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         // the origin the browser gave for the page, and this origin's own
         // stores (the key store's record of who is entered where, the
         // host's record of standing permissions in IndexedDB).
-        const app = serviceFromOrigin(origin);
+        // (The origin's app with its number, made here, where this check reads the origin for itself: ./origin.ts `appOf`.)
+        const app = appOf(serviceFromOrigin(origin));
         if (!app) throw new Error(failure("host", "the page that asked is not an app's"));
         // THE PAGE'S APP FOR THE CHECK: the origin's, as the browser gave it. Only for a channel of the
         // dock's (./shell.ts: this frame made that channel so because the ORIGIN was the dock's, and for
         // no other origin) it is the app that channel is the view of, and the origin's app is said
         // beside it (`shell`): the check then holds the session to the origin's app.
+        // (Whether the origin's app IS the mark's is a compare of numbers: this reading's with the list's.)
         const shell = request.channel.shell;
-        if (shell !== undefined && shell !== app) throw new Error(failure("host", "the page that asked is not the dock's"));
-        const page = shell !== undefined ? request.channel.app : app;
+        if (shell !== undefined && markOf(shell)?.number !== app.number) throw new Error(failure("host", "the page that asked is not the dock's"));
+        const page: App = shell !== undefined ? { name: request.channel.app, number: request.channel.number } : app;
         const transaction: HostTransaction = {
             actions: request.actions,
             confirm: request.confirm,
@@ -278,7 +303,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             ...(request.joined?.length ? { joined: request.joined } : {}),
             opener: request.app,
             ...(request.evidence ? { evidence: request.evidence } : {}),
-            ...(shell !== undefined ? { view: page } : {}),
+            ...(shell !== undefined ? { view: page.name } : {}),
             ...(request.background ? { background: request.background } : {}),
         };
         // SENT IN THE BACKGROUND (host.ts `inBackground`): nobody asked for it, and it is signed through this page.
@@ -302,14 +327,15 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         // (null: the page's app is the auth service of an account on the stack; it acts for the person, and nobody is asked.)
         const asked = [...pages.values()].find((p) => p.channel === request.channel && p.origin === origin);
         const told = asked?.told ?? (asked && acting && acting.person === user && asked.channel.shell === DOCK_APP && acting.auth.includes(asked.channel.app) ? null : undefined);
-        const { block, floor, answers } = await legacy.submit(origin, user, transaction, told, checked);
+        const { block, floor, answers, id } = await legacy.submit(origin, user, transaction, told, checked);
         // The receipt's block is written down for a host that starts in the next moment (this tab
         // reloaded: the host that holds the floor ends with it). A block number and a time, at this
         // origin: no credential, nothing of the page or of the transaction (floor-record.ts).
         recordFloor(storage(), await chainIdPromise, user, { block, floor }, Date.now());
-        // The key store does not say the transaction's id; the node said its block, and what the transaction's actions
-        // answered in it where its reply did (for the host alone: it hands a plugin its own actions' answers).
-        return { id: "", block, floor, answers };
+        // The transaction's id is handed on where whoever signed says it, and is not there otherwise; the node said its
+        // block, and what the transaction's actions answered in it where its reply did (for the host alone: it hands a
+        // plugin its own actions' answers).
+        return { id, block, floor, answers };
     };
     /** This origin's localStorage, where there is one. */
     const storage = () => {
@@ -400,7 +426,8 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                         ...(hello.told ? { told: hello.told } : {}),
                         token: services.token,
                         chain: hello.chain,
-                        session: Date.now(),
+                        // (As the worker's host has it: ./host-number.ts.)
+                        session: hostNumber(),
                         sibling: (app, path) => siblingUrl(null, app, path),
                         submit: services.submit,
                         refused: services.refused,
@@ -641,18 +668,52 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             // WHICH APP'S VIEW THE CHANNEL IS: the origin's own app; or, for the dock's page ONLY, the app it
             // names (./shell.ts, which says why that one origin may). A request that names a view from any other
             // origin is refused whole: nothing is opened for it.
-            const viewed = viewOf(app, request.view);
+            // THE ORIGIN'S APP WITH ITS NUMBER, made HERE, where the origin is read (./origin.ts `appOf`), and held by
+            // the channel from then on. A first label that is no account's name has no number: no channel is opened
+            // for it, so no send can come from it.
+            const origin = appOf(app);
+            if (!origin) {
+                console.error(`client host: a page at ${event.origin} is the page of no account: no channel is opened`);
+                return;
+            }
+            const viewed = viewOf(origin, request.view);
             if (!viewed) {
                 console.error(`client host: a page of ${app} named the app it is a view of: refused (only the dock does)`);
                 return;
             }
+            // THE CHANNEL OF A FRAME THAT SHOWS ONE STORED ACTION (host.ts `Channel.ticket`): one more name of the
+            // dock's own, `show/<ticket>`. The dock names a page's channel after the app and the page it carries, so
+            // no page the dock carries has such a name; and from any other origin, or where what follows is no
+            // ticket's number, a channel named so is REFUSED WHOLE: nothing is opened for it, and no page's channel
+            // is opened in its place.
+            const ticket = ticketOfChannel(request.channel);
+            if (ticket !== undefined && (ticket === null || viewed.shell !== DOCK_APP)) {
+                console.error(`client host: a page of ${app} opened a channel named as one that shows a stored action: refused (only the dock names one, by a ticket's number)`);
+                return;
+            }
+            // SUCH A CHANNEL IS HELD TO THE HOST ITS TICKET WAS SAID ON (host.ts `Channel.session`): the dock says that
+            // host's number, which the `dock-show` the ticket came in told it. An `open` that says none, or what is no
+            // host's number, is REFUSED WHOLE in the same way: a ticket's number alone is every host's.
+            const session = ticket != null ? hostNumberOf((request as { session?: unknown }).session) : undefined;
+            if (ticket != null && session === undefined) {
+                console.error(`client host: a page of ${app} opened a channel that shows a stored action and named no session: refused (the dock says the session its ticket came in)`);
+                return;
+            }
             // A PAGE OF THE APP (host.ts `Channel.page`): the app's page at its own address; or, under the dock, a
             // page of the app that the dock carries. Not the dock's own channels to apps' plugins (`dock/<app>`: the
-            // names the dock gives its own and no page's, outside-dock.ts `showsApp`).
-            const isPage = viewed.shell === undefined || (viewed.shell === DOCK_APP && request.channel !== "dock" && !request.channel.startsWith("dock/"));
+            // names the dock gives its own and no page's, outside-dock.ts `showsApp`), and not one that shows a
+            // stored action.
+            const isPage = viewed.shell === undefined || (viewed.shell === DOCK_APP && request.channel !== "dock" && !request.channel.startsWith("dock/") && ticket == null);
             const page: Page = {
                 key,
-                channel: { app: viewed.app, ...(viewed.shell ? { shell: viewed.shell } : {}), ...(isPage ? { page: true } : {}), send: post },
+                channel: {
+                    app: viewed.app.name,
+                    number: viewed.app.number,
+                    ...(viewed.shell ? { shell: viewed.shell } : {}),
+                    ...(isPage ? { page: true } : {}),
+                    ...(ticket != null ? { ticket, session } : {}),
+                    send: post,
+                },
                 sessionApp: app,
                 origin: event.origin,
                 window: from,
@@ -668,15 +729,10 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         }
         const page = pages.get(key);
         if (!page || page.window !== from) return;
-        if (request.action === "close") {
-            page.closed = true;
-            pages.delete(key);
-            entering.delete(key);
-            asks.closed(key);
-            page.host?.detach(page.channel);
-            hosts.leave(page);
-            return;
-        }
+        // A CHANNEL THAT SHOWS ONE STORED ACTION IS SERVED BY ITS OWN TABLE (`shows`), AND NOTHING BELOW IS REACHED WITH
+        // IT: what the page's table gains is not a show's until it is written into the show's.
+        if (!pageSide(page.channel)) return shows(page, key, request, post);
+        if (request.action === "close") return closes(page, key);
         if (request.action === "session") {
             // THE FRAME'S OWN ANSWER, read now: only a document of this
             // origin can read the records, and the host (a worker) is not
@@ -776,10 +832,14 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             const whose = rootsWhose(app, page.channel, page.host ? page.user : undefined, request);
             if (!whose.ok) return post({ kind: "key-rows", id: request.id, ok: false, code: whose.code, message: whose.message });
             if (!legacy.keyRows) return post({ kind: "key-rows", id: request.id, ok: false, code: "unavailable", message: "this frame does not read published keys" });
-            const remove = typeof request.remove === "string" ? request.remove : undefined;
-            const said = await legacy.keyRows(whose.account, tokenOf(page.origin, whose.account), remove, whose.press, request.marked === true).then(
+            // (The row the request names goes with what it showed when it was pressed: `rootsWhose` reads both.)
+            const said = await legacy.keyRows(whose.account, tokenOf(page.origin, whose.account), whose.row, whose.press, request.marked === true).then(
                 (rows) => ({ ok: true as const, rows }),
-                (e: unknown) => ({ ok: false as const, code: "unavailable" as const, message: String((e as Error)?.message ?? e).slice(0, 200) }),
+                // (The failure's words, and its code: `changed` where the press was refused because the list changed,
+                // `not-known` where a Remove's outcome is not known, `hold-stands` where its hold could not be taken
+                // back, `refused-unread` where the node refused a Remove and its row could not then be read. What a
+                // failure carries as its cause goes to the console: `keyRowsFailed`.)
+                (e: unknown) => ({ ok: false as const, ...keyRowsFailed(e) }),
             );
             if (page.closed || page.user !== whose.account) return;
             return post({ kind: "key-rows", id: request.id, ...said });
@@ -866,18 +926,36 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             if (page.closed || page.user !== user) return;
             return post(found ? { kind: "user-preferences", id: request.id, ok: true, preferences: found } : { kind: "user-preferences", id: request.id, ok: false });
         }
+        // WHAT IS LEFT IS ASKED OF THE HOST. WHETHER A CALL OR A LIVE QUERY ONLY READS is said here, where the channel is
+        // known (`onlyReads`: on the dock's own channel to an app's plugin a live query only reads, whatever the message says).
+        asksHost(page, request, post, onlyReads(page.channel, request));
+    };
+    const entering = new Map<string, Promise<unknown>>();
+
+    /** A channel's page closes it: it is forgotten here, a question that was up for it is over, and its host is told. */
+    const closes = (page: Page, key: string) => {
+        page.closed = true;
+        pages.delete(key);
+        entering.delete(key);
+        asks.closed(key);
+        page.host?.detach(page.channel);
+        hosts.leave(page);
+    };
+
+    /**
+     * WHAT A CHANNEL ASKS OF ITS HOST, for a page's channel and for one that shows: a live query and its stop, the
+     * network's name, and a call. `reads`: this frame's word that a call or a live query only reads (`onlyReads`); a
+     * channel that shows is handed none.
+     */
+    const asksHost = (page: Page, request: HostAsk, post: (payload: Payload) => void, reads?: true) => {
         if (request.action === "live") {
-            // A LIVE QUERY ON THE PAGE'S OWN APP'S PLUGIN: which app is this frame's word (the channel it made from
-            // the origin that posted), as for a call; the message names none. The query is bytes, passed as they are.
-            // (On the dock's own channel to an app's plugin it only reads, whatever the message says: `onlyReads`.)
-            if (page.host) page.host.live(page.channel, request.id, request.query, onlyReads(page.channel, request));
+            // A LIVE QUERY ON THE CHANNEL'S APP'S PLUGIN: which app is this frame's word (the channel it made from the
+            // origin that posted), as for a call; the message names none. The query is bytes, passed as they are.
+            if (page.host) page.host.live(page.channel, request.id, request.query, reads);
             else post({ kind: "live-end", id: request.id, message: "the host could not start" });
             return;
         }
-        if (request.action === "live-stop") {
-            page.host?.liveStop(page.channel, request.id);
-            return;
-        }
+        if (request.action === "live-stop") return void page.host?.liveStop(page.channel, request.id);
         if (request.action === "network-name") {
             if (page.host) page.host.networkName(page.channel, request.id);
             else post({ kind: "network-name", id: request.id, ok: false, message: "the host could not start" });
@@ -888,12 +966,42 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         if (refused !== undefined)
             post({ kind: "reply", id: request.id, ok: false, source: "host", code: "another-account", message: refused });
         // (The call's byte values go on as they came: bytes, beside the JSON.)
-        // (WHETHER IT ONLY READS is said here, where the channel is known: `onlyReads`.)
-        else if (page.host) page.host.call(page.channel, request.id, request.method, request.args, request.beside, onlyReads(page.channel, request));
+        else if (page.host) page.host.call(page.channel, request.id, request.method, request.args, request.beside, reads);
         else
             post({ kind: "reply", id: request.id, ok: false, source: "host", code: "unavailable", message: "the host could not start" });
     };
-    const entering = new Map<string, Promise<unknown>>();
+
+    /**
+     * WHAT A CHANNEL WHOSE SESSION ENDED HERE (`Page.over`) IS ANSWERED for what it asks of a host: it is on none, and
+     * is answered as a host answers what was open when its session ended. A stop is answered nothing.
+     */
+    const overSays = (request: HostAsk, post: (payload: Payload) => void) => {
+        if (request.action === "call") post({ kind: "reply", id: request.id, ok: false, source: "host", code: "session-ended", message: SESSION_ENDED });
+        else if (request.action === "live") post({ kind: "live-end", id: request.id, message: SESSION_ENDED });
+        else if (request.action === "network-name") post({ kind: "network-name", id: request.id, ok: false, message: SESSION_ENDED });
+    };
+
+    /**
+     * THE TABLE OF A CHANNEL THAT SHOWS ONE STORED ACTION (host.ts `Channel.ticket`), ALL OF IT. The dock names such a
+     * channel for a frame it puts up at another app's asking: it is no page of its app. IT ASKS ITS CLOSE, AND OF ITS
+     * HOST A CALL, A LIVE QUERY AND ITS STOP, AND THE NETWORK'S NAME. A call and a live query go on with no word of this
+     * frame's: the host enters them under the channel's ticket whatever the message says. NOTHING ELSE IS SERVED ON IT:
+     *   - THE VAULT'S DOOR AND THE PERSON'S LOG (`seal`, `unseal`, `signed`) are a page's. Each is answered refused at
+     *     once, in its own kind, so that the frame does not wait: the vault is not asked and no row is read, whatever
+     *     leave the app holds.
+     *   - Everything else (who is signed in, a sign-out, a hop, the dock's own asks) is answered nothing, and the
+     *     console says so: who is signed in is the dock's to tell the frame it made.
+     */
+    const shows = async (page: Page, key: string, request: ClientPluginRequest, post: (payload: Payload) => void) => {
+        if (request.action === "close") return closes(page, key);
+        if (request.action === "seal" || request.action === "unseal") return post({ kind: "seal", id: request.id, ok: false, code: "refused", message: NOT_THAT_APPS });
+        if (request.action === "signed") return post({ kind: "signed", id: request.id, ok: false, code: "refused", message: NOT_THAT_APPS });
+        if (request.action === "call" || request.action === "live" || request.action === "live-stop" || request.action === "network-name") {
+            await entering.get(key);
+            return page.over ? overSays(request, post) : asksHost(page, request, post);
+        }
+        console.error(`client host: \`${request.action}\` on a channel that shows a stored action of ${page.channel.app}: refused (such a channel asks a call, a live query and the network's name)`);
+    };
 
     /**
      * THE DOCK'S THREE ACTIONS ON THE USER'S LIST OF OUTSIDE HOSTS (./outside-dock.ts; gofractally/psibase#2456):
@@ -937,10 +1045,10 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         })();
         void proofs.then((entered) => entered(account));
     };
-    /** A page of an app that the dock carries to this frame (not one of the dock's own channels, `dock` and `dock/<app>`). */
+    /** A page of an app that the dock carries to this frame (not one of the dock's own channels: `dock`, `dock/<app>` and one that shows a stored action). */
     const carriedPage = (page: Page): boolean => {
         const name = page.key.slice(page.origin.length + 1);
-        return page.channel.shell === DOCK_APP && name !== "dock" && !name.startsWith("dock/");
+        return page.channel.shell === DOCK_APP && name !== "dock" && !name.startsWith("dock/") && page.channel.ticket === undefined;
     };
     /** The questions "may this app read what you sent?" that are up (./signed-ask.ts). `session`: this frame's number. */
     const asks = signedAsks({
@@ -1108,6 +1216,8 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         // (The page is being entered: what it is entered as is compared with what is read now.)
         await entering.get(page.key);
         if (page.closed) return;
+        // (A channel whose session ended here is on no host and is entered on none again: it was told so then, once.)
+        if (page.over) return;
         const before = page.seen;
         const host = page.host;
         const now = await who(page);
@@ -1117,7 +1227,8 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         // on no host is one whose host could not be made (`couldNotStart`): it is entered again here, as any page that
         // follows another account, so that a host that can be made by now is made and the page is put on it.)
         if (host && hosts.keyOf(page) === hostKey(now, told)) {
-            if (page.seen !== before) page.channel.send({ kind: "session-changed" });
+            // (Not on a channel that shows a stored action: it asks no `session`, and is sent nothing it did not ask for.)
+            if (page.seen !== before && pageSide(page.channel)) page.channel.send({ kind: "session-changed" });
             return;
         }
         // (Only a host the page is on is told that the page left it.)
@@ -1127,6 +1238,13 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         hosts.leave(page);
         page.host = undefined;
         page.user = undefined;
+        // A CHANNEL THAT SHOWS A STORED ACTION IS NEVER ENTERED A SECOND TIME: its ticket was said on the host it has
+        // just left, and the host of the account now in front numbers its own tickets. Its session ended: it is told
+        // so, and what it asks of a host from here on is answered so (`shows`).
+        if (!pageSide(page.channel)) {
+            page.over = true;
+            return tellSessionEnded(page.channel);
+        }
         page.channel.send({
             kind: "state",
             state: { status: "starting", reason: "", user: told ?? now, service: page.channel.app, session: 0 },
@@ -1140,9 +1258,11 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
     // at it again. Each host a page of this frame is on is told once (host.ts `pageFront`): where the node had no
     // place for the host's event socket, that is one of the moments at which it is asked again (events.ts). Nothing
     // is said when the window is hidden, and nothing is scheduled.
+    // THE ONE NAMED FOR A HOST IS A PAGE, never a channel that shows a stored action: that one is nobody's moment to
+    // its host, and named for it the host's pages would have none.
     document.addEventListener("visibilitychange", () => {
         if (document.visibilityState !== "visible") return;
-        for (const page of onePageEach(pages.values())) page.host!.pageFront(page.channel);
+        for (const page of onePageEach([...pages.values()].filter((page) => pageSide(page.channel)))) page.host!.pageFront(page.channel);
     });
     window.addEventListener("storage", (event) => {
         if (event.storageArea !== window.localStorage) return;

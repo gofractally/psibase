@@ -13,32 +13,36 @@
 import { describe, expect, it } from "vitest";
 
 import type { HostCall, Outcome } from "./broker";
-import { type Channel, ClientHost, HELD_REASON, type HostDeps, type Payload, toHex } from "./host";
+import { type Channel, ClientHost, type HostDeps, type Payload, toHex } from "./host";
 import { DOCK_APP } from "./origin";
 import { memorySubscribed } from "./subscribed";
+import { channelOf } from "../test/named";
 
 const turns = () => new Promise((r) => setTimeout(r, 5));
 
-/** A smallest client plugin (wasm-module.test.ts): memory, alloc, deliver, schema, _initialize. */
+/** A smallest client plugin (wasm-module.test.ts): memory, alloc, deliver, schema, contract (it says 6), _initialize. */
 const smallest = (): Uint8Array => {
     const text = (s: string) => [s.length, ...new TextEncoder().encode(s)];
     const section = (id: number, body: number[]) => [id, body.length, ...body];
     const exported = (name: string, kind: number, index: number) => [...text(name), kind, index];
-    const exports = [exported("memory", 2, 0), exported("alloc", 0, 1), exported("deliver", 0, 2), exported("schema", 0, 3), exported("_initialize", 0, 4)];
+    const exports = [exported("memory", 2, 0), exported("alloc", 0, 1), exported("deliver", 0, 2), exported("schema", 0, 3), exported("contract", 0, 0), exported("_initialize", 0, 4)];
     return Uint8Array.from([
         0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
         ...section(1, [4, 0x60, 0, 1, 0x7f, 0x60, 1, 0x7f, 1, 0x7f, 0x60, 2, 0x7f, 0x7f, 0, 0x60, 0, 0]),
         ...section(3, [5, 0, 1, 2, 1, 3]),
         ...section(5, [1, 0, 1]),
         ...section(7, [exports.length, ...exports.flat()]),
-        ...section(10, [5, ...[4, 0, 0x41, 1, 0x0b], ...[4, 0, 0x41, 0, 0x0b], ...[2, 0, 0x0b], ...[4, 0, 0x41, 0, 0x0b], ...[2, 0, 0x0b]]),
+        ...section(10, [5, ...[4, 0, 0x41, 6, 0x0b], ...[4, 0, 0x41, 0, 0x0b], ...[2, 0, 0x0b], ...[4, 0, 0x41, 0, 0x0b], ...[2, 0, 0x0b]]),
     ]);
 };
 
 type Reply = { id: number; method: string; value: unknown };
 const APP = "market";
-/** What a page of the app is told while a subscription of the app's is held, as `states` says it. */
-const HELD = `not live: ${HELD_REASON}`;
+/**
+ * What a page of the app is told while a subscription of the app's is held, as `states` says it: THE SENTENCE A
+ * PERSON READS, word for word (the page puts it after its own words).
+ */
+const HELD = "not live: updates are on hold: act here after a short wait";
 
 /** A query text that cannot be made ready, where the host has a compiler (`made({ compiler: true })`). */
 const UNREADY = "{ unready }";
@@ -121,7 +125,7 @@ const made = ({ user = "alice", compiler = false } = {}) => {
             },
         });
     let last = 100;
-    const hostCall = (id: number, method: string, json: string, notification: boolean) => ({ id, from: APP, app: APP, origin: APP, root: 0, notification, confirm: false, method, json }) as unknown as HostCall;
+    const hostCall = (id: number, method: string, json: string, notification: boolean) => ({ id, from: APP, app: APP, origin: APP, root: 0, notification, method, json }) as unknown as HostCall;
     /** The plugin's call to subscribe to `text`, OF ITS OWN ACCORD (no page's call is at its root). */
     const subscribes = (text: string) => hostCall(++last, "subscribe", JSON.stringify({ request: { content_type: "application/graphql", body: toHex(new TextEncoder().encode(text)) } }), false);
     /** The broker's word that the plugin let go of the stream of `call`. */
@@ -153,7 +157,7 @@ const made = ({ user = "alice", compiler = false } = {}) => {
     /** A channel of the app, attached, that keeps what it is sent; `states`: each state it was told, with its reason where it has one. */
     const attached = async (more: Partial<Channel>) => {
         const got: Payload[] = [];
-        const channel: Channel = { app: APP, ...more, send: (payload) => void got.push(payload) };
+        const channel: Channel = channelOf({ app: APP, ...more, send: (payload) => void got.push(payload) });
         host.attach(channel);
         await turns();
         return { channel, states: () => got.flatMap((p) => (p.kind === "state" ? [p.state.reason ? `${p.state.status}: ${p.state.reason}` : p.state.status] : [])) };

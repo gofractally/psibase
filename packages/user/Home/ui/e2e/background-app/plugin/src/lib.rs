@@ -13,13 +13,13 @@
 //!
 //! It keeps nothing on the device and is in no package but the walk's own.
 
-use pcp::{host, interface, Result, Signal};
+use pcp::{host, interface, method, MethodNumber, Result, Signal};
 use psibase_client_plugin as pcp;
 use std::cell::RefCell;
 
 /// This app's service's one action (`../service`): it takes nothing and
 /// adds one stamp to the sender's card.
-const ACTION: &str = "stamp";
+const ACTION: MethodNumber = method!("stamp");
 
 interface! {
     pub trait Api = "stamp-card" {
@@ -82,7 +82,11 @@ impl ApiHandler for StampCard {
                     // (The action's arguments: none, as psio packs none.)
                     tx.add(ACTION, psio::to_pssz(&()));
                     match tx.submit_under(words).await {
-                        Ok(applied) => (true, applied.id),
+                        // (The id as the page shows it: hex, and nothing
+                        // where the host states none.)
+                        Ok(applied) => {
+                            (true, applied.id.map(psio::to_hex_lower).unwrap_or_default())
+                        }
                         Err(error) => (false, error.to_string()),
                     }
                 }

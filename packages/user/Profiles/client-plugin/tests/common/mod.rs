@@ -57,8 +57,13 @@ pub struct Host {
     /// What the plugin told its views (an event of the plugin's), by name:
     /// it has none, and nothing is ever here.
     pub events: Vec<String>,
-    /// The tables the plugin had the host read whole, in order.
+    /// Every page of a table the plugin had the host read, by the table's
+    /// name, in order.
     pub ranges: Vec<String>,
+    /// THE HOST ENDS A PAGE SOONER THAN IT WAS ASKED TO: at this many rows
+    /// (a host's page has a most of bytes too, so a page of fewer rows
+    /// than asked need not be the last). None: at the rows asked for.
+    pub page_most: Option<u32>,
     /// The host does not answer a write of the plugin's tables until
     /// `release_writes`.
     pub hold_writes: bool,
@@ -196,16 +201,21 @@ impl Host {
                 let body = match envelope.method.as_str() {
                     "table_get" => {
                         let a: args::table_get = psio::from_pssz(&envelope.body).unwrap();
-                        psio::to_pssz(&self.store.get(&a.table, &a.key))
+                        psio::to_pssz(&self.store.get(&a.table, &a.key).unwrap())
                     }
-                    "table_range" => {
-                        let a: args::table_range = psio::from_pssz(&envelope.body).unwrap();
+                    "table_scan" => {
+                        let a: args::table_scan = psio::from_pssz(&envelope.body).unwrap();
                         self.ranges.push(a.table.clone());
-                        psio::to_pssz(&self.store.range(&a.table, &a.page).unwrap())
+                        let mut page = a.page;
+                        if let Some(most) = self.page_most {
+                            page.first = page.first.map(|rows| rows.min(most));
+                            page.last = page.last.map(|rows| rows.min(most));
+                        }
+                        psio::to_pssz(&self.store.scan(&a.table, &page).unwrap())
                     }
                     "table_apply" => {
                         let a: args::table_apply = psio::from_pssz(&envelope.body).unwrap();
-                        psio::to_pssz(&self.store.apply(&a.writes))
+                        psio::to_pssz(&self.store.apply(&a.writes).unwrap())
                     }
                     "read" => {
                         let a: args::read = psio::from_pssz(&envelope.body).unwrap();
@@ -230,7 +240,7 @@ impl Host {
                         }
                         self.node.block += 1;
                         psio::to_pssz(&Applied {
-                            id: "cd".repeat(32),
+                            id: Some([0xcd; 32]),
                             block: self.stamp(),
                             answers: None,
                         })
@@ -325,7 +335,7 @@ impl Host {
                 plugin,
                 envelope.request,
                 OK,
-                psio::to_pssz(&self.store.apply(&a.writes)),
+                psio::to_pssz(&self.store.apply(&a.writes).unwrap()),
             );
         }
         self.serve();
@@ -336,7 +346,7 @@ impl Host {
         for request in std::mem::take(&mut self.held) {
             self.node.block += 1;
             let body = psio::to_pssz(&Applied {
-                id: "cd".repeat(32),
+                id: Some([0xcd; 32]),
                 block: self.stamp(),
                 answers: None,
             });

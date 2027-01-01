@@ -442,7 +442,7 @@ load, TLS, a browser.
 How to run it again (with the build tree `$B`, the Rust node's tools `$T`):
 
     python3 rust/node/psinode/live/sync_live.py --build $B --phase ui-events \
-      --psinode-rs $T/psinode-rs --tools $T --state-dump $B/rust-node-fixtures/state-dump-target/wasm32-wasip1/release/state-dump.wasm \
+      --psinoder $T/psinoder --tools $T --state-dump $B/rust-node-fixtures/state-dump-target/wasm32-wasip1/release/state-dump.wasm \
       --aot-cache $B/rust-node-fixtures/aot-cache --events-count 150
 
 `ctest -R rust-node-live-ui-events` runs the same phase with 60
@@ -455,7 +455,7 @@ median from the answer to the event under 250 ms).
 
 * The notify mark (#2853): `psinode-native/src/ui_events.rs`,
   `the_notify_mark_is_kept_only_on_a_ui_event_with_named_readers` and the
-  mask cases in `type_masks`; the tester's twin in `psitest/src/chain.rs`;
+  mask cases in `type_masks`; the tester's twin in `psitest-chain/src/chain.rs`;
   the SDK's bytes in `rust/psibase/src/history_event.rs`; a service on a
   chain in `rust/test_contract`. The C++ node's twins are in
   `UiEventsTests.cpp` and `packages/psibase_tests/test/test_emitted_events.cpp`

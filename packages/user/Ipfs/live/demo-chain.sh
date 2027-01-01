@@ -1,6 +1,6 @@
 #!/bin/bash
 # A chain to open the Files page on in a browser (gofractally/psibase#2430):
-# one Rust node (psinode-rs), the development set of apps a signed-in
+# one Rust node (psinoder), the development set of apps a signed-in
 # browser session needs (sign-in, the supervisor, accounts, profiles, the
 # wallet), sign-up by the development provider, billing ON as the boot
 # leaves it (a new account is given fuel at sign-up), and Ipfs.

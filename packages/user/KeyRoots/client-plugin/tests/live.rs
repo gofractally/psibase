@@ -275,7 +275,160 @@ fn an_adopted_key_and_one_that_is_as_remembered_again_leave_the_list() {
     assert_eq!(changed.field(&next.answer, "changedKeys"), list(json!([])));
     // (`key_of`'s own read, and none for the list.)
     assert_eq!(host.reads.len(), reads + 1);
-    assert_eq!(host.store.len("ChangedKey"), 0);
+    assert_eq!(host.store.len("ChangedKeyByNumber"), 0);
+}
+
+/// A hashed account: its registered name, and the text of its number.
+const NAME: &str = "tkbznonku";
+const NUMBER: &str = "#lahl5g6q6hxia";
+
+// FAULT: the open query says a hashed account's changed key by the text
+// of its number (the note holds the number, and the name is the host's to
+// say), or does not say it at all.
+#[test]
+fn a_hashed_accounts_changed_key_is_said_to_the_open_query_by_the_accounts_name() {
+    let mut host = Host::start();
+    host.registry.insert(account(NAME).value, NAME.to_string());
+    let (a, b) = (published(0), published(1));
+    // The app's plugin uses the account's key, under THE TEXT OF ITS NUMBER.
+    host.chain.insert(NAME.into(), a.clone());
+    key_of(&mut host, APP, NUMBER, APP);
+    let changed = Prepared::new(CHANGED);
+    let query = host.watch(&changed);
+    host.item(query);
+
+    // THE KEY CHANGES, and the plugin finds that: the open query is answered again, with the key BY THE NAME.
+    host.chain.insert(NAME.into(), b.clone());
+    key_of(&mut host, APP, NUMBER, APP);
+    let next = host.item(query);
+    assert_eq!(
+        changed.field(&next.answer, "changedKeys"),
+        list(
+            json!([{"account": NAME, "app": "", "was": fingerprint(&a), "now": fingerprint(&b), "answer": false}])
+        )
+    );
+}
+
+/// What a call about the account came to, and what the list says after it.
+type CallAndList = (Result<(), String>, Value);
+
+/// A hashed account's changed key is noted and listed to an open query;
+/// THE HOST THEN HAS NO NAME FOR THE NUMBER, once (it answers the number's
+/// own text), and `call` is made under the text of the number meanwhile;
+/// the host says the name again and the list is made again from the words
+/// held (a query is opened). What `call` came to and what that list says;
+/// and, second, what both are to be: THE CALL FAILED IN THE WORDS FOR AN
+/// ACCOUNT THE HOST CANNOT NAME (refused for any other reason it would
+/// leave the note too, and show nothing), and the note is listed as it was.
+fn listed_after(
+    call: impl Fn(&mut Host, &[u8]) -> Result<(), String>,
+) -> (CallAndList, CallAndList) {
+    let mut host = Host::start();
+    let number = account(NAME).value;
+    host.registry.insert(number, NAME.to_string());
+    let (a, b) = (published(0), published(1));
+    host.chain.insert(NAME.into(), a.clone());
+    key_of(&mut host, APP, NAME, APP);
+    host.chain.insert(NAME.into(), b.clone());
+    key_of(&mut host, APP, NAME, APP);
+    let changed = Prepared::new(CHANGED);
+    let query = host.watch(&changed);
+    host.item(query);
+
+    host.registry.clear();
+    let came_to = call(&mut host, &b);
+    host.registry.insert(number, NAME.to_string());
+
+    let again = host.watch(&changed);
+    let said = host.item(again);
+    (
+        (came_to, changed.field(&said.answer, "changedKeys")),
+        (
+            Err(format!(
+                "the host could not say what the account {NUMBER} is called"
+            )),
+            list(
+                json!([{"account": NAME, "app": "", "was": fingerprint(&a), "now": fingerprint(&b), "answer": false}]),
+            ),
+        ),
+    )
+}
+
+// FAULT (the three that follow): where the host has no name for an
+// account, a call about it answers or holds "no account", a word nobody
+// read. That word takes the place of the directory's word on the noted
+// key, the next making of the list erases the note by it, and the person
+// is never shown the key that changed. The directory was not asked. Or
+// the call is refused for another reason than the one these cases are
+// about (the note is left then too): each holds the call's own words.
+#[test]
+fn a_note_outlives_a_key_of_under_the_numbers_text_while_the_host_has_no_name_for_it() {
+    let (said, held) = listed_after(|host, _| {
+        host.call::<_, KeyOf>(APP, "key_of", (NUMBER.to_string(), APP.to_string()))
+            .map(|_| ())
+    });
+    assert_eq!(said, held);
+}
+
+#[test]
+fn a_note_outlives_a_review_key_under_the_numbers_text_while_the_host_has_no_name_for_it() {
+    let (said, held) = listed_after(|host, _| {
+        host.call::<_, bool>(APP, "review_key", (NUMBER.to_string(), APP.to_string()))
+            .map(|_| ())
+    });
+    assert_eq!(said, held);
+}
+
+#[test]
+fn a_note_outlives_an_adopt_key_under_the_numbers_text_while_the_host_has_no_name_for_it() {
+    let (said, held) = listed_after(|host, now| {
+        press(host, "adopt_key", NUMBER, "", &fingerprint(now)).map(|_| ())
+    });
+    assert_eq!(said, held);
+}
+
+// FAULT: the host says, for a noted account's number, a text that is no
+// name of that number (another account's name). The directory is asked
+// by that name and the note is judged, and erased, by another account's
+// keys; or the list is said whole and shorter, with no word that an
+// account could not be asked about; or the note is erased.
+#[test]
+fn a_list_fails_in_words_where_the_host_says_another_accounts_name_and_the_note_stays() {
+    let mut host = Host::start();
+    let number = account(NAME).value;
+    host.registry.insert(number, NAME.to_string());
+    let (a, b) = (published(0), published(1));
+    host.chain.insert(NAME.into(), a.clone());
+    key_of(&mut host, APP, NAME, APP);
+    host.chain.insert(NAME.into(), b.clone());
+    key_of(&mut host, APP, NAME, APP);
+    let changed = Prepared::new(CHANGED);
+    let query = host.watch(&changed);
+    host.item(query);
+
+    // THE HOST SAYS THE NUMBER IS CALLED WHAT ANOTHER ACCOUNT IS CALLED, and the person has the list read again.
+    // THE FIELD FAILS, in the words for it: the account could not be asked about.
+    host.registry.insert(number, "bob".to_string());
+    host.refresh().unwrap();
+    let failed = host.item(query);
+    assert_eq!(
+        changed.failure(&failed.answer),
+        Some(
+            "the key directory could not be read: what the host said is not what the account is called"
+                .to_string()
+        )
+    );
+
+    // THE NOTE IS LEFT: the host says the name again, the list is read again, and the key is listed as it was.
+    host.registry.insert(number, NAME.to_string());
+    host.refresh().unwrap();
+    let healed = host.item(query);
+    assert_eq!(
+        changed.field(&healed.answer, "changedKeys"),
+        list(
+            json!([{"account": NAME, "app": "", "was": fingerprint(&a), "now": fingerprint(&b), "answer": false}])
+        )
+    );
 }
 
 // FAULT: an app that became full is not said until something else
@@ -331,7 +484,7 @@ fn a_noted_key_whose_word_is_not_held_is_read_once_and_a_failed_read_is_the_fiel
         .join()
         .unwrap()
     };
-    assert_eq!(store.len("ChangedKey"), 1);
+    assert_eq!(store.len("ChangedKeyByNumber"), 1);
     let changed = Prepared::new(CHANGED);
 
     // ANOTHER INSTANCE: the row is in the table, the word is not held.
@@ -514,6 +667,40 @@ fn an_event_that_names_the_account_is_one_read_at_its_block_and_one_new_answer_a
     assert_eq!(
         (host.subscriptions.len(), host.pauses, host.words_read()),
         (1, 0, 0)
+    );
+}
+
+// FAULT: a signed-in account whose NAME IS HASHED is not found among the
+// events (an event names an account by its number, which for such a name
+// is not its letters): its own event makes no read; or an event of
+// another account makes one.
+#[test]
+fn an_event_that_names_a_user_whose_name_is_hashed_is_one_read_and_anothers_is_none() {
+    let mut host = Host::start_as(NAME);
+    host.node_has(40, &[("notes", 1)]);
+    let published = Prepared::new(PUBLISHED);
+    let query = host.watch(&published);
+    host.item(query);
+    // ANOTHER ACCOUNT'S KEY, one with a readable name and one whose name is hashed too.
+    host.block(45, vec![key_published("bob", "chat", 2, true)]);
+    host.block(
+        46,
+        vec![key_published("a-very-long-account-name", "chat", 2, true)],
+    );
+    // THE USER'S OWN.
+    host.node_has(47, &[("chat", 2), ("notes", 1)]);
+    host.block(47, vec![key_published(NAME, "chat", 2, true)]);
+    // ONE READ IN ALL, AT THE BLOCK OF THE USER'S OWN EVENT. (The first member is what the case stands on: the
+    // user's name is a hashed one.)
+    assert_eq!(
+        (account(NAME).is_hashed(), host.reads),
+        (
+            true,
+            vec![Read {
+                query: OWN.to_string(),
+                at_least: Some(47)
+            }]
+        )
     );
 }
 

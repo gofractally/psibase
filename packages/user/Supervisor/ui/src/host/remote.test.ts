@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { type Channel, type ClientHost, type Payload, type SubmitRequest, type Submitted, pageThatAsked, validApp } from "./host";
 import { type FromHost, type Port, type ToHost, remoteHost, serveHost } from "./remote";
+import { byNumber, channelOf } from "../test/named";
 
 /** Two ends that deliver to each other in order, a turn later (as ports do). */
 const pair = () => {
@@ -21,6 +22,8 @@ const pair = () => {
     return { host, frame };
 };
 const turns = () => new Promise((r) => setTimeout(r, 5));
+/** A transaction's id as a frame that signed says it: 32 bytes (made up; each byte `fill`). */
+const idOf = (fill: number) => new Uint8Array(32).fill(fill);
 
 type Services = Parameters<Parameters<typeof serveHost>[0]>[1];
 
@@ -55,7 +58,7 @@ const hello = (user: string, lock: string, chain = "c", token = "t"): Extract<To
 });
 /** A transaction for the page the host knows as `channel`. */
 const request = (channel: Channel): SubmitRequest => ({
-    actions: [{ service: channel.app, method: "m", data: new Uint8Array([1]) }],
+    actions: [byNumber({ service: channel.app, method: "m", data: new Uint8Array([1]) })],
     confirm: false,
     app: channel.app,
     origin: channel.app,
@@ -81,7 +84,7 @@ const setup = (stillTaken?: Parameters<typeof serveHost>[3]) => {
     );
     const frame = (
         greeting: Extract<ToHost, { t: "hello" }>,
-        sign: (r: SubmitRequest) => Promise<Submitted> = async () => ({ id: "tx" }),
+        sign: (r: SubmitRequest) => Promise<Submitted> = async () => ({}),
         renew: () => Promise<string | undefined> = async () => undefined,
     ) => {
         const ports = pair();
@@ -92,7 +95,7 @@ const setup = (stillTaken?: Parameters<typeof serveHost>[3]) => {
     };
     const page = (app: string) => {
         const got: Payload[] = [];
-        return { channel: { app, send: (p: Payload) => void got.push(p) } as Channel, got };
+        return { channel: channelOf({ app, send: (p: Payload) => void got.push(p) }), got };
     };
     /** The host's own channel object for the n-th page attached. */
     const hostChannel = (n: number) => fake.attached[n];
@@ -113,7 +116,7 @@ describe("an app's name", () => {
 });
 
 describe("who a transaction is signed for", () => {
-    const channel = (app: string) => ({ app, send: () => undefined }) as Channel;
+    const channel = (app: string) => channelOf({ app, send: () => undefined });
     const open = (...calls: [number, Channel][]) => new Map(calls.map(([n, c]) => [n, { channel: c }]));
     it("is the page whose own open call is at the root, also when another page of the app has a call open", () => {
         const [a, b] = [channel("tokens"), channel("tokens")];
@@ -168,23 +171,24 @@ describe("a shared host", () => {
     it("has a transaction signed by the frame that owns the page that asked, though another frame has a page of the same app", async () => {
         const s = setup();
         const signed: string[] = [];
-        const a = s.frame(hello("alice", "lock-a"), async () => (signed.push("a"), { id: "from-a" }));
-        const b = s.frame(hello("alice", "lock-b"), async (r) => (signed.push(`b for its own page: ${r.channel === pb.channel}`), { id: "from-b" }));
+        // (What each frame says of the transaction it signed: its id, which tells the two apart.)
+        const a = s.frame(hello("alice", "lock-a"), async () => (signed.push("a"), { id: idOf(0xa) }));
+        const b = s.frame(hello("alice", "lock-b"), async (r) => (signed.push(`b for its own page: ${r.channel === pb.channel}`), { id: idOf(0xb) }));
         const pa = s.page("tokens");
         const pb = s.page("tokens");
         a.host.attach(pa.channel);
         await turns();
         b.host.attach(pb.channel);
         await turns();
-        expect(await s.fake().services.submit(request(s.hostChannel(1)))).toEqual({ id: "from-b" });
+        expect(await s.fake().services.submit(request(s.hostChannel(1)))).toEqual({ id: idOf(0xb) });
         expect(signed).toEqual(["b for its own page: true"]);
     });
 
     it("does not re-route: the asking page's frame closed between the call and the submit, and the other frame of that app does not sign", async () => {
         const s = setup();
         const signed: string[] = [];
-        const a = s.frame(hello("alice", "lock-a"), async () => (signed.push("a"), { id: "from-a" }));
-        const b = s.frame(hello("alice", "lock-b"), async () => (signed.push("b"), { id: "from-b" }));
+        const a = s.frame(hello("alice", "lock-a"), async () => (signed.push("a"), { id: idOf(0xa) }));
+        const b = s.frame(hello("alice", "lock-b"), async () => (signed.push("b"), { id: idOf(0xb) }));
         a.host.attach(s.page("tokens").channel);
         await turns();
         b.host.attach(s.page("tokens").channel);
@@ -199,20 +203,21 @@ describe("a shared host", () => {
         const s = setup();
         s.frame(hello("alice", "lock-a")).host.attach(s.page("tokens").channel);
         await turns();
-        const stranger = { app: "tokens", send: () => undefined } as Channel;
+        const stranger = channelOf({ app: "tokens", send: () => undefined });
         await expect(s.fake().services.submit(request(stranger))).rejects.toThrow(/is gone/);
     });
 
-    it("carries what the transaction's actions answered from the frame that signed to the host that asked, with the block, bytes as bytes; where the frame said none there is none", async () => {
+    it("carries what the transaction's actions answered, and the transaction's id, from the frame that signed to the host that asked, with the block, bytes as bytes; where the frame said none there is none", async () => {
         const s = setup();
         const answers = [Uint8Array.of(7, 0, 0, 0), new Uint8Array(0)];
-        let says: Submitted = { id: "tx", block: 9, floor: 9, answers };
+        const id = Uint8Array.from({ length: 32 }, (_, i) => i + 1);
+        let says: Submitted = { id, block: 9, floor: 9, answers };
         const a = s.frame(hello("alice", "lock-a"), async () => says);
         a.host.attach(s.page("tokens").channel);
         await turns();
-        expect(await s.fake().services.submit(request(s.hostChannel(0)))).toEqual({ id: "tx", block: 9, floor: 9, answers });
-        says = { id: "tx", block: 10, floor: 10 };
-        expect(await s.fake().services.submit(request(s.hostChannel(0)))).toEqual({ id: "tx", block: 10, floor: 10 });
+        expect(await s.fake().services.submit(request(s.hostChannel(0)))).toEqual({ id, block: 9, floor: 9, answers });
+        says = { block: 10, floor: 10 };
+        expect(await s.fake().services.submit(request(s.hostChannel(0)))).toEqual({ block: 10, floor: 10 });
     });
 
     it("carries a refusal to sign back as the failure it is", async () => {
@@ -616,7 +621,7 @@ describe("a frame says what it sent its page itself (the legacy relay of the pag
     });
 });
 
-describe("a call the frame says only reads (frame.ts `onlyReads`; host.ts `Open.reads`): the word crosses to the shared host with the call", () => {
+describe("a call the frame says only reads (frame.ts `onlyReads`; host.ts `ClientHost.call`): the word crosses to the shared host with the call", () => {
     /** A frame with one page attached, and what the host behind the port was handed for each call and live query. */
     const withPage = async () => {
         const s = setup();
@@ -655,5 +660,84 @@ describe("a call the frame says only reads (frame.ts `onlyReads`; host.ts `Open.
                 { id: 2, reads: undefined },
             ]),
         );
+    });
+});
+
+describe("a channel that shows one stored action (host.ts `Channel.ticket`): the frame's word for it crosses to the shared host with the channel", () => {
+    /** A frame that attaches a channel of `shop` for each of `said`, and then a page the dock carries; the shared host's channels once that page is there. */
+    const attached = async (said: Partial<Channel>[]) => {
+        const s = setup();
+        const frame = s.frame(hello("alice", "lock-a"));
+        for (const more of [...said, { shell: "home", page: true }]) frame.host.attach(channelOf({ app: "shop", send: () => undefined, ...more }));
+        // (Until the host behind the port is made and has the page, which was attached last: waited for, not timed.)
+        await vi.waitFor(() => expect(s.made() && s.fake().attached.some((c) => c.page === true)).toBe(true));
+        return s.fake().attached.map((c) => ({ app: c.app, shell: c.shell, page: c.page, ticket: c.ticket, session: c.session }));
+    };
+    const carried = { app: "shop", shell: "home", page: true, ticket: undefined, session: undefined };
+    it("with the dock's mark, the host's channel has the ticket's number, whole, and the number of the host the ticket was said on, and is no page", async () => {
+        expect(await attached([{ shell: "home", ticket: 7n, session: 31 }, { shell: "home", ticket: 18446744073709551615n, session: Number.MAX_SAFE_INTEGER }])).toEqual([
+            { app: "shop", shell: "home", page: undefined, ticket: 7n, session: 31 },
+            { app: "shop", shell: "home", page: undefined, ticket: 18446744073709551615n, session: Number.MAX_SAFE_INTEGER },
+            carried,
+        ]);
+    });
+    it("without the dock's mark, or with a number that is no ticket's, NO CHANNEL IS MADE: not one that shows, and not a page's", async () => {
+        expect(await attached([{ ticket: 7n, session: 31 }, { shell: "home", ticket: 0n, session: 31 }, { shell: "home", ticket: 18446744073709551616n, session: 31 }])).toEqual([carried]);
+    });
+    it("with a page's mark beside the ticket, NO CHANNEL IS MADE either, with the dock's mark or without it: not one that shows, and not a page's", async () => {
+        expect(await attached([{ shell: "home", page: true, ticket: 7n, session: 31 }, { page: true, ticket: 7n, session: 31 }])).toEqual([carried]);
+    });
+    it("with a ticket and NO SESSION, or with what is no host's number, NO CHANNEL IS MADE either: not one that shows, and not a page's", async () => {
+        expect(await attached([undefined, 0, -3, 1.5, 2 ** 53, "31"].map((session) => ({ shell: "home", ticket: 7n, session: session as number | undefined })))).toEqual([carried]);
+    });
+
+    it("A HOST MADE WHILE SUCH A CHANNEL IS HERE IS NOT GIVEN IT: the session ended, somebody signed in again, and the host made then has the pages and not the channel that shows, which is told that its session ended", async () => {
+        const s = setup();
+        const a = s.frame(hello("alice", "lock-a", "c", "retired"), undefined, async () => "retired");
+        const [page, shows] = [s.page("shop"), s.page("shop")];
+        const showing = { ...shows.channel, shell: "home", ticket: 7n, session: 31 };
+        a.host.attach({ ...page.channel, shell: "home", page: true });
+        a.host.attach(showing);
+        await turns();
+        const first = s.fake().attached.map((c) => c.ticket);
+        // (The node refuses the token and the key store has no other: the session is over, and every channel is told.)
+        s.fake().services.refused();
+        await turns();
+        s.tick(3000);
+        await turns();
+        // Somebody signed in again in another tab: a host is made again.
+        s.frame(hello("alice", "lock-c", "c", "fresh"));
+        await turns();
+        const reasons = (got: Payload[]) => got.flatMap((p) => (p.kind === "state" ? [p.state.reason.replace(/^(signed-out): .*/, "$1")] : []));
+        expect([s.made(), first, s.fake().attached.map((c) => ({ page: c.page, ticket: c.ticket })), reasons(page.got), reasons(shows.got)]).toEqual([
+            2,
+            [undefined, 7n],
+            [{ page: true, ticket: undefined }],
+            ["signed-out"],
+            ["signed-out", "the session ended"],
+        ]);
+        expect(shows.got[shows.got.length - 1]).toEqual({ kind: "state", state: { status: "stale", reason: "the session ended", user: "", service: "shop", session: 0 } });
+    });
+
+    it("SUCH A CHANNEL THAT IS STILL HERE WHEN A SECOND HOST IS MADE is told NOTHING AFTER ITS SESSION ENDED: not `signed-out` when the session is over again (the page beside it is), and nothing when the next host is made", async () => {
+        const s = setup();
+        const a = s.frame(hello("alice", "lock-a", "c", "retired"), undefined, async () => "retired");
+        const [page, shows] = [s.page("shop"), s.page("shop")];
+        a.host.attach({ ...page.channel, shell: "home", page: true });
+        a.host.attach({ ...shows.channel, shell: "home", ticket: 7n, session: 31 });
+        await turns();
+        // Twice over: the node refuses the token, no frame has another, the session is over; then somebody signs in again and a host is made.
+        for (const [lock, token] of [["lock-c", "fresh"], ["lock-d", "newer"]]) {
+            s.tick(5000);
+            s.fake().services.refused();
+            await turns();
+            s.tick(3000);
+            await turns();
+            s.frame(hello("alice", lock, "c", token));
+            await turns();
+        }
+        /** EVERYTHING a channel was sent, in turn: a state by its reason, anything else by its kind. */
+        const sent = (got: Payload[]) => got.map((p) => (p.kind === "state" ? p.state.reason.replace(/^(signed-out): .*/, "$1") : p.kind));
+        expect([s.made(), sent(shows.got), sent(page.got)]).toEqual([3, ["signed-out", "the session ended"], ["signed-out", "signed-out"]]);
     });
 });

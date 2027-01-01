@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 import type { AppKeyRequest, AppKeySaid } from "./app-keys";
 import type { HostCall } from "./broker";
 import { type Channel, ClientHost, type HostDeps } from "./host";
+import { channelOf } from "../test/named";
 
 const turns = () => new Promise((r) => setTimeout(r, 5));
 const H = 0x80000000;
@@ -25,20 +26,20 @@ const opens = (request: AppKeyRequest): AppKeySaid => {
             case "status":
                 return { ok: true, value: { state: "unlocked", ...person } };
             case "extended-public":
-                return { ok: true, value: { key: "0488b21e" + "55".repeat(74) } };
+                return { ok: true, value: { key: new Uint8Array(78).fill(0x55) } };
             case "sign":
-                return { ok: true, value: { signatures: inner.items.map(() => "cd".repeat(64)) } };
+                return { ok: true, value: { signatures: inner.items.map(() => new Uint8Array(64).fill(0xcd)) } };
             case "list-imported":
                 return { ok: true, value: { names: ["imported/1"] } };
             default:
                 return { ok: true, value: { ticket: "t1" } };
         }
     }
-    if (request.op === "ks/app-pub") return { ok: true, value: { key: "02" + "11".repeat(32) } };
-    if (request.op === "ks/app-xpub") return { ok: true, value: { key: "02" + "11".repeat(64) } };
-    if (request.op === "ks/app-sign") return { ok: true, value: { signatures: request.items.map(() => "cd".repeat(64)) } };
-    if (request.op === "ks/app-decap") return { ok: true, value: { secrets: request.items.map(() => "ee".repeat(32)) } };
-    return { ok: true, value: { ask: "00".repeat(49), master: "ff".repeat(32) } };
+    if (request.op === "ks/app-pub") return { ok: true, value: { key: Uint8Array.of(2, ...new Uint8Array(32).fill(0x11)) } };
+    if (request.op === "ks/app-xpub") return { ok: true, value: { key: Uint8Array.of(2, ...new Uint8Array(64).fill(0x11)) } };
+    if (request.op === "ks/app-sign") return { ok: true, value: { signatures: request.items.map(() => new Uint8Array(64).fill(0xcd)) } };
+    if (request.op === "ks/app-decap") return { ok: true, value: { secrets: request.items.map(() => new Uint8Array(32).fill(0xee)) } };
+    return { ok: true, value: { ask: new Uint8Array(49), master: new Uint8Array(32).fill(0xff) } };
 };
 
 /** A host for `user`, its plugins told `told` (undefined: the person); the wallet's own page has its call 7 open. */
@@ -67,14 +68,14 @@ const made = (told: string | undefined) => {
         answer(id: number, method: string, json: string): void;
     };
     inner.answer = (id, method, json) => void answers.push({ id, method, json });
-    const channel: Channel = { app: "btc", send: () => undefined };
+    const channel: Channel = channelOf({ app: "btc", send: () => undefined });
     inner.channels.add(channel);
     inner.open.set(7, { channel, id: 1 });
     let last = 100;
     /** The plugin of `app` asks, in a call the wallet's own page began. */
     const ask = async (app: string, method: string, args: object = {}) => {
         const id = ++last;
-        inner.hostCall({ id, notification: false, confirm: false, method, json: JSON.stringify(args), from: app, app, origin: "btc", root: 7, own: true } as unknown as HostCall);
+        inner.hostCall({ id, notification: false, method, json: JSON.stringify(args), from: app, app, origin: "btc", root: 7, own: true } as unknown as HostCall);
         await turns();
         const answer = answers.find((a) => a.id === id);
         return answer && { method: answer.method, value: JSON.parse(answer.json) };

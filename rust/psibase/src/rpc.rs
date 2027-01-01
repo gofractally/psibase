@@ -1,3 +1,4 @@
+use crate::refusal::PushRefusal;
 use crate::{
     check_inclusion_proof, get_block_num, inclusion_proof_block, key_claim, next_sequence,
     services::{auth_sig, packages, transact},
@@ -1457,49 +1458,6 @@ impl PushReply {
     }
 }
 
-/// The answer to a refused push (doc/consensus/host-api.md, section 16):
-/// the body of a status 500, and `PushReply::refusal`. Every member is
-/// text, as the reply's own are.
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, Serialize, Deserialize)]
-pub struct PushRefusal {
-    /// `"service"` or `"node"`.
-    pub cause: String,
-    pub error: PushRefusalError,
-    pub text: String,
-}
-
-impl PushRefusal {
-    /// The node's cause code (`causes` of doc/consensus/host-api.json)
-    /// where the cause is the node's: `error.bytes`, a u32, low byte
-    /// first. None for a service's cause, and none where the bytes are
-    /// not that.
-    pub fn node_cause(&self) -> Option<u32> {
-        if self.cause != "node" {
-            return None;
-        }
-        let code = psio::from_hex_array::<4>(&self.error.bytes).ok()?;
-        Some(u32::from_le_bytes(code))
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PushRefusalError {
-    /// The transaction id, 64 lower-case hex digits.
-    pub trx_id: String,
-    /// The top-level action that failed; none of the three when the
-    /// failure is outside an action.
-    #[serde(default)]
-    pub action_index: Option<u32>,
-    #[serde(default)]
-    pub service: Option<String>,
-    #[serde(default)]
-    pub method: Option<String>,
-    /// Lower-case hex: a service's bytes as they are, or the node's cause
-    /// code as a u32, low byte first.
-    pub bytes: String,
-}
-
 /// The id of the transaction a push sends, from the bytes that are sent
 /// (a packed [`SignedTransaction`]): the SHA-256 of the transaction's
 /// packed bytes inside them, as a block holds them. It is what a proof in
@@ -1531,7 +1489,7 @@ pub fn check_push_reply_proof(id: &Checksum256, reply: &PushReply) -> Result<(),
         return refused("the node's reply has a proof and names no block for it".to_string());
     };
     let number = block.number;
-    let Ok(block_id) = psio::from_hex_array::<32>(&block.id) else {
+    let Ok(block_id) = psio::from_hex_array::<32>(&block.id).map(Checksum256::from) else {
         return refused(format!(
             "the node's reply names block {number} by an id that is not 64 hex digits, \
              so its proof shows the transaction in no block that is named"
@@ -1799,7 +1757,7 @@ mod tapos_tests {
             headTime: "2027-01-15T08:00:00Z".parse().unwrap(),
             refBlockIndex: 3,
             refBlockNum: 387,
-            refBlockId: id,
+            refBlockId: id.into(),
             isFinal: true,
             claimGasLimit: crate::claim_gas::DEFAULT_LIMIT,
             claimGasSetup: crate::claim_gas::DEFAULT_SETUP,
@@ -1817,7 +1775,10 @@ mod tapos_tests {
             (own.headNum, own.refBlockNum, own.refBlockIndex, own.isFinal),
             (387, 387, 3, false)
         );
-        assert_eq!(own.signed_hash(&[7; 32]), head.signed_hash(&[7; 32]));
+        assert_eq!(
+            own.signed_hash(&[7; 32].into()),
+            head.signed_hash(&[7; 32].into())
+        );
     }
 
     #[test]
@@ -2093,7 +2054,7 @@ mod claim_hash_tests {
             hash[i] = first[i];
             i += 1;
         }
-        hash
+        Checksum256(hash)
     }
 
     // `OLD` and `NEW` begin with the same eight bytes: whatever reads
@@ -2210,7 +2171,7 @@ mod claim_hash_tests {
             headTime: "2027-01-15T08:00:00Z".parse().unwrap(),
             refBlockIndex: 3,
             refBlockNum: 387,
-            refBlockId: id,
+            refBlockId: id.into(),
             isFinal: true,
             claimGasLimit: PLAYED_PAIR.limit,
             claimGasSetup: PLAYED_PAIR.setup,
@@ -3081,7 +3042,7 @@ mod claim_hash_tests {
         let Ok(signature) = secp256k1::ecdsa::Signature::from_compact(proof) else {
             return false;
         };
-        let message = secp256k1::Message::from_slice(hash).unwrap();
+        let message = secp256k1::Message::from_slice(&hash[..]).unwrap();
         secp256k1::SECP256K1
             .verify_ecdsa(&message, &signature, &public)
             .is_ok()
@@ -3449,7 +3410,7 @@ mod claim_hash_tests {
             pub fn holding(records: &[StoredKeys]) -> Self {
                 let key = |stored: &StoredKey| AuthKey {
                     key: Bytes(stored.key.clone()),
-                    checker: Hash(stored.checker),
+                    checker: Hash(stored.checker.into()),
                 };
                 let status = |record: &StoredKeys| AccountStatus {
                     owner: key(&record.owner),

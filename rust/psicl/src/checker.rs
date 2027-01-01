@@ -81,6 +81,7 @@ psio_pql_macros::pql_query! {
     schema = "../../packages/system/AuthSig/schema.bin",
     scalars(
         AccountNumber = ::psibase::AccountNumber,
+        Checksum256 = ::psibase::Checksum256,
         SubjectPublicKeyInfo = ::psibase::services::auth_sig::SubjectPublicKeyInfo,
     ),
     query = "query($name: AccountNumber!) { account(name: $name) { owner { key checker } active { key checker } priorOwners { key checker } } }",
@@ -458,7 +459,7 @@ pub fn code_hash(row: &serde_json::Value) -> std::result::Result<Checksum256, No
         .ok_or_else(no_hash)?;
     // (Digit by digit: a sign is no digit, and no number's reader that
     // takes one is asked.)
-    let mut hash: Checksum256 = [0; 32];
+    let mut hash = Checksum256::default();
     for (byte, pair) in hash.iter_mut().zip(text.as_bytes().chunks(2)) {
         let digit = |at: usize| char::from(pair[at]).to_digit(16).ok_or_else(no_hash);
         *byte = (digit(0)? * 16 + digit(1)?) as u8;
@@ -491,17 +492,17 @@ pub struct EvidenceCode(Vec<(AccountNumber, std::result::Result<Checksum256, NoC
 
 impl EvidenceCode {
     /// The accounts to ask about: those the pieces of evidence name
-    /// (`named`: their verify services, as the plugin wrote them), each
+    /// (`named`: their verify services, the numbers the plugin gave), each
     /// once, in the order they are first named. None for a transaction
-    /// with no evidence: nothing is asked then.
-    pub fn accounts<'a>(named: impl Iterator<Item = &'a str>) -> Result<Vec<AccountNumber>> {
+    /// with no evidence: nothing is asked then. The null account (the
+    /// number 0) is no service: refused before anything is asked.
+    pub fn accounts(named: impl Iterator<Item = AccountNumber>) -> Result<Vec<AccountNumber>> {
         let mut accounts = Vec::new();
-        for name in named {
-            // (The empty text is the null account's: no service either.)
-            let account = AccountNumber::from_exact(name)
-                .ok()
-                .filter(|account| account.value != 0)
-                .ok_or_else(|| anyhow!("not a service: {name:?}"))?;
+        for account in named {
+            // (Said by the text of its number, which is the empty text.)
+            if account.value == 0 {
+                return Err(anyhow!("not a service: {:?}", account.to_string()));
+            }
             if !accounts.contains(&account) {
                 accounts.push(account);
             }
@@ -825,7 +826,7 @@ pub(crate) mod tests {
     #[test]
     fn a_key_the_record_holds_with_nothing_beside_it_is_refused() {
         let (key, other) = (r1(0x11), r1(0x22));
-        let nothing = pair_hash(&pem(&key), [0; 32]);
+        let nothing = pair_hash(&pem(&key), [0; 32].into());
         let good = |key: &[u8]| pair(&pem(key), "code B");
         assert_eq!(
             [
@@ -1124,6 +1125,57 @@ pub(crate) mod tests {
         );
     }
 
+    /// THE HASH BESIDE A KEY IS 32 BYTES, NO FEWER AND NO MORE: a record
+    /// that says 31 or 33 bytes there is not read. The same record with 32,
+    /// packed the same way, is the bytes the question's own types pack, and
+    /// is read. THE FAULT: a shorter hash filled up, or a longer one cut,
+    /// and claimed.
+    #[test]
+    fn a_record_whose_hash_beside_a_key_is_not_32_bytes_is_not_read() {
+        macro_rules! record_with {
+            ($bytes:literal) => {{
+                #[derive(psio::PsszPack)]
+                struct Held {
+                    key: SubjectPublicKeyInfo,
+                    checker: [u8; $bytes],
+                }
+                #[derive(psio::PsszPack)]
+                struct Account {
+                    owner: Held,
+                    active: Held,
+                    prior_owners: Vec<Held>,
+                }
+                #[derive(psio::PsszPack)]
+                struct Data {
+                    account: Option<Account>,
+                }
+                let held = || Held {
+                    key: SubjectPublicKeyInfo(r1(0x11)),
+                    checker: [0x5a; $bytes],
+                };
+                answered(
+                    &psio::to_pssz(&Data {
+                        account: Some(Account {
+                            owner: held(),
+                            active: held(),
+                            prior_owners: vec![held()],
+                        }),
+                    }),
+                    &[],
+                )
+            }};
+        }
+        let good = || pair_hash(&pem(&r1(0x11)), [0x5a; 32].into());
+        let whole = record(good(), good(), vec![good()]);
+        assert_eq!(record_with!(32), whole);
+        assert!(read(&whole).is_ok());
+        let not_the_record = || unread("the answer is not a value of the type the query selects");
+        assert_eq!(
+            [read(&record_with!(31)), read(&record_with!(33))],
+            [not_the_record(), not_the_record()]
+        );
+    }
+
     /// THE QUESTION ASKS ABOUT THE ACCOUNT THAT SIGNS, BY ITS NUMBER: it is
     /// the bytes the library's own way of asking gives for that account
     /// (what a test's node is held to: [`the_question_for`]). That the
@@ -1249,6 +1301,7 @@ pub(crate) mod tests {
         schema = "../../packages/system/AuthSig/schema.bin",
         scalars(
             AccountNumber = ::psibase::AccountNumber,
+            Checksum256 = ::psibase::Checksum256,
             SubjectPublicKeyInfo = ::psibase::services::auth_sig::SubjectPublicKeyInfo,
             DateTimeSeconds = ::psibase::TimePointSec,
             AccountState = u8,
@@ -1340,12 +1393,12 @@ pub(crate) mod tests {
                     }) if errors.is_empty() => Ok(data.account.map(|record| {
                         (
                             record.account.to_string(),
-                            (hex(&record.owner.checker), hex(&record.owner.key.0)),
-                            (hex(&record.active.checker), hex(&record.active.key.0)),
+                            (hex(&record.owner.checker[..]), hex(&record.owner.key.0)),
+                            (hex(&record.active.checker[..]), hex(&record.active.key.0)),
                             record
                                 .prior_owners
                                 .iter()
-                                .map(|prior| (hex(&prior.checker), hex(&prior.key.0)))
+                                .map(|prior| (hex(&prior.checker[..]), hex(&prior.key.0)))
                                 .collect(),
                         )
                     })),
@@ -1513,11 +1566,11 @@ pub(crate) mod tests {
     /// bytes and zeros after them), or its bytes in another order.
     #[test]
     fn a_piece_of_evidence_is_claimed_by_the_whole_hash_of_its_accounts_code() {
-        let whole: Checksum256 = [
+        let whole = Checksum256::from([
             0x8f, 0x43, 0x43, 0x46, 0x64, 0x8f, 0x6b, 0x96, 0xdf, 0x89, 0xdd, 0xa9, 0x01, 0xc5,
             0x17, 0x6b, 0x10, 0xa6, 0xd8, 0x39, 0x61, 0xdd, 0x3c, 0x1a, 0xc8, 0x8b, 0x59, 0xb2,
             0xdc, 0x32, 0x7a, 0xa4,
-        ];
+        ]);
         assert_eq!(
             [
                 evidence_names(code_row(A_HASH, 0)),
@@ -1647,8 +1700,38 @@ pub(crate) mod tests {
         );
     }
 
+    /// A CODE ROW WHOSE HASH IS 31 OR 33 BYTES (62 or 66 hex digits, in
+    /// either case) is not read; the 64 digits between them are. THE FAULT:
+    /// 31 bytes filled up with a zero, or the first 32 of 33 taken.
+    #[test]
+    fn a_code_row_whose_hash_is_31_or_33_bytes_is_not_read() {
+        let unread = not_named(
+            "the code shop holds could not be read from the network (its code row gives no hash of 64 hex digits)",
+        );
+        let longer = format!("{A_HASH}00");
+        assert_eq!(
+            [
+                evidence_names(code_row(&A_HASH[..62], 0)),
+                evidence_names(code_row(&A_HASH[..62].to_lowercase(), 0)),
+                evidence_names(code_row(&longer, 0)),
+                evidence_names(code_row(&longer.to_lowercase(), 0)),
+            ],
+            [unread.clone(), unread.clone(), unread.clone(), unread]
+        );
+        assert_eq!(evidence_names(code_row(A_HASH, 0)), Ok(hash(A_HASH)));
+    }
+
+    /// The numbers of the accounts a test names (the empty text: the null
+    /// account's, 0), as the pieces of evidence hold them.
+    fn numbers(named: &[&str]) -> Vec<AccountNumber> {
+        named
+            .iter()
+            .map(|name| AccountNumber::from_exact(name).unwrap())
+            .collect()
+    }
+
     fn accounts(named: &[&str]) -> Result<Vec<String>, String> {
-        EvidenceCode::accounts(named.iter().copied())
+        EvidenceCode::accounts(numbers(named).into_iter())
             .map(|accounts| accounts.iter().map(|account| account.to_string()).collect())
             .map_err(|error| format!("{error:#}"))
     }
@@ -1668,20 +1751,14 @@ pub(crate) mod tests {
         );
     }
 
-    /// THE FAULT: a text that names no account left out of the asking (its
-    /// piece would then be claimed with whatever the lookup makes of it);
-    /// the empty text taken as an account (it is the null account's).
+    /// THE FAULT: the null account (the number 0, whose text is empty)
+    /// taken as a service and asked about. (A text that names no account
+    /// does not come here: a piece names its verify service by a number.)
     #[test]
-    fn a_text_that_names_no_account_is_refused_before_anything_is_asked() {
+    fn the_null_account_is_refused_before_anything_is_asked() {
         assert_eq!(
-            [
-                accounts(&["shop", "Not An Account"]),
-                accounts(&["shop", ""])
-            ],
-            [
-                Err(r#"not a service: "Not An Account""#.to_string()),
-                Err(r#"not a service: """#.to_string()),
-            ]
+            accounts(&["shop", ""]),
+            Err(r#"not a service: """#.to_string())
         );
     }
 
@@ -1690,7 +1767,7 @@ pub(crate) mod tests {
     /// (and so a row's flag there to be decided by).
     #[test]
     fn the_query_asks_for_the_hash_and_the_kind_of_each_accounts_code_and_for_no_flag() {
-        let asked = EvidenceCode::accounts(["shop", "shop+255"].into_iter()).unwrap();
+        let asked = EvidenceCode::accounts(numbers(&["shop", "shop+255"]).into_iter()).unwrap();
         assert_eq!(
             EvidenceCode::query(&asked),
             r#"query { a0: code(account: "shop") { codeHash vmType } a1: code(account: "shop+255") { codeHash vmType } }"#
@@ -1721,7 +1798,11 @@ pub(crate) mod tests {
     #[test]
     fn each_account_is_read_from_its_own_row_of_the_answer() {
         let other = made_up("other code");
-        let answer = code_answer(&[code_row(A_HASH, 0), Value::Null, code_row(&hex(&other), 0)]);
+        let answer = code_answer(&[
+            code_row(A_HASH, 0),
+            Value::Null,
+            code_row(&hex(&other[..]), 0),
+        ]);
         let asked = [
             shop(),
             mall(),
@@ -1870,7 +1951,7 @@ pub(crate) mod tests {
     fn evidence_whose_accounts_code_the_senders_record_holds_beside_a_key_is_refused() {
         // (The code alice's record holds beside a key as "code B": no
         // checker of the tests' network holds it.)
-        let stored_with = code_row(&hex(&made_up("code B")), 0);
+        let stored_with = code_row(&hex(&made_up("code B")[..]), 0);
         let (one, other) = (pem(&r1(0x11)), pem(&r1(0x22)));
         let at = |owner: &str, active: &str, priors: &[&str]| {
             let answer = record(

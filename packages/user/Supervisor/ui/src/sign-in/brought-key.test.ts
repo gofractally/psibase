@@ -63,7 +63,8 @@ describe("an account is signed in with a key the person brought as a key file (`
     });
 
     it("THE VAULT DID NOT KEEP THE KEY (this browser does not keep what it has to remember about the account): the page's failure is the vault's sentence, word for word, and the plugins were told nothing", async () => {
-        const sentence = "This browser did not keep what the vault has to remember about alice, so the key was not kept here.";
+        // (As the vault says it where the account's epoch cannot be read back as the keep begins: Vault ui passkey/ops.ts `pk/keep-brought`.)
+        const sentence = "This browser did not keep what the vault has to remember about alice, so the key was not kept here. It cannot be kept here until this browser does.";
         vaultSays = () => ({ ok: false, code: "failed", message: sentence });
         expect(await failureOf(adoptFor("tokens", "alice", KEY))).toMatchObject({ message: sentence });
         expect(asked).toEqual([{ vault: { op: "pk/keep-brought", account: "alice", privateKey: KEY }, as: AS_SUPERVISOR }]);

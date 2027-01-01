@@ -79,7 +79,8 @@ fail as `instance-ended`).
   that answers only whom it can tell apart, the host asks for a guest's token with a key it
   makes for the occasion (the user's keys have no part in it); such a node tells a guest of
   blocks only and closes the socket of one that asks a service's query, so the host does not
-  send a guest's subscription: it fails as `not-signed-in`, paced like any that came to nothing.
+  send a guest's subscription: it fails as `not-signed-in` at once, and the app's next one is
+  held like any after one that came to nothing.
 - **Signing in is the host's own screen.** No view draws it and no module sees a key, a key
   file's path or a passphrase: a view asks for it (`sign_in`), and the host draws it, takes
   the key from its vault or from a file, asks the node whether that key is the account's, and
@@ -90,9 +91,22 @@ fail as `instance-ended`).
 
 - **The way home is the client's.** One key (in `psicl`: F1, also Ctrl-G) goes from any app to
   the landing page, and from the landing page back to the app the user came from. The client
-  never sends that key to a view, so no view can take the way home away; the client's bar
-  says it. The bar itself is the client's too: pointing at its name is the home key, pointing
-  at the account opens the client's sign-in screen.
+  never sends that key to a view; the client's bar says it. The bar itself is the client's
+  too: pointing at its name is the home key, pointing at the account opens the client's
+  sign-in screen.
+- **A view in front for a decision is left by the home key.** Where an app's plugin had its
+  view presented for a decision, the home key, pressed as a key, ends undecided what that app
+  has shown and what it has queued for this terminal at that moment. What another app has
+  queued comes up in its turn; with none the user is where they were before the view came up.
+  Esc twice and a press on the bar do not leave such a view. Three things of the client's own
+  come before it: while its sign-in screen is up the key leaves that screen and nothing else,
+  while a question the host asks is up the key is the question's, and while the notice that
+  the session moved is up no key but Enter is taken. What the key does not end: an app whose
+  plugin presents a new request each time one of its requests is ended undecided comes up
+  again after the key. The request that was shown is remembered as one the user left (a
+  terminal remembers the last 64 of them): presented again under the same name, it is ended
+  again and is not shown. Of a request the key ended while it was queued the client keeps
+  nothing: presented again, it is shown.
 - **Esc is the view's: back one level.** At its top level a view leaves (`quit`), and the
   client shows the landing page. _Enforced:_ a view that does nothing with Esc twice in a row
   is left by the client.

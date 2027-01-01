@@ -415,7 +415,7 @@ fn keyless(account: AccountNumber, endpoint: &str) -> ProducersUi {
         endpoint: BoundedString(endpoint.into()),
         // (no key: its claim names no code)
         keyVerifier: [0; 32],
-        keyId: sha256(&psio::to_pssz(&Claim::default())),
+        keyId: sha256(&psio::to_pssz(&Claim::default())).into(),
         proven: false,
         finality: false,
     }
@@ -1518,7 +1518,7 @@ fn register_key(
     key: &SigningKey,
 ) -> Result<(), psibase::Error> {
     let claim = claim_of(chain, key);
-    let proof = sign(key, &candidate_key_digest(account, &claim));
+    let proof = sign(key, &candidate_key_digest(account, &claim)[..]);
     send(
         chain,
         registering(account, &address(account), &claim, &proof),
@@ -1550,8 +1550,8 @@ fn taken(chain: &Chain, block: u32, account: AccountNumber, key: &SigningKey) ->
         ProducersUi::KeyTaken {
             account,
             // (the code of the key, as its claim names it)
-            keyVerifier: claim.verifier,
-            keyId: sha256(&psio::to_pssz(&claim)),
+            keyVerifier: claim.verifier.into(),
+            keyId: sha256(&psio::to_pssz(&claim)).into(),
             block,
         },
     )
@@ -2113,25 +2113,24 @@ fn a_limit_is_decided_within_its_floor_and_ceiling(
 
 const ACCOUNTS: AccountNumber = account!("accounts");
 
-/// The accounts service's table 2: an account that is frozen, with the
-/// auth service it had.
-#[derive(Debug, Clone, PartialEq, psio::PsszPack, psio::PsszUnpack)]
-struct Frozen {
-    account: AccountNumber,
-    authService: AccountNumber,
+/// Whether the accounts service holds `account`: the bit of its row
+/// (the accounts service's table 1), read as it is stored.
+fn held(chain: &Chain, account: AccountNumber) -> bool {
+    let row = chain
+        .kv_get::<accounts::Account, _>(DbId::Service, &(ACCOUNTS, 1u16, 0u8, account))
+        .unwrap()
+        .unwrap_or_else(|| panic!("{account} is not an account"));
+    row.state & accounts::HELD != 0
 }
 
-/// The auth service `account` had when it was frozen, if it is frozen.
-fn frozen(chain: &Chain, account: AccountNumber) -> Option<AccountNumber> {
-    chain
-        .kv_get::<Frozen, _>(DbId::Service, &(ACCOUNTS, 2u16, 0u8, account))
-        .unwrap()
-        .map(|row| row.authService)
+/// What a transaction sent as a held account is refused with.
+fn held_words(account: AccountNumber) -> String {
+    format!("{account} is held: nothing can be done as it until the hold is released")
 }
 
 /// Table 8: an account a decision of the producers froze. The account,
-/// and nothing else: the auth service that was taken from it is kept
-/// once, by the accounts service, which puts it back (`frozen`).
+/// and nothing else: the hold itself is the accounts service's, in the
+/// account's row (`held`).
 #[derive(Debug, Clone, PartialEq, psio::PsszPack, psio::PsszUnpack)]
 struct Taken {
     account: AccountNumber,
@@ -2159,11 +2158,12 @@ fn recorded_frozen(chain: &Chain, account: AccountNumber) -> bool {
 /// carries `Freeze(account)` has the accounts service freeze it, asked
 /// as that service by the route S18 holds: the account's transactions
 /// are refused from then on, and were taken until that vote. `Unfreeze`
-/// gives it back the auth service it had.
+/// has it release the account. The account's auth service is what it
+/// was throughout.
 ///
 /// `Unfreeze` PUTS BACK WHAT A DECISION TOOK, and nothing else: this
 /// service keeps its own record of the account (the account alone: the
-/// auth service taken from it is the accounts service's to keep),
+/// hold is the accounts service's to keep),
 /// written by the `Freeze` that is made and gone with the `Unfreeze`
 /// that is made. An account nobody can act as for another
 /// reason (it was made so) has no such record: to unfreeze it is
@@ -2193,23 +2193,23 @@ fn an_account_is_frozen_and_unfrozen_by_decision(
     chain.new_account(Y)?;
     let was = auth_service_of(&chain, X);
     assert_ne!(was, AUTH_NONE);
-    assert_eq!(frozen(&chain, X), None);
+    assert!(!held(&chain, X));
     assert!(!recorded_frozen(&chain, X));
 
     // Nothing until the vote that carries it: X's transactions are taken.
     let id = propose(&chain, A, Change::Freeze(X)).get()?;
     register(&chain, X, "x.example").get()?;
-    assert_eq!(frozen(&chain, X), None);
+    assert!(!held(&chain, X));
     assert!(!recorded_frozen(&chain, X));
     vote(&chain, B, id, YES).get()?;
     assert_eq!(ended(&chain, id), Some((APPLIED, 2, 0)));
-    assert_eq!(frozen(&chain, X), Some(was));
+    assert!(held(&chain, X));
     assert!(recorded_frozen(&chain, X));
-    assert_eq!(auth_service_of(&chain, X), AUTH_NONE);
-    unregister(&chain, X).match_error(NOT_THE_SENDERS)?;
+    assert_eq!(auth_service_of(&chain, X), was);
+    unregister(&chain, X).match_error(&held_words(X))?;
     assert!(candidate_row(&chain, X).is_some());
     // (and nobody else's are touched)
-    assert_eq!(frozen(&chain, Y), None);
+    assert!(!held(&chain, Y));
     register(&chain, Y, "y.example").get()?;
 
     // What is refused when proposed.
@@ -2255,15 +2255,15 @@ fn an_account_is_frozen_and_unfrozen_by_decision(
     settle(&chain);
     assert_eq!(in_force(&chain), vec![A, B, C, D]);
 
-    // And back: the auth service it had, and its transactions again.
-    // (Four producers under CFT: three carry.)
+    // And back: its transactions again, under the auth service it had
+    // all along. (Four producers under CFT: three carry.)
     let id = propose(&chain, A, Change::Unfreeze(X)).get()?;
     vote(&chain, B, id, YES).get()?;
-    assert_eq!(frozen(&chain, X), Some(was));
+    assert!(held(&chain, X));
     assert!(recorded_frozen(&chain, X));
     vote(&chain, C, id, YES).get()?;
     assert_eq!(ended(&chain, id), Some((APPLIED, 3, 0)));
-    assert_eq!(frozen(&chain, X), None);
+    assert!(!held(&chain, X));
     assert!(!recorded_frozen(&chain, X));
     assert_eq!(auth_service_of(&chain, X), was);
     unregister(&chain, X).get()?;
@@ -2275,8 +2275,8 @@ fn an_account_is_frozen_and_unfrozen_by_decision(
 
 /// S30. NO ACCOUNT NOBODY CAN ACT AS BECOMES A PRODUCER. Its seat would
 /// be a vote nobody can give: the account sends nothing, and when the
-/// producers act jointly its auth service answers no. (It would stop
-/// nothing: auth-none answers no and does not abort. What stops every
+/// producers act jointly the service that decides for it answers no. (It
+/// would stop nothing: the answer is a no and not an abort. What stops every
 /// joint act is an account whose auth service aborts when it is asked,
 /// gofractally/psibase#3450, which this rule does not see.) So a
 /// candidate whose account is frozen, or that nobody can act as for any
@@ -2305,7 +2305,7 @@ fn an_account_nobody_can_act_as_is_not_admitted(
     let admit = propose(&chain, A, Change::Admit(X)).get()?;
     let freeze = propose(&chain, A, Change::Freeze(X)).get()?;
     vote(&chain, B, freeze, YES).get()?;
-    assert_eq!(auth_service_of(&chain, X), AUTH_NONE);
+    assert!(held(&chain, X));
     assert!(decision(&chain, admit).is_some());
     // The yes that would have carried it.
     vote(&chain, B, admit, YES).get()?;
@@ -2328,7 +2328,7 @@ fn an_account_nobody_can_act_as_is_not_admitted(
     let unfreeze = propose(&chain, A, Change::Unfreeze(X)).get()?;
     vote(&chain, B, unfreeze, YES).get()?;
     vote(&chain, C, unfreeze, YES).get()?;
-    assert_ne!(auth_service_of(&chain, X), AUTH_NONE);
+    assert!(!held(&chain, X));
     let admit = propose(&chain, A, Change::Admit(X)).get()?;
     vote(&chain, B, admit, YES).get()?;
     vote(&chain, C, admit, YES).get()?;
@@ -2592,7 +2592,7 @@ fn with_a_producer_whose_auth_fails(
     assert_eq!(limits(chain).maxBlockSize, 1 << 20);
     assert_eq!(code_of(chain, wren), Some(deployed(&code)));
     assert_eq!(pages_of(chain, wren), Some(out.of(wren)));
-    assert!(frozen(chain, X).is_some());
+    assert!(held(chain, X));
     assert_eq!(in_force(chain), vec![A, B, C]);
 
     // (2) The two remove it: carried, and the set to come is the two.
@@ -4374,28 +4374,26 @@ fn the_account_to_freeze_is_not_told_before_the_vote_carries(
             ]
         );
     }
-    assert_ne!(auth_service_of(&chain, X), AUTH_NONE);
+    assert!(!held(&chain, X));
     Ok(())
 }
 
-/// S40. A FREEZE THAT FREEZES NOTHING IS NOT RECORDED AS MADE (the
-/// second reading, B1). The accounts service freezes an account once:
-/// asked to freeze one it has a record of, it changes nothing. So the
-/// service holds what it asked for to what is true afterwards: a
-/// `Freeze` whose account somebody can still act as is refused, with
-/// the vote that would have carried it, and no result says it was made.
+/// S40. NOTHING IS DONE AS A HELD ACCOUNT, BY ITS BASE ACCOUNT EITHER. X
+/// has a numbered sub-account, and runs any action as it unasked
+/// (Transact's `runAs`): it sets the sub-account's auth service. A
+/// decision freezes the sub-account. While it is held X is refused as
+/// anybody is, and the sub-account's auth service stays what it was;
+/// what is sent as the sub-account is refused, and a second `Freeze` of
+/// it is refused as frozen already. An `Unfreeze` releases it: X runs
+/// as it again, and it sends.
 ///
-/// How the two records and the account come apart here: X has a
-/// sub-account, which a decision freezes; X, which runs any action as
-/// its sub-account unasked, gives it an auth service again. A second
-/// `Freeze` of the sub-account is then asked of an accounts service
-/// that already has its record.
-///
-/// Fault it catches: the freeze not looked at after it was asked for
-/// (the second decision ends as made, the producers read that the
-/// account is frozen, and it acts as before).
+/// Fault it catches: the base of a sub-account taken unasked whatever
+/// the hold (X sets the held sub-account's auth service and acts as it
+/// at will: a hold the base account walks around).
 #[psibase::test_case(packages("Producers"))]
-fn a_freeze_that_freezes_nothing_is_not_made(chain: psibase::Chain) -> Result<(), psibase::Error> {
+fn nothing_is_done_as_a_held_sub_account_by_its_base_either(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
     settle(&chain);
     chain.new_account(X)?;
     let sub = account!("xavier+1");
@@ -4404,23 +4402,37 @@ fn a_freeze_that_freezes_nothing_is_not_made(chain: psibase::Chain) -> Result<()
         .newAccount(sub, was, NewAccountMode::RequireNew)
         .get()?;
     chain.start_block();
+    let sent_as_sub = || accounts::Wrapper::push_from(&chain, sub).setAuthServ(was);
+    let by_its_base = |auth_service: AccountNumber| {
+        transact::Wrapper::push_from(&chain, X).runAs(
+            accounts::Wrapper::pack_from(sub).setAuthServ(auth_service),
+            vec![],
+        )
+    };
+
+    // X sets its sub-account's auth service: to another, and back.
+    for auth_service in [AUTH_NONE, was] {
+        by_its_base(auth_service).get()?;
+        chain.start_block();
+        assert_eq!(auth_service_of(&chain, sub), auth_service);
+    }
 
     decide(&chain, Change::Freeze(sub))?;
-    assert_eq!(auth_service_of(&chain, sub), AUTH_NONE);
-    assert_eq!(frozen(&chain, sub), Some(was));
+    assert!(held(&chain, sub));
+    by_its_base(AUTH_NONE).match_error(NOT_AUTHORIZED)?;
+    assert_eq!(auth_service_of(&chain, sub), was);
+    assert!(held(&chain, sub));
+    sent_as_sub().match_error(&held_words(sub))?;
+    propose(&chain, A, Change::Freeze(sub)).match_error("xavier+1 is frozen already")?;
 
-    // X gives its sub-account an auth service again.
-    transact::Wrapper::push_from(&chain, X)
-        .runAs(accounts::Wrapper::pack_from(sub).setAuthServ(was), vec![])
-        .get()?;
+    decide(&chain, Change::Unfreeze(sub))?;
+    assert!(!held(&chain, sub));
+    by_its_base(AUTH_NONE).get()?;
     chain.start_block();
-    assert_eq!(auth_service_of(&chain, sub), was);
-    assert_eq!(frozen(&chain, sub), Some(was));
-
-    // The second freeze: asked for, it changes nothing, and is refused.
-    let second = Change::Freeze(sub);
-    propose(&chain, A, second).match_error("xavier+1 was not frozen: somebody still acts as it")?;
-    assert_eq!(auth_service_of(&chain, sub), was);
+    assert_eq!(auth_service_of(&chain, sub), AUTH_NONE);
+    by_its_base(was).get()?;
+    chain.start_block();
+    sent_as_sub().get()?;
     Ok(())
 }
 
@@ -4482,6 +4494,47 @@ fn the_joint_account_takes_three_of_four_under_bft(
     the_joint_account_takes(&chain, &[B, C, D], true, 2)
 }
 
+/// S48. A HELD PRODUCER IS NOT COUNTED IN THE JOINT ACCOUNT. The joint
+/// account asks, of each producer, the service that decides for its
+/// account: while the accounts service holds the account that is the
+/// accounts service, which answers no. Three producers under CFT: with C
+/// held, a transaction of the joint account under the keys of B and C is
+/// refused and under those of A and B it is taken; released, the keys of
+/// B and C carry again. (No decision freezes a producer, S26: the hold
+/// here is the accounts service's own action, sent as its account under
+/// two producers' keys.)
+///
+/// Fault it catches: the producer's auth service asked whatever the
+/// hold (a held account's key still acts in the joint account).
+#[psibase::test_case(packages("Producers"))]
+fn a_held_producer_is_not_counted_in_the_joint_account(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    network(&chain, &[B, C], false)?;
+    let (of_a, of_b, of_c) = (key(81), key(82), key(83));
+    for (producer, key) in [(A, &of_a), (B, &of_b), (C, &of_c)] {
+        keyed(&chain, producer, key);
+    }
+    let as_accounts = |action: Action| push_signed(&chain, vec![action], &[&of_a, &of_b]);
+
+    push_signed(&chain, vec![as_the_joint_account(600)], &[&of_b, &of_c]).ok()?;
+    assert_eq!(snapshot_interval(&chain), Some(600));
+
+    as_accounts(accounts::Wrapper::pack_from(ACCOUNTS).freeze(vec![C], None)).ok()?;
+    assert!(held(&chain, C));
+    push_signed(&chain, vec![as_the_joint_account(700)], &[&of_b, &of_c])
+        .match_error(NOT_THE_SENDERS)?;
+    assert_eq!(snapshot_interval(&chain), Some(600));
+    push_signed(&chain, vec![as_the_joint_account(700)], &[&of_a, &of_b]).ok()?;
+    assert_eq!(snapshot_interval(&chain), Some(700));
+
+    as_accounts(accounts::Wrapper::pack_from(ACCOUNTS).unfreeze(vec![C], None)).ok()?;
+    assert!(!held(&chain, C));
+    push_signed(&chain, vec![as_the_joint_account(800)], &[&of_b, &of_c]).ok()?;
+    assert_eq!(snapshot_interval(&chain), Some(800));
+    Ok(())
+}
+
 /// S44. A SEAT'S KEY IS THE ONE ITS ACCOUNT HAS REGISTERED WITH A PROOF.
 /// B takes the key it registered; in the same block it registers
 /// another, and A takes a key of its own. The set A's key is put into
@@ -4505,7 +4558,7 @@ fn a_seats_key_is_the_one_its_account_registered(
 
     in_block(taking(B)).get()?;
     let claim = claim_of(&chain, &second);
-    let proof = sign(&second, &candidate_key_digest(B, &claim));
+    let proof = sign(&second, &candidate_key_digest(B, &claim)[..]);
     in_block(registering(B, &address(B), &claim, &proof)).get()?;
     in_block(taking(A)).match_error("The key of bob is not one it registered with a proof")?;
     let next = status(&chain).consensus.next.expect("the set with B's key");
@@ -4606,7 +4659,7 @@ fn a_seats_key_is_of_a_checker_the_chain_has(chain: psibase::Chain) -> Result<()
         "the checker is other code than the key type's own"
     );
     let claim = psibase::key_claim(&hash, &public(&signer));
-    let proof = sign(&signer, &candidate_key_digest(X, &claim));
+    let proof = sign(&signer, &candidate_key_digest(X, &claim)[..]);
     in_block(vec![registering(X, &address(X), &claim, &proof)]).match_error(NOT_LISTED)?;
     assert!(candidate_row(&chain, X).is_none(), "nothing is registered");
     chain.start_block();
@@ -4642,7 +4695,7 @@ fn a_seats_key_is_of_a_checker_the_chain_has(chain: psibase::Chain) -> Result<()
     // (A key under that code is not registered any more, either.)
     chain.new_account(Y)?;
     let again = psibase::key_claim(&hash, &public(&key(76)));
-    let proof = sign(&key(76), &candidate_key_digest(Y, &again));
+    let proof = sign(&key(76), &candidate_key_digest(Y, &again)[..]);
     send(&chain, registering(Y, &address(Y), &again, &proof)).match_error(NOT_LISTED)?;
     Ok(())
 }

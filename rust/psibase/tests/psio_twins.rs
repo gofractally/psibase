@@ -1066,7 +1066,8 @@ fn rust_callers_pack_what_cpp_packs() {
         0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e,
         0x0f, 0xf0, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9, 0xfa, 0xfb, 0xfc, 0xfd,
         0xfe, 0xff,
-    ];
+    ]
+    .into();
     let bytes = vec![0x00u8, 0x01, 0x7f, 0x80, 0xff];
     let alice = account!("alice");
     let producer = Producer {
@@ -1078,7 +1079,7 @@ fn rust_callers_pack_what_cpp_packs() {
         finality: None,
     };
 
-    let start_boot = transact::Wrapper::pack().startBoot(vec![digest, [0; 32]]);
+    let start_boot = transact::Wrapper::pack().startBoot(vec![digest, [0; 32].into()]);
     assert_eq!(
         hex(&start_boot.rawData),
         hex(&call("transact", "startBoot"))
@@ -1208,18 +1209,18 @@ fn rust_callers_pack_what_cpp_packs() {
             "{name}: bytes"
         );
         assert_eq!(
-            hex(&sha256(signed.transaction.bytes())),
+            hex(&sha256(signed.transaction.bytes())[..]),
             hex(&vector.id),
             "{name}: id"
         );
         // The node's id function (block_id.rs) is the same hash.
         assert_eq!(
-            hex(&transaction_id(&signed)),
+            hex(&transaction_id(&signed)[..]),
             hex(&vector.id),
             "{name}: transaction_id"
         );
         assert_eq!(
-            hex(&sha256(&psio::to_pssz(&trx))),
+            hex(&sha256(&psio::to_pssz(&trx))[..]),
             hex(&vector.id),
             "{name}: id"
         );
@@ -1242,10 +1243,11 @@ fn rust_callers_pack_what_cpp_packs() {
 
 #[test]
 // Waits for the C++ declaration of setcode to have authEntry and setEntry
-// (gofractally/psibase#3374) and holdCode and releaseCode (gofractally/psibase#3275).
+// (gofractally/psibase#3374), holdCode and releaseCode (gofractally/psibase#3275)
+// and setCodeByHash (gofractally/psibase#3612).
 // Remove this mark when the test passes: a pass is red.
 #[should_panic(
-    expected = r#"setcode: functions (only in Rust: ["authEntry", "holdCode", "releaseCode", "setEntry"]; only in C++: [])"#
+    expected = r#"setcode: functions (only in Rust: ["authEntry", "holdCode", "releaseCode", "setCodeByHash", "setEntry"]; only in C++: [])"#
 )]
 fn rust_and_cpp_declare_the_same_services() {
     use psibase::services::{auth_delegate, setcode};
@@ -1322,13 +1324,43 @@ fn view_names<W: psibase::ToServiceSchema>() -> std::collections::BTreeMap<Strin
 /// mirrors. The differences that remain are listed here, each with its
 /// reason; anything else fails.
 #[test]
-// Waits for the C++ declaration of setcode to have authEntry and setEntry
-// (gofractally/psibase#3374) and holdCode and releaseCode (gofractally/psibase#3275),
+// Waits for the C++ declaration of accounts to have decider, the five
+// actions of the auth interface, the four of an account's owner, the six
+// of a change of owner (acceptOwner, cancelRequest, changeOwner,
+// recoveryOf, requestsOf, settle), ownerFreeze, and codeChanged, getSub,
+// setActAs and setSubName (gofractally/psibase#3612), and for the C++
+// declaration of transact to have asOwner and callFrame (the
+// Rust services have them first: the TODO(cpp-catch-up) blocks at the top
+// of Accounts.cpp and Transact.cpp), for the C++
+// declaration of setcode to have authEntry and setEntry
+// (gofractally/psibase#3374), holdCode and releaseCode
+// (gofractally/psibase#3275) and setCodeByHash (gofractally/psibase#3612),
 // and for the C++ declaration of producers to have nameRelease, propose,
 // setCard, takeKey, vote and withdraw (gofractally/psibase#2484: the Rust
 // service has them first).
 // Remove this mark when the test passes: a pass is red.
-#[should_panic(expected = "differences: 10\n\
+#[should_panic(expected = "differences: 34\n\
+    accounts::acceptOwner: in the view, not in C++\n\
+    accounts::canAuthUserSys: in the view, not in C++\n\
+    accounts::cancelRequest: in the view, not in C++\n\
+    accounts::changeOwner: in the view, not in C++\n\
+    accounts::checkAuthSys: in the view, not in C++\n\
+    accounts::claimOwner: in the view, not in C++\n\
+    accounts::codeChanged: in the view, not in C++\n\
+    accounts::decider: in the view, not in C++\n\
+    accounts::getDlgsSys: in the view, not in C++\n\
+    accounts::getSub: in the view, not in C++\n\
+    accounts::isAuthSys: in the view, not in C++\n\
+    accounts::isRejectSys: in the view, not in C++\n\
+    accounts::newOwned: in the view, not in C++\n\
+    accounts::ownerAuth: in the view, not in C++\n\
+    accounts::ownerFreeze: in the view, not in C++\n\
+    accounts::ownerOf: in the view, not in C++\n\
+    accounts::recoveryOf: in the view, not in C++\n\
+    accounts::requestsOf: in the view, not in C++\n\
+    accounts::setActAs: in the view, not in C++\n\
+    accounts::setSubName: in the view, not in C++\n\
+    accounts::settle: in the view, not in C++\n\
     producers::nameRelease: in the view, not in C++\n\
     producers::propose: in the view, not in C++\n\
     producers::setCard: in the view, not in C++\n\
@@ -1338,7 +1370,10 @@ fn view_names<W: psibase::ToServiceSchema>() -> std::collections::BTreeMap<Strin
     setcode::authEntry: in the view, not in C++\n\
     setcode::holdCode: in the view, not in C++\n\
     setcode::releaseCode: in the view, not in C++\n\
-    setcode::setEntry: in the view, not in C++")]
+    setcode::setCodeByHash: in the view, not in C++\n\
+    setcode::setEntry: in the view, not in C++\n\
+    transact::asOwner: in the view, not in C++\n\
+    transact::callFrame: in the view, not in C++")]
 fn rust_views_name_parameters_as_the_implementation_does() {
     use psibase::services::*;
     let path = concat!(
@@ -1365,7 +1400,7 @@ fn rust_views_name_parameters_as_the_implementation_does() {
         "verify-bls" => verify_bls, "verify-br1" => verify_br1, "verify-k1" => verify_k1, "verify-r1" => verify_r1, "x-admin" => x_admin, "x-db" => x_db, "x-http" => x_http,
         "x-keys" => x_keys, "x-packages" => x_packages, "x-sites" => x_sites,
         "credential" => credentials, "nft" => nft, "staged-tx" => staged_tx,
-        "tokens" => tokens, "vserver" => virtual_server,
+        "tokens" => tokens,
     }
 
     let mut problems = Vec::new();

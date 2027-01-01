@@ -114,17 +114,16 @@ interface api {
     propose: func(actions: list<action>, auto-exec: bool) -> result<_, error>;
 }
 
-/// Interface that makes authorized queries to this app's http server.
-interface authorized {
+/// For the supervisor alone: any other caller is refused.
+interface supervisor {
     use host:types/types.{error};
 
-    /// Executes a GraphQL query against this app's http server.
-    ///
-    /// Arguments
-    /// * `query` - GraphQL query to execute
-    ///
-    /// Returns the result of the query as a string.
-    graphql: func(query: string) -> result<string, error>;
+    /// Adds one action of a client plugin to the open transaction by the two
+    /// numbers the chain reads: the service's account number and the
+    /// method's number. The host holds both as numbers from the plugin on;
+    /// nothing here turns a name. The action's sender is found as for
+    /// `add-action-to-transaction`.
+    add-action: func(service: u64, method: u64, packed-args: list<u8>) -> result<_, error>;
 }
 
 interface network {

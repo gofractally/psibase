@@ -70,6 +70,9 @@ dock's account itself, before it serves the page (Supervisor
 `ui/src/supervisor.ts`, `seedFromDock`). That record is the device's: your
 app at its own address is then entered as that account too. In Firefox such
 a page is not served in the dock at all. Move to `clientPlugin()`.
+A transaction such a page sends gives the same signal in Home as any other
+(section 15, "Home shows that a transaction went out"): the legacy frame
+under your page says the word itself.
 
 ## 3. Ask the library who is signed in — there
 
@@ -407,7 +410,8 @@ await settings.load();          // reads the file and reconciles: the file is th
 ```
 
 The document is pjson (`{ v, at, values }`); the file is what the vault made
-of it (AES-256-GCM, bound to the account, the app and the name; pjson too).
+of it (AES-256-GCM, bound to the account, the app and the name; one packed
+record: Vault ui `sealed-data.ts`).
 `seal` and `store` are two small interfaces (`SettingsSeal`: the vault's
 `seal` / `open` of bytes; `SettingsFile`: `read` / `write` of the file).
 Reading asks the person nothing, ever.
@@ -734,6 +738,27 @@ entered as that account, and YOUR APP IS IN FRONT:
 
 **On your own host nobody leads.** The same answer; no word is said to
 anybody. (An app is used in the dock, gofractally/psibase#2892.)
+
+**Home shows that a transaction went out.** That is ANOTHER WORD, and
+"once" above does not hear it. Every frame of the supervisor's that pushes
+a transaction under the dock says to the dock's page at the top, as the
+transaction is handed to the network: `TRANSACTION_SENT`, with
+`background: true` for a background send, and with no app, no account and
+nothing of the transaction (`ui/src/host/sent-word.ts`; it is said at the
+one seam every push passes, `SIGNED-LOG.md`, "The seam"). It is said for
+a send your page asked for, for one made as an account the person acts
+as, and for a background send alike. Home pulses its account button for a
+second and draws nothing else for it. YOUR PAGE IS TOLD NOTHING and does
+nothing for it. What it is and is not:
+
+- The pulse says that a frame under the dock handed a transaction to the
+  network. It is said before the request is made: a request that never
+  reaches the network has pulsed all the same.
+- It is a notice, not a record: a page's own code under the dock that
+  makes such a request itself pulses too. The record of what was signed
+  is the transaction log (`SIGNED-LOG.md`).
+- A send in a tab of its own, or by a page at its own address, has no
+  Home on its screen and gives no pulse.
 
 ### Before, after, and what a hostile app, site or link can do with it
 

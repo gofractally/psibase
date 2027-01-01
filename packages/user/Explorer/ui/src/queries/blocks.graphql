@@ -1,0 +1,3 @@
+query($gt: Int, $lt: Int, $first: Int, $last: Int) {
+  blocks(gt: $gt, lt: $lt, first: $first, last: $last) { blocks { id blockNum previous time producer term commitNum eventMerkleRoot size headerSize } hasPreviousPage hasNextPage }
+}

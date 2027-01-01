@@ -689,7 +689,7 @@ TEST_CASE("delta attest: a block's commit and reveal are applied as it starts", 
    f.grow(1);
 
    // A commit alone: the row
-   const Checksum256 set{1, 2, 3};
+   const Checksum256 set{{1, 2, 3}};
    auto              committing = f.next({{commitOf("p", through, set)}});
    f.send(committing);
    REQUIRE(f.headId() == committing.id());
@@ -710,7 +710,7 @@ TEST_CASE("delta attest: a block's commit and reveal are applied as it starts", 
    // the range of blocks within a change that ends before it is dropped
    // (C6)
    const auto        later = through + 1;
-   const Checksum256 laterSet{4, 5, 6};
+   const Checksum256 laterSet{{4, 5, 6}};
    auto revealing = f.next({{commitOf("p", later, laterSet)}}, DeltaSetRef{through, set});
    f.send(revealing);
    REQUIRE(f.headId() == revealing.id());
@@ -760,7 +760,7 @@ TEST_CASE("delta attest: a block that breaks a rule is refused", "[delta-attest]
    f.grow(5);
    const auto        head = f.headId();
    const auto        num  = f.headNum();
-   const Checksum256 set{7, 7, 7};
+   const Checksum256 set{{7, 7, 7}};
    const auto        before = rowsAt(f.at());
    Logged            logged;
    auto              refused = [&](const TestBlock& block, std::string_view why)
@@ -791,7 +791,7 @@ TEST_CASE("delta attest: a block that breaks a rule is refused", "[delta-attest]
    // C5: a reveal that no commit matches
    refused(bad({}, DeltaSetRef{num, set}), "the commits of 0 of the 1 producers match it");
    // C5: the commit is to another set
-   refused(bad({{commitOf("p", num, Checksum256{8})}}, DeltaSetRef{num, set}),
+   refused(bad({{commitOf("p", num, Checksum256{{8}})}}, DeltaSetRef{num, set}),
            "the commits of 0 of the 1 producers match it");
    // (and a block of that form that breaks no rule is run to its end:
    // what refuses it is its id)
@@ -815,7 +815,7 @@ TEST_CASE("delta attest: a commit of a producer without a key has the empty proo
    CHECK(std::string_view{doc["why"].GetString()} == noServiceProof);
    Follower f;
    f.grow(5);
-   const Checksum256 set{7, 7, 7};
+   const Checksum256 set{{7, 7, 7}};
    Logged            logged;
    int               accepted = 0, refused = 0;
    for (const auto& c : doc["cases"].GetArray())
@@ -875,7 +875,7 @@ TEST_CASE("delta attest: a block this node makes takes what it is offered",
    Follower f;
    f.grow(5);
    const auto        num = f.headNum();
-   const Checksum256 set{7, 7, 7};
+   const Checksum256 set{{7, 7, 7}};
    const DeltaSetRef ref{.through = num, .id = set};
    struct Made
    {
@@ -955,7 +955,7 @@ TEST_CASE("delta attest: a block this node makes takes what it is offered",
       auto at = f.at();
       BlockContext bc{*at.second, at.first->revision, at.second->sharedDatabase.createWriter(),
                       true};
-      bc.attestDeltaSets({commitOf("p", num, set)}, {DeltaSetRef{num, Checksum256{8}}, ref});
+      bc.attestDeltaSets({commitOf("p", num, set)}, {DeltaSetRef{num, Checksum256{{8}}}, ref});
       bc.start(std::nullopt, AccountNumber{"p"}, at.first->info.header.term, at.first->blockNum());
       CHECK(!bc.current.deltaCommits.has_value());
       REQUIRE(bc.current.header.deltaSet.has_value());
@@ -978,12 +978,12 @@ TEST_CASE("delta attest: a block this node makes takes what it is offered",
    // (C10), and commit and reveal in one block
    {
       const auto        later = f.headNum();
-      const DeltaSetRef next{.through = later, .id = Checksum256{9}};
+      const DeltaSetRef next{.through = later, .id = Checksum256{{9}}};
       auto              at = f.at();
       BlockContext bc{*at.second, at.first->revision, at.second->sharedDatabase.createWriter(),
                       true};
-      bc.attestDeltaSets({commitOf("p", later - 1, Checksum256{9}), commitOf("p", later, next.id)},
-                         {next});
+      bc.attestDeltaSets(
+          {commitOf("p", later - 1, Checksum256{{9}}), commitOf("p", later, next.id)}, {next});
       bc.start(std::nullopt, AccountNumber{"p"}, at.first->info.header.term, at.first->blockNum());
       REQUIRE(bc.current.deltaCommits.has_value());
       CHECK(*bc.current.deltaCommits == std::vector{commitOf("p", later, next.id)});
@@ -1016,7 +1016,7 @@ TEST_CASE("delta attest: producers commit to the set they have and a block revea
    const auto through = irreversibleOnAll(nodes);
    REQUIRE(through >= 3);
    const auto        from = nodes[0].chain().get_head_state()->blockNum();
-   const Checksum256 set{7, 7, 7};
+   const Checksum256 set{{7, 7, 7}};
    const DeltaSetRef ref{.through = through, .id = set};
    for (auto& n : nodes.nodes)
    {
@@ -1027,7 +1027,7 @@ TEST_CASE("delta attest: producers commit to the set they have and a block revea
       n->node.delta_set_finished(through, set);
       CHECK(n->node.chain().getDeltaSetsKnown() == std::vector{ref});
       CHECK(n->node.delta_attest_state().ownSetsChanged == 0);
-      const DeltaSetRef other{.through = through, .id = Checksum256{8}};
+      const DeltaSetRef other{.through = through, .id = Checksum256{{8}}};
       n->node.delta_set_finished(through, other.id);
       // (it says so, at error level, and goes on)
       CHECK(n->node.delta_attest_state().ownSetsChanged == 1);
@@ -1115,8 +1115,8 @@ TEST_CASE("delta attest: a node told of its own set with another id stays commit
    const auto through = irreversibleOnAll(nodes);
    REQUIRE(through >= 3);
    auto&             node = nodes[0];
-   const Checksum256 first{7, 7, 7};
-   const Checksum256 second{8, 8, 8};
+   const Checksum256 first{{7, 7, 7}};
+   const Checksum256 second{{8, 8, 8}};
    node.delta_set_finished(through, first);
    node.delta_set_finished(through, first);
    // (the same id again is nothing)
@@ -1159,7 +1159,7 @@ TEST_CASE("delta attest: a leader that does not have the set is told its id",
    REQUIRE(through >= 3);
    const auto        from   = nodes[0].chain().get_head_state()->blockNum();
    const auto        leader = nodes[0].chain().get_head_state()->info.header.producer;
-   const Checksum256 set{7, 7, 7};
+   const Checksum256 set{{7, 7, 7}};
    const DeltaSetRef ref{.through = through, .id = set};
    // (two thirds of four is three: not revealable before the commits are
    // in the chain, and not with another id)
@@ -1246,7 +1246,7 @@ TEST_CASE("delta attest: a producer signs its commit and a commit that does not 
    REQUIRE(nodes[1].chain().get_head_state()->blockId() ==
            nodes[0].chain().get_head_state()->blockId());
    Logged            logged;
-   const Checksum256 set{7, 7, 7};
+   const Checksum256 set{{7, 7, 7}};
 
    // By message, from a node that is no producer: prod's commit to an
    // earlier block with a signature that is not one, with none, and a
@@ -1352,7 +1352,7 @@ TEST_CASE("delta attest: a made-up commit that comes first does not shut out the
    const auto through = irreversibleOnAll(nodes);
    REQUIRE(through >= 2);
    const auto        producer = nodes[0].producer_name();
-   const Checksum256 set{7, 7, 7};
+   const Checksum256 set{{7, 7, 7}};
    const DeltaSetRef ref{.through = through, .id = set};
    Checksum256       madeUp;
    madeUp.fill(7);
@@ -1386,7 +1386,7 @@ TEST_CASE("delta attest: made-up commits of every producer do not stop four prod
    runFor(ctx, 15s);
    const auto through = irreversibleOnAll(nodes);
    REQUIRE(through >= 3);
-   const Checksum256 set{7, 7, 7};
+   const Checksum256 set{{7, 7, 7}};
    const DeltaSetRef ref{.through = through, .id = set};
    Checksum256       madeUp;
    madeUp.fill(9);
@@ -1465,7 +1465,7 @@ TEST_CASE("delta attest: the proof a node gives a joiner", "[delta-attest][node]
    }
    const auto through = irreversibleOnAll(nodes);
    REQUIRE(through > changed.end);
-   const Checksum256 set{7, 7, 7};
+   const Checksum256 set{{7, 7, 7}};
    const DeltaSetRef ref{.through = through, .id = set};
    for (auto& n : nodes.nodes)
       n->node.delta_set_finished(through, set);
@@ -1957,7 +1957,7 @@ TEST_CASE("delta attest: a commit the leader lost is offered again", "[delta-att
    runFor(ctx, 15s);
    const auto through = irreversibleOnAll(nodes);
    REQUIRE(through >= 3);
-   const Checksum256 set{7, 7, 7};
+   const Checksum256 set{{7, 7, 7}};
    const auto        leader = nodes[0].chain().get_head_state()->info.header.producer;
    bft_node*         leading = nullptr;
    for (auto& n : nodes.nodes)
@@ -2024,7 +2024,7 @@ TEST_CASE("delta attest: a commit is signed again when the key of its producer c
    // (no leader puts commits in its blocks until the change has ended)
    f.leaveOut(true);
    const auto through = irreversibleOnAll(nodes);
-   const Checksum256 set{7, 7, 7};
+   const Checksum256 set{{7, 7, 7}};
    const DeltaSetRef ref{.through = through, .id = set};
    for (std::size_t i = 0; i < 3; ++i)
       REQUIRE(f.keyOf(i) == 'o');
@@ -2113,7 +2113,7 @@ TEST_CASE(
    const AccountNumber b{"b"};
    // b's commit to the set `id`, signed by b's node with one of its keys
    const auto make = [&](const std::shared_ptr<OpenSSLProver>& key, std::uint8_t id)
-   { return nodes[1].chain().makeDeltaCommit(b, claimOf(key->key()), through, Checksum256{id}); };
+   { return nodes[1].chain().makeDeltaCommit(b, claimOf(key->key()), through, Checksum256{{id}}); };
    const auto heldOfB = [&]
    {
       std::vector<DeltaCommit> result;
@@ -2238,7 +2238,7 @@ TEST_CASE("delta attest: the block whose header ends a change is within it and t
    for (int i = 0; i < 300 && irreversibleOnAll(nodes) <= ended + 1; ++i)
       runFor(ctx, 100ms);
    REQUIRE(irreversibleOnAll(nodes) > ended + 1);
-   const Checksum256 atEnd{7, 7, 7}, afterEnd{8, 8, 8};
+   const Checksum256 atEnd{{7, 7, 7}}, afterEnd{{8, 8, 8}};
    for (auto& n : nodes.nodes)
       n->node.delta_set_finished(ended, atEnd);
    runFor(ctx, 8s);
@@ -2309,7 +2309,7 @@ TEST_CASE("delta attest: the checkpoints around a change of every producer's key
    const BlockNum    S          = f.changeKeys();
    const BlockNum    checkpoint = S + row.checkpoint;
    const BlockNum    tellAt     = S + row.told;
-   const Checksum256 set{7, 7, 7};
+   const Checksum256 set{{7, 7, 7}};
    const DeltaSetRef ref{.through = checkpoint, .id = set};
 
    // What node a's chain says as it grows
@@ -2526,7 +2526,7 @@ TEST_CASE("delta attest: what a node that makes no block holds is bounded",
    runFor(ctx, 15s);
    const auto through = irreversibleOnAll(nodes);
    REQUIRE(through >= 3);
-   const Checksum256 set{7, 7, 7};
+   const Checksum256 set{{7, 7, 7}};
    const auto        leader   = nodes[0].chain().get_head_state()->info.header.producer;
    bft_node*         follower = nullptr;
    for (auto& n : nodes.nodes)
@@ -2589,7 +2589,7 @@ TEST_CASE("delta attest: what a node that makes no block holds is bounded",
    const auto from = follower->chain().get_head_state()->blockNum();
    for (BlockNum n = 1; n <= 40; ++n)
       follower->chain().knowDeltaSet(
-          DeltaSetRef{.through = from + n, .id = Checksum256{static_cast<unsigned char>(n)}});
+          DeltaSetRef{.through = from + n, .id = Checksum256{{static_cast<unsigned char>(n)}}});
    const auto& known = follower->chain().getDeltaSetsKnown();
    REQUIRE(known.size() == 16);
    CHECK(std::ranges::min_element(known, {}, &DeltaSetRef::through)->through == from + 25);
@@ -2610,7 +2610,7 @@ TEST_CASE("delta attest: a made-up id is not kept and does not shut out the righ
    runFor(ctx, 15s);
    const auto through = irreversibleOnAll(nodes);
    REQUIRE(through >= 3);
-   const Checksum256 set{7, 7, 7};
+   const Checksum256 set{{7, 7, 7}};
    const DeltaSetRef ref{.through = through, .id = set};
    const auto        leader  = nodes[0].chain().get_head_state()->info.header.producer;
    bft_node*         leading = nullptr;
@@ -2712,7 +2712,7 @@ TEST_CASE("delta attest: a reveal inside a change of the producers has no proof"
    // A set that is revealed with no change under way: the node has its
    // proof, and gives it.
    const auto        through1 = irreversibleOnAll(nodes);
-   const DeltaSetRef ref1{.through = through1, .id = Checksum256{1, 1, 1}};
+   const DeltaSetRef ref1{.through = through1, .id = Checksum256{{1, 1, 1}}};
    for (auto& n : nodes.nodes)
       n->node.delta_set_finished(ref1.through, ref1.id);
    REQUIRE(waitAttested(ctx, nodes, through1, 30s));
@@ -2734,7 +2734,7 @@ TEST_CASE("delta attest: a reveal inside a change of the producers has no proof"
       n->node.chain().deltaAttestLeftOut = true;
    const auto through2 = irreversibleOnAll(nodes);
    REQUIRE(through2 > through1);
-   const DeltaSetRef ref2{.through = through2, .id = Checksum256{2, 2, 2}};
+   const DeltaSetRef ref2{.through = through2, .id = Checksum256{{2, 2, 2}}};
    for (auto& n : nodes.nodes)
       n->node.delta_set_finished(ref2.through, ref2.id);
    runFor(ctx, 2s);
@@ -2822,7 +2822,7 @@ TEST_CASE("delta attest: a reveal inside a change of the producers has no proof"
    // that one, with the headers of the change, and accepts it.
    const auto through3 = irreversibleOnAll(nodes);
    REQUIRE(through3 > reveal2);
-   const DeltaSetRef ref3{.through = through3, .id = Checksum256{3, 3, 3}};
+   const DeltaSetRef ref3{.through = through3, .id = Checksum256{{3, 3, 3}}};
    for (auto& n : nodes.nodes)
       n->node.delta_set_finished(ref3.through, ref3.id);
    REQUIRE(waitAttested(ctx, nodes, through3, 30s));

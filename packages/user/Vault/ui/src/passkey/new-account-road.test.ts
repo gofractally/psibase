@@ -19,7 +19,7 @@
 import { bytesToHex, randomBytes } from "@noble/hashes/utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { type Jar, fakeIndexedDBOver, fakeJar } from "../browser.testkit";
+import { type Jar, RAISED_FIRST, fakeIndexedDBOver, fakeJar } from "../browser.testkit";
 import type { VaultRecord } from "../store";
 import { HOST_CHECKERS, packCheckers } from "./new-form.testkit";
 import { exportedSecretKey } from "./secret-key";
@@ -91,6 +91,15 @@ let prompts: number;
 let whileAsked: (() => void) | undefined;
 /** How many pages this tab has opened. */
 let loads: number;
+
+// ALICE'S RECORD CANNOT BE READ JUST NOW (the node fails): the pages' one reader of it ends so. (It is stood in for:
+// ../cli-login/chain-record.ts `readRecord`; what the node's answers come to there is held in its own test.)
+vi.mock("../cli-login/chain-record", async (original) => ({
+    ...(await original<typeof import("../cli-login/chain-record")>()),
+    readRecord: async () => {
+        throw new Error("the account could not be read");
+    },
+}));
 
 const played = (): Played => {
     const el: Played = {
@@ -177,13 +186,12 @@ beforeEach(() => {
             querySelectorAll: () => [],
         }),
     );
-    // THE NODE, as this page's own host: the chain's id, the list of the code that checks a key, what is left in
-    // transit (kept until it is taken, once), and alice's record, which it cannot give just now.
+    // THE NODE, as this page's own host: the chain's id, the list of the code that checks a key, and what is left in
+    // transit (kept until it is taken, once). (Alice's record, which cannot be read just now: `readRecord`, above.)
     vi.stubGlobal("fetch", async (path: string, init?: { method?: string; body?: unknown }) => {
         const method = init?.method ?? "GET";
         if (path === "/common/chainid") return new Response(JSON.stringify(bytesToHex(CHAIN)));
         if (path === "/common/checkers") return new Response(packCheckers(HOST_CHECKERS) as BodyInit, { headers: { "Content-Type": "application/octet-stream" } });
-        if (path === "/proxy/auth-sig/graphql") return new Response("", { status: 503 });
         if (path.startsWith("/common/transit/") && method === "PUT") {
             transit.set(path, String(init?.body));
             return new Response(null, { status: 204 });
@@ -321,7 +329,9 @@ describe("a NEW account (`new=1`), and nothing of the name in this browser", () 
     });
 
     it("THE MAKING FAILS (alice is signed out of this browser while the device's sheet is up): no address carries a handle, nothing is held, and the tab goes back once with the failure mark and the making's own words", { timeout: 60_000 }, async () => {
-        whileAsked = () => jar.rewrite(EPOCH, "2");
+        // (What a sign-out leaves where she had no epoch: an odd number, one above the clock's. ../enter/epoch.ts
+        // `raiseEpoch`.)
+        whileAsked = () => jar.rewrite(EPOCH, String(RAISED_FIRST));
         await visit(true);
         // (`prompts`: the device WAS asked. This is the making's end, not the look before it.)
         expect({ left: left(), prompts, holds: holds() }).toEqual({

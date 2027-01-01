@@ -7,7 +7,7 @@
 //! |---|---|
 //! | [`Schedule`] | The rule alone: no file, no thread. Given the sizes and ids of the deltas, which stand in the set at each checkpoint, which merges are decided and where each takes its place |
 //! | [`set_directory`] | The delta set as one IPFS directory block; its sha256 is the set id |
-//! | [`Merger`] | The schedule with the files: runs the merges, a chunk at a time for the long ones, writes each merged delta under its id, the set of each checkpoint, and its own state. One owner, one thread (`state_delta_merger.rs` in a node; `psinode-rs-delta-merge` over a directory of files) |
+//! | [`Merger`] | The schedule with the files: runs the merges, a chunk at a time for the long ones, writes each merged delta under its id, the set of each checkpoint, and its own state. One owner, one thread (`state_delta_merger.rs` in a node; `psinoder-delta-merge` over a directory of files) |
 //!
 //! PROVISIONAL, not approved by the owner: the merge rate R (the third
 //! parameter) defaults to 100,000,000 bytes a block. The three
@@ -332,7 +332,7 @@ impl Schedule {
                 e.first,
                 e.last,
                 kind(e.kind),
-                files_format::hex(&e.made.reference.id),
+                files_format::hex(&e.made.reference.id[..]),
                 e.made.reference.size,
                 e.made.tsize,
                 e.reserved as u8
@@ -421,9 +421,9 @@ impl Schedule {
 /// The content id of a delta's file: of its one chunk, or of its root node.
 pub fn cid_of(reference: &StateDeltaRef) -> files_format::Cid {
     if reference.size as usize <= CHUNK {
-        files_format::Cid::raw(reference.id)
+        files_format::Cid::raw(reference.id.into())
     } else {
-        files_format::Cid::node(reference.id)
+        files_format::Cid::node(reference.id.into())
     }
 }
 
@@ -447,7 +447,7 @@ pub fn set_directory(entries: &[Entry]) -> Vec<u8> {
 
 /// The set id: the sha256 of the directory block.
 pub fn set_id(directory: &[u8]) -> Checksum256 {
-    files_format::sha256(directory)
+    files_format::sha256(directory).into()
 }
 
 /// The set of a checkpoint.
@@ -466,13 +466,13 @@ impl SetAt {
         let mut line = format!(
             "checkpoint {} set {} :",
             self.checkpoint,
-            files_format::hex(&self.id)
+            files_format::hex(&self.id[..])
         );
         for e in &self.entries {
             line += &format!(
                 " {} {} {}",
                 e.name(),
-                files_format::hex(&e.made.reference.id),
+                files_format::hex(&e.made.reference.id[..]),
                 e.made.reference.size
             );
         }
@@ -484,11 +484,11 @@ impl SetAt {
 
 /// What names the delta of `chunks` (the sha256 and length of each 1 MiB
 /// of its bytes), and the bytes of every block of its file.
-pub fn made_of(chunks: &[(Checksum256, u32)]) -> Made {
+pub fn made_of(chunks: &[(files_format::Digest, u32)]) -> Made {
     let (cid, tsize) = files_format::file_link(chunks);
     Made {
         reference: StateDeltaRef {
-            id: cid.digest,
+            id: cid.digest.into(),
             size: chunks.iter().map(|c| c.1 as u64).sum(),
         },
         tsize,
@@ -594,7 +594,7 @@ struct Output {
     partial: PathBuf,
     file: std::fs::File,
     buffer: Vec<u8>,
-    chunks: Vec<(Checksum256, u32)>,
+    chunks: Vec<(files_format::Digest, u32)>,
 }
 
 impl Output {
@@ -618,7 +618,7 @@ impl Output {
             let chunk = &self.buffer[at..(at + CHUNK).min(self.buffer.len())];
             let started = Instant::now();
             self.chunks
-                .push((psibase::sha256(chunk), chunk.len() as u32));
+                .push((psibase::sha256(chunk).into(), chunk.len() as u32));
             let hashed = Instant::now();
             self.file.write_all(chunk)?;
             times.hash += hashed - started;
@@ -647,12 +647,14 @@ impl Output {
 /// case, or with anything about it, names nothing: the text is one this
 /// node did not write.
 pub fn id_of_hex(word: &str) -> Option<Checksum256> {
-    files_format::digest_of_hex(word).filter(|id| files_format::hex(id) == word)
+    files_format::digest_of_hex(word)
+        .filter(|id| files_format::hex(id) == word)
+        .map(Into::into)
 }
 
 /// The file of the merged delta `id` in `directory`.
 pub fn file_of(directory: &Path, id: &Checksum256) -> PathBuf {
-    directory.join(format!("{}.delta", files_format::hex(id)))
+    directory.join(format!("{}.delta", files_format::hex(&id[..])))
 }
 
 /// One merge into a file, a step at a time.
@@ -839,7 +841,7 @@ impl Merger {
         for ((first, last), made) in ready {
             text += &format!(
                 "ready {first} {last} {} {} {}\n",
-                files_format::hex(&made.reference.id),
+                files_format::hex(&made.reference.id[..]),
                 made.reference.size,
                 made.tsize
             );
@@ -1080,7 +1082,7 @@ mod tests {
     fn made(size: u64) -> Made {
         Made {
             reference: StateDeltaRef {
-                id: [size as u8; 32],
+                id: [size as u8; 32].into(),
                 size,
             },
             tsize: size,
@@ -1292,7 +1294,7 @@ mod tests {
         let directory = set_directory(&entries);
         // link: 0x12 len { 0x0a 36 cid, 0x12 17 name, 0x18 tsize }
         let mut expected = vec![0x12, 2 + 36 + 2 + 17 + 2, 0x0a, 36, 0x01, 0x55, 0x12, 0x20];
-        expected.extend_from_slice(&a.reference.id);
+        expected.extend_from_slice(&a.reference.id[..]);
         expected.extend_from_slice(&[0x12, 17]);
         expected.extend_from_slice(b"00000002-00000003");
         expected.extend_from_slice(&[0x18, 14]);
@@ -1310,7 +1312,7 @@ mod tests {
     #[test]
     fn an_id_in_the_other_letter_case_names_nothing() {
         let id: Checksum256 = psibase::sha256(b"a merged delta");
-        let written = files_format::hex(&id);
+        let written = files_format::hex(&id[..]);
         let other = if written.to_uppercase() != written {
             written.to_uppercase()
         } else {
@@ -1319,7 +1321,7 @@ mod tests {
         assert_ne!(other, written);
         assert_eq!(
             files_format::digest_of_hex(&other),
-            Some(id),
+            Some(id).map(Into::into),
             "a reader of hex takes both"
         );
         assert_eq!(id_of_hex(&written), Some(id));

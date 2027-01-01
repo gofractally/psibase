@@ -141,7 +141,7 @@ impl Chain {
     }
 }
 
-const GENESIS: Checksum256 = [0u8; 32];
+const GENESIS: Checksum256 = Checksum256([0u8; 32]);
 
 #[test]
 fn a_new_chain() {
@@ -168,7 +168,7 @@ fn insert_rules() {
     // Already known: its state, not inserted.
     assert_eq!(c.insert(&b2), (Some(id_of(&b2)), false));
     // The parent is missing: dropped.
-    let orphan = block(&[9u8; 32], 5, 1, 0, 1);
+    let orphan = block(&[9u8; 32].into(), 5, 1, 0, 1);
     assert_eq!(c.insert(&orphan), (None, false));
     assert!(c.db.get_state(&id_of(&orphan)).is_none());
     assert!(c.db.get(&id_of(&orphan)).unwrap().is_none());
@@ -391,13 +391,13 @@ fn ancestors() {
     assert!(c
         .db
         .get_common_ancestor(&Xid {
-            id: [7u8; 32],
+            id: [7u8; 32].into(),
             num: 3
         })
         .is_err());
     assert_eq!(c.db.get_prev_id(&a[1]).unwrap(), a[0]);
     assert_eq!(c.db.get_ancestor(a[3], 3).unwrap(), a[0]);
-    assert!(c.db.get_prev_id(&[7u8; 32]).is_err());
+    assert!(c.db.get_prev_id(&[7u8; 32].into()).is_err());
 }
 
 #[test]
@@ -470,7 +470,7 @@ fn a_node_that_trusts_the_producers_takes_blocks_without_proofs_and_asks_what_ne
                 Claim {
                     // Code no chain holds. No check comes to it here: the
                     // block the transaction names is asked first.
-                    verifier: [7; 32],
+                    verifier: [7; 32].into(),
                     rawData: vec![1],
                 };
                 claims
@@ -530,8 +530,8 @@ fn a_node_that_trusts_the_producers_takes_blocks_without_proofs_and_asks_what_ne
     names_no_block_whatever_its_proofs();
     // And a block whose transaction has no claim is taken, with the
     // section and without.
-    assert_eq!(validate(&block_of(signed(0, 0))).unwrap().len(), 0);
-    assert_eq!(validate(&without(signed(0, 0))).unwrap().len(), 0);
+    assert_eq!(validate(&block_of(signed(0, 0))).unwrap().0.len(), 0);
+    assert_eq!(validate(&without(signed(0, 0))).unwrap().0.len(), 0);
     // Sections of different lengths are no block, for either node.
     let mut short = block_of(signed(0, 0));
     short.subjectiveData.clear();
@@ -842,6 +842,6 @@ fn a_header_without_the_deployment_root_is_refused_before_execution() {
             .expect_err("a block without the root was taken");
     assert!(error.to_string().contains(NO_ROOT), "{error}");
     known_without_a_state(&mut c, &next);
-    next.block.header.deploymentRoot = Some([4; 32]);
+    next.block.header.deploymentRoot = Some([4; 32].into());
     assert_eq!(c.insert(&next), (Some(id_of(&next)), true));
 }

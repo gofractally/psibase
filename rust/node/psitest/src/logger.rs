@@ -1,5 +1,5 @@
 //! The tool's log: one console logger on standard error, configured as the
-//! C++ `psitest` configures Boost.Log (`ConsoleLog` in `main.cpp`), over
+//! C++ `psitestc` configures Boost.Log (`ConsoleLog` in `main.cpp`), over
 //! the port of the node's loggers (`psinode-config`).
 //!
 //! `-v` shows records of severity info and above, `-v -v` debug,
@@ -8,12 +8,13 @@
 //!
 //! A record made while a host function works on a chain carries the chain's
 //! name as `Host` and the time of the block being built as `TimeStamp`
-//! (`BOOST_LOG_SCOPED_THREAD_TAG` in the C++): [`ChainScope`].
+//! (`BOOST_LOG_SCOPED_THREAD_TAG` in the C++): the scopes of `psitest-chain`'s
+//! logger.
 
-use psibase::Checksum256;
 use psinode_config::log::config::Config;
 use psinode_config::log::core::Logger;
 use psinode_config::log::{Level, Record, TimeStamp, Value};
+use psitest_chain::logger as chains;
 use std::cell::RefCell;
 
 /// `ConsoleLog::filter`
@@ -28,8 +29,6 @@ pub const FORMAT: &str =
 
 thread_local! {
     static CORE: RefCell<Option<Logger>> = const { RefCell::new(None) };
-    static SCOPE: RefCell<Vec<(TimeStamp, String)>> = const { RefCell::new(Vec::new()) };
-    static TRANSACTION: RefCell<Vec<Checksum256>> = const { RefCell::new(Vec::new()) };
 }
 
 struct Bridge;
@@ -49,12 +48,12 @@ impl log::Log for Bridge {
             return;
         }
         let severity = match entry.level() {
-            log::Level::Error => Level::Error,
-            log::Level::Warn => Level::Warning,
-            log::Level::Info => Level::Info,
-            log::Level::Debug | log::Level::Trace => Level::Debug,
+            log::Level::Error => chains::Level::Error,
+            log::Level::Warn => chains::Level::Warning,
+            log::Level::Info => chains::Level::Info,
+            log::Level::Debug | log::Level::Trace => chains::Level::Debug,
         };
-        emit(Record::new(severity, entry.args().to_string()));
+        chains::emit(chains::Record::new(severity, entry.args().to_string()));
     }
     fn flush(&self) {}
 }
@@ -74,72 +73,45 @@ pub fn configure(filter: &str) -> Result<(), String> {
     core.reload(&config, std::path::Path::new("."))
         .map_err(|e| e.to_string())?;
     CORE.with(|c| *c.borrow_mut() = Some(core));
+    chains::set_sink(Box::new(write));
     if log::set_logger(&BRIDGE).is_ok() {
         log::set_max_level(log::LevelFilter::Debug);
     }
     Ok(())
 }
 
-/// Gives a record to the logger, with the chain's tags if a host function
-/// is working on a chain.
-pub fn emit(mut record: Record) {
-    SCOPE.with(|s| {
-        if let Some((time, host)) = s.borrow().last() {
-            record.set("TimeStamp", Value::Time(*time));
-            record.set("Host", Value::Str(host.clone().into_bytes()));
-        }
-    });
-    TRANSACTION.with(|t| {
-        if let Some(id) = t.borrow().last() {
-            record.set("TransactionId", Value::Hash(*id));
-        }
-    });
+/// Gives a record of the chains to the logger as the record the node's
+/// loggers make: the same attributes, set in the same order.
+fn write(record: &chains::Record) {
+    let severity = match record.severity {
+        chains::Level::Debug => Level::Debug,
+        chains::Level::Info => Level::Info,
+        chains::Level::Notice => Level::Notice,
+        chains::Level::Warning => Level::Warning,
+        chains::Level::Error => Level::Error,
+        chains::Level::Critical => Level::Critical,
+    };
+    let mut out = Record::new(severity, record.message.clone());
+    for (name, value) in &record.attributes {
+        let value = match value {
+            chains::Value::Str(bytes) => Value::Str(bytes.clone()),
+            chains::Value::Time(time) => Value::Time(TimeStamp(time.0)),
+            chains::Value::Hash(hash) => Value::Hash(*hash),
+            chains::Value::Account(account) => Value::Account(*account),
+            chains::Value::Unsigned(number) => Value::Unsigned(*number),
+            chains::Value::Micros(micros) => Value::Micros(*micros),
+            chains::Value::BlockHeader(header) => Value::BlockHeader(header.clone()),
+            chains::Value::Trace(trace) => Value::Trace(trace.clone()),
+        };
+        out.set(name, value);
+    }
     // (A record made on another thread, or after the logger is gone, is
     // dropped.)
     let _ = CORE.try_with(|c| {
         if let Ok(mut core) = c.try_borrow_mut() {
             if let Some(core) = core.as_mut() {
-                core.log(&record);
+                core.log(&out);
             }
         }
     });
-}
-
-/// `BOOST_LOG_SCOPED_THREAD_TAG("TimeStamp", ...)` and `("Host", ...)`.
-pub struct ChainScope;
-
-impl ChainScope {
-    pub fn new(time: TimeStamp, host: &str) -> ChainScope {
-        SCOPE.with(|s| s.borrow_mut().push((time, host.to_string())));
-        ChainScope
-    }
-}
-
-impl Drop for ChainScope {
-    fn drop(&mut self) {
-        SCOPE.with(|s| {
-            s.borrow_mut().pop();
-        });
-    }
-}
-
-/// `BOOST_LOG_SCOPED_THREAD_TAG("TransactionId", id)` of
-/// `BlockContext::exec` and `verifyProof`: every record made while a
-/// transaction, or one of its proofs, is executed carries the
-/// transaction's id.
-pub struct TransactionScope;
-
-impl TransactionScope {
-    pub fn new(id: Checksum256) -> TransactionScope {
-        TRANSACTION.with(|t| t.borrow_mut().push(id));
-        TransactionScope
-    }
-}
-
-impl Drop for TransactionScope {
-    fn drop(&mut self) {
-        TRANSACTION.with(|t| {
-            t.borrow_mut().pop();
-        });
-    }
 }

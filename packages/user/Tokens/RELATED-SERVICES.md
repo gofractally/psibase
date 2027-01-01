@@ -101,6 +101,6 @@ Packages with Rust code that calls the service, uses its types or calls its clie
 | Escrow | Holding a deal's funds |
 | Bridge | Tokens between chains: a wrapped token is named `<network>-<home name>` by the bridge, its issuer |
 | Hosts, Mining | Prices and payments in a token |
-| Config, Explorer | Showing the billing token and balances |
+| Explorer | Showing the billing token and balances |
 
 The apps that worked only with the service that had this name before (TokenSwap, TokenStream, NameMarket, Fractals, Guilds, the older bridges) are in `packages/deprecated`.

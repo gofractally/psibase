@@ -23,7 +23,7 @@
 //! type `externref`, and the engine without a pool stands in for a full
 //! pool and for nothing else.
 
-use psizam::admission::{admit_for_a_claim, admit_with, Scope, VmOptions};
+use psizam::admission::{admit_with, Scope, VmOptions};
 use psizam::engine::testing::Double;
 use psizam::engine::{
     host_imports, CallError, CodeKey, Compiled, EngineOptions, FloatProfile, InstanceLimits,
@@ -127,10 +127,9 @@ fn obtained(engines: &Runtimes<Double>, wasm: &[u8]) -> String {
     }
 }
 
-/// What is seen of a module: admission as a chain stores a service's code,
-/// admission for a claim, the engines of a service's run, the engines of a
-/// claim's run.
-fn seen(wasm: &[u8]) -> [String; 4] {
+/// What is seen of a module: admission, the engines of a service's run,
+/// the engines of a claim's run.
+fn seen(wasm: &[u8]) -> [String; 3] {
     let options = VmOptions::default();
     let imports = host_imports::<Double>().unwrap();
     let said = |result: Result<_, psizam::admission::Refusal>| match result {
@@ -139,7 +138,6 @@ fn seen(wasm: &[u8]) -> [String; 4] {
     };
     [
         said(admit_with(wasm, &options, 0, Scope::Chain).map(|_| ())),
-        said(admit_for_a_claim(wasm, &options, 0, Scope::Chain).map(|_| ())),
         obtained(&Runtimes::new(false, 4, &imports).unwrap(), wasm),
         obtained(
             &Runtimes::metered_every_operator(false, 4, &imports).unwrap(),
@@ -188,14 +186,8 @@ const WITHOUT_A_POOL: &str = "compiled without a pool";
 /// COMPILED: what every other test here differs from.
 #[test]
 fn the_module_of_these_tests_is_admitted_and_compiled() {
-    assert_eq!(
-        seen(&service("1", "")),
-        [ADMITTED, ADMITTED, COMPILED, COMPILED]
-    );
-    assert_eq!(
-        seen(&service("1 1", "")),
-        [ADMITTED, ADMITTED, COMPILED, COMPILED]
-    );
+    assert_eq!(seen(&service("1", "")), [ADMITTED, COMPILED, COMPILED]);
+    assert_eq!(seen(&service("1 1", "")), [ADMITTED, COMPILED, COMPILED]);
 }
 
 /// (a) A CUSTOM SECTION NAMED `webidl-bindings` OR `wasm-interface-types`
@@ -216,7 +208,7 @@ fn a_section_of_interface_types_never_reaches_the_compiler() {
         ] {
             assert_eq!(
                 seen(&wasm),
-                [ADMITTED, ADMITTED, COMPILED, COMPILED],
+                [ADMITTED, COMPILED, COMPILED],
                 "{name}, {place}"
             );
         }
@@ -257,7 +249,7 @@ fn an_authors_stack_costs_never_reach_the_compiler() {
         ] {
             assert_eq!(
                 seen(&wasm),
-                [ADMITTED, ADMITTED, COMPILED, COMPILED],
+                [ADMITTED, COMPILED, COMPILED],
                 "{what}, {place}"
             );
             assert_eq!(frames_under(&wasm, 4096), (170, true), "{what}, {place}");
@@ -296,11 +288,7 @@ fn an_authors_defer_start_changes_nothing() {
             with_section_first(&starts, "psizam.defer-start", b""),
         ),
     ] {
-        assert_eq!(
-            seen(&wasm),
-            [ADMITTED, ADMITTED, COMPILED, COMPILED],
-            "{what}"
-        );
+        assert_eq!(seen(&wasm), [ADMITTED, COMPILED, COMPILED], "{what}");
         let costs = admit_with(&wasm, &VmOptions::default(), 0, Scope::Chain)
             .unwrap()
             .costs;
@@ -360,7 +348,7 @@ fn authors_sections() -> Vec<(&'static str, Vec<u8>)> {
 fn claims_peek(wasm: &[u8]) -> (i32, u64) {
     let options = EngineOptions::unpooled(FloatProfile::Strict, false).metered_every_operator();
     let runtime = Runtime::<()>::new(options, &[]).unwrap();
-    let costs = admit_for_a_claim(wasm, &VmOptions::default(), 0, Scope::Chain)
+    let costs = admit_with(wasm, &VmOptions::default(), 0, Scope::Chain)
         .unwrap()
         .costs;
     let module = runtime
@@ -397,7 +385,7 @@ fn code_with_an_authors_section_runs_as_the_code_without_it() {
         ] {
             assert_eq!(
                 seen(&wasm),
-                [ADMITTED, ADMITTED, COMPILED, COMPILED],
+                [ADMITTED, COMPILED, COMPILED],
                 "{name}, {place}"
             );
             assert_eq!(
@@ -539,6 +527,7 @@ fn no_road_to_the_compiler_goes_round_the_one_place() {
         "psinode-native",
         "psinode-replay",
         "psitest",
+        "psitest-chain",
         "psizam",
     ] {
         assert!(
@@ -654,13 +643,12 @@ fn code_that_declares_memory16_is_admitted_for_a_claim_and_compiled_without_a_po
     for pointer_bits in [16, 32] {
         assert_eq!(
             seen(&memory16(&fixed, pointer_bits)),
-            [ADMITTED, ADMITTED, WITHOUT_A_POOL, WITHOUT_A_POOL],
+            [ADMITTED, WITHOUT_A_POOL, WITHOUT_A_POOL],
             "{pointer_bits}"
         );
         assert_eq!(
             seen(&memory16(&grows, pointer_bits)),
             [
-                format!("refused: {NOT_FIXED}"),
                 format!("refused: {NOT_FIXED}"),
                 format!("admission: {NOT_FIXED}"),
                 format!("admission: {NOT_FIXED}"),
@@ -745,7 +733,7 @@ fn an_offset_above_65535_in_code_of_the_profile_is_refused_by_admission_whatever
         // (without the section: any offset)
         let plain = seen(&past);
         assert_eq!(
-            (&plain[0][..], &plain[2][..]),
+            (&plain[0][..], &plain[1][..]),
             (ADMITTED, COMPILED),
             "{name}"
         );
@@ -753,16 +741,15 @@ fn an_offset_above_65535_in_code_of_the_profile_is_refused_by_admission_whatever
             let what = format!("{name}, {pointer_bits}");
             let taken = seen(&memory16(&within, pointer_bits));
             assert_eq!(
-                (&taken[0][..], &taken[2][..]),
+                (&taken[0][..], &taken[1][..]),
                 (ADMITTED, WITHOUT_A_POOL),
                 "{what}"
             );
             let refused = seen(&memory16(&past, pointer_bits));
             for (said, by) in [
                 (&refused[0], "refused: "),
-                (&refused[1], "refused: "),
+                (&refused[1], "admission: "),
                 (&refused[2], "admission: "),
-                (&refused[3], "admission: "),
             ] {
                 assert!(
                     said.starts_with(by) && said.contains("offset too large"),
@@ -787,9 +774,9 @@ fn an_offset_above_65535_in_code_of_the_profile_is_refused_by_admission_whatever
     }
 }
 
-/// WHAT A SERVICE'S CODE WITH THE PROFILE MEETS AND A CLAIM'S DOES NOT, for
-/// a claim's code holds no vector and no atomic operator. On the engine of
-/// a service's run.
+/// WHAT CODE WITH THE PROFILE MEETS WHERE IT HOLDS A VECTOR OR AN ATOMIC
+/// OPERATOR, on the engine of a service's run and on that of a claim's (no
+/// pool, every operator counted): the two run it alike.
 ///
 /// * An access of 16 bytes, a vector's, at the address 65,535 with the
 ///   offset 65,535 writes the bytes 131,070 to 131,085, the last of the
@@ -802,8 +789,7 @@ fn an_offset_above_65535_in_code_of_the_profile_is_refused_by_admission_whatever
 ///   section it ends the run (out of bounds).
 /// * A wait ends the run both ways: the memory is shared with no one.
 #[test]
-fn a_services_code_with_the_profile_reaches_sixteen_bytes_at_once_and_its_atomics_ask_no_alignment()
-{
+fn code_with_the_profile_reaches_sixteen_bytes_at_once_and_its_atomics_ask_no_alignment() {
     let code = service(
         "1 1",
         r#"(func (export "wide") (result i32)
@@ -817,48 +803,64 @@ fn a_services_code_with_the_profile_reaches_sixteen_bytes_at_once_and_its_atomic
              (memory.atomic.wait32 (i32.const 0) (i32.const 0) (i64.const 0)))"#,
     );
     let options = VmOptions::default();
-    let runtime =
-        Runtime::<()>::new(EngineOptions::unpooled(FloatProfile::Strict, false), &[]).unwrap();
-    let call = |wasm: &[u8], name: &str| -> Result<i32, Option<TrapKind>> {
-        let costs = admit_with(wasm, &options, 0, Scope::Chain).unwrap().costs;
-        let module = runtime
-            .engine()
-            .compile_metered(wasm, &costs, None)
-            .unwrap();
-        let mut instance = runtime
-            .instantiate(&module, (), InstanceLimits::of(&options))
-            .unwrap();
-        instance.init_without_start(1 << 16).unwrap();
-        match instance.call_dynamic(name, &[]) {
-            Ok(values) => match values[..] {
-                [Value::I32(value)] => Ok(value),
-                ref other => panic!("{other:?}"),
-            },
-            Err(ended) => Err(ended.trap_kind()),
-        }
-    };
-    // (no claim names it: it holds a vector and an atomic operator)
-    assert!(admit_for_a_claim(&code, &options, 0, Scope::Chain).is_err());
-    assert_eq!(call(&code, "wide"), Err(Some(TrapKind::MemoryOutOfBounds)));
-    assert_eq!(call(&code, "atomic"), Err(Some(TrapKind::HeapMisaligned)));
-    assert_eq!(
-        call(&code, "notify"),
-        Err(Some(TrapKind::MemoryOutOfBounds))
-    );
-    assert_eq!(
-        call(&code, "wait"),
-        Err(Some(TrapKind::AtomicWaitNonShared))
-    );
-    for pointer_bits in [16, 32] {
-        let declared = memory16(&code, pointer_bits);
-        assert_eq!(call(&declared, "wide"), Ok(16), "{pointer_bits}");
-        assert_eq!(call(&declared, "atomic"), Ok(0), "{pointer_bits}");
-        assert_eq!(call(&declared, "notify"), Ok(0), "{pointer_bits}");
+    let plain = EngineOptions::unpooled(FloatProfile::Strict, false);
+    for (run, engine, counted) in [
+        ("a service's", plain, false),
+        ("a claim's", plain.metered_every_operator(), true),
+    ] {
+        let runtime = Runtime::<()>::new(engine, &[]).unwrap();
+        let call = |wasm: &[u8], name: &str| -> Result<i32, Option<TrapKind>> {
+            let costs = admit_with(wasm, &options, 0, Scope::Chain).unwrap().costs;
+            let module = runtime
+                .engine()
+                .compile_metered(wasm, &costs, None)
+                .unwrap();
+            let mut instance = runtime
+                .instantiate(&module, (), InstanceLimits::of(&options))
+                .unwrap();
+            if counted {
+                instance.set_fuel(1_000_000);
+            }
+            instance.init_without_start(1 << 16).unwrap();
+            match instance.call_dynamic(name, &[]) {
+                Ok(values) => match values[..] {
+                    [Value::I32(value)] => Ok(value),
+                    ref other => panic!("{other:?}"),
+                },
+                Err(ended) => Err(ended.trap_kind()),
+            }
+        };
         assert_eq!(
-            call(&declared, "wait"),
-            Err(Some(TrapKind::AtomicWaitNonShared)),
-            "{pointer_bits}"
+            call(&code, "wide"),
+            Err(Some(TrapKind::MemoryOutOfBounds)),
+            "{run}"
         );
+        assert_eq!(
+            call(&code, "atomic"),
+            Err(Some(TrapKind::HeapMisaligned)),
+            "{run}"
+        );
+        assert_eq!(
+            call(&code, "notify"),
+            Err(Some(TrapKind::MemoryOutOfBounds)),
+            "{run}"
+        );
+        assert_eq!(
+            call(&code, "wait"),
+            Err(Some(TrapKind::AtomicWaitNonShared)),
+            "{run}"
+        );
+        for pointer_bits in [16, 32] {
+            let declared = memory16(&code, pointer_bits);
+            assert_eq!(call(&declared, "wide"), Ok(16), "{run}, {pointer_bits}");
+            assert_eq!(call(&declared, "atomic"), Ok(0), "{run}, {pointer_bits}");
+            assert_eq!(call(&declared, "notify"), Ok(0), "{run}, {pointer_bits}");
+            assert_eq!(
+                call(&declared, "wait"),
+                Err(Some(TrapKind::AtomicWaitNonShared)),
+                "{run}, {pointer_bits}"
+            );
+        }
     }
 }
 
@@ -875,7 +877,7 @@ fn code_that_declares_memory16_never_ends_on_an_address_in_a_claims_run() {
     let runtime = Runtime::<()>::new(options, &[]).unwrap();
     // What `peek` of an address gives or ends with, and what it counted
     let peek = |wasm: &[u8], address: i32| -> (Result<i32, Option<TrapKind>>, u64) {
-        let costs = admit_for_a_claim(wasm, &VmOptions::default(), 0, Scope::Chain)
+        let costs = admit_with(wasm, &VmOptions::default(), 0, Scope::Chain)
             .unwrap()
             .costs;
         let module = runtime
@@ -922,7 +924,7 @@ fn code_that_declares_memory16_never_ends_on_an_address_in_a_claims_run() {
     let pooled = EngineOptions::pooled(FloatProfile::Strict, false, 4).metered_every_operator();
     let pooled = Runtime::<()>::new(pooled, &[]).unwrap();
     let declared = memory16(&fixed, 16);
-    let costs = admit_for_a_claim(&declared, &VmOptions::default(), 0, Scope::Chain)
+    let costs = admit_with(&declared, &VmOptions::default(), 0, Scope::Chain)
         .unwrap()
         .costs;
     let refused = pooled
@@ -1050,7 +1052,6 @@ fn code_that_holds_externref_is_refused_by_admission_for_a_service_and_for_a_cla
             seen(&wasm),
             [
                 format!("refused: {words}"),
-                format!("refused: {words}"),
                 format!("admission: {words}"),
                 format!("admission: {words}"),
             ],
@@ -1059,10 +1060,7 @@ fn code_that_holds_externref_is_refused_by_admission_for_a_service_and_for_a_cla
     }
     // (the module with a group of no locals is one admission admits where
     // the type is another)
-    assert_eq!(
-        seen(&no_locals_of(0x70)),
-        [ADMITTED, ADMITTED, COMPILED, COMPILED]
-    );
+    assert_eq!(seen(&no_locals_of(0x70)), [ADMITTED, COMPILED, COMPILED]);
 
     let pooled = || EngineOptions::pooled(FloatProfile::Strict, false, 4);
     for (what, more) in [
@@ -1089,11 +1087,7 @@ fn code_that_holds_externref_is_refused_by_admission_for_a_service_and_for_a_cla
         ),
     ] {
         let wasm = service("1", &more);
-        assert_eq!(
-            seen(&wasm),
-            [ADMITTED, ADMITTED, COMPILED, COMPILED],
-            "{what}"
-        );
+        assert_eq!(seen(&wasm), [ADMITTED, COMPILED, COMPILED], "{what}");
         assert_eq!(run_on(pooled(), false, &wasm), Ok(1), "{what}");
         assert_eq!(
             run_on(pooled().metered_every_operator(), true, &wasm),

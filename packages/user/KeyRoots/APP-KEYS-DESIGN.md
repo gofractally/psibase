@@ -213,8 +213,8 @@ is set to 0 by the vault process and the sign-in, held by a test; a debugger or 
   call, used and wiped. `app-pub` answers ONE PUBLIC KEY: the plain key's (33 bytes) or the extended key's (65).
 - AN APP'S SEALED DATA (`rust/psibase_vault/src/sealing.rs`; host calls `app_seal(name, bytes)`,
   `app_open(name, sealed)`): the browser vault's `session.ts`, byte for byte. Key `K(P_S, 6, app)`; AES-256-GCM;
-  bound text `psibase/vault/app-data/v1\n<chain hex>:<account>\n<app>\n<name>`; the sealed form is the pjson
-  `{"v":1,"alg":"A256GCM","nonce":"<24 hex>","data":"<hex>"}`; at most 256 KiB; names
+  bound text `psibase/vault/app-data/v1\n<chain hex>:<account>\n<app>\n<name>`; the sealed form is one packed
+  record (version, a nonce of 12 bytes, the ciphertext with its tag: Vault ui `sealed-data.ts`); at most 256 KiB; names
   `[a-z0-9][a-z0-9._-]{0,63}`. The app is the broker's stamp and never an argument; a request whose chain of
   calls is not the app's own is refused (a plugin serving another app's view opens nothing of its own for it).
   THE SHELL: psicl's own shell is the terminal's dock, and like the web dock it may ask as `home` and as no
@@ -423,14 +423,20 @@ G. `Cross-Origin-Opener-Policy` for the sign-in page is NOT set: neither site se
    The page's own check of `window.opener` is the only bar there until one can.
 H. LINUX: THE HAND-OFF WAS REFUSED THERE AS PREDICTED (one run of `sign_in_phase.py` on Ubuntu 25.10: the
    sign-in is undumpable, the vault process could not read its program and told it "the vault process answers
-   psicl only"), AND THE MENDED CHECK (3A item 8) HAS NOT BEEN RUN OR EVEN COMPILED ON LINUX: it is written
-   from proc(5) and ptrace(2), and its rules are held by unit tests that run anywhere, but what the kernel
-   answers is not among them. DO NOT USE ON LINUX before `sign_in_phase.py` has run there again.
+   psicl only"), AND THE MENDED CHECK (3A item 8) HAS NOT BEEN RUN THERE AGAINST AN UNDUMPABLE PEER. It is
+   compiled in the Linux build, and ctest's `rs-test-terminal` runs psicl's tests there, the unit tests of
+   the check's rules among them. Those run on any system, and what the kernel answers of an undumpable peer
+   is not among them: that part is written from proc(5) and ptrace(2). DO NOT USE ON LINUX before
+   `sign_in_phase.py` has run there again.
 I. A VAULT PROCESS OUTLIVES THE psicl THAT STARTED IT. After psicl is replaced, the process of before still
    runs with the rules of before (one from before the export rule answers an export without the password).
    Every answer of the process carries the number of what it speaks (`vaultd.rs` `VERSION`), and psicl uses no
-   answer with another number or none: it refuses in words that say to end that process (`psicl vault stop`,
-   which is still said to it) and do it again. Processes from before this number are refused the same way.
+   answer with another number or none: it refuses in words that say how to end that process and to do it
+   again. A process that answers psicl is ended by `psicl vault stop`, which is still said to it. One that
+   turned this psicl away as another program turns its stop away too: psicl says to end it directly, as a
+   process, and names the psicl that started it as a way before that one only where the process's reason is
+   that this psicl is another file, or where it gave none (`vaultd.rs` `Known::ends`).
+   Processes from before this number are refused the same way.
 J. THE SETTINGS VIEW IS NOT BUILT: the lock has commands only (`psicl vault status | unlock | lock | password
    | idle | reset`).
 K. GUESSING OFFLINE: `vault.lock` gives a guesser the salt and the lock's public key; one guess is one scrypt
@@ -482,17 +488,20 @@ and the fault taken out. In `rust/psicl/src/vaultd.rs` and `lock.rs`:
 - the account's name left out of a box's seal; a `vault.lock` of lower cost read as a lock (`lock.rs`);
 - `take_in` writing the roots to a file of the home, or answering them; `put_aside` leaving the box (the two
   older tests of section 3, which now ask the lock's operations too).
-With the real processes (`KeyNotes/e2e/key-roots-terminal.mjs`, a scratch chain, headless browser):
+With the real processes (the walk `key-roots-terminal.mjs` of the KeyNotes package, which is not in this
+tree; a scratch chain, headless browser):
 - the peer's program not looked at: a program that is not psicl (the walk's own node) opens `vault.sock` and
-  must be told "the vault process answers psicl only";
+  must be turned away: the refusal BEGINS with the standing words "the vault process answers psicl only"
+  (`vaultd.rs` `ANSWERS_PSICL_ONLY`) and goes on to its reason;
 - a locked take-in going on to sign the terminal in: with the vault locked, the sign-in through the browser
   must leave `whoami` naming nobody, the tab told the terminal was NOT signed in, the locked `status` counting
   one and naming nobody, and the unlock naming the account.
 NOT TESTED, said so: that the sign-in screen asks a PERSON for the vault password before the link (the
 screen's stage is built; the drivers have nobody at the screen and unlock beforehand); the peer check on
 Linux as the kernel answers it (its rules are unit-tested on any system: `vaultd.rs`
-`on_linux_an_undumpable_peer_is_answered_and_a_replaced_program_is_still_this_program`; the Linux branch
-itself is not compiled here); memory after a lock (2).
+`on_linux_an_undumpable_peer_is_answered_and_a_replaced_program_is_still_this_program`; the peer check's
+faults in `vaultd.rs` and `tests/vault_peer.rs` were planted and seen on macOS, and the check's Linux branch
+is not compiled on macOS: what is so on Linux is said in H above); memory after a lock (2).
 
 
 ## 4. Who may ask what, and the bounds
@@ -711,10 +720,45 @@ publications. It is in memory only: nothing is lost with it, because each entry 
   While a row is only QUEUED, the app's last call decides its kind.
 - THE PERSON'S REMOVE HOLDS (the coordinator, 2026-12-13). After Remove in Home's panel the app's next
   `app_publish` does NOT queue the row again: it is answered `removed` (a code of its own, 5), nothing rides, and
-  what was queued is dropped. The hold does not lapse. It is lifted only by the person's own press in the same
-  panel, where the app stays listed as "Removed — Publish again"; that press sends nothing, and the row then
-  goes with the next thing they do in the app (once the app asks again). The hold is a mark `removed` where the
-  host's other marks are (the host's tables for the user, `key-roots` / `published`).
+  what was queued is dropped. The hold does not lapse. WHAT TAKES IT AWAY: the person's own press in the same
+  panel, where the app stays listed as "Removed — Publish again"; and the frame's taking back of a hold that
+  the very press wrote, where its Remove failed and the row is known to be as it was: nothing left for the
+  node (the vault did not sign, a failure before the push), or the node answered that the transaction did not
+  apply and will not AND THE APP'S ROW, READ AFTER THAT ANSWER, IS STILL THERE. THAT ANSWER
+  IS ONE OF TWO: status 200 and a failed trial, a failure in its block or an expiry; or status 500 with the
+  node's refusal object as the whole body and a service as its cause (the push refused in its first look,
+  before anything of it is kept: its time has passed, its sender's authorization). Not counted as that answer
+  is one whose words end in "duplicate transaction". THE SECOND OF THE TWO SPEAKS FOR THE REQUEST IT ANSWERS:
+  it says so of the transaction only where its bytes reached the node once, and only for a transaction that is
+  not sequenced, as this one is not. The same bytes arriving a second time after the 8 seconds are answered
+  "transaction has expired" also where the first arrival applied; the frame sends them once. SO THE FRAME
+  DOES NOT GO BY THAT ANSWER ALONE: after it, and before the hold is taken back, it reads the account's rows
+  once. THE APP'S ROW IS THERE: the hold is taken back and the press fails in the answer's words. THE ROW IS
+  GONE (by this Remove or by another device's): the hold stays, and the rows are answered as after a Remove
+  that applied, no failure. THE ROWS CANNOT BE READ: the hold stays, the dock is told under a code of its own
+  (`refused-unread`), and the person reads "It is not known yet whether the key was removed. Leave Settings
+  and open it again to see how it is listed now.": the node answered, so it is not said there that the removal
+  may still happen. A
+  failure from before the push sent nothing, and no row is read for it. (The panel's two other sends go the
+  same way after that answer, with a mark in the hold's place: a wrong key's Remove of an app's row, by the
+  same read of the rows, and the Remove of the account's own row, by the directory's own answer of whether
+  that row is there. The row is there: the press fails and the mark stays. Gone: the mark is taken away as
+  after a Remove that applied. Not read: `refused-unread`, and the mark stays.) A hold that stood
+  before the press stays, whatever its
+  Remove does; and so does the hold of a Remove that left for the node with its outcome not known (no answer,
+  an answer that could not be read, status 500 with words or with the node as the refusal's cause, any other
+  status that is not 200, the node's own word that it stopped waiting: the transaction lives 8 seconds and
+  may still apply). Of the refusal with the node as its cause: the Rust node can send that object for a
+  request the service had kept, where a run failed after the keep and the request was later closed with no
+  reply; the C++ node sends it only for a request whose own failed run still owned it. The dock is
+  told that under a code of its own (`not-known`), and the person reads "It is not known yet whether the key
+  was removed: the removal may still happen. ...". Where the taking back itself fails, the dock is told under
+  another (`hold-stands`), and the person reads what the Remove failed with and then that the app is kept
+  from publishing the key on this device until they press Remove again.
+  "Publish again" sends nothing; the app may then publish the key again: its plugin asks, and the row may go
+  with a transaction the person makes in the app. The hold is a mark `removed` where the host's other marks
+  are (the host's own table for the user and network, `published`, kept under the name `(host)`, which no
+  account can have).
   IT IS PER DEVICE: another device of the same account, which never saw the removal, can publish the row again
   (the panel then lists it as published, hold or not). PROPOSED, NOT BUILT: keep the holds in Home's sealed
   settings file in the account's files (`files.<network>/@user/apps/home/...`, sealed with Home's key), so they
@@ -724,6 +768,37 @@ publications. It is in memory only: nothing is lost with it, because each entry 
   and never publishing, and writing it is a transaction or a file write the Remove press would have to carry.
   A middle way: the host keeps the per-device mark as now and ALSO learns holds from that file when Home has
   read it anyway (Home tells the dock's door), so the file is never on the path of a transaction.
+- A PRESS IN THE PANEL CARRIES WHAT ITS ROW SHOWED (gofractally/psibase#3670). The list a panel shows can be
+  older than the chain by the time it is pressed (another device published the row again, or removed it), and
+  the same button would then do the other thing. So the dock's request says the kind the pressed row showed
+  (`shown`: 0, removed and held; any other, a row with a key), and the Supervisor's frame compares it with the
+  chain's rows, read once for whether the app has a row, and with this device's mark of the app, read whether
+  there is a row or none, BEFORE it writes a hold, has the vault sign or sends anything; what it then does
+  goes by what these said. A row shown with a key is removed only while the chain has a row for the app; a
+  hold is lifted only while there is no row and the hold is there. In every other state the press fails in
+  one sentence, "The list changed; look again.", told to the dock under a code of its own (`changed`), and
+  NOTHING IS SENT, NOTHING IS SIGNED AND NO HOLD IS WRITTEN. (What the frame does do before that sentence,
+  where the mark says the row holds another passkey's key: it asks the vault for the key it makes, which is
+  no signature, and reads the chain's row a second time for the key in it; and where the press showed the row
+  as another passkey's key, a mark it finds stale by that it takes away, as said below.) Home shows that
+  sentence as it is, with no words of its own before it, and reads the list once
+  more. (The line Home shows under the rows for a press that failed goes at the next press and when the rows
+  are read again; that one look of Home's own leaves it.) The account's own row is not compared: its one
+  button removes a key that is not this device's or removes nothing. The older roots' row has no button.
+  A PRESS THAT SAYS NOTHING OF WHAT ITS ROW SHOWED (Home's dock says it with every press; a page that says
+  none is another build's) is not done either, whichever row it names. The list did not change and looking
+  again shows the same, so it fails in a sentence of its own, before anything is read: "nothing was done,
+  because this page did not say what the list showed when the button was pressed. Load this page again." The
+  dock is told it as any other failure, and Home shows it after "Not removed: " or "Not changed: ".
+  WHOSE KEY THE ROW WAS SHOWN AS HOLDING is said too (`other`: a key that is not this device's) and compared the
+  same way, and the press is refused in that sentence only where looking again shows something else. A row
+  shown as another passkey's key is removed, and not held, only while it holds one. Where no mark says so any
+  more, the press is refused. Where the mark is stale (the row holds this device's key), the frame takes the
+  mark away and refuses: the list says "another passkey's key" by the mark alone, so with the mark left it
+  would read the same again. Where it cannot be told whose key the row holds, the press fails with "whether
+  that key is this device's could not be told just now: nothing was removed". A row shown as this device's
+  own that holds another passkey's key is refused where the list would now show it so; a row whose mark is
+  past the lists' one page is never shown so, and its Remove is a wrong key's (removed, not held).
 - What a device has learnt is kept in the device store, each for A DAY and then read again: `same`, `other`
   and `failed` (below). So a page with nothing pending loads no vault and reads no row, and a row removed
   on another device is found again within a day (until then `app_publish` may answer `published` of a row that
@@ -1339,7 +1414,7 @@ answer(asked's master, app, kind, ask) -> nonce || box            66 or 98 bytes
 open_answer(asker's extension in key-roots, asked, asked's first_contact, app, answer) -> (kind, key) | NotOpened
 ```
 
-**The vault** (browser; `keystore.ts`; hex throughout; only Supervisor's `host` asks, as for every `ks/*`):
+**The vault** (browser; `keystore.ts`; bytes throughout, each a `Uint8Array`; only Supervisor's `host` asks, as for every `ks/*`):
 
 ```
 ks/key-ask         { account, to, firstContact, app, nonce }      -> { ask }
@@ -2174,9 +2249,9 @@ vault's storage apart, an app's grant could carry that one app's extension, endi
 - `app_publish(kind)`: the runtime's call and `published` answers (`rust/psibase_client_plugin/src/host.rs`), the
   broker's rule (a plugin, signed in, one of the two kinds, a chain of calls that is the app's own:
   `rust/psibase_broker/src/broker.rs` `app_publish_call`), the terminal's answer `no-vault`.
-- THE HOST APPENDS (6A): `host/publications.ts` (the pending list, the device's marks in the host's tables under
-  `key-roots` / `published`, the read before and the read after) and its two places in `host/host.ts` (`submit`,
-  `app_publish`). Home's Remove forgets the mark (`publish-roots.ts` `forget`). Tests: `publications.test.ts`
+- THE HOST APPENDS (6A): `host/publications.ts` (the pending list, the device's marks in the host's own table
+  `published` under `(host)`, the read before each append) and its two places in `host/host.ts` (`submit`,
+  `app_publish`). Home's Remove writes the hold (`publish-roots.ts` `keyRowsAsked`). Tests: `publications.test.ts`
   (through the real check), `host-submit.test.ts` (the supervisor's side with a suffix, signed and refused).
   NOT BUILT of 6A: the dock's notice and Home's panel sentence for a row that holds ANOTHER passkey's key (the
   host marks it, logs it once, and answers the plugin `other-passkey`; no page shows it yet); the appended
@@ -2305,7 +2380,8 @@ the tree). BOTH WALKS WERE RUN AGAIN AFTER THE FIRST REVIEW'S FIXES (2229cab114 
 5. after the other account's first transaction, a note to it is sealed to its published key, and it reads it;
 6. Remove in Home's panel: one transaction, the row is gone and held; the app is told "removed" and its next
    transaction carries no row; the other account then reaches her under first contact and she reads everything
-   sealed before; "Publish again" sends nothing, and her next transaction there carries the row.
+   sealed before; "Publish again" sends nothing, and her next transaction there may then carry the row (in
+   this walk the app asks again, and it does).
 
 `app-keys-other.mjs`. The wrong row is made by a direct action (auth-sig's `initAccount`, which a development
 chain's package accounts take unsigned) that gives a new account an `Account` row with a key its passkey does

@@ -26,6 +26,7 @@ import { signedButApart, vaultSaid } from "./signed-mark";
 import { Supervisor } from "./supervisor";
 import { chainIdPromise, isEmbedded } from "./utils";
 import { vaultRequest } from "./vault-client";
+import { hostAsksInText } from "./vault-door";
 import {
     CallHandler,
     addCallHandler,
@@ -106,7 +107,10 @@ callHandlers.push({
         void (clientPluginHost ??= import("./host/frame").then(({ createClientPluginHost }) =>
             createClientPluginHost(
                 {
-                    identity: (origin) => (supervisor as Supervisor).hostIdentity(origin),
+                    // The sign-in taken up first, as the legacy key store's own answer begins; then the direct reader, by the page's own
+                    // app; the legacy key store only where that reader has no answer. (The rule is the same for both frames: host/identity-frame.ts.)
+                    identity: async (origin, expected) =>
+                        (await import("./host/identity-frame")).frameIdentity(origin, expected, chainIdPromise, (of) => (supervisor as Supervisor).hostIdentity(of), (of) => (supervisor as Supervisor).seedFor(of)),
                     submit: (origin, user, transaction) => (supervisor as Supervisor).hostSubmit(origin, user, transaction),
                     // As the host-only frame's (host-entry.ts `held`): asked only where this frame is kept apart.
                     held: async (app) => {
@@ -115,8 +119,9 @@ callHandlers.push({
                         if (answer.ok) vaultSaid(answer.value);
                         return answer.ok ? answer.value : undefined;
                     },
-                    // The vault's frame seals or opens an app's data (host/seal.ts decided whose), as the host-only frame has it done.
-                    seal: (op, account, app, name, data) => vaultRequest("host", "host", op === "ks/seal" ? { op, account, app, name, data } : { op, account, app, name, sealed: data }),
+                    // The vault's frame seals or opens an app's data (host/seal.ts decided whose), as the host-only frame has it done:
+                    // the page's hex is turned into the message's bytes, and the answer's bytes into hex, by the door (./vault-door.ts).
+                    seal: (op, account, app, name, data) => hostAsksInText(op === "ks/seal" ? { op, account, app, name, data } : { op, account, app, name, sealed: data }),
                     // The app's own "Log out" (host/sign-out.ts), as the host-only frame does it.
                     // (From the dock's page it is the person's: the same part for every other app entered as that account, `endSessionAs`.)
                     signOut: async (origin) => {

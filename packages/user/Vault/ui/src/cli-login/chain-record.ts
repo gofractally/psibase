@@ -1,21 +1,26 @@
-// What the chain says of an account, for the vault's page that signs a
-// terminal in (page.ts): its state and its two keys with their sequence
-// numbers. The same record Supervisor's sign-in page reads before it tests a
-// passkey against an account (sign-in/device.ts `fetchRecord`), and the key
-// auth-sig's plugin names for a claim.
+// What the chain says of an account, for the vault's pages (the page that
+// signs a terminal in, page.ts; the way into an app, ../enter/page.ts; the
+// vault's own unlock, ../passkey/page.ts; the dock's grant, ../keystore.ts):
+// its state and its two keys with their sequence numbers. The same record
+// Supervisor's sign-in page reads before it tests a passkey against an
+// account (sign-in/device.ts `fetchRecord`), asked with the same prepared
+// query and read by the same reader (../auth-record.ts). Nothing here makes
+// a request's bytes or reads an answer's: both are that file's.
 //
-// It is read through the vault's OWN host: `/proxy/auth-sig/graphql`. The
-// vault's pages reach no other host, and this one is no exception. The node
-// hands a proxied request to the other service as from nobody, so what
-// comes back is what auth-sig answers anyone; and it takes a proxied
-// request only from a browser it knows (the network-wide cookie a browser
-// has once it is signed in to anything here), which is the browser this
-// page is for. A browser the node does not know is answered 401.
-import { idOfPublic, pemBody } from "../keystore-codec";
-import { hexToBytes } from "../passkey/account-keys";
+// It is read through the vault's OWN host: `/proxy/auth-sig/pql`, the
+// address the auth service takes a prepared query at. The vault's pages
+// reach no other host, and this one is no exception. The node hands a
+// proxied request to the other service as from nobody, so what comes back
+// is what auth-sig answers anyone; and it takes a proxied request only from
+// a browser it knows (the network-wide cookie a browser has once it is
+// signed in to anything here), which is the browser this page is for. A
+// browser the node does not know is answered 401.
+import { AUTH_SERVICE, type AuthRecord, RECORD_PATH, RECORD_TYPE, type RecordKey, recordOf, recordRequest } from "../auth-record";
+import { idOfPublic } from "../keystore-codec";
+import { bytesToHex, hexToBytes } from "../passkey/account-keys";
 
 export interface ChainKey {
-    /** The key as the node writes it: PEM, or the hex of its DER. */
+    /** The key: the hex of its DER bytes. */
     key: string;
     seq: bigint;
 }
@@ -30,49 +35,30 @@ export interface ChainRecord {
 /** The node does not know this browser: it is not signed in to anything here. */
 export class NotSignedIn extends Error {}
 
-const key = (raw: unknown): ChainKey => {
-    const k = raw as { key?: unknown; seq?: unknown } | null;
-    if (!k || typeof k.key !== "string" || !/^\d{1,20}$/.test(String(k.seq))) throw new Error("not an account's key");
-    return { key: k.key, seq: BigInt(String(k.seq)) };
-};
+/** Where this host hands a prepared query on to the auth service: the one address under `/proxy/` it answers at. */
+const PROXIED = `/proxy/${AUTH_SERVICE}${RECORD_PATH}`;
 
-/** The record in the node's answer; nothing if there is no such account. Throws on anything else. */
-export const recordOf = (answer: unknown): ChainRecord | undefined => {
-    const reply = answer as { data?: { account?: unknown }; errors?: { message?: string }[] } | null;
-    if (!reply || typeof reply !== "object") throw new Error("not an answer");
-    if (reply.errors?.length) throw new Error(String(reply.errors[0].message ?? "the query failed"));
-    // "No such account" is said in one way only: `account` is there and is
-    // null. An answer with no `data`, or with no `account` in it (the query
-    // answering nothing, as it would if it were ever closed to a reader
-    // with no session), is not that: it is refused, as any other answer
-    // that is not a record.
-    const data = reply.data as { account?: unknown } | null | undefined;
-    if (!data || typeof data !== "object" || !("account" in data)) throw new Error("not an answer about an account");
-    const account = data.account as { state?: unknown; owner?: unknown; active?: unknown } | null | undefined;
-    if (account === null) return undefined;
-    if (typeof account !== "object") throw new Error("not an account's record");
-    if (typeof account.state !== "string") throw new Error("not an account's record");
-    return { state: account.state.toLowerCase(), owner: key(account.owner), active: key(account.active) };
-};
+const chainKey = (raw: RecordKey): ChainKey => ({ key: bytesToHex(raw.key), seq: raw.seq });
+/** The record as these pages use it, from the service's packed answer (../auth-record.ts `recordOf`). */
+const toRecord = (raw: AuthRecord): ChainRecord => ({ state: String(raw.state), owner: chainKey(raw.owner), active: chainKey(raw.active) });
 
 /**
  * Reads the account's record, through this host. It gives a record, or
- * nothing for a name that is no account, ONLY from an answer that says so;
- * whatever else happens (the node refuses, fails or cannot be reached, the
- * answer is an error or is not a record) it throws, and the page that asked
- * hands nothing over (page.ts `sealFor`; e2e/cli-login.mjs holds each case).
+ * nothing for a name the service holds no record of, ONLY from an answer
+ * that says so; whatever else happens (the node refuses, fails or cannot be
+ * reached; the service refuses the question, or its record has another form
+ * than this page was built for; the bytes are no answer) it throws, and the
+ * page that asked hands nothing over (page.ts `sealFor`;
+ * ./chain-record.test.ts holds each way on the service's own bytes).
  * There is no other way to a key from here: nothing falls back to the key
  * the vault keeps.
  */
 export const readRecord = async (name: string): Promise<ChainRecord | undefined> => {
-    const res = await fetch("/proxy/auth-sig/graphql", {
-        method: "POST",
-        headers: { "Content-Type": "application/graphql" },
-        body: `{ account(name: ${JSON.stringify(name)}) { state owner { key seq } active { key seq } } }`,
-    });
+    const res = await fetch(PROXIED, { method: "POST", headers: { "Content-Type": RECORD_TYPE }, body: recordRequest(name) as BodyInit });
     if (res.status === 401) throw new NotSignedIn();
     if (!res.ok) throw new Error("the account could not be read");
-    return recordOf(await res.json());
+    const record = recordOf(new Uint8Array(await res.arrayBuffer()));
+    return record === null ? undefined : toRecord(record);
 };
 
 /**
@@ -94,8 +80,8 @@ export const readEnded = <R>(read: Promise<R | undefined>): Promise<{ chain: R |
         (e: unknown): { chain: undefined; failed: Failed } => ({ chain: undefined, failed: e instanceof NotSignedIn ? "refused" : "unread" }),
     );
 
-/** A public key however it is written (PEM, or the hex of its DER), as its curve and point. */
-export const keyId = (key: string): string => idOfPublic(key.includes("BEGIN") ? pemBody(key) : hexToBytes(key));
+/** A public key (the hex of its DER bytes, its point compressed or not), as its curve and point. */
+export const keyId = (key: string): string => idOfPublic(hexToBytes(key));
 
 /** Whether two public keys, each written its own way, are the same key. */
 export const sameKey = (a: string, b: string): boolean => {

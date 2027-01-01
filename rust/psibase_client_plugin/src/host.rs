@@ -4,8 +4,8 @@
 
 use crate::call::{Call, Remote, Stream, Streaming};
 use crate::envelope::HOST;
-use crate::names::AccountNumber;
-use crate::page::{Connection, Page};
+use crate::names::{AccountNumber, MethodNumber};
+use crate::page::{ScanConnection, ScanPage};
 use crate::store::Write;
 use crate::Result;
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
@@ -126,24 +126,93 @@ pub struct Update {
 }
 
 /// An action of the plugin's own service, for a transaction: the method's
-/// name and its packed arguments. The sender is the signed-in user and the
-/// service is the plugin's; neither can be said otherwise. THE ONE
+/// NUMBER and its packed arguments. The sender is the signed-in user and
+/// the service is the plugin's; neither can be said otherwise. THE ONE
 /// EXCEPTION: a plugin whose app is the FRONT of a service that has no
 /// client plugin of its own adds that service's action with
-/// [`Transaction::add_for`] ([`fronted_method`]); the broker stamps it
-/// with that service only if this plugin's app is its front, and refuses
-/// it otherwise.
+/// [`Transaction::add_for`], which names the service in `service`; the
+/// broker stamps it with that service only if this plugin's app is its
+/// front, and refuses it otherwise.
+///
+/// NO NAME TRAVELS: the method is the 8 bytes the chain calls it by
+/// ([`MethodNumber`]), made when the plugin was compiled
+/// ([`crate::method!`]) or taken from generated code, and the service,
+/// where one is said, is its account's number. The broker refuses, whole,
+/// a method of 0, a service of 0, and a service that is the plugin's own
+/// (its own service is said by saying none).
+///
+/// Packed, `service` is the trailing optional: an action of the plugin's
+/// own service is the method's 8 bytes and the arguments, nothing more.
+///
+/// ANOTHER SENDER AND PROOFS ARE NEVER MEMBERS OF THIS RECORD. An action
+/// sent as somebody other than the signed-in user is handed over by a call
+/// of its own, whose arguments are the sender, the action and its proofs:
+/// a host that does not know the call answers "no such method", which is a
+/// refusal. A member is not: NO TRAILING MEMBER IS ADDED TO THIS RECORD
+/// LATER, because a host built before it would skip the member it does not
+/// know and sign the action as the signed-in person.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Action {
-    pub method: String,
+    pub method: MethodNumber,
     pub data: Vec<u8>,
+    /// None: the plugin's own service. Some: a service this plugin's app
+    /// is the front of.
+    pub service: Option<AccountNumber>,
+}
+
+/// The most actions of one transaction, stated ONCE for this crate and for
+/// whoever is built on it: what a list handed to `submit`, `tx_add` and
+/// their kin comes to at most in one transaction, and the most a sign-in
+/// service is asked about ([`crate::signin::Sending`], whose list is held
+/// to it wherever one is unpacked).
+pub const MAX_ACTIONS: usize = 64;
+
+/// AN ACTION AS NUMBERS AND BYTES, wherever one crosses a module's boundary
+/// that is not being added to a transaction: one an app stored and its
+/// owning app is to show, one of a transaction a sign-in service is asked
+/// about ([`crate::signin::Sending`]). All four members are said: an
+/// [`Action`] leaves its service and its sender to the broker, and a
+/// stored one has nobody to fill them in.
+///
+/// NO NAME TRAVELS, and no address: the service and the sender are their
+/// accounts' numbers, the method the 8 bytes the chain calls it by, the
+/// data the arguments as the service packs them. Whoever is handed one
+/// reads `data` by its own service's types and by nothing else.
+///
+/// [`show`] hands a list of them to the host and [`shown`] hands one to the
+/// app that owns it.
+///
+/// It can be read IN PLACE (`psio::PsszView`): a host counts a show's
+/// actions and looks at each one's three numbers on the bytes that came,
+/// before it copies any arguments.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    psio::PsszView,
+    ToPsszSchema,
+    JsonText,
+)]
+pub struct Stored {
+    /// The service the action is of.
+    pub service: AccountNumber,
+    pub method: MethodNumber,
+    /// The method's packed arguments.
+    pub data: Vec<u8>,
+    /// The account the action is sent as.
+    pub sender: AccountNumber,
 }
 
 /// What became of a transaction that was applied.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Applied {
-    /// The transaction's id, in hex.
-    pub id: String,
+    /// The transaction's id: its 32 bytes. None: the host that had it
+    /// signed was not told its id (a host says so; it never makes one up).
+    pub id: Option<[u8; 32]>,
     /// The block it was applied in, where the node said (a trailing
     /// optional, added later). What a plugin changes of its own state
     /// because of this transaction is as of this block.
@@ -205,8 +274,9 @@ impl Applied {
 /// the same package as the app, and never one of the chain's key verifiers.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Evidence {
-    /// The account of a verify service.
-    pub verify_service: String,
+    /// The account of a verify service: its number (a numbered account of
+    /// a service, `name+255`, is a number like any other).
+    pub verify_service: AccountNumber,
     /// The claim's bytes: 1 to [`MAX_CLAIM`].
     pub claim: Vec<u8>,
     /// The proof for it: at most [`MAX_PROOF`] bytes.
@@ -235,7 +305,15 @@ pub const MAX_CLAIM: usize = 64;
 /// (packages/system/MultiAuth/client-plugin/tests/key_verifiers.rs, in a
 /// crate that links both). `verify-bls` is not one of them: its keys are
 /// not account keys.
-pub const KEY_VERIFIERS: &[&str] = &["verify-k1", "verify-r1", "verify-br1", "verify-384"];
+///
+/// AS NUMBERS, made when this crate is compiled: a piece of evidence is
+/// held against them by its verify service's number.
+pub const KEY_VERIFIERS: &[AccountNumber] = &[
+    crate::account!("verify-k1"),
+    crate::account!("verify-r1"),
+    crate::account!("verify-br1"),
+    crate::account!("verify-384"),
+];
 
 /// Why evidence is out of bounds, in words; `None`: within them. The
 /// broker checks this, and the host once more before it signs.
@@ -264,6 +342,118 @@ pub fn evidence_out_of_bounds(evidence: &[Evidence]) -> Option<String> {
         ));
     }
     None
+}
+
+/// The most accounts one request lends ([`crate::Envelope::lends`]).
+pub const MAX_LENT: usize = 8;
+
+/// Why a list of lent accounts is out of bounds, in words; `None`: within
+/// them. A list is 1 to [`MAX_LENT`] different numbers, none of them 0: an
+/// empty list is not "nothing lent" (that is said by saying no list), and
+/// no account has the number 0. The one statement of the rule, for a
+/// module before it sends and for the broker when it takes the envelope.
+pub fn lent_out_of_bounds(accounts: &[AccountNumber]) -> Option<&'static str> {
+    if accounts.is_empty() {
+        return Some("a request that lends names at least one account: nothing lent is said by saying no list");
+    }
+    if accounts.len() > MAX_LENT {
+        // The words say MAX_LENT's figure a second time; a test holds the
+        // two together (tests/contract_shapes.rs).
+        return Some("a request lends at most 8 accounts");
+    }
+    if accounts.iter().any(|account| account.value == 0) {
+        return Some("a lent account is an account's number: 0 is no account's");
+    }
+    if accounts
+        .iter()
+        .enumerate()
+        .any(|(at, account)| accounts[..at].contains(account))
+    {
+        return Some("a request lends an account once: the list names one twice");
+    }
+    None
+}
+
+/// The most stored actions one [`show`] holds.
+pub const MAX_SHOWN: usize = 16;
+
+/// The most bytes the BODY of one [`show`] is, PACKED: what crosses from
+/// the plugin to the host, which is the list with each action's four
+/// members and their places, and not the arguments (`data`) alone. A host
+/// holds a show to it by the length of what came, before it unpacks
+/// anything ([`show_too_long`]). The envelope around it is not counted,
+/// and whatever carries an envelope must carry a body of that length.
+///
+/// ONE ITEM HAS NO SMALLER BOUND OF ITS OWN. A stored action is shown
+/// whatever it is (a stored `setCode` carries a whole program), so one
+/// item may be as long as an action in a transaction may be, and the
+/// chain gives an action no figure of its own: it holds the whole
+/// transaction, with its proofs, to its `maxBlockSize`, which a chain
+/// sets (4 MiB where it says nothing) and which is never over 8 MiB. That
+/// ceiling is this figure: no chain takes an action longer than it. What
+/// a particular chain takes is less, and is its host's to know.
+pub const MAX_SHOWN_BYTES: usize = 8 << 20;
+
+/// Why a show's body of `packed` bytes is too long, in fixed words;
+/// `None`: it is within [`MAX_SHOWN_BYTES`]. For a host, on the length of
+/// the body that came, BEFORE it unpacks any of it; a list it has
+/// unpacked, or one a module is about to send, is held by
+/// [`stored_out_of_bounds`], which says the same words.
+pub fn show_too_long(packed: usize) -> Option<&'static str> {
+    // The words say MAX_SHOWN_BYTES's figure a second time; a test holds
+    // the two together (tests/show.rs).
+    (packed > MAX_SHOWN_BYTES).then_some("the stored actions of one show are at most 8 MiB packed")
+}
+
+/// The length of the body of [`show`] for this list, as it packs: psio
+/// counts it, nothing is packed.
+fn show_body_len(stored: &[Stored]) -> usize {
+    psio::pssz::PsszPack::<psio::Pssz>::pssz_size(&(stored,))
+}
+
+/// Why a list of stored actions is out of a show's bounds, in fixed
+/// words; `None`: within them. At most [`MAX_SHOWN`] actions (none is a
+/// show of nothing); each with a service, a method and a sender that are
+/// not 0 (no account and no method has that number); the body they pack
+/// to at most [`MAX_SHOWN_BYTES`] ([`show_too_long`]). Outside them the
+/// WHOLE show is refused.
+///
+/// THE ONE STATEMENT OF THE RULE. [`show`] holds a list to it before
+/// anything is sent, and A HOST MUST CHECK BY IT TOO when it takes a
+/// show: a module need not be built on this crate, and one that is can
+/// send any body.
+///
+/// A 0 REFUSES THE WHOLE SHOW; the record is not listed beside the
+/// others. That fails closed, on purpose: a record with a service, a
+/// method or a sender of 0 is nobody's, no app can show what it is, and a
+/// show that leaves out part of what was stored is one nobody should
+/// decide by, since what a person cannot see they do not sign. (The rule
+/// that an item over a bound is LISTED in the host's words and does not
+/// refuse the rest is about an item's SIZE, where a chain takes less than
+/// this crate's ceiling. It is the host's rule, and is not here.)
+pub fn stored_out_of_bounds(stored: &[Stored]) -> Option<&'static str> {
+    if stored.len() > MAX_SHOWN {
+        // The words say MAX_SHOWN's figure a second time; a test holds
+        // the two together (tests/show.rs).
+        return Some("a show holds at most 16 stored actions");
+    }
+    let mut arguments = 0usize;
+    for item in stored {
+        if item.service.value == 0 {
+            return Some("a stored action's service is an account's number: 0 is no account's");
+        }
+        if item.method.value == 0 {
+            return Some("a stored action's method is a method's number: 0 is no method's");
+        }
+        if item.sender.value == 0 {
+            return Some("a stored action's sender is an account's number: 0 is no account's");
+        }
+        arguments = arguments.saturating_add(item.data.len());
+    }
+    // A body is longer than the arguments in it. Looking at their sum
+    // first (which saturates) keeps the exact length below a sum of at
+    // most 8 MiB and a few hundred bytes: it cannot wrap on any target.
+    show_too_long(arguments).or_else(|| show_too_long(show_body_len(stored)))
 }
 
 /// A question for the user, shown by the client and never by a view.
@@ -358,8 +548,53 @@ crate::interface! {
         fn dismiss(request: String);
         /// See [`dismiss_to`]. A host without it answers "no such method".
         fn dismiss_to(request: String, asker: String, back: String);
+        /// See [`show`]. A host without it answers "no such method".
+        fn show(stored: Vec<Stored>);
+        /// See [`shown`]. A host without it answers "no such method".
+        fn shown() -> Stored;
+        /// A row of one of the calling module's persistent tables.
+        ///
+        /// OF ALL THREE TABLE CALLS: the packed arguments are at most
+        /// [`crate::page::MAX_TABLE_CALL`] bytes, and a host holds a
+        /// call to that by the length of the body that came, BEFORE it
+        /// unpacks any of it ([`crate::page::table_call_too_long`]). No
+        /// type and no store can do that for it.
+        ///
+        /// THE NAME AND THE KEY HAVE NO TYPE THAT BOUNDS THEM (each is an
+        /// argument by itself). A host that answers from
+        /// [`crate::store::Store`] is held by it: `Store::get` refuses a
+        /// longer name or key. A host that keeps its rows otherwise MUST
+        /// CALL [`crate::page::name_out_of_bounds`] and
+        /// [`crate::page::key_out_of_bounds`] and refuse in their words.
+        /// Use [`crate::Table::get`], which does before it sends.
         fn table_get(table: String, key: Vec<u8>) -> Option<Vec<u8>>;
-        fn table_range(table: String, page: Page) -> Connection<Vec<u8>>;
+        /// A page of one of the calling module's persistent tables, in
+        /// key order: the rows after the key `after` or before the key
+        /// `before` (each exclusive), each with its key as its cursor.
+        /// KEYS ARE BYTES both ways: no cursor is text. (It replaced
+        /// `table_range`, whose cursors were text: one way to read a
+        /// table.) A key is at most [`crate::page::MAX_KEY`] bytes, held
+        /// on the types both ways; the table's name is held as in
+        /// `table_get`. THE ROWS OF ONE ANSWER are at most
+        /// [`crate::page::MAX_PAGE`] (held on the type) and at most
+        /// [`crate::page::MAX_PAGE_BYTES`] together: a host ENDS THE
+        /// PAGE before the row that would pass that, hands at least one
+        /// row where there is one, and says that rows lie beyond
+        /// ([`crate::store::Store::scan`] does). Use
+        /// [`crate::Table::scan`], or [`crate::Table::range`] for text
+        /// cursors.
+        fn table_scan(table: String, page: ScanPage) -> ScanConnection;
+        /// Writes of the calling module's persistent tables, applied
+        /// together or not at all: at most [`crate::page::MAX_WRITES`]
+        /// of them, each with a name, a key and values within their
+        /// mosts, and all of them packing to at most
+        /// [`crate::page::MAX_TABLE_CALL`] bytes. The key and the values
+        /// are held on [`Write`]; THE COUNT, THE NAMES AND THE WHOLE
+        /// HAVE NO TYPE THAT BOUNDS THEM. A host on
+        /// [`crate::store::Store`] is held by `Store::apply`; any other
+        /// MUST CALL [`crate::store::writes_out_of_bounds`] and refuse
+        /// in its words; and EVERY host looks at the body's length first
+        /// (see `table_get`). Use [`crate::Table`] or [`crate::Batch`].
         fn table_apply(writes: Vec<Write>) -> bool;
         // ---- the user's own files (see [`pick_files`]); a host without
         // them answers "no such method" ----
@@ -410,6 +645,16 @@ crate::interface! {
         /// What was sealed for the asking module's app under `name`. Use
         /// [`app_open`].
         fn app_open(name: String, sealed: Vec<u8>) -> Vec<u8>;
+        // ---- a sealed module of THIS app, run by the user's vault (see
+        // [`sealed_run`]); a host without a vault answers "no such
+        // method" ----
+        /// `method` of the asking plugin's app's sealed module `module`,
+        /// run on the opened `records` and `args`. Use [`sealed_run`].
+        fn sealed_run(module: String, method: String, records: Vec<Vec<u8>>, args: Vec<u8>) -> SealedAnswer;
+        /// `method` of the sealed module `module` of `package`'s site,
+        /// whose bytes have the SHA-256 `hash`, run for the asking
+        /// plugin's app. Use [`sealed_run_shared`].
+        fn sealed_run_shared(package: String, module: String, hash: String, method: String, records: Vec<Vec<u8>>, args: Vec<u8>) -> SealedAnswer;
         // ---- the keys under THIS app's own sub-seeds (see [`vault_sign`]):
         // a wallet's. Only for the app's own plugin, inside a call the
         // app's own page began; a host without a vault answers "no such
@@ -774,8 +1019,12 @@ pub fn app_pub(label: &str) -> Call<Vec<u8>> {
 
 /// The most [`app_seal`] seals in one call: settings, not files.
 pub const MAX_SEAL: usize = 256 * 1024;
-/// The most a sealed thing is ([`app_open`]): hex in a small wrapping.
-pub const MAX_SEALED: usize = 2 * MAX_SEAL + 256;
+/// The most a sealed thing is ([`app_open`]): one packed record around
+/// the ciphertext, 37 bytes more than the most that is sealed (the
+/// record's version, its nonce of 12, the tag of 16 and the record's own
+/// framing). The vaults make the figure from the record itself and refuse
+/// one byte more; this is that figure, held to it by a test on each side.
+pub const MAX_SEALED: usize = MAX_SEAL + 37;
 
 /// Whether `name` is one data is sealed under: 1 to 64 bytes of
 /// `[a-z0-9][a-z0-9._-]*`.
@@ -830,6 +1079,180 @@ pub fn app_seal(name: &str, data: Vec<u8>) -> Call<Vec<u8>> {
 /// changed; otherwise as [`app_seal`].
 pub fn app_open(name: &str, sealed: Vec<u8>) -> Call<Vec<u8>> {
     api::Proxy(Remote::new(HOST)).app_open(name.to_string(), sealed)
+}
+
+/// What a sealed run answered: see [`sealed_run`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct SealedAnswer {
+    /// 0: the module answered. Otherwise the module refused, with this
+    /// code of its own (never 0), and `result` and `sealed` are empty.
+    pub declined: u32,
+    /// The module's public result.
+    pub result: Vec<u8>,
+    /// What the module had sealed, in its order.
+    pub sealed: Vec<Vec<u8>>,
+}
+
+/// The most records one [`sealed_run`] takes.
+pub const MAX_SEALED_RECORDS: usize = 4096;
+/// The most bytes of one [`sealed_run`]'s records and arguments together.
+pub const MAX_SEALED_INPUT: usize = 4 * 1024 * 1024;
+
+/// Whether `method` is one a sealed module is asked for: 1 to 64 bytes of
+/// `[a-z][a-z0-9_]*`.
+pub fn is_sealed_method(method: &str) -> bool {
+    let bytes = method.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 64
+        && bytes[0].is_ascii_lowercase()
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_')
+}
+
+/// Why these arguments are not a sealed run the contract allows; None:
+/// they are one. EVERY HOST holds a request to this before its vault is
+/// asked (the broker does, for all of them). `records`: each record's
+/// length.
+pub fn sealed_run_fault(
+    module: &str,
+    method: &str,
+    records: impl ExactSizeIterator<Item = usize>,
+    args: usize,
+) -> Option<String> {
+    if !is_seal_name(module) {
+        return Some("the module's name is 1 to 64 of a-z, 0-9, `.`, `_`, `-`, the first a letter or a digit".to_string());
+    }
+    if !is_sealed_method(method) {
+        return Some("a method is 1 to 64 of a-z, 0-9 and `_`, the first a letter".to_string());
+    }
+    if records.len() > MAX_SEALED_RECORDS {
+        return Some(format!("at most {MAX_SEALED_RECORDS} records at a time"));
+    }
+    if records.sum::<usize>().saturating_add(args) > MAX_SEALED_INPUT {
+        return Some(format!(
+            "the records and the arguments are at most {MAX_SEALED_INPUT} bytes together"
+        ));
+    }
+    None
+}
+
+/// Whether `hash` is how a sealed module of another package is named:
+/// the SHA-256 of its bytes as 64 characters of `0-9` and `a-f`.
+pub fn is_sealed_hash(hash: &str) -> bool {
+    hash.len() == 64
+        && hash
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Why these arguments are not a sealed run of another package's module
+/// the contract allows; None: they are one. As [`sealed_run_fault`], and
+/// the hash is [`is_sealed_hash`]. Whether the package is an app's name
+/// is the broker's to say.
+pub fn sealed_run_shared_fault(
+    module: &str,
+    hash: &str,
+    method: &str,
+    records: impl ExactSizeIterator<Item = usize>,
+    args: usize,
+) -> Option<String> {
+    if !is_sealed_hash(hash) {
+        return Some(
+            "the hash is the SHA-256 of the module's bytes: 64 of 0-9 and a-f".to_string(),
+        );
+    }
+    sealed_run_fault(module, method, records, args)
+}
+
+/// RUNS `method` OF A SEALED MODULE OF THE ASKING PLUGIN'S APP in the
+/// user's vault, on records that module sealed before.
+///
+/// A sealed module is a wasm file of the app's own site,
+/// `/client/sealed/<module>.wasm` (its interface:
+/// packages/user/Vault/README.md, "Sealed runs"; an example:
+/// examples/sealed-sum). The vault opens `records` with a key made from
+/// the user's vault secret, the network, the account, THE APP and THE
+/// SHA-256 OF THE MODULE'S BYTES, hands the opened records and `args` to
+/// the module in a walled runner, seals what the module says to seal
+/// with the same key, and answers the module's public result. So what a
+/// module sealed opens for this app running those bytes alone: not for
+/// another module, not for another build of this one, and not for
+/// another app that puts the same bytes on its own site. A changed file
+/// is another module: keep the old file on the site under its own name
+/// for as long as records it sealed are to be opened.
+///
+/// THE KEY NEVER COMES HERE, and neither do the opened records: the
+/// plugin is answered the module's `result` and the `sealed` bytes. The
+/// module decides what its result says.
+///
+/// A MODULE MAY CALL LIBRARIES that other packages publish: sealed
+/// modules its imports name by package, name and the hash of their bytes
+/// (packages/user/Vault/README.md, "A library a module calls"). The host
+/// fetches them; a library gets no key and no records, and the key stays
+/// this module's.
+///
+/// At most [`MAX_SEALED_RECORDS`] records, and [`MAX_SEALED_INPUT`] bytes
+/// of records and arguments together. It is done for what the app's own
+/// view asked its plugin or the plugin does by itself, never for a
+/// request another module made of it, and not inside a call that may
+/// only read.
+///
+/// A module's own refusal is an answer ([`SealedAnswer::declined`]), not
+/// a failure. Fails `vault-locked` and `vault-apart` as [`app_decap`]
+/// does, `not-signed-in`, and `host` where the app's site has no such
+/// module, the file is not a sealed module, the module stopped, or a
+/// record was not sealed by this module for this app and account (the
+/// text says which record). A terminal's host (`psicl`) answers it too,
+/// from the same vault secret, where the account was signed in through
+/// the browser; signed in with a key file its vault holds no secret of
+/// the account, and the call fails `vault-locked`.
+pub fn sealed_run(
+    module: &str,
+    method: &str,
+    records: Vec<Vec<u8>>,
+    args: Vec<u8>,
+) -> Call<SealedAnswer> {
+    api::Proxy(Remote::new(HOST)).sealed_run(module.to_string(), method.to_string(), records, args)
+}
+
+/// RUNS `method` OF A SEALED MODULE THAT ANOTHER PACKAGE PUBLISHES, for
+/// the asking plugin's app: code many apps share, such as a prover, kept
+/// once on its publisher's site (`/client/sealed/<module>.wasm` of
+/// `package`).
+///
+/// THE MODULE IS NAMED BY ITS HASH: `hash` is the SHA-256 of its bytes,
+/// 64 characters of `0-9` and `a-f`, as `sha256sum` prints it. The host
+/// runs the file only if it is those bytes. Another package's code has no
+/// other name here: its publisher could otherwise change what runs over
+/// this app's new secrets, and a changed module could put a secret into a
+/// result this app then publishes.
+///
+/// EVERYTHING ELSE IS [`sealed_run`]'s. The key is THIS APP's: what the
+/// module seals for this app opens for this app running those bytes
+/// alone, and not for the publisher's own app or any other app that runs
+/// them. What comes out is whatever the module's methods say: an app that
+/// needs rules of its own has a module of its own, which calls shared
+/// code as a library (packages/user/Vault/README.md, "A library a module
+/// calls").
+/// Fails `host` also where the package's site has another build than the
+/// one named.
+pub fn sealed_run_shared(
+    package: &str,
+    module: &str,
+    hash: &str,
+    method: &str,
+    records: Vec<Vec<u8>>,
+    args: Vec<u8>,
+) -> Call<SealedAnswer> {
+    api::Proxy(Remote::new(HOST)).sealed_run_shared(
+        package.to_string(),
+        module.to_string(),
+        hash.to_string(),
+        method.to_string(),
+        records,
+        args,
+    )
 }
 
 /// THE EXTENDED PUBLIC KEY (65 bytes: a compressed point, then a chain
@@ -1393,6 +1816,55 @@ pub fn dismiss(request: impl Into<String>) -> Call<()> {
     proxy().dismiss(request.into())
 }
 
+/// THE OWNING APP SHOWS A STORED ACTION. An app that keeps other apps'
+/// actions for later (a shared account's proposal) cannot say what one of
+/// them does: only the app whose service the action is of can. So the
+/// plugin of the page that lists them hands them to the host, and under
+/// that page, where the page cannot draw, each action's own app shows
+/// what it is.
+///
+/// For the plugin of the ASKING page, in a call that page made. It names
+/// NO APP: the client finds each action's app from the action's service
+/// number. A show replaces the one the same page made before, and a show
+/// of nothing shows nothing. The bounds are [`stored_out_of_bounds`]:
+/// outside them the whole show FAILS HERE, in those words, and nothing is
+/// sent. (The host must check too, and that function's doc says why.)
+///
+/// The answer is that the show was taken. Nothing of what an app then
+/// drew comes back, and no word passes from a show to the page that
+/// asked for it. An app that does not show its actions is named by the
+/// client, which says no more of the action than that.
+pub async fn show(stored: Vec<Stored>) -> Result<()> {
+    if let Some(words) = stored_out_of_bounds(&stored) {
+        return Err(crate::Error::new(words));
+    }
+    proxy().show(stored).await
+}
+
+/// THE STORED ACTION THIS APP IS TO SHOW: the owning app's side of
+/// [`show`]. It takes nothing, so there is nothing to guess: the client
+/// answers by the call it is asked in, which is one the app's own show
+/// page (`/show.html`) or view ([`crate::term::view::Show`]) made, and it
+/// answers only the plugin of the app that owns the action's service.
+/// Anywhere else it fails.
+///
+/// The plugin reads `data` by its own service's types and answers its
+/// page a record of its own, from the method [`SHOW_STORED`].
+///
+/// A CALL THAT SHOWS ONLY READS. Under it the client refuses, to this
+/// plugin and to every plugin it calls: a transaction, a presentation, a
+/// question, another show, the person's keys, an outside host, work in
+/// the background and the file chooser.
+pub fn shown() -> Call<Stored> {
+    proxy().shown()
+}
+
+/// The method an app's plugin has if the app shows its stored actions:
+/// it takes nothing, calls [`shown`], and answers the app's own show page
+/// a record of the app's own. That a plugin has it is how the client
+/// knows the app shows: nothing else is asked.
+pub const SHOW_STORED: &str = "show_stored";
+
 /// Asks the user; a person takes as long as they take.
 ///
 /// For the CLIENT's own questions only (a plugin's simple confirmation).
@@ -1494,22 +1966,6 @@ pub fn wake_at(unix_seconds: u64) -> Call<()> {
     api::Proxy(Remote::new(HOST).timeout(0)).wake_at(unix_seconds)
 }
 
-/// What stands between the service and the method in the name of an action
-/// a front's plugin adds for a service it fronts: a character that neither
-/// a method's name (letters, digits, `_`; `#` leads a hashed one) nor an
-/// account's (lowercase letters, digits, `-`) has.
-pub const FRONTED: char = '.';
-
-/// The method name by which a plugin adds an action of `service`, a service
-/// its app is the front of (the broker's `FRONT`): `<service>.<method>`.
-/// THE ONE PLACE THIS FORM IS WRITTEN: use [`Transaction::add_for`], or pass
-/// this to [`SharedTransaction::add`] / [`SharedTransaction::add_allowed`].
-/// From a plugin whose app is not that service's front the broker refuses
-/// the action.
-pub fn fronted_method(service: &str, method: &str) -> String {
-    format!("{service}{FRONTED}{method}")
-}
-
 /// One transaction. A plugin adds actions of its own service only (and of a
 /// service its app is the front of: [`Transaction::add_for`]).
 #[derive(Debug, Default)]
@@ -1523,20 +1979,32 @@ pub fn transaction() -> Transaction {
 }
 
 impl Transaction {
-    /// `method` is the action's name in the service; `data` its packed
-    /// arguments.
-    pub fn add(&mut self, method: impl Into<String>, data: Vec<u8>) -> &mut Self {
+    /// `method` is the action's number in the service
+    /// (`method!("setCode")`, or the number generated code holds); `data`
+    /// its packed arguments.
+    pub fn add(&mut self, method: MethodNumber, data: Vec<u8>) -> &mut Self {
         self.actions.push(Action {
-            method: method.into(),
+            method,
             data,
+            service: None,
         });
         self
     }
     /// An action of `service`, A SERVICE THIS PLUGIN'S APP IS THE FRONT OF
     /// (it has no client plugin of its own; this plugin builds its
     /// actions). Refused by the broker from any other plugin.
-    pub fn add_for(&mut self, service: &str, method: &str, data: Vec<u8>) -> &mut Self {
-        self.add(fronted_method(service, method), data)
+    pub fn add_for(
+        &mut self,
+        service: AccountNumber,
+        method: MethodNumber,
+        data: Vec<u8>,
+    ) -> &mut Self {
+        self.actions.push(Action {
+            method,
+            data,
+            service: Some(service),
+        });
+        self
     }
     /// Evidence the transaction carries: `claim`, checked by
     /// `verify_service` against `proof` before any action runs. See
@@ -1545,12 +2013,12 @@ impl Transaction {
     /// alone, and is not submitted under a standing permission.
     pub fn evidence(
         &mut self,
-        verify_service: impl Into<String>,
+        verify_service: AccountNumber,
         claim: Vec<u8>,
         proof: Vec<u8>,
     ) -> &mut Self {
         self.evidence.push(Evidence {
-            verify_service: verify_service.into(),
+            verify_service,
             claim,
             proof,
         });
@@ -1673,13 +2141,33 @@ pub async fn join_callers_transaction() -> Result<SharedTransaction> {
 
 impl SharedTransaction {
     /// Adds an action of this plugin's own service.
-    pub async fn add(&self, method: impl Into<String>, data: Vec<u8>) -> Result<()> {
+    pub async fn add(&self, method: MethodNumber, data: Vec<u8>) -> Result<()> {
         proxy()
             .tx_add(
                 self.handle,
                 vec![Action {
-                    method: method.into(),
+                    method,
                     data,
+                    service: None,
+                }],
+            )
+            .await
+    }
+    /// Adds an action of `service`, A SERVICE THIS PLUGIN'S APP IS THE
+    /// FRONT OF ([`Transaction::add_for`]).
+    pub async fn add_for(
+        &self,
+        service: AccountNumber,
+        method: MethodNumber,
+        data: Vec<u8>,
+    ) -> Result<()> {
+        proxy()
+            .tx_add(
+                self.handle,
+                vec![Action {
+                    method,
+                    data,
+                    service: Some(service),
                 }],
             )
             .await
@@ -1704,7 +2192,7 @@ impl SharedTransaction {
     /// Refused for the opener (its own actions need no word).
     pub async fn add_allowed(
         &self,
-        method: impl Into<String>,
+        method: MethodNumber,
         data: Vec<u8>,
         how: Allowed,
     ) -> Result<()> {
@@ -1712,8 +2200,30 @@ impl SharedTransaction {
             .tx_add_allowed(
                 self.handle,
                 vec![Action {
-                    method: method.into(),
+                    method,
                     data,
+                    service: None,
+                }],
+                how as u8,
+            )
+            .await
+    }
+    /// [`SharedTransaction::add_allowed`] for an action of `service`, A
+    /// SERVICE THIS PLUGIN'S APP IS THE FRONT OF.
+    pub async fn add_allowed_for(
+        &self,
+        service: AccountNumber,
+        method: MethodNumber,
+        data: Vec<u8>,
+        how: Allowed,
+    ) -> Result<()> {
+        proxy()
+            .tx_add_allowed(
+                self.handle,
+                vec![Action {
+                    method,
+                    data,
+                    service: Some(service),
                 }],
                 how as u8,
             )
@@ -1748,7 +2258,7 @@ impl SharedTransaction {
     ///   with evidence.
     pub async fn evidence(
         &self,
-        verify_service: impl Into<String>,
+        verify_service: AccountNumber,
         claim: Vec<u8>,
         proof: Vec<u8>,
     ) -> Result<()> {
@@ -1757,7 +2267,7 @@ impl SharedTransaction {
             .tx_prove(
                 self.handle,
                 vec![Evidence {
-                    verify_service: verify_service.into(),
+                    verify_service,
                     claim,
                     proof,
                 }],
@@ -1782,50 +2292,100 @@ impl SharedTransaction {
 pub use crate::rt::{chain, origin, sender, service, user};
 
 #[cfg(test)]
-mod fronted_tests {
+mod action_tests {
     use super::*;
+    use crate::{account, method};
 
+    /// An action of the plugin's own service names no service; one for a
+    /// service the plugin fronts names it by its NUMBER. No text is built.
     #[test]
-    fn add_for_writes_the_service_then_the_one_separator_then_the_method() {
-        assert_eq!(fronted_method("setcode", "setCode"), "setcode.setCode");
+    fn add_names_no_service_and_add_for_names_it_by_its_number() {
         let mut tx = transaction();
-        tx.add("setAuthServ", vec![1])
-            .add_for("setcode", "setCode", vec![2]);
+        tx.add(method!("setAuthServ"), vec![1]).add_for(
+            account!("setcode"),
+            method!("setCode"),
+            vec![2],
+        );
         assert_eq!(
             tx.actions,
             [
                 Action {
-                    method: "setAuthServ".into(),
-                    data: vec![1]
+                    method: MethodNumber::new(psio::compress_name::method_to_number("setAuthServ")),
+                    data: vec![1],
+                    service: None,
                 },
                 Action {
-                    method: "setcode.setCode".into(),
-                    data: vec![2]
-                }
+                    method: MethodNumber::new(psio::compress_name::method_to_number("setCode")),
+                    data: vec![2],
+                    service: AccountNumber::from_text("setcode"),
+                },
             ]
+        );
+        assert!(tx.actions[1].service.is_some());
+    }
+
+    /// An action of the plugin's own service packs WITHOUT a word for the
+    /// service: the bytes of the record of its two members and nothing
+    /// more. And a reader that knows the service reads such bytes as "none".
+    #[test]
+    fn an_own_action_packs_as_the_method_and_the_arguments_alone() {
+        #[derive(Debug, PartialEq, PsszPack, PsszUnpack)]
+        struct TwoMembers {
+            method: MethodNumber,
+            data: Vec<u8>,
+        }
+        let own = Action {
+            method: method!("transfer"),
+            data: vec![0, 7, 0],
+            service: None,
+        };
+        let two = TwoMembers {
+            method: method!("transfer"),
+            data: vec![0, 7, 0],
+        };
+        assert_eq!(psio::to_pssz(&own), psio::to_pssz(&two));
+        assert_eq!(
+            psio::from_pssz::<Action>(&psio::to_pssz(&two)).unwrap(),
+            own
+        );
+        let fronted = Action {
+            service: Some(account!("setcode")),
+            ..own.clone()
+        };
+        assert_ne!(psio::to_pssz(&fronted), psio::to_pssz(&own));
+        assert_eq!(
+            psio::from_pssz::<Action>(&psio::to_pssz(&fronted)).unwrap(),
+            fronted
         );
     }
 
-    /// The separator is in neither alphabet, so a qualified name is never a
-    /// method's own name: the chain's method names are letters, digits and
-    /// `_` (and `#` first, for a hashed one); an account's are lowercase
-    /// letters, digits and `-`.
+    /// The key verifiers are the numbers of their four names.
     #[test]
-    fn the_separator_is_no_character_of_a_methods_name_nor_of_an_accounts() {
-        use psio::compress_name::method_to_number;
-        let exact = method_to_number("setCode");
-        assert_ne!(exact, 0);
-        // A name with a character outside the method alphabet is a HASH of its bytes or nothing: never the
-        // number of the method it ends in, and never an exactly coded name.
-        for name in ["setcode.setCode", ".setCode", "setCode.", "a.b"] {
-            let number = method_to_number(name);
-            assert_ne!(number, exact, "{name}");
-            assert!(
-                number == 0 || psio::compress_name::is_hash_name(number),
-                "{name}"
-            );
+    fn the_key_verifiers_are_the_numbers_of_their_names() {
+        let names = ["verify-k1", "verify-r1", "verify-br1", "verify-384"];
+        assert_eq!(KEY_VERIFIERS.len(), names.len());
+        for (number, name) in KEY_VERIFIERS.iter().zip(names) {
+            assert_eq!(Some(*number), AccountNumber::from_text(name), "{name}");
+            assert_eq!(number.text(), name);
         }
-        assert!(!"abcdefghijklmnopqrstuvwxyz0123456789-_#ABCXYZ".contains(FRONTED));
+    }
+}
+
+#[cfg(test)]
+mod seal_bound_tests {
+    use super::*;
+
+    /// The most a sealed thing is, written out: the figure both vaults
+    /// make from the record itself (each holds 262,181 in a test of its
+    /// own). An opening of that many bytes is one the contract allows and
+    /// one byte more is not; a sealing ends at [`MAX_SEAL`].
+    #[test]
+    fn an_opening_ends_at_the_sealed_records_most() {
+        assert_eq!(MAX_SEALED, 262_181);
+        assert_eq!(seal_fault(true, "n", MAX_SEALED), None);
+        assert!(seal_fault(true, "n", MAX_SEALED + 1).is_some());
+        assert_eq!(seal_fault(false, "n", MAX_SEAL), None);
+        assert!(seal_fault(false, "n", MAX_SEAL + 1).is_some());
     }
 }
 
@@ -1837,7 +2397,7 @@ mod applied_tests {
     /// record of the two members that came before.
     #[derive(Debug, PartialEq, PsszPack, PsszUnpack)]
     struct AppliedBefore {
-        id: String,
+        id: Option<[u8; 32]>,
         block: Option<crate::stamp::Stamp>,
     }
 
@@ -1853,20 +2413,20 @@ mod applied_tests {
             id: "ab".repeat(32),
         });
         let before = AppliedBefore {
-            id: "cd".repeat(32),
+            id: Some([0xcd; 32]),
             block: block.clone(),
         };
         let read: Applied = psio::from_pssz(&psio::to_pssz(&before)).unwrap();
         assert_eq!(
             read,
             Applied {
-                id: "cd".repeat(32),
+                id: Some([0xcd; 32]),
                 block: block.clone(),
                 answers: None
             }
         );
         let with = Applied {
-            id: "cd".repeat(32),
+            id: Some([0xcd; 32]),
             block,
             answers: Some(vec![vec![], vec![7, 0, 0, 0], vec![]]),
         };
@@ -1889,7 +2449,7 @@ mod applied_tests {
     #[test]
     fn an_answer_is_read_by_the_number_of_the_plugins_own_action() {
         let mut applied = Applied {
-            id: "cd".repeat(32),
+            id: Some([0xcd; 32]),
             block: None,
             answers: None,
         };

@@ -1,11 +1,11 @@
-//! On-disk compatibility with a store written by the C++ `psinode`.
+//! On-disk compatibility with a store written by the C++ `psinodec`.
 //!
 //! Needs a capture that kept its node directories and a dump of every
-//! database made with the C++ `psitest` (see NOTES.md, "Compatibility with a
+//! database made with the C++ `psitestc` (see NOTES.md, "Compatibility with a
 //! C++-written database", for the commands):
 //!
 //! ```text
-//! PSINODE_STORAGE_CPP_CAPTURE=/tmp/psinode-rs-storage-cap1 cargo test -p psinode-storage --test cpp_store
+//! PSINODE_STORAGE_CPP_CAPTURE=/tmp/psinoder-storage-cap1 cargo test -p psinode-storage --test cpp_store
 //! ```
 //!
 //! with `<capture>/work/single/<node>/state` the store of a cleanly stopped

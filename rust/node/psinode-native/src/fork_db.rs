@@ -8,7 +8,7 @@
 //! pruning) is plan T14 and is not here: [`execute_block`] takes the state
 //! of the block before and returns the state of the block.
 
-use crate::block_context::BlockContext;
+use crate::block_context::{BlockContext, StatedGas};
 use crate::db::{ConstRevisionPtr, Database, WriterPtr};
 use crate::error::{check, Error, Result};
 use crate::header_validation::{check_announced_limits, copy_services, update_services};
@@ -866,6 +866,12 @@ pub fn validate_delta_commit_signature(
 /// too, by `check_before_runs`; what loading a claim's code says (V4, the
 /// pages it is made with) and what a run of it says are not.
 ///
+/// WITH THE TRACES IT ANSWERS WHAT THE CHECK OF EACH TRANSACTION'S PROOFS
+/// LEFT, in the block's order, for `BlockContext::exec_all_in_block` to
+/// hand to each transaction's run (4.2, G6): `None` where this node made
+/// no check of proofs (it takes the producers' word, or the block came
+/// without its proofs section).
+///
 /// THIS DOOR ASKS NOTHING OF A TRANSACTION ITSELF. Every check of 4.3,
 /// the count of its proofs against its claims (B0a) among them, is asked
 /// by the one function that has their order and their words
@@ -880,10 +886,14 @@ pub fn validate_transaction_signatures(
     bc: &BlockContext,
     block: &Block,
     revision: &ConstRevisionPtr,
-) -> Result<Vec<TransactionTrace>> {
+) -> Result<(
+    Vec<TransactionTrace>,
+    Option<Vec<crate::block_context::ProofsChecked>>,
+)> {
     let verify_bc = BlockContext::new_read_only(system_context, revision.clone())?;
     verify_bc.start(Some(block.header.time), AccountNumber::default(), 0, 0)?;
     let mut traces = Vec::new();
+    let mut checks = Vec::new();
     block
         .check_sections()
         .map_err(|e| Error::msg(e.to_string()))?;
@@ -907,7 +917,7 @@ pub fn validate_transaction_signatures(
         for transaction in &block.transactions {
             verify_bc.check_before_runs(transaction.bytes(), None)?;
         }
-        return Ok(traces);
+        return Ok((traces, None));
     };
     for (transaction, proofs) in block.transactions.iter().zip(proofs) {
         // Rust only: a node that takes the producers' word for the proofs
@@ -927,11 +937,12 @@ pub fn validate_transaction_signatures(
             verify_bc.check_before_runs(transaction.bytes(), Some(proofs.len()))?;
             continue;
         }
-        // ALL THE PROOFS OF THE TRANSACTION, UNDER ITS BUDGET
-        // (doc/consensus/claims-build.md, 4.3), also where it has no
-        // claim (it then states the budget 0). No time limit: gas ends
-        // every run, the same on every node. Both parts are borrowed from
-        // the block's sections.
+        // ALL THE PROOFS OF THE TRANSACTION (doc/consensus/
+        // claims-build.md, 4.3), also where it has no claim (it then
+        // states the budget 0). Each claim's code is run to its verdict:
+        // a block is not held to this node's count of a run
+        // (`StatedGas::NotHeld`), and a run has no limit of time or of
+        // gas here. Both parts are borrowed from the block's sections.
         //
         // THE NODE'S OWN PRE-CHECK IS ASKED BY THE CHECK, for what it left
         // of these proofs, and only once everything the check asks before
@@ -939,16 +950,26 @@ pub fn validate_transaction_signatures(
         // node is not run for a transaction that a count refuses. A
         // failure of that question is the node's own, and is this
         // function's error as it was.
-        let (ran, checked) =
-            verify_bc.verify_proofs_asking(transaction.bytes(), proofs, None, None, || {
-                bc.call_preverify(transaction, proofs)
-            })?;
+        let (ran, checked) = verify_bc.verify_proofs_asking(
+            transaction.bytes(),
+            proofs,
+            None,
+            None,
+            || bc.call_preverify(transaction, proofs),
+            StatedGas::NotHeld,
+        )?;
         traces.extend(ran);
         // What the check left is the transaction's when the block's
-        // transactions are executed (G6).
-        bc.proofs_checked(checked?);
+        // transactions are executed (G6): answered at the transaction's
+        // place in the block, and handed to its run by that place.
+        checks.push(checked?);
     }
-    Ok(traces)
+    // (A node that takes the producers' word made no check and answers
+    // none: each transaction it runs comes with none.)
+    let checks = system_context
+        .verifies_transaction_proofs()
+        .then_some(checks);
+    Ok((traces, checks))
 }
 
 /// How long a run of blocks is executed before the block in hand is
@@ -994,7 +1015,7 @@ pub const CATCH_UP_MIN: usize = 4;
 
 thread_local! {
     /// Where the time of the received blocks this thread ran went, summed
-    /// (a measurement: `psinode-rs-delta-bench`): the producer's
+    /// (a measurement: `psinoder-delta-bench`): the producer's
     /// signature; the start of the block; the proofs of its transactions;
     /// its transactions; the close (the status row, `onBlock`, the history
     /// index, and the revision); of the close, the revision alone (the
@@ -1309,10 +1330,10 @@ fn execute_checked_block_state(
         if body_checked {
             ctx.body_was_checked(block.block.header.trxHash);
         }
-        let proof_traces =
+        let (proof_traces, checked) =
             validate_transaction_signatures(system_context, &ctx, &block.block, prev_revision)?;
         phase(2, &mut since);
-        let executed = ctx.exec_all_in_block();
+        let executed = ctx.exec_all_in_block(checked);
         traces = std::mem::take(&mut *ctx.transaction_traces.borrow_mut());
         executed?;
         phase(3, &mut since);
@@ -5729,11 +5750,12 @@ impl ForkDb {
         // One transaction, shared by the verification of its proofs and
         // its execution, and moved into the block when it is applied.
         let trx = Rc::new(trx);
-        // All its proofs, under its budget (claims-build.md, 4.3): the
-        // check a node that applies the block makes, also where the
-        // transaction has no claim. This producer's own time limit for a
-        // proof, where it has set one, declines a transaction it could
-        // have taken and is no rule of the chain.
+        // All its proofs, under the gas it states (claims-build.md, 4.3),
+        // also where the transaction has no claim: this producer's own
+        // threshold (`StatedGas::Held`), which a node that applies the
+        // block does not ask. Its time limit for a proof, where it has
+        // set one, declines a transaction the same way and is no rule of
+        // the chain either.
         //
         // THE NODE'S OWN PRE-CHECK IS ASKED BY THE CHECK, and only once
         // everything the check asks before any run has passed
@@ -5747,15 +5769,17 @@ impl ForkDb {
             self.proof_watchdog_limit,
             Some(&bc),
             || bc.call_preverify(&trx.transaction, &trx.proofs),
+            StatedGas::Held,
         )?;
-        match checked {
-            Ok(checked) => bc.proofs_checked(checked),
+        let checked = match checked {
+            Ok(checked) => checked,
             // The trace has the error and the rejection was notified
             // ("Don't give a false positive").
             Err(_) => return Ok(None),
-        }
-        // A failure is in the trace, and the rejection was notified.
-        match bc.push_shared(trx, true, true) {
+        };
+        // What the check left goes with the transaction into its run. A
+        // failure is in the trace, and the rejection was notified.
+        match bc.push_shared(trx, Some(checked), true, true) {
             // Nothing was applied and the transaction is as it was taken.
             (_trace, Err(Error::Deferred(why)), Some(trx)) => {
                 let id = psibase::sha256(trx.transaction.bytes());

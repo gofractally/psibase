@@ -5,7 +5,7 @@ import type { BlockRecord } from "@/lib/types";
 import { formatBytes, formatClock, formatNumber } from "@/lib/format";
 import { hasEventRoot } from "@/store/live-chain";
 
-import { AccountLink } from "@/components/account-link";
+import { AccountName } from "@/components/account-name";
 import { EmptyState } from "@/components/empty-state";
 import { Hash } from "@/components/hash";
 import { TimeAgo } from "@/components/time-ago";
@@ -120,7 +120,7 @@ export const BlocksTable = ({
                                     </Td>
                                 )}
                                 <Td>
-                                    <AccountLink name={b.header.producer} />
+                                    <AccountName name={b.header.producer} />
                                 </Td>
                                 <Td>
                                     <Hash

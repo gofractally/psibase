@@ -197,7 +197,7 @@ describe("signing an account in with a key the person brought as a key file (`br
     });
 
     it("THE VAULT DID NOT KEEP THE KEY: the plugins are NOT told, and the vault's own failure is the one that is said", async () => {
-        const refusal = new Error("This browser did not keep what the vault has to remember about carol7, so the key was not kept here.");
+        const refusal = new Error("This browser did not keep what the vault has to remember about carol7, so the key was not kept here. It cannot be kept here until this browser does.");
         const told = doors({ keep: refusal, adopt: "taken" });
         expect(await failureOf(bringing(told.asked))).toBe(refusal);
         expect(told.order).toEqual(["keep"]);

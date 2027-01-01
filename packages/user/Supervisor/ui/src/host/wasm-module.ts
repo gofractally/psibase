@@ -9,6 +9,9 @@
 // module built for wasm32-wasip1 carries a handful of imports of Rust's
 // standard library. They are satisfied by inert stand-ins: there is no file,
 // no socket, no argument and no environment variable behind them.
+//
+// `send` takes an envelope only within the mosts of what a module sends
+// (`MAX_ENVELOPE`, `MAX_DELIVERY`), which it asks before it copies.
 
 const WASI = "wasi_snapshot_preview1";
 const WASI_ALLOWED = [
@@ -25,16 +28,20 @@ const REQUIRED_EXPORTS = ["memory", "alloc", "deliver", "schema"];
 export class ModuleRefused extends Error {}
 
 /**
- * The version of the contract between a module and its client that this host
- * runs: `psibase_client_plugin::CONTRACT` (rust/psibase_client_plugin/src/lib.rs,
- * which says what makes it change). A module says the one it was built for
- * with its export `contract() -> u32`; a module without one is of version 1.
+ * THE CONTRACTS THIS HOST RUNS, between a module and its client: from
+ * `OLDEST_CONTRACT` up to `CONTRACT`, the newest. They are the library's two
+ * (rust/psibase_client_plugin/src/lib.rs, which says what makes the number
+ * change and what changed at each): its `CONTRACT` is the oldest run here
+ * and its `CONTRACT_STREAMS` the newest. rust/psicl/src/wasm.rs (`CONTRACTS`)
+ * runs the same two. A module says the one it was built for with its export
+ * `contract() -> u32`; a module without one is of version 1, which is older
+ * than any run here. Which module answers a request more than once (one of
+ * the newest) is the broker's to decide, from the number this host hands it
+ * for each module (broker.ts `addPlugin`): nothing here reads it.
  */
-export const CONTRACT = 2;
-/** The contract from which a module answers a request more than once (`psibase_client_plugin::CONTRACT_STREAMS`): a live query is opened only on such a one. */
-export const CONTRACT_STREAMS = 2;
-/** The oldest contract this host still runs. */
-const OLDEST_CONTRACT = 1;
+export const CONTRACT = 6;
+/** The oldest contract this host still runs (`psibase_client_plugin::CONTRACT`). */
+const OLDEST_CONTRACT = 5;
 // The words of rust/psicl/src/wasm.rs (`BUILT_FOR_NEWER`, `BUILT_FOR_OLDER`), for this host.
 export const BUILT_FOR_NEWER = "it was built for a newer supervisor than the network's supervisor: the network's supervisor must be updated";
 export const BUILT_FOR_OLDER = "it was built for an older contract than the network's supervisor runs: ask the app's author for a new build";
@@ -42,6 +49,26 @@ export const BUILT_FOR_OLDER = "it was built for an older contract than the netw
 /** Why a module of this contract version is not run here, if it is not. */
 export const contractRefusal = (contract: number): string | undefined =>
     contract > CONTRACT ? BUILT_FOR_NEWER : contract < OLDEST_CONTRACT ? BUILT_FOR_OLDER : undefined;
+
+/**
+ * THE MOSTS OF WHAT A MODULE SENDS: the bytes of one packed envelope, and of the envelopes one delivery leaves,
+ * together, which is two envelopes of the most. rust/psibase_broker/src/send_bounds.rs states them and says why they
+ * are these. THIS IS THEIR ONE DECLARATION IN TYPESCRIPT, held to the broker's by its cases
+ * (rust/psibase_broker/tests/data/send-mosts.json, which wasm-module.test.ts reads).
+ */
+export const MAX_ENVELOPE = 33 * 1024 * 1024;
+export const MAX_DELIVERY = 2 * MAX_ENVELOPE;
+
+/**
+ * WHY `send` DOES NOT TAKE AN ENVELOPE OF `length` BYTES in a delivery that has left `left` bytes of envelopes so
+ * far; undefined: it is taken. Asked before anything is copied, by the lengths alone. The words are the broker's
+ * (`send_bounds::refusal`).
+ */
+export const sendRefusal = (length: number, left: number): string | undefined => {
+    if (length > MAX_ENVELOPE) return `an envelope is at most ${MAX_ENVELOPE} bytes`;
+    if (left + length > MAX_DELIVERY) return `the envelopes of one delivery are together at most ${MAX_DELIVERY} bytes`;
+    return undefined;
+};
 
 /** What one delivery gave: the envelopes the module sent, packed. */
 export type Delivered = { sent: Uint8Array[]; trapped: boolean };
@@ -88,27 +115,17 @@ export const compilePlugin = async (
     return module;
 };
 
-/** One start of a compiled module. `log` is told what it writes. */
-export const startPlugin = async (
-    name: string,
-    module: WebAssembly.Module,
-    log: (line: string) => void,
-    nowMs: () => number = Date.now,
-): Promise<PluginModule> => {
-    // Set once the module is instantiated; its imports run only after.
-    const made: { memory?: WebAssembly.Memory } = {};
-    let outbox: Uint8Array[] = [];
+/**
+ * THE INERT STAND-INS for the imports of Rust's standard library in a module built for wasm32-wasip1: no file, no
+ * socket, no argument and no environment variable is behind them. `made.memory`: the module's memory, set once it
+ * is instantiated (its imports run only after). `log` is told what the module writes to its standard output and
+ * error, which is what a panic writes.
+ */
+export const inertWasi = (made: { memory?: WebAssembly.Memory }, log: (line: string) => void, nowMs: () => number = Date.now): WebAssembly.Imports => {
     const view = () => new Uint8Array(made.memory!.buffer);
     const data = () => new DataView(made.memory!.buffer);
-    const copy = (ptr: number, len: number) => view().slice(ptr >>> 0, (ptr >>> 0) + (len >>> 0));
-    const text = (ptr: number, len: number) => new TextDecoder().decode(copy(ptr, len));
-
-    const imports: WebAssembly.Imports = {
-        psi: {
-            send: (ptr: number, len: number) => void outbox.push(copy(ptr, len)),
-            log: (ptr: number, len: number) => log(text(ptr, len)),
-            now_ms: () => BigInt(Math.floor(nowMs())),
-        },
+    const text = (ptr: number, len: number) => new TextDecoder().decode(view().slice(ptr >>> 0, (ptr >>> 0) + (len >>> 0)));
+    return {
         [WASI]: {
             // Only what a panic writes: standard output and error, to the log.
             fd_write: (fd: number, iovs: number, count: number, written: number) => {
@@ -150,6 +167,41 @@ export const startPlugin = async (
             },
         },
     };
+};
+
+/** One start of a compiled module. `log` is told what it writes. */
+export const startPlugin = async (
+    name: string,
+    module: WebAssembly.Module,
+    log: (line: string) => void,
+    nowMs: () => number = Date.now,
+): Promise<PluginModule> => {
+    // Set once the module is instantiated; its imports run only after.
+    const made: { memory?: WebAssembly.Memory } = {};
+    let outbox: Uint8Array[] = [];
+    /** The bytes of the envelopes this delivery has left so far. */
+    let left = 0;
+    const view = () => new Uint8Array(made.memory!.buffer);
+    const copy = (ptr: number, len: number) => view().slice(ptr >>> 0, (ptr >>> 0) + (len >>> 0));
+    const text = (ptr: number, len: number) => new TextDecoder().decode(copy(ptr, len));
+
+    const imports: WebAssembly.Imports = {
+        psi: {
+            // THE MOSTS OF WHAT A MODULE SENDS ARE ASKED BEFORE THE COPY (`sendRefusal`). A refusal is thrown into the
+            // module's `deliver`: the delivery fails (`deliver` below says so, with the words in the log), and the
+            // broker ends the instance.
+            send: (ptr: number, len: number) => {
+                const why = sendRefusal(len >>> 0, left);
+                if (why) throw new Error(why);
+                const envelope = copy(ptr, len);
+                left += envelope.length;
+                outbox.push(envelope);
+            },
+            log: (ptr: number, len: number) => log(text(ptr, len)),
+            now_ms: () => BigInt(Math.floor(nowMs())),
+        },
+        ...inertWasi(made, log, nowMs),
+    };
     const instance = await WebAssembly.instantiate(module, imports);
     const exports = instance.exports as {
         memory: WebAssembly.Memory;
@@ -180,6 +232,7 @@ export const startPlugin = async (
         },
         deliver(envelope) {
             outbox = [];
+            left = 0;
             let trapped = false;
             try {
                 const ptr = exports.alloc(envelope.length);

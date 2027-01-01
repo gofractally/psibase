@@ -31,6 +31,10 @@ pub struct Case {
     pub accepted: bool,
     pub refused: bool,
     pub fuel: Option<api::FuelSaid>,
+    /// THE ACCOUNT THE CASE'S NETWORK NAMES AS ITS BILLING SERVICE: what
+    /// its rows were read with. Empty: the network names none, nobody
+    /// bills. (`show` names no account: it words fuel by this alone.)
+    pub bills: &'static str,
     pub kept: Option<Result<String, String>>,
     pub more_mine: bool,
     pub more_held: bool,
@@ -45,6 +49,7 @@ impl Case {
             accepted: self.accepted,
             refused: self.refused,
             fuel: self.fuel.as_ref(),
+            bills: self.bills,
             kept: self.kept.clone(),
             more_mine: self.more_mine,
             more_held: self.more_held,
@@ -58,6 +63,7 @@ impl Case {
             self.lines.iter().map(|l| (&l.address, l.amount.as_str())),
             self.accepted,
             self.fuel.as_ref(),
+            self.bills,
         )
     }
 }
@@ -122,9 +128,26 @@ pub fn waits(from: &str, to: &str, amount: &str, memo: &str) -> GroupLine {
     }
 }
 
-/// The fuel escrow: only the billing service takes from it.
+/// THE BILLING APP'S ACCOUNT, `vserver`: the account most of these cases'
+/// network names as billing ([`Case::bills`]). The cases at the end are
+/// of a network that names another account ([`OTHER_BILLS`]) and of one
+/// that names none: the wallet words fuel by what the network names, and
+/// holds no name of its own.
+pub const VSERVER_BILLS: &str = "vserver";
+/// Another network's billing service.
+pub const OTHER_BILLS: &str = "fuel";
+
+/// The fuel escrow of a network whose billing service is `vserver`:
+/// only the billing service takes from it.
 pub fn fuel(amount: &str) -> GroupLine {
-    line("vserver", ME, FUEL_KIND, 0, amount, 0x05)
+    fuel_with(VSERVER_BILLS, amount)
+}
+
+/// What `trustee` holds for alice under the fuel kind, on the fuel's
+/// terms. It is alice's FUEL where the network names `trustee` as
+/// billing, and an escrow as any other where it does not.
+pub fn fuel_with(trustee: &str, amount: &str) -> GroupLine {
+    line(trustee, ME, FUEL_KIND, 0, amount, 0x05)
 }
 
 pub fn said(credit: &str, waiting: &str) -> Option<api::FuelSaid> {
@@ -160,6 +183,7 @@ fn case(name: &'static str, lines: Vec<GroupLine>) -> Case {
         accepted,
         refused: false,
         fuel: None,
+        bills: VSERVER_BILLS,
         kept: None,
         more_mine: false,
         more_held: false,
@@ -364,6 +388,44 @@ pub fn cases() -> Vec<Case> {
             more_mine: true,
             more_held: true,
             ..case("lists that go on past what was read", vec![own("1.0000")])
+        },
+        // WHO BILLS IS THE NETWORK'S TO SAY. (At the end, so that the
+        // cases above keep their places in what is made from them.)
+        // A network that names another account: what THAT account holds
+        // under the fuel kind is the fuel; what `vserver` holds under
+        // the same kind there is an escrow as any other (it is
+        // installed, and bills nobody).
+        Case {
+            fuel: said("122.0000", "0.4500"),
+            bills: OTHER_BILLS,
+            ..case(
+                "a network that names another billing service: fuel is what that account holds",
+                vec![
+                    own("10.0000"),
+                    fuel_with(OTHER_BILLS, "0.4500"),
+                    fuel_with(VSERVER_BILLS, "0.3000"),
+                ],
+            )
+        },
+        // The same network, the escrow taken whole into the credit: the
+        // row the credit is shown in is the named account's.
+        Case {
+            fuel: said("122.4500", "0.0000"),
+            bills: OTHER_BILLS,
+            ..case(
+                "a network that names another billing service, all of the fuel credit",
+                vec![own("10.0000")],
+            )
+        },
+        // A network that names none: nothing is fuel, whatever a page was
+        // told of a credit.
+        Case {
+            fuel: said("122.0000", "0.3000"),
+            bills: "",
+            ..case(
+                "a network where nobody bills: nothing is fuel",
+                vec![own("10.0000"), fuel_with(VSERVER_BILLS, "0.3000")],
+            )
         },
     ]
 }

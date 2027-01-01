@@ -27,7 +27,7 @@ psinode-vault = { path = "../psinode-vault" }
 psinode-storage = { path = "../psinode-storage" }
 psizam = { path = "../psizam", features = ["engine"] }
 # The test binary gives itself a chain by replaying a captured one, and
-# reads the command line of the C++ psinode to build the host configuration
+# reads the command line of the C++ psinodec to build the host configuration
 # the services see (rust/node/psinode-options has the command line; it brings psinode-config and
 # psinode-prover into this workspace's lock file).
 psinode-replay = { path = "../psinode-replay" }

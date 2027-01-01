@@ -15,6 +15,7 @@ use common::*;
 use psibase::services::setcode::action_structs::setEntry;
 use psibase_client_plugin::envelope::HOST;
 use psibase_client_plugin::rt::testing as broker;
+use psibase_client_plugin::{account, method};
 use serde_json::json;
 
 /// An account whose name does not fit its number (gofractally/psibase#2718):
@@ -206,17 +207,19 @@ fn the_action_is_setcodes_set_entry_of_the_account_the_pages_kind_and_the_hash()
     assert_eq!(
         (
             actions.len(),
-            actions[0].method.as_str(),
+            actions[0].service,
+            actions[0].method,
             read.account.to_string(),
             read.kind,
             read.hash
         ),
         (
             1,
-            "setcode.setEntry",
+            Some(account!("setcode")),
+            method!("setEntry"),
             "alice".to_string(),
             psibase::SITE_KIND,
-            OTHER_FOLDER
+            OTHER_FOLDER.into()
         )
     );
 }

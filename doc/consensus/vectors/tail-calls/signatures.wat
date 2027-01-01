@@ -1,6 +1,9 @@
 ;; Two functions with different parameter lists that tail-call each other:
 ;; $narrow takes one i64, $wide twelve (more than a machine passes in
 ;; registers). narrow(n) is 66 for an odd n and 0 for an even one.
+;; Neither is of the other's type, so each tail call is a call followed by a
+;; return and every level stays charged: narrow(n) needs 120 for $narrow and
+;; 128 for $wide in turn, n + 1 functions in all.
 ;; Costs: $narrow 120 (16 + 8 + 96: the twelve arguments of $wide as
 ;; operands), $wide 128 (16 + 96 + 16).
 (module

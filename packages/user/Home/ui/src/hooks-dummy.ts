@@ -18,14 +18,15 @@
 // the word and says that all is gone, and then its records in the sample ARE gone (the switches, the lines, the rows
 // above). The test's or the mock's hand puts it to say otherwise: that it does not take the word or has not come up
 // (`eraseTakes`), a failure, or nothing yet (`eraseSays`: an erasing that runs).
+import { accountName, accountNumber } from "../../../../shared-ui/lib/account-codec.ts";
 import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
-import type { BackgroundActed, BackgroundAsked, BackgroundOver, BackgroundRow, BackgroundWhy, ChangedKey, ErasedSaid, HomeHooks, Receipt, SignedAsked, SignedElsewhere, SignedLine, SignedMissed, SignedOver, SignedRow, SignedWhy, Watch } from "./hooks";
+import type { BackgroundActed, BackgroundAsked, BackgroundOver, BackgroundRow, BackgroundWhy, ChangedKey, ErasedSaid, HomeHooks, Profile, Receipt, SignedAsked, SignedElsewhere, SignedLine, SignedMissed, SignedOver, SignedRow, SignedWhy, Watch } from "./hooks";
 import type { Role } from "./roles-hooks";
 import { elsewhereOf } from "./signed-wire";
 import type { StoreCard } from "./store";
 
 /** Everything watched, by its name in `HomeHooks`. */
-export type Watched = "changedKeys" | "rolesOf" | "apps" | "featured" | "app" | "settingsFile" | "provider" | "backgroundList" | "signedList";
+export type Watched = "changedKeys" | "rolesOf" | "apps" | "featured" | "app" | "settingsFile" | "provider" | "profile" | "authServices" | "accountNames" | "backgroundList" | "signedList";
 /** What is read once. */
 export type ReadOnce = "categories" | "claimants" | "myHosts";
 /** What the person does. */
@@ -54,7 +55,6 @@ const sample = () => ({
         card("ipfs", "Files", "Keep files and folders on the network, and share them by a link.", "productivity"),
         card("contacts", "Contacts", "Accounts you gave a name of your own, kept on this device.", "social"),
         card("profiles", "Profile", "Your name and picture, as other accounts see them.", "social"),
-        card("vserver", "Resources", "Your fuel, and what the network charges for it.", "network"),
         card("forum", "Forum", "Communities: topics, replies, likes, and the people who keep them.", "social"),
         card("exchange", "Exchange", "Trade tokens with other accounts, at prices you set.", "money"),
         card("mail", "Mail", "Letters to people on this network, sealed so that only the two of you can read them.", "social"),
@@ -69,6 +69,12 @@ const sample = () => ({
     roles: { alice1: [role("bakery5", "approve", { waiting: 2 }), role("choir7", "propose"), role("street-news3", "view", { public: true })] } as Record<string, Role[]>,
     /** Where an account is reached, if not here. */
     providers: { dave4: "https://other.example" } as Record<string, string>,
+    /** What an account shows of itself in Profile. The person has given a name and no picture (a picture's path would be asked of a node, and the sample has none). */
+    profiles: { alice1: { displayName: "Alice", picture: "", pictureBlock: 0 } } as Record<string, Profile>,
+    /** Whom each account's signing is done by (its auth service). A name that is not here is no account's. */
+    authServices: { alice1: "auth-sig", bob22: "auth-sig", bakery5: "auth-multi", choir7: "auth-multi", "street-news3": "auth-multi" } as Record<string, string>,
+    /** The names registered that their account's number does not give back (long ones). A number of that kind with no name here has none. */
+    longNames: ["bakery-on-mill-street-5"] as string[],
     /** Who registered each host's domain, and the hosts the person lists as their own. */
     claimants: { "files.example": ["files4"] } as Record<string, string[]>,
     myHosts: ["files4"],
@@ -227,6 +233,29 @@ export const hooksDummy = () => {
         categories: () => once("categories", () => [...data.categories]),
         settingsFile: watch("settingsFile", () => data.settingsFile),
         provider: (account) => watch("provider", () => data.providers[account] ?? ""),
+        profile: (account) => watch("profile", () => (data.profiles[account] ? { ...data.profiles[account] } : null)),
+        // (One entry for each name, in the order given; null at the place of a name no account of the sample has.)
+        authServices: (accounts) =>
+            watch("authServices", () =>
+                accounts.map((account) => {
+                    const named: unknown = data.authServices[account];
+                    return typeof named === "string" ? named : null;
+                }),
+            ),
+        // (One entry for each number, in the order given. A number whose own text is a name is that name; any other
+        // is the long name the sample has registered for it, with `+N` for a numbered account, or null.)
+        accountNames: (accounts) => {
+            const numbers = [...accounts];
+            return watch("accountNames", () =>
+                numbers.map((number) => {
+                    const own = accountName(number);
+                    if (own !== "" && !own.startsWith("#")) return own;
+                    const spelled = data.longNames.find((name) => accountNumber(name) === (number & ~255n));
+                    const sub = number & 255n;
+                    return spelled === undefined ? null : sub ? `${spelled}+${sub}` : spelled;
+                }),
+            );
+        },
         claimants: (domain) => once("claimants", () => [...(data.claimants[domain] ?? [])]),
         myHosts: () => once("myHosts", () => [...data.myHosts]),
         adoptKey: (key) => settle("adoptKey", key),

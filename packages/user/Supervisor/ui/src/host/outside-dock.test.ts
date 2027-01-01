@@ -227,6 +227,22 @@ describe("the dock's outside list: what a line must be", () => {
         expect(showsApp([], "chat", DOCK)).toBe(false);
     });
 
+    it("a channel that shows one stored action is no page of the app: with only such channels of the app open under the dock the app is not open, and with a page of it that the dock carries beside them it is", () => {
+        const dock = { origin: DOCK, shell: "home", closed: false };
+        const shows = [
+            { ...dock, name: "show/7", app: "chat" },
+            { ...dock, name: "show/18446744073709551615", app: "chat" },
+        ];
+        const carried = { ...dock, name: "chat:1:main", app: "chat" };
+        expect([
+            showsApp(shows.slice(0, 1), "chat", DOCK),
+            showsApp(shows, "chat", DOCK),
+            showsApp([...shows, { ...dock, name: "bridge:1:main", app: "bridge" }], "chat", DOCK),
+            showsApp([...shows, carried], "chat", DOCK),
+            showsApp([carried, ...shows], "chat", DOCK),
+        ]).toEqual([false, false, false, true, true]);
+    });
+
     it("not a line whose app, via or host is not of the form", async () => {
         const t = made();
         const bad = [

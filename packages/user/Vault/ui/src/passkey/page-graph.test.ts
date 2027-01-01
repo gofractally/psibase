@@ -7,7 +7,9 @@
 //
 // THE BUNDLER ITSELF IS ASKED (as Supervisor ui's common-lib-entries.test.ts asks it): the script is built with
 // nothing written, by a configuration of this test's own (not the package's vite.config.mts, whose plugins write
-// into the package's built files), with the one alias the package's build gives the entry (packages/vite.shared.ts).
+// into the package's built files), with the one alias the package's build gives the entry (packages/vite.shared.ts)
+// and the one it gives the run time of a prepared query (the package's vite.config.mts: the script reads an account's
+// record with one, cli-login/chain-record.ts).
 // Each module's edges are the bundler's own account of them: what the module imports where it stands, and what it
 // asks for when its code runs. No source text is read here.
 import { resolve } from "node:path";
@@ -33,7 +35,12 @@ beforeAll(async () => {
         configFile: false,
         root: UI,
         logLevel: "silent",
-        resolve: { alias: [{ find: /^@psibase\/common-lib\/tapos$/, replacement: ENTRY }] },
+        resolve: {
+            alias: [
+                { find: /^@psibase\/common-lib\/tapos$/, replacement: ENTRY },
+                { find: /^psio\/pql-runtime$/, replacement: FORMAT_LIBRARY + "pql-runtime.ts" },
+            ],
+        },
         build: { write: false, minify: false, rollupOptions: { input: SCRIPT } },
         plugins: [
             {

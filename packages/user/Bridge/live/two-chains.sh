@@ -7,7 +7,7 @@
 # As packages/user/Relay/live/two-chains.sh boots its pair, with the
 # bridge on each chain: chain A at https://brga.lvh.me:8831 and chain B
 # at https://brgb.lvh.me:8833 (HOST_A, PORT_A, HOST_B, PORT_B name
-# others), each one psinode-rs with one producer `prod` that SIGNS (a new
+# others), each one psinoder with one producer `prod` that SIGNS (a new
 # secp256k1 block key, given to the node and named at boot), booted as
 # DevDefault with Merkle, Relay and Bridge from the build's own packages,
 # (PACKAGES names others), named NAME_A / NAME_B (default alpha-net and
@@ -40,7 +40,7 @@ PACKAGES=${PACKAGES:-DevDefault Merkle Relay Bridge}
 CA=${PSIBASE_CA:-$HOME/.psibase-dev-ca-lvh}
 BUILD=$(cd "$BUILD" && pwd -P)
 REPO=$(cd "$(dirname "$0")/../../../.." && pwd -P)
-NODE=${PSINODE_BIN:-$BUILD/rust/rust-node-target/release/psinode-rs}
+NODE=${PSINODE_BIN:-$BUILD/rust/rust-node-target/release/psinoder}
 PSIBASE=$BUILD/rust/release/psibase
 [ -x "$NODE" ] && [ -x "$PSIBASE" ] || { echo "no node at $NODE or no psibase at $PSIBASE" >&2; exit 1; }
 # Which of the two to boot: both, or the one named (CHAINS=a or CHAINS=b).
@@ -54,10 +54,8 @@ mkdir -p "$WORK"
 export PSINODE_RS_PREFIX=${PSINODE_RS_PREFIX:-$BUILD}
 HOST_A=${HOST_A:-brga.lvh.me}; PORT_A=${PORT_A:-8831}
 HOST_B=${HOST_B:-brgb.lvh.me}; PORT_B=${PORT_B:-8833}
-FUEL=${FUEL:-$(cd "$(dirname "$0")/../../Relay/live" && pwd)/fuel.sh}
 CARRY=${CARRY:-$BUILD/carrier-target/aarch64-apple-darwin/release/carry}
 [ -x "$CARRY" ] || { echo "no carrier program at $CARRY (build packages/user/Relay/carrier, or set CARRY)" >&2; exit 1; }
-[ -f "$FUEL" ] || { echo "no fuel script at $FUEL" >&2; exit 1; }
 
 certificate() { # host
     local host=$1 cert=$CA/$1.pem key=$CA/$1.key cnf
@@ -159,9 +157,9 @@ print(json.dumps({'verifier': code_hash.hex(), 'rawData': key['rawData']}))") ||
     }
     # The range length, then BFT with the one producer. Each is an act of an
     # account of the chain's own, which answers to the producer's key.
-    # (Billing is on: a transaction is paid for by the sender of its first
-    # action. The chain's own accounts hold no fuel, so each of these
-    # begins with an action of the producer's account that changes nothing.)
+    # (Each of these begins with an action of the producer's account that
+    # changes nothing: where a chain bills, a transaction is paid for by the
+    # sender of its first action, and the chain's own accounts hold no fuel.)
     local first='{"sender":"prod","service":"relay","method":"chainId","data":{}}'
     echo "[$first,{\"sender\":\"merkle\",\"service\":\"merkle\",\"method\":\"setRange\",\"data\":{\"length\":$RANGE}}]" |
         P push $api - > "$dir/range.log" 2>&1 || { echo "setting the range length on chain $name failed; see $dir/range.log" >&2; }
@@ -174,9 +172,7 @@ print(json.dumps({'verifier': code_hash.hex(), 'rawData': key['rawData']}))") ||
     settled bft
     # An account that carries and sends: it accepts any sender, and signs nothing.
     P create $api -i carrier > "$dir/carrier.log" 2>&1 || { echo "creating the account carrier on chain $name failed; see $dir/carrier.log" >&2; }
-    # Billing is on. The network's token (made by the boot), and fuel for
-    # the carrier from the treasury the boot gave the producer. Another
-    # account is given fuel the same way: live/fuel.sh.
+    # The network's token, where the boot made one.
     echo '[{"sender":"prod","service":"genesis","method":"get_token","data":{}}]' | P push $api --trace json - 2>/dev/null | python3 -c '
 import json, sys
 def walk(x):
@@ -188,7 +184,6 @@ def walk(x):
     elif isinstance(x, list):
         for v in x: walk(v)
 walk(json.load(sys.stdin))' > "$dir/psi-token" || true
-    "$FUEL" "$BUILD" "$dir" "$host" carrier || echo "fuel for carrier on chain $name failed" >&2
     # WHAT THE NETWORK CALLS ITSELF (NAME_A, NAME_B), set before the other
     # chain registers this one, so that the registration proves the name too.
     local called; called=$([ "$name" = a ] && echo "${NAME_A-alpha-net}" || echo "${NAME_B-beta-net}")

@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 # THIS SCRIPT IS HEAD'S (the line that carries every app). ON THIS LINE, THE
-# BASE, IT CANNOT RUN, and no line below was turned for this line: nothing
-# is turned by reading. WHY, by reading (it was not run here):
+# BASE, IT CANNOT RUN, and no line below was turned for this line BUT ONE:
+# the list of views it adds (`DEV`) names no view of a billing app any more
+# (rust/psicl/dev-build.sh lays none out, and which account bills is the
+# chain's answer). THAT LINE WAS TURNED BY READING, NOT RUN; nothing else
+# is turned by reading. WHY it cannot run, by reading (it was not run here):
 #  - its parts order, number, press and scroll are asked of www's view (the
 #    bar `www`; the view's own line "s signs in as another account   o
 #    signs out"), given with `--dev www=`. This tree has no www crates, so
@@ -62,6 +65,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -83,7 +87,7 @@ WWW = os.environ.get('PSICL_WWW', APPS + '/www')
 ENV = dict(os.environ, PSICL_PASSPHRASE_STORE='file', PSICL_NO_BROWSER='1')
 
 DEV = ['--dev', 'www=' + WWW]
-for app in ['tokens', 'profiles', 'contacts', 'ipfs', 'vserver', 'shop', 'future']:
+for app in ['tokens', 'profiles', 'contacts', 'ipfs', 'shop', 'future']:
     if os.path.exists('%s/%s/cli/cli.wasm' % (APPS, app)):
         DEV += ['--dev', '%s=%s/%s' % (app, APPS, app)]
 for app in ['gamma', 'alpha', 'delta', 'beta']:
@@ -252,7 +256,14 @@ def locked_first():
     print('lock: the home\'s vault is locked for the whole run')
     subprocess.run([PSICL, *NODE, 'broker', 'stop'], env=ENV, capture_output=True)
     subprocess.run([PSICL, 'vault', 'stop'], env=ENV, capture_output=True, text=True, timeout=60)
+    # A process that was told to stop holds the home's lock until it has ended, its socket already gone: the
+    # status then says that nothing answers and the lock is held, and to ask again in a moment. It is asked
+    # again while it says so, up to a last moment.
+    last = time.monotonic() + 30
     said = vault_status()
+    while 'no vault process answers' in said and time.monotonic() < last:
+        time.sleep(0.05)
+        said = vault_status()
     check('no vault process runs' in said, 'before the run no vault process runs (the next starts locked)', said)
 
 

@@ -323,7 +323,7 @@ pub struct Checked {
 /// its name: a delta's bytes to its id and size, a set's directory
 /// block to the schedule beside it. With the sets, the merged deltas
 /// that no kept schedule and not the merge state names. For tests and
-/// for `psinode-rs-delta-merge --check`; the node does not call it.
+/// for `psinoder-delta-merge --check`; the node does not call it.
 pub fn check(deltas: &Path) -> Result<(Vec<Checked>, Vec<PathBuf>), String> {
     use crate::state_delta_set::{file_of, made_of_bytes, set_directory};
     // (the deltas are in a directory of the database's)

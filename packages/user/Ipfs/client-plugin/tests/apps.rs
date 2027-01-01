@@ -24,9 +24,18 @@ use psibase_client_plugin::host::{Action, Applied};
 use psibase_client_plugin::rt::{self, testing as broker};
 use psibase_client_plugin::stamp::{Stamp, Stamped};
 use psibase_client_plugin::store::Store;
+use psibase_client_plugin::{method, MethodNumber};
 use std::collections::BTreeMap;
 
 const VIEW: &str = "ipfs/view";
+
+// The file store's actions the plugin sends here, by their numbers.
+const PUT_CHUNKS: MethodNumber = method!("putChunks");
+const SET_APP_PATH: MethodNumber = method!("setAppPath");
+const SET_APP_PATH_IF: MethodNumber = method!("setAppPathIf");
+const GRANT: MethodNumber = method!("grant");
+const REVOKE: MethodNumber = method!("revoke");
+const UNPIN: MethodNumber = method!("unpin");
 
 #[derive(Default)]
 struct Host {
@@ -38,8 +47,8 @@ struct Host {
     grants: BTreeMap<String, u64>,
     /// The network's default grants.
     defaults: BTreeMap<String, u64>,
-    /// Every transaction: (under a permission?, the actions' names).
-    submitted: Vec<(bool, Vec<String>)>,
+    /// Every transaction: (under a permission?, the actions' methods).
+    submitted: Vec<(bool, Vec<MethodNumber>)>,
     /// The transaction the calling app's plugin has open: what the broker
     /// answers `tx_callers`.
     asker_opened: Option<u64>,
@@ -317,8 +326,8 @@ impl Host {
         let mut files = self.files.clone();
         let mut grants = self.grants.clone();
         for action in actions {
-            match action.method.as_str() {
-                "putChunks" => {
+            match action.method {
+                PUT_CHUNKS => {
                     let (list, tier): (Vec<ipfs::ChunkIn>, u8) =
                         psio::from_pssz(&action.data).unwrap();
                     assert_eq!(
@@ -328,17 +337,17 @@ impl Host {
                     );
                     for chunk in list {
                         assert_eq!(core::sha256(&chunk.data), chunk.hash);
-                        chunks.insert(chunk.hash, chunk.data);
+                        chunks.insert(chunk.hash.into(), chunk.data);
                     }
                 }
-                "setAppPath" | "setAppPathIf" => {
+                SET_APP_PATH | SET_APP_PATH_IF => {
                     // `Some(was)`: the conditional form, and what its writer said it read.
                     let (app, path, id, was): (
                         AccountNumber,
                         String,
                         String,
                         Option<Option<String>>,
-                    ) = if action.method == "setAppPath" {
+                    ) = if action.method == SET_APP_PATH {
                         let (app, path, id) = psio::from_pssz(&action.data).unwrap();
                         (app, path, id, None)
                     } else {
@@ -377,15 +386,15 @@ impl Host {
                         }
                     }
                 }
-                "grant" => {
+                GRANT => {
                     let (app, quota): (AccountNumber, u64) = psio::from_pssz(&action.data).unwrap();
                     grants.insert(app.to_string(), quota);
                 }
-                "revoke" => {
+                REVOKE => {
                     let (app,): (AccountNumber,) = psio::from_pssz(&action.data).unwrap();
                     grants.remove(&app.to_string());
                 }
-                "unpin" => {
+                UNPIN => {
                     let (path,): (String,) = psio::from_pssz(&action.data).unwrap();
                     let under = format!("{path}/");
                     files.retain(|file, _| !file.starts_with(&under));
@@ -415,15 +424,15 @@ impl Host {
                 let body = match envelope.method.as_str() {
                     "table_get" => {
                         let a: args::table_get = psio::from_pssz(&envelope.body).unwrap();
-                        psio::to_pssz(&self.store.get(&a.table, &a.key))
+                        psio::to_pssz(&self.store.get(&a.table, &a.key).unwrap())
                     }
-                    "table_range" => {
-                        let a: args::table_range = psio::from_pssz(&envelope.body).unwrap();
-                        psio::to_pssz(&self.store.range(&a.table, &a.page).unwrap())
+                    "table_scan" => {
+                        let a: args::table_scan = psio::from_pssz(&envelope.body).unwrap();
+                        psio::to_pssz(&self.store.scan(&a.table, &a.page).unwrap())
                     }
                     "table_apply" => {
                         let a: args::table_apply = psio::from_pssz(&envelope.body).unwrap();
-                        psio::to_pssz(&self.store.apply(&a.writes))
+                        psio::to_pssz(&self.store.apply(&a.writes).unwrap())
                     }
                     "read" | "read_at" => {
                         let request = if envelope.method == "read" {
@@ -474,10 +483,10 @@ impl Host {
                                 .actions
                         };
                         self.submitted
-                            .push((under, actions.iter().map(|a| a.method.clone()).collect()));
+                            .push((under, actions.iter().map(|a| a.method).collect()));
                         match self.apply(&actions) {
                             Ok(()) => psio::to_pssz(&Applied {
-                                id: format!("tx{}", self.submitted.len()),
+                                id: Some([self.submitted.len() as u8; 32]),
                                 block: Some(Stamp {
                                     number: 41,
                                     id: String::new(),
@@ -611,12 +620,12 @@ impl Host {
         self.joined.retain(|(handle, _, _)| *handle != tx);
         self.apply(&actions)
     }
-    /// What waits in `tx`: (the word, the action's name).
-    fn waiting(&self, tx: u64) -> Vec<(u8, String)> {
+    /// What waits in `tx`: (the word, the action's method).
+    fn waiting(&self, tx: u64) -> Vec<(u8, MethodNumber)> {
         self.joined
             .iter()
             .filter(|(handle, _, _)| *handle == tx)
-            .map(|(_, how, action)| (*how, action.method.clone()))
+            .map(|(_, how, action)| (*how, action.method))
             .collect()
     }
     fn list(&mut self, app: &str, path: &str) -> Option<Vec<AppEntry>> {
@@ -716,13 +725,7 @@ fn an_app_writes_and_reads_only_its_own_folder_under_the_users_grant_with_no_que
     host.grants.insert("shop".into(), 1000);
     // One transaction: the chunk and setAppPath, under the grant.
     host.write("shop", "settings.dat", b"sealed bytes").unwrap();
-    assert_eq!(
-        host.submitted,
-        vec![(
-            true,
-            vec!["putChunks".to_string(), "setAppPath".to_string()]
-        )]
-    );
+    assert_eq!(host.submitted, vec![(true, vec![PUT_CHUNKS, SET_APP_PATH])]);
     assert!(host.files.contains_key("/apps/shop/settings.dat"));
     assert!(host.presented.is_empty(), "nobody is asked");
     assert_eq!(
@@ -731,7 +734,7 @@ fn an_app_writes_and_reads_only_its_own_folder_under_the_users_grant_with_no_que
     );
     // The same bytes again: the chunk is there, only the path is set.
     host.write("shop", "copy", b"sealed bytes").unwrap();
-    assert_eq!(host.submitted[1], (true, vec!["setAppPath".to_string()]));
+    assert_eq!(host.submitted[1], (true, vec![SET_APP_PATH]));
     // Not there: an ordinary answer.
     assert_eq!(host.read("shop", "nothing"), None);
     // ANOTHER APP reads its own folder: shop's file is not there for it, whatever path it gives.
@@ -978,7 +981,7 @@ fn with_no_grant_the_user_is_asked_once_in_the_files_page_and_both_answers_are_k
         psio::to_pssz(&("grant-shop".to_string(), 500u64, true)),
     )
     .unwrap();
-    assert_eq!(host.submitted, vec![(false, vec!["grant".to_string()])]);
+    assert_eq!(host.submitted, vec![(false, vec![GRANT])]);
     assert_eq!(host.grants["shop"], 500);
     assert_eq!(host.dismissed, vec!["grant-shop".to_string()]);
     // Delivered again, as the host does: written, with no question.
@@ -1054,7 +1057,7 @@ fn the_networks_default_grant_needs_no_question_and_the_apps_list_shows_and_ends
         .unwrap();
     assert_eq!(
         host.submitted.last().unwrap(),
-        &(false, vec!["revoke".to_string(), "unpin".to_string()])
+        &(false, vec![REVOKE, UNPIN])
     );
     assert!(
         !host.grants.contains_key("shop")
@@ -1092,10 +1095,7 @@ fn a_write_joins_the_callers_transaction_answers_the_files_id_and_stores_nothing
     // standing grant; nothing was submitted here and nobody was asked.
     assert_eq!(
         host.waiting(7),
-        vec![
-            (STANDING, "putChunks".to_string()),
-            (STANDING, "setAppPath".to_string())
-        ]
+        vec![(STANDING, PUT_CHUNKS), (STANDING, SET_APP_PATH)]
     );
     assert!(host.submitted.is_empty(), "the opener submits, not Files");
     assert!(host.presented.is_empty());
@@ -1115,7 +1115,7 @@ fn a_write_joins_the_callers_transaction_answers_the_files_id_and_stores_nothing
 
     // Bytes the store has: only the path is added.
     host.write_into("shop", 8, "again", bytes).unwrap();
-    assert_eq!(host.waiting(8), vec![(STANDING, "setAppPath".to_string())]);
+    assert_eq!(host.waiting(8), vec![(STANDING, SET_APP_PATH)]);
     // Another transaction open is another transaction.
     assert!(host.waiting(7).is_empty());
 
@@ -1163,7 +1163,7 @@ fn with_no_grant_a_joined_write_adds_nothing_and_the_user_is_asked_and_a_joined_
     host.write("shop", "picture", b"abc").unwrap();
     let submitted = host.submitted.len();
     host.remove_from("shop", 11, "picture").unwrap();
-    assert_eq!(host.waiting(11), vec![(STANDING, "setAppPath".to_string())]);
+    assert_eq!(host.waiting(11), vec![(STANDING, SET_APP_PATH)]);
     assert_eq!(host.submitted.len(), submitted, "nothing is submitted here");
     assert!(
         host.files.contains_key("/apps/shop/picture"),
@@ -1218,10 +1218,10 @@ fn a_joined_write_or_remove_names_only_the_calling_apps_own_folder_whatever_path
     assert_eq!(host.joined.len(), 6, "two putChunks and four setAppPath");
     for (_, how, action) in &host.joined {
         assert_eq!(*how, STANDING);
-        if action.method == "putChunks" {
+        if action.method == PUT_CHUNKS {
             continue;
         }
-        assert_eq!(action.method, "setAppPath");
+        assert_eq!(action.method, SET_APP_PATH);
         let (app, path, _): (AccountNumber, String, String) =
             psio::from_pssz(&action.data).unwrap();
         assert_eq!(
@@ -2188,10 +2188,7 @@ fn of_two_writers_that_read_the_same_id_the_second_is_answered_changed_reads_aga
     );
     assert_eq!(
         host.submitted,
-        vec![(
-            true,
-            vec!["putChunks".to_string(), "setAppPathIf".to_string()]
-        )],
+        vec![(true, vec![PUT_CHUNKS, SET_APP_PATH_IF])],
         "one transaction under the grant: the bytes and the conditional write"
     );
     // The second, which says "none" too: not written, and told what is there.
@@ -2279,10 +2276,7 @@ fn of_two_writers_that_read_the_same_id_the_second_is_answered_changed_reads_aga
     );
     assert_eq!(
         host.submitted[sent..],
-        [(
-            true,
-            vec!["putChunks".to_string(), "setAppPathIf".to_string()]
-        )],
+        [(true, vec![PUT_CHUNKS, SET_APP_PATH_IF])],
         "sent once, refused by the chain, and not tried again"
     );
     assert_eq!(
@@ -2380,10 +2374,7 @@ fn of_two_writers_that_read_the_same_id_the_second_is_answered_changed_reads_aga
         .unwrap();
     assert_eq!(
         host.submitted.last().unwrap(),
-        &(
-            true,
-            vec!["putChunks".to_string(), "setAppPath".to_string()]
-        )
+        &(true, vec![PUT_CHUNKS, SET_APP_PATH])
     );
     assert_eq!(
         host.read("shop", "settings.dat").as_deref(),

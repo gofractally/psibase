@@ -244,7 +244,7 @@ fn claim_of(given: &Value, chain: &ChainId, at: &str) -> Result<(RelayClaim, Evi
     // transaction's claim for `verify-rly`, and beside it the claim with
     // its proof. The claim itself goes in the action that stands on it.
     let evidence = Evidence {
-        verify_service: relay_core::VERIFY_RELAY.to_string(),
+        verify_service: relay_core::VERIFY_RELAY,
         claim: claim.digest().to_vec(),
         proof: ClaimProof::pack(&claim, &proof),
     };

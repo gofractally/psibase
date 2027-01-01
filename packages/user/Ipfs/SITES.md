@@ -504,27 +504,24 @@ fallback added for it, and nothing new may be built on `sites`.
   `getSize`, `remove`), and `packages/user/Tokens/terms/src/lib.rs`, which
   reads a file from `sites` (`getProps`, `getData`).
 - The network logo. `packages/user/Branding/service/src/lib.rs` reads
-  `/network_logo` from `sites` (`getProps`); the Branding plugin uploads
-  it through `sites:plugin`.
+  `/network_logo` from `sites` (`getProps`). No page or plugin uploads
+  one now: the Branding plugin, which did through the old plugin of
+  Sites, has left.
 
-**Plugins that import `sites:plugin`** (uploads and settings of a site in
-`sites`, or its queries): Workshop (`upload`, `upload_tree`, `enable_spa`,
-`set_csp`, `set_cache_mode`, `delete_csp`, `remove`), Config and Explorer
-(`authorized::graphql`), Packages (the upload of a package's `data/`),
-Tokens and Branding (the icon and the logo above).
+**The old plugin of Sites** (`sites:plugin`: uploads and settings of a
+site in `sites`) has left the tree, after the plugins that imported it:
+Workshop, the old plugin of Packages and the old plugin of Branding.
 
 **Packages whose own files are still installed into `sites`** (`data/` in
 the package, or a `sites` action in its postinstall):
 
 - Profiles: its page and client plugin, and its policy (`setcsp`). Left
   whole until its avatars move: no account in two stores.
-- Branding: its plugin file (`plugins = ["branding-plugin"]`, no
-  `site-store`).
 - Host: its nine plugin files (`DATA` in CMakeLists.txt). Parked.
 - HostLoginPrompt: its page and plugin under the account `host`, and its
   policy (`setcsp` in `packages/user/Host/LoginPrompt/postinstall.json`).
   Parked.
-- Sites itself: its plugin and client plugin.
+- Sites itself: its client plugin.
 - Genesis (`packages/user/Genesis/service/Cargo.toml`, `data`), the test
   issuers of Tokens (`packages/user/Tokens/test-issuers/*/Cargo.toml`) and
   `rust/test_package`.

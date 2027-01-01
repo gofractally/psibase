@@ -33,8 +33,8 @@
 //   The rest of the environment is passed on to the walk, or to the program, as it is (CHROME, SHOTS, CONSOLE,
 //   HELD_CAP_MS, ...).
 //
-// THE BUILD FOLDER holds rust/rust-node-target/release/psinode-rs, rust/release/psibase and share/psibase/packages
-// (DevDefault with the Genesis package, so the network bills; XSignup, XIndex and XEvents for the node itself).
+// THE BUILD FOLDER holds rust/rust-node-target/release/psinoder, rust/release/psibase and share/psibase/packages
+// (DevDefault with the Genesis package; XSignup, XIndex and XEvents for the node itself).
 //
 // THE SHARED LIBRARY'S BUILT ENTRY, common-lib's dist/tapos.js in this tree (the library's build makes it), is what
 // the node's head is read with: without it nothing is made or started.
@@ -68,7 +68,6 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const RUN_PREFIX = "/tmp/client-host-chain-";
 /** The account the sign-up service invites as, and what the treasury sends it (the figures of tools/signup/open-signup.sh). */
 const INVITER = "signupsvc";
-const INVITER_FUEL = 10000000;
 const INVITER_BALANCE = 1000000000;
 
 // THE ARGUMENTS: the build folder and the port; then nothing (the walk's mode), or `--` and a program with its own
@@ -95,7 +94,7 @@ const host = process.env.PSIBASE_HOST ?? "clienthost.localhost";
 const walkFile = path.join(here, "client-host.mjs");
 /** What is run on the chain, in words: the walk, or the program in its place. */
 const whatRuns = program ? "the program" : "the walk";
-const tools = { node: path.join(build, "rust/rust-node-target/release/psinode-rs"), psibase: path.join(build, "rust/release/psibase"), packages: path.join(build, "share/psibase/packages") };
+const tools = { node: path.join(build, "rust/rust-node-target/release/psinoder"), psibase: path.join(build, "rust/release/psibase"), packages: path.join(build, "share/psibase/packages") };
 // The node's head is one packed record: it is read by the shared library's own reader, which is the format library's.
 // A plain node loads no source that takes the format library, so the reader comes from the library's BUILT entry
 // `./tapos` (replay-modes.mjs beside this file takes it the same way).
@@ -394,8 +393,8 @@ const startNode = async (tls) => {
 };
 /**
  * SIGN-UP OPENED, as an operator opens it (tools/signup/open-signup.sh): the service's configuration with the
- * development provider; the inviting account, created with the key the node signs as it with; fuel for it from the
- * treasury; its acceptance of the network's token, which only the node can sign; and tokens for it to give.
+ * development provider; the inviting account, created with the key the node signs as it with; its acceptance of the
+ * network's token, which only the node can sign; and tokens for it to give.
  */
 const openSignup = async (token) => {
     const signup = `x-signup.${host}`;
@@ -413,8 +412,6 @@ const openSignup = async (token) => {
     const pem = path.join(run, "inviter.pem");
     fs.writeFileSync(pem, (await inviter()).key);
     await psibase(`creating the account ${INVITER}`, ["create", "-k", pem, INVITER]);
-    // (What the billing service, `vserver`, holds for an account as fuel: its kind 31.)
-    await pay({ trustee: "vserver", beneficiary: INVITER, kind: 31, tag: "0" }, INVITER_FUEL, "fuel for the sign-up service");
     // The node sees the account once it has the block.
     await until(`the account ${INVITER} on the chain with this node's key`, 60, async () => (await inviter()).ready === true);
     const accept = await ask(signup, "/inviter/accept", { method: "POST", body: "{}" });

@@ -214,7 +214,7 @@ pub const ENGINE_SLOTS: usize = 3;
 ///
 /// the thread that executes blocks; the thread that runs the HTTP side's
 /// `Node` (the run queue and its timer, WebSockets and peer connections,
-/// outgoing requests, native endpoints: `psinode-rs-http`); the service
+/// outgoing requests, native endpoints: `psinoder-http`); the service
 /// threads; the run queue's workers (`run_pool::run_workers`); the query
 /// workers. (The acceptor, the budget clock and the health sampler execute
 /// no service and hold no handle; the sampler's reader is one of

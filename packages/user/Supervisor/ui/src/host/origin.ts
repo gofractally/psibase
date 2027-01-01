@@ -1,9 +1,10 @@
 // Which app a page is, from its origin. This file imports nothing but the
-// one rule of an app's name (shared-ui account-form.ts, which itself
-// imports nothing): the host-only frame (../host-entry.ts) must not load
-// the legacy supervisor's utilities (../utils.ts), which start its network
-// queries when they are imported. That file takes `serviceFromOrigin` from
-// here.
+// one rule of an app's name and the tree's one codec of an account's
+// number (shared-ui account-form.ts and account-codec.ts, which import
+// nothing outside that folder and touch no `window`): the host-only frame
+// (../host-entry.ts) must not load the legacy supervisor's utilities
+// (../utils.ts), which start its network queries when they are imported.
+// That file takes `serviceFromOrigin` from here.
 //
 // THE SCHEME IS PART OF IT. An origin of another scheme is not of this
 // network, whatever its host: on a network served over https the one
@@ -12,6 +13,35 @@
 // http has both sides http, and passes.)
 
 import { appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
+import { accountName, accountNumber } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
+
+/**
+ * AN APP AS THIS HOST HOLDS IT WHERE IT READ THE NAME ITSELF (a page's origin's first label; the app the dock names
+ * as a view): the NAME, and THE NUMBER the tree's one codec gives that name. The name is what a store is asked by
+ * and what a sentence says; the number is what every rule compares (./consent.ts). The two are made together, by
+ * `appOf`, once, where the name is read, and travel together: nobody numbers the name again, and nobody takes the
+ * name back from the number (a name too long for the code is numbered by a hash, and that number spells no name).
+ */
+export type App = { name: string; number: bigint };
+
+/** `name` as an app this host holds: with its number. Undefined for a text that is no account's literal name: it has no number. */
+export const appOf = (name: string | undefined): App | undefined => {
+    const number = typeof name === "string" ? accountNumber(name) : 0n;
+    return typeof name === "string" && number !== 0n ? { name, number } : undefined;
+};
+
+/**
+ * AN APP WRITTEN IN THIS HOST'S SOURCE (an entry of a list of the check, the dock's name): `appOf`, held besides to
+ * a number that GIVES THE NAME BACK. A name that gives no number, or whose number does not spell it, is no entry of
+ * a list: thrown, so THE MODULE THAT WRITES IT DOES NOT LOAD. (A rule that names an account by a list holds only for
+ * a number that gives the name back: for a number made by hashing a name, another name with the same number can be
+ * found by search.)
+ */
+export const listed = (name: string): App => {
+    const app = appOf(name);
+    if (!app || accountName(app.number) !== name) throw new Error(`host: ${JSON.stringify(name)} stands on a list and is not an account's spelled name`);
+    return app;
+};
 
 const rootOf = (origin: string): { scheme: string; root: string; first: string } | undefined => {
     try {

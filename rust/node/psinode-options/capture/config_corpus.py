@@ -14,7 +14,7 @@ An entry:
             entry's config file lists db/sock itself; 'none': nothing is added
             (for entries that are refused before they listen)
   expect    'accept' or 'reject': what the entry is meant to show (checked
-            against the C++; the comparison with psinode-rs does not need it)
+            against the C++; the comparison with psinoder does not need it)
   message   'differs': the two refuse with different words, and that is a
             known difference with the reason in `why`
   late      text of the C++ log when the node takes the options and then

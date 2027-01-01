@@ -8,10 +8,12 @@ import { sha256 } from "@noble/hashes/sha256";
 import { bytesToHex } from "@noble/hashes/utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ANSWER_WORDS, MOST_NOTES, NOTED_BYTES, NOTED_PROOF, answerOf, heldNotes, dropHeld, noteAnswered, noteResponse, noteSending, notedNames, notesOf, readNote, replyOf, setFold } from "./signed-log";
+import { SENT_WORD } from "./sent-word";
+import { ANSWER_WORDS, MOST_NOTES, NOTED_BYTES, NOTED_PROOF, type SignedPath, answerOf, heldNotes, dropHeld, noteAnswered, noteResponse, noteSending, notedNames, notesOf, readNote, replyOf, setFold } from "./signed-log";
 import { KEPT_BYTES, MOST_ACTIONS, foldNoted, idDiffers, memorySigned, merged, readSent, rowOf, stateOf } from "./signed-rows";
 import { HOST_SIGNED_PENDING_PREFIX, eraseHostKept, forgetHostSession } from "./storage-keys";
 import { packSignedTransaction, packTransaction } from "./transaction";
+import { named } from "../test/named";
 
 const CHAIN = "c0ffee";
 const ID = "ab".repeat(32);
@@ -20,7 +22,7 @@ const BLOCK = "cd".repeat(32);
 /** A signed transaction of `alice`: `n` actions on `tokens`, one claim, one proof. */
 const signed = (n = 1, data = Uint8Array.of(1, 2, 3), sender = "alice") => {
     const actions = Array.from({ length: n }, (_, i) => ({ sender, service: "tokens", method: i === 0 ? "transfer" : "credit", data }));
-    const tx = packTransaction(actions, { expiration: 1_800_000_000n, flags: 0, refBlockIndex: 7, claimBudget: 0x2abc }, [{ verifier: new Uint8Array(32).fill(0xc7), data: Uint8Array.of(9) }]);
+    const tx = packTransaction(named(actions), { expiration: 1_800_000_000n, flags: 0, refBlockIndex: 7, claimBudget: 0x2abc }, [{ verifier: new Uint8Array(32).fill(0xc7), data: Uint8Array.of(9) }]);
     return { tx, bytes: packSignedTransaction(tx, [Uint8Array.of(4, 5, 6)]) };
 };
 /**
@@ -602,5 +604,99 @@ describe("what removes the log", () => {
         expect(notedNames()).toHaveLength(1);
         await eraseHostKept();
         expect(notedNames()).toEqual([]);
+    });
+});
+
+describe("the seam says to the dock that a transaction is handed to the network (sent-word.ts)", () => {
+    const SUPERVISOR = "https://supervisor.psibase.example";
+    const HOME = "https://home.psibase.example";
+    const topWas = Object.getOwnPropertyDescriptor(window, "top");
+    const originWas = Object.getOwnPropertyDescriptor(window, "origin");
+    const aboveWas = Object.getOwnPropertyDescriptor(window.location, "ancestorOrigins");
+    /**
+     * This document as a frame of the supervisor's whose parent, at the top, is the dock's page. Returns what was
+     * posted to that page. `post`: what the page's `postMessage` does in place of keeping it.
+     */
+    const underTheDock = (post?: () => void) => {
+        const posted: { message: unknown; target: string }[] = [];
+        const keep = (message: unknown, target: string) => void posted.push({ message, target });
+        Object.defineProperty(window, "top", { configurable: true, value: { postMessage: post ?? keep } });
+        Object.defineProperty(window, "origin", { configurable: true, value: SUPERVISOR });
+        Object.defineProperty(window.location, "ancestorOrigins", { configurable: true, value: [HOME] });
+        return posted;
+    };
+    afterEach(() => {
+        vi.useRealTimers();
+        if (topWas) Object.defineProperty(window, "top", topWas);
+        else delete (window as unknown as { top?: unknown }).top;
+        if (originWas) Object.defineProperty(window, "origin", originWas);
+        if (aboveWas) Object.defineProperty(window.location, "ancestorOrigins", aboveWas);
+        else delete (window.location as unknown as { ancestorOrigins?: unknown }).ancestorOrigins;
+    });
+    /** Every path a push is noted under (a new one does not compile until it stands here). */
+    const PATHS: Record<SignedPath, true> = { plugin: true, "pre-approved": true, prepared: true, owner: true, "key-roots": true };
+
+    it("EVERY PATH SAYS IT, ONCE FOR EACH PUSH: the one action sent unsigned in a role too (it goes out as the account acted as)", () => {
+        const posted = underTheDock();
+        const paths = Object.keys(PATHS) as SignedPath[];
+        expect(paths).toHaveLength(5);
+        for (const [i, path] of paths.entries()) {
+            noteSending(signed().bytes, { path }, undefined, 1000 + i);
+            expect(posted, path).toHaveLength(i + 1);
+        }
+        expect(posted).toEqual(paths.map(() => ({ message: { type: SENT_WORD }, target: HOME })));
+    });
+    it("A BACKGROUND SEND'S WORD SAYS SO, and names nothing else the seam was given", () => {
+        const posted = underTheDock();
+        noteSending(signed().bytes, { path: "plugin", app: "wallet", shell: "home", person: "alice", as: "bob", background: true, words: "pay bob" }, undefined, 1000);
+        expect(posted.map((p) => p.message)).toStrictEqual([{ type: SENT_WORD, background: true }]);
+    });
+    it("A STORE THAT CANNOT BE WRITTEN: the word is said before the store is tried, and `noteSending` answers as before", () => {
+        const posted = underTheDock();
+        vi.spyOn(console, "warn").mockImplementation(() => undefined);
+        /** How many words the dock had been handed at each try of a write. */
+        const saidByThen: number[] = [];
+        local.refuses = () => {
+            saidByThen.push(posted.length);
+            return true;
+        };
+        const { bytes } = signed();
+        const sent = noteSending(bytes, { path: "plugin", app: "wallet" }, undefined, 1000);
+        expect(posted).toHaveLength(1);
+        expect(saidByThen.length).toBeGreaterThan(0);
+        expect(saidByThen[0]).toBe(1);
+        // (As before: held in this page's memory, nothing in the store.)
+        expect(sent?.bytes).toEqual(bytes);
+        expect(heldNotes().map(([name]) => name)).toEqual([sent!.name]);
+        expect(notedNames()).toEqual([]);
+    });
+    it("A POST THAT THROWS: `noteSending` does not throw, and the note is written", () => {
+        underTheDock(() => {
+            throw new Error("the top window does not take it");
+        });
+        vi.spyOn(console, "warn").mockImplementation(() => undefined);
+        const noted = (() => {
+            try {
+                return noteSending(signed().bytes, { path: "plugin" }, undefined, 1000);
+            } catch (e) {
+                return `thrown: ${String(e)}`;
+            }
+        })();
+        expect(typeof noted).toBe("object");
+        const name = (noted as { name: string }).name;
+        expect(notedNames()).toEqual([name]);
+        expect(readNote(name)).toMatchObject({ at: 1000, path: "plugin" });
+    });
+    it("NOTHING TO SEND: nothing is said", () => {
+        const posted = underTheDock();
+        for (const body of [undefined, new Uint8Array(0), "", { not: "bytes" }]) expect(noteSending(body, { path: "plugin" })).toBeUndefined();
+        expect(posted).toEqual([]);
+    });
+    it("SAID AT ONCE: the dock has the word when `noteSending` returns, and no timer waits", () => {
+        vi.useFakeTimers();
+        const posted = underTheDock();
+        noteSending(signed().bytes, { path: "plugin" }, undefined, 1000);
+        expect(vi.getTimerCount()).toBe(0);
+        expect(posted).toHaveLength(1);
     });
 });

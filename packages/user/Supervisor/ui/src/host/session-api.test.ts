@@ -7,11 +7,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { account } from "@psibase/common-lib/account";
 
-import { type Channel, ClientHost, type HostDeps, type Payload } from "./host";
+import { ClientHost, type HostDeps, type Payload } from "./host";
+import { channelOf } from "../test/named";
 
 const page = (app = "tokens") => {
     const got: Payload[] = [];
-    return { channel: { app, send: (p: Payload) => void got.push(p) } as Channel, got };
+    return { channel: channelOf({ app, send: (p: Payload) => void got.push(p) }), got };
 };
 const turns = () => new Promise((r) => setTimeout(r, 5));
 const answer = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));

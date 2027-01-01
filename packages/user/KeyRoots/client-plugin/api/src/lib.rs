@@ -1,4 +1,4 @@
-//! The key roots directory, for an app's client plugin.
+//! The key directory, for an app's client plugin.
 //!
 //! WHAT AN APP DOES WITH IT (`packages/user/Vault/README.md`, "Key roots"):
 //!
@@ -29,6 +29,7 @@
 //! you in app Y"), which prompts it to publish; that request is the app's.
 
 use psibase_client_plugin::interface;
+use psibase_names::AccountNumber;
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
 pub use psibase_app_keys as keys;
@@ -36,6 +37,21 @@ pub use psibase_app_keys as keys;
 pub mod live;
 
 pub const SERVICE: &str = "key-roots";
+
+/// The directory's own account: the number of [`SERVICE`].
+pub const SERVICE_NUMBER: AccountNumber = AccountNumber::constant(SERVICE);
+
+/// NO APP: what a row on the device, or a noted key, holds in the place
+/// of an app where it is about THE ACCOUNT'S OWN published key. The
+/// number 0 is no account's and no app's, and no call's text becomes it:
+/// - 0 is what a text that is no account's reads to, and the one text
+///   that is the number 0 itself (`#aaaaaaaaaaaaa`) reads to it as well,
+///   so [`account_of`] refuses 0 whatever text it came from;
+/// - [`number_of`] takes a name and no other text, and no name's number
+///   is 0: the code of a name always has a bit set (the coder's last
+///   step writes one), and a number that is a name's hash has its top
+///   bit.
+pub const NO_APP: AccountNumber = AccountNumber::new(0);
 
 /// The most accounts one `roots_of` asks about.
 pub const MAX_ACCOUNTS: usize = 64;
@@ -117,6 +133,63 @@ pub fn number_of(name: &str) -> Option<u64> {
     psibase_names::is_account_name(name).then(|| psibase_names::account_number_from_str(name))
 }
 
+/// THE NUMBER OF AN ACCOUNT FROM EITHER OF ITS TEXTS: its name, or the
+/// text of its number (for a hashed account `#` and 13 characters, which
+/// is not a name). `None` for what is neither, and for a numbered account
+/// (`name+3`). Two texts are of one account where this is equal: a hashed
+/// account's name and the text of its number are different texts.
+///
+/// (A number has ONE text: the text of a number that has a name is refused
+/// where it is read, so no account is named here by a third text.)
+pub fn account_of(text: &str) -> Option<u64> {
+    let number = psibase_names::account_number_from_str(text);
+    (number != 0 && number & 0xff == 0).then_some(number)
+}
+
+/// The text of an account's number: the name where the number gives it
+/// back, `#` and 13 characters where it does not. THE ONE TEXT OF AN
+/// ACCOUNT that is the same whichever text it was named by. (A row on the
+/// device is kept by the number itself, not by this text.)
+pub fn account_text(number: u64) -> String {
+    psibase_names::account_number_to_string(number)
+}
+
+/// AN ACCOUNT, OR AN APP (an app is an account), AS A CALL NAMED IT: its
+/// NUMBER, read from the text ONCE, where the text arrived, and the text.
+/// Every row on the device is kept by the number; an answer says the text.
+/// What has the number at hand reads no text again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Named<'a> {
+    pub number: AccountNumber,
+    pub text: &'a str,
+}
+
+impl<'a> Named<'a> {
+    /// An account under either of its texts ([`account_of`]). `None`: the
+    /// text is no account's, or is a numbered account's.
+    pub fn account(text: &'a str) -> Option<Named<'a>> {
+        account_of(text).map(|number| Named {
+            number: AccountNumber::new(number),
+            text,
+        })
+    }
+
+    /// An app under its NAME ([`number_of`]), the one text an app is
+    /// named by here. `None`: the text is not a name.
+    pub fn app(name: &'a str) -> Option<Named<'a>> {
+        number_of(name).map(|number| Named {
+            number: AccountNumber::new(number),
+            text: name,
+        })
+    }
+
+    /// Whether the text is the account's NAME; false: it is the text of
+    /// its number (`#` and 13 characters; no name begins with `#`).
+    pub fn is_name(&self) -> bool {
+        !self.text.starts_with('#')
+    }
+}
+
 impl Entry {
     /// THE ACCOUNT'S KEYS IN `app` on the network `chain` (its id, 32
     /// bytes). `Err(NoKeys::NoRoots)` for an account that has published
@@ -133,7 +206,7 @@ impl Entry {
         }
         let enc = keys::Xpub::decode(&self.enc_root).map_err(|_| NoKeys::BadRoots)?;
         let sig = keys::Xpub::decode(&self.sig_root).map_err(|_| NoKeys::BadRoots)?;
-        let (Some(account), Some(app)) = (number_of(&self.account), number_of(app)) else {
+        let (Some(account), Some(app)) = (account_of(&self.account), number_of(app)) else {
             return Err(NoKeys::Invalid);
         };
         Ok(AppKeys {
@@ -297,18 +370,32 @@ pub struct Changed {
 /// The most changed keys one `changed_keys` answers.
 pub const MAX_REVIEWED: usize = 128;
 
+// THE PLUGIN'S TABLES ON THE DEVICE ARE KEYED BY NUMBERS. Wherever a key
+// names an account it is the account's NUMBER, the 8 bytes every part of
+// the system names an account by, and never a text of it: a hashed account
+// has two texts, and what is remembered of it is one row. An app is an
+// account, and is its number too; a key about the account's own published
+// key holds [`NO_APP`] in the app's place.
+//
+// THE TABLES' NAMES END IN `ByNumber`. Each was kept under another name
+// (`AccountKey`, `AppKey`, `ChangedKey`, `AskedBy`, `Answer`,
+// `DifferingAnswer`, `DismissedAnswer`, `Ask`) with a TEXT in its key. No
+// table here has one of those names, so no row of that form is read,
+// turned or removed by this code: under these names a device starts with
+// nothing.
+
 /// A REMEMBERED KEY THAT `key_of` FOUND CHANGED: whose, and in which app
-/// (empty: the account's own published key). Written when `key_of`
+/// ([`NO_APP`]: the account's own published key). Written when `key_of`
 /// answers `changed`, so that the account's panel lists what changed
 /// from THIS table and never has to look through everything remembered.
 /// Erased when the key is adopted, or when the chain is found to hold
 /// the remembered key again.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct ChangedSeen {
-    pub account: String,
-    pub app: String,
+    pub account: AccountNumber,
+    pub app: AccountNumber,
 }
-psibase_client_plugin::table!(ChangedSeen as "ChangedKey", persistent, (String, String), |row| (row.account.clone(), row.app.clone()));
+psibase_client_plugin::table!(ChangedSeen as "ChangedKeyByNumber", persistent, (AccountNumber, AccountNumber), |row| (row.account, row.app));
 
 /// HOW MANY KEYS ONE APP'S PLUGIN HAS MADE THIS DEVICE REMEMBER. `key_of`
 /// answers every app's plugin about its own app, for any account, and
@@ -316,13 +403,13 @@ psibase_client_plugin::table!(ChangedSeen as "ChangedKey", persistent, (String, 
 /// keep.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct AskedBy {
-    pub app: String,
+    pub app: AccountNumber,
     pub remembered: u32,
     /// The app asked about a key that could then not be remembered: said
     /// in the account's panel ([`ChangedKeys::full`]).
     pub full: bool,
 }
-psibase_client_plugin::table!(AskedBy as "AskedBy", persistent, String, |row| row.app.clone());
+psibase_client_plugin::table!(AskedBy as "AskedByNumber", persistent, AccountNumber, |row| row.app);
 
 /// The most keys one app's plugin can make a device remember. PAST IT
 /// `key_of` STILL ANSWERS, from the chain, and remembers nothing new for
@@ -362,8 +449,8 @@ pub fn asking_app(sender: &str) -> &str {
 /// counts only under that very published key.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct RememberedAnswer {
-    pub account: String,
-    pub app: String,
+    pub account: AccountNumber,
+    pub app: AccountNumber,
     /// [`key_kind::PLAIN`] or [`key_kind::EXTENDED`].
     pub kind: u8,
     pub key: Vec<u8>,
@@ -373,7 +460,7 @@ pub struct RememberedAnswer {
     pub answer: Vec<u8>,
     pub block: u32,
 }
-psibase_client_plugin::table!(RememberedAnswer as "Answer", persistent, (String, String), |row| (row.account.clone(), row.app.clone()));
+psibase_client_plugin::table!(RememberedAnswer as "AnswerByNumber", persistent, (AccountNumber, AccountNumber), |row| (row.account, row.app));
 
 /// AN ANSWER THAT DIFFERS from the key this device uses for the account
 /// in the app: SHOWN in the account's panel, NOT ADOPTED. While it is
@@ -381,15 +468,15 @@ psibase_client_plugin::table!(RememberedAnswer as "Answer", persistent, (String,
 /// the person adopts it, or when the account's published key is another.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct DifferingAnswer {
-    pub account: String,
-    pub app: String,
+    pub account: AccountNumber,
+    pub app: AccountNumber,
     pub kind: u8,
     pub key: Vec<u8>,
     pub first_contact: Vec<u8>,
     pub answer: Vec<u8>,
     pub block: u32,
 }
-psibase_client_plugin::table!(DifferingAnswer as "DifferingAnswer", persistent, (String, String), |row| (row.account.clone(), row.app.clone()));
+psibase_client_plugin::table!(DifferingAnswer as "DifferingAnswerByNumber", persistent, (AccountNumber, AccountNumber), |row| (row.account, row.app));
 
 /// A DIFFERING ANSWER THE PERSON DISMISSED in the account's panel: not
 /// adopted, and no longer listed. The same key said again by that
@@ -398,14 +485,14 @@ psibase_client_plugin::table!(DifferingAnswer as "DifferingAnswer", persistent, 
 /// vault again. One for an (account, app): the last one dismissed.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct DismissedAnswer {
-    pub account: String,
-    pub app: String,
+    pub account: AccountNumber,
+    pub app: AccountNumber,
     pub kind: u8,
     pub key: Vec<u8>,
     pub first_contact: Vec<u8>,
     pub answer: Vec<u8>,
 }
-psibase_client_plugin::table!(DismissedAnswer as "DismissedAnswer", persistent, (String, String), |row| (row.account.clone(), row.app.clone()));
+psibase_client_plugin::table!(DismissedAnswer as "DismissedAnswerByNumber", persistent, (AccountNumber, AccountNumber), |row| (row.account, row.app));
 
 impl DismissedAnswer {
     /// Whether `other` says the key this one dismissed.
@@ -448,12 +535,12 @@ impl From<DifferingAnswer> for RememberedAnswer {
 /// answer that names it is opened.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct AskMade {
-    pub account: String,
-    pub app: String,
+    pub account: AccountNumber,
+    pub app: AccountNumber,
     pub first_contact: Vec<u8>,
     pub ask: Vec<u8>,
 }
-psibase_client_plugin::table!(AskMade as "Ask", persistent, (String, String), |row| (row.account.clone(), row.app.clone()));
+psibase_client_plugin::table!(AskMade as "AskByNumber", persistent, (AccountNumber, AccountNumber), |row| (row.account, row.app));
 
 /// An ask is `nonce[16] || eph[33]`; an answer is `nonce[16] || box`.
 pub const ASK_LEN: usize = 49;
@@ -490,8 +577,8 @@ pub fn held_app(
         answer
             .filter(|a| a.first_contact == read.first_contact)
             .map(|a| RememberedApp {
-                account: a.account.clone(),
-                app: a.app.clone(),
+                account: a.account,
+                app: a.app,
                 kind: a.kind,
                 key: a.key.clone(),
                 block: a.block,
@@ -561,10 +648,11 @@ pub enum Taken {
 /// the chain has it; the answer in use (under this published key); the
 /// row this device remembered (an app's row that was removed since).
 /// The same key: nothing. Another: [`Taken::Differs`]. None in use:
-/// [`Taken::Remember`], as a first row is taken.
+/// [`Taken::Remember`], as a first row is taken. `account` and `app` are
+/// the numbers the row made is kept by.
 pub fn take_answer(
-    account: &str,
-    app: &str,
+    account: AccountNumber,
+    app: AccountNumber,
     read: &AccountRead,
     row: Option<&RememberedApp>,
     answer: Option<&RememberedAnswer>,
@@ -584,8 +672,8 @@ pub fn take_answer(
             .or(row.map(|r| (r.kind, &r.key[..])))
     };
     let made = RememberedAnswer {
-        account: account.into(),
-        app: app.into(),
+        account,
+        app,
         kind,
         key: key.to_vec(),
         first_contact: read.first_contact.clone(),
@@ -633,38 +721,45 @@ pub struct AccountRead {
 /// has used, and the block it first read it at.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct RememberedApp {
-    pub account: String,
-    pub app: String,
+    pub account: AccountNumber,
+    pub app: AccountNumber,
     pub kind: u8,
     pub key: Vec<u8>,
     pub block: u32,
 }
-psibase_client_plugin::table!(RememberedApp as "AppKey", persistent, (String, String), |row| (row.account.clone(), row.app.clone()));
+psibase_client_plugin::table!(RememberedApp as "AppKeyByNumber", persistent, (AccountNumber, AccountNumber), |row| (row.account, row.app));
 
 /// What this device remembers of an account: the published key it has
 /// used for it, and the block it first read that key at.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Remembered {
-    pub account: String,
+    pub account: AccountNumber,
     pub first_contact: Vec<u8>,
     pub block: u32,
 }
 
-// (The plugin's one table on the device; declared here, where the row is.)
-psibase_client_plugin::table!(Remembered as "AccountKey", persistent, String, |row| row.account.clone());
+// (Declared here, where the row is.)
+psibase_client_plugin::table!(Remembered as "AccountKeyByNumber", persistent, AccountNumber, |row| row.account);
 
 /// THE APP'S KEY OF AN ACCOUNT FROM ITS PUBLISHED ROW ALONE: the child of
 /// the first-contact extended key (`row`, 65 bytes) that is the app's.
 /// By anybody; nobody need be online and the app needs no row.
 pub fn first_contact_key(row: &[u8], app: &str) -> Result<[u8; 33], NoKeys> {
-    let parent = keys::Xpub::decode(row).map_err(|_| NoKeys::BadRoots)?;
     let app = number_of(app).ok_or(NoKeys::Invalid)?;
-    keys::child_public(&parent, app).map_err(|_| NoKeys::BadRoots)
+    first_contact_child(row, AccountNumber::new(app))
+}
+
+/// The same, for an app whose NUMBER is at hand: no text of it is read.
+pub fn first_contact_child(row: &[u8], app: AccountNumber) -> Result<[u8; 33], NoKeys> {
+    let parent = keys::Xpub::decode(row).map_err(|_| NoKeys::BadRoots)?;
+    keys::child_public(&parent, app.value).map_err(|_| NoKeys::BadRoots)
 }
 
 /// THE ANSWER for (`account`, `app`) from what the chain says now and
 /// what this device remembers, and what the device is to remember from
-/// now on (`None`: what it remembers stays as it is).
+/// now on (`None`: what it remembers stays as it is). The answer says the
+/// TEXTS the two were named by; what is remembered is kept by the
+/// account's NUMBER.
 ///
 /// A published key this device has not used before, where it remembers
 /// none: used, and remembered with its block. The one remembered: used.
@@ -673,14 +768,14 @@ pub fn first_contact_key(row: &[u8], app: &str) -> Result<[u8; 33], NoKeys> {
 /// person chose. A row that is gone leaves what is remembered in place,
 /// so that a key published after it is compared with the one before.
 pub fn decide(
-    account: &str,
-    app: &str,
+    account: Named<'_>,
+    app: Named<'_>,
     read: &AccountRead,
     remembered: Option<&Remembered>,
 ) -> Result<(KeyOf, Option<Remembered>), NoKeys> {
     let none = |state: u8| KeyOf {
-        account: account.into(),
-        app: app.into(),
+        account: account.text.into(),
+        app: app.text.into(),
         state,
         ..KeyOf::default()
     };
@@ -694,7 +789,7 @@ pub fn decide(
         return Err(NoKeys::BadRoots);
     }
     // (Made before anything is compared: a row that is not a key is an error whatever is remembered.)
-    let key = first_contact_key(&read.first_contact, app)?;
+    let key = first_contact_child(&read.first_contact, app.number)?;
     let said = |block: u32| KeyOf {
         key: key.to_vec(),
         first_contact: read.first_contact.clone(),
@@ -705,7 +800,7 @@ pub fn decide(
         None => Ok((
             said(read.block),
             Some(Remembered {
-                account: account.into(),
+                account: account.number,
                 first_contact: read.first_contact.clone(),
                 block: read.block,
             }),
@@ -731,7 +826,10 @@ pub fn decide(
 /// is used; ANOTHER is [`key_state::CHANGED`] with no key, and nothing is
 /// remembered anew. An app with no row (never published, or removed):
 /// the child, and what is remembered of a row stays for the next one.
+/// `account` and `app` are the numbers a row remembered is kept by.
 pub fn decide_app(
+    account: AccountNumber,
+    app: AccountNumber,
     base: KeyOf,
     read: &AccountRead,
     remembered: Option<&RememberedApp>,
@@ -757,8 +855,8 @@ pub fn decide_app(
         None => Ok((
             said(read.block),
             Some(RememberedApp {
-                account: base.account.clone(),
-                app: base.app.clone(),
+                account,
+                app,
                 kind: read.kind,
                 key: read.key.clone(),
                 block: read.block,
@@ -784,15 +882,19 @@ pub fn decide_app(
 
 /// What the device remembers once THE PERSON has said to use the
 /// account's changed key in the app: the row the chain holds now.
-pub fn adopted_app(account: &str, app: &str, read: &AccountRead) -> Option<RememberedApp> {
+pub fn adopted_app(
+    account: AccountNumber,
+    app: AccountNumber,
+    read: &AccountRead,
+) -> Option<RememberedApp> {
     let good = match read.kind {
         key_kind::PLAIN => keys::is_public_key(&read.key),
         key_kind::EXTENDED => keys::Xpub::decode(&read.key).is_ok(),
         _ => false,
     };
     good.then(|| RememberedApp {
-        account: account.into(),
-        app: app.into(),
+        account,
+        app,
         kind: read.kind,
         key: read.key.clone(),
         block: read.block,
@@ -801,12 +903,12 @@ pub fn adopted_app(account: &str, app: &str, read: &AccountRead) -> Option<Remem
 
 /// What the device remembers once THE PERSON has said to use the
 /// account's changed key: the key the chain holds now.
-pub fn adopted(account: &str, read: &AccountRead) -> Option<Remembered> {
+pub fn adopted(account: AccountNumber, read: &AccountRead) -> Option<Remembered> {
     (read.state == key_state::KEY
         && read.suite == keys::APP_KEYS_SUITE
         && keys::Xpub::decode(&read.first_contact).is_ok())
     .then(|| Remembered {
-        account: account.into(),
+        account,
         first_contact: read.first_contact.clone(),
         block: read.block,
     })
@@ -846,7 +948,7 @@ impl KeyOf {
             return Err(NoKeys::Invalid);
         }
         let key: [u8; 33] = self.key[..].try_into().map_err(|_| NoKeys::BadRoots)?;
-        let (Some(account), Some(app)) = (number_of(&self.account), number_of(&self.app)) else {
+        let (Some(account), Some(app)) = (account_of(&self.account), number_of(&self.app)) else {
             return Err(NoKeys::Invalid);
         };
         keys::seal_to(
@@ -879,7 +981,7 @@ impl KeyOf {
         }
         let parent = keys::Xpub::decode(&self.key).map_err(|_| NoKeys::BadRoots)?;
         let key = keys::child_public(&parent, selector).map_err(|_| NoKeys::Invalid)?;
-        let (Some(account), Some(app)) = (number_of(&self.account), number_of(&self.app)) else {
+        let (Some(account), Some(app)) = (account_of(&self.account), number_of(&self.app)) else {
             return Err(NoKeys::Invalid);
         };
         keys::seal_to(
@@ -924,7 +1026,10 @@ interface! {
         /// What the directory says of each of up to [`MAX_ACCOUNTS`]
         /// names, in the order asked. For ANY app's plugin, as the
         /// signed-in account; nobody signed in: an error of the kind
-        /// `not-signed-in`. Asks nobody anything.
+        /// `not-signed-in`. Asks nobody anything. An account handed over
+        /// as the text of a number the host has no name for is an entry
+        /// that says [`state::NO_ACCOUNT`], and the others are answered
+        /// all the same.
         fn roots_of(accounts: Vec<String>) -> Vec<Entry>;
 
         /// WHAT TO SEAL TO for `account` in `app`: the one way a plugin
@@ -940,6 +1045,18 @@ interface! {
         /// remembered: what this device holds for an app is told to no
         /// other app's plugin. As the signed-in account; asks nobody
         /// anything.
+        ///
+        /// `account` IS THE ACCOUNT'S NAME, OR THE TEXT OF ITS NUMBER
+        /// ([`account_of`]): one account under either, and what the device
+        /// remembers of it is found under either. The directory's service
+        /// is asked by the registered name, which for the text of a hashed
+        /// number the host says. WHERE THE HOST HAS NO NAME FOR THE NUMBER
+        /// THE CALL FAILS, saying that the host could not say what the
+        /// account is called: the directory was not asked, and no answer
+        /// is made in its place ([`review_key`] and [`adopt_key`] fail the
+        /// same way; or, for the account's own key with nothing remembered
+        /// of the account, [`adopt_key`] answers false). The answer's
+        /// `account` is the text that was asked under.
         fn key_of(account: String, app: String) -> KeyOf;
 
         /// THE ASK'S TWO VALUES, HANDED OVER BY THE APP THAT CARRIES THEM
@@ -959,9 +1076,11 @@ interface! {
         /// app. Answered: the bytes to put in THAT message (this
         /// account's vault's answer). `None`: there is nothing to put
         /// (no ask; the user removed their key in the app and holds it;
-        /// the vault is locked; asked too often; or this is not a call a
-        /// page of the app began). The sender then stays on the
-        /// first-contact child, which always works.
+        /// the vault is locked; asked too often; this is not a call a
+        /// page of the app began; or the host has no name for `account`:
+        /// the vault is handed an account's name, or is not asked). The
+        /// sender then stays on the first-contact child, which always
+        /// works.
         fn key_reply(account: String, app: String, ask: Option<Vec<u8>>, answer: Option<Vec<u8>>) -> Option<Vec<u8>>;
 
         /// THE PERSON IS SHOWN that `account`'s published key changed (its

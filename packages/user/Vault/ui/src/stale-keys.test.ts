@@ -100,14 +100,16 @@ const loadedOffline = async () => {
 };
 
 describe("whether a kept signing key still stands (`keptStands`: the epoch it was kept at, the account's present epoch)", () => {
-    it("while the account's epoch has not moved past the one the key was kept at", () => {
+    it("ONLY WHILE THE ACCOUNT'S EPOCH IS THE ONE THE KEY WAS KEPT AT", () => {
         expect(keystore.keptStands(3, 3)).toBe(true);
-        expect(keystore.keptStands(3, 2)).toBe(true);
         expect(keystore.keptStands(1, 1)).toBe(true);
     });
     it("NOT once the epoch has moved (the account was signed out, its vault locked, keys of it destroyed)", () => {
         expect(keystore.keptStands(3, 4)).toBe(false);
         expect(keystore.keptStands(1, 9)).toBe(false);
+    });
+    it("NOT where the epoch is UNDER the one the key was kept at (the epoch's cookie went and the epoch was begun anew under it; or the cookie is of an older state than the storage): a number that is not the epoch's is one of an epoch the account has no longer", () => {
+        expect([keystore.keptStands(3, 2), keystore.keptStands(9, 1), keystore.keptStands(31_536_015, 31_536_010)]).toEqual([false, false, false]);
     });
     it("NOT where the present epoch cannot be read, and NOT for a key that was kept with no epoch: each counts as behind", () => {
         expect(keystore.keptStands(3, undefined)).toBe(false);
@@ -148,6 +150,24 @@ describe("what a page of the vault forgets as it starts (`forgetStaleKeys`)", ()
         expect(await keystore.forgetStaleKeys({ carol: 5 })).toEqual(["bob"]);
         expect(keysKept()).toEqual(["carol"]);
         expect(await session.ownStateOf("bob")).toBe("locked");
+    });
+
+    it("THE ACCOUNT'S EPOCH IS UNDER THE ONE ITS KEY WAS KEPT AT AND ITS VAULT WAS OPENED AT: the key is not said to be kept and is not read out, and the same is done, the key's record deleted and the vault locked. So is A VAULT THAT IS OPEN WITH NO KEY BESIDE IT, its opening stamped above its account's epoch. ANOTHER ACCOUNT'S key and vault, at its present epoch, are as they were", async () => {
+        await signedIn("bob", 0x2a, 7);
+        await signedIn("carol", 0x2b, 5);
+        const k = passkey(0x2c, "dave");
+        await openVault(session, store, "dave", k.key, k.credentialId, { derived: k.p, foundOwn: true, stamp: 9 });
+        const now = { bob: 6, carol: 5, dave: 8 };
+        // (Whether a key is read out, and nothing of the key: it is the vault's to wipe.)
+        const asked = { keeps: await keystore.keepsAccountKey("bob", now), readOut: (await keystore.signingKeyForGrant("bob", now)) !== undefined };
+        const gone = (await keystore.forgetStaleKeys(now)).sort();
+        const vaults = { bob: await session.ownStateOf("bob"), carol: await session.ownStateOf("carol"), dave: await session.ownStateOf("dave") };
+        expect({ asked, gone, keys: keysKept(), vaults }).toEqual({
+            asked: { keeps: false, readOut: false },
+            gone: ["bob", "dave"],
+            keys: ["carol"],
+            vaults: { bob: "locked", carol: "unlocked", dave: "locked" },
+        });
     });
 
     it("A KEY KEPT WITH NO EPOCH counts as behind, whatever the account's epoch is now", async () => {
@@ -194,6 +214,12 @@ describe("what a page of the vault forgets as it starts (`forgetStaleKeys`)", ()
         await brought("dave", 2);
         expect(await keystore.forgetStaleKeys({ bob: 4, carol: 5 })).toEqual(["bob", "dave"]);
         expect(broughtKept()).toEqual(["carol"]);
+    });
+
+    it("A KEY BROUGHT IN FOR AN ACCOUNT WHOSE EPOCH IS NOW UNDER THE ONE IT WAS BROUGHT IN AT: its record is deleted and the account named; one brought in at its account's present epoch is not touched", async () => {
+        await brought("bob", 7);
+        await brought("carol", 5);
+        expect({ gone: await keystore.forgetStaleKeys({ bob: 6, carol: 5 }), kept: broughtKept() }).toEqual({ gone: ["bob"], kept: ["carol"] });
     });
 
     it("ONE KEY BROUGHT IN FOR TWO ACCOUNTS goes when EITHER no longer stands, and only that account is named", async () => {

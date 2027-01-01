@@ -46,6 +46,8 @@ import { useStepper } from "../hooks/use-stepper";
 import {
     type BootTemplate,
     getDefaultSelectedPackages,
+    noTemplateWords,
+    offeredTemplates,
 } from "../hooks/use-templated-packages";
 import { PackageInfo } from "../types";
 import { DependencyDialog } from "./dependency-dialog";
@@ -80,6 +82,8 @@ export const CreatePage = () => {
     // (What the stepper's check reads when Boot is pressed: the index and the selection as they are then.)
     const indexRef = useRef<PackageInfo[]>([]);
     const rowsRef = useRef<Record<string, boolean>>({});
+    /** The list names none of the page's sets and holds packages for a chain: the first step is passed with no template. */
+    const noTemplateRef = useRef(false);
     const [nameRefusal, setNameRefusal] = useState("");
     // (The refusal is of ONE name: it is shown only while that name is still the one chosen.)
     const [refusedName, setRefusedName] = useState("");
@@ -114,7 +118,11 @@ export const CreatePage = () => {
         createSteps().map((each) => ({
             ...each,
             checkCanProceed: {
-                [Step.ChainType]: () => chainTypeForm.trigger(),
+                // (Where the node's list names none of the page's sets
+                // there is no card to choose: the packages are chosen
+                // under "Advanced" in the summary.)
+                [Step.ChainType]: async () =>
+                    noTemplateRef.current || chainTypeForm.trigger(),
                 [Step.BlockProducer]: () => blockProducerForm.trigger(),
                 // A producer name that one of the boot's packages holds
                 // is refused here, when Boot is pressed: before anything
@@ -144,16 +152,26 @@ export const CreatePage = () => {
     // The chain's packages only: the node's own services (scope "local")
     // are not offered, and are refused at the boot whatever was chosen
     // (src/lib/chain-packages.ts).
-    const { data: index } = usePackages();
+    const {
+        data: index,
+        isFetched: listRead,
+        isError: listNotRead,
+    } = usePackages();
     const packages = useMemo(() => chainPackages(index), [index]);
+    // THE FIRST STEP OFFERS THE SETS THE NODE'S LIST NAMES: a card for
+    // each of the page's templates whose set is in the list, and, where
+    // the list that was read names none of them, one sentence that says
+    // so (src/hooks/use-templated-packages.ts). Until the list is read,
+    // and where it could not be read, nothing is drawn, as before.
+    const offered = useMemo(() => offeredTemplates(packages), [packages]);
+    const noTemplate =
+        listRead && !listNotRead ? noTemplateWords(packages) : undefined;
 
     const suggestedSelection = useMemo(
         () =>
             getDefaultSelectedPackages(template, packages),
         [template, packages],
     );
-    const devTemplate = packages.find((pack) => pack.name === "DevDefault");
-    const prodTemplate = packages.find((pack) => pack.name === "ProdDefault");
 
     const [
         { dependencies, show: showDependencyDialog, removingPackage },
@@ -184,6 +202,7 @@ export const CreatePage = () => {
 
     indexRef.current = index ?? [];
     rowsRef.current = rows;
+    noTemplateRef.current = noTemplate !== undefined && packages.length > 0;
 
     useEffect(() => {
         if (currentStep === Step.PreBootConfirmation) {
@@ -399,11 +418,20 @@ export const CreatePage = () => {
                                 <h1 className="mb-6 text-2xl font-semibold tracking-tight">
                                     Boot template
                                 </h1>
-                                {devTemplate && prodTemplate && (
+                                {offered.length > 0 && (
                                     <ChainTypeForm
                                         form={chainTypeForm}
                                         next={next}
+                                        offered={offered}
                                     />
+                                )}
+                                {noTemplate && (
+                                    <p
+                                        className="text-muted-foreground text-sm"
+                                        data-testid="create-no-template"
+                                    >
+                                        {noTemplate}
+                                    </p>
                                 )}
                             </div>
                         )}
@@ -432,7 +460,7 @@ export const CreatePage = () => {
                             )}
                         {currentStep === Step.PreBootConfirmation && (
                             <InstallationSummary
-                                template={template ?? "prod"}
+                                template={template}
                                 bpName={blockProducerForm.getValues("name")}
                                 rows={rows}
                                 setRows={setRows}

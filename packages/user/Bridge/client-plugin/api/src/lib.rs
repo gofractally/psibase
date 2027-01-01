@@ -30,6 +30,11 @@
 //! - `deposits`, `take`: what arrived and is not yet in the balance.
 //! - `holdings`: the wrapped tokens here, and what is locked here.
 //!
+//! LISTS ARE READ BY PAGES (`Page`, `Connection`): `sent` and `waiting`
+//! from this device, `deposits` and the wrapped tokens of `holdings` from
+//! the chain, which is read forward only (`first`, and `after` with the
+//! `end_cursor` of the page before). No call answers a whole list.
+//!
 //! The proof of a transfer is on the sending chain. The relay app's
 //! plugin (`relay-client-api`, the interface `relay.carrier`) fetches it
 //! through a provider of that chain the user entered there.
@@ -75,18 +80,26 @@ pub struct SendReceipt {
     pub id: String,
     pub block: u32,
     /// The transfer's number among those from this chain to that chain;
-    /// none: the transaction was applied and the number could not be read
-    /// yet (`sent` shows it once it can).
+    /// none: the transaction was applied and the number could not be
+    /// read. Nothing reads it later: this device keeps no row of such a
+    /// transfer, and `sent` does not list it.
     pub seq: Option<u64>,
     /// What the receiving chain's bridge is opened with:
     /// `/receive?from=<this chain>&n=<seq>&body=<the body>`. Empty
     /// without a number.
     pub link: String,
-    /// What happened, for the user.
+    /// What happened, for the user: a sentence a person reads. Nothing
+    /// chooses by it, and nothing parses it.
     pub text: String,
     /// THE TOKEN THAT WAS SENT, as it is shown: its own label
     /// ("bridge.open-gold"), never the text that was typed for it.
     pub token_name: String,
+    /// THE CHAIN IT WAS SENT TO, by its id in hex. With `seq` it names
+    /// the transfer: a row of `sent` has the same two ([`Progress`]),
+    /// and `take_back` is asked with them. The link does not name it:
+    /// two transfers alike, to two chains, with like numbers have one
+    /// link.
+    pub to_chain: String,
 }
 
 /// THE TRANSFER AS IT WOULD BE SENT (`preview`), and which token the
@@ -482,12 +495,17 @@ pub struct Locked {
     pub units: u64,
 }
 
+/// One answer of `holdings`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Holdings {
-    /// Every wrapped token on this chain.
-    pub wrapped: Vec<WrappedToken>,
+    /// ONE PAGE of the wrapped tokens on this chain, in the order of
+    /// their numbers here: the page that was asked for, with whether more
+    /// follow and the cursor the next page is asked after.
+    pub wrapped: Connection<WrappedToken>,
     /// What is locked here, for the tokens and chains the user sent to
-    /// from this device (the bridge lists no others).
+    /// from this device (the bridge lists no others): at most 32. WITH
+    /// THE FIRST PAGE ONLY: an answer to a page asked with `after` has
+    /// none, and its caller keeps what the first page gave.
     pub locked: Vec<Locked>,
 }
 
@@ -537,8 +555,14 @@ interface! {
         /// the bridge already holds for the user is sent as it is, and
         /// the wallet is not asked.
         fn send(token: String, amount: String, to_chain: String, receiver: String, days: u16, from: PaidFrom) -> SendReceipt;
-        /// The transfers the user sent from this device, by the chain
-        /// they are for and their number, each with how far it is.
+        /// The transfers the user sent from this device, THE NEWEST
+        /// FIRST, by when this device sent them, each with how far it
+        /// is. `first` rows from the newest, or from after the cursor
+        /// `after`, which are older ones; `last` and `before` read the
+        /// list from its other end, the oldest. A cursor is one an
+        /// earlier answer handed out: no text at all, or any other
+        /// text, is refused ("not a cursor of this list"). So for
+        /// `waiting`.
         fn sent(page: Page) -> Connection<Progress>;
         /// One transfer the user sent from this device, by the chain it
         /// is for and its number.
@@ -699,9 +723,24 @@ interface! {
         /// from here and those a kept link is from, each as it is shown.
         /// Signed out: none.
         fn chains() -> Vec<ChainSeen>;
-        /// RECEIVED, NOT YET IN THE BALANCE: everything the bridge holds
-        /// for the user.
-        fn deposits() -> Vec<Deposit>;
+        /// RECEIVED, NOT YET IN THE BALANCE: what the bridge holds for the
+        /// user, ONE PAGE of it, in the order of the tokens' numbers.
+        ///
+        /// `page`: `first` rows (100 at most) after the cursor `after`;
+        /// a page that names no size is the first 100, and `first: 0` is
+        /// read as 1. The list is read forward only: `last` and `before`
+        /// are refused. Where the answer says `has_next_page`, the next
+        /// page is asked with `after: end_cursor`; it goes on with no row
+        /// twice and none left out.
+        /// A cursor is only what an earlier answer handed out.
+        ///
+        /// A PAGE MAY HOLD FEWER ROWS THAN ASKED, OR NONE, AND STILL SAY
+        /// THERE IS MORE: the chain finds an account's deposits by asking
+        /// about each token the bridge can hold, and one page asks
+        /// about so many and no more (`bridge+1`'s `MAX_SCAN`).
+        ///
+        /// The wallet is asked once for each token of the page.
+        fn deposits(page: Page) -> Connection<Deposit>;
         /// All that the bridge holds for the user of a token, into the
         /// user's balance. THE WALLET IS ASKED, as for a send (its
         /// `accept_into` where the user does not hold the token yet:
@@ -742,7 +781,18 @@ interface! {
         fn logo(chain: String) -> Logo;
 
         // ---- everywhere ----
-        fn holdings() -> Holdings;
+        /// THE WRAPPED TOKENS HERE, ONE PAGE of them, for anybody; and,
+        /// with the first page and somebody signed in, what is locked
+        /// here ([`Holdings`]).
+        ///
+        /// `page`: as for `deposits`: `first` rows (100 at most) after the
+        /// cursor `after`, forward only; a page that names no size is the
+        /// first 100, and `first: 0` is read as 1; the next page is asked
+        /// with `after: wrapped.page_info.end_cursor`.
+        ///
+        /// The wallet is asked once for each token of the answer, however
+        /// many of its rows name that token.
+        fn holdings(page: Page) -> Holdings;
         /// What is locked here of a token of this chain for a chain.
         fn locked(token: u32, chain: String) -> Locked;
     }

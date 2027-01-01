@@ -194,6 +194,9 @@ fn account(address: Address, t: &api::TokenInfo, amount: &str) -> AccountFacts<'
         withdrawable: false,
         whole_only: false,
         frozen: false,
+        // (The network of these rows names `vserver` as its billing
+        // service, unless a row says another.)
+        bills: group_cases::VSERVER_BILLS,
     }
 }
 
@@ -314,6 +317,53 @@ fn rows() -> Vec<Value> {
             withdrawable: true,
             frozen: true,
             ..account(kept("exchange", 16), &psi(), "12.5000")
+        }),
+    );
+    // WHO BILLS IS THE NETWORK'S TO SAY (at the end: the rows above keep
+    // their places). On a network that names another account as its
+    // billing service, fuel is what THAT account holds; what `vserver`
+    // holds there under the same kind is a keeper's account as any
+    // other; and where the network names none, nothing is fuel.
+    add(
+        "fuel, on a network that names another billing service",
+        show::account_row(AccountFacts {
+            bills: group_cases::OTHER_BILLS,
+            ..account(
+                kept(
+                    group_cases::OTHER_BILLS,
+                    tokens_client_plugin::logic::FUEL_KIND,
+                ),
+                &psi(),
+                "0.3000",
+            )
+        }),
+    );
+    add(
+        "vserver's account of the kind fuel has, on that network",
+        show::account_row(AccountFacts {
+            bills: group_cases::OTHER_BILLS,
+            ..account(
+                kept(
+                    group_cases::VSERVER_BILLS,
+                    tokens_client_plugin::logic::FUEL_KIND,
+                ),
+                &psi(),
+                "0.3000",
+            )
+        }),
+    );
+    add(
+        "an account of the kind fuel has, on a network where nobody bills",
+        show::account_row(AccountFacts {
+            bills: "",
+            ..account(
+                kept(
+                    group_cases::VSERVER_BILLS,
+                    tokens_client_plugin::logic::FUEL_KIND,
+                ),
+                &psi(),
+                "0.3000",
+            )
         }),
     );
     rows
@@ -2503,6 +2553,45 @@ fn cases() -> Value {
         "figures": figures(),
         "listed": listed(),
     })
+}
+
+/// A ROW OF `accounts` IS FUEL BY WHAT ITS NETWORK NAMES, AND BY NOTHING
+/// WRITTEN IN THE WALLET: the same address is "fuel" where its keeper is
+/// the account the network names as billing, and "account type 31" where
+/// the network names another account, or none. The fault this catches:
+/// an account written into the wallet again (the base's `vserver`),
+/// which would word the first three of these the other way round.
+#[test]
+fn an_account_row_is_fuel_only_where_its_keeper_is_the_account_the_network_names() {
+    let kind = tokens_client_plugin::logic::FUEL_KIND;
+    for (keeper, bills, fuel) in [
+        ("fuel", "fuel", true),
+        ("vserver", "fuel", false),
+        ("fuel", "vserver", false),
+        ("vserver", "vserver", true),
+        ("vserver", "", false),
+        ("fuel", "", false),
+    ] {
+        let row = show::account_row(AccountFacts {
+            bills,
+            ..account(Address::held(keeper, "alice", kind), &psi(), "0.3000")
+        });
+        let expected = match fuel {
+            true => (
+                "fuel".to_string(),
+                format!("It pays for this account's transactions. Only @{keeper} moves it."),
+            ),
+            false => (
+                format!("account type {kind}"),
+                format!("It is yours, but only @{keeper} can move it."),
+            ),
+        };
+        assert_eq!(
+            (row.shown.detail, row.shown.status, row.group),
+            (expected.0, expected.1, format!("Kept by @{keeper}")),
+            "what {keeper} holds, on a network that names {bills:?}"
+        );
+    }
 }
 
 #[test]

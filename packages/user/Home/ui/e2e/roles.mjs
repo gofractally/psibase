@@ -61,9 +61,7 @@
 //   PSIBASE=<the psibase binary> PSICL=<the psicl binary: of a tree that has `psicl checkers`> PSIBASE_HOST=<root host>
 //   PSIBASE_SCHEME=https PLAYWRIGHT_CORE=<dir with playwright-core>
 //   NODE_EXTRA_CA_CERTS=<the scratch CA> SHOTS=<folder for the pictures> ROLES_SOCKET=<the node's unix socket>
-//   ROLES_BUILD=<tool set dir> ROLES_CHAIN=<chain dir> [ROLES_FUEL=<this tree>/tools/apps-demo/fuel.sh]
 //   [WALK_BROWSER=webkit] [VIEW=1280x800 | 390x844]
-//   [ROLES_FUEL_AMOUNT=<ten-thousandths of psi given to each account made, default 10000 = 1 psi: the least that was seen to do; the treasury is read first and the walk refuses to start where it is too low>]
 //   node roles.mjs <port>
 // It ends "all held" or "<n> failed".
 // A RED SAYS WHAT WAS HEARD: under a FAIL line, and where the walk stops ("FAILED AT"), come the lines the hosts of
@@ -94,7 +92,6 @@ import { execFileSync } from "node:child_process";
 import { createPublicKey } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { HOME, person, signUpAtWww, rand, shots, T, browser, frameOf, root } from "./lib.mjs";
 import { filed } from "./filed.mjs";
 import { walkLimit } from "./walk-limit.mjs";
@@ -103,26 +100,7 @@ import { kindOf, readableName } from "../../../Tokens/ui/e2e/names.mjs";
 import { acceptInvitation } from "../../../../system/MultiAuth/ui/e2e/accept-invite.mjs";
 const need = (name) => process.env[name] || (console.error(`roles: ${name} is not set (see the top of this file)`), process.exit(2));
 const A = ["-a", `http://${process.env.PSIBASE_HOST}/`, "--proxy", `unix:${need("ROLES_SOCKET")}`];
-const FUEL = process.env.ROLES_FUEL || fileURLToPath(new URL("../../../../../tools/apps-demo/fuel.sh", import.meta.url));
 const cli = (args, input) => execFileSync(process.env.PSIBASE, [...args, ...A], { input, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] });
-/**
- * THE TREASURY (the first producer's balance of the network's token, which every account this walk makes is given
- * fuel from): said at the start, and the walk does not start where it would not cover what the walk gives.
- */
-const FUEL_EACH = process.env.ROLES_FUEL_AMOUNT || "10000";
-const ACCOUNTS_MADE = 6;
-{
-    const token = Number(fs.readFileSync(path.join(need("ROLES_CHAIN"), "psi-token"), "utf8").trim());
-    const trace = cli(["push", "--trace", "json", "-"], JSON.stringify([{ sender: "prod", service: "tokens", method: "getBalance", data: { token_id: token, account: "prod" } }]));
-    const found = /"retval":\s*\{\s*"value":\s*"?(\d+)"?/.exec(trace)?.[1];
-    const has = found === undefined ? NaN : Number(found);
-    const wants = ACCOUNTS_MADE * Number(FUEL_EACH);
-    console.log(`treasury: ${Number.isNaN(has) ? "could not be read" : (has / 10000).toFixed(4) + " psi"}; this walk gives ${ACCOUNTS_MADE} account(s) ${(Number(FUEL_EACH) / 10000).toFixed(4)} psi of fuel each`);
-    if (!(has >= wants)) {
-        console.error(`roles: NOT STARTED: the treasury does not hold the ${(wants / 10000).toFixed(4)} psi this walk gives its accounts. Give prod more of the token, or boot a new scratch chain.`);
-        process.exit(2);
-    }
-}
 const push = (actions) => cli(["push", "-"], JSON.stringify(actions));
 const cli0 = (args) => execFileSync(process.env.PSIBASE, args, { encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] });
 const name = "rp" + rand();
@@ -131,7 +109,7 @@ const name = "rp" + rand();
 // ui/e2e/names.mjs.)
 const team = readableName("team");
 // (The other member of every shared account made here: an account of the walk's own, with no key. It MAKES team,
-// hold and other, invites, and moves the union's open motion; it is given fuel for what it sends.)
+// hold and other, invites, and moves the union's open motion.)
 const mate = "mate" + rand();
 const union = "uni" + rand();
 const hold = readableName("hold");
@@ -141,17 +119,14 @@ const gone = "gone" + rand();
 const view = /^(\d+)x(\d+)$/.exec(process.env.VIEW ?? "");
 const p = await person(view ? { width: Number(view[1]), height: Number(view[2]) } : undefined);
 await signUpAtWww(p, name);
-const fuel = (account) => execFileSync("bash", [FUEL, need("ROLES_BUILD"), need("ROLES_CHAIN"), account, FUEL_EACH], { env: { ...process.env }, encoding: "utf8" });
-// (mate, union and gone: accounts with no key, made by the command line. Each account made here is given fuel, as before.)
+// (mate, union and gone: accounts with no key, made by the command line.)
 for (const account of [mate, union, gone]) {
     cli(["create", "-i", account]);
-    fuel(account);
 }
 // MEMBERS ARE INVITED AND ACCEPT. `mate` makes the three shared accounts and is the one member of each: the person
 // is invited to the team, the team to hold, nobody to other.
 const made = (account, invited) => ({ sender: mate, service: "auth-multi", method: "newAccount", data: { name: account, needed: 1, control: 1, invited: invited.map((person) => ({ person, level: 3 })) } });
 push([made(team, [name]), made(hold, [team]), made(other, [])]);
-for (const account of [team, hold, other]) fuel(account);
 // (The union, told to the registry; and a motion that stays open, moved without a vote. `mate`, a member of the union,
 // moves it: before the invitations' rule the team did, while it was still an account with no key, which an account
 // made by auth-multi never is. The team's vote on it, step g, is the team's as before.)

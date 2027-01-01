@@ -218,8 +218,8 @@ fn get_code(tc: &TransactionContext, named: Named, called: bool) -> Result<(Code
 
 /// THE STACK SETTING OF A SET OF LIMITS, against the engine. The engine's
 /// limit of the native stack is of one entry into a service, and the
-/// budget has to be what runs out first: 10 native bytes for a byte of
-/// budget within 160 MiB, under every code version
+/// budget has to be what runs out first: 8 native bytes for a byte of
+/// budget within 128 MiB, under every code version
 /// (doc/consensus/tail-calls.md, section 5). That says `max_stack_bytes`
 /// is at most 16 MiB, which the ceiling of that limit says already
 /// wherever a row of limits comes into a state a node holds: a block's
@@ -305,7 +305,7 @@ impl ExecutionContext {
         // not listed code, which runs on the thread's engines until the
         // step that counts it (5.3, "Which profile").
         let counted = tc.db_mode.get().verify_by_hash();
-        let key = CodeKey::new(code.codeHash, &vm_options, code.vmVersion);
+        let key = CodeKey::new(code.codeHash.into(), &vm_options, code.vmVersion);
         // THE CODE OF A TRANSACTION'S CLAIM RUNS COUNTED, WHOEVER ASKED
         // (doc/consensus/claims-build.md, 4.4): on the engines that count a
         // claim's gas, where a run has the gas it was given and no other.

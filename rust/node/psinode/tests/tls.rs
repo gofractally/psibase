@@ -1,4 +1,4 @@
-//! The binary `psinode-rs` with TLS options (`--listen https://...`,
+//! The binary `psinoder` with TLS options (`--listen https://...`,
 //! `tls-cert`, `tls-key`): a node that serves over TLS, and a node that
 //! does not start because it cannot.
 //!
@@ -47,7 +47,7 @@ fn install(name: &str) -> Option<(tempfile::TempDir, PathBuf)> {
         return None;
     };
     let dir = tempfile::Builder::new()
-        .prefix("psinode-rs-tls-t")
+        .prefix("psinoder-tls-t")
         .tempdir_in("/tmp")
         .unwrap();
     let prefix = dir.path().join("prefix");
@@ -55,8 +55,8 @@ fn install(name: &str) -> Option<(tempfile::TempDir, PathBuf)> {
     std::fs::create_dir_all(prefix.join("share/psibase")).unwrap();
     std::fs::write(prefix.join("share/psibase/config.in"), LOGGER).unwrap();
     std::os::unix::fs::symlink(&packages, prefix.join("share/psibase/packages")).unwrap();
-    let binary = prefix.join("bin/psinode-rs");
-    std::fs::copy(env!("CARGO_BIN_EXE_psinode-rs"), &binary).unwrap();
+    let binary = prefix.join("bin/psinoder");
+    std::fs::copy(env!("CARGO_BIN_EXE_psinoder"), &binary).unwrap();
     Some((dir, binary))
 }
 
@@ -150,7 +150,7 @@ fn a_node_that_cannot_use_its_tls_files_does_not_start() {
         assert!(log.contains(expected), "{args:?}\n{log}");
         assert!(!log.contains("Listening on"), "{args:?}\n{log}");
         assert!(
-            !log.contains("not implemented in psinode-rs yet: tls"),
+            !log.contains("not implemented in psinoder yet: tls"),
             "{args:?}\n{log}"
         );
     }
@@ -303,11 +303,11 @@ fn a_node_serves_over_tls() {
     );
     assert_eq!(code, Some(0), "{log}");
     assert!(
-        !log.contains("not implemented in psinode-rs yet: tls"),
+        !log.contains("not implemented in psinoder yet: tls"),
         "{log}"
     );
     assert!(
-        !log.contains("not implemented in psinode-rs yet: listen"),
+        !log.contains("not implemented in psinoder yet: listen"),
         "{log}"
     );
 }

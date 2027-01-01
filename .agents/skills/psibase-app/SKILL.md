@@ -49,13 +49,13 @@ If these rules leave a gap, describe it and ask. Do not invent a mechanism or by
 | React page                                                | AppStore                                                                                                                                              |
 | Page without React                                        | [Profiles](../../../packages/user/Profiles/ui/src/main.ts)                                                                                            |
 | Terminal view                                             | Profiles                                                                                                                                              |
-| Reading another app's data                                | [VirtualServer watching Tokens](../../../packages/system/VirtualServer/client-plugin/src/lib.rs)                                                      |
+| Reading another app's data                                | [Bridge reading a user's Tokens balances](../../../packages/user/Bridge/client-plugin/src/lib.rs)                                                     |
 | Asking another app to act                                 | Bridge's client plugin asking Tokens' client plugin                                                                                                   |
 | Rust service and query service                            | Profiles' [service](../../../packages/user/Profiles/service/src/lib.rs) and [query service](../../../packages/user/Profiles/query-service/src/lib.rs) |
 
 Copy only the part named in each row. Other packages and the basic package template may use older patterns:
 
-- A plugin exported without `contract: 2` predates live queries.
+- A plugin exported without `contract: 6` predates live queries.
 - For packaged pages, use [Preparing queries](../psibase-client-state/references/live-queries.md#preparing-queries), not a package's temporary Vite script.
 - Images stored in the plugin's picture, as in Profiles, are moving to Files.
 

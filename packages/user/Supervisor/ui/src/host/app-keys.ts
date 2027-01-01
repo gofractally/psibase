@@ -17,22 +17,38 @@
 // The vault checks every item again itself (lengths, the count, the
 // context's size): what is checked here is only what lets this side say a
 // plain sentence before anything crosses.
+//
+// BYTES: a call's byte arguments are made bytes at once (./call-bytes.ts)
+// and the vault's frame is asked with them as they are; its answer's bytes
+// are read by what they are (`answeredBytes`) and stay bytes in this host.
+// Hex is made only where a call is answered.
+import { bytesExactly, bytesOfAnySize } from "../../../../Vault/ui/src/keystore-wire";
+import { bytesOfCall, hexOfBytes } from "./call-bytes";
 import { failure } from "./failure";
 import type { KeyAskRequest } from "./key-ask";
 import type { VaultSaid } from "./seal";
+import type { SealedRunRequest } from "./sealed-run";
 import type { OwnKeyRequest } from "./vault-keys";
 
 export type AppKeyMethod = "app_decap" | "app_sign" | "app_pub" | "app_xpub";
 
-/** Which of the user's keys in the app (packages/user/Vault/ui/src/keystore.ts `KeyRefSaid`). Absent: the key under the account's key root. */
-export type AppKeyRef = { kind: "plain"; label: string } | { kind: "child"; label: string; child: string } | { kind: "first-contact" };
+/**
+ * Which of the user's keys in the app (packages/user/Vault/ui/src/keystore.ts `KeyRefSaid`). Absent: the key under
+ * the account's key root. `child`: the number itself (a bigint: it goes up to 2^64 - 1), as the vault's message
+ * carries it.
+ */
+export type AppKeyRef = { kind: "plain"; label: string } | { kind: "child"; label: string; child: bigint } | { kind: "first-contact" };
 
-/** What the vault's frame is asked (packages/user/Vault/ui/src/keystore.ts, `ks/app-decap` and `ks/app-sign`), less the account: the frame that asks says whose it is. */
+/**
+ * What the vault's frame is asked (packages/user/Vault/ui/src/keystore.ts, `ks/app-decap` and `ks/app-sign`), less
+ * the account: the frame that asks says whose it is. AS THE VAULT'S MESSAGE CARRIES IT: every byte member is a
+ * Uint8Array (packages/user/Vault/ui/src/keystore-wire.ts `KS_FIELDS`).
+ */
 export type AppKeyRequest =
-    | { op: "ks/app-decap"; app: string; expected?: string; key?: AppKeyRef; items: { eph: string; context: string }[] }
+    | { op: "ks/app-decap"; app: string; expected?: Uint8Array; key?: AppKeyRef; items: { eph: Uint8Array; context: Uint8Array }[] }
     | { op: "ks/app-pub"; app: string; label: string }
     | { op: "ks/app-xpub"; app: string; label: string }
-    | { op: "ks/app-sign"; app: string; expected?: string; items: { digest: string; context: string }[] }
+    | { op: "ks/app-sign"; app: string; expected?: Uint8Array; items: { digest: Uint8Array; context: Uint8Array }[] }
     // (No plugin's: the host's own question, `ownKeysOf` below.)
     | { op: "ks/account-keys" }
     // (No plugin's either: the account's two older key roots, public, for the publication suffix; `ownKeysOf`.)
@@ -40,11 +56,12 @@ export type AppKeyRequest =
     // (The ask: the key directory's plugin's alone, ./key-ask.ts.)
     | KeyAskRequest
     // (The app's own sub-seed keys, for its own plugin in its own page's call: ./vault-keys.ts.)
-    | OwnKeyRequest;
+    | OwnKeyRequest
+    | SealedRunRequest;
 /** What a plugin's call asks (`appKeyRequest`). */
-export type PluginKeyRequest = Exclude<AppKeyRequest, { op: "ks/account-keys" } | { op: "ks/roots" } | KeyAskRequest | OwnKeyRequest>;
+export type PluginKeyRequest = Exclude<AppKeyRequest, { op: "ks/account-keys" } | { op: "ks/roots" } | KeyAskRequest | OwnKeyRequest | SealedRunRequest>;
 
-/** The vault's frame's answer as it comes, with what it says goes with a refusal (never anything secret). */
+/** The vault's frame's answer as it came (its bytes as bytes), with what it says goes with a refusal (never anything secret). */
 export type AppKeySaid = VaultSaid & { detail?: Record<string, unknown> };
 
 /** Has the vault's frame do it for `account`. Only a document can: a worker's host asks one of its frames. */
@@ -59,13 +76,20 @@ export const OTHER_PASSKEY = "other-passkey";
 export const MAX_CONTEXT = 256;
 export const MAX_APP_ITEMS = 256;
 
-const HEX = /^(?:[0-9a-f]{2})*$/;
-/** Bytes as a plugin's arguments carry them (hex of either case, or a list of numbers), as lowercase hex; undefined: not bytes. */
-const hexOf = (value: unknown): string | undefined => {
-    if (typeof value === "string") return HEX.test(value.toLowerCase()) ? value.toLowerCase() : undefined;
-    if (Array.isArray(value) && value.every((b) => Number.isInteger(b) && b >= 0 && b <= 255)) return (value as number[]).map((b) => b.toString(16).padStart(2, "0")).join("");
-    return undefined;
+/**
+ * A BYTE MEMBER OF THE VAULT'S ANSWER, of one of `sizes` (none named: of any size): its bytes in a new array of
+ * their own, read by what the value is (keystore-wire.ts). Undefined: it is not that (text, the hex of the very
+ * bytes too; a bare buffer; another size), and nothing is made of it.
+ */
+export const answeredBytes = (value: unknown, ...sizes: number[]): Uint8Array | undefined => {
+    try {
+        return sizes.length ? bytesExactly(value, sizes, "the answer") : bytesOfAnySize(value, "the answer");
+    } catch {
+        return undefined;
+    }
 };
+/** Whether two byte values are the same bytes. */
+export const sameBytes = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((byte, at) => byte === b[at]);
 
 /** As the vault and the runtime have them (app-keys.ts `isLabel`, host.rs `is_app_label`). */
 const LABEL = /^[a-z0-9][a-z0-9._-]{0,31}$/;
@@ -89,7 +113,7 @@ const keyRef = (said: unknown): AppKeyRef | undefined | string => {
         case KEY_KIND.plain:
             return !LABEL.test(label) ? NOT_A_LABEL : selector !== "0" ? NOT_A_KEY : { kind: "plain", label };
         case KEY_KIND.child:
-            return !LABEL.test(label) ? NOT_A_LABEL : selector === "0" ? "a child is a number that is not 0" : { kind: "child", label, child: selector };
+            return !LABEL.test(label) ? NOT_A_LABEL : selector === "0" ? "a child is a number that is not 0" : { kind: "child", label, child: BigInt(selector) };
         default:
             return NOT_A_KEY;
     }
@@ -105,41 +129,42 @@ export const appKeyRequest = (method: AppKeyMethod, app: string, args: unknown):
     const { expected, items } = (args ?? {}) as { expected?: unknown; items?: unknown };
     const ref = method === "app_decap" ? keyRef((args as { key?: unknown } | undefined)?.key) : undefined;
     if (typeof ref === "string") return ref;
-    const key = hexOf(expected ?? "");
-    if (key === undefined || (key.length !== 0 && key.length !== 66)) return "the expected key is 33 bytes, or empty";
+    const key = bytesOfCall(expected ?? "");
+    if (key === undefined || (key.length !== 0 && key.length !== 33)) return "the expected key is 33 bytes, or empty";
     if (!Array.isArray(items) || items.length === 0) return "nothing to do: no items";
     if (items.length > MAX_APP_ITEMS) return `at most ${MAX_APP_ITEMS} items at a time`;
     const [member, bytes] = method === "app_decap" ? (["eph", 33] as const) : (["digest", 32] as const);
-    const out: { value: string; context: string }[] = [];
+    const out: { value: Uint8Array; context: Uint8Array }[] = [];
     for (const item of items as Record<string, unknown>[]) {
-        const value = hexOf(item?.[member]);
-        const context = hexOf(item?.context);
-        if (value === undefined || value.length !== bytes * 2) return method === "app_decap" ? "a box's one-time key is 33 bytes" : "a digest is 32 bytes";
-        if (context === undefined || context.length === 0 || context.length > MAX_CONTEXT * 2) return `a context is 1 to ${MAX_CONTEXT} bytes: the message type and its version`;
+        const value = bytesOfCall(item?.[member]);
+        const context = bytesOfCall(item?.context);
+        if (value === undefined || value.length !== bytes) return method === "app_decap" ? "a box's one-time key is 33 bytes" : "a digest is 32 bytes";
+        if (context === undefined || context.length === 0 || context.length > MAX_CONTEXT) return `a context is 1 to ${MAX_CONTEXT} bytes: the message type and its version`;
         out.push({ value, context });
     }
-    const with_ = key ? { expected: key } : {};
+    const with_ = key.length ? { expected: key } : {};
     return method === "app_decap"
         ? { op: "ks/app-decap", app, ...with_, ...(ref ? { key: ref } : {}), items: out.map(({ value, context }) => ({ eph: value, context })) }
         : { op: "ks/app-sign", app, ...with_, items: out.map(({ value, context }) => ({ digest: value, context })) };
 };
 
 /**
- * What the plugin is answered from what the vault's frame said: one hex string an item, of exactly the size the
- * operation makes, and nothing else of the answer. A refusal THROWS the failure, in this side's own words: the
- * vault's text is not passed on.
+ * What the plugin is answered from what the vault's frame said: the bytes of exactly the size the operation makes,
+ * one an item, AS THE HEX THE CALL IS ANSWERED WITH (made here and nowhere before), and nothing else of the answer.
+ * A refusal THROWS the failure, in this side's own words: the vault's text is not passed on.
  */
 export const appKeyAnswer = (request: PluginKeyRequest, said: AppKeySaid): string[] | string => {
     if (said.ok) {
         if (request.op === "ks/app-pub" || request.op === "ks/app-xpub") {
             // A PUBLIC key, of exactly its size: 33 bytes, or 65 for an extended one.
-            const key = (said.value as Record<string, unknown> | undefined)?.key;
-            if (typeof key === "string" && key.length === (request.op === "ks/app-pub" ? 66 : 130) && HEX.test(key)) return key;
+            const key = answeredBytes((said.value as Record<string, unknown> | undefined)?.key, request.op === "ks/app-pub" ? 33 : 65);
+            if (key) return hexOfBytes(key);
             throw new Error(failure("host", "the vault's answer was not understood"));
         }
-        const [member, size] = request.op === "ks/app-decap" ? (["secrets", 64] as const) : (["signatures", 128] as const);
+        const [member, size] = request.op === "ks/app-decap" ? (["secrets", 32] as const) : (["signatures", 64] as const);
         const out = (said.value as Record<string, unknown> | undefined)?.[member];
-        if (Array.isArray(out) && out.length === request.items.length && out.every((o) => typeof o === "string" && o.length === size && HEX.test(o))) return out as string[];
+        const each = Array.isArray(out) && out.length === request.items.length ? out.map((o) => answeredBytes(o, size)) : undefined;
+        if (each && each.every((o) => o !== undefined)) return (each as Uint8Array[]).map(hexOfBytes);
         throw new Error(failure("host", "the vault's answer was not understood"));
     }
     switch (said.code) {
@@ -163,36 +188,35 @@ export const appKeyAnswer = (request: PluginKeyRequest, said: AppKeySaid): strin
 };
 
 /**
- * THE USER'S OWN PUBLIC KEYS AS THEIR VAULT SAYS THEM NOW (hex), for the check of a publication (./consent.ts, the
- * publication suffix): the account's first-contact key (65 bytes), and its plain (33) and extended (65) keys in
- * `app` under the label the published key is made with. A member the vault did not say is absent.
+ * THE USER'S OWN PUBLIC KEYS AS THEIR VAULT SAYS THEM NOW (bytes, as it answered them), for the check of a
+ * publication (./consent.ts, the publication suffix): the account's first-contact key (65 bytes), and its plain (33)
+ * and extended (65) keys in `app` under the label the published key is made with. A member the vault did not say
+ * is absent.
  */
 export type OwnKeys = {
-    firstContact?: string;
-    plain?: string;
-    extended?: string;
+    firstContact?: Uint8Array;
+    plain?: Uint8Array;
+    extended?: Uint8Array;
     /**
      * THE ACCOUNT'S TWO OLDER KEY ROOTS (public, 65 bytes each, and two DIFFERENT ones), where the vault said them:
      * what `key-roots::set` publishes. Absent where it said none; the three keys above do not depend on it.
      */
-    roots?: { enc: string; sig: string };
+    roots?: { enc: Uint8Array; sig: Uint8Array };
     /** THE VAULT DID NOT SAY THEM, and its own word for why (`locked`, `not-here`, `unavailable`, ...): then no key is here. */
     unsaid?: string;
 };
 /** The label an app's ONE published key is made under (packages/user/KeyRoots/APP-KEYS-DESIGN.md, section 6). */
 export const PUBLISHED_LABEL = "enc";
+/** (A root is 65 bytes, and its first is 2 or 3: a compressed point's.) */
+const isRoot = (root: Uint8Array) => root.length === 65 && (root[0] === 2 || root[0] === 3);
 /**
  * Asks the vault's frame (through `ask`, which says whose vault) for those three. Where the vault did not say all
  * three, NO KEY is answered and `unsaid` is its code for why (`locked`: open it; `not-here`: this browser keeps it
  * apart, or it is not on this device; `unavailable`: not reached). Whoever checks with that refuses; whoever would
  * ADD a publication adds none (./publications.ts). Never rejects.
  */
-const ROOT = /^0[23][0-9a-f]{128}$/;
 export const ownKeysOf = async (ask: (request: AppKeyRequest) => Promise<AppKeySaid>, app: string): Promise<OwnKeys> => {
-    const key = (said: AppKeySaid, member: string, bytes: number): string | undefined => {
-        const value = (said.value as Record<string, unknown> | undefined)?.[member];
-        return typeof value === "string" && value.length === bytes * 2 && HEX.test(value) ? value : undefined;
-    };
+    const key = (said: AppKeySaid, member: string, bytes: number): Uint8Array | undefined => answeredBytes((said.value as Record<string, unknown> | undefined)?.[member], bytes);
     try {
         // (The roots are asked beside the three and are not one of them: a vault that says no roots still says the keys.)
         const [account, plain, extended, older] = await Promise.all([
@@ -206,7 +230,7 @@ export const ownKeysOf = async (ask: (request: AppKeyRequest) => Promise<AppKeyS
         const [firstContact, p, x] = [key(account, "firstContact", 65), key(plain, "key", 33), key(extended, "key", 65)];
         const [enc, sig] = older.ok ? [key(older, "enc", 65), key(older, "sig", 65)] : [undefined, undefined];
         // (Two roots, and two DIFFERENT ones: the chain refuses a pair that is one key twice, and so does this.)
-        const roots = enc && sig && enc !== sig && ROOT.test(enc) && ROOT.test(sig) ? { enc, sig } : undefined;
+        const roots = enc && sig && !sameBytes(enc, sig) && isRoot(enc) && isRoot(sig) ? { enc, sig } : undefined;
         return { ...(firstContact ? { firstContact } : {}), ...(p ? { plain: p } : {}), ...(x ? { extended: x } : {}), ...(roots ? { roots } : {}) };
     } catch {
         return { unsaid: "unavailable" };

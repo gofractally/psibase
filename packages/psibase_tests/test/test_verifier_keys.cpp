@@ -152,34 +152,17 @@ namespace
                       std::span<const char>{reinterpret_cast<const char*>(key.data()), key.size()});
    }
 
-   // A hash as the text door writes it in JSON: an array of 32 numbers,
-   // one for each of its bytes in their order, not a string. The bytes
-   // are what is compared.
-   Checksum256 hashOfNumbers(const std::vector<std::uint32_t>& numbers)
-   {
-      INFO("checker has " << numbers.size() << " numbers");
-      REQUIRE(numbers.size() == Checksum256{}.size());
-      Checksum256 hash{};
-      for (std::size_t i = 0; i < hash.size(); ++i)
-      {
-         INFO("number " << i << " is " << numbers[i]);
-         REQUIRE(numbers[i] <= 255);
-         hash[i] = static_cast<std::uint8_t>(numbers[i]);
-      }
-      return hash;
-   }
-
    // The part of auth-sig's account that these tests ask for: with each key
    // the hash of the code that checks its signatures (`checker`; the record
    // hands out no account for it)
    struct StoredAuthKey
    {
-      std::vector<std::uint32_t> checker;
-      SubjectPublicKeyInfo       key;
-      std::uint64_t              seq = 0;
+      Checksum256          checker;
+      SubjectPublicKeyInfo key;
+      std::uint64_t        seq = 0;
       PSIO_REFLECT(StoredAuthKey, checker, key, seq)
 
-      Checksum256 hash() const { return hashOfNumbers(checker); }
+      Checksum256 hash() const { return checker; }
    };
    struct StoredKeys
    {
@@ -612,11 +595,7 @@ TEST_CASE("verifierFor: the verifiers for a key")
    }
 }
 
-// KNOWN TO FAIL, gofractally/psibase#3410: the build of a verifier from its C++ source (`copy`)
-// holds a float type, which the code a claim names may not hold. The node refuses the claim
-// that names it in its own words, where the case expects auth-sig's "Authorization for".
-// Take this mark out in the commit that lands it: the case then passes and the mark makes it fail.
-TEST_CASE("auth-sig: a claim must name the verifier stored with the account's key", "[!shouldfail]")
+TEST_CASE("auth-sig: a claim must name the verifier stored with the account's key")
 {
    using SystemService::AuthSig::AuthSig;
    Fixture f;

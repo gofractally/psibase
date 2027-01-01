@@ -1,6 +1,6 @@
-;; A host function reached through a table by a tail call. `clockTimeGet` of
-;; the test double writes 0x0123456789abcdef + id where it is told and
-;; returns 0.
+;; A host function reached through a table by a tail call (of another type
+;; than `by_table`'s: a call followed by a return). `clockTimeGet` of the
+;; test double writes 0x0123456789abcdef + id where it is told and returns 0.
 ;; Costs: called 48 (16 + 32), by_table 28 (16 + three i32, 12), time 24.
 (module
   (import "env" "clockTimeGet" (func $clock (param i32 i32) (result i32)))

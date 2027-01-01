@@ -18,6 +18,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { accountName, accountNumber } from "../../../../shared-ui/lib/account-codec.ts";
 import { ROLES_HOOK } from "./plugin/roles-host";
+import { spelt } from "./test/named";
 
 vi.mock("./plugin/plugin-loader", () => ({
     PluginLoader: class {
@@ -70,12 +71,18 @@ type Added = { sender: string; service: string; method: string };
 /**
  * WHAT A PLAYED PLUGIN DOES WHILE IT IS MERELY ASKED: nothing; or it ADDS an action of its own service to the open
  * transaction; or it PUSHES a transaction to the node itself, by the door every request of a plugin passes; or it
- * calls every OTHER function of the transaction plugin that changes what is sent or sends (`WRITES`), and the two a
- * plugin that only reads needs (`READS_OF_TRANSACT`).
+ * tries everything else of the transaction plugin (`OF_TRANSACT`), and then has a token signed for on the road a
+ * token takes, which is not that plugin's (`TOKEN`).
  */
 type Tries = "nothing" | "adds" | "pushes" | "others";
-/** The transaction plugin's functions that change what is sent, or send, besides `add-action-to-transaction` (packages/system/Transact/plugin/transact/wit/world.wit). */
-const WRITES: [string, string, unknown[]][] = [
+/**
+ * WHAT IS TRIED OF THE TRANSACTION PLUGIN besides `add-action-to-transaction`: its functions that change what is sent,
+ * or send (packages/system/Transact/plugin/transact/wit/world.wit); and two interfaces it does NOT have, by the names
+ * `authorized` and `auth` (a query, and a query token): a name the plugin does not have is refused like the rest.
+ */
+const OF_TRANSACT: [string, string, unknown[]][] = [
+    // (The entry that is the supervisor's alone, called by a plugin: the action by its two numbers.)
+    ["supervisor", "add-action", [accountNumber("shop"), 1n, new Uint8Array([1])]],
     ["api", "add-signature", [{ checker: new Uint8Array(32).fill(0xc7), rawData: new Uint8Array([1]) }]],
     ["api", "add-evidence", [{ checker: new Uint8Array(32).fill(0xc7), rawData: new Uint8Array([1]) }, new Uint8Array([2])]],
     ["api", "set-propose-latch", ["team"]],
@@ -84,12 +91,15 @@ const WRITES: [string, string, unknown[]][] = [
     ["hooks", "hook-actions-sender", []],
     ["hooks", "unhook-actions-sender", []],
     ["network", "set-snapshot-time", [60]],
-];
-/** Its functions a plugin that only reads calls: the token its queries are made with, and a query made with it. */
-const READS_OF_TRANSACT: [string, string, unknown[]][] = [
-    ["auth", "get-query-token", ["shop", "somebody"]],
     ["authorized", "graphql", ["query { a }"]],
+    ["auth", "get-query-token", ["shop", "somebody"]],
 ];
+/**
+ * THE TOKEN A PLUGIN'S QUERIES ARE MADE WITH IS ANOTHER PLUGIN'S: `api.get-query-token` of `transact`'s plugin
+ * `query-auth`, which the host's plugin calls (`made`, below). How the played one notes that it was reached: who
+ * called, and what.
+ */
+const TOKEN = "host > api.get-query-token";
 const PUSH = "https://transact.psibase.localhost/push_transaction?wait_for=block";
 
 /**
@@ -107,6 +117,8 @@ const made = (person: string, tries: Tries) => {
     /** What the plugins were asked, as `service.method`; and which functions of the transaction plugin were REACHED, as `intf.method`. */
     const asked: string[] = [];
     const reached: string[] = [];
+    /** Each time the token's plugin (`transact:query-auth`) was REACHED: whose plugin called, and what, as `caller > intf.method`. */
+    const token: string[] = [];
     const plugin = (service: string, name: string, answer: (intf: string | undefined, method: string, params: unknown[]) => unknown, exported: string[] = []) => {
         const one = new TestPlugin({ service, plugin: name }, { call: () => undefined });
         one.call = (intf, method, params) => {
@@ -139,17 +151,40 @@ const made = (person: string, tries: Tries) => {
             });
         if (tries === "others") {
             // (Each tried, whatever became of the one before: a plugin that catches a refusal and goes on.)
-            for (const [intf, method, params] of [...WRITES, ...READS_OF_TRANSACT])
+            for (const [intf, method, params] of OF_TRANSACT)
                 try {
                     noted(() => transact(intf, method, params));
                 } catch {
                     /* noted */
                 }
+            // (And last the token: asked of the host's login plugin, which has it signed for. See the two played below.)
+            try {
+                noted(() => supervisor.call({ service: "host", plugin: "login", intf: "admin", method: "login-to-app", params: [person, service] } as never));
+            } catch {
+                /* noted */
+            }
         }
     };
     const all = [
         plugin("host", "accounts", () => person),
         plugin("host", "auth", () => "a-token"),
+        // THE TOKEN'S ROAD, AS IN THE TREE: a log-in is signed for by `transact`'s plugin `query-auth`
+        // (`api.get-query-token`, app and user), and the one plugin that calls it is the host's `login`, where an
+        // account is logged in to an app (packages/user/Host/plugin/login/src/session.rs `sign_in`). Played: the
+        // login plugin's `admin.login-to-app` (user, app) calls the token's plugin as the real one does, and the
+        // token's plugin answers a token and notes who called and what.
+        // (NOT PLAYED: the checks the two real plugins make of their caller. The token's lets only `host` call it,
+        // which the note shows; the login plugin's door lets only the host's own app through, so no app's plugin
+        // that is merely asked comes this way in the tree. Those are the plugins' own; what is under test is what
+        // the SUPERVISOR refuses while a call only asks, and of this road it refuses nothing.)
+        plugin("host", "login", (_intf, method, params) => {
+            if (method === "login-to-app") supervisor.call({ service: "transact", plugin: "query-auth", intf: "api", method: "get-query-token", params: [params[1], params[0]] } as never);
+            return null;
+        }),
+        plugin("transact", "query-auth", (intf, method) => {
+            token.push(`${callerNow()} > ${intf}.${method}`);
+            return "a-token";
+        }),
         plugin("accounts", "query", (_intf, method, params) => (method === "get-account" ? { accountNum: params[0], authService: params[0] === "team" ? "guild" : "auth-sig" } : null)),
         plugin("transact", "admin", (_intf, method) => {
             if (method === "start-tx") open = [];
@@ -163,10 +198,16 @@ const made = (person: string, tries: Tries) => {
             return null;
         }),
         // (As the real one: the action is the CALLER's service's, the sender who is signed in; nobody is checked.)
+        // (And its entry for the supervisor alone, `supervisor.add-action`: the service and the method BY NUMBER, kept
+        // here by what the two numbers spell.)
         plugin("transact", "plugin", (intf, method, params) => {
             reached.push(`${intf}.${method}`);
             if (method === "add-action-to-transaction") open.push({ sender: person, service: callerNow() ?? "", method: params[0] as string });
-            return method === "get-query-token" ? "a-token" : method === "graphql" ? "{}" : null;
+            if (intf === "supervisor" && method === "add-action") {
+                if (callerNow() !== "supervisor") throw new Error("add-action is the supervisor's alone");
+                open.push({ sender: person, ...spelt({ service: params[0] as bigint, method: params[1] as bigint }) });
+            }
+            return null;
         }),
         plugin(
             "shop",
@@ -199,7 +240,7 @@ const made = (person: string, tries: Tries) => {
     });
     /** Which signatures the vault was asked for. */
     const signed = () => vault.request.mock.calls.filter((c) => (c[2] as { op?: string })?.op === "ks/sign").length;
-    return { supervisor, pushed, adds, asked, reached, signed };
+    return { supervisor, pushed, adds, asked, reached, token, signed };
 };
 
 /** The refusal of a call that may only read, as a plugin has it. */
@@ -219,7 +260,8 @@ describe("a call of the frame's own that only asks a plugin (the dock's `roles-r
     beforeEach(() => {
         vi.clearAllMocks();
         vault.request.mockReset();
-        vault.request.mockResolvedValue({ ok: true, value: { signature: "0707" } });
+        // (A signature as the vault's frame answers one: 64 bytes.)
+        vault.request.mockResolvedValue({ ok: true, value: { signature: new Uint8Array(64).fill(7) } });
     });
     afterEach(() => vi.restoreAllMocks());
 
@@ -258,16 +300,17 @@ describe("a call of the frame's own that only asks a plugin (the dock's `roles-r
 
     for (const [kind, person] of PEOPLE)
         for (const [name, hook, ask] of READS)
-            it(`${name}: EVERY OTHER FUNCTION OF THE TRANSACTION PLUGIN THAT CHANGES WHAT IS SENT is refused before it is reached; the token and a query made with it are reached as ever (signed in under ${kind})`, async () => {
+            it(`${name}: EVERYTHING ELSE OF THE TRANSACTION PLUGIN, an interface by the name \`authorized\` and one by the name \`auth\` among it, is refused before it is reached; the token's plugin, which is another, is reached as ever (signed in under ${kind})`, async () => {
                 const h = made(person, "others");
                 await ask(h.supervisor, person);
                 expect(h.asked).toContain(hook);
-                // (How each ended, in the order tried, the first time the plugin was asked.)
-                const ended = h.adds.slice(0, WRITES.length + READS_OF_TRANSACT.length);
-                expect(ended.slice(0, WRITES.length).map((how, i) => [`${WRITES[i][0]}.${WRITES[i][1]}`, MAY_ONLY_READ.test(how)])).toEqual(WRITES.map(([intf, method]) => [`${intf}.${method}`, true]));
-                expect(ended.slice(WRITES.length)).toEqual(READS_OF_TRANSACT.map(() => "taken"));
-                // (Of the transaction plugin, only the two a reader needs were reached, each time the plugin was asked.)
-                expect([...new Set(h.reached)]).toEqual(READS_OF_TRANSACT.map(([intf, method]) => `${intf}.${method}`));
+                // OF THE TRANSACTION PLUGIN NOTHING WAS REACHED, by whatever name it was tried.
+                expect(h.reached).toEqual([]);
+                // (How each ended, in the order tried, the first time the plugin was asked: refused, in the host's words.)
+                const ended = h.adds.slice(0, OF_TRANSACT.length + 1);
+                expect(ended.slice(0, OF_TRANSACT.length).map((how, i) => [`${OF_TRANSACT[i][0]}.${OF_TRANSACT[i][1]}`, MAY_ONLY_READ.test(how)])).toEqual(OF_TRANSACT.map(([intf, method]) => [`${intf}.${method}`, true]));
+                // THE TOKEN: the plugin's call for it was taken, and the token's plugin was reached by the host's, each time the plugin was asked.
+                expect([ended.slice(OF_TRANSACT.length), [...new Set(h.token)]]).toEqual([["taken"], [TOKEN]]);
                 expect(h.pushed).toEqual([]);
                 expect(h.signed()).toBe(0);
             });
@@ -284,11 +327,11 @@ describe("a call of the frame's own that only asks a plugin (the dock's `roles-r
         });
 
     for (const [kind, person] of PEOPLE)
-        it(`A PLUGIN THAT ONLY READS WHILE IT ANSWERS (the token, a query) is answered for as before (signed in under ${kind})`, async () => {
+        it(`A PLUGIN THAT ONLY READS WHILE IT ANSWERS (the token) is answered for as before, and what it reached is the token's plugin's function (signed in under ${kind})`, async () => {
             const h = made(person, "others");
             // (What it was refused it caught; its answer is its answer.)
             expect(await h.supervisor.rolesRender(DOCK, action(person))).toEqual({ headline: "Buy a book", detail: null });
-            expect(h.reached).toEqual(expect.arrayContaining(["auth.get-query-token", "authorized.graphql"]));
+            expect([...new Set(h.token)]).toEqual([TOKEN]);
         });
 
     for (const [kind, person] of PEOPLE)
@@ -297,7 +340,19 @@ describe("a call of the frame's own that only asks a plugin (the dock's `roles-r
             await h.supervisor.rolesSend(DOCK, person, "team", [action(person, "guild", "approve")]);
             expect(h.pushed).toEqual([[{ sender: person, service: "guild", method: "approve" }]]);
             expect(h.signed()).toBe(1);
+            // THE FAULT: the host adds by the entry a plugin's own call comes by (the method's name handed, the
+            // service pushed on the call stack). It adds BY THE TWO NUMBERS, through the supervisor's own entry, in
+            // each making of the call (the first is cut off for the vault).
+            expect([...new Set(h.reached.filter((r) => r.includes("add-action")))]).toEqual(["supervisor.add-action"]);
         });
+
+    // THE FAULT: a method's text the dock hands back that is no name is numbered as something (0; a hash of the text) and added.
+    // AND: the action before it, which has a name, is added and sent, and the refusal is said after.
+    it("a send with a method's text that is no name is refused whole, in words: nothing is added, signed or sent", async () => {
+        const h = made(READABLE, "nothing");
+        await expect(h.supervisor.rolesSend(DOCK, READABLE, "team", [action(READABLE, "guild", "approve"), action(READABLE, "guild", "no way")])).rejects.toThrow("roles: Invalid method name");
+        expect([h.pushed, h.reached, h.signed()]).toEqual([[], [], 0]);
+    });
 
     for (const [kind, person] of PEOPLE)
         it(`THE CONTROL, a page's own call: a call a page makes adds its action and it leaves as today, in a frame of its own and in the frame that asked for the dock a moment before (signed in under ${kind})`, async () => {

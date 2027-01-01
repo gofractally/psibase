@@ -35,6 +35,35 @@ pub mod service {
         );
     }
 
+    /// WHO BILLS ON THIS NETWORK, by `transact`'s word
+    /// (`getBillingService`): this service names no billing account of
+    /// its own. Nothing where `transact` names the null account: nobody
+    /// bills there, a credential has no reserve of fuel, and nothing is
+    /// asked of anybody. (The call aborts the action if it fails: a read
+    /// that fails is never taken for "nobody bills".)
+    ///
+    /// What is asked of the account that bills is two actions, as
+    /// `cred-sys` (`as_cred_sys`): `bill_to_sub(reserve)` and
+    /// `del_res_sub(reserve)`, with `is_billing_enabled()` before the
+    /// first. They are of the resource service's interface
+    /// (`psibase::services::virtual_server`), whatever account answers
+    /// it; the one list of what the invite road asks of a billing
+    /// service is the invite service's own (Invite.cpp, not of this tree).
+    fn billing() -> Option<AccountNumber> {
+        let named = Transact::call().getBillingService();
+        (named.value != 0).then_some(named)
+    }
+
+    /// A call of `billing` sent by `cred-sys` (`transact.runAs`: this
+    /// service is that account's auth service).
+    fn as_cred_sys(billing: AccountNumber) -> RunAsCaller {
+        RunAsCaller {
+            sender: CRED_SYS,
+            service: billing,
+            allowed_actions: Vec::new(),
+        }
+    }
+
     fn now() -> TimePointSec {
         let native = KvHandle::new(psibase::DbId::Native, &[], KvMode::Read);
         let status = kv_get::<psibase::StatusRow, _>(&native, &psibase::status_key())
@@ -65,12 +94,17 @@ pub mod service {
             .expect("Claim uses an invalid credential");
 
         // FIRST_AUTH_FLAG is set when this check is running for the top-level action and
-        // we are NOT executing speculatively.
-        if (flags & FIRST_AUTH_FLAG) != 0
-            && VirtualServer::call().is_billing_enabled()
-            && get_sender() == psibase::services::transact::SERVICE
-        {
-            VirtualServer::call_as(CRED_SYS).bill_to_sub(credential.id.to_string());
+        // we are NOT executing speculatively. The transaction is then
+        // billed to the credential's reserve BY THE ACCOUNT THAT BILLS,
+        // where one does and has switched billing on. (`transact` is
+        // asked who bills only here, inside its own `execTrx`.)
+        if (flags & FIRST_AUTH_FLAG) != 0 && get_sender() == psibase::services::transact::SERVICE {
+            if let Some(billing) =
+                billing().filter(|named| VirtualServer::call_to(*named).is_billing_enabled())
+            {
+                VirtualServer::with_caller(as_cred_sys(billing))
+                    .bill_to_sub(credential.id.to_string());
+            }
         }
 
         // The claim was checked by the code its hash names. It counts only
@@ -141,11 +175,15 @@ pub mod service {
     }
 
     // A credential's fuel is the reserve of `cred-sys` named by the
-    // credential's id: the escrow `fuel_address(CRED_SYS, Some(id))` of
-    // `psibase::services::virtual_server`. Whoever funds a credential
+    // credential's id, WITH THE ACCOUNT THAT BILLS: the escrow that account
+    // holds for `cred-sys` under the reserve's kind and the tag of the id
+    // in decimal (the kind is `KIND_RESERVE` and the tag
+    // `res_sub_tag` of the id, both of
+    // `psibase::services::virtual_server`). Whoever funds a credential
     // transfers into it, in the token resources are billed in; this service
     // takes no part. A transaction signed by the credential is billed to it
     // (`checkAuthSys`), and `consume` returns what is left to `cred-sys`.
+    // Where nobody bills a credential has no fuel, and is used all the same.
 
     /// Gets the fingerprint of the specified credential pubkey
     #[allow(non_snake_case)]
@@ -211,8 +249,12 @@ pub mod service {
         assert_eq!(credential.issuer, get_sender(), "Unauthorized");
         table.remove(&credential);
 
-        // Avoid orphaned resources
-        VirtualServer::call_as(CRED_SYS).del_res_sub(id.to_string());
+        // Avoid orphaned resources: what is left of the credential's
+        // reserve returns to `cred-sys`, with the account that bills now.
+        // Where nobody bills there is no reserve, and nobody is called.
+        if let Some(billing) = billing() {
+            VirtualServer::with_caller(as_cred_sys(billing)).del_res_sub(id.to_string());
+        }
     }
 }
 

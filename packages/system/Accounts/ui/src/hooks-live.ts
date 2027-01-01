@@ -43,7 +43,9 @@ const sessionOf = (state: ClientPluginState): Session => ({
         state.status === "stale"
             ? `What is shown may be behind: ${state.reason || "the connection is being made again"}.`
             : state.status === "not live"
-              ? `What is shown is not being kept current: ${state.reason}.`
+              ? state.reason
+                  ? `What is shown is not being kept current (${state.reason}).`
+                  : "What is shown is not being kept current."
               : "",
 });
 

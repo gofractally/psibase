@@ -1,7 +1,7 @@
 // THE ONE CONTRACT between Home's page and whatever answers it for the apps' client plugins.
 //
 // Everything the dock shows of another app's state (the store's list, the keys that
-// changed, the settings file, the roles, a caller's provider) and everything it does there for the person
+// changed, the settings file, the roles, a caller's provider, the person's own profile) and everything it does there for the person
 // (settle a changed key, write the settings) goes through a `HomeHooks` and through nothing else. There
 // are two: `hooks-live.ts` (the plugins, through the dock's one supervisor) and `hooks-dummy.ts` (sample data in
 // memory: a mock and the unit tests of a view). Which one a build has is the build's choice (`#hooks`); the page never
@@ -54,6 +54,12 @@ export type ChangedKey = { account: string; app: string; was: string; now: strin
 export type ChangedKeys = { keys: ChangedKey[]; more: boolean; full: string[] };
 /** The members of an account changed, as its auth service's plugin said: the block it is of, where it said one. */
 export type MembersChange = { block?: number };
+/**
+ * What an account shows of itself in Profile, as much as the dock draws: the name it shows ("": it has given none),
+ * the path of its picture on the Profiles app's site ("": it has no picture), and the block the picture was last seen
+ * to change in (0: not seen to change; the path stays when the picture changes).
+ */
+export type Profile = { displayName: string; picture: string; pictureBlock: number };
 
 // ---- acting in the background: which apps may, the supervisor's own record (Supervisor BACKGROUND-SEND.md, "For Home") ----
 /** An app's page asks the person (`dock-background-ask`): the supervisor's number for the question, the app, and the app's reason in its own plain words (160 characters at most). */
@@ -252,6 +258,27 @@ export interface HomeHooks extends BackgroundHooks, SignedHooks, EraseHooks {
     // ---- where an account is reached ----
     /** The node `account`'s profile names as where it is reached; "": it names none. */
     provider(account: string): Watch<string>;
+
+    // ---- who is signed in, as they show themselves ----
+    /**
+     * What `account` shows of itself in Profile. Null: it has made no profile. THE DOCK OPENS IT FOR THE ACCOUNT THAT
+     * IS SIGNED IN AND FOR NO OTHER (own-picture.ts `ownProfile`).
+     */
+    profile(account: string): Watch<Profile | null>;
+
+    // ---- whom an account's signing is done by ----
+    /**
+     * The auth service of each of `accounts`, in the order given, at most 64: its name as it is registered; null: no
+     * account has the name. As the chain said it when the watch was opened: it is not followed.
+     */
+    authServices(accounts: readonly string[]): Watch<readonly (string | null)[]>;
+
+    // ---- what an account given by its number is called ----
+    /**
+     * What each of `accounts` (account numbers) is called, in the order given, at most 64: the name; null: no name
+     * is registered for the number. As the supervisor's host said it when the watch was opened: it is not followed.
+     */
+    accountNames(accounts: readonly bigint[]): Watch<readonly (string | null)[]>;
 
     // ---- read at the moment of the action, once ----
     /** The accounts that registered `domain` as a host of theirs. */

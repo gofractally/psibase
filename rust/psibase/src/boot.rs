@@ -1988,7 +1988,7 @@ mod tests {
     #[test]
     fn the_first_block_and_an_install_store_the_same_code_for_a_module() {
         use crate::services::setcode;
-        type Stored = (AccountNumber, [u8; 32], u32);
+        type Stored = (AccountNumber, crate::Checksum256, u32);
 
         let producer: AccountNumber = "prod".parse().unwrap();
         let names = ["transact", "producers", "setcode", "verify-k1", "app"];
@@ -2369,5 +2369,69 @@ mod tests {
             2,
             "the boot compressed a module twice"
         );
+    }
+
+    /// A BOOT THAT KEEPS ITS CODE IN A STORE MAKES THE TRANSACTIONS OF A
+    /// BOOT THAT DOES NOT, from an empty store, from a full one and from
+    /// one whose files were all cut short; the full store alone saves the
+    /// compression.
+    /// (The faults: a store's code that is not the compressor's; a
+    /// damaged file handed to the chain.)
+    #[test]
+    fn a_boot_from_a_code_store_makes_the_same_transactions() {
+        fn counted_published(module: &[u8]) -> Vec<u8> {
+            COMPRESSED.with(|count| count.set(count.get() + 1));
+            crate::compress_code(module)
+        }
+        let a: Vec<u8> = (0..5_000usize).map(|i| (i * 7 + i / 300) as u8).collect();
+        let b: Vec<u8> = (0..4_000usize).map(|i| (i * 11 + i / 90) as u8).collect();
+        let services = [
+            ("transact", &a[..]),
+            ("producers", &b[..]),
+            ("setcode", &a[..]),
+        ];
+        // The boot's transactions, and how often it compressed.
+        let boot = |store: Option<&std::path::Path>| -> (Vec<Vec<u8>>, usize) {
+            let before = COMPRESSED.with(|count| count.get());
+            let mut packages = [package_of_services("Core", &services)];
+            packages[0].compress_with(counted_published);
+            if let Some(folder) = store {
+                packages[0].keep_code_in(folder);
+            }
+            let (first, groups) = create_boot_transactions(
+                &None,
+                &None,
+                "prod".parse().unwrap(),
+                false,
+                TimePointSec::default(),
+                &mut packages,
+                &EssentialServices::empty(),
+                0,
+            )
+            .unwrap();
+            let transactions = first
+                .iter()
+                .chain(groups.iter().flat_map(|(_, transactions, _)| transactions))
+                .map(|trx| trx.transaction.bytes().to_vec())
+                .collect();
+            (transactions, COMPRESSED.with(|count| count.get()) - before)
+        };
+
+        let (plain, compressed) = boot(None);
+        assert_eq!(compressed, 2);
+        let folder = tempfile::tempdir().unwrap();
+        assert_eq!(boot(Some(folder.path())), (plain.clone(), 2));
+        assert_eq!(boot(Some(folder.path())), (plain.clone(), 0));
+        let kept: Vec<_> = std::fs::read_dir(folder.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(kept.len(), 2);
+        for file in &kept {
+            let code = std::fs::read(file).unwrap();
+            std::fs::write(file, &code[..code.len() / 2]).unwrap();
+        }
+        assert_eq!(boot(Some(folder.path())), (plain.clone(), 2));
+        assert_eq!(boot(Some(folder.path())), (plain, 0));
     }
 }

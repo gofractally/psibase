@@ -1,4 +1,4 @@
-# `state-dump`: a wasm program for the C++ `psitest`, which reads rows out of
+# `state-dump`: a wasm program for the C++ `psitestc`, which reads rows out of
 # the database directory of a stopped node (the way the C++
 # `psibase-create-snapshot.wasm` does) and writes them in the snapshot file's
 # row format. It gives the tests the native tables a snapshot file does not

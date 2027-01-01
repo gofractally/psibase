@@ -265,8 +265,10 @@ impl Apps {
 /// THE FIXED NAMES each have a terminal view in this tree, and stand in
 /// the order apps are shown in. The reason the list is kept to these: a
 /// name in this list is told who opens a terminal, each time one opens.
+/// (None stands for the account that bills: which account that is, is the
+/// chain's answer, and no name is fixed here for it.)
 fn candidates_with<'a>(dev: impl Iterator<Item = &'a String>) -> Vec<String> {
-    let mut names: Vec<String> = ["tokens", "ipfs", "vserver", "accounts", "auth-sig"]
+    let mut names: Vec<String> = ["tokens", "ipfs", "accounts", "auth-sig"]
         .iter()
         .map(|s| s.to_string())
         .collect();
@@ -325,8 +327,8 @@ mod tests {
         );
     }
 
-    /// EVERY NAME GIVEN UNASKED HAS A TERMINAL VIEW IN THIS TREE: one of
-    /// the tree's lock files names a crate `<name>-cli-view`, which is what
+    /// EVERY NAME GIVEN UNASKED HAS A TERMINAL VIEW IN THIS TREE: the
+    /// packages' lock file names a crate `<name>-cli-view`, which is what
     /// the build calls an app's view. A name with no view would be asked
     /// for its files at every open, and told who opens, for nothing.
     ///
@@ -335,20 +337,14 @@ mod tests {
     /// FAULT: `nft`, which has no view, back among the fixed names.
     #[test]
     fn every_name_given_unasked_has_a_terminal_view_in_this_tree() {
-        // (The two workspaces that hold a view's crate: the packages', and
-        // that of vserver's view, which is one of its own.)
-        let locks = [
-            include_str!("../../../packages/user/Cargo.lock"),
-            include_str!("../../../packages/system/VirtualServer/cli-view/Cargo.lock"),
-        ];
+        // (The one workspace that holds the views' crates: the packages'.)
+        let lock = include_str!("../../../packages/user/Cargo.lock");
         let none: [String; 0] = [];
         let without_a_view: Vec<String> = candidates_with(none.iter())
             .into_iter()
             .filter(|name| {
                 let crate_line = format!("name = \"{name}-cli-view\"");
-                !locks
-                    .iter()
-                    .any(|lock| lock.lines().any(|line| line == crate_line))
+                !lock.lines().any(|line| line == crate_line)
             })
             .collect();
         assert_eq!(without_a_view, Vec::<String>::new());

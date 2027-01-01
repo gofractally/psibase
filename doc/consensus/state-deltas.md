@@ -303,7 +303,7 @@ from a block it trusts).
 A node serves its deltas over its own HTTP listener, to whoever may use
 its admin targets, as one stream. A node started with `--delta-sync-from`
 takes them itself before anything else of it starts (section 12, "In the
-node"); the tool `psinode-rs-delta-sync` fills a database offline.
+node"); the tool `psinoder-delta-sync` fills a database offline.
 
 **Who can fetch.** Every request under `/native/` is given to `x-admin`
 first (`XAdmin::checkAuth`), and the stream is such a request. It is
@@ -357,7 +357,7 @@ back-pressure and adds no peer message. The cost is that only who may use
 a node's admin targets can join from it. Serving peers at large is not
 built.
 
-**The joiner.** `psinode-rs-delta-sync [--trusted-head ID] [--batch N]
+**The joiner.** `psinoder-delta-sync [--trusted-head ID] [--batch N]
 DATABASE ADDRESS` (`rust/node/psinode/src/delta_sync.rs`) opens the
 stream at the database's head and for each message checks that it is of
 the next block, that its header names its delta, and that the header
@@ -568,7 +568,7 @@ StateChecksum {
    before: a signature of a checksum with another `headDelta` is a
    signature of another checksum and does not count for the node's own.
 7. **A snapshot file** has the checksum in its footer as before; the
-   member is in it. `psinode-rs-create-snapshot` reads the reference
+   member is in it. `psinoder-create-snapshot` reads the reference
    from the block's entry and refuses to make a file of a block that has
    none (`This database has no reference of the state delta of block
    <id>`). That includes block 1, the state before the chain's first
@@ -634,7 +634,7 @@ the true block N, as a node with a false row in its state would.
 | `rust/node/psinode/live/index_requests_live.py` | section 6a on real nodes with real signatures: a node loaded from a snapshot file and a node sent a snapshot by a peer run the blocks after it; a file whose `headDelta` was changed is refused; a producer started from the file produces |
 | `rust/node/psinode/live/state_deltas_live.py` | On real nodes: a producer serves every delta; a peer that runs every block agrees with every header; for a reader of the stream that reads nothing the node reads 10 deltas or fewer (`GET /native/admin/rs/state-delta-streams`) and its thread ends when it leaves; the joiner, killed three times part way and run again, ends with the producer's state, then runs blocks as a peer |
 | `rust/node/psinode/live/state_deltas_restart_live.py` | Section 6 on real nodes, with the delta thread made late: a producer killed just after a block, and while transactions come in, makes its head's delta again and goes on producing, and a peer accepts its blocks; a peer killed just after a block has the file; a producer stopped cleanly has the file |
-| `rust/node/psinode/src/bin/psinode-rs-delta-bench.rs` | Not a test: the time to reach a chain's head by running every block and by applying every delta |
+| `rust/node/psinode/src/bin/psinoder-delta-bench.rs` | Not a test: the time to reach a chain's head by running every block and by applying every delta |
 | `rust/node/psinode/tests/delta_join.rs`, `rust/node/psinode/live/delta_join_live.py` | A node that joins by itself: section 12, "In the node" |
 
 The tests of merging, of the delta set and of joining from one are in section 12.
@@ -643,7 +643,7 @@ The tests of merging, of the delta set and of joining from one are in section 12
 
 One chain, one machine (shared with other work: load average 9 to 34
 during the runs; a repeat of the same run differed by up to 1.7 times),
-release build, `psinode-rs-delta-bench`, one thread on both sides, a new
+release build, `psinoder-delta-bench`, one thread on both sides, a new
 database, store sync `none`. The chain: a dev chain's boot, then 249
 blocks of signed `tokens` transfers (331,936 transactions, 1,333 a
 block), then 10 blocks of file uploads (160 transactions of 113 kB).
@@ -815,7 +815,7 @@ the last link `0a 02 08 01`.
 The **set id** is the sha2-256 of that block.
 
 **The tool both nodes are compared with.**
-`psinode-rs-delta-merge DIR --fan-out F --lowest-level L --rate R --out OUT`
+`psinoder-delta-merge DIR --fan-out F --lowest-level L --rate R --out OUT`
 reads every file of `DIR` whose name ends in `.delta` as one block's
 delta (its block is in its bytes), needs every block from 2 to the last
 with none twice, and for each checkpoint up to the last block prints one
@@ -904,7 +904,7 @@ the node has such a set it answers with:
 
 and if it has no such set, with the block deltas from block 2 as before.
 
-The joiner (`psinode-rs-delta-sync`, which asks for a set unless
+The joiner (`psinoder-delta-sync`, which asks for a set unless
 `--block-deltas` is given):
 
 1. checks that the directory block hashes to the set id, and that the
@@ -979,7 +979,7 @@ the operator trusts, and only the join opens the database:
 
 | Who opens a database with the mark | What happens |
 |---|---|
-| A node without `--delta-sync-from`; replay, the snapshot tools, the check of a store, the tester on a directory; `psinode-rs-delta-merge --check` | Refused: `this database holds a join by deltas that did not finish: start with --delta-sync-from to continue it` |
+| A node without `--delta-sync-from`; replay, the snapshot tools, the check of a store, the tester on a directory; `psinoder-delta-merge --check` | Refused: `this database holds a join by deltas that did not finish: start with --delta-sync-from to continue it` |
 | A node with `--delta-sync-from` and `--trusted-head` | Continues from the head it finds, by block deltas however near the trusted block is (the threshold is for a database with no mark). First the peer's block of the head's number must be the head; if not: `this database holds a join by deltas that did not finish, and it is not of the chain the options name: ...`, and nothing is applied |
 | A node with `--delta-sync-from` and `--trusted-genesis` | Continues to the block that revealed the attested set, from the proof the database kept when the join began, checked again from the chain's first block as the option names it now (in an empty database beside the mark, `join-unfinished.proof-check`, removed again). A proof that does not check is refused with the same text as above |
 | A join that finds the database at or past its block (it ended, and was stopped before the mark went) | Removes the mark |
@@ -1004,7 +1004,7 @@ by hash from any peer); the set is applied in one transaction, so a
 joiner stopped inside it, or while it takes the set's files, begins the
 set again.
 
-**In the node.** `psinode-rs DATABASE --delta-sync-from ADDRESS
+**In the node.** `psinoder DATABASE --delta-sync-from ADDRESS
 --trusted-head BLOCK-ID` (`rust/node/psinode/src/delta_join.rs`;
 `delta-set-attestation.md`, rule L4 without its steps 1 and 2). Before
 it opens its database as a node, the node brings it to the block before
@@ -1069,8 +1069,8 @@ the node runs.
 | `rust/node/psinode/live/state_delta_merge_live.py` | On real nodes with F = 4, L = 1 and a small rate, under load: a producer's sets come to hold a base that moved and two levels; a peer that ran every block has the same set at every checkpoint; a node joined from the set has the producer's state, and goes on to the same sets; the producer killed while a merge's file is half written starts again and still agrees at every checkpoint; a node joins from a set made after that |
 | `rust/node/psinode/tests/delta_join.rs` | The joiner a message at a time, against the messages a producer's stream gives (a producer whose sets have a base that moved): a join from the set below the trusted block and the tail, after which the node runs blocks and merges on to the producer's sets; a join stopped after each message in turn and taken up, with no state before the set and its head's delta are published; a wrong trusted block (at the set, in the tail, beyond the peer's head) and a set not below it; one byte changed in the set's block, in a chunk of the base, in a chunk of the last delta, in the delta of the set's last block, in a block delta of the tail (the database stays at the block before it); a node that ran blocks and is far behind takes the block deltas after its head, also when stopped part way, and merges on over blocks it never ran; a node on another fork is refused by the peer, and by the store if the peer sends deltas all the same |
 | `rust/node/psinode/live/delta_join_live.py` (ctest `rust-node-live-delta-join`) | "In the node" on real nodes with F = 4, L = 1 under a load of transfers: a node started on an empty database with the options joins, follows by p2p, has the producer's state, merges on to its sets, and serves a joiner itself; joiners killed (SIGKILL) while the base is written, while a later delta is, with the set whole, with the set applied, and inside the tail, each started again with the same options; a node that ran every block, stopped: near the head by blocks, far behind by block deltas, also killed part way; a wrong trusted block refused with nothing written; a peer whose file of the base, and of a block delta, has one byte changed is refused, the database not past the last good delta, and joined from once the file is put right; a producer of three (CFT) that never ran joins on an empty database, the chain goes on with it when another producer stops, and as the only producer it makes blocks the others take; three, then seven producers (BFT): a node joins each by deltas under load and follows, and every node has the same set at every checkpoint it has made |
-| `psinode-rs-delta-merge` | Not a test: section 11's tool |
-| `psinode-rs-delta-bench --mode set` | Not a test: the time to join from a set and the tail |
+| `psinoder-delta-merge` | Not a test: section 11's tool |
+| `psinoder-delta-bench --mode set` | Not a test: the time to join from a set and the tail |
 
 ## 13. Measured: merging and joining from a set
 
@@ -1083,7 +1083,7 @@ release build, one thread, store sync `none`, on a machine under heavy
 other load (load average over 200 during the runs): differences of less
 than twice are not reliable.
 
-**Through the merge** (`psinode-rs-delta-merge --report`), bytes a second
+**Through the merge** (`psinoder-delta-merge --report`), bytes a second
 on one thread:
 
 | Run | Merge (compare, join, copy), of input | Hash (sha256 of each 1 MiB), of output | Write, of output | All three, of input |
@@ -1114,7 +1114,7 @@ or twice in the run, so nearly every record is of another row and
 merging saves only the rows every block writes. A load that writes the
 same rows again and again is not measured.
 
-**Joining** (`psinode-rs-delta-bench`, the same session, two runs each):
+**Joining** (`psinoder-delta-bench`, the same session, two runs each):
 
 | | Time |
 |---|---|

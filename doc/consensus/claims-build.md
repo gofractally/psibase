@@ -71,9 +71,10 @@ RecentBlockRow   = slot u8, blockId 32 bytes                  definitionWillNotC
   (128 slots of recent blocks, 128 of old ones), 54 each as a row is counted: 13,824. (The
   bound is the key's and the row's form, a slot of one byte and a row of 33, which a state
   delta's put is held to as well: the last item here.)
-  The billing service leaves the table out of what it measures as stored, the prealloc it
-  records at `init` and puts on its curve (`NODE_OWN_NATIVE_TABLES`,
-  `packages/system/VirtualServer/service/src/lib.rs`).
+  A billing service that keeps a measure of what the chain holds leaves the table out of it.
+  The one that stood in this tree (`packages/system/VirtualServer`, which left with
+  gofractally/psibase#3698) left it out of the prealloc it measured at its start and put on
+  its curve (`NODE_OWN_NATIVE_TABLES` in its `service/src/lib.rs`).
 - In a state delta a put of such a row is accepted when the row unpacks, its key is its
   slot's key and the first 4 bytes of `blockId`, most significant first, are a block number
   that writes that slot. A removal is refused. (`verifyNativeRowOfDelta`.)
@@ -343,10 +344,9 @@ the first that fails refusing the transaction:
   limits of the chain's settings for proofs (native table 6), whatever version the row was
   stored under: one id, one behaviour. The profile refuses no module. It settles how an
   operator that an engine may compute in one step or in two (the relaxed multiply-add) is
-  computed: in two. NO CODE NAMED BY ITS ID CAN SHOW THAT SINCE STEP 4: the operator is a
-  vector operator, and such code holds no vector and no float (`claims.md`, section 7; 4.3,
-  line 18a of the list), so bytes that would answer differently as a service of version 1
-  or 2 and by their id are refused by their id. For whoever writes a checker that leaves
+  computed: in two. CODE NAMED BY ITS ID MAY HOLD THAT OPERATOR (`claims.md`, section 7),
+  and bytes that answer differently as a service of version 1 or 2 answer by their id as
+  the strict profile computes, on every node. For whoever writes a checker that leaves
   one thing to know: its code is judged and run under the limits for proofs, not those for
   transactions (`tail-calls.md`, section 1, (b)). The rules of version 0 do
   refuse one kind of code that a chain runs:
@@ -722,7 +722,7 @@ are refused (V3 of H.3) before any code runs. THE TESTER COUNTS THAT RUN AS A NO
 (4.5), in the tester program written in Rust: a claim's action by itself has no
 transaction, so no budget and no pair, and the run is given one more than the larger
 limit of the record's two pairs, with nothing drawn for a code or a page
-(`run_action`, `rust/node/psitest/src/host.rs`, by `count_pre_check`); a run over that
+(`tester_run_action`, `rust/node/psitest-chain/src/host.rs`, by `count_pre_check`); a run over that
 fails with `a run is over the budget`, and no other run mode is counted. Held by
 `rust/node/psitest/tests/run_action.rs`, a test for each of the three (the run counted;
 the limit, to the unit and with the larger limit in either pair; the three other modes
@@ -809,6 +809,8 @@ a transaction's claims and of the claims handed to `checkAuthSys`:
 | `credentials`: `checkAuthSys` | whether a transaction sent as `cred-sys` carries a credential's key | a current checker of the key's type (below) |
 | `credentials`: `get_active` | which credential the transaction carries (`invite` accepts an invite by it) | the same |
 | `auth-recover`: `checkAuthSys` | whether the account's key, the key being set or the recovery key signed | the same |
+| `accounts`: `newOwned` and `claimOwner` | whether the key that is to be an account's owner signed | a current checker of the key's type; the claim is stored as the owner, and `accounts` holds that code from then on (`holdCode`) |
+| `accounts`: `ownerAuth`, which `transact` asks for `asOwner` | whether the transaction carries the claim of the account's owner | the id stored with the owner's key |
 | the relay's chain service: `carried` | whether the transaction carries a relay claim | not moved (below) |
 
 These pass claims on and decide nothing by them: `transact` (to the sender's auth
@@ -955,14 +957,20 @@ install stores: "An id names the stored bytes, not the program", below.) The rul
   every version of a standard checker that a key was ever settled with stays stored for
   good. Their number is bounded by how often the chain's own authority gives a checker's
   account other code: only code those accounts held can be settled.
+- `accounts` holds the code an owner's key names, when the owner is set (`newOwned`,
+  `claimOwner`), and never lets go: its code has no call of `releaseCode`, and none of
+  its actions changes or removes an owner. Only code that a verifier allowed for the
+  key's type holds at that moment is taken (`the owner's key must name the code a
+  verifier allowed for its type holds now`). It is one holder of a code however many
+  owners are under it (`setcode` keeps one row a holder and code).
 - In a chain's first block a hold can come before `init` has counted the accounts that
   run the same code. Until `init` has run, a `setCode` that takes that code from an
   account that runs it removes the code under the hold. So a chain's boot runs `init`
   before any `setCode` that replaces an account's code; `setcode` does not refuse
   otherwise yet (gofractally/psibase#3306).
 - The same holds, written from `setcode`'s table, are the record of "every id a key was
-  ever stored with" that the signers' hosts need (3.4, rule 4): the holds of `auth-sig`
-  and of `auth-multi`.
+  ever stored with" that the signers' hosts need (3.4, rule 4): the holds of `auth-sig`,
+  of `auth-multi` and of `accounts`.
 
 What this rule costs, said plainly:
 
@@ -1119,12 +1127,16 @@ could be made for on purpose ("Before it joins"). The rule, as the service has i
   form, the compressed (`compressed_key`, in the library beside the function that reads
   a key's point): 04 || X || Y becomes 02 or 03, by whether Y is even or odd, then X. No
   curve arithmetic. Bytes that are no key of a known type, and a point in the hybrid
-  form that the checkers refuse, are compared as they are. (OPEN, for the test of the
-  checkers built in C++: whether `verify-br1` takes an UNCOMPRESSED P-256 point whose X
-  is not below the field prime. `VerifyBr1.cpp:117` checks that on the compressed path
-  alone; an uncompressed point goes as it is to the library that checks the signature.
-  If it is taken, it is the key of the point with X below the prime in other bytes,
-  which `compressed_key` tells apart: not settled by reading.) Three places, and one
+  form that the checkers refuse, are compared as they are. (SETTLED BY A RUN: no checker
+  of P-256 takes a point with a coordinate that is not below the field prime, in either
+  form. `verify-br1` did take an UNCOMPRESSED point whose X or Y was written with the
+  prime added, as the key of the point below the prime in other bytes, which
+  `compressed_key` tells apart. It now holds both coordinates of an uncompressed point
+  to the prime itself, before the library that checks the signature reads them
+  (`VerifyBr1.cpp:165-170`); `verify-r1` refused such a point in both of its builds. The
+  cases are `vectors/p256-checkers.json`; the test case that reads them, in
+  `packages/psibase_tests/test/test_verifier_differential.cpp`, puts each to both builds
+  of `verify-r1` and to `verify-br1`.) Three places, and one
   function: `validate` (one key in both forms is one key twice, and refused:
   `one_key_twice`), the pairing in `claims_meet`, and `each_key_once`, which tells the
   keys of a definer's answer apart when the answer is given back to the record. A record
@@ -1270,8 +1282,12 @@ could be made for on purpose ("Before it joins"). The rule, as the service has i
     chain's rules, for the account itself as for a member (below, said there for a
     member): transact puts no question to an auth service where the requester of a
     `runAs` is the account itself, or the base account of a shared account that is a
-    SUB-ACCOUNT (`packages/system/Transact/service-rs/src/lib.rs`, `runAs`), and a
-    service with the PRIVILEGE calls as any sender.
+    SUB-ACCOUNT and is not held (`packages/system/Transact/service-rs/src/lib.rs`,
+    `runAs`), and a service with the PRIVILEGE calls as any sender. Nor is any put for
+    the entry of an account's OWNER (`transact::asOwner`; `state.rs`, `check_auth`): an
+    account that has an owner (`accounts::ownerOf`) is acted for by a transaction that
+    carries the owner's claim, whatever its record says, and `transact` asks the
+    accounts service for that (`ownerAuth`).
 
     WHAT WAS THERE BEFORE, RUN (gofractally/psibase#3339; test 23 as first written,
     against the module of the rule by seat; logs 100 and 101, "The runs behind", below).
@@ -2169,8 +2185,9 @@ the Ethereum relayer. What holds them is not the same for all:
 - held by tests: the library (its readers against bytes; reading, signing and sending
   together against a played node), the parsing of `psibase`'s signing options, and
   `cargo-psibase`'s handing of them on to `psibase`;
-- compiled, and held by no test of signing: `burst-transfer` (it has no test),
-  `psibase-load` and `psibase-bank` (one test each, of another thing);
+- compiled, and held by no test of signing: `burst-transfer` (one test, of what is
+  printed of a push that a node refuses), `psibase-load` and `psibase-bank` (one test
+  each, of another thing);
 - compiled only (`cargo check`), no test run: the mining proxy, the relay's carrier, the
   Ethereum relayer;
 - not compiled: the deprecated bridge's relayer, changed alike (its manifest names a
@@ -2472,7 +2489,7 @@ its two parts and under that pair (`key_check_need_parts`, `CheckNeed::under`,
 `key_check_need` and so stated the pages at the default price whatever the pair, which was
 wrong in two directions. Under a `setup` LARGER than the default it was under what the
 check is charged, and a node refuses such a transaction: under the default limit, first at
-a `setup` of 19,115,342 for a K1 key, 35,036,470 for an R1 key and 156,208,362 for a P-384
+a `setup` of 19,112,008 for a K1 key, 35,036,413 for an R1 key and 156,208,305 for a P-384
 key (the pattern's rounding lets some later values through; from 19,128,450, 35,062,686
 and 156,313,226 on, every one is over). Under a `setup` SMALLER than the default it was
 over what the check needs: nothing was refused, and the sender stated room that no check
@@ -2524,10 +2541,7 @@ times over, the costliest R1 check 1.8 times), and the check of a P-384 or of a 
 signature is over it. It is NOT KNOWN for a check that is not measured:
 one by `verify-br1` (an R1 key an account stored with that verifier's code, which the
 terminal signs for: `ForClaim::claim_checker`, `rust/psicl/src/checker.rs:326`), and one
-of a claim that is for no key (an app's evidence, a carried proof, a witness). (Of
-`verify-br1` one thing more is known: as the packages build it today its code is refused
-where it is admitted for a claim, before anything of it runs, whatever the budget states:
-`claims.md`, section 7, and gofractally/psibase#3410.) So a signer
+of a claim that is for no key (an app's evidence, a carried proof, a witness). So a signer
 by count makes a transaction a node refuses where one of its claims is for a P-384 key,
 and may make one where a claim is checked by code that is not measured. A signer whose
 every claim is for a K1 or an R1 key checked by its type's default verifier is taken by a
@@ -2536,15 +2550,16 @@ own code (nothing was run for it); lines are of this tree.
 
 | Signer | Where it states by count | The keys it can sign with, from its code | A P-384 key or a BLS claim? |
 | --- | --- | --- | --- |
-| the terminal (`rust/psicl`) | `rust/psicl/src/vaultd.rs:1486` (`to_sign`: the figure for each claim of the transaction). Its tests go by the same figure: `vaultd.rs:4260`, `:4445`, `:4457`, `driver.rs:6819` | K1 and R1 only: its vault holds a P-256 or a secp256k1 key and no other (`rust/psibase_vault/src/lib.rs:186`). It signs for an R1 key whose claim names the code of `verify-br1` too (the checker the record holds beside the key, `rust/psicl/src/checker.rs:326`): whether the figure covers a check by that code is not known, since it is not measured (4.1). After the key's claim come the claims of an app's evidence (`rust/psicl/src/driver.rs:4895`), which are for no key | No. NO MOVE NEEDED for a key checked by its type's default verifier. `verify-br1` and evidence: not known, see below the table |
-| Transact's plugins | `packages/system/Transact/plugin/admin/src/replay.rs:31` (hash mode) and `:33` (sequenced), asked with the count of EVERY claim (`admin/src/helpers.rs:200`); `packages/system/Transact/plugin/query-auth/src/sign_in.rs:42` (a sign-in: one claim or none). `shared/signing_head.rs:87` is a helper of their tests | They hold no key, and their own code bounds no type. The user's claim is handed over by the plugin of the account's auth service; that one and the claims of `add-signature` are signed through `host:crypto`, which takes a private key on P-256 or secp256k1 and no other (`packages/user/Host/plugin/crypto/src/lib.rs:23`). Then the claims of an app's evidence, which are for no key | No, with the hosts as they are: K1 and R1. NO MOVE NEEDED for those. Evidence: see below the table |
+| the terminal (`rust/psicl`) | the library's `to_sign`, `rust/psibase/src/claims.rs:876` (the figure for each claim of the transaction). Its tests go by the same figure: `rust/psibase/tests/claims_vectors.rs:1822`, `:1964`, `:1976`, and `rust/psicl/src/driver.rs:7193` | K1 and R1 only: its vault holds a P-256 or a secp256k1 key and no other (`rust/psibase_vault/src/lib.rs:186`). It signs for an R1 key whose claim names the code of `verify-br1` too (the checker the record holds beside the key, `rust/psicl/src/checker.rs:326`): whether the figure covers a check by that code is not known, since it is not measured (4.1). After the key's claim come the claims of an app's evidence (`rust/psicl/src/driver.rs:4895`), which are for no key | No. NO MOVE NEEDED for a key checked by its type's default verifier. `verify-br1` and evidence: not known, see below the table |
+| Transact's plugins | `packages/system/Transact/plugin/admin/src/replay.rs:32` (hash mode) and `:34` (sequenced), asked with the count of EVERY claim (`admin/src/helpers.rs:200`); `packages/system/Transact/plugin/query-auth/src/sign_in.rs:42` (a sign-in: one claim or none). `shared/signing_head.rs:76` is a helper of their tests | They hold no key, and their own code bounds no type. The user's claim is handed over by the plugin of the account's auth service; that one and the claims of `add-signature` are signed through `host:crypto`, which takes a private key on P-256 or secp256k1 and no other (`packages/user/Host/plugin/crypto/src/lib.rs:23`). Then the claims of an app's evidence, which are for no key | No, with the hosts as they are: K1 and R1. NO MOVE NEEDED for those. Evidence: see below the table |
 | the relay's carrier | `packages/user/Relay/carrier/src/main.rs:250` | K1 or R1, as it runs today. Its own key is loaded by the library (`main.rs:770`, `psibase::load_private_key`, `rust/psibase/src/crypto.rs:813`): a key in WIF (K1), as text or in a file; a PEM file of a K1 or an R1 key; a token's key (`pkcs11:`) of a type the table names. A PEM file of a P-384 key is REFUSED WHERE IT IS LOADED: such a key is used through verify-384's signer module (`crypto.rs:830`, `:835`), and the carrier gives the library none (`a key of verify-384 is used through its signer module, and this program loads none`, `crypto.rs:252`; only the `psibase` command gives it its modules, `rust/psibase/src/main.rs:4151`). A token's P-384 key is loaded, and what it signs is refused today for another reason (gofractally/psibase#3360). Before its key's claim, one claim for each relay proof it carries, which is for no key (`main.rs:225`) | A P-384 key from a token only, and that does not work today. STAYS BY COUNT: see below the table |
 | the bridge relayer, and the deprecated one | `apps/eth-relay/offchain/relayer/src/main.rs:381` (in no earlier list); `packages/deprecated/EthBridge/relayer/src/main.rs:108` | K1 or R1. Keys loaded by the library (`main.rs:343`; the deprecated one `:78`), each from a file: on Unix a key that is no private regular file is refused before it is loaded (`main.rs:334`; `:69`), so no token's key; elsewhere that check is not compiled. The file holds a key in WIF (K1) or a PEM of a K1 or an R1 key; a PEM of a P-384 key is refused where it is loaded, as the carrier's is. After the keys' claims, one claim for each witness, checked by the bridge's own code: for no key (`main.rs:356`; `:88`) | No, on Unix. STAYS BY COUNT: see below the table |
 | the mining proxy | NO LONGER BY COUNT. It asks the head for the budget of the key its claim is for: `header`, `rust/psibase_mining_proxy/src/main.rs:209` (`hash_tapos_for_keys`), used at `:128` | One key, from the environment and from no file (`main.rs:215` to `:222`: a text that names a file is refused), loaded by the library: a key in WIF (K1), or a token's key of a type the table names (a P-384 key there is loaded, and what it signs is refused today for another reason, gofractally/psibase#3360). No other claim | MOVED: the one of the four whose claims are its keys' and no other. Its test: `the_header_states_the_budget_by_the_type_of_the_key`. OPEN: `header` goes by the bytes of the key alone (`main.rs:209`), so for an R1 key it states the need of `verify-r1` WHICHEVER CODE THE CLAIM NAMES, and the claim names the code stored with the key in the sender's record where there is one (`main.rs:126`). Under the default pair what it states for one R1 key went from 51,000,000 (one `setup` and the figure by count) to 14,000,000 (one `setup` and the need of `verify-r1` as it was then; 37,500,000 with the need measured under the weights, 4.1): an account whose R1 key is stored with the code of `verify-br1`, which is not measured (4.1), may be refused where it was taken before. The library's own signer states the same way (`key_check_need_parts`, `rust/psibase/src/verifier.rs:686`). No code is changed for it now: when `verify-br1` is measured, the table by verifier gains it and both go by the code the claim names |
-| the node's admin page (its wasm) | `packages/local/XAdmin/ui/wasm/src/lib.rs:373`; its tests: `:743`, `:766`, `:785` | K1 or R1: one claim, the key of the producer's account. The proof is the node's vault's, and the page takes a signature of 64 bytes and no other (`packages/local/XAdmin/ui/src/lib/producer-send.ts:83`). The Rust node's vault makes P-256 keys (`rust/node/psinode-vault/src/lib.rs:850`) | No. NO MOVE NEEDED |
+| the node's admin page (its wasm) | `packages/local/XAdmin/ui/wasm/src/lib.rs:332`; its tests: `:637`, `:660`, `:680` | K1 or R1: one claim, the key of the producer's account. The proof is the node's vault's, and the page takes a signature of 64 bytes and no other (`packages/local/XAdmin/ui/src/lib/producer-send.ts:83`). The Rust node's vault makes P-256 keys (`rust/node/psinode-vault/src/lib.rs:850`) | No. NO MOVE NEEDED |
 | the TypeScript library | the figure, `packages/user/CommonApi/common/packages/common-lib/src/transaction-bytes.ts:340`; `signatureBudget(limit, setup, count)`, `:360`; `budgetFor`, `tapos.ts:86`, which `hashTapos` (`:96`; no page calls it) and `sequencedTapos` (`:123`) state | It signs nothing: its callers are the three pages below | By its callers |
 | the Vault page | `packages/user/Vault/ui/src/passkey/signing.ts:47` (`oneSignatureBudget`), for a sign-up (`signup.ts:115`); the page signs no invite's transaction any more | K1 only: an account's key as the page makes it (`signing.ts:69`, `signup.ts:116`) | No. NO MOVE NEEDED |
 | the Supervisor page | `packages/user/Supervisor/ui/src/host/publish-roots.ts:153`; `packages/user/Supervisor/ui/src/sign-in/owner-tx.ts:185` (through `sequencedTapos`) | K1 or R1. The first: the account's active key, signed by the Vault, and a signature of 64 bytes and no other is taken (`publish-roots.ts:163`). The second: the owner key the Vault signs with, a secp256k1 key (`packages/user/Vault/ui/src/passkey/account-keys.ts:30`), or a key a person pasted, on secp256k1 or P-256 (`sign-in/imported-key.ts:17`) | No. NO MOVE NEEDED |
+| the Supervisor page, for a client plugin's transaction it makes itself | the library's `to_sign`, called by the page's wasm: `packages/user/Supervisor/transaction-maker/src/lib.rs:152` (the figure for each claim of the transaction, as Transact's plugin stated for the same transaction before the page made it: the rule is not changed, only who makes the transaction) | K1 or R1: one claim, the active key of an account of `auth-sig`, signed by the Vault (`packages/user/Supervisor/ui/src/host/how-signed.ts`); none for an account of `auth-any`. Then the claims of an app's evidence, which are for no key. An account of any other auth service is still Transact's plugins' | No. NO MOVE NEEDED for the key. Evidence: see below the table |
 | the Invite page | `packages/user/Invite/ui/src/create.ts:342` | R1 only: the invite's key, a P-256 key (`create.ts:77`) | No. NO MOVE NEEDED |
 | the pages' scripts | `packages/user/Supervisor/ui/e2e/replay-modes.mjs:219`; `packages/local/XAdmin/ui/test/producer-send.test.mjs:48`; and the tests beside each page above | Tests and walks: they state what the pages state | With the pages |
 | the Python test library | the figure, `programs/psinode/tests/psibase.py:163`; `programs/psinode/tests/psinode.py:677` (`sign_transaction`: the figure for each claim) | K1 or R1: any other key is refused where it is read (`psinode.py:424`). And the claims a transaction came with | No. NO MOVE NEEDED for its keys |
@@ -3362,10 +3377,26 @@ BILLING (4.7) IS THE WORK OF TWO SERVICES: it is built in the Rust builds of `Tr
 `VirtualServer`. In the C++ build of `Transact`, which is the one in the packages, it is
 WRITTEN AND WAS NOT COMPILED OR RUN WHERE IT WAS WRITTEN (4.7, at its end), so no run has
 shown yet that a chain booted from the packages bills a transaction for its proofs.
+(`VirtualServer`, the billing service, has left the tree since, gofractally/psibase#3698:
+4.7 says so at its head, and a chain booted from this tree's packages names no billing
+service.)
 The rule is `claims.md`, section 7; its functions are the library's (`claim_gas` of
 `rust/psibase/src/claims.rs`, held to `vectors/claim-gas.json` since step 1). This step is
 the node's part: what is counted, where the pair lives, the order of the checks and their
 texts, and where the stated gas goes.
+
+WHAT IS THE SAME ON EVERY NODE, AND WHAT IS A NODE'S OWN (DECIDED by the owner,
+29 December 2026; `claims.md`, section 7). The gas a transaction STATES is the same on
+every node: it is billed, and the checks that read only stated numbers and the chain's
+rows (B1, B0, B0a, B2, B2a to B2d, and of G6 the two parts that need no run) are asked of
+every block. What a run USES is each node's own count. B3 and B4, the draws, and of G6
+the two parts that need what the runs used are asked where a node decides what it takes
+(a producer's queue and the block it builds, a pre-check, a trial run, the tester), and
+of no block that is applied (`StatedGas` of
+`rust/node/psinode-native/src/block_context.rs`). A service's question (4.3) is held to
+its count where the block is built, and not where a block is applied. WHERE THIS STEP
+SAYS BELOW THAT A NODE REFUSES FOR A COUNT, IT IS SAID OF A NODE THAT HOLDS THE RUNS TO
+THE STATED GAS.
 
 THE UNIT IS DECIDED: gas is what the engine counts under the node's cost table (4.1), and
 `claims.md`, section 7, says what that count is. A grow costs its operator's weight
@@ -3458,8 +3489,13 @@ x86-64 server whose pages are 4 KiB). AN ENTRY OF THE ENGINE'S TABLE IS ONE BYTE
 operator can weigh more than 255, and the largest weight is 128. The entries for a size
 (a byte, an element, a page) are one byte each as well.
 
-EVERY WEIGHT IS CONSENSUS: a node that gives the engine another number for one operator
-counts another total for the same run, and accepts a transaction the others refuse.
+NO WEIGHT IS CONSENSUS (`claims.md`, section 7; DECIDED by the owner, 29 December 2026).
+The count is what a producer holds a run to and what a wallet is told a proof needs, and
+no block is taken or refused by it. A node that gives the engine another number for one
+operator counts another total for the same run, and declines or takes a transaction
+where another producer would not; it applies the same blocks. NOT MEASURED: the
+operators of floats and the vector operators, which a claim's code may hold since that
+day and which count 1, but for the loads and the stores.
 
 THE WEIGHTS FOLLOW THE WORST ROW, NOT THE USUAL COST. The count is not there to say what
 a checker usually takes. With weights `w` and worst times `t`, what a budget of `B`
@@ -3560,9 +3596,8 @@ be added to the measuring test.
 OF THE ATOMIC OPERATORS ONLY THE 7 LOADS AND THE 7 STORES WEIGH 16, as the loads and the
 stores they are. The 49 that read, change and write (those with `rmw` in their names, the
 7 `cmpxchg` among them), `memory.atomic.wait32`, `memory.atomic.wait64`,
-`memory.atomic.notify` and `atomic.fence` are at 1, and none has a row. No claim's code
-holds any atomic operator, weighed or not: every operator of the prefix 0xFE is refused
-in code named by its id (`claims.md`, section 7; 4.3, line 18a of the list).
+`memory.atomic.notify` and `atomic.fence` are at 1, and none has a row: none was
+measured, and a claim's code may hold them (`claims.md`, section 7).
 
 NO CODE A CLAIM NAMES HAS A TAIL CALL OR A CALL THROUGH A REFERENCE: verify code is stored
 without tail calls, and the node admits no code with `call_ref`. The four entries
@@ -3598,10 +3633,10 @@ past its entries, the integer division and remainder of 32 and of 64 bits, `popc
 `elem.drop`; a `call`, a call through a table, an `if` by either arm, a `br_if` taken
 and not, a fill, a copy and an init of memory, a copy and an init of a table, a grow of
 memory and of a table are in the cases that were there, at their weight. (NO CASE RUNS A
-LOAD OR A STORE OF A FLOAT OR OF A VECTOR, OR AN ATOMIC ONE, and no counted run can: code
-named by its id holds no float, no vector and no atomic operator (`claims.md`, section 7;
-4.3, line 18a of the list). Nor does a case run a tail call or a call through a
-reference. Those entries of the table are at their weight all the same, and what holds
+LOAD OR A STORE OF A FLOAT OR OF A VECTOR, OR AN ATOMIC ONE, though a counted run can,
+since code named by its id may hold them (`claims.md`, section 7). Nor does a case run a
+tail call or a call through a reference, which no counted run can. Those entries of the
+table are at their weight all the same, and what holds
 them is the table whole, below, and no run.)
 `limits` has four modules with what a call does for each amount of gas around what it uses,
 and `no_end` three that never end, wherever they loop (the start section's function, the
@@ -4037,13 +4072,23 @@ from one of the trees: an accepted check counted 13,043,687 (K1), 27,611,120 (R1
 866,949,969 and 866,945,014 (BLS `verifySys` and `verifyPop`) and 127,942,902 (P-384), a
 module's `start` 6,603, and the most the node drew for one check was 13,464,847,
 27,984,226, 867,199,969 and 128,192,902, the same to the unit in the three runs. THE
-FOUR MODULES ARE BUILT AGAIN SINCE, with the claim that names its code by the whole hash
-(H.2), and measured again, on the arm64 Mac only so far: an accepted check counts
+FOUR MODULES WERE BUILT AGAIN, with the claim that names its code by the whole hash
+(H.2), and measured again, on the arm64 Mac only: an accepted check counted
 13,050,785 (K1), 27,618,218 (R1), 866,957,006 and 866,944,949 (BLS `verifySys` and
 `verifyPop`) and 127,950,060 (P-384), a module's `start` 6,603 (K1, R1, BLS) and 6,169
-(P-384), and the most the node draws for one check is 13,471,945, 27,991,324,
-867,207,006 and 128,200,060. Those four are what the library records and what "The
-numbers", 1, is made from; the needs made from them by the rule are the same as before.
+(P-384), and the most the node drew for one check was 13,471,945, 27,991,324,
+867,207,006 and 128,200,060. THEY ARE BUILT AGAIN SINCE, with the 32-byte hash as a
+type of its own (`Checksum256`), and measured again, on the arm64 Mac only so far: an
+accepted check counts 13,050,856 (K1), 27,618,289 (R1), 866,957,013 and 866,944,739 (BLS
+`verifySys` and `verifyPop`) and 127,950,131 (P-384), a module's `start` as before, and
+the most the node draws for one check is 13,472,016, 27,991,395, 867,207,013 and
+128,200,131. EVERY CHECK OF A MODULE MOVED BY ONE AMOUNT, accepted or refused: +71 for K1,
+R1 and P-384, +7 for BLS `verifySys` and -210 for `verifyPop`. The K1 check that is
+refused for a proof one byte short counted 55,479 and counts 55,550, as the accepted one
+went from 13,221,945 to 13,222,016: the difference is in what every call of the module
+runs before the check's own work, not in the check. Those four are what the library
+records and what "The numbers", 1, is made from; the needs made from them by the rule are
+the same as before.
 The x86-64 host's run of the same test on these modules is owed: it fails there where a
 figure differs by one unit. On the x86-64 host a unit of a checker took, with the
 modules of before, 0.017 ns (K1, R1), 0.010 ns (BLS) and 0.058 ns
@@ -4123,13 +4168,12 @@ times under the weights are of a loaded machine and are owed.
 - A BUILD MEASURES THE MODULES OF ITS OWN PACKAGES by naming them to the test in the
   environment: `CLAIM_GAS_VERIFY_K1`, `_R1`, `_BLS` and `_384` are each the path of a
   module that takes the stored one's place, and `CLAIM_GAS_VERIFY_BR1` is the module of
-  `verify-br1`, which is given the keys and the signatures of R1. A NAMED MODULE IS HELD
-  TO THE RULE FOR A CLAIM'S CODE LIKE ANY OTHER, and of `verify-br1` both have been seen:
-  a module that holds a vector type or operator, as the C++ build of services makes it
-  while it asks for vector instructions, is refused before anything of it runs, and the
-  test fails at its first check with the rule's words (`the type v128: a claim's code may
-  hold none`); a module that holds none, built from the same sources without asking for
-  them, is admitted and its checks are measured as those of the others are. Nothing
+  `verify-br1`, which is given the keys and the signatures of R1. A NAMED MODULE IS
+  ADMITTED AS ANY CODE NAMED BY ITS ID IS (`claims.md`, section 7): one that holds
+  vector types and operators, as the C++ build of services made `verify-br1` while it
+  asked for vector instructions, is measured like one that holds none. (While code
+  named by its id was held to no vector, such a module was refused before anything of
+  it ran. It has not been measured since.) Nothing
   is pinned for a module that was named. WHAT A SIGNER STATES MUST COVER IT ALL THE
   SAME, or the test fails; for `verify-br1`, which has no number, the test prints the
   largest seen and what the rule of the numbers makes of it. A package is a zip archive
@@ -4235,10 +4279,10 @@ before: 4.9). Each can change as is said with it.
 
    | Verifier | The most the node drew for one check: the count with its call, and the pages | A signer states |
    |---|---|---|
-   | `verify-k1` | 13,471,945 | 18,000,000 |
-   | `verify-r1` | 27,991,324 | 36,500,000 |
-   | `verify-bls` (`verifySys`, one key) | 867,207,006 | 1,127,500,000 |
-   | `verify-384` | 128,200,060 | 167,000,000 |
+   | `verify-k1` | 13,472,016 | 18,000,000 |
+   | `verify-r1` | 27,991,395 | 36,500,000 |
+   | `verify-bls` (`verifySys`, one key) | 867,207,013 | 1,127,500,000 |
+   | `verify-384` | 128,200,131 | 167,000,000 |
 
    **ONE RULE MAKES ALL FOUR. DECIDED.** A need is THE MOST THE NODE DREW FROM THE RUN OF
    ONE CHECK by that checker as measured, over accepted and refused inputs: the count with
@@ -4350,10 +4394,7 @@ before: 4.9). Each can change as is said with it.
      `claims.md`, section 9: "how a wallet learns what a proof needs".)
    - **Not measured, and given no number:** `verify-br1` (a C++ build only), and
      `verify-fn5`, `verify-mld` (Rust builds that are not among the modules the Rust
-     node's tests store, and in no table of key types either). (`verify-br1` as the
-     packages build it today has no run to measure: its code is refused where it is
-     admitted for a claim, before anything of it runs. `claims.md`, section 7, and
-     gofractally/psibase#3410.) No number is made up for
+     node's tests store, and in no table of key types either). No number is made up for
      them: `check_need` answers each with `what a check by verify-br1 needs is not
      measured yet`, an account that is no verifier it knows with `<account> is no
      verifier whose check has a need stated`, and `key_check_need` answers bytes that
@@ -4988,9 +5029,14 @@ the path that loads a claim's code, which asks the same three (the node's for th
 setting and the room, admission's for the pages); B2d's is the engine's for a run that
 has too little stack left (`psizam::engine::STACK_OVERFLOW`).
 It also answers, for each claim, what its run counted, how many codes it called and how
-many pages its instances held (`ProofsChecked`). The caller hands that to the block that
-runs the transaction (`proofs_checked`), where it is the transaction's for as long as it
-runs: a put of the transaction that changes the pair is held to it (4.2, G6).
+many pages its instances held (`ProofsChecked`). The caller hands that to the run of the
+transaction WITH THE TRANSACTION, as an argument of the call that runs it (`push_shared`,
+`exec`, `replay_transaction`; for a block, one for each of its transactions in the block's
+order, `exec_all_in_block`), where it is the transaction's for as long as it runs: a put
+of the transaction that changes the pair is held to it (4.2, G6). It is kept nowhere
+between the check and the run. A transaction's id is the hash of its body, and the same
+body can come with other proofs: what a check left, kept under the id, would be taken by
+whichever transaction of that id ran next.
 
 In B3 a run is given one unit more than it is held to, on the engines that count a
 claim's gas (4.4), and the node draws from the same gas what the run's calls cost, the
@@ -5036,7 +5082,7 @@ node asks them is below ("What a check costs a node").
   25c; `a_node_that_trusts_the_producers_takes_blocks_without_proofs_and_asks_what_needs_none`).
   The replay tool keeps one question of its own, which decides nothing of the check:
   bytes that are no transaction are not compared. ONE DOOR IS NOT MENDED: the tester's
-  (`rust/node/psitest/src/host.rs`, where a transaction is pushed), which still asks
+  (`rust/node/psitest-chain/src/host.rs`, where a transaction is pushed), which still asks
   the count before it enters the check, so a transaction pushed in a tester that fails
   both B0 and B0a is refused there with B0a's words. It is mended when the branches of
   this work are joined.
@@ -5808,7 +5854,7 @@ node asks them is below ("What a check costs a node").
   | 16 | the same, and lines 17 to 19 with it, only for a module this process has not yet compiled under these limits: the stored row of the code does not decode, or its bytes do not inflate to the stated size | `row does not decode:`, the library's words for stored code (`claims.md`, section 5) | the stored code | (ii): V4 |
   | 17 | admission, first stage (`check_configuration`) | `native WASM policy exceeds memory32 page limit`; `native WASM stack policy exceeds signed code-offset limit`; `vmVersion is not supported` | the limits for proofs | (i): B2c. NEVER here (the second by B2a, the third as line 12) |
   | 18 | admission, the rest: the declarations against the limits, the parser and validator (a tail call among what they refuse), the rules of a service's imports and entry points | admission's words; `code named by its id has a tail call: ...` | the code, and for its declarations the limits for proofs | (ii): V4. BUT UNDER SOME LIMITS A BLOCK MAY WRITE THIS REFUSES EVERY MODULE A CLAIM CAN NAME, and then the limits decide and not the code: OPEN (under the list, "Limits a block may write under which no claim is accepted") |
-  | 18a | what admission admitted holds a float, a vector or an atomic operator: the type f32, f64 or v128 wherever a value type is written, an operator of floats, any operator of the prefix 0xFD or 0xFE (`claims.md`, section 7; `admission::admit_for_a_claim`). Asked where a cache of the engines that count a claim's gas admits a module (`ModuleCache::obtain`), so of every code that runs counted and of no other; before a compiler is given the module | the first found, by its bytes, and `: a claim's code may hold none` | the code | (ii): V4 |
+  | 18a | (GONE, 29 December 2026. It refused code named by its id that held a float, a vector or an atomic operator; such code is admitted as any other is: `claims.md`, section 7) | | | |
   | 19 | what admission admitted is refused where it is compiled (`compile_metered`): by the step that hands the compiler each function's cost of the stack (admission's costs are not one for each function of the module, or one is 2^31 or more), or by the compiler | `stack accounting: ` and that step's words; the compiler's words | the code, and admission's costs of it | (ii): V4 |
   | 20 | the draw of the pages the module declares (4.1, "Memory") | `a run is over the budget` | the code (the pages its memory declares) and what the budget left | (ii) |
   | 21 | `exec_called`: a caller that acts for another calls a node-local service | `on-chain service cannot sudo when calling a node-local service` | flags | NEVER: the check has no caller and code named by its id no flag |
@@ -6170,9 +6216,7 @@ lists that path whole.)
   by the same function.
 - THE DIFFERENCE IS DECLARED, AND A TEST HOLDS BOTH SIDES OF IT (4.8, 25a). A block
   whose claim's id is bound to bytes with a tail call in them, stored under code
-  version 2, a block whose claim's id is bound to bytes with an operator of floats in
-  them (line 18a of the list), and a block whose claim's code is made with more pages
-  than its budget leaves, are REFUSED by a node that checks, with nothing of the code
+  version 2, is REFUSED by a node that checks, with nothing of the code
   run, and EXECUTED by this node, with the section and without. So is a block with a
   claim on a chain
   whose limits for proofs hold the stack of the entry and no more, where the claim's
@@ -6529,15 +6573,20 @@ it is not among the stored modules a test of the node can load.
 
 ### 4.6 A sign-in, a block, a producer
 
-- **A node applying a block** sets no time limit on a claim's run and needs none: gas
-  ends every run, the same on every node. No clock decides whether a block is taken.
-  BUILT (`validate_transaction_signatures`;
-  `a_node_that_applies_a_block_holds_its_transactions_to_their_budgets`: a block whose
-  transaction's claim never ends is refused, wherever in the code it loops). A node that
+- **A node applying a block** runs each claim's code to its answer, with no limit of
+  time and none of gas: it asks neither B3 nor B4, which are a producer's (`claims.md`,
+  section 7; DECIDED by the owner, 29 December 2026). No clock and no count decides
+  whether a block is taken. A PROOF THAT NEVER ENDS, IN A BLOCK, ENDS ON NO NODE THAT
+  APPLIES IT: the producer that put it there is at fault, as one that puts in an action
+  that never ends is.
+  BUILT (`validate_transaction_signatures`, `StatedGas::NotHeld`;
+  `a_node_that_applies_a_block_holds_it_to_what_it_states_and_no_run_to_a_count`: a
+  block whose transaction's run is over what it states is applied, and a producer that
+  checks declines the transaction). A node that
   was told not to check the proofs of the transactions in the blocks it receives runs no
-  code of a claim and loads none, so it asks neither B3 nor B4: it takes the
-  producers' word for what loading a claim's code says (V4, the pages the code is made
-  with) and for what a run of it says.
+  code of a claim and loads none: it takes the
+  producers' word for what loading a claim's code says (V4) and for what a run of it
+  answers.
   What reads only the transaction and the chain's rows (B1, B0, B0a, B2, B2a to B2d, V1
   to V3 of each claim, and of G6 what is asked without the runs) it asks of every block it
   executes, as every node does (4.3, "A node that runs no code of a claim").
@@ -6594,6 +6643,14 @@ gas from the start and bills the two together at the end, by the same arithmetic
 says "the third argument of `useCpuSys`", read `claimGas` of `startTransaction`; where it
 says `useCpuSys` fails, read `endTransaction`. Nothing else of this section changed: which
 gas, under which pair, at which rate, and the three refusals.
+
+SINCE THE BILLING SERVICE LEFT THE TREE (gofractally/psibase#3698): "the billing service of
+the package set" was `VirtualServer`, at the account `vserver`, and stood at
+`packages/system/VirtualServer`. No package set of this tree names a billing service, and
+`Transact` calls one only where a chain names one. What the text below says of
+`VirtualServer`, of its package's tests and of its C++ header is as it was written, of the
+service as it stood; its view in the library is in the tree still
+(`rust/psibase/src/services/virtual_server.rs`).
 
 How processor time is billed: the node pushes nothing. `Transact`'s `processTransaction`,
 after the actions and the callbacks and only where a billing service is set and authority
@@ -7291,20 +7348,24 @@ pages of an instance not drawn, made with and grown by).
     run a token stands for not held to `R`: refused for the sum where the run is over;
     and with B4 left out: a claim by its token and one by its run, together over,
     accepted.)
-25. `a_node_that_applies_a_block_holds_its_transactions_to_their_budgets` (4.6): two
-    chains built alike, one making a block and the other applying it; a block whose
-    transaction is over its budget, and one whose claim's code never ends in its start
-    section's function, in its export `start` or in `called`, is refused by the node that
-    checks, with the budget's text and without a clock; what the check left is the
+25. `a_node_that_applies_a_block_holds_it_to_what_it_states_and_no_run_to_a_count` (4.6):
+    two chains built alike, one making a block and the other applying it; a block whose
+    transaction's run is over its budget, by one unit and by many times, is APPLIED by
+    the node that checks, and a producer that holds runs to the stated gas declines the
+    transaction; a block whose transaction states a budget under the setup of its
+    claims, or a budget and no claim, is refused; what the check left is the
     transaction's when the block runs (G6); a node that takes the producers' word runs
     no claim's code and takes the change, which has a claim and a budget that covers its
-    setups under the pair written. (Seen failing with a block's transaction that
+    setups under the pair written. (Seen failing, while a block was held to the count
+    as well, with a block's transaction that
     has no claim not checked: the block of a transaction with no claim and a budget,
     applied; with G6 not asked at the put: a block applied with nothing said of its
     proofs; and with the pages an instance is made with not drawn: the block of a
-    transaction over its budget, applied.)
+    transaction over its budget, applied. And since, with a block that is applied held
+    to the stated gas, and with its runs given what the stated gas leaves and no more:
+    the block of a run over by one unit, refused.)
 25a. `a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_run`
-    (4.3): sixty-six blocks, each made by a producer that did not check its
+    (4.3): sixty-four blocks, each made by a producer that did not check its
     transactions' proofs, and each answered by three nodes built alike: one that takes
     the producers' word, given the block with its proofs section; the same, given it
     without; and one that checks. Each is given to the node's own function for a block's
@@ -7323,25 +7384,21 @@ pages of an instance not drawn, made with and grown by).
       text by the two that have the section and V1's by the one that has not.
     - A put that changes the pair by a transaction with no claim, and by one whose
       budget does not cover its setups under the pair written: refused by all three,
-      with G6's texts. By one whose run is over the budget under the pair written: by
-      the node that checks only. By one whose run is within it: by none.
-    - A claim whose code never ends, and one whose code does not accept: applied by the
+      with G6's texts. By one whose run is over the budget under the pair written by a
+      producer's count, and by one whose run is within it: by none (what a run used is
+      no block's fault: `claims.md`, section 7).
+    - A claim whose code does not accept: applied by the
       node that runs no code, with the section and without, and refused by the node that
-      checks. Two claims, the first never ending and the second naming no code: refused
-      by all three, as V1 by the node that runs no code and as a run over the budget by
-      the node that checks (the one kind of block whose words differ).
-    - THE DECLARED DIFFERENCE IN WHAT LOADING SAYS, three blocks of their own kind. A
+      checks. Two claims, the first's code not accepting and the second naming no code:
+      refused by all three, as V1 by the node that runs no code and as the first claim's
+      refusal by the node that checks (the one kind of block whose words differ).
+    - THE DECLARED DIFFERENCE IN WHAT LOADING SAYS, one block of its own kind. A
       claim whose id is bound to bytes with a tail call in them, stored under code
       version 2 (the module would accept, were it run): refused by the node that checks,
       in the words of the tail-call rule, which admission says before anything is
-      compiled. A claim whose id is bound to bytes that would accept after an operator
-      of floats (a constant and a square root): refused by the node that checks in the
-      words of 4.3's line 18a, `the float operator 0x44: a claim's code may hold none`.
-      A claim whose code is made with three pages, where its budget leaves
-      room for one, and whose start section's function aborts: refused by the node
-      that checks as a run over the budget (had anything of the code run, the refusal
-      would be its abort's text). All three are applied by the node that runs no code,
-      with the section and without.
+      compiled, and applied by the node that runs no code, with the section and
+      without. A claim whose code is made with three pages, where its budget leaves
+      room for one by a producer's count: applied by all three.
     - BLOCKS OF TWO TRANSACTIONS with the fault in the second (a budget and no claim;
       a claim that names no code; no claim and a change of the pair): refused by all
       three. With the second changing the pair by a claim, and with two within the
@@ -7596,212 +7653,81 @@ BUILT, a service's question under the budget (3.5; 4.3):
     times `limit - setup`: answered where it is one unit over; with a called code
     drawing no `setup`: answered under a limit that does not hold it; and with the pages
     an instance is made with not drawn.)
+29a. `the_budget_of_a_services_question_is_held_where_a_block_is_built_and_in_no_block_applied`
+    (`claims.md`, section 7): two chains built alike, and a transaction whose action
+    asks code for one unit more than the budget of a question. The node that builds a
+    block declines it; a block that holds it, made here by a chain that holds a wider
+    pair by the test's own hand for that one run, is applied. (Seen failing with the
+    question held to its budget on every node: the block refused where it is applied.)
+29b. `a_block_that_is_applied_draws_nothing_of_the_pair_in_force`: a pair under which
+    the three pages of a code's instance are more than a run is given where it is not
+    held to a count; a transaction with a claim that states the whole limit, whose
+    action asks the same code as a service asks; the producer takes it and the node
+    that applies the block takes the block. (Seen failing with the pair's draws taken
+    of a claim's run in a block that is applied, and with them taken of a service's
+    question there: the block refused for the budget each time.)
 
-BUILT, what code named by its id may hold (`claims.md`, section 7; 4.3, line 18a of the
-list):
+BUILT, what code named by its id may hold (`claims.md`, section 7): WHAT A SERVICE'S CODE
+MAY (DECIDED by the owner, 29 December 2026). Items 30 to 33 were the tests of a rule
+that is gone, under which such code held no float, no vector and no atomic operator
+(4.3, line 18a of the list, gone with it). What stands in their place:
 
-30. `rust/node/psizam/tests/claim_code.rs`, the cases of the rule, each a module that
-    admission admits as code (every test asks that first, so a refusal is the rule's):
-    - `every_operator_of_floats_is_refused_and_no_other_numeric_operator`: every load
-      and store (0x28 to 0x3E), the four constants, every one-byte numeric operator
-      (0x45 to 0xC4) and 0xFC 0 to 7, each by its bytes between two `unreachable`, which
-      is sound whatever the operator takes and gives. One that the engine's validator
-      names as of floats is refused in words that give its bytes; every other is
-      admitted for a claim; the refused are 76. AND NONE IS LEFT OUT: every name of
-      floats in the engine's own list of its operators, the vectors apart, is among the
-      refused, so an operator of floats the engine gains fails the test until the rule
-      has it.
-    - `the_types_of_floats_and_vectors_are_refused_wherever_a_type_is_written`: sixteen
-      modules with no operator of floats or of vectors that could be what is found: a
-      parameter, a result, a type no function has, a local (of the second function
-      too), a global, the type of a block, of a loop and of an `if`, a `select` with a
-      type.
-    - `every_vector_operator_and_every_atomic_operator_is_refused`: fourteen operators
-      of the prefix 0xFD, one of each form the family has (two of the relaxed ones among
-      them), and eight of the prefix 0xFE.
-    - `the_first_found_is_said_and_code_with_none_is_admitted`: the order (types,
-      globals, the locals of every function, then the operators of every function), and
-      a module of the later operators of integers (the sign extensions, the bulk
-      operators of memory and of tables, the references), admitted for a claim.
-    - `what_admission_refuses_is_refused_in_its_own_words`: admission's refusal comes
-      first.
+30. `rust/node/psizam/tests/claim_code.rs`:
     - `a_shared_memory_and_an_imported_global_are_in_no_code_at_all`: admission refuses
-      both for every code, under each of its four rules. It is what the rule rests on
-      where it says neither, and it fails if admission ever admits one.
+      both for every code, under each of its four rules.
     - `a_table_of_externref_and_a_select_of_references_without_a_type_are_in_no_code_at_all`:
-      the bound on references that is admission's and not the rule's (`claims.md`,
-      section 7). A table of externref, an element segment of externref that is put into
-      a table of funcref, and a `select` that states no type and is given two references
-      are each refused in admission's words, as code and for a claim, under each of its
-      four rules; and the table of funcref, the same segment of funcref and the same
-      `select` with its type stated are each admitted for a claim. The segment is
-      refused for the type it states, where that is read, before it is compared with
-      its table's (39 below; it was refused for the comparison while externref was in
-      code). And two modules more, each refused in the words of externref: a global of
-      funcref whose value is the null of externref, and a segment of funcref with that
-      null as its item, beside the same global with the null of its own type. A module
-      that holds either is refused with the bound or without it, the null of one
-      reference type being no value of the other; the bound is asked before the two
-      types are compared, and decides the words alone. The `select`, the segment that
-      is put into a table and these two are no cases of the vector file. The table of
-      externref, and the segments of externref that are put into no table, are: among
-      the 16 that the file says admission refuses.
-    - `admission_for_a_claim_follows_the_vectors`: the 117 modules of
-      `vectors/claim-code.json`. 101 of them are admitted as code, and accepted for a
-      claim or refused in the file's words as the file says of each. The other 16 the
-      file says ADMISSION refuses (`"refused_by": "admission"`): each is refused as
-      code in the file's words, and for a claim in the same words and as the same
-      refusal, so it is no refusal of the rule's. The file is not this test's:
-      `vectors/claim_code_vectors.py` puts each module together byte by byte and takes
-      each verdict from the numbers of `claims.md`, so it is a reading of the rule that
-      is not the Rust node program's. Each of f32, f64 and v128 as a parameter, a
-      result, a local, a global, the result of a block, of a loop and of an `if`, the
-      type of a `select` that states one, and a parameter of a function type that no
-      function has (27: in each of the last four the type is written nowhere else in the
-      module, and the module holds no operator of the rule); each of the three as the
-      type of a group of NO locals (3, refused: a body of the bytes `01 00` and the type
-      where it states its locals, and no operator; a tool that prints the module shows a
-      function with no local, and a reading that went by the locals a function has would
-      admit all three); the operator at each end
-      of each range of the rule and the operator just outside each end, 0xA7 and 0xFC 8
-      (`memory.init`) among them (16 refused, 14 accepted); 0xFD 15 and 0xFD 174, whose
-      number is written in two bytes; 0xFE 3 and 0xFE 16; a module of integers alone with
-      an integer type as a parameter, a result, a local, a global and the result of a
-      block; each of i32 and i64 in each of the other four places (8, accepted: the
-      modules of the refused types in those places with the type alone changed, so what is
-      refused there is the type that is written and not the place); the reference type
-      funcref in each of the nine places (9, accepted: the same modules again with the
-      type alone changed and, in the global, its value, the null of the type; a reading
-      of the rule that let i32 and i64 alone be written would refuse every one); the
-      reference type externref wherever a module writes it (16, refused by admission:
-      the nine modules once more with the type alone changed; the type of a group of no
-      locals; a table of it, refused in the words of every table that is not of
-      funcref; an element segment that states it and is kept for the code to use, and
-      one that declares, the flags 5 and 7, each with one item, the null of the type,
-      and with no item; and `ref.null` of it in a function, between two `unreachable`.
-      Each of the 16 is a valid module of the format as it is with reference types);
-      funcref where no value type is written, and the operators
-      of references (10, accepted: a table of funcref; an element segment that writes
-      that type, with one item, its null, with the flags 5, 6 and 7; `ref.null` of
-      funcref, `ref.is_null`, `ref.func`, `table.get` and `table.set`, each between two
-      `unreachable`; and one module in which every one of those operators is reached.
-      No case of these holds externref); the other operators of tables that admission
-      admits (8, accepted: `table.init` and `elem.drop` of a segment that is kept for the
-      code to use, `table.copy`, `table.grow`, `table.size`, `table.fill` and
-      `call_indirect`, each between two `unreachable`, in a module with a table of
-      funcref, but for `elem.drop`, which names no table and whose module has none; and
-      one module in which every one of the seven is reached, with the null of funcref
-      where an operator takes a reference. The first version of the format has
-      `call_indirect` and the table; the other six operators it has not); and a module
-      whose custom section
-      `target_features` names
-      `simd128` and that holds no vector operator and no vector type, which is accepted
-      (`claims.md`, section 7: the rule takes nothing from a custom section, and of this
-      one admission reads the name alone). The test names every case that differs, and
-      fails on a line of the file that it cannot read, and where the file's refusals
-      are none of them admission's or all of them.
+      the bound on references, which is admission's (`claims.md`, section 7). A table of
+      externref, an element segment of externref that is put into a table of funcref,
+      and a `select` that states no type and is given two references are each refused in
+      admission's words under each of its four rules; and the table of funcref, the
+      same segment of funcref and the same `select` with its type stated are each
+      admitted. The segment is refused for the type it states, where that is read,
+      before it is compared with its table's (39 below). And two modules more, each
+      refused in the words of externref: a global of funcref whose value is the null of
+      externref, and a segment of funcref with that null as its item, beside the same
+      global with the null of its own type. The `select`, the segment that is put into
+      a table and these two are no cases of the vector file. The table of externref,
+      and the segments of externref that are put into no table, are: among the 16 that
+      the file says admission refuses.
+    - `admission_follows_the_vectors`: the 117 modules of `vectors/claim-code.json`,
+      which `vectors/claim_code_vectors.py` puts together byte by byte. 101 are
+      admitted: each of f32, f64 and v128 as a parameter, a result, a local, a global,
+      the result of a block, of a loop and of an `if`, the type of a `select` that
+      states one, and a parameter of a function type that no function has (27); each of
+      the three as the type of a group of no locals (3); the operators of floats at
+      each end of each range of their numbers and the operator just outside each end
+      (30); 0xFD 15 and 0xFD 174; 0xFE 3 and 0xFE 16; a module of integers alone; each
+      of i32 and i64 in each of the other four places (8); funcref in each of the nine
+      places (9); funcref where no value type is written, and the operators of
+      references (10); the other operators of tables that admission admits (8); and a
+      module whose custom section `target_features` names `simd128` and that holds no
+      vector operator and no vector type. The other 16 are refused in the file's words,
+      for every code: externref wherever a module writes it. The test names every case
+      that differs, fails on a line of the file that it cannot read, and fails where
+      the file has no accepted case of a float type, of v128, of the prefix 0xFD or of
+      the prefix 0xFE.
+31. (Gone with the rule: the unit test of the rule's list of the operators of floats.)
+32. `a_cache_of_the_claim_engines_compiles_floats_vectors_and_atomic_operators`
+    (`rust/node/psizam/tests/engine.rs`): a module with an operator of floats, a
+    vector operator and an atomic one is admitted and compiled by a cache of the
+    engines that count a claim's gas, as by a cache of the engines that count nothing
+    and one of the index threads' engines.
+33. In the node, three tests that run code which tells the float profiles apart (a
+    relaxed multiply-add that accepts only where it is computed in two steps) as a
+    claim's code, and hold that it is ACCEPTED by its id under whatever version it is
+    stored: `a_transactions_claim_is_checked_by_the_code_its_hash_names` (a claim that
+    names it, stored under version 1), and
+    `verify_mode_makes_no_tail_call_in_code_named_by_its_hash` and
+    `code_named_by_its_hash_is_answered_the_same_whatever_the_node_has_compiled` of
+    `rust/node/psinode-native/tests/tail_calls.rs` (`tail-calls.md`, section 1); and
+    `a_claims_code_calls_the_code_its_data_names_and_both_draw_setup`, in which a code
+    that a claim's code calls holds an operator of floats and the claim is accepted.
 
-    (Seen failing: the first five with the rule not built, each finding nothing. With
-    one operator too many in the rule's numbers, 0xA7: the first, at `I32WrapI64`, and
-    the fourth, whose module has that operator. With the first pass made to admit a
-    shared memory: the last. The test of the vectors: with no file; and, in one run,
-    with 0xA7 among the rule's numbers, with the words of one case of the file changed
-    and with the verdict of another turned round: it named those cases, four of them,
-    the module of integers alone being one, which holds 0xA7. And with the rule made to
-    see no type: it named all 27 cases of a type, the 12 of the four places that were
-    added later among them. And with admission made to refuse a module whose
-    `target_features` names `simd128`: it named that one case and no other. And with
-    the rule made to refuse whatever type is written in one of the last four places, a
-    run for each place (a loop that states a type; an `if` that does; a `select` that
-    does; a parameter of any function type after the first): each run named the two
-    accepted cases of its place, of i32 and of i64, and no refused case. The last two
-    runs failed `the_first_found_is_said_and_code_with_none_is_admitted` as well, whose
-    module of integers has such a `select` and a second function type; of the tests of
-    this item the file's cases alone hold a loop or an `if` that gives an integer. And
-    with the rule made to refuse a reference type in one of the nine places, a run for
-    each place: each run named the two accepted cases of its place, of funcref and of
-    externref, and no other case, and failed no other test of this item. (The file then
-    had each place's module of externref accepted too. Since externref is in no code,
-    such a run has the one case of funcref to name; those runs were not made again.)
-    And with the
-    rule made to skip a group of 0 locals: it named the three cases of such a group and
-    no other, and failed no other test. And with the rule made to refuse, a run for
-    each: a table; an element segment that writes its type; `ref.null` in a function;
-    `ref.is_null`; `ref.func`; `table.get`; `table.set`. Each run named the accepted
-    cases that hold what it refused and no other case: five for the table (the table
-    alone, the segment that is put into it, `table.get`, `table.set`, and the module in
-    which every operator is reached); the three segments; and for each of the five
-    operators its own case and that module. The runs of the table and of the five
-    operators failed `the_first_found_is_said_and_code_with_none_is_admitted` as well,
-    whose module of integers holds each, and those of the table, of the segment and of
-    `ref.null` failed the test of what admission refuses of references too, where it
-    asks that what stands beside each refusal is admitted. (The file had 102 cases in
-    those runs. With the eight of the other operators of tables, the run of the table
-    names twelve, the five and every one of the eight but `elem.drop`'s, whose module
-    has no table; and the run of `ref.null` names three, the module in which the seven
-    are reached being the third: both were run again.) And with the rule made to
-    refuse, a run for each: `table.init`; `elem.drop`; `table.copy`; `table.grow`;
-    `table.size`; `table.fill`; `call_indirect`. Each run named two cases and no other,
-    the operator's own and the module in which the seven are reached, and failed
-    `the_first_found_is_said_and_code_with_none_is_admitted` as well, whose module of
-    integers holds each, and no other test. That test: with the first
-    pass made to admit a table of externref; with an element segment let be of another
-    type than its table; with a `select` that states no type let take any two values of
-    one type: each run failed it at its case, and failed no other test. (Of the second
-    of those three: since externref is in no code, a segment and its table are both of
-    funcref, and the comparison of their types has nothing left to refuse.) And for
-    externref (39 below), on x86-64 Linux, warnings denied. With the sixteen cases in
-    the file and admission as it was: the test of the vectors named the fifteen whose
-    refusal is new, each as admitted, and not the table's, which the first pass refused
-    before; and the test of what admission refuses of references failed at its segment,
-    refused in the words of the comparison. And with admission made to pass over the
-    type in one place, a run for each: a parameter (the test of the vectors named the
-    two cases of a parameter); a result (one); the type of a group of locals (two: the
-    local, and the group of no locals); the type of a block, a loop or an `if` (three);
-    the type a `select` states (one); the type an element segment states (the two
-    segments of no item: the two with an item are still refused, for the item; and the
-    test of what admission refuses of references failed at its segment, refused once
-    more in the words of the comparison); `ref.null` in a function (one); the type of
-    a global together with the null that is its value (one); the type of a segment
-    together with the null that is its item (the four segments, and the test of what
-    admission refuses of references). Each run named those cases and no other. And
-    with the null that is a global's value passed over alone, and with the null that
-    is a segment's item alone: each run failed the test of what admission refuses of
-    references at its module, the global of funcref and the segment of funcref, then
-    refused in the words of the comparison, and no other test. (Those two modules were
-    added for these two runs, which had failed nothing without them. The run of a
-    global's type together with its value was made before they were added, and would
-    fail that test now as well.))
-31. `the_operators_of_floats_are_those_the_parsers_table_gives_a_float` (the unit test
-    of `rust/node/psizam/src/admission/claim.rs`): all 256 bytes; a one-byte operator is
-    of floats by the rule's numbers exactly where the table generated from psizam's
-    parser says it takes or gives an f32 or an f64, or it is one of the two constants.
-    (Seen failing with 0xA7 among the rule's numbers.)
-32. `a_cache_of_the_claim_engines_refuses_a_float_before_it_compiles`
-    (`rust/node/psizam/tests/engine.rs`): a module with a float is refused by a cache of
-    the engines that count a claim's gas, in the rule's words, and nothing is compiled;
-    the same module with an operator of integers in its place is compiled there; a
-    cache of the engines that count nothing, and one of the index threads' engines,
-    compile the module with the float. (Seen failing with the rule not built: the
-    module is compiled.)
-33. In the node: the block of 25a above; and three tests that were there, which had run
-    code that tells the float profiles apart (a relaxed multiply-add) as a claim's code
-    and now hold that it is refused by its id:
-    `a_transactions_claim_is_checked_by_the_code_its_id_names` (a claim that names it,
-    stored under version 1), and `verify_mode_makes_no_tail_call_by_account_or_by_id`
-    and `code_named_by_its_id_is_answered_the_same_whatever_the_node_has_compiled` of
-    `rust/node/psinode-native/tests/tail_calls.rs` (`tail-calls.md`, section 1). (Seen
-    failing with the rule built and the tests as they were: each refused in the rule's
-    words where it expected the claim accepted.)
-
-NOT SHOWN by a test: a vector operator or an atomic one for each of their numbers (the
-rule is of the prefix, and fourteen and eight of them are run); the three checkers of
-this chain that the node's tests store no module of, under the rule (`claims.md`,
-section 7: `VerifyFalcon` and `VerifyMlDsa` read, and run by hand: admitted; `VerifyBr1`
-as it is built today REFUSED, at the type of the three v128 locals the C++ compiler put
-into one function of it, which is read before any operator; the 78 vector operators it put
-in would be refused too, gofractally/psibase#3410. CORRECTED: this said "read, not run" of
-all three, which was wrong of `VerifyBr1`: another file had been read for it).
+NOT SHOWN by a test: each operator of floats, each vector operator and each atomic one
+RUN as a claim's code (admission is held to the vector file, and the runs above are of a
+few); what any of them costs a node against what it counts (none was measured: 4.1); the
+three checkers of this chain that the node's tests store no module of (`VerifyFalcon`,
+`VerifyMlDsa`, `VerifyBr1`), which have not been run since the rule went.
 
 BUILT, the ceiling of a table (4.3, "Where limits are held"; gofractally/psibase#3399):
 
@@ -8129,15 +8055,15 @@ down and held by cases, so that neither can move without a test failing.
     same code called as a service returns where the claim is accepted and fails in
     the same words where the check fails: a claim's code and a service's are run
     alike.
-47. `a_services_code_with_the_profile_reaches_sixteen_bytes_at_once_and_its_atomics_ask_no_alignment`
-    (`rust/node/psizam/tests/sections_the_engine_reads.rs`): what a service's code
-    meets and a claim's does not, on the engine of a service's run. A vector written
+47. `code_with_the_profile_reaches_sixteen_bytes_at_once_and_its_atomics_ask_no_alignment`
+    (`rust/node/psizam/tests/sections_the_engine_reads.rs`): what code that holds a
+    vector or an atomic operator meets, on the engine of a service's run and on that
+    of a claim's, alike. A vector written
     at the address 65,535 with the offset 65,535 fills the bytes 131,070 to 131,085,
     the last of the instance's memory, and is read back; an atomic load at the
     address 1 reads the bytes 1 to 4; `memory.atomic.notify` at an address past the
     page answers 0; a wait ends the run. Without the section the first three end the
-    run (out of bounds, misaligned, out of bounds). No claim names such code: it
-    holds a vector and an atomic operator.
+    run (out of bounds, misaligned, out of bounds).
 48. `an_offset_above_65535_in_code_of_the_profile_is_refused_by_admission_whatever_the_operator`
     (the same file): fifteen operators that are written with an offset into memory
     (a load and a store of integers; seven vector operators, a whole vector read and
@@ -8230,8 +8156,10 @@ step, from this text and the vector files:
   | `verify-384` | 100,873,863 | 127,942,902 | 1.27 |
 
   (Both columns are of the modules as they were stored when the weights changed. Built
-  again with the claim that names its code by the whole hash, H.2, the same four count
-  13,221,945, 27,741,324, 866,957,006 and 127,950,060 under these weights: 4.1.)
+  again with the claim that names its code by the whole hash, H.2, the same four counted
+  13,221,945, 27,741,324, 866,957,006 and 127,950,060 under these weights; built again
+  with the hash as a type of its own, they count 13,222,016, 27,741,395, 866,957,013 and
+  127,950,131: 4.1.)
 
   The Rust library's four figures, from which what a signer states is made (4.1, "The
   numbers"), WERE older than both columns: they were measured while every operator
@@ -8243,7 +8171,7 @@ step, from this text and the vector files:
   PASSES IS REFUSED (`a run is over the budget`), on every node that counts. THE
   FIGURES HAVE FOLLOWED: the library recorded the right column with the one page of each
   (the node drew 13,464,847, 27,984,226, 867,199,969 and 128,192,902; of the modules
-  built again, 13,471,945, 27,991,324, 867,207,006 and 128,200,060), and its signers
+  built again, 13,472,016, 27,991,395, 867,207,013 and 128,200,131), and its signers
   state 18,000,000, 36,500,000, 1,127,500,000 and 167,000,000 (4.1, "The numbers", 1).
   The two tests of the Rust node program that were red until then pass:
   `named_block::a_transaction_is_taken_only_on_the_fork_that_has_the_block_it_was_signed_for`
@@ -8452,7 +8380,8 @@ step, from this text and the vector files:
   gas the transaction states, where it handed 0, with a test of its own that holds the
   argument on the default chain (4.7, at its end).
   (`VirtualServer` has one build, and nothing of it is left to do in C++: its header
-  declares the third parameter and the rate's action already);
+  declares the third parameter and the rate's action already. Since this was written the
+  service has left the tree, its header with it: gofractally/psibase#3698);
 - the checkers the C++ services build are other code than the Rust builds measured here,
   with other ids: what each uses is to be measured as 4.1 does before a signer is told
   what a check by them needs;
@@ -8957,7 +8886,7 @@ root:
 | the check of a transaction's claim | `block_context.rs`, by `make_verify_of` | the action of `make_verify` | the same call, and the action by hash |
 | the check of a producer's claim | `exec_verify_proof`, `transaction_context.rs`, asked by `VerifyProver::prove` | FORMS THE ACTION BY HAND, with the claim's account as `service` | calls the one place below |
 | a posted row in the mode `verify` | `run_queue.rs`; the row is written by `x-run` | the row's action, as written | the same, held by the root's rule |
-| the tester's call | `run_action`, `rust/node/psitest/src/host.rs` | runs whatever action a test hands it, under any sender, in the run mode asked, counted as a transaction's pre-check (`count_pre_check`). The run mode `verify` is the mode by id (`db_mode.rs`), and no run mode is the listed mode | the same door. The root's rule refuses what is no action by hash, and tests form theirs in the one place |
+| the tester's call | `tester_run_action`, `rust/node/psitest-chain/src/host.rs` | runs whatever action a test hands it, under any sender, in the run mode asked, counted as a transaction's pre-check (`count_pre_check`). The run mode `verify` is the mode by id (`db_mode.rs`), and no run mode is the listed mode | the same door. The root's rule refuses what is no action by hash, and tests form theirs in the one place |
 | the replay tool | `rust/node/psinode-replay/src/lib.rs` | takes a recorded run for a claim's check where its method is `verifySys` and its sender is 0, and runs it as a pre-check | knows a claim's run by the FORM of its action, `service` 0 and `sender` 0, and not by a method's name: a run of `verifyPop` is one too |
 
 Three places look a claim's code up by the claim's number and run nothing. Each takes the
@@ -9074,7 +9003,7 @@ program does at that place while the module is one built before the edit.
 | `packages/local/XSignup/src/XSignup.cpp:2981-2989` (`x-signup`) | `checkerId` and `checkerAccepts` for a signed write | `checkerHash` | the write ends with the node's refusal of the question |
 | `packages/system/AuthSig/src/RAuthSig.cpp:51`, `:62`, `:153-159` (`auth-sig+1`, the query side of the Rust `auth-sig`) | its own declaration of the stored rows, `psibase::CodeId checker` in `AuthKey` and in `PriorOwnerKey`; `checkerOf`, which makes 8 bytes of a stored account | both members are `Checksum256`; `checkerOf` leaves. `schema.bin` and `record-pql.json` turn with it (H.10) | it reads rows that hold 32 bytes as rows that hold 8: no stored key is answered rightly |
 | `packages/system/Producers/src/RProducers.cpp:19`, `:38-58` (`producers+1`, the query side of the Rust `producers`) | reads the candidates' rows and the records of the status row, each producer with its claims | none in the source: built again | reads each claim by the frame that left |
-| `packages/system/VerifyBr1/src/VerifyBr1.cpp:171-174` (`verify-br1`, the one checker the set builds from C++) | unpacks `VerifyArgs` and reads `claim.rawData` | none in the source: built again, and stored under its new hash | it is handed arguments whose claim has a fixed part of 36 bytes, reads them by 12, and accepts no proof |
+| `packages/system/VerifyBr1/src/VerifyBr1.cpp:184-187` (`verify-br1`, the one checker the set builds from C++) | unpacks `VerifyArgs` and reads `claim.rawData` | none in the source: built again, and stored under its new hash | it is handed arguments whose claim has a fixed part of 36 bytes, reads them by 12, and accepts no proof |
 | `packages/system/Db/src/Db.cpp:271`; `packages/user/Explorer/src/Explorer.cpp:49`, `:209`, `:404`, `:413`; `packages/system/Transact/include/services/system/InclusionProof.hpp:99-101`, `:228-237` (`db`, `explorer`, and the proof that a transaction is in a block, in `transact+1`) | read a block's header, which carries a consensus record where the set changes, and make its id or hold it to its exact packing | none in the source: built again | a header that carries a record is read by the frame that left: its id comes out wrong, or the header is refused as not exact. A header without a record is read as before |
 
 What the table does not hold: the node program written in C++, its tools and every test
@@ -9681,6 +9610,14 @@ changed or does not compile. So Hc holds, of each:
   of A BUILD FOLDER THAT WAS NOT CLEANED holds from this change on for those four as
   well: such a folder keeps the C++ modules and schemas at its top that its last default
   build left, until `wasm-tests` builds the modules again. Nothing reads the schemas.
+  THREE MORE SINCE: `Accounts`, `AuthDelegate` and `Transact` are packed in their Rust form,
+  and their C++ form is built as that of those four is, by `wasm-tests` alone and with no
+  schema. THE C++ FORM OF THE THREE CANNOT BE CHOSEN (`REFUSED`): it does not ask the
+  accounts service who decides for an account (`accounts::decider`), and the C++ form of
+  `Accounts` has no such action. `-DPSIBASE_FORM_Transact=cpp` stops the configure with the
+  reason, and so does a build folder that kept `cpp` for one of the three from before:
+  it is configured again with `-DPSIBASE_FORM_Accounts=rust -DPSIBASE_FORM_AuthDelegate=rust
+  -DPSIBASE_FORM_Transact=rust`, once.
 - `programs/snapshot`, A THIRD LOADER, WHICH CHECKS BY ITSELF (`psibase-create-snapshot`
   and `psibase-load-snapshot`: programs the tester runs, linked to its library; read).
   They check producers' signatures themselves. They build an auth state of their own in
@@ -9992,7 +9929,7 @@ reading named were read; the others are listed from the search. BY KEEPER:
   `prover-check.json` is its record of a run on the node program written in C++, which
   runs no keyed chain after Hc. That record can then be made by nothing. NO TEST IS
   LEFT READING A FILE NOTHING CAN MAKE:
-    - THE MAKER IS THERE, AND NO NEW PROGRAM IS WRITTEN. The script takes `--psinode-rs`
+    - THE MAKER IS THERE, AND NO NEW PROGRAM IS WRITTEN. The script takes `--psinoder`
       and then makes the same checks on the Rust node program; `keys.json` and the
       recording were last taken so (the crate's `NOTES.md`; read). At Hc it is run so
       again and all three files are that run's: `keys.json`, the recording, and
@@ -10039,7 +9976,7 @@ reading named were read; the others are listed from the search. BY KEEPER:
   `{service: account, rawData}` and `aggregateFinality` as an optional account, and is
   strict by its own words (read); `inclusion-proof.test.ts`; `consent.ts`,
   `evidence.test.ts` and `transaction.ts` beside it;
-  `packages/user/Supervisor/ui/src/queries/record.graphql`;
+  `packages/user/Vault/ui/src/queries/record.graphql`;
   `packages/user/Host/plugin/types/wit/world.wit`, whose claim has a `checker` of
   "EXACTLY 8 BYTES" (read): what that text says of `checker` after the width is its
   keeper's to write. With them the files of `Supervisor` (7) and `Vault` (6) in the first
@@ -10067,7 +10004,8 @@ reading named were read; the others are listed from the search. BY KEEPER:
       `new/src/account-hooks.js` 1;
     - `packages/user/Home/ui/`: `e2e/roles.mjs` 1, `src/intro-wire.ts` 1,
       `src/roles-core.test.ts` 2, `src/roles-core.ts` 2, `src/roles-hooks.test.ts` 1;
-    - `packages/user/Supervisor/ui/src/`: `auth-record.ts` 2, `auth-record.test.ts` 2,
+    - `packages/user/Supervisor/ui/src/`: `auth-record.ts` 2, `auth-record.test.ts` 2
+      (the two are in `packages/user/Vault/ui/src/` since),
       `host-submit.test.ts` 4, `host/publish-roots.ts` 1, `host/publish-roots.test.ts` 2,
       `host/publish-roots-doors.ts` 1, `host/publish-roots-doors.test.ts` 2,
       `host/roles-wire.ts` 2, `host/roles-wire.test.ts` 1, `sign-in/device.ts` 3,
@@ -10669,7 +10607,7 @@ number, the same in both node programs, which no chain's record changes:
     the ceiling of a listed run = 68,719,476,736 units (2^36)
 
 That is 16 times what one transaction can state under the default pair, and about 79
-times the count of the largest standard check (`verify-bls`, 866,957,006). It is counted
+times the count of the largest standard check (`verify-bls`, 866,957,013). It is counted
 by 4.1's table and by nothing else: no `setup` is drawn for the code or for a code it
 calls, and no page has a price. A run over it refuses the signature, at the same unit on
 every node, with `a producer's check is over the ceiling of a listed run`. THE NUMBER IS A

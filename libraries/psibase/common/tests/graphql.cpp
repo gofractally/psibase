@@ -295,7 +295,7 @@ type Item {
   neg: Int64!
   created: DateTimeSeconds!
   updated: DateTimeMicroseconds!
-  hash: Bytes!
+  hash: Checksum256!
   data: Bytes!
   memo: String
   label(prefix: String!): String!
@@ -345,6 +345,8 @@ scalar Int64
 scalar DateTimeSeconds
 
 scalar DateTimeMicroseconds
+
+scalar Checksum256
 
 scalar Bytes
 
@@ -431,7 +433,7 @@ type TLSInfo {
 scalar DateTimeSeconds_u32
 
 type Claim {
-  verifier: Bytes!
+  verifier: Checksum256!
   rawData: Bytes!
 }
 )");

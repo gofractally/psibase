@@ -446,9 +446,9 @@ impl AdminConfig {
     /// loggers, where stopping a replaced pipe logger can take a second)
     /// does NOT run on the thread that calls the hook (the node's, which
     /// applies blocks): the hook hands the document to a thread of its own,
-    /// `psinode-rs-config`, one document after the other in order.
+    /// `psinoder-config`, one document after the other in order.
     /// [`take_restart`] waits for it. (The hook is called on the HTTP
-    /// thread, `psinode-rs-http`, which has the peers' WebSockets and must
+    /// thread, `psinoder-http`, which has the peers' WebSockets and must
     /// not wait for a file or a logger either.)
     pub fn install(
         self: std::sync::Arc<Self>,
@@ -460,7 +460,7 @@ impl AdminConfig {
         let worker = {
             let this = this.clone();
             std::thread::Builder::new()
-                .name("psinode-rs-config".into())
+                .name("psinoder-config".into())
                 .spawn(move || {
                     for document in queue {
                         this.apply(&document);
@@ -616,7 +616,7 @@ pub fn restart_arguments(command_line: &[ParsedOption], restart: &Restart) -> Ve
     args
 }
 
-/// Replaces the process with a new `psinode-rs` on the same database (C++
+/// Replaces the process with a new `psinoder` on the same database (C++
 /// `execvp(argv[0], ...)`): the same program name, the database as it was
 /// given, then `args`. Call it when the node has stopped, the database is
 /// closed and the loggers are shut down. Returns only if it failed.
@@ -708,7 +708,7 @@ mod tests {
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "psinode-rs-admin-config-{name}-{}",
+            "psinoder-admin-config-{name}-{}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&dir);

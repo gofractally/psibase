@@ -1,4 +1,4 @@
-//! `runAction` of the tester in the run mode `verify` (`psitest/src/host.rs`):
+//! `runAction` of the tester in the run mode `verify` (`psitest-chain/src/host.rs`):
 //! a check's action run by itself. A test of a verify service runs it so,
 //! and the C++ tester library runs each claim of a transaction it pushes
 //! that way before it pushes.
@@ -92,7 +92,7 @@ fn genesis(modules: &[(&str, &[u8])]) -> SignedTransaction {
         transaction: psio::pssz::Nested::new(&Transaction {
             tapos: Default::default(),
             actions: vec![Action {
-                rawData: psio::to_pssz(&data).into(),
+                rawData: psio::to_pssz(&data),
                 ..Default::default()
             }],
             claims: Vec::new(),
@@ -110,7 +110,7 @@ fn asks_account(name: &str) -> Action {
         sender: AccountNumber::default(),
         service: account(name),
         method: MethodNumber::from("verifySys"),
-        rawData: Vec::<u8>::new().into(),
+        rawData: Vec::<u8>::new(),
     }
 }
 
@@ -226,7 +226,7 @@ fn traces(name: &str, text: &str, count: usize) -> Vec<TransactionTrace> {
         std::process::id()
     ));
     std::fs::write(&path, text).unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_psitest-rs"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_psitestr"))
         .arg(&path)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -234,7 +234,7 @@ fn traces(name: &str, text: &str, count: usize) -> Vec<TransactionTrace> {
         .env_remove("PSITEST_TIMEOUT")
         .env_remove("PSITEST_DEBUG_MODULE")
         .spawn()
-        .expect("psitest-rs starts");
+        .expect("psitestr starts");
     let mut out = child.stdout.take().unwrap();
     let mut err = child.stderr.take().unwrap();
     let out = std::thread::spawn(move || {
@@ -256,7 +256,7 @@ fn traces(name: &str, text: &str, count: usize) -> Vec<TransactionTrace> {
             let _ = child.kill();
             let _ = child.wait();
             let _ = std::fs::remove_file(&path);
-            panic!("psitest-rs did not end in 300 s");
+            panic!("psitestr did not end in 300 s");
         }
         std::thread::sleep(Duration::from_millis(20));
     };
@@ -435,7 +435,7 @@ fn holds_pushed(budget: u16, checkers: &[&[u8]]) -> Action {
                 .iter()
                 .map(|module| Claim {
                     verifier: CodeByHashRow::of_module(module, 0, 1).codeHash,
-                    rawData: Vec::<u8>::new().into(),
+                    rawData: Vec::<u8>::new(),
                 })
                 .collect(),
         })
@@ -444,7 +444,7 @@ fn holds_pushed(budget: u16, checkers: &[&[u8]]) -> Action {
         subjectiveData: None,
     };
     Action {
-        rawData: psio::to_pssz(&pushed).into(),
+        rawData: psio::to_pssz(&pushed),
         ..Default::default()
     }
 }

@@ -82,10 +82,10 @@ fn a_number_and_its_text_are_the_shared_coders() {
     // A numbered account: its primary and which one.
     let sub = AccountNumber::from_text("alice+3").unwrap();
     assert_eq!(
-        (sub.base(), sub.subaccount()),
+        (sub.base(), sub.subaccount().0),
         (AccountNumber::from_text("alice").unwrap(), 3)
     );
-    assert_eq!(AccountNumber::from_text("alice").unwrap().subaccount(), 0);
+    assert_eq!(AccountNumber::from_text("alice").unwrap().subaccount().0, 0);
     // No account's text.
     for text in ["", "Alice", "a--b", "alice+0", "alice+256", "#nothing"] {
         assert_eq!(AccountNumber::from_text(text), None, "{text:?}");

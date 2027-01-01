@@ -352,7 +352,7 @@ has a separate admin listener). A passkey needs https or localhost in the
 browser, so the sign-in is over the node's TLS listener or a tunnel to
 loopback.
 
-Built in psinode-rs: the 503 on every host but x-admin's (any name whose
+Built in psinoder: the 503 on every host but x-admin's (any name whose
 first label is `x-admin`: what is served under it is x-admin's), with
 `Retry-After: 10`, except that a request for a document (`GET` or `HEAD`
 with `Sec-Fetch-Dest: document`, or without that header and with
@@ -435,7 +435,7 @@ configuration is opened at the next start, and is refused there.
   a producer without a key (a node whose vault is not unlocked has no
   producer's name and boots nothing) ("the boot gives producer NAME no block signing key: only a test
   node (--insecure-test-mode) boots such a chain").
-- psitest-rs: a new chain has no vault, as a node nobody signed in to. A
+- psitestr: a new chain has no vault, as a node nobody signed in to. A
   test asks for one with the tester function `testerVault(chain, mode)`
   (`Chain::unlock_vault` and `lock_vault` in the Rust SDK): mode 1 makes
   it the first time and unlocks it with the tester's fixed secret, mode 2

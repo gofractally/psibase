@@ -175,7 +175,7 @@ fn key_in_hex(key: &[u8]) -> String {
 }
 
 fn chunk_id(hash: &Checksum256) -> psibase::files_format::Cid {
-    psibase::files_format::Cid::raw(*hash)
+    psibase::files_format::Cid::raw((*hash).into())
 }
 
 /// The row of the store's table of chunks that `value` is, under `key`.
@@ -239,13 +239,13 @@ pub fn named_write_only_rows(
         let Some(value) = database.kv_get_raw(replicated_bytes_db(), &key)? else {
             return Err(Error::msg(format!(
                 "the state names chunk {} in the file store's replicated tier and this node does not have its bytes",
-                chunk_id(&row.hash)
+                chunk_id(&row.hash.into())
             )));
         };
         if let Some(words) = not_its_bytes(row, &value) {
             return Err(Error::msg(format!(
                 "this node's bytes for chunk {} are not that chunk's: {words}",
-                chunk_id(&row.hash)
+                chunk_id(&row.hash.into())
             )));
         }
         each(&key, &value)?;
@@ -275,7 +275,7 @@ pub fn check_named_write_only_row(database: &Database, key: &[u8], value: &[u8])
     match not_its_bytes(&row, value) {
         Some(words) => Err(Error::msg(format!(
             "the snapshot's bytes for chunk {} are not that chunk's: {words}",
-            chunk_id(&hash)
+            chunk_id(&hash.into())
         ))),
         None => Ok(()),
     }
@@ -308,7 +308,7 @@ pub fn first_replicated_chunk_without_bytes(database: &Database) -> Result<Optio
         first = Some(row.hash);
         Ok(false)
     })?;
-    Ok(first)
+    Ok(first.map(Into::into))
 }
 
 /// What a node says of a header given with a snapshot (a file's block

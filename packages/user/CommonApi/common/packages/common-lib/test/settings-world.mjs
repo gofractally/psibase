@@ -12,7 +12,7 @@
 import { openSettings } from "../src/settings.ts";
 
 /**
- * A STAND-IN FOR THE VAULT'S TWO CALLS (the real ones: Vault `session.ts sealFor / openFor`, tested there): the key
+ * A STAND-IN FOR THE VAULT'S TWO CALLS (the real ones: Vault `session.ts sealBytes / openBytes`, tested there): the key
  * stays inside it, and what it seals is bound to the account, the app and the name it was made for.
  */
 export const vaultFor = (key, account, app, name) => {

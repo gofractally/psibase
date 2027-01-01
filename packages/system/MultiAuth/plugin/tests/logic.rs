@@ -234,6 +234,7 @@ fn a_change_of_control_needs_the_control_number() {
         ("auth-multi", "setRecord"),
         ("auth-multi", "setDefiner"),
         ("accounts", "setAuthServ"),
+        ("accounts", "claimOwner"),
         ("transact", "runAs"),
     ] {
         let change = act("larimerllc", service, method, &[]);
@@ -410,8 +411,8 @@ fn a_new_key_is_given_the_hash_of_the_code_its_types_checker_account_holds_now()
     assert_eq!(members[1].checker.as_deref(), Some(&R1_NOW[..]));
     assert_eq!(members[2].checker.as_deref(), Some(&K1_NOW[..]));
     // The library's function, and no other rule: the same hashes.
-    assert_eq!(list.for_key(&p256()), Ok(R1_NOW));
-    assert_eq!(list.for_key(&k1()), Ok(K1_NOW));
+    assert_eq!(list.for_key(&p256()), Ok(R1_NOW.into()));
+    assert_eq!(list.for_key(&k1()), Ok(K1_NOW.into()));
     // None of them is a new key any more, and what is packed is each key under its checker's hash.
     assert!(!members.iter().any(is_new_key));
     let args = set_record_proposal("acme-llc", &members, 1, 1, false, 0, "").unwrap();
@@ -422,7 +423,7 @@ fn a_new_key_is_given_the_hash_of_the_code_its_types_checker_account_holds_now()
         .filter_map(|member| member.key.as_ref())
         .map(|claim| (claim.verifier, claim.rawData.clone()))
         .collect();
-    assert_eq!(claimed, [(R1_NOW, p256()), (K1_NOW, k1())]);
+    assert_eq!(claimed, [(R1_NOW.into(), p256()), (K1_NOW.into(), k1())]);
 }
 
 /// THE FAULT: the checker of a key that STAYS replaced by the hash of the code its type's checker account
@@ -538,8 +539,8 @@ fn the_keys_of_a_record_are_its_approving_key_members() {
     assert_eq!(
         key_members(&record),
         Ok(vec![
-            (CHECKER, vec![0x0a, 0xff, 0x10]),
-            (OTHER_CHECKER, vec![0x1b])
+            (CHECKER.into(), vec![0x0a, 0xff, 0x10]),
+            (OTHER_CHECKER.into(), vec![0x1b])
         ])
     );
     assert_eq!(key_members(&json!({})), Ok(vec![]));
@@ -632,7 +633,7 @@ fn a_member_that_cannot_be_read_refuses_the_record_and_says_which_and_why() {
         checker_of(&json!(vec![0; 32])),
         Err("its checker is 32 zero bytes, which name no code".to_string())
     );
-    assert_eq!(checker_of(&json!(CHECKER)), Ok(CHECKER));
+    assert_eq!(checker_of(&json!(CHECKER)), Ok(CHECKER.into()));
 }
 
 /// THE FAULT: something of the account's own keys that could not be read taken for an answer, and the
@@ -652,8 +653,8 @@ fn a_send_that_goes_by_proposal_because_something_was_not_read_says_what_and_why
         "approvalsNeeded": 2, "controlNeeded": 3, "membersHidden": false,
     });
     let keys = vec![
-        (CHECKER, vec![0x0a, 0xff, 0x10]),
-        (OTHER_CHECKER, vec![0x1b]),
+        (CHECKER.into(), vec![0x0a, 0xff, 0x10]),
+        (OTHER_CHECKER.into(), vec![0x1b]),
     ];
     let never = |_: &[(psibase::Checksum256, Vec<u8>)]| -> Result<u8, String> {
         panic!("the vault is asked only about a record that was read and has enough keys")
@@ -1067,12 +1068,9 @@ fn a_method_named_as_the_chain_keeps_it_is_the_same_method() {
         headline(&act("bob", "auth-multi", &long, &id)),
         "Send approved proposal 7"
     );
-    assert!(is_control(&[act(
-        "larimerllc",
-        "accounts",
-        "setauthserv",
-        &[]
-    )]));
+    for kept in ["setauthserv", "claimowner"] {
+        assert!(is_control(&[act("larimerllc", "accounts", kept, &[])]));
+    }
 }
 
 #[test]
@@ -1157,7 +1155,7 @@ fn member(account: &str, level: u8, label: &str) -> PackedMember {
 fn key_member(checker: [u8; 32], key: &[u8], label: &str) -> PackedMember {
     PackedMember {
         account: None,
-        key: Some(key_claim(&checker, key)),
+        key: Some(key_claim(&checker.into(), key)),
         level: 3,
         label: label.to_string(),
     }
@@ -1195,7 +1193,7 @@ fn answer_of(held: &Held) -> serde_json::Value {
     json!({
         "members": members.iter().map(|m| json!({
             "account": m.account.map(|a| a.to_string()),
-            "checker": m.key.as_ref().map(|k| k.verifier),
+            "checker": m.key.as_ref().map(|k| k.verifier.to_vec()),
             "key": m.key.as_ref().map(|k| hex(&k.rawData)),
             "level": word(m.level),
             "label": m.label,
@@ -2162,7 +2160,7 @@ fn a_record_that_cannot_be_read_is_told_from_one_that_is_not_shown() {
         key(json!(CHECKER), json!("0a0b")).unwrap().members[0].who,
         Who {
             account: None,
-            key: Some((CHECKER, vec![0x0a, 0x0b]))
+            key: Some((CHECKER.into(), vec![0x0a, 0x0b]))
         }
     );
     // Not one: a key that is not hex, a checker that is a name or hex in text, one of 31 bytes, the

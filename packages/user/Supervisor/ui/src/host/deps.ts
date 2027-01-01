@@ -22,6 +22,7 @@ import { idbBackground, memoryBackground } from "./background-store";
 import type { OutsideRequest, OutsideResponse } from "./outside";
 import type { AppKeyRequest, AppKeySaid } from "./app-keys";
 import type { Channel } from "./host";
+import { sealedModulePath } from "./sealed-run";
 import { PLUGIN_PATH } from "./site-changed";
 import { compileResponse } from "./wasm-module";
 
@@ -228,6 +229,14 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
             // not "there is none".
             if (res.status === 404) return undefined;
             throw notGiven(app, "client plugin", res);
+        },
+        sealedModule: async (app, module) => {
+            const under = authorized();
+            const res = await fetch(env.sibling(app, sealedModulePath(module)), { headers: under });
+            if (notTaken(res, under)) throw signInNotTaken();
+            if (res.ok) return new Uint8Array(await res.arrayBuffer());
+            if (res.status === 404) return undefined;
+            throw notGiven(app, "sealed module", res);
         },
         pluginAgain: async (app, tag, atLeast) => {
             // CONDITIONALLY: "not if it is still the file of this content id". A request that states

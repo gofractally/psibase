@@ -7,7 +7,7 @@
 //! host configuration and every key added: the config file it started
 //! from and the file the C++ node wrote.
 //!
-//! The check itself compared the `psinode-rs` binary with a running C++
+//! The check itself compared the `psinoder` binary with a running C++
 //! node. These tests hold the library to the same record.
 
 use psinode_options::config::{add_keys, CombinedConfig};
@@ -26,7 +26,7 @@ struct Scratch(PathBuf);
 impl Scratch {
     fn new(name: &str) -> Scratch {
         let dir = std::env::temp_dir().join(format!(
-            "psinode-rs-prover-corpus-{}-{}",
+            "psinoder-prover-corpus-{}-{}",
             name,
             std::process::id()
         ));
@@ -49,7 +49,7 @@ fn unhex(s: &str) -> Vec<u8> {
         .collect()
 }
 
-/// What `psinode-rs` would do with an entry: `Ok` (the host configuration)
+/// What `psinoder` would do with an entry: `Ok` (the host configuration)
 /// or `Err` (the message)
 fn run(
     argv: &[String],

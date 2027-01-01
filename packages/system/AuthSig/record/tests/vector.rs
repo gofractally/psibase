@@ -278,18 +278,28 @@ fn an_accounts_record_is_asked_and_read_with_the_ids_of_its_sets_as_the_vector_h
     // What the cases are there for: no record; a record in use, and no
     // set; a frozen account with an owner key that was replaced and two
     // sets whose ids are not in a row.
-    let told: Vec<Option<(State, usize, &[u32])>> = read
-        .iter()
-        .map(|read| {
-            read.as_ref().map(|read| {
-                (
-                    read.record.state,
-                    read.record.prior_owners.len(),
-                    &read.ids[..],
-                )
-            })
+    //
+    // HELD IN AN ARRAY, NOT IN A VECTOR. A vector of these is a block of
+    // the heap whose first element is `None`, and of a `None` only its mark
+    // (at offset 8) is written: the element's first eight bytes have no
+    // value, and compiled code may store anything there. Built for size
+    // (opt-level "s") it stores a register that the allocator's `malloc`
+    // has just left, and on macOS 26 (arm64) that register holds the mark
+    // the system allocator keeps in the first word of a FREE block. The
+    // allocator then takes the block for one that is free already and ends
+    // the process when the vector is dropped ("pointer being freed was not
+    // allocated"), in a program without a fault of its own. An array is no
+    // block of the heap: nothing of it is given to `free`. (Issue 3556.)
+    assert_eq!(read.len(), 3, "the cases held here");
+    let told: [Option<(State, usize, &[u32])>; 3] = std::array::from_fn(|at| {
+        read[at].as_ref().map(|read| {
+            (
+                read.record.state,
+                read.record.prior_owners.len(),
+                &read.ids[..],
+            )
         })
-        .collect();
+    });
     assert_eq!(
         told,
         [

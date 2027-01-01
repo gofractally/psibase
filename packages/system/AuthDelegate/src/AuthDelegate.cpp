@@ -1,3 +1,9 @@
+// TODO(cpp-catch-up): this C++ form lacks what the Rust form
+// (../service-rs/src/lib.rs) has: where it asks the auth service of an
+// account's owner for a decision (`checkAuthSys`, `isAuthSys`, `actAs`) it
+// asks `Accounts::getAuthOf`, where the Rust form asks who decides for the
+// owner (`accounts::decider`, which is `accounts` itself while the owner is
+// held).
 #include <services/system/AuthDelegate.hpp>
 
 #include <algorithm>
@@ -103,6 +109,7 @@ namespace SystemService
 
    Actor<AuthInterface> AuthDelegate::authServiceOf(psibase::AccountNumber account)
    {
+      // TODO(cpp-catch-up): asks `accounts::decider`
       return Actor<AuthInterface>{service, to<Accounts>().getAuthOf(account)};
    }
 
@@ -194,6 +201,7 @@ namespace SystemService
             abortMessage(std::format("{} is owned by {}", account.str(), owner.str()));
          if (to<Accounts>().getAuthOf(account) != service)
             abortMessage(std::format("{} is no longer an owned account", account.str()));
+         // TODO(cpp-catch-up): asks `accounts::decider`
          auto ownerAuth = to<Accounts>().getAuthOf(owner);
          // A shared account sends what its members approved in a transaction
          // that carries no key of theirs: the question below has no answer there.

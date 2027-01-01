@@ -221,15 +221,22 @@ interface api {
     create: func(name: string) -> result<_, error>;
 }
 
-/// Authorized queries to this app's own query service.
-interface authorized {
+/// Reads of this app's own query service, as typed results.
+interface queries {
     use host:types/types.{error};
-    graphql: func(query: string) -> result<string, error>;
+
+    record thing {
+        owner: string,
+        name: string,
+    }
+
+    /// The first 50 things.
+    things: func() -> result<list<thing>, error>;
 }
 
 world imports {
     import api;
-    import authorized;
+    import queries;
 }
 ```
 
@@ -240,7 +247,7 @@ world impl {
     include transact:plugin/imports;
 
     export api;
-    export authorized;
+    export queries;
 }
 ```
 
@@ -248,9 +255,10 @@ world impl {
 #[allow(warnings)]
 mod bindings;
 mod errors;
+mod logic;
 
 use bindings::exports::myapp::plugin::api::Guest as Api;
-use bindings::exports::myapp::plugin::authorized::Guest as Authorized;
+use bindings::exports::myapp::plugin::queries::{Guest as Queries, Thing};
 use myapp::Wrapper as MyApp;
 use psibase_plugin::{trust::*, *};
 
@@ -277,10 +285,18 @@ impl Api for MyAppPlugin {
     }
 }
 
-impl Authorized for MyAppPlugin {
+impl Queries for MyAppPlugin {
     #[psibase_plugin::authorized(None)]
-    fn graphql(query: String) -> Result<String, Error> {
-        host::server::post_graphql_get_json(&query)
+    fn things() -> Result<Vec<Thing>, Error> {
+        let json = host::server::post_graphql_get_json(logic::THINGS_QUERY)?;
+        let things = logic::things_from_json(&json)?;
+        Ok(things
+            .into_iter()
+            .map(|thing| Thing {
+                owner: thing.owner,
+                name: thing.name,
+            })
+            .collect())
     }
 }
 
@@ -289,7 +305,7 @@ bindings::export!(MyAppPlugin with_types_in bindings);
 
 **Writing.** `Wrapper::add_to_tx().action(args)` packs the arguments and adds the action to the call's transaction. It does not send anything; the transaction goes when the call returns. The sender is the logged-in user.
 
-**Reading.** `host::server::post_graphql_get_json(query)` posts to the plugin's **own** service with the user's session attached, and returns the JSON text. Parse it into local `serde` structs (`#[serde(rename_all = "camelCase")]`); see `Escrow/plugin/src/logic.rs`. A plugin cannot reach any other address.
+**Reading.** `host::server::post_graphql_get_json(query)` posts to the plugin's **own** service with the user's session attached, and returns the JSON text. Parse it into local `serde` structs (`#[serde(rename_all = "camelCase")]`); see `Escrow/plugin/src/logic.rs`. A plugin cannot reach any other address. The query is the plugin's own: an exported function answers with typed results, and none takes query text from its caller.
 A plugin that holds a prepared query (pql) sends its bytes with the http plugin's `post-pql`
 (`host:http/api`) instead: they go to `/pql` of the same service, the session attached, and the
 answer comes back as bytes, not JSON text.
@@ -312,7 +328,7 @@ Any other name belongs to whoever registers it on that network, and the right to
 with the name. The strings in `capabilities()` are what the user reads when asked, so write them
 as things a person would recognise.
 
-**Types across the boundary.** Parameters are scalars. Account names and decimal amounts are `string`. Structured results are WIT `record`s. Do not pass JSON text as an argument or a result, with the one exception of `authorized.graphql`.
+**Types across the boundary.** Parameters are scalars. Account names and decimal amounts are `string`. Structured results are WIT `record`s. Do not pass JSON text as an argument or a result.
 
 **Errors.** One enum per plugin:
 
@@ -347,23 +363,23 @@ class Api extends PluginInterface {
         return this._call<[name: string], void>("create");
     }
 }
+
+class Queries extends PluginInterface {
+    protected override readonly _intf = "queries" as const;
+
+    get things() {
+        return this._call<[], Thing[]>("things");
+    }
+}
 ```
 
-**Read** through your plugin's `authorized.graphql`, validate with zod, and cache with a key from `lib/query-keys.ts`:
+**Read** with the plugin-function hook, which caches under the key `[service, intf, method, params]`, and validate with zod:
 
 ```ts
-export const getThings = async () => {
-    const res = await graphqlAuth(
-        myapp.authorized.graphql,
-        `{ things(first: 50) { nodes { owner name } } }`,
-    );
-    return z
-        .object({ things: z.object({ nodes: zThing.array() }) })
-        .parse(res).things.nodes;
-};
-
 export const useThings = () =>
-    useQuery({ queryKey: QueryKey.things(), queryFn: getThings });
+    usePluginFunctionQuery(myapp.queries.things, [], {
+        select: (things) => zThing.array().parse(things),
+    });
 ```
 
 **Write** with the plugin-function hook, which shows the loading, success and error toasts:
@@ -371,7 +387,7 @@ export const useThings = () =>
 ```ts
 const { mutate: create } = usePluginFunctionMutation(myapp.api.create, {
     toast: { loading: "Creating", success: "Created", error: "Could not create" },
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: QueryKey.things() }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["myapp", "queries", "things"] }),
 });
 ```
 
@@ -388,10 +404,11 @@ Suppose your app needs the user's token balances.
 3. Return what your UI needs from your own plugin function, as a typed record.
 
 The tokens plugin decides whether your app may have the answer. Its function is
-`authorized(High, whitelist = [RESOURCE_APP])`: the one account on its list is the network's
-resource app (`vserver`), made by a package that the Tokens package depends on. Your app is not on
-that list, so the first time, the user is asked whether your app may do this; the call is abandoned
-and the user repeats the action after approving. Design the screen so that repeating is natural.
+`authorized(High, whitelist = names(&billing_apps()?))`: the one app on its list is the app of the
+service the network names as billing, asked of the chain when the call is made. Where the network
+names no billing service the list is empty. Your app is not on that list, so the first time, the
+user is asked whether your app may do this; the call is abandoned and the user repeats the action
+after approving. Design the screen so that repeating is natural.
 
 When you write the function another app will call, you are deciding what that app learns. Return the least that serves the purpose: one balance, not the list; yes or no, not the amount. That decision lives in your plugin, not in your service, and no chain state records it.
 
@@ -440,7 +457,7 @@ Query service
 
 Plugin
 - [ ] `psibase_plugin`: `TrustConfig`, `#[authorized]` on every export, `add_to_tx()`.
-- [ ] Typed WIT; no JSON strings except `authorized.graphql`.
+- [ ] Typed WIT; no JSON strings, and no function that takes query text.
 - [ ] No state kept in memory between calls.
 - [ ] Functions other apps may call return the least they need.
 - [ ] Native unit tests for the logic.
@@ -448,7 +465,7 @@ Plugin
 UI
 - [ ] In the root `package.json` workspace, built with `vite.shared.ts`, using `@shared`.
 - [ ] Calls only its own plugin, through typed descriptors.
-- [ ] Reads: `graphqlAuth` + zod + query keys. Writes: `usePluginFunctionMutation`, then invalidate.
+- [ ] Reads: `usePluginFunctionQuery` on a typed plugin function + zod. Writes: `usePluginFunctionMutation`, then invalidate.
 - [ ] No direct fetches to other services; no keys or tokens.
 
 Package
@@ -464,7 +481,7 @@ Practice in the tree is not uniform. This guide teaches one side of each of thes
 | Plugin style | `psibase_plugin`: `TrustConfig`, `#[authorized]`, `add_to_tx()` (Escrow, Tokens, Explorer, Invite) | `define_trust!` with `add_action_to_transaction` (most older plugins, and the package template) |
 | UI to plugin | Typed descriptors and `usePluginFunctionMutation` | `supervisor.functionCall` with names as strings |
 | UI reads | Through the app's own plugin | Direct `fetch` to a service's `/graphql` |
-| Where HTTP is served | A `<service>+1` GraphQL query service | The service's own account (Branding, Identity, VirtualServer); REST endpoints |
+| Where HTTP is served | A `<service>+1` GraphQL query service | The service's own account (Branding, Identity); REST endpoints |
 | Plugin function types | Typed WIT records and scalars | JSON text in and out (`execute(method, args-json)` in the bridges) |
 | UI toolchain | The shared workspace | Stand-alone builds outside it (Favor) |
 

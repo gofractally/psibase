@@ -6,8 +6,11 @@
 //! settings a decision changes, with their bounds; what an account says
 //! of its node; the accounts a decision froze.
 //!
-//! One GraphQL schema, served as pql and nothing else
-//! (`psibase::serve_pql`: `POST /pql`, `GET /pql-schema`).
+//! One GraphQL schema, served as pql (`psibase::serve_pql`: `POST /pql`,
+//! `GET /pql-schema`). Any other request is answered from the app's site
+//! folder (`psibase::serve_site`): each address of the page is the page.
+//! The addresses of queries (`/pql`, `/pql-schema`, `/graphql`) are never
+//! a page, whatever the method.
 //!
 //! WHO IS ANSWERED (default deny; a refusal is the field's error):
 //!
@@ -425,12 +428,13 @@ mod service {
         /// An account a decision of the producers froze. None: no
         /// decision froze it (that nobody can act as an account is not
         /// this: an account may have been made so, and no decision
-        /// unfreezes it). The auth service the freeze took from it is
-        /// kept by the accounts service, whose own query lists the
-        /// frozen accounts with it, a page at a time
-        /// (`frozenAccounts(first: N)`: see `Frozen`); it has no read
-        /// by one account yet. Answered to any account that is signed
-        /// in.
+        /// unfreezes it). The hold is a mark in the account's own row,
+        /// which the accounts service keeps; the account's auth
+        /// service stays what it was. That service's own query lists
+        /// the frozen accounts, each with its auth service, a page at
+        /// a time (`frozenAccounts(first: N)`: see `Frozen`); it has
+        /// no read by one account yet. Answered to any account that
+        /// is signed in.
         ///
         /// - `account`: the account asked about.
         fn frozen(&self, account: AccountNumber) -> Answer<Option<Frozen>> {
@@ -503,7 +507,15 @@ mod service {
             .iter()
             .any(|header| header.matches("X-Psibase-Via"));
         let user = if passed_on { None } else { user };
-        serve_pql(&request, &Query { user })
+        serve_pql(&request, &Query { user }).or_else(|| {
+            let target = request.target.to_string_lossy();
+            let path = target.split_once('?').map_or(&*target, |(path, _)| path);
+            // Safety: a query's address is never answered with the page.
+            if matches!(path, "/pql" | "/pql-schema" | "/graphql") {
+                return None;
+            }
+            serve_site(&request, "site")
+        })
     }
 }
 

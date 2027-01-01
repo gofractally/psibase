@@ -1,6 +1,11 @@
 import { accountName, accountNumber, accountNumberFromString } from "./account-codec.ts";
 
-export type AccountLookup = (query: string, block?: number) => Promise<unknown>;
+/**
+ * WHAT A RESOLVER ASKS of whoever reads the stored spellings for it: the accounts of `ids`, by their numbers. The
+ * answer is one entry for each number, in order: the spelling stored for it, or null where no row is stored. How
+ * that is read is the lookup's own (a host that sends the Accounts service text writes it with `namesQuery`).
+ */
+export type AccountLookup = (ids: bigint[], block?: number) => Promise<unknown>;
 type NameOf = (number: bigint) => string;
 
 /** The most numbers one `names` call names: also the most Accounts answers in one request. */
@@ -10,7 +15,7 @@ export const NAMES_KEPT = 2048;
 
 const hashedBit = 1n << 63n;
 /** The Accounts query that reads stored spellings: one entry for each number in order, null where no row is stored. */
-const namesQuery = (ids: bigint[]) => "{ accountNames(accountNames:" + JSON.stringify(ids.map(accountName)) + ") }";
+export const namesQuery = (ids: bigint[]) => "{ accountNames(accountNames:" + JSON.stringify(ids.map(accountName)) + ") }";
 
 /**
  * One per chain connection AND PER ASKER (an app's plugin and pages; the
@@ -33,7 +38,7 @@ export function accountResolver(lookup: AccountLookup) {
     async function fill(ids: bigint[], names: Map<bigint, string>, block?: number) {
         for (let i = 0; i < ids.length; i += 64) {
             const batch = ids.slice(i, i + 64);
-            const resolved = await lookup(namesQuery(batch), block);
+            const resolved = await lookup(batch, block);
             if (!Array.isArray(resolved) || resolved.length !== batch.length) throw new Error("Incomplete account name lookup");
             for (const [j, id] of batch.entries()) {
                 const name = resolved[j];
@@ -94,7 +99,7 @@ export function accountResolver(lookup: AccountLookup) {
             else unknown.push(id);
         }
         if (unknown.length) {
-            const said = await lookup(namesQuery(unknown), block);
+            const said = await lookup(unknown, block);
             if (!Array.isArray(said) || said.length !== unknown.length) throw new Error("host: the names could not be read: the node did not answer for each account asked");
             for (const [j, id] of unknown.entries()) {
                 const name = said[j];
@@ -121,7 +126,7 @@ export function accountResolver(lookup: AccountLookup) {
     async function numberOf(spelling: string, block?: number): Promise<bigint | undefined> {
         const number = spelling.startsWith("#") ? 0n : accountNumberFromString(spelling);
         if (number === 0n) return undefined;
-        const said = await lookup(namesQuery([number]), block);
+        const said = await lookup([number], block);
         if (!Array.isArray(said) || said.length !== 1) throw new Error("host: the account could not be read: the node did not answer for the one account asked");
         return said[0] === spelling ? number : undefined;
     }

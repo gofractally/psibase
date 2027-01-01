@@ -27,6 +27,12 @@ type ChainTypeShape = z.infer<typeof chainTypeSchema>;
 interface Props {
     form: UseFormReturn<ChainTypeShape>;
     next: () => Promise<void>;
+    /**
+     * The templates whose set the node's package list names: a card is
+     * drawn for each of them and for no other
+     * (src/hooks/use-templated-packages.ts, `offeredTemplates`).
+     */
+    offered: BootTemplate[];
 }
 
 type Spec = {
@@ -123,7 +129,7 @@ const TemplateCard = ({
     </button>
 );
 
-export const ChainTypeForm = ({ form, next }: Props) => {
+export const ChainTypeForm = ({ form, next, offered }: Props) => {
     const secureContextFooter = !window.isSecureContext ? (
         <p className="text-muted-foreground pt-3 text-sm">
             Only available via HTTPS or localhost
@@ -139,43 +145,49 @@ export const ChainTypeForm = ({ form, next }: Props) => {
                     render={({ field }) => (
                         <FormItem>
                             <div className="flex w-full flex-col gap-4 lg:flex-row lg:gap-6">
-                                <TemplateCard
-                                    icon={FlaskConical}
-                                    title="Development"
-                                    subtitle="For local testing"
-                                    specs={specsFor("dev")}
-                                    selected={field.value === "dev"}
-                                    onSelect={() => {
-                                        field.onChange("dev");
-                                        void next();
-                                    }}
-                                />
-                                <TemplateCard
-                                    icon={ShieldCheck}
-                                    title="Production"
-                                    subtitle="For a live network"
-                                    specs={specsFor("prod")}
-                                    selected={field.value === "prod"}
-                                    disabled={!window.isSecureContext}
-                                    onSelect={() => {
-                                        field.onChange("prod");
-                                        void next();
-                                    }}
-                                    footer={secureContextFooter}
-                                />
-                                <TemplateCard
-                                    icon={Building2}
-                                    title="Private"
-                                    subtitle="Single-provider network"
-                                    specs={specsFor("priv")}
-                                    selected={field.value === "priv"}
-                                    disabled={!window.isSecureContext}
-                                    onSelect={() => {
-                                        field.onChange("priv");
-                                        void next();
-                                    }}
-                                    footer={secureContextFooter}
-                                />
+                                {offered.includes("dev") && (
+                                    <TemplateCard
+                                        icon={FlaskConical}
+                                        title="Development"
+                                        subtitle="For local testing"
+                                        specs={specsFor("dev")}
+                                        selected={field.value === "dev"}
+                                        onSelect={() => {
+                                            field.onChange("dev");
+                                            void next();
+                                        }}
+                                    />
+                                )}
+                                {offered.includes("prod") && (
+                                    <TemplateCard
+                                        icon={ShieldCheck}
+                                        title="Production"
+                                        subtitle="For a live network"
+                                        specs={specsFor("prod")}
+                                        selected={field.value === "prod"}
+                                        disabled={!window.isSecureContext}
+                                        onSelect={() => {
+                                            field.onChange("prod");
+                                            void next();
+                                        }}
+                                        footer={secureContextFooter}
+                                    />
+                                )}
+                                {offered.includes("priv") && (
+                                    <TemplateCard
+                                        icon={Building2}
+                                        title="Private"
+                                        subtitle="Single-provider network"
+                                        specs={specsFor("priv")}
+                                        selected={field.value === "priv"}
+                                        disabled={!window.isSecureContext}
+                                        onSelect={() => {
+                                            field.onChange("priv");
+                                            void next();
+                                        }}
+                                        footer={secureContextFooter}
+                                    />
+                                )}
                             </div>
                             <div className="flex justify-center">
                                 <FormMessage />

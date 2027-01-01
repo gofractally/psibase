@@ -8,7 +8,7 @@
 //! loaded too and their state checksum is required:
 //!
 //! ```text
-//! PSINODE_DIFFTEST_CORPUS=/tmp/psinode-rs-fixtures-full cargo test -p psinode-native --test fixture_state -- --nocapture
+//! PSINODE_DIFFTEST_CORPUS=/tmp/psinoder-fixtures-full cargo test -p psinode-native --test fixture_state -- --nocapture
 //! ```
 
 mod common;
@@ -131,7 +131,7 @@ fn check_file(path: &Path, totals: &mut Totals) {
         .get(&psio::to_key(&psibase::status_key()))
         .and_then(|bytes| psio::from_pssz::<StatusRow>(bytes).ok())
         .and_then(|status| status.head)
-        .map_or([7u8; 32], |head| head.blockId);
+        .map_or([7u8; 32], |head| head.blockId.into());
 
     let scratch = Scratch::new("fixture");
     let node = scratch.join("node");
@@ -178,14 +178,14 @@ fn check_file(path: &Path, totals: &mut Totals) {
                 "{name}: state checksum through pending changes"
             );
         }
-        let revision = session.write_revision(&block_id).unwrap();
+        let revision = session.write_revision(&block_id.into()).unwrap();
         shared.set_head(&writer, revision).unwrap();
     }
     // Reopened: what reached the store.
     let shared = SharedDatabase::open(&node, &config(), OpenMode::ReadOnly).unwrap();
     let writer = shared.create_writer();
     let by_id = shared
-        .get_revision(&writer, &block_id)
+        .get_revision(&writer, &block_id.into())
         .unwrap()
         .expect("the revision by block id");
     for revision in [shared.get_head(), by_id] {

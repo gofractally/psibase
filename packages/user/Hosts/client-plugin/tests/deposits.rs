@@ -10,6 +10,7 @@ use psibase::AccountNumber;
 use psibase_client_plugin::envelope::{Envelope, HOST, OK};
 use psibase_client_plugin::host::api::args;
 use psibase_client_plugin::rt::{self, testing as broker};
+use psibase_client_plugin::{method, MethodNumber};
 
 #[test]
 fn the_plugin_packs_what_the_service_unpacks() {
@@ -28,7 +29,13 @@ fn the_plugin_packs_what_the_service_unpacks() {
             claim.amount,
             claim.statement
         ),
-        (account("alice"), account("ipfs"), 202612, 25000, digest)
+        (
+            account("alice"),
+            account("ipfs"),
+            202612,
+            25000,
+            digest.into()
+        )
     );
     assert_eq!(
         psio::to_pssz(&hosts::action_structs::setNotice { seconds: 600 }),
@@ -106,14 +113,15 @@ fn the_plugin_packs_what_the_service_unpacks() {
 }
 
 /// Delivers a call and serves the host's part: a submitted transaction is
-/// recorded and answered.
+/// recorded and answered. An entry of `submitted` is an action by its
+/// method's number, or (with no method) a query the chain was asked.
 fn call(
     from: &str,
     origin: &str,
     request: u64,
     method: &str,
     body: Vec<u8>,
-    submitted: &mut Vec<(String, Vec<u8>)>,
+    submitted: &mut Vec<(Option<MethodNumber>, Vec<u8>)>,
 ) -> Result<Vec<u8>, String> {
     rt::deliver(
         Envelope {
@@ -145,14 +153,14 @@ fn call(
                     submitted.extend(
                         a.actions
                             .iter()
-                            .map(|action| (action.method.clone(), action.data.clone())),
+                            .map(|action| (Some(action.method), action.data.clone())),
                     );
                     broker::reply(
                         plugin,
                         envelope.request,
                         OK,
                         psio::to_pssz(&psibase_client_plugin::host::Applied {
-                            id: "tx1".into(),
+                            id: Some(TX1),
                             ..Default::default()
                         }),
                     );
@@ -162,7 +170,7 @@ fn call(
                 // chain was asked at all.)
                 (HOST, "query") => {
                     let a: args::query = psio::from_pssz(&envelope.body).unwrap();
-                    submitted.push(("query".to_string(), a.request.body.clone()));
+                    submitted.push((None, a.request.body.clone()));
                     broker::reply(
                         plugin,
                         envelope.request,
@@ -176,6 +184,9 @@ fn call(
     }
     panic!("no answer");
 }
+
+/// The id the host states of every transaction it applies here.
+const TX1: [u8; 32] = [0x71; 32];
 
 const CAP_ANSWER: &str = r#"{"data":{"deposit":{"account":"alice","host":"hostb","cap":"700","capLower":"0","capLowerFrom":0,"month":202612,"drawnThisMonth":"250"}}}"#;
 
@@ -319,7 +330,7 @@ fn only_the_hosts_apps_own_page_changes_a_deposit() {
         .unwrap(),
     )
     .unwrap();
-    assert_eq!(id, "tx1");
+    assert_eq!(id, "71".repeat(32));
     call(
         "hosts/view",
         "hosts",
@@ -395,16 +406,17 @@ fn only_the_hosts_apps_own_page_changes_a_deposit() {
     assert_eq!(
         submitted
             .iter()
-            .map(|(method, _)| method.as_str())
+            .map(|(method, _)| *method)
             .collect::<Vec<_>>(),
         [
-            "giveNotice",
-            "takeBack",
-            "claim",
-            "setMyHosts",
-            "review",
-            "removeReview"
+            method!("giveNotice"),
+            method!("takeBack"),
+            method!("claim"),
+            method!("setMyHosts"),
+            method!("review"),
+            method!("removeReview")
         ]
+        .map(Some)
     );
     assert_eq!(submitted[0].1, host_action("hostb").unwrap());
 }

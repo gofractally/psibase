@@ -43,8 +43,9 @@ import { isDockSignedRequest } from "./host/signed-dock";
 import { ownRows } from "./host/signed-reader";
 import { endSession, endSessionAs, signOutOf } from "./host/sign-out";
 import { frameDoors } from "./host/sign-out-frame";
+import { frameIdentity } from "./host/identity-frame";
 import { DOCK_APP, ofThisNetwork, serviceFromOrigin, underDock } from "./host/origin";
-import { browserEnv, readIdentity } from "./host/token-reader";
+import type { PressedRow } from "./host/publish-roots";
 import { signedButApart, takesUp, vaultSaid } from "./signed-mark";
 
 /** The network's chain id, as `/common/chainid` answers: asked of the node itself, once, as this script starts (host/chain-id.ts). */
@@ -81,29 +82,32 @@ const held = async (app: string): Promise<unknown> => {
     return answer.ok ? answer.value : undefined;
 };
 
-/** The vault's frame beside this one seals or opens an app's data (host/seal.ts decided whose). Asked as Supervisor's own `host`; it asks the person nothing. */
+/**
+ * The vault's frame beside this one seals or opens an app's data FOR THE APP'S PAGE (host/seal.ts decided whose).
+ * Asked as Supervisor's own `host`; it asks the person nothing. The page's protocol has the data as hex: the door
+ * (./vault-door.ts) turns it into the bytes the message carries, and the answer's bytes into hex.
+ */
 const seal = async (op: "ks/seal" | "ks/open", account: string, app: string, name: string, data: string) => {
-    const { vaultRequest } = await import("./vault-client");
-    return vaultRequest("host", "host", op === "ks/seal" ? { op, account, app, name, data } : { op, account, app, name, sealed: data });
+    const { hostAsksInText } = await import("./vault-door");
+    return hostAsksInText(op === "ks/seal" ? { op, account, app, name, data } : { op, account, app, name, sealed: data });
 };
 
-/** The vault's frame beside this one uses `account`'s key in an app for that app's plugin (host/app-keys.ts decided the app; the account is this frame's user). Asked as Supervisor's own `host`; it asks the person nothing. */
-const appKeys = async (account: string, request: import("./host/app-keys").AppKeyRequest) => {
-    const { vaultRequest } = await import("./vault-client");
-    return vaultRequest("host", "host", { ...request, account });
-};
+/**
+ * The vault's frame beside this one uses `account`'s key in an app for that app's plugin (host/app-keys.ts decided
+ * the app; the account is this frame's user). Asked as Supervisor's own `host`; it asks the person nothing. The
+ * request holds its bytes as bytes (the host made them of the call's arguments) and is handed to the vault's frame
+ * as it is, and so is its answer.
+ */
+const appKeys = async (account: string, request: import("./host/app-keys").AppKeyRequest) => (await import("./vault-client")).vaultRequest("host", "host", { ...request, account });
 
 /** The account's preferences from its own files (host/user-preferences.ts): the file fetched, opened by the vault's frame. */
 const preferencesOfAccount = async (account: string, token: () => Promise<string | undefined>) => {
-    const [{ readPreferences }, { filesDoor }] = await Promise.all([import("./host/user-preferences"), import("./host/files-door")]);
+    const [{ readPreferences, openedByVault }, { filesDoor }, { vaultRequest }] = await Promise.all([import("./host/user-preferences"), import("./host/files-door"), import("./vault-client")]);
     return readPreferences(account, {
         // (The signed-in user's token goes with the read: a gated node asks who reads.)
         file: async (of, path, most) => filesDoor(of, path, most, await token().catch(() => undefined)),
-        open: async (of, app, name, sealed) => {
-            const said = await seal("ks/open", of, app, name, sealed);
-            const data = said.ok ? (said.value as { data?: unknown } | undefined)?.data : undefined;
-            return typeof data === "string" ? data : undefined;
-        },
+        // (Asked as Supervisor's own `host`, with the file's bytes as they are.)
+        open: openedByVault((request) => vaultRequest("host", "host", request)),
     });
 };
 
@@ -127,25 +131,20 @@ const learn = (account: string, token: () => Promise<string | undefined>) => {
 };
 
 /** THE ACCOUNT'S OWN PUBLISHED KEYS (host/publish-roots.ts `keyRowsAsked`), for the dock's `key-rows` request and for nothing else. */
-const keyRows = async (account: string, token: () => Promise<string | undefined>, remove: string | undefined, press: boolean, marked: boolean) => {
+const keyRows = async (account: string, token: () => Promise<string | undefined>, row: PressedRow | undefined, press: boolean, marked: boolean) => {
     const chain = await chainId;
     const [{ keyRowsAsked }, { rootsDoors }, { vaultRequest }] = await Promise.all([import("./host/publish-roots"), import("./host/publish-roots-doors"), import("./vault-client")]);
-    return keyRowsAsked(account, remove, press, rootsDoors(chain, token, (request) => vaultRequest("host", "host", request)), marked);
+    // (The vault's frame is asked as Supervisor's own `host`, and its answers' bytes are handed on as they are: the
+    // account's keys to be compared with the chain's, and the signature.)
+    const vault = (request: Record<string, unknown>) => vaultRequest("host", "host", request);
+    return keyRowsAsked(account, row, press, rootsDoors(chain, token, vault, vault), marked);
 };
 
 const host = createClientPluginHost(
     {
-        identity: async (origin, expected) => {
-            const app = serviceFromOrigin(origin);
-            // `expected`: who frame.ts started the asking host for. The reader answers that user's token or nothing.
-            if (app && expected) {
-                const read = await readIdentity(app, expected, await chainId, browserEnv());
-                if (read.ok) return read.identity;
-                // No secret is in a reason (token-reader.ts).
-                console.debug(`client host: the token is read the legacy way (${read.why})`);
-            }
-            return (await legacySupervisor()).hostIdentity(origin);
-        },
+        // The direct reader first, by the page's own app; the legacy key store, loaded for it, only where that reader has
+        // no answer. (The rule is the same for both frames: host/identity-frame.ts.)
+        identity: (origin, expected) => frameIdentity(origin, expected, chainId, async (of) => (await legacySupervisor()).hostIdentity(of)),
         submit: async (origin, user, transaction, told, checked) => {
             // WHILE A ROLE IS IN USE the dock unwinds the send and nothing is signed here (host/roles-submit.ts).
             // Asked only for an app the dock shows, after the door passed the transaction: by the dock's ONE frame,

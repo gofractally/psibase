@@ -33,7 +33,8 @@
 
 use crate::apps::{Apps, NodeArgs};
 use crate::config::{Home, Session};
-use crate::driver::{Driver, Unattended};
+use crate::driver::renewal::{last_sign_in, EndedInTheSignIn, LastSignIn};
+use crate::driver::{Driver, Known, Unattended};
 use crate::networks::{self, Place, SentTo};
 use crate::reflect;
 use anyhow::{anyhow, bail, Result};
@@ -92,13 +93,70 @@ impl Side {
         approve: bool,
         details: bool,
     ) -> Result<Side> {
-        let session = &place.session;
+        let driver = Side::session(setup, place, approve, details).await?;
+        Side::with_the_bridge(place, driver)
+    }
+
+    /// THE SIDE OF A SESSION'S DRIVER ([`Side::session`]), with the
+    /// bridge's plugin under it. THAT PLUGIN IS ASKED FOR HERE: the first
+    /// request a side makes, and the one its driver signs in at where the
+    /// node no longer takes the session's token.
+    fn with_the_bridge(place: &Place, mut driver: Driver) -> Result<Side> {
+        let bridge = reflect::Plugin::start(&mut driver, BRIDGE)?;
+        Ok(Side {
+            place: place.clone(),
+            driver,
+            bridge,
+        })
+    }
+
+    /// THE SESSION AT `place` AS A SIDE BEGINS WITH IT, before the bridge's
+    /// plugin is asked for: its driver ([`Side::driver`]), reached as
+    /// [`Side::args`] says, at a terminal nobody sits at (`approve`,
+    /// `details`: as [`Side::open_saying`] has them). (The node is asked
+    /// which network it is only where the session's file does not say.)
+    ///
+    /// IT BEGINS WITH THE TOKEN ITS SESSION'S FILE SAYS, AND NOTHING IS
+    /// SIGNED FOR IT HERE, whichever session it is. Where its node no
+    /// longer takes that token, the driver signs in again by the road
+    /// every session has, at the request the node refuses for the sign-in
+    /// (`driver/renewal.rs`; the first a side makes is the one for the
+    /// bridge's plugin), and the token is kept in the session's own file.
+    /// A session whose file says no token makes its requests with none,
+    /// and no sign-in is made for it: `psicl login` is what signs in.
+    pub(crate) async fn session(
+        setup: &Setup,
+        place: &Place,
+        approve: bool,
+        details: bool,
+    ) -> Result<Driver> {
         let args = Side::args(setup, place)?;
         let node = args.node()?;
-        let chain = match &session.chain {
+        let chain = match &place.session.chain {
             Some(chain) => chain.clone(),
             None => node.chain_id().await?,
         };
+        let mut driver = Side::driver(setup, place, args, node, &chain)?;
+        driver.terminal(0).unattended = Some(Unattended { approve });
+        driver.terminal(0).quiet = !details;
+        Ok(driver)
+    }
+
+    /// THE DRIVER OF THE SESSION AT `place`, as it is before anything is
+    /// sent with it: for the account and with the key that session names,
+    /// on the network `chain`, at `node` (reached with `args`). A SESSION
+    /// BESIDE THE HOME'S OWN IS SAID TO BE ONE
+    /// ([`Driver::session_beside`]): what is kept of its sign-in is kept
+    /// in its own network's file, and the home's own session file is none
+    /// of its. The session on the home's own network is the home's own,
+    /// and nothing is said of it.
+    pub(crate) fn driver(
+        setup: &Setup,
+        place: &Place,
+        args: NodeArgs,
+        node: crate::node::Node,
+        chain: &str,
+    ) -> Result<Driver> {
         let apps = Apps::at(
             crate::wasm::engine()?,
             setup.dev.clone(),
@@ -110,17 +168,13 @@ impl Side {
             node,
             setup.home.clone(),
             place.user(),
-            &chain,
-            session.key.clone(),
+            chain,
+            place.session.key.clone(),
         );
-        driver.terminal(0).unattended = Some(Unattended { approve });
-        driver.terminal(0).quiet = !details;
-        let bridge = reflect::Plugin::start(&mut driver, BRIDGE)?;
-        Ok(Side {
-            place: place.clone(),
-            driver,
-            bridge,
-        })
+        if !place.home {
+            driver.session_beside(&place.address);
+        }
+        Ok(driver)
     }
 
     /// What the node of `place` is reached with. THE HOME'S OWN NETWORK IS
@@ -266,73 +320,42 @@ impl Unlock {
     }
 }
 
-/// A session beside the home's own, signed in again with its key (which
-/// is unlocked): the token the node gave days ago may have ended, and
-/// nobody is to be told to sign in again for what the vault can do. The
-/// new token is kept with the session. The home's own session is left as
-/// it is (its terminals watch it). Where it cannot be done, the session
-/// as it was.
-async fn renewed(setup: &Setup, place: &Place) -> Place {
-    let (false, Some(key), Some(chain), Ok(user)) = (
-        place.home,
-        place.session.key.clone(),
-        place.session.chain.clone(),
-        psibase::AccountNumber::from_exact(place.user()),
-    ) else {
-        return place.clone();
-    };
-    let args = NodeArgs {
-        api: place.session.api.clone().unwrap_or_default(),
-        proxy: place.session.proxy.clone(),
-        ca: place.session.ca.clone(),
-        local: setup.local,
-        token: crate::node::Held::default(),
-    };
-    let Ok(node) = args.node() else {
-        return place.clone();
-    };
-    let vault = crate::vaultd::VaultClient::new(&setup.home);
-    let mut broker = psibase_broker::broker::Broker::new(place.user(), &chain);
-    let token = node
-        .login(user, |transaction, sign_for, stored| {
-            let signing = vault.prepare(&key, transaction, sign_for, stored)?;
-            let call = broker
-                .sign_in(signing.signed_hash.to_vec())
-                .map_err(|why| anyhow!("{why}"))?;
-            Ok(crate::vaultd::VaultClient::assemble(
-                signing.packed,
-                vault.sign_digest(&key, &call.digest)?,
-            ))
-        })
-        .await;
-    match token {
-        Ok(token) => {
-            let mut place = place.clone();
-            place.session.token = Some(token);
-            let _ = networks::save_side(&setup.home, &place.address, &place.session);
-            place
-        }
-        Err(error) => {
-            crate::dev_log(&format!(
-                "{}: not signed in again: {error:#}",
-                place.address
-            ));
-            place.clone()
-        }
-    }
-}
-
 /// What became of finishing a transfer on the network it is for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Finished {
     pub arrived: bool,
-    /// One line for the person: "Arrived on closed.localhost:8843.", or why not.
+    /// NOBODY IS SIGNED IN ON THAT NETWORK IN THIS HOME ([`not_signed_in`]):
+    /// nothing was tried there, and `more` holds the link somebody with an
+    /// account there opens. No other end has this.
+    pub nobody_signed_in: bool,
+    /// One line for the person: "Arrived on closed.localhost:8843.", or
+    /// why not, or that it is not known whether it was received.
     pub text: String,
     /// What finishes it otherwise: the link, the commands. For a
     /// terminal's own lines; a view has the link in its own list.
     pub more: Vec<String>,
     /// For `--details`: the refusal as the module said it.
     pub details: Vec<String>,
+    /// HOW THE SIGN-INS STAND that this terminal made, while this ran, for
+    /// the session on the network the transfer is for ([`LastSignIn`]):
+    /// said by the holder of that side's token when this ended
+    /// ([`finish`]), for a session beside the home's own. None where no
+    /// side was begun there. What a carry's record is counted by
+    /// ([`event`]).
+    pub sign_in: LastSignIn,
+}
+
+impl Finished {
+    /// WHETHER A `psicl send` CAME TO ITS END WITH THIS: the transfer
+    /// arrived; or it waits there AS THE PERSON WAS TOLD BEFORE THEY SAID
+    /// YES (`told_it_waits`: nobody was signed in on that network then),
+    /// with the link somebody with an account there opens. Every other end
+    /// comes after "Sent …" with the transfer not delivered, and is a
+    /// failed run's: also where nobody is signed in there and no link could
+    /// be made ([`not_asked`]).
+    fn ends_the_send(&self, told_it_waits: bool) -> bool {
+        self.arrived || (told_it_waits && self.nobody_signed_in)
+    }
 }
 
 fn waits(text: String, network: &str, link: &str, details: Vec<String>) -> Finished {
@@ -342,10 +365,158 @@ fn waits(text: String, network: &str, link: &str, details: Vec<String>) -> Finis
     ];
     Finished {
         arrived: false,
+        nobody_signed_in: false,
         text,
         more,
         details,
+        sign_in: LastSignIn::None,
     }
+}
+
+/// THE NETWORK SENT FROM COULD NOT BE ASKED WHAT IT IS (`answer`: what its
+/// plugin's `this_chain` came to), so no link can be made and nothing is
+/// tried on the other network: said, with no line under it.
+fn not_asked(answer: String) -> Finished {
+    Finished {
+        arrived: false,
+        nobody_signed_in: false,
+        text: "It was sent. This network could not be asked what it is, so it was not finished from here.".to_string(),
+        more: Vec::new(),
+        details: vec![answer],
+        sign_in: LastSignIn::None,
+    }
+}
+
+/// WHAT IS SAID OF A DELIVERY WHOSE CALL ON THE NETWORK IT IS FOR WAS
+/// REFUSED ([`refused_there`]), each in its own case. `{network}`: that
+/// network's address. `{words}`: the refusal as a person reads it
+/// ([`words`]).
+///   - It was not received there, and why.
+const NOT_RECEIVED_THERE: &str = "It was not received on {network}: {words}";
+///   - It may have been received: said in place of "not received".
+const NOT_KNOWN_THERE: &str = "It is not known whether it was received on {network}: look there.";
+///   - And what stands before the link under that line, where every other
+///     line of a delivery that did not finish has "It arrives when …"
+///     ([`waits`]): this one may have arrived.
+const IF_IT_WAS_NOT: &str =
+    "If it was not received, it arrives when somebody with an account on {network} opens:";
+///   - The call there ended with no answer.
+const NO_ANSWER_THERE: &str = "No answer came on {network}, so it waits there.";
+
+/// WHAT IS SAID WHERE THIS TERMINAL COULD NOT SIGN IN FOR THE ACCOUNT'S
+/// SESSION ON `{network}`: where the open of the side there ENDED IN THE
+/// SIGN-IN ([`begun_there`]: whichever session it is, and whether a
+/// sign-in was begun and came to nothing or none could be begun), and to
+/// a carry that is asked for while the record of a sign-in that came to
+/// nothing stands ([`asked`], [`LastSignIn::CameToNothing`]). One
+/// sentence for every way it ends there.
+const NOT_SIGNED_IN_THERE: &str =
+    "This terminal has not been able to sign in on {network}, so it waits there.";
+
+/// WHAT IS SAID WHERE THE SIDE ON `{network}` COULD NOT BE OPENED AND THE
+/// OPEN DID NOT END IN THE SIGN-IN: its session could not be begun
+/// ([`open_there`]), or its open failed otherwise ([`begun_there`]).
+const NOT_REACHED_THERE: &str = "{network} could not be reached, so it waits there.";
+
+/// THE DELIVERY'S CALL ON `network` WAS REFUSED (the bridge's
+/// `receive_given` there), in the words `refusal`: what is said of it.
+/// `known`: what is known, when the refusal comes, of the transactions
+/// that were sent on that network while the delivery ran: the record of
+/// the driver there ([`Driver::known`]).
+///
+/// THAT RECORD DECIDES whether "not received" is said, not the kind in the
+/// refusal's words: a refusal of that call can come after a transaction was
+/// pushed there, and the words are what the plugin passed on.
+///   - It holds ONE THAT WAS APPLIED, OR AN OUTCOME THAT IS NOT KNOWN: the
+///     transfer may have been received, and the line says that it is not
+///     known ([`NOT_KNOWN_THERE`]); the link under it is for where it was
+///     not ([`IF_IT_WAS_NOT`]). Whatever the refusal was, the end at the
+///     hold too. The refusal's words are not in the line: they are for
+///     `--details`. (Which transaction of that network was applied is not
+///     looked at: nothing here rests on what the plugin there pushes.)
+///   - It holds neither, and THE CALL ENDED AT THE HOLD (a refusal of the
+///     kind `not-live`): no answer came there ([`NO_ANSWER_THERE`]), and
+///     it arrives by the link ([`waits`]). The hold's words, which speak
+///     of a run and of a command, are for `--details`.
+///   - It holds neither, and the call was refused otherwise: it was not
+///     received there, for the refusal's reason ([`NOT_RECEIVED_THERE`]),
+///     and it arrives by the link.
+fn refused_there(known: &Known, network: &str, link: &str, refusal: String) -> Finished {
+    let nothing_open = known.applied.is_empty() && known.not_known == 0;
+    let at_the_hold = is_kind(&refusal, psibase_client_plugin::kind::NOT_LIVE);
+    let text = match (nothing_open, at_the_hold) {
+        (false, _) => {
+            return Finished {
+                arrived: false,
+                nobody_signed_in: false,
+                text: NOT_KNOWN_THERE.replace("{network}", network),
+                more: vec![
+                    IF_IT_WAS_NOT.replace("{network}", network),
+                    format!("  {link}"),
+                ],
+                details: vec![refusal],
+                sign_in: LastSignIn::None,
+            }
+        }
+        (true, true) => NO_ANSWER_THERE.replace("{network}", network),
+        (true, false) => NOT_RECEIVED_THERE
+            .replace("{network}", network)
+            .replace("{words}", words(&refusal)),
+    };
+    waits(text, network, link, vec![refusal])
+}
+
+/// A CALL THE DELIVERY MAKES BEFORE ITS OWN ([`refused_before`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Before {
+    /// `meet`, asked of the network it was sent from: where the other
+    /// network is found from there.
+    Meet,
+    /// `follows`, asked of the network it is for: how far that network has
+    /// followed the one it was sent from.
+    Follows,
+    /// `export`, asked of the network it was sent from: what shows that it
+    /// was sent.
+    Export,
+}
+
+/// What is said where a call of the delivery's ON THE NETWORK IT WAS SENT
+/// FROM ended with no answer ([`refused_before`]). `{network}`: the address
+/// of the network it is for.
+const NO_ANSWER_HERE: &str = "No answer came on this network, so it waits on {network}.";
+
+/// A CALL THE DELIVERY MAKES BEFORE ITS OWN WAS REFUSED (`call`), in the
+/// words `refusal`: what is said of it. The delivery's own call was not
+/// made: the transfer waits on `network`, and arrives by the link
+/// ([`waits`]).
+///   - THE CALL ENDED AT THE HOLD (a refusal of the kind `not-live`): no
+///     answer came on the network that was asked ([`NO_ANSWER_HERE`];
+///     [`NO_ANSWER_THERE`]). THE HOLD'S WORDS ARE NOT IN THE LINE: they
+///     speak of a command and of a run, and say that a new run asks again.
+///     Inside a send a new run is a second transfer, and a view began no
+///     run. They are for `--details`, and for the developer's log where a
+///     view asked.
+///   - It was refused otherwise: what could not be done, and the refusal's
+///     reason ([`words`]).
+fn refused_before(call: Before, network: &str, link: &str, refusal: String) -> Finished {
+    let at_the_hold = is_kind(&refusal, psibase_client_plugin::kind::NOT_LIVE);
+    let text = match (call, at_the_hold) {
+        (Before::Meet | Before::Export, true) => NO_ANSWER_HERE.replace("{network}", network),
+        (Before::Follows, true) => NO_ANSWER_THERE.replace("{network}", network),
+        (Before::Meet, false) => format!(
+            "{network} could not be found from here: {}",
+            words(&refusal)
+        ),
+        (Before::Follows, false) => format!(
+            "{network} cannot hear from this network: {}",
+            words(&refusal)
+        ),
+        (Before::Export, false) => format!(
+            "This network could not show that it was sent: {}",
+            words(&refusal)
+        ),
+    };
+    waits(text, network, link, vec![refusal])
 }
 
 /// Nobody is signed in on `network` in this home: said plainly, nothing tried there.
@@ -356,6 +527,7 @@ pub fn not_signed_in(home: &Home, network: &str, link: &str) -> Finished {
         link,
         Vec::new(),
     );
+    finished.nobody_signed_in = true;
     finished.more.extend(
         networks::how_to_sign_in(home, network)
             .lines()
@@ -369,6 +541,11 @@ pub fn not_signed_in(home: &Home, network: &str, link: &str) -> Finished {
 /// person's account on `network`. `asked`: called once where the person
 /// has not yet said yes to this for `network` (with the lines to show);
 /// `false` ends it, nothing done there. `said`: a line of progress.
+///
+/// WITH IT, HOW THE SIGN-INS STAND that were made for the session there
+/// while this ran ([`Finished::sign_in`]): asked of the holder of that
+/// side's token when everything is over, whichever way it ended, by the
+/// handle taken before the side made a request ([`begun_there`]).
 pub async fn finish(
     setup: &Setup,
     here: &mut Side,
@@ -379,9 +556,109 @@ pub async fn finish(
     asked: &mut dyn FnMut(Vec<String>) -> bool,
     said: &mut dyn FnMut(&str),
 ) -> Finished {
+    let mut holder = None;
+    let mut finished = finishing(
+        setup,
+        here,
+        network,
+        seq,
+        body,
+        unlock,
+        asked,
+        said,
+        &mut holder,
+    )
+    .await;
+    if let Some(holder) = &holder {
+        finished.sign_in = last_sign_in(holder);
+    }
+    finished
+}
+
+/// THE SIDE ON THE NETWORK A TRANSFER IS FOR IS OPENED, for the session
+/// `there`, at a terminal nobody sits at, where nothing that crosses apps
+/// is approved: its session's driver ([`Side::session`], which signs
+/// nothing), and then the side of it ([`begun_there`]). A session that
+/// could not be begun is a network that could not be reached.
+async fn open_there(
+    setup: &Setup,
+    there: &Place,
+    network: &str,
+    link: &str,
+    holder: &mut Option<crate::node::Held>,
+) -> std::result::Result<Side, Finished> {
+    match Side::session(setup, there, false, false).await {
+        Ok(driver) => begun_there(there, driver, network, link, holder),
+        Err(error) => Err(waits(
+            NOT_REACHED_THERE.replace("{network}", network),
+            network,
+            link,
+            vec![format!("{error:#}")],
+        )),
+    }
+}
+
+/// THE SIDE OF THE SESSION `there`, WHOSE DRIVER IS BEGUN (`driver`), on
+/// the network a transfer is for. `holder`: set to the holder of that
+/// side's token BEFORE THE SIDE MAKES A REQUEST, for a session beside the
+/// home's own: it says how the sign-ins made for the side stand, whenever
+/// it is asked ([`last_sign_in`]). THAT IS WHAT A CARRY'S RECORD IS
+/// COUNTED BY ([`finish`]), AND NOTHING HERE IS SAID BY IT. (None is
+/// handed out for the home's own session, since no such record is kept
+/// for it: not where a living session of the home opens the side, and
+/// not in a run of its own, as a send from a session beside the home's
+/// to the home's network.)
+///
+/// WHERE THE SIDE COULD NOT BE OPENED, what is said, and that it waits
+/// there (`link`: what it arrives by). THE SENTENCE GOES BY HOW THE OPEN
+/// ENDED, whichever session the side is of, the home's own too:
+///   - THE OPEN ENDED IN THE SIGN-IN ([`EndedInTheSignIn`], which says
+///     every way): that this terminal has not been able to sign in there
+///     ([`NOT_SIGNED_IN_THERE`]). The node refused the bridge's plugin
+///     for what the session asked with, and the sign-in it came to could
+///     not be made, or was refused, or gave a token the node refused too;
+///     or none was begun for it, as where the key is locked or the
+///     session's file says no token.
+///   - OTHERWISE, that the network could not be reached
+///     ([`NOT_REACHED_THERE`]): the open failed before any sign-in (its
+///     node did not answer, the plugin is not there), or after one that
+///     was made.
+pub(crate) fn begun_there(
+    there: &Place,
+    driver: Driver,
+    network: &str,
+    link: &str,
+    holder: &mut Option<crate::node::Held>,
+) -> std::result::Result<Side, Finished> {
+    if !there.home {
+        *holder = Some(driver.apps.node.token.clone());
+    }
+    Side::with_the_bridge(there, driver).map_err(|error| {
+        let said = match error.is::<EndedInTheSignIn>() {
+            true => NOT_SIGNED_IN_THERE,
+            false => NOT_REACHED_THERE,
+        };
+        let text = said.replace("{network}", network);
+        waits(text, network, link, vec![format!("{error:#}")])
+    })
+}
+
+/// [`finish`], with the handle on the holder of the side there
+/// (`holder`: [`begun_there`]).
+async fn finishing(
+    setup: &Setup,
+    here: &mut Side,
+    network: &str,
+    seq: u64,
+    body: &str,
+    unlock: &dyn Fn(&str) -> Unlock,
+    asked: &mut dyn FnMut(Vec<String>) -> bool,
+    said: &mut dyn FnMut(&str),
+    holder: &mut Option<crate::node::Held>,
+) -> Finished {
     let this = match here.call("this_chain", json!({})).await {
         Ok(Value::String(this)) => this,
-        other => return Finished { arrived: false, text: "It was sent. This network could not be asked what it is, so it was not finished from here.".to_string(), more: Vec::new(), details: vec![format!("this_chain: {other:?}")] },
+        other => return not_asked(format!("this_chain: {other:?}")),
     };
     let link = link(network, &this, seq, body);
     // Nobody signed in there: nothing is tried there.
@@ -390,17 +667,7 @@ pub async fn finish(
     };
     let seen = match here.call("meet", json!({ "network": network })).await {
         Ok(seen) => seen,
-        Err(refusal) => {
-            return waits(
-                format!(
-                    "{network} could not be found from here: {}",
-                    words(&refusal)
-                ),
-                network,
-                &link,
-                vec![refusal],
-            )
-        }
+        Err(refusal) => return refused_before(Before::Meet, network, &link, refusal),
     };
     let from = &here.place.address;
     let yes = SentTo::of(&setup.home);
@@ -441,32 +708,13 @@ pub async fn finish(
         return finished;
     }
     said(&format!("Delivering on {network}…"));
-    let there = renewed(setup, &there).await;
-    // (There: nothing that crosses apps is approved.)
-    let mut there = match Side::open(setup, &there, false).await {
+    let mut there = match open_there(setup, &there, network, &link, holder).await {
         Ok(side) => side,
-        Err(error) => {
-            return waits(
-                format!("{network} could not be reached, so it waits there."),
-                network,
-                &link,
-                vec![format!("{error:#}")],
-            )
-        }
+        Err(finished) => return finished,
     };
     let changes = match there.call("follows", json!({ "from_chain": this })).await {
         Ok(changes) => changes,
-        Err(refusal) => {
-            return waits(
-                format!(
-                    "{network} cannot hear from this network: {}",
-                    words(&refusal)
-                ),
-                network,
-                &link,
-                vec![refusal],
-            )
-        }
+        Err(refusal) => return refused_before(Before::Follows, network, &link, refusal),
     };
     let started = std::time::Instant::now();
     let proof = loop {
@@ -498,17 +746,7 @@ pub async fn finish(
                 }
                 tokio::time::sleep(Duration::from_secs(2)).await;
             }
-            Err(refusal) => {
-                return waits(
-                    format!(
-                        "This network could not show that it was sent: {}",
-                        words(&refusal)
-                    ),
-                    network,
-                    &link,
-                    vec![refusal],
-                )
-            }
+            Err(refusal) => return refused_before(Before::Export, network, &link, refusal),
         }
     };
     let received = there
@@ -528,17 +766,15 @@ pub async fn finish(
             ];
             Finished {
                 arrived: true,
+                nobody_signed_in: false,
                 text: format!("Arrived on {network}."),
                 more: Vec::new(),
                 details,
+                sign_in: LastSignIn::None,
             }
         }
-        Err(refusal) => waits(
-            format!("It was not received on {network}: {}", words(&refusal)),
-            network,
-            &link,
-            vec![refusal],
-        ),
+        // (What is known there now says whether "not received" is so.)
+        Err(refusal) => refused_there(&there.driver.known(), network, &link, refusal),
     }
 }
 
@@ -636,10 +872,156 @@ fn ask(question: &str, yes: bool) -> bool {
     read && matches!(line.trim(), "y" | "Y" | "yes")
 }
 
+/// HOW A `psicl send` ENDED ([`send`]).
+pub struct Ended {
+    /// `Ok(true)`: it arrived, or it waits there for a reason that was
+    /// said plainly beforehand (nobody signed in there), with its link
+    /// ([`Finished::ends_the_send`]). `Ok(false)`: it did not come to
+    /// that, and why was said as it went. `Err`: it failed, in these
+    /// words.
+    pub came: Result<bool>,
+    /// WHAT IS KNOWN OF THE TRANSACTIONS THAT WERE SENT WHILE IT RAN, on
+    /// the network it leaves from: the record of the driver the send was
+    /// made with ([`Driver::known`]). Nothing, where it ended before a
+    /// driver was there.
+    pub known: Known,
+}
+
+/// HOW A `psicl send` THAT FAILED ENDS ([`failed_end`]).
+pub struct FailedEnd {
+    /// "Nothing was sent" is so: no transaction that was sent while the
+    /// send ran is known to be applied, and none has an outcome that is
+    /// not known.
+    pub nothing_was_sent: bool,
+    /// The exit status of its run ([`crate::driver::status`]).
+    pub status: i32,
+}
+
+/// HOW A `psicl send` THAT FAILED ENDS, by what is known of the
+/// transactions that were sent while it ran (`known`): THE ONE PLACE THAT
+/// SAYS SO, for the words of a refusal of the send ([`Refused`]) and for
+/// the process (`main.rs`). The status is a failed command's
+/// ([`Known::failed_status`]), and "Nothing was sent" is so exactly where
+/// that status is the plain one: the two are of one value.
+pub fn failed_end(known: &Known) -> FailedEnd {
+    let status = known.failed_status();
+    FailedEnd {
+        nothing_was_sent: status == crate::driver::status::FAILED,
+        status,
+    }
+}
+
+/// THE SEND ITSELF WAS REFUSED (the bridge's `send_to`): what `psicl send`
+/// fails with. ITS WORDS, by what is known when the refusal comes
+/// ([`failed_end`]):
+///   - NOTHING WAS SENT: "Nothing was sent: ", and the refusal's words as a
+///     person reads them ([`words`]). The hold's words too, whole: a new
+///     run is what a person does then.
+///   - OTHERWISE (a refusal of that call can come after its transaction
+///     was pushed: no word came of what became of it; it was applied and
+///     what the plugin did next failed; the command ended at the hold
+///     after it): the refusal's words alone. BUT NOT THE HOLD'S WORDS (a
+///     refusal of the kind `not-live`): they say that a new run asks
+///     again, and a new run of a send is a second transfer. In their place:
+///     that no answer came, and no more ([`NOT_FINISHED_FROM_HERE`]). The
+///     hold's words are for `--details`, and what is known of the
+///     transactions is said by the run's own lines.
+#[derive(Debug)]
+pub struct Refused {
+    nothing_was_sent: bool,
+    refusal: String,
+}
+
+/// What a send says that ENDED AT THE HOLD WITH A TRANSACTION APPLIED OR
+/// ONE WHOSE OUTCOME IS NOT KNOWN ([`Refused`]). IT NAMES NO PLACE WHERE
+/// THE TRANSFER IS SHOWN, and no command: the call that would have given
+/// the transfer's number and its link had no answer, so whether a list on
+/// this device holds the transfer is not known here. What is known of the
+/// transactions is said by the run's own lines.
+const NOT_FINISHED_FROM_HERE: &str =
+    "No answer came on this network, so the send was not finished from here.";
+
+/// What a send says whose RECEIPT HAS NO NUMBER ([`said_of_the_receipt`]):
+/// it was applied, and the read of the transfer's number gave none. A
+/// send is finished with that number, so this one is not finished from
+/// here. IT NAMES NO PLACE AND NO COMMAND: the bridge's plugin keeps no
+/// row of a transfer it has no number for, so its list of what this
+/// device sent does not show it.
+const SENT_WITH_NO_NUMBER: &str = "Its number could not be read, so it was not finished from here, and it is not listed on this device.";
+
+impl Refused {
+    /// `known`: what is known when the refusal comes. `refusal`: as the
+    /// plugin's call gave it, its kind in front.
+    pub fn of(known: &Known, refusal: &str) -> Refused {
+        Refused {
+            nothing_was_sent: failed_end(known).nothing_was_sent,
+            refusal: refusal.to_string(),
+        }
+    }
+
+    /// Whether it is THE END AT THE HOLD (a refusal of the kind
+    /// `not-live`).
+    fn at_the_hold(&self) -> bool {
+        is_kind(&self.refusal, psibase_client_plugin::kind::NOT_LIVE)
+    }
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match (self.nothing_was_sent, self.at_the_hold()) {
+            (true, _) => write!(f, "Nothing was sent: {}", words(&self.refusal)),
+            (false, true) => write!(f, "{NOT_FINISHED_FROM_HERE}"),
+            (false, false) => write!(f, "{}", words(&self.refusal)),
+        }
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// WHAT A SEND SAYS OF THE RECEIPT THE BRIDGE ANSWERED IT WITH, line by
+/// line, and the transfer's number where the receipt has one (the send is
+/// finished with it, [`finish`]): that it was sent; with `--details`, the
+/// transaction and its block; and, of a receipt with no number,
+/// [`SENT_WITH_NO_NUMBER`]. ONE READ OF THE NUMBER decides both what is
+/// said and whether the send goes on.
+fn said_of_the_receipt(
+    amount: &str,
+    token: &str,
+    to: &str,
+    receipt: &Value,
+    details: bool,
+) -> (Vec<String>, Option<u64>) {
+    let mut said = vec![format!("Sent {amount} {token} to {to}.")];
+    if details {
+        said.push(format!(
+            "details: transaction {} in block {}",
+            receipt["id"].as_str().unwrap_or_default(),
+            receipt["block"]
+        ));
+    }
+    let seq = receipt["seq"].as_u64();
+    if seq.is_none() {
+        said.push(SENT_WITH_NO_NUMBER.to_string());
+    }
+    (said, seq)
+}
+
 /// `psicl send`: sends on the source network, then finishes on the other.
-/// `Ok(true)`: it arrived, or it waits there for a reason that was said
-/// plainly beforehand (nobody signed in there).
-pub async fn send(setup: &Setup, args: SendArgs) -> Result<bool> {
+/// What it came to, and with it what is known of the transactions that
+/// were sent while it ran: ON EVERY END, since the driver the send is made
+/// with is kept here and read when the send is over.
+pub async fn send(setup: &Setup, args: SendArgs) -> Ended {
+    let mut here = None;
+    let came = sending(setup, args, &mut here).await;
+    let known = here.map_or_else(Known::default, |side: Side| side.driver.known());
+    Ended { came, known }
+}
+
+/// A send, with the side it leaves from kept in `leaves_from` from the
+/// moment it is opened. THAT SIDE IS OPENED ONCE, whichever session it
+/// is: one beside the home's own begins with the token its file says, as
+/// the home's own does ([`Side::session`]).
+async fn sending(setup: &Setup, args: SendArgs, leaves_from: &mut Option<Side>) -> Result<bool> {
     let (name, network) = receiver(&args.to)?;
     let from = source(
         &networks::signed_in(&setup.home),
@@ -653,7 +1035,7 @@ pub async fn send(setup: &Setup, args: SendArgs) -> Result<bool> {
         bail!("{name}@{network} is on the network you send from: that is an ordinary transfer, and your wallet makes it. Open it with `psicl {WALLET}`.");
     }
     println!("{}", from_to_line(&from, &name, &network, &amount, &token));
-    let mut here = Side::open_saying(setup, &from, true, args.details).await?;
+    let here = leaves_from.insert(Side::open_saying(setup, &from, true, args.details).await?);
     // The person typed this network's address to psicl itself: asking it
     // which network it is needs no second question.
     let asks = format!("{RELAY}.{network}");
@@ -706,10 +1088,6 @@ pub async fn send(setup: &Setup, args: SendArgs) -> Result<bool> {
     if !Unlock::own(&setup.home, &key).open(&setup.home, &key) {
         bail!("the key `{key}` stayed locked. Nothing was sent.");
     }
-    if !from.home {
-        // (A session beside the home's own: its token is renewed, and the plugins there start with it.)
-        here = Side::open_saying(setup, &renewed(setup, &from).await, true, args.details).await?;
-    }
     let to = format!("{name}@{network}");
     let request = json!({ "token": token, "amount": amount, "to": to, "days": args.days.unwrap_or(7), "from": { "trustee": "", "kind": 0, "tag": 0 } });
     let mut receipt = None;
@@ -751,27 +1129,26 @@ pub async fn send(setup: &Setup, args: SendArgs) -> Result<bool> {
                     )
                 })?;
             }
+            // Any other refusal of the send. THIS CALL IS THE ONE THAT
+            // PUSHES A TRANSACTION, so what is known now says whether
+            // nothing was sent ([`Refused`]).
             Err(refusal) => {
                 if args.details {
                     eprintln!("details: {refusal}");
                 }
-                bail!("Nothing was sent: {}", words(&refusal));
+                let known = here.driver.known();
+                return Err(anyhow::Error::new(Refused::of(&known, &refusal)));
             }
         }
     }
     let Some(receipt) = receipt else {
         bail!("Nothing was sent: the wallet and the bridge did not come to agree. Try again.")
     };
-    println!("Sent {amount} {token} to {to}.");
-    if args.details {
-        println!(
-            "details: transaction {} in block {}",
-            receipt["id"].as_str().unwrap_or_default(),
-            receipt["block"]
-        );
+    let (said, seq) = said_of_the_receipt(&amount, &token, &to, &receipt, args.details);
+    for line in said {
+        println!("{line}");
     }
-    let Some(seq) = receipt["seq"].as_u64() else {
-        println!("Its number could not be read yet, so it was not finished from here: `psicl {BRIDGE}` shows it under Sent.");
+    let Some(seq) = seq else {
         return Ok(false);
     };
     let path = receipt["link"].as_str().unwrap_or_default();
@@ -783,7 +1160,7 @@ pub async fn send(setup: &Setup, args: SendArgs) -> Result<bool> {
     let home = setup.home.clone();
     let finished = finish(
         setup,
-        &mut here,
+        here,
         &network,
         seq,
         &body,
@@ -806,7 +1183,9 @@ pub async fn send(setup: &Setup, args: SendArgs) -> Result<bool> {
             println!("details: {line}");
         }
     }
-    Ok(finished.arrived || there.is_none())
+    // (`there`: read before the send, where the person was told which of
+    // the two it would be.)
+    Ok(finished.ends_the_send(there.is_none()))
 }
 
 // ---------------------------------------------------------------------
@@ -832,9 +1211,15 @@ pub enum Event {
         lines: Vec<String>,
         answer: std::sync::mpsc::Sender<bool>,
     },
+    /// The carry is over: what its view is answered; and, for the record
+    /// of the carries to `network`, how the sign-ins stand that it made
+    /// for the session there ([`Finished::sign_in`]; none where it did
+    /// not come to finishing).
     Done {
         reply: Reply,
         carried: psibase_client_plugin::term::Carried,
+        network: String,
+        sign_in: LastSignIn,
     },
 }
 
@@ -936,6 +1321,20 @@ pub fn asked(
             }),
         );
     }
+    // A sign-in this terminal made there for a carry came to nothing, and
+    // no moment of the bridge's view has come since that was past the
+    // wait: said at once; nothing is opened, and neither network is asked
+    // anything.
+    if driver.carry_waits(&network) {
+        return answer(
+            driver,
+            reply,
+            Ok(psibase_client_plugin::term::Carried {
+                arrived: false,
+                text: NOT_SIGNED_IN_THERE.replace("{network}", &network),
+            }),
+        );
+    }
     let (here, setup) = home_side(driver);
     // What THIS terminal gave or lends for the key there, as for a transaction of its own.
     let key_there = networks::on(&setup.home, &network)
@@ -957,20 +1356,27 @@ pub fn asked(
             arrived: false,
             text,
         };
-        let carried = match tokio::runtime::Builder::new_current_thread()
+        // (With what is answered: how the sign-ins made there stand.)
+        let (carried, sign_in) = match tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
         {
-            Err(error) => failed(format!(
-                "It was sent; this terminal could not finish it: {error}"
-            )),
+            Err(error) => (
+                failed(format!(
+                    "It was sent; this terminal could not finish it: {error}"
+                )),
+                LastSignIn::None,
+            ),
             Ok(runtime) => runtime.block_on(async {
                 let mut side = match Side::open(&setup, &here, false).await {
                     Ok(side) => side,
                     Err(error) => {
-                        return failed(format!(
-                            "It was sent; this terminal could not finish it: {error:#}"
-                        ))
+                        return (
+                            failed(format!(
+                                "It was sent; this terminal could not finish it: {error:#}"
+                            )),
+                            LastSignIn::None,
+                        )
                     }
                 };
                 let unlock = |key: &str| Unlock {
@@ -1014,20 +1420,38 @@ pub fn asked(
                     Some(how) => format!("{} {how}", finished.text),
                     None => finished.text,
                 };
-                psibase_client_plugin::term::Carried {
+                let carried = psibase_client_plugin::term::Carried {
                     arrived: finished.arrived,
                     text,
-                }
+                };
+                (carried, finished.sign_in)
             }),
         };
-        send(Event::Done { reply, carried });
+        send(Event::Done {
+            reply,
+            carried,
+            network,
+            sign_in,
+        });
     });
 }
 
-/// A carry's thread said something: the driver's loop acts on it.
+/// A carry's thread said something: the driver's loop acts on it. A CARRY
+/// THAT IS OVER IS COUNTED HERE, in the living session's driver, ONCE,
+/// where the sign-ins it made on the other network came to nothing, and
+/// the record of that network's carries ends where its sign-in was made
+/// ([`Driver::carry_ended`]); then its view is answered.
 pub fn event(driver: &mut Driver, event: Event) {
     match event {
-        Event::Done { reply, carried } => answer(driver, reply, Ok(carried)),
+        Event::Done {
+            reply,
+            carried,
+            network,
+            sign_in,
+        } => {
+            driver.carry_ended(&network, sign_in);
+            answer(driver, reply, Ok(carried))
+        }
         Event::Ask {
             seat,
             lines,
@@ -1074,6 +1498,7 @@ pub fn answered(driver: &mut Driver, id: u64, yes: bool) {
 mod tests {
     use super::*;
     use crate::driver::tests::a_driver;
+    use crate::driver::Whose;
     use crate::views::tests::Fake;
     use psibase_client_plugin::envelope::{Envelope, ERROR, HOST};
 
@@ -1306,5 +1731,329 @@ mod tests {
         for jargon in ["proof", "provider", "channel", "outside host", "chain"] {
             assert!(!all.contains(jargon), "{jargon}: {all}");
         }
+    }
+
+    const THERE: &str = "closed.localhost:8843";
+    const ITS_LINK: &str =
+        "https://home.closed.localhost:8843/@bridge/receive?from=ab12&n=7&body=Qk9EWQ";
+    /// The end at the hold of the delivery's call there, as that call gives it.
+    const AT_THE_HOLD_THERE: &str = "not-live: updates of bridge are on hold since a subscription came to nothing, and this command has no answer. This run does not ask again; a new run asks again at once.";
+
+    /// What is known on the network a transfer is for when the delivery's
+    /// call there is refused: how many the delivery sent there (signed and
+    /// pushed), and of how many the outcome is not known. None applied.
+    fn known_there(sent: usize, not_known: usize) -> Known {
+        Known {
+            applied: Vec::new(),
+            not_known,
+            sent,
+        }
+    }
+
+    /// And where one was applied there, in block 61: `whose`.
+    fn applied_there(whose: Whose) -> Known {
+        Known {
+            applied: vec![(61, whose)],
+            not_known: 0,
+            sent: 1,
+        }
+    }
+
+    /// A delivery that may have been received: its line, the link for
+    /// where it was not, and the refusal for `--details`.
+    fn not_known_whether(refusal: &str) -> Finished {
+        Finished {
+            arrived: false,
+            nobody_signed_in: false,
+            text: "It is not known whether it was received on closed.localhost:8843: look there."
+                .to_string(),
+            more: vec![
+                "If it was not received, it arrives when somebody with an account on closed.localhost:8843 opens:".to_string(),
+                format!("  {ITS_LINK}"),
+            ],
+            details: vec![refusal.to_string()],
+            sign_in: LastSignIn::None,
+        }
+    }
+
+    /// One that waits there: `text`, the link it arrives by, and the
+    /// refusal for `--details`.
+    fn waits_there(text: &str, refusal: &str) -> Finished {
+        Finished {
+            arrived: false,
+            nobody_signed_in: false,
+            text: text.to_string(),
+            more: vec![
+                "It arrives when somebody with an account on closed.localhost:8843 opens:"
+                    .to_string(),
+                format!("  {ITS_LINK}"),
+            ],
+            details: vec![refusal.to_string()],
+            sign_in: LastSignIn::None,
+        }
+    }
+
+    #[test]
+    fn a_delivery_refused_with_nothing_applied_or_open_there_was_not_received() {
+        // Nothing was pushed there; and one was, which the network refused.
+        for known in [known_there(0, 0), known_there(1, 0)] {
+            let refusal = "chain: the transfer names another receiver";
+            assert_eq!(
+                refused_there(&known, THERE, ITS_LINK, refusal.to_string()),
+                waits_there(
+                    "It was not received on closed.localhost:8843: the transfer names another receiver",
+                    refusal
+                ),
+                "{known:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_delivery_whose_outcome_is_not_known_there_is_not_said_to_be_not_received() {
+        let refusal = "unknown-outcome: the connection ended";
+        assert_eq!(
+            refused_there(&known_there(1, 1), THERE, ITS_LINK, refusal.to_string()),
+            not_known_whether(refusal)
+        );
+    }
+
+    #[test]
+    fn a_delivery_refused_after_one_was_applied_there_is_not_said_to_be_not_received() {
+        // The delivery's own; and one a plugin there sent of its own accord.
+        for whose in [Whose::TheCommands, Whose::OwnAccord(BRIDGE.to_string())] {
+            let refusal = "chain: the token's name could not be read";
+            assert_eq!(
+                refused_there(
+                    &applied_there(whose.clone()),
+                    THERE,
+                    ITS_LINK,
+                    refusal.to_string()
+                ),
+                not_known_whether(refusal),
+                "{whose:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_delivery_ended_at_the_hold_with_nothing_applied_or_open_there_got_no_answer() {
+        // Nothing was pushed there; and one was, which the network refused.
+        for known in [known_there(0, 0), known_there(1, 0)] {
+            assert_eq!(
+                refused_there(&known, THERE, ITS_LINK, AT_THE_HOLD_THERE.to_string()),
+                waits_there(
+                    "No answer came on closed.localhost:8843, so it waits there.",
+                    AT_THE_HOLD_THERE
+                ),
+                "{known:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_delivery_ended_at_the_hold_with_one_applied_or_open_there_says_not_known_once() {
+        // The hold's words say what is known there themselves: they are not in the line.
+        let ended = [
+            (known_there(1, 1), " The outcome of a transaction sent while this command ran is not known: look before sending it again."),
+            (applied_there(Whose::TheCommands), " The transaction this command sent was applied."),
+        ];
+        for (known, said) in ended {
+            let refusal = format!("{AT_THE_HOLD_THERE}{said}");
+            assert_eq!(
+                refused_there(&known, THERE, ITS_LINK, refusal.clone()),
+                not_known_whether(&refusal),
+                "{known:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_kind_in_a_refusals_words_does_not_decide_where_nothing_is_open_there() {
+        let refusal = "unknown-outcome: the connection ended";
+        assert_eq!(
+            refused_there(&known_there(0, 0), THERE, ITS_LINK, refusal.to_string()),
+            waits_there(
+                "It was not received on closed.localhost:8843: the connection ended",
+                refusal
+            )
+        );
+    }
+
+    #[test]
+    fn a_send_that_waits_where_nobody_is_signed_in_ends_as_the_person_was_told() {
+        assert!(not_signed_in(&home(), THERE, ITS_LINK).ends_the_send(true));
+    }
+
+    #[test]
+    fn a_send_whose_link_could_not_be_made_did_not_come_to_its_end() {
+        // Nobody is signed in there, the person was told it would wait for its link, and no link is printed.
+        assert!(
+            !not_asked("this_chain: Err(\"the node could not be reached\")".to_string())
+                .ends_the_send(true)
+        );
+    }
+
+    #[test]
+    fn a_send_told_of_a_delivery_that_finds_nobody_signed_in_did_not_come_to_its_end() {
+        // An account was signed in there before the send, and none is when the delivery begins.
+        assert!(!not_signed_in(&home(), THERE, ITS_LINK).ends_the_send(false));
+    }
+
+    #[test]
+    fn a_send_whose_delivery_was_tried_and_refused_did_not_come_to_its_end() {
+        // Whatever was said before the send: an account is signed in there by now.
+        for told_it_waits in [false, true] {
+            let refusal = "chain: the transfer names another receiver";
+            assert!(
+                !refused_there(&known_there(0, 0), THERE, ITS_LINK, refusal.to_string())
+                    .ends_the_send(told_it_waits),
+                "{told_it_waits}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_send_that_arrived_came_to_its_end() {
+        let arrived = Finished {
+            arrived: true,
+            nobody_signed_in: false,
+            text: "Arrived on closed.localhost:8843.".to_string(),
+            more: Vec::new(),
+            details: Vec::new(),
+            sign_in: LastSignIn::None,
+        };
+        for told_it_waits in [false, true] {
+            assert!(arrived.ends_the_send(told_it_waits), "{told_it_waits}");
+        }
+    }
+
+    /// WHAT A SEND SAYS OF ITS RECEIPT ([`said_of_the_receipt`], whose
+    /// lines `sending` prints as they are). OF A RECEIPT WITH NO NUMBER:
+    /// that it was sent, then that its number could not be read, so it was
+    /// not finished from here and is not listed on this device, whole. No
+    /// place and no command is named, and no number is given, so the send
+    /// ends there. With `--details` the transaction and its block stand
+    /// between the two lines. A RECEIPT WITH A NUMBER says that it was
+    /// sent and no more, and gives the number.
+    /// THE FAULTS: the sentence in the words it had before these, which
+    /// name a list; every receipt taken as one with no number; the line
+    /// of the transaction left out under `--details`.
+    #[test]
+    fn a_send_whose_receipt_has_no_number_says_that_it_is_not_listed_on_this_device() {
+        let to = format!("bob@{THERE}");
+        let said =
+            |receipt: &Value, details| said_of_the_receipt("10", "gold", &to, receipt, details);
+        let no_number = json!({ "id": "5e1f", "block": 61, "seq": null });
+        let numbered = json!({ "id": "5e1f", "block": 61, "seq": 20 });
+        let sent = "Sent 10 gold to bob@closed.localhost:8843.".to_string();
+        let not_listed = "Its number could not be read, so it was not finished from here, and it is not listed on this device.".to_string();
+        assert_eq!(
+            [
+                said(&no_number, false),
+                said(&no_number, true),
+                said(&numbered, false),
+            ],
+            [
+                (vec![sent.clone(), not_listed.clone()], None),
+                (
+                    vec![
+                        sent.clone(),
+                        "details: transaction 5e1f in block 61".to_string(),
+                        not_listed
+                    ],
+                    None
+                ),
+                (vec![sent], Some(20)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_call_on_the_network_sent_from_that_ended_at_the_hold_says_that_no_answer_came_on_it() {
+        // `meet` and `export`: the hold's words alone, and with what they say of a transaction.
+        for call in [Before::Meet, Before::Export] {
+            for said in ["", " The transaction this command sent was applied."] {
+                let refusal = format!("{AT_THE_HOLD_THERE}{said}");
+                assert_eq!(
+                    refused_before(call, THERE, ITS_LINK, refusal.clone()),
+                    waits_there(
+                        "No answer came on this network, so it waits on closed.localhost:8843.",
+                        &refusal
+                    ),
+                    "{call:?} {said:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_call_on_the_network_it_is_for_that_ended_at_the_hold_says_that_no_answer_came_there() {
+        // `follows`: the first call that is made there.
+        assert_eq!(
+            refused_before(
+                Before::Follows,
+                THERE,
+                ITS_LINK,
+                AT_THE_HOLD_THERE.to_string()
+            ),
+            waits_there(
+                "No answer came on closed.localhost:8843, so it waits there.",
+                AT_THE_HOLD_THERE
+            )
+        );
+    }
+
+    #[test]
+    fn a_call_before_the_delivery_that_was_refused_otherwise_says_what_could_not_be_done_and_why() {
+        let refusal = "chain: no such network is listed";
+        let said = [
+            (
+                Before::Meet,
+                "closed.localhost:8843 could not be found from here: no such network is listed",
+            ),
+            (
+                Before::Follows,
+                "closed.localhost:8843 cannot hear from this network: no such network is listed",
+            ),
+            (
+                Before::Export,
+                "This network could not show that it was sent: no such network is listed",
+            ),
+        ];
+        for (call, text) in said {
+            assert_eq!(
+                refused_before(call, THERE, ITS_LINK, refusal.to_string()),
+                waits_there(text, refusal),
+                "{call:?}"
+            );
+        }
+    }
+
+    /// THE SESSION THERE COULD NOT BE BEGUN ([`open_there`]'s own arm). The
+    /// place names no node, so the open ends where its node would be named
+    /// ([`Side::args`]): before a driver is made, and before anybody is
+    /// asked anything. What is said is that the network could not be
+    /// reached, with the link it arrives by, and the open's own words are
+    /// kept for `--details`.
+    #[tokio::test]
+    async fn a_session_that_could_not_be_begun_there_is_a_network_that_could_not_be_reached() {
+        let setup = Setup {
+            home: home(),
+            dev: HashMap::new(),
+            local: false,
+            own: None,
+        };
+        let mut there = place(THERE, "alicia", false);
+        there.session.api = None;
+        let mut holder = None;
+        let ended = open_there(&setup, &there, THERE, ITS_LINK, &mut holder).await;
+        assert_eq!(
+            ended.err(),
+            Some(waits_there(
+                "closed.localhost:8843 could not be reached, so it waits there.",
+                "no node"
+            ))
+        );
     }
 }

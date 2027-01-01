@@ -17,11 +17,12 @@
 import { bytesToHex, hexToBytes, randomBytes } from "@noble/hashes/utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { type Jar, fakeIndexedDBOver, fakeJar } from "../browser.testkit";
+import { CLOCK_MS, FIRST_EPOCH, type Jar, RAISED_FIRST, fakeIndexedDBOver, fakeJar } from "../browser.testkit";
 import { accountNumber } from "../derive";
 import { leftDockAs } from "../enter/dock";
 import { type PrivateKey, idOfPrivate, publicSpki, signedBy } from "../keystore-codec";
 import { openVault } from "../vault.testkit";
+import { overWire } from "../wire.testkit";
 import { exportedKeyPem, privateKeyPem, rootFrom, vaultSecretOf, vaultWrapKey } from "./account-keys";
 
 const CHAIN = new Uint8Array(32).fill(7);
@@ -86,6 +87,9 @@ beforeEach(() => {
     asked = [];
     offline = false;
     vi.stubGlobal("document", jar.document());
+    // (The device's clock: an epoch that is begun where the account has none is `FIRST_EPOCH` by it, and a sign-out
+    // of the account after that leaves `RAISED_FIRST`.)
+    vi.spyOn(Date, "now").mockReturnValue(CLOCK_MS);
     vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
         if (offline) throw new TypeError("Failed to fetch");
         if (url === "/common/chainid") return new Response(JSON.stringify(bytesToHex(CHAIN)));
@@ -107,8 +111,11 @@ const bring = async (place: Place, account: string, key: PrivateKey): Promise<st
     ((await at(place).ops.passkeyOp({ op: "pk/keep-brought", account, privateKey: keyFile(key) })) as { publicKey: string }).publicKey;
 /** The plugins refused the account: the sign-in page has the vault take the name off again (`pk/drop-brought`). */
 const drop = (place: Place, account: string, publicKey: string) => at(place).ops.passkeyOp({ op: "pk/drop-brought", account, publicKey });
-/** What the plugins' key store is asked, as the frame's worker answers the supervisor's `host` service, with the accounts' epochs as the frame's page reads them at that moment (../frame.ts). */
-const host = (place: Place, request: Record<string, unknown>) => at(place).answer.answer("host", "host", request as never, place.epoch.epochs());
+/**
+ * What the plugins' key store is asked, as the frame's worker answers the supervisor's `host` service, with the accounts' epochs as the frame's page reads them at that moment (../frame.ts).
+ * (The message carries bytes; what is written and compared here is their hex: ../wire.testkit.ts.)
+ */
+const host = (place: Place, request: Record<string, unknown>) => overWire((sent) => at(place).answer.answer("host", "host", sent as never, place.epoch.epochs()))(request);
 const DIGEST = "11".repeat(32);
 /** A signature by the key kept under `key`'s public key, asked as host:crypto asks (`ks/sign`). */
 const sign = (place: Place, key: PrivateKey) => host(place, { op: "ks/sign", digest: DIGEST, publicKey: bytesToHex(publicSpki(key)) });
@@ -156,7 +163,7 @@ describe("A KEY BROUGHT IN FOR AN ACCOUNT (`pk/keep-brought`) is kept under that
         const frame = await open("shared");
         const key = signing();
         expect(await bring(frame, "alice", key)).toBe(idOfPrivate(key));
-        expect(kept(frame)).toEqual([{ key: idOfPrivate(key), own: undefined, broughtFor: [{ account: "alice", epoch: 1 }] }]);
+        expect(kept(frame)).toEqual([{ key: idOfPrivate(key), own: undefined, broughtFor: [{ account: "alice", epoch: FIRST_EPOCH }] }]);
         expect(await signs(frame, key)).toBe(true);
     });
 
@@ -166,7 +173,7 @@ describe("A KEY BROUGHT IN FOR AN ACCOUNT (`pk/keep-brought`) is kept under that
         frame.epoch.raiseEpoch("alice");
         const key = signing();
         await bring(frame, "alice", key);
-        expect(kept(frame)).toEqual([{ key: idOfPrivate(key), own: undefined, broughtFor: [{ account: "alice", epoch: 2 }] }]);
+        expect(kept(frame)).toEqual([{ key: idOfPrivate(key), own: undefined, broughtFor: [{ account: "alice", epoch: RAISED_FIRST }] }]);
         expect(await signs(frame, key)).toBe(true);
     });
 
@@ -175,7 +182,7 @@ describe("A KEY BROUGHT IN FOR AN ACCOUNT (`pk/keep-brought`) is kept under that
         const key = signing();
         await bring(frame, "alice", key);
         expect(await pluginsImport(frame, key)).toEqual({ publicKey: idOfPrivate(key) });
-        expect(kept(frame)).toEqual([{ key: idOfPrivate(key), own: undefined, broughtFor: [{ account: "alice", epoch: 1 }] }]);
+        expect(kept(frame)).toEqual([{ key: idOfPrivate(key), own: undefined, broughtFor: [{ account: "alice", epoch: FIRST_EPOCH }] }]);
         expect(await signs(frame, key)).toBe(true);
     });
 
@@ -185,7 +192,7 @@ describe("A KEY BROUGHT IN FOR AN ACCOUNT (`pk/keep-brought`) is kept under that
         await pluginsImport(frame, key);
         expect(kept(frame)).toEqual([{ key: idOfPrivate(key), own: undefined, broughtFor: undefined }]);
         await bring(frame, "alice", key);
-        expect(kept(frame)).toEqual([{ key: idOfPrivate(key), own: undefined, broughtFor: [{ account: "alice", epoch: 1 }] }]);
+        expect(kept(frame)).toEqual([{ key: idOfPrivate(key), own: undefined, broughtFor: [{ account: "alice", epoch: FIRST_EPOCH }] }]);
         expect(await signs(frame, key)).toBe(true);
     });
 
@@ -195,7 +202,7 @@ describe("A KEY BROUGHT IN FOR AN ACCOUNT (`pk/keep-brought`) is kept under that
         await bring(frame, "alice", key);
         frame.epoch.raiseEpoch("alice");
         await bring(frame, "alice", key);
-        expect(kept(frame)).toEqual([{ key: idOfPrivate(key), own: undefined, broughtFor: [{ account: "alice", epoch: 2 }] }]);
+        expect(kept(frame)).toEqual([{ key: idOfPrivate(key), own: undefined, broughtFor: [{ account: "alice", epoch: RAISED_FIRST }] }]);
         expect(await signs(frame, key)).toBe(true);
     });
 });
@@ -243,7 +250,8 @@ describe("WHAT THE VAULT REFUSES TO KEEP, IN FIXED WORDS THAT HOLD NOTHING OF TH
 describe("THE BROWSER DOES NOT KEEP WHAT THE VAULT HAS TO REMEMBER ABOUT THE ACCOUNT (its cookie is refused): the key is NOT kept, and the vault says so", () => {
     // (The words go to the person as they are: the sign-in page shows a failure of this door's that has no code of
     // the door's own by its message, as it shows the sign-out's in such a browser. A code would have them replaced.)
-    const NOT_KEPT = { code: undefined, message: "This browser did not keep what the vault has to remember about alice, so the key was not kept here." };
+    // (Said as the keep begins, where nothing was written: it ends by saying until when, and not "Try again.")
+    const NOT_KEPT = { code: undefined, message: "This browser did not keep what the vault has to remember about alice, so the key was not kept here. It cannot be kept here until this browser does." };
 
     it("`pk/keep-brought` fails in words that name the account and hold nothing of the key; no record is written", async () => {
         const frame = await open("shared");
@@ -264,7 +272,7 @@ describe("THE BROWSER DOES NOT KEEP WHAT THE VAULT HAS TO REMEMBER ABOUT THE ACC
         const frame = await open("shared");
         const key = signing();
         expect(await bring(frame, "alice", key)).toBe(idOfPrivate(key));
-        expect(jar.value("__Host-VE-alice")).toBe("1");
+        expect(jar.value("__Host-VE-alice")).toBe(String(FIRST_EPOCH));
     });
 });
 
@@ -277,7 +285,7 @@ describe("SIGNED OUT: the vault keeps no key that was brought in for the account
         expect(await signs(frame, alice)).toBe(true);
         await dockSignOut(frame, "alice");
         await expect(sign(frame, alice)).rejects.toMatchObject({ code: "no-key" });
-        expect(kept(frame)).toEqual([{ key: idOfPrivate(bob), own: undefined, broughtFor: [{ account: "bob", epoch: 1 }] }]);
+        expect(kept(frame)).toEqual([{ key: idOfPrivate(bob), own: undefined, broughtFor: [{ account: "bob", epoch: FIRST_EPOCH }] }]);
     });
 
     it('"Sign out" ON THE SIGN-IN PAGE (`pk/forget-account`): the same', async () => {
@@ -288,7 +296,7 @@ describe("SIGNED OUT: the vault keeps no key that was brought in for the account
         expect(await signs(frame, alice)).toBe(true);
         await pageSignOut(frame, "alice");
         await expect(sign(frame, alice)).rejects.toMatchObject({ code: "no-key" });
-        expect(kept(frame)).toEqual([{ key: idOfPrivate(bob), own: undefined, broughtFor: [{ account: "bob", epoch: 1 }] }]);
+        expect(kept(frame)).toEqual([{ key: idOfPrivate(bob), own: undefined, broughtFor: [{ account: "bob", epoch: FIRST_EPOCH }] }]);
     });
 
     it("AFTER THE PLUGINS TOOK THE KEY TOO (`ks/import`), as a whole sign-in with a key file leaves it: the sign-out still takes it", async () => {
@@ -335,8 +343,8 @@ describe("ONE KEY FOR TWO ACCOUNTS: the vault signs by public key and cannot tel
                 key: idOfPrivate(key),
                 own: undefined,
                 broughtFor: [
-                    { account: "alice", epoch: 1 },
-                    { account: "bob", epoch: 1 },
+                    { account: "alice", epoch: FIRST_EPOCH },
+                    { account: "bob", epoch: FIRST_EPOCH },
                 ],
             },
         ]);
@@ -372,7 +380,7 @@ describe("THE KEY BROUGHT IN IS ONE THE VAULT KEEPS AS AN ACCOUNT'S OWN (derived
         const key = signing();
         await ownKey(own, "alice", 0x2a, key);
         await bring(own, "bob", key);
-        expect(kept(own)).toEqual([{ key: idOfPrivate(key), own: "alice", broughtFor: [{ account: "bob", epoch: 1 }] }]);
+        expect(kept(own)).toEqual([{ key: idOfPrivate(key), own: "alice", broughtFor: [{ account: "bob", epoch: FIRST_EPOCH }] }]);
         await pageSignOut(own, "bob");
         expect(kept(own)).toEqual([]);
     });
@@ -383,7 +391,7 @@ describe("THE KEY BROUGHT IN IS ONE THE VAULT KEEPS AS AN ACCOUNT'S OWN (derived
         await ownKey(own, "alice", 0x2a, key);
         await bring(own, "bob", key);
         await at(own).keystore.keepAccountKey("alice", { curve: key.curve, secret: key.secret.slice() }, own.epoch.presentEpoch("alice"));
-        expect(kept(own)).toEqual([{ key: idOfPrivate(key), own: "alice", broughtFor: [{ account: "bob", epoch: 1 }] }]);
+        expect(kept(own)).toEqual([{ key: idOfPrivate(key), own: "alice", broughtFor: [{ account: "bob", epoch: FIRST_EPOCH }] }]);
         await pageSignOut(own, "bob");
         expect(kept(own)).toEqual([]);
     });
@@ -402,7 +410,8 @@ describe("KEPT APART: the frame that is told of the sign-out cannot reach this f
         // (This frame is told nothing: the record is still in its storage when it is next asked to sign.)
         await signedOutElsewhere("alice");
         await expect(sign(frame, alice)).rejects.toMatchObject({ code: "no-key" });
-        jar.rewrite("__Host-VE-alice", "1");
+        // (The number her epoch was begun at, which the copy was kept at.)
+        jar.rewrite("__Host-VE-alice", String(FIRST_EPOCH));
         await expect(sign(frame, alice)).rejects.toMatchObject({ code: "no-key" });
         expect(await signs(frame, carol)).toBe(true);
     });
@@ -461,7 +470,7 @@ describe("THE PLUGINS REFUSED THE ACCOUNT (`pk/drop-brought`): the name comes of
         const id = await bring(frame, "alice", key);
         await bring(frame, "bob", key);
         await drop(frame, "bob", id);
-        expect(kept(frame)).toEqual([{ key: id, own: undefined, broughtFor: [{ account: "alice", epoch: 1 }] }]);
+        expect(kept(frame)).toEqual([{ key: id, own: undefined, broughtFor: [{ account: "alice", epoch: FIRST_EPOCH }] }]);
         expect(await signs(frame, key)).toBe(true);
     });
 
@@ -481,7 +490,7 @@ describe("THE PLUGINS REFUSED THE ACCOUNT (`pk/drop-brought`): the name comes of
         const id = await bring(frame, "alice", key);
         expect(await drop(frame, "carol", id)).toEqual({});
         expect(await drop(frame, "alice", idOfPrivate(other))).toEqual({});
-        expect(kept(frame)).toEqual([{ key: id, own: undefined, broughtFor: [{ account: "alice", epoch: 1 }] }]);
+        expect(kept(frame)).toEqual([{ key: id, own: undefined, broughtFor: [{ account: "alice", epoch: FIRST_EPOCH }] }]);
         // (Nor is a key the plugins handed in under no name taken by it.)
         await pluginsImport(frame, other);
         await drop(frame, "alice", idOfPrivate(other));
@@ -498,7 +507,7 @@ describe("A KEY BROUGHT IN WHOSE PLUGINS' CHECK NEVER CAME (the page was closed 
         const key = signing();
         await bring(own, "alice", key);
         expect(await at(own).keystore.forgetStaleKeys(own.epoch.epochs())).toEqual([]);
-        expect(kept(own)).toEqual([{ key: idOfPrivate(key), own: undefined, broughtFor: [{ account: "alice", epoch: 1 }] }]);
+        expect(kept(own)).toEqual([{ key: idOfPrivate(key), own: undefined, broughtFor: [{ account: "alice", epoch: FIRST_EPOCH }] }]);
         expect(await signs(own, key)).toBe(true);
     });
 

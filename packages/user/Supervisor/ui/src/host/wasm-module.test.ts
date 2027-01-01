@@ -2,12 +2,17 @@
 // it was built for, and one this host does not run is refused in words
 // before anything of it runs. And what "the contract grows by adding" rests
 // on: a packed record with a member this reader does not know still reads.
-import { describe, expect, it } from "vitest";
+// And the mosts of what a module sends, at this host's `send`.
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it, vi } from "vitest";
 
 import * as psio from "../../../../../../external/psio/js/src/index";
 import { socketCodec } from "./codec";
-import { BUILT_FOR_NEWER, BUILT_FOR_OLDER, CONTRACT, ModuleRefused, compilePlugin, startPlugin } from "./wasm-module";
+import { BUILT_FOR_NEWER, BUILT_FOR_OLDER, CONTRACT, MAX_DELIVERY, MAX_ENVELOPE, ModuleRefused, compilePlugin, sendRefusal, startPlugin } from "./wasm-module";
 
+/** The contracts this host runs: the library's `CONTRACT` and its `CONTRACT_STREAMS`. */
+const RUN = [5, 6];
 /** A smallest client plugin: memory, alloc, deliver, schema, and `contract() -> said` if `said` is given. */
 const moduleSaying = (said: number | undefined): Uint8Array => {
     const text = (s: string) => [s.length, ...new TextEncoder().encode(s)];
@@ -37,40 +42,162 @@ const moduleSaying = (said: number | undefined): Uint8Array => {
             ...[2, 0, 0x0b],
             ...[4, 0, 0x41, 0, 0x0b],
             // unreachable, for the refused; a module that is run gets a no-op instead (below)
-            ...(said !== undefined && (said > CONTRACT || said < 1) ? [3, 0, 0x00, 0x0b] : [2, 0, 0x0b]),
+            ...(said !== undefined && RUN.includes(said) ? [2, 0, 0x0b] : [3, 0, 0x00, 0x0b]),
         ]),
     ]);
 };
 const start = async (said: number | undefined) => startPlugin("app", await compilePlugin("app", moduleSaying(said) as BufferSource), () => undefined);
+/** What the start of a module saying `said` is refused with; undefined: it was started. */
+const refusal = (said: number | undefined) =>
+    start(said).then(
+        () => undefined,
+        (e) => e,
+    );
 
 describe("the contract's version", () => {
-    it("this host runs the contracts up to the one a module answers more than once from", () => expect(CONTRACT).toBe(2));
-    it("a module that says nothing is of version 1 and is run", async () => {
-        const running = await start(undefined);
-        expect(running.name).toBe("app");
-        expect(running.contract).toBe(1);
+    it("the newest contract this host runs is the one a module answers more than once from", () => expect(CONTRACT).toBe(6));
+    it("a module that says nothing is of version 1, older than any this host runs: refused in words, before it runs", async () => {
+        const refused = await refusal(undefined);
+        expect(refused).toBeInstanceOf(ModuleRefused);
+        expect(refused.message).toBe(`app: ${BUILT_FOR_OLDER}`);
     });
-    it("a module of this host's version is run, and what it said is kept for the broker", async () => {
+    it("a module of a contract this host runs is run, and what it said is kept for the broker", async () => {
         const running = await start(CONTRACT);
         expect(running.name).toBe("app");
-        expect(running.contract).toBe(2);
-        expect((await start(1)).contract).toBe(1);
+        expect(running.contract).toBe(6);
+        expect((await start(5)).contract).toBe(5);
     });
     it("a module built for a newer contract is refused in words, before it runs", async () => {
-        const refused = await start(CONTRACT + 1).then(
-            () => undefined,
-            (e) => e,
-        );
+        const refused = await refusal(CONTRACT + 1);
         expect(refused).toBeInstanceOf(ModuleRefused);
         expect(refused.message).toBe(`app: ${BUILT_FOR_NEWER}`);
     });
-    it("a module built for a contract older than any this host runs is refused in words", async () => {
-        const refused = await start(0).then(
-            () => undefined,
-            (e) => e,
-        );
-        expect(refused).toBeInstanceOf(ModuleRefused);
-        expect(refused.message).toBe(`app: ${BUILT_FOR_OLDER}`);
+    it("a module built for a contract older than any this host runs is refused in words, before it runs: 4, 3, 2, 1 and 0", async () => {
+        for (const said of [4, 3, 2, 1, 0]) {
+            const refused = await refusal(said);
+            expect(refused, `contract ${said}`).toBeInstanceOf(ModuleRefused);
+            expect(refused.message, `contract ${said}`).toBe(`app: ${BUILT_FOR_OLDER}`);
+        }
+    });
+});
+
+/** The broker's cases of the mosts of what a module sends: rust/psibase_broker/src/send_bounds.rs writes the file and holds it whole. A number is text there. */
+const MOSTS = JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../../../../rust/psibase_broker/tests/data/send-mosts.json"), "utf8")) as {
+    maxEnvelope: string;
+    maxDelivery: string;
+    cases: { name: string; length: string; left: string; refused: string | null }[];
+};
+/** The bytes of one page of a module's memory. */
+const PAGE = 65536;
+/** Memory that holds one envelope of a byte over the most. */
+const PAGES = MAX_ENVELOPE / PAGE + 1;
+/**
+ * A module of `PAGES` pages of memory whose `deliver` hands the host each of `sends` (where in its memory, how many
+ * bytes) by the import `send`, in that order, whatever it is delivered.
+ */
+const sender = (sends: [number, number][]): Uint8Array => {
+    const unsigned = (n: number): number[] => (n < 0x80 ? [n] : [(n & 0x7f) | 0x80, ...unsigned(n >>> 7)]);
+    // `i32.const n`: the number is a signed LEB128.
+    const constant = (n: number): number[] => {
+        const out = [0x41];
+        for (let rest = n | 0; ; ) {
+            const byte = rest & 0x7f;
+            rest >>= 7;
+            if ((rest === 0 && !(byte & 0x40)) || (rest === -1 && byte & 0x40)) return [...out, byte];
+            out.push(byte | 0x80);
+        }
+    };
+    const text = (s: string) => [s.length, ...new TextEncoder().encode(s)];
+    const section = (id: number, body: number[]) => [id, ...unsigned(body.length), ...body];
+    const exported = (name: string, kind: number, index: number) => [...text(name), kind, index];
+    const exports = [exported("memory", 2, 0), exported("contract", 0, 1), exported("alloc", 0, 2), exported("deliver", 0, 3), exported("schema", 0, 4)];
+    const deliver = [0, ...sends.flatMap(([ptr, len]) => [...constant(ptr), ...constant(len), 0x10, 0]), 0x0b];
+    return Uint8Array.from([
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+        // types: () -> i32, (i32) -> i32, (i32, i32) -> ()
+        ...section(1, [3, 0x60, 0, 1, 0x7f, 0x60, 1, 0x7f, 1, 0x7f, 0x60, 2, 0x7f, 0x7f, 0]),
+        // the import `psi.send` is function 0
+        ...section(2, [1, ...text("psi"), ...text("send"), 0, 2]),
+        // functions 1 to 4: contract, alloc, deliver, schema
+        ...section(3, [4, 0, 1, 2, 1]),
+        ...section(5, [1, 0, ...unsigned(PAGES)]),
+        ...section(7, [exports.length, ...exports.flat()]),
+        ...section(10, [4, ...[4, 0, 0x41, CONTRACT, 0x0b], ...[4, 0, 0x41, 0, 0x0b], ...unsigned(deliver.length), ...deliver, ...[4, 0, 0x41, 0, 0x0b]]),
+    ]);
+};
+/**
+ * What `sends` leave at each of `deliveries` deliveries to one start of such a module: the lengths of the envelopes
+ * the host took, whether the delivery failed, and how many copies of bytes the host made meanwhile; and the log.
+ */
+const leftBy = async (sends: [number, number][], deliveries = 1) => {
+    const log: string[] = [];
+    const module = await startPlugin("app", await compilePlugin("app", sender(sends) as BufferSource), (line) => log.push(line));
+    const each: { sent: number[]; trapped: boolean; copies: number }[] = [];
+    for (let i = 0; i < deliveries; ++i) {
+        const copied = vi.spyOn(Uint8Array.prototype, "slice");
+        const { sent, trapped } = module.deliver(Uint8Array.of(1));
+        const copies = copied.mock.calls.length;
+        copied.mockRestore();
+        each.push({ sent: sent.map((envelope) => envelope.length), trapped, copies });
+    }
+    return { each, log };
+};
+
+describe("the mosts of what a module sends", () => {
+    it("the two figures are the broker's, and each of its cases is taken or refused here in the broker's words", () => {
+        expect(String(MAX_ENVELOPE)).toBe(MOSTS.maxEnvelope);
+        expect(String(MAX_DELIVERY)).toBe(MOSTS.maxDelivery);
+        expect([MOSTS.cases.filter((c) => c.refused === null).length, MOSTS.cases.filter((c) => c.refused !== null).length]).toEqual([5, 4]);
+        for (const c of MOSTS.cases) expect(sendRefusal(Number(c.length), Number(c.left)) ?? null, c.name).toBe(c.refused);
+    });
+    it("`send` takes an envelope of exactly the most", async () => {
+        expect(await leftBy([[0, MAX_ENVELOPE]])).toEqual({ each: [{ sent: [MAX_ENVELOPE], trapped: false, copies: 1 }], log: [] });
+    });
+    it("`send` refuses an envelope of one byte more before it copies it: the delivery fails in the most's words, and what it left before is as it was", async () => {
+        expect(
+            await leftBy([
+                [0, 7],
+                [0, MAX_ENVELOPE + 1],
+            ]),
+        ).toEqual({ each: [{ sent: [7], trapped: true, copies: 1 }], log: ["trapped: an envelope is at most 34603008 bytes"] });
+    });
+    it("a length is a count of bytes: the import's number read as unsigned, so the largest is refused and not copied", async () => {
+        expect(await leftBy([[0, -1]])).toEqual({ each: [{ sent: [], trapped: true, copies: 0 }], log: ["trapped: an envelope is at most 34603008 bytes"] });
+    });
+    it("the envelopes of one delivery are taken up to the most together: two envelopes of the most are, and one byte after them is refused before its copy", async () => {
+        const two: [number, number][] = [
+            [0, MAX_ENVELOPE],
+            [0, MAX_ENVELOPE],
+        ];
+        expect(await leftBy(two)).toEqual({ each: [{ sent: [MAX_ENVELOPE, MAX_ENVELOPE], trapped: false, copies: 2 }], log: [] });
+        expect(await leftBy([...two, [0, 1]])).toEqual({
+            each: [{ sent: [MAX_ENVELOPE, MAX_ENVELOPE], trapped: true, copies: 2 }],
+            log: [`trapped: the envelopes of one delivery are together at most ${MAX_DELIVERY} bytes`],
+        });
+    });
+    it("of two envelopes of the most after one byte in one delivery the second is refused before its copy", async () => {
+        expect(
+            await leftBy([
+                [0, 1],
+                [0, MAX_ENVELOPE],
+                [0, MAX_ENVELOPE],
+            ]),
+        ).toEqual({
+            each: [{ sent: [1, MAX_ENVELOPE], trapped: true, copies: 2 }],
+            log: [`trapped: the envelopes of one delivery are together at most ${MAX_DELIVERY} bytes`],
+        });
+    });
+    it("the most together is of one delivery: the next one starts from nothing", async () => {
+        const whole = { sent: [MAX_ENVELOPE, MAX_ENVELOPE], trapped: false, copies: 2 };
+        expect(
+            await leftBy(
+                [
+                    [0, MAX_ENVELOPE],
+                    [0, MAX_ENVELOPE],
+                ],
+                2,
+            ),
+        ).toEqual({ each: [whole, whole], log: [] });
     });
 });
 

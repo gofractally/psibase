@@ -216,7 +216,7 @@ impl ApiHandler for Nft {
         let action = Service::pack().debit(id, memo(memo_text)?);
         host::join_callers_transaction()
             .await?
-            .add(action.method.to_string(), action.rawData.to_vec())
+            .add(action.method, action.rawData.to_vec())
             .await
     }
 
@@ -242,7 +242,7 @@ impl ApiHandler for Nft {
         let action = Service::pack().credit(id, to_account, memo(memo_text)?);
         host::join_callers_transaction()
             .await?
-            .add(action.method.to_string(), action.rawData.to_vec())
+            .add(action.method, action.rawData.to_vec())
             .await
     }
 }

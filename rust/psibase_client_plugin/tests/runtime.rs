@@ -147,8 +147,78 @@ fn one(sent: Vec<Envelope>) -> Envelope {
 }
 
 #[test]
-fn a_module_exported_without_a_contract_is_of_contract_1() {
-    assert_eq!(__CONTRACT, 1);
+fn a_module_exported_without_a_contract_is_of_contract_5() {
+    assert_eq!(__CONTRACT, 5);
+}
+
+/// THE FAULT THIS CATCHES: a build's override of the number a module
+/// says (`PSIBASE_CLIENT_CONTRACT`) taken when it is no number (the module
+/// then said its own, in silence), or when it is a number some client may
+/// run: this library's two contracts, and every number below them. A
+/// module built to say an older contract's number would be taken by a
+/// client that still runs that contract, with this library's dispatcher
+/// in it.
+///
+/// The function is the one `export!` calls in a `const`: where it panics
+/// here, a module with that override DOES NOT BUILD.
+#[test]
+fn a_builds_override_of_the_contract_is_a_number_above_every_contract_of_this_library() {
+    let said = |own: u32, text: Option<&'static str>| {
+        std::panic::catch_unwind(move || pcp::__said_contract(own, text))
+            .map_err(|why| *why.downcast::<&'static str>().expect("fixed words"))
+    };
+    let both = [pcp::CONTRACT, pcp::CONTRACT_STREAMS];
+    // No override: the module's own number, whichever it is.
+    assert_eq!(said(pcp::CONTRACT, None), Ok(5));
+    assert_eq!(said(pcp::CONTRACT_STREAMS, None), Ok(6));
+    // The newest contract of this library is the one that carries
+    // streams, and the rule is stated by it: that number is refused, and
+    // the one above it is the first that is taken.
+    let newest = pcp::CONTRACT_STREAMS;
+    assert!(pcp::CONTRACT < newest);
+    let written = |number: u32| -> &'static str { Box::leak(number.to_string().into_boxed_str()) };
+    // A number no client knows yet, over either contract: taken.
+    for (text, number) in [
+        (written(newest + 1), newest + 1),
+        ("7", 7),
+        ("99", 99),
+        ("4294967295", u32::MAX),
+    ] {
+        for own in both {
+            assert_eq!(said(own, Some(text)), Ok(number), "{text}");
+        }
+    }
+    // EVERY NUMBER UP TO AND INCLUDING THE NEWEST IS REFUSED, in the one
+    // set of fixed words, over either contract: an older contract's (4,
+    // 3), nothing (0), this library's two (5, 6), however written.
+    for text in [written(newest), "6", "5", "4", "3", "0", "05", "0006", "00"] {
+        for own in both {
+            let why = said(own, Some(text)).expect_err(text);
+            assert!(
+                why.starts_with("PSIBASE_CLIENT_CONTRACT is for a number no client knows yet")
+                    && why.contains("one above every contract of this library"),
+                "{text:?}: {why}"
+            );
+        }
+    }
+    // Text that is no number.
+    for text in ["", "abc", "9x", " 99", "99 ", "+99", "-1", "0x63", "9.0"] {
+        for own in [pcp::CONTRACT, pcp::CONTRACT_STREAMS] {
+            let why = said(own, Some(text)).expect_err(text);
+            assert!(
+                why.contains("decimal digits") && why.starts_with("PSIBASE_CLIENT_CONTRACT"),
+                "{text:?}: {why}"
+            );
+        }
+    }
+    let why = said(pcp::CONTRACT, Some("4294967296")).expect_err("one over 32 bits");
+    assert!(why.contains("too large"), "{why}");
+    // What this module says is its own number, unless THIS build was
+    // given an override (which then passed the rule above to compile).
+    assert_eq!(
+        __CONTRACT_SAID,
+        pcp::__said_contract(__CONTRACT, option_env!("PSIBASE_CLIENT_CONTRACT"))
+    );
 }
 
 #[test]
@@ -625,6 +695,21 @@ fn a_keys_use_that_a_host_refuses_is_a_failure_of_a_kind_and_a_host_without_a_va
     ] {
         assert!(pcp::kind::ALL.contains(&kind));
     }
+}
+
+/// A command ended at a hold has a kind of its own, so whoever ran it tells
+/// it from another failure without reading the sentence. Red where the kind
+/// is not in `kind::ALL`: the message is then read as a plugin's own words.
+#[test]
+fn a_command_ended_at_a_hold_is_a_failure_of_its_own_kind() {
+    let said = "updates of chat are on hold since a subscription came to nothing";
+    let error = pcp::Error::of(pcp::kind::NOT_LIVE, said);
+    assert_eq!((error.kind(), error.text()), ("not-live", said));
+    let read = pcp::Error::new(format!("not-live: {said}"));
+    assert_eq!((read.kind(), read.text()), (pcp::kind::NOT_LIVE, said));
+    // Words that only look like the kind are a plugin's own.
+    let other = pcp::Error::new(format!("not live: {said}"));
+    assert_eq!(other.kind(), pcp::kind::PLUGIN);
 }
 
 #[test]

@@ -66,17 +66,25 @@ See [when the policy can narrow](work.md#signing-and-frame-policy).
 ## Sessions and query tokens
 
 - _The token is read from the legacy key store's own records, directly_
-  (`host/token-reader.ts`), by the host-only frame, when the host asks for it: `host:db`'s
-  sealed records of who the app is entered as and of that user's query token, opened with
-  WebCrypto under the device's client key. It is a second READER and no more: it writes
-  nothing (no item, no database, no re-sealing), takes the writer's Web Lock in shared
-  mode, keeps nothing between calls, derives its keys non-extractable, and answers either
-  exactly what `Supervisor.hostIdentity` would or nothing, in which case the frame loads
-  the legacy path and asks it (a missing record, another version or layout of the store, a
-  record that does not open, another user than the device's record says, a token that is
-  not that user's, WebKit, where the client key is in a cookie). The format is stated
-  once, as named constants beside the names of the Rust items they mirror, and those
-  items point back. The session records still live outside the vault.
+  (`host/token-reader.ts`), by both frames, when the host asks for it (one rule for the
+  two, `host/identity-frame.ts`): `host:db`'s sealed records of who the app is entered as
+  and of that user's query token, opened with WebCrypto under the device's client key.
+  They are read by the page's own app, the app of the origin of the window that asked,
+  and for the account the host was started for. The reader is a second READER and no
+  more: it writes nothing (no item, no database, no re-sealing), takes the writer's Web
+  Lock in shared mode, keeps nothing between calls, derives its keys non-extractable, and
+  answers that account's token for that app or nothing (a missing record, another version
+  or layout of the store, a record that does not open, another user than the device's
+  record says, a token that is not that user's, WebKit, where the client key is in a
+  cookie). Where it answers nothing the frame asks the legacy key store, which the
+  host-only frame loads for it. The legacy key store answers for the app its plugins take
+  the caller to be: under the supervisor's own page with a prompt that is the app the
+  prompt is for, so there the two can differ, and the page is served as the account its
+  own app is entered as. The legacy frame takes a sign-in up before the records are read;
+  the host asks the host-only frame's take-up itself. A token is handed on only if it is
+  of the account the host was started for. The format is stated once, as named constants
+  beside the names of the Rust items they mirror, and those items point back. The session
+  records still live outside the vault.
 
 - _The token is the user's on every app's host._ The node accepts a login token whose
   audience is the network's ROOT host (`RTransact.cpp`, `decoded.aud == rootHost`), not an
@@ -105,27 +113,66 @@ See [when the policy can narrow](work.md#signing-and-frame-policy).
 
 ## Signing and the legacy bridge
 
-**Today, the vault signs a digest, not a transaction it has inspected.** The browser
+**The vault signs a hash. It never receives a transaction.** It is the secure
+enclave of this design: it holds keys and signs 32 bytes for a caller that is
+allowed to ask, and knows nothing of any application or of what a transaction
+holds. What is signed is checked by the host, before it asks. The browser
 host can start without the legacy [Supervisor](../supervisor.md)
 or [plugin runtime](../plugins.md). Even if the app uses only client plugins, the
 host-only frame loads the legacy Supervisor on the first transaction if it hasn't
 already done so (`src/legacy-start.ts`).
 
-1. The broker coordinates the actions and enforces permissions. It does not sign.
-2. `Supervisor.hostSubmit` uses the legacy `transact` plugin to pack the transaction
-   and compute its digest.
-3. The Supervisor sends the digest to the vault on `vault.<network>` (`ks/sign`).
-   The vault signs it and returns the signature, never the private key.
-4. The frame checks the packed actions against the approved list before the
-   `transact` plugin submits the signed transaction to the node.
+**The host makes the transaction itself** (`host/host-makes.ts`) for an account that
+signs with one key its record holds (`auth-sig`) or with none (`auth-any`). How the
+account signs is read from the chain, with nothing a plugin said (`host/how-signed.ts`).
 
-**Planned, not built:** [Replace the signing bridge](work.md#engineering-tasks)
-so the broker sends the full transaction to the vault (`ks/sign-tx`). The vault
-would check the transaction, hash it and sign the digest. The host would submit
-the signed transaction to the node without the legacy `transact` **plugin**.
-The on-chain `transact` **service** stays in place. Removing this bridge would
-not by itself remove the Supervisor's other uses, such as running legacy plugins
-and handling [session fallbacks](#sessions-and-query-tokens).
+1. The broker coordinates the actions and enforces permissions. It does not sign. It
+   hands the host the transaction as one packed record (`SubmitCall`,
+   `rust/psibase_broker/src/broker.rs`), and as nothing else: the actions, the evidence,
+   and every word of the broker's that a host decides by. Each account and each method in
+   it is a number. The host reads the record strictly, once (`host/transaction.ts`,
+   `callOf`); bytes that are not exactly that record are refused, in the host's words.
+2. `Supervisor.hostSubmit` applies the [signing checks](signing.md), which answer the
+   exact list of actions that may be signed. The checks compare the record's numbers
+   (`host/consent.ts`): a name is made of a number only for a sentence, and to ask a
+   store that is kept by name.
+3. The host reads the chain's head, once, and has the `psibase` library's maker make
+   the transaction of that list for it: the header with the account's next sequence,
+   the budget its claims state, the id, and the 32 bytes a key signs. The maker is
+   `transaction-maker.wasm` (`packages/user/Supervisor/transaction-maker`), the same
+   library code `psicl` links, served by Supervisor's own site. Where the library makes
+   no transaction (the chain's limit for proofs does not cover the claims), nothing is
+   signed.
+4. Before the vault is asked, the host reads those bytes back with its own reader:
+   their actions are the checked list, and the 32 bytes are the hash of this
+   transaction for the head's block. Anything else is handed to no key.
+5. The Supervisor sends the 32 bytes to the vault on `vault.<network>` (`ks/sign`).
+   The vault signs them and returns the signature, never the private key.
+6. The maker packs the record that is pushed. The host holds it to what was checked,
+   claim for claim and proof for proof, and pushes it, under the token the legacy
+   plugin's push went out under (the user's for the app, or the guest's); the maker
+   reads the node's answer (the library's reader of a refusal). What became of the
+   transaction goes back to the broker as one packed record (`Applied`, by the module's
+   `host_applied`), each member there or not: the transaction's id, the number of the
+   block it was applied in, and what the submitting plugin's own actions answered.
+
+No function of the legacy `transact` plugin is called for such a transaction, and no
+plugin stands between the check and the signature. What the frame still asks the
+legacy runtime for it: who the app is entered as, and the query token
+([session fallbacks](#sessions-and-query-tokens)). The account's last sequence by
+this path is kept in the supervisor's origin (`host/sequence-kept.ts`), as the
+`transact` plugin keeps its own: what was signed is what is kept, and what the chain
+says after a refusal only raises it. The two memories are apart: where both sign for
+one account within a second the node refuses the second for its sequence, and it is
+signed again, once, above the chain's.
+
+**Still through the legacy bridge:** an account that signs any other way, whose claim
+its auth service's plugin answers, and every call of a page that has only a legacy
+plugin. For those `hostSubmit` has the legacy `transact` plugin pack the transaction
+and compute its digest, the vault signs the digest, and the frame checks the packed
+actions against the approved list before the plugin's push leaves.
+[Removing that](work.md#engineering-tasks) is later work.
+The on-chain `transact` **service** stays in place.
 
 `packages/user/Vault/ui/src/keystore.ts` keeps active and imported keys in IndexedDB
 under non-exportable wrapping keys. `sign()` in `Supervisor/ui/src/supervisor.ts`
@@ -133,7 +180,9 @@ requests a signature from the vault frame; it receives no private key.
 `host/session-reader.ts` and `host/token-reader.ts` read sessions, not signing keys.
 
 - _What stands between a page and the key_ (`host/frame.ts`, then `Supervisor.hostSubmit`):
-  the page's app is read from the origin of the window that posted, never from a message;
+  the page's app is read from the origin of the window that posted, never from a message,
+  and is numbered where it is read (`host/origin.ts`, `appOf`: the name with its account's
+  number, which is what the record's numbers are compared with);
   the broker writes each action's service as the plugin's own that added it, and marks a
   transaction that crosses apps as needing confirmation; the frame applies the
   [signing checks](signing.md) and refuses transactions needing confirmation
@@ -144,8 +193,9 @@ requests a signature from the vault frame; it receives no private key.
   only for a page that has a call of its own open, it goes to the frame that owns that
   page and to no other frame, and if that frame is gone it is refused, not sent elsewhere.
   The broker says which of the calls the host started a transaction answers
-  (`HostCall.root`), and the host knows which page made that call, so two tabs of one app
-  in the middle of a command each get their own. A transaction with no page's call at its
+  (`root` in the transaction's record, compared whole), and the host knows which page made
+  that call, so two tabs of one app in the middle of a command each get their own. A
+  transaction with no page's call at its
   root (one a plugin starts of its own accord, from an event or a timer) is refused,
   with one exception the user switches on for one app at a time, off by default: the
   app's own plugin's `submit_under` of the app's own service's actions, while a page of

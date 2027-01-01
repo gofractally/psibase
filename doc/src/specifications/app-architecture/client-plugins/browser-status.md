@@ -29,20 +29,30 @@ and `packages/user/Chat/ui/src/identity.ts`.
   the network's chain id is another one than the last time; what the apps saved stays (it
   is filed by chain id and is read on no other chain). `eraseHostKept()` removes what the
   apps saved, of every account and chain, only at the person's own word ("Erase what this
-  browser kept"). Logging one app out removes nothing (the next point says when it must).
+  browser kept"). Logging one app out removes nothing (the point on it, below, says what
+  that leaves).
 - `clientPlugin()` in common-lib: calls, events, state, sessions, `onPresent`.
 - **Logging one app out does not clear what its plugin keeps on this device** (the user's
   kept choices survive signing back in). Some of what is kept are grants another app relies
-  on: tokens' standing permissions, profiles' Permission table. That is safe only because
-  a grant is honoured only while the user is signed in to the app that keeps it. For a
-  TRANSACTION under a kept grant that is enforced where it is signed (the check, STANDING:
+  on: tokens' standing permissions and its read grant, profiles' Permission table. A grant
+  is a row of the plugin that keeps it, filed by chain id and account, and a host opens the
+  rows of the one account its plugins are told: it is never another account's rows. For a
+  TRANSACTION under a kept grant, the grant is honoured only while the user is signed in to
+  the app that keeps it, and that is enforced where it is signed (the check, STANDING:
   the granting app must be entered as the same user; the grant itself is the owning
-  plugin's row and its word (`under`); the host keeps no record of it), with tests. For a READ under a kept grant (profiles' Permission) it is not
-  yet enforced by the host: a plugin no page opened is not loaded in the browser host, so
-  nothing can exercise one; it MUST be enforced (a check of the granting app's session
-  before any cross-app delivery, with a test) in the same change that builds loading such a
-  plugin. If that check is ever not possible, the one-app logout must remove that app's
-  rows, of every user and network, instead.
+  plugin's row and its word (`under`); the host keeps no record of it), with tests. For a
+  READ under a kept grant (tokens' read grant, profiles' Permission) it is not so: the host
+  starts the plugin of an app that another plugin addresses (the point on loading, below)
+  and reads no session for it. Such a read is answered while the ASKING app's page is
+  entered as the account, whether or not the granting app still is, from what the granting
+  app's plugin keeps on this device and from the node, which the host asks with one token
+  for every app: the token a frame of the account stated, which is the account's from the
+  legacy key store while that frame's page's app is entered as it. An app's own "Log out"
+  therefore stops what is SIGNED under its grants and not what is READ under them; the
+  person's sign-out at the dock ends the account's session at every app and so ends both,
+  and so does taking the grant back in the granting app. Not built
+  (gofractally/psibase#3707 lists the ways): a check of the granting app's session before
+  such a read; a one-app logout that removes that app's rows.
 
 ## Reads and receipts
 
@@ -107,41 +117,170 @@ and `packages/user/Chat/ui/src/identity.ts`.
   with the checked list. What
   remains, by name: a transaction under a STANDING
   permission is refused on WebKit (the session of the app that keeps the permission cannot
-  be established there); a plugin that no page has opened is not loaded, so a payment under
-  a standing permission needs a page of the app that keeps the permission open in the same
-  browser; and CONFIRMED (the user is asked by the host) is not built: such a transaction
-  is refused, not sent unasked.
+  be established there); and CONFIRMED (the user is asked by the host) is not built: such a
+  transaction is refused, not sent unasked. A plugin that no page has opened is started
+  when another plugin addresses it (the point on loading, below); `e2e/client-host.mjs`
+  walks a payment under a standing permission with a page of the app that keeps the
+  permission open in the same browser.
   The plugins' side: a standing permission is a row of the plugin's own table and nothing
   else (tokens' `Standing` and `StandingTo`, Profiles' `Permission`, accounts' `Trusted`):
   written on a request the plugin's own view started, removed when it is taken back or
   given up, and read by the plugin each time it decides. No host is told of one (the host keeps no
   record of them, and has no `host::vouch` / `host::unvouch`).
-- **What step two owes for a standing permission to work without a tab of the app that
-  keeps it: loading a plugin no page has opened.** Today the shop's payment starts only
-  while a page of the wallet is open in the same browser (`e2e/client-host.mjs` keeps one
-  open and says so); otherwise the shop is answered "no client plugin tokens". The design:
-  when a request is
-  addressed to an app whose plugin is not loaded, the broker PARKS that request (a bounded
-  number, for a bounded time) and tells the host by the notification host call `load`
-  { app }; the host asks `sites` for the version of that app's `/client/client-plugin.wasm`,
-  fetches it by version with the user's token, starts it under the SAME user's host, and
-  answers `loaded(app, added)`; the broker then delivers the parked request, or fails it
-  "no client plugin <app>". The condition that comes in the same change: before another
-  app's request is delivered to a plugin loaded this way, the host checks that the legacy key
-  store has that app entered as the same user ("a kept grant needs its app's session"),
-  and loads nothing otherwise.
+- **Loading a plugin no page has opened: a plugin is started when another plugin addresses
+  it.** When a request is addressed to an app for which no plugin was ever started in this
+  host (one that stopped is not started again by being addressed), the broker PARKS that
+  request (at most 64 at a time, each for a request's own time, then refused "timed out")
+  and tells the host, once for an app, by the notification host call `load_plugin`, stamped
+  with the app. The host takes that from the broker alone (a plugin's host call of that name
+  loads nothing) and starts the app's plugin as for a page of the app: its
+  `/client/client-plugin.wasm` from the app's own site, fetched with the host's token, in
+  the SAME user's host; a name that is not an account's is not fetched. It answers
+  `plugin_loaded(app, added)`; the broker then routes the parked request by the rules of any
+  request, with its own stamp of who asks (`from`, `origin`), or refuses it: "no client
+  plugin <app>" where the app has none, and a request made for one that ended meanwhile.
+  A plugin started so has no channel: no page is given anything by it. Tests:
+  `host/host-plugin-load.test.ts`. (In `e2e/client-host.mjs` the wallet's plugin is started
+  for a page of the wallet, and the walk says so.) Not built with it: a check, before
+  another app's request is delivered to a plugin loaded this way, that the legacy key store
+  has that app entered as the same user ("a kept grant needs its app's session"; see the
+  point on logging one app out, above).
 - The shared worker (plan A): two tabs of one user are one host and one session; a
   transaction is signed by the frame of a tab that has a page of the app that started it.
-- **Not built in the browser:** the elected tab (plan B); the vault signing the transaction it is shown (`ks/sign-tx`); the question to the user for a transaction that crosses
+- **Not built in the browser:** the elected tab (plan B); the host packing the transaction itself, without the legacy `transact` plugin (the vault keeps signing a hash: it is never shown a transaction); the question to the user for a transaction that crosses
   apps (such a transaction is refused, not sent unasked), and with it its NAMED CONDITION,
   "a kept grant needs its app's session": before any request of one app is delivered to
   another app's plugin, the host checks that the user is signed in to that other app in
-  this browser, with a test (see the point on logging one app out, above) and `host.ask`; bringing another
-  app's page to the front for `present`; loading a plugin that another plugin addresses and no
-  page has opened; a query in a form
+  this browser, with a test (for a transaction under a kept grant the signing check holds it;
+  for a read nothing does: see the point on logging one app out, above) and `host.ask`; bringing another
+  app's page to the front for `present`; a query in a form
   other than GraphQL text for services without [compiled query support](transport.md).
 
 `ConsentStores` has no independent grant store. `host/tables.ts` stores the rows
 for the owning plugin. A `vouch` or `unvouch` name in the Tokens test stub
 (`client-plugin/tests/callers.rs`) does not describe a host service.
 `Broker::presentation_undecided` is exported by `rust/psibase_broker/src/wasm.rs`.
+
+## Plugin tables
+
+`host/tables.ts` keeps the plugins' tables in one IndexedDB store. A row's key is
+`[chain id, user, app, table, key bytes]` and its value is the row's bytes. Keys order as
+unsigned bytes, a key before every longer key that begins with it. The key of no bytes is a
+key, and a row of no bytes is a row. A `table_apply` reads its checks and makes its writes
+in one IndexedDB transaction, and is applied whole or not at all.
+
+A page of this store holds at most 100 rows, and the values of its rows are together at
+most 33,554,432 bytes (32 MiB; the keys are not counted). A page ends before the row that
+would pass that figure and says that rows lie beyond it (after it for a page of `first`,
+before it for a page of `last`). A page that has a row to give holds at least one, whatever
+that row's size, so paging on always moves.
+
+A plugin's `table_get`, `table_scan` and `table_apply` reach the host packed, and are
+answered packed. The broker hands each call out as one packed record and takes one packed
+record for its answer (`table_reply` in `rust/psibase_broker/src/wasm.rs`); `host/table-wire.ts`
+reads the one and writes the other. A key, a row and a cursor are bytes in those records:
+nothing of a table call is JSON, and nothing of it is hex text. The broker takes no JSON
+answer for a table call, and the host does not start on a `supervisor.wasm` that has no
+`table_reply`.
+
+Each of the three is handed on as the plugin packed it
+(`rust/psibase_broker/src/table_wire.rs`). A `table_scan` names its page with the plugin
+library's `ScanPage`: a size, `first` or `last`, and two bounds, `after` and `before`, each
+a key's bytes. A bound that is not there is no bound, and a bound of no bytes is the key of
+no bytes. It is answered with the library's `ScanConnection`: the rows, whether rows lie
+after the page and before it, and the page's two ends, which are the keys of its first and
+its last row. A page of no rows has no ends, and an end of no bytes is the row at the key
+of no bytes: a page that ends at that row is paged past like any other. A page with no
+size, and one with both sizes, is refused by the store in the library's words. The records
+are the library's, and two files hold both sides to the same bytes: the library's own
+cases of a scan (`rust/psibase_client_plugin/tests/data/packed-scan.json`) and the broker's
+cases of a get, a group of writes and their answers
+(`rust/psibase_broker/tests/data/packed-tables.json`, which the broker's test writes);
+`host/table-wire.test.ts` reads both. The terminal's host reads the same records and its
+tables are the plugin library's store (`rust/psicl/src/driver.rs`).
+
+Before any host is handed a table call, the broker reads it once and holds it to its mosts
+(`rust/psibase_broker/src/table_bounds.rs`). The call's packed arguments are together at
+most 33,554,432 bytes (32 MiB), which is held first, by their length alone. Then: a table's
+name is at most 64 bytes, a key at most 1024 bytes and a row at most 8,388,608 bytes (the
+plugin library's two figures; a row is the value a write puts, and the value it expects),
+and at most 1024 writes are applied together. A call over one of them is refused whole to
+the plugin, and no host is handed it; so is a call whose bytes are not the call's record as
+the plugin library packs it (`host: <method>: unreadable arguments`). Which words a call
+over a most is refused in follows from where the bounded thing is. A table's name and the
+count of a group's writes are held by the broker's own figures, in words that name the most
+and its figure (`host: table_apply: a table's name is at most 64 bytes`). A `table_get`'s
+key is an argument by itself and is refused in the library's words
+(`host: table_get: a table's key is at most 1024 bytes`). A bound of a `table_scan`, the key
+of a write and the two values of a write (the row it puts, the row it expects) are members
+of the library's records, which do not read with a longer one, so such a call is refused as
+unreadable (`host: table_scan: unreadable arguments`,
+`host: table_apply: unreadable arguments`). The
+terminal's host is behind the same broker, so both hosts refuse the same call with the same
+words. The mosts bound one call and one page: nothing bounds what one app has kept
+altogether.
+
+Only an app has tables. The host refuses a table call whose stamp from the broker is not
+an app's name, before the store is called
+(`host: <method>: only an app has tables, and the call's stamp is no app's name`). The
+host's own rows are kept in the same store under a name that is no app's name, so no
+plugin's call reaches them.
+
+The database is at version 2. Version 1 kept keys and rows as hex text. A database of
+version 1 is emptied when it is first opened, and is at version 2 after. A tab that still
+runs the older host closes its connection when another tab takes that step, and each table
+call after that asks for version 1 again, which the browser refuses (`VersionError`): the
+table calls of that tab's plugins fail until the tab is loaded again.
+
+The tab that takes the step: its open cannot run the step while another connection to the
+database has not closed yet, and the browser tells it so (`blocked`) and goes on waiting.
+That is all the browser says: the connection may be another tab's, and a frame or a
+worker of the same tab that still runs the older host holds one too. Whether that
+connection will close is not known then: one that closes is closed only when its own
+transactions have ended, and one that does not listen stays. The host does not wait. The
+table call that made the open fails at once, and so does each table call that comes while
+the open is held up, in words a person can read: what the apps saved on this device could
+not be opened, it is still open elsewhere in this browser, and the person can close the
+other tabs of this network and load the page again, and then try again. The words do not
+say where it is open: the browser does not say it. The steps are for a connection that does
+not close by itself, another tab's or this tab's own, and neither answers a call: the call
+is made again after them. So a call can be refused that a moment's wait would have
+answered. Once the other connection has closed the step runs, and the tab's next table call
+opens the database anew and is answered.
+
+Reads of one app that are started in the same turn share one read-only IndexedDB
+transaction, point reads and pages alike, up to 64 of them; the 65th starts another, and so
+does a read of another app. A write is a transaction of its own. In the backend, a read
+started before a write and a read started after it are not in one transaction. A caller of
+the store does not start the write where it calls `apply`: the store hands the write to a
+lock for the user and app, and a lock is granted in a later turn (by the browser where it
+has Web Locks, else by the store's own chain: below). As the store is built, reads asked
+of it in the same turn as an `apply`, before the call or after it, share
+one transaction that is made before the write's, and are answered from the rows as they
+were. That is how the store is built and not a rule, for a read asked before the call as
+for one asked after it: between an `apply` and a read asked in the same turn no order is
+promised, and such a read may be answered from the rows as they were or with the write in
+them. What is promised: a read asked once the `apply` was answered sees the write. What the
+lock is for: two `apply` calls of one user and app do not cross. The second begins when the
+first is done. So the second is checked against the rows as the first left them, and is
+refused where its check expects otherwise; the first sees nothing of the second; and no
+write is lost. That holds also in a table that is bound to an adapter, where a check and
+its write are two calls of the adapter and nothing else makes them one.
+
+Where that holds across tabs. Where the browser has Web Locks the lock is the browser's,
+and it orders the `apply` calls of one user and app of every tab's host. In a browser
+without them the lock is one chain of this page: it orders the `apply` calls made through
+this page's host, of every user and app alike, and no other tab's. Across tabs two `apply`
+calls are then ordered only by what keeps the table. In the IndexedDB tables that is one
+read-write transaction for the checks and the writes of a batch, and the browser runs the
+read-write transactions of one object store one after another, so the two do not cross
+there either. A table that is bound to an adapter has nothing of the kind.
+
+If a shared transaction aborts, every read in it fails, and the next read opens a new one.
+
+In such a transaction the pages of one table share one probe of the table's first key and
+one of its last key, for the flag of the side a page does not read. Point reads and bounded
+forward pages of one table that do not overlap are combined: one scan of their keys, then
+the values of the rows asked for and of no row between them. Where the scan finds more keys
+than were asked for, each read is made by itself. Each read keeps its own bounds, cursors
+and bytes.

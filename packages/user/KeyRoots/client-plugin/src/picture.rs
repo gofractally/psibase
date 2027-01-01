@@ -59,7 +59,7 @@ use crate::query::Held;
 use key_roots_core::ui::KeyRootsUi;
 use psibase::{AccountNumber, UiEvents};
 use psibase_client_plugin::{
-    self as pcp, host,
+    self as pcp, host, rt,
     stamp::{self, Stamp},
     Error, Result, Signal,
 };
@@ -67,8 +67,9 @@ use serde::Deserialize;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// A noted key: the account, and the app (empty: the account's own key).
-pub type Noted = (String, String);
+/// A noted key, as its row on the device is keyed: the account's NUMBER,
+/// and the app's ([`api::NO_APP`]: the account's own key).
+pub type Noted = (AccountNumber, AccountNumber);
 
 /// How the list of changed keys is made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -214,7 +215,7 @@ pub fn made(number: u64, found: &Result<crate::Reviewed>) {
     let list = match found {
         Ok(found) => match &found.unread {
             None => Ok(live_list(&found.keys)),
-            Some(why) => Err(format!("the key roots directory could not be read: {why}")),
+            Some(why) => Err(format!("the key directory could not be read: {why}")),
         },
         Err(error) => Err(error.text().to_string()),
     };
@@ -301,7 +302,7 @@ pub async fn changed_current(just_opened: bool) {
 /// The directory's word `read` on `key` was read by a making of the list.
 pub fn learned(key: &Noted, read: &AccountRead) {
     with(|s| {
-        s.reads.insert(key.clone(), read.clone());
+        s.reads.insert(*key, read.clone());
     });
 }
 
@@ -432,10 +433,10 @@ pub fn rows_of(answer: &[u8]) -> Result<PublishedKeys> {
         errors: Option<Vec<Refusal>>,
     }
     let answer: Answer = serde_json::from_slice(answer)
-        .map_err(|_| Error::new("the key roots directory's answer could not be read"))?;
+        .map_err(|_| Error::new("the key directory's answer could not be read"))?;
     if let Some(refusal) = answer.errors.as_ref().and_then(|errors| errors.first()) {
         return Err(Error::new(if refusal.message.is_empty() {
-            "the key roots directory refused".to_string()
+            "the key directory refused".to_string()
         } else {
             refusal.message.clone()
         }));
@@ -443,7 +444,7 @@ pub fn rows_of(answer: &[u8]) -> Result<PublishedKeys> {
     let said = answer
         .data
         .and_then(|data| data.my_published_keys)
-        .ok_or_else(|| Error::new("the key roots directory's answer has no list of keys"))?;
+        .ok_or_else(|| Error::new("the key directory's answer has no list of keys"))?;
     let mut keys = Vec::with_capacity(said.rows.len());
     for row in said.rows {
         // A key for an app names the app; the account's own row and its
@@ -457,7 +458,7 @@ pub fn rows_of(answer: &[u8]) -> Result<PublishedKeys> {
         };
         if !a_key {
             return Err(Error::new(
-                "the key roots directory's answer has a row that is not a key",
+                "the key directory's answer has a row that is not a key",
             ));
         }
         keys.push(PublishedKey {
@@ -631,7 +632,7 @@ impl Reader {
             start
         });
         if start {
-            pcp::spawn(follow(user));
+            pcp::spawn(follow());
         }
     }
 
@@ -695,8 +696,12 @@ fn over() -> bool {
 /// published keys: one subscription, and when it ends the next, at once.
 /// THE HOST holds a subscription until the node can be asked; nothing
 /// here pauses, and nothing here reads because time passed.
-async fn follow(user: String) -> Result<()> {
-    let me = account(&user);
+async fn follow() -> Result<()> {
+    // WHO IS SIGNED IN, BY NUMBER, as the runtime says it
+    // (`rt::user_number`): no text of the account is read here. (The
+    // number of nobody: none, and no event is the user's.) The service
+    // the runtime says by its name alone, so that one is read.
+    let me = Some(rt::user_number()).filter(|me| me.value != 0);
     let service = account(&host::service());
     loop {
         // Whether this subscription's answer came, and the answer itself
@@ -767,7 +772,7 @@ async fn follow(user: String) -> Result<()> {
             let failed = s.rows.is_none() && s.error.is_none();
             if failed {
                 s.error = Some(format!(
-                    "the key roots directory could not be followed: {}",
+                    "the key directory could not be followed: {}",
                     ended.text()
                 ));
             }

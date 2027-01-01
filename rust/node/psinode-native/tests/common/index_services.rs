@@ -54,7 +54,7 @@ fn packed_action() -> (Vec<u8>, [usize; 3]) {
             sender: AccountNumber::new(marks[0]),
             service: AccountNumber::new(marks[1]),
             method: psibase::MethodNumber::new(marks[2]),
-            rawData: data.to_vec().into(),
+            rawData: data.to_vec(),
         })
     };
     let empty = action(&[]);
@@ -353,8 +353,8 @@ fn hashing_module(wrong: bool, requests: &[(u64, u32, &str)], accepts: bool) -> 
         abc[31] ^= 1;
     }
     let checks = sha256_check(32, 3, 400, &abc)
-        + &sha256_check(0, 0, 400, &psibase::sha256(b"").into())
-        + &sha256_check(2000, 1100, 400, &psibase::sha256(&pattern).into());
+        + &sha256_check(0, 0, 400, &psibase::sha256(b""))
+        + &sha256_check(2000, 1100, 400, &psibase::sha256(&pattern));
     let calls: String = requests
         .iter()
         .map(|(gas, thread, service)| {

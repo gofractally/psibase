@@ -440,13 +440,14 @@ pub trait ToServiceSchema {
 /// (`psio::pssz::dynamic`): `AccountNumber`, `MethodNumber` and a token's
 /// `TokenName` as their names, a `ContentId` as the content id's text,
 /// the token ledger's `Amount`, `Volume`, `Tag` and `Seq` as their decimal digits
-/// in a string (a JSON number does not hold 64 bits, still less 128), and a
+/// in a string (a JSON number does not hold 64 bits, still less 128), a
+/// `Checksum256` (a hash of 32 bytes) as its 64 hex digits, and a
 /// `Decimal` (an amount with its decimal places) as its decimal number,
 /// `"12.50"`.
-/// The same ids, with the same texts, are in C++ `psibase::psibase_types()`,
-/// in the browser host's table (`packages/user/Supervisor/ui/src/host/
-/// pql.ts`) and in the Config page's (`packages/user/Config/ui/src/lib/
-/// action-arguments.ts`): a type added here is added there.
+/// The same ids, with the same texts, are in C++
+/// `psibase::psibase_types()` and in the browser host's table
+/// (`packages/user/Supervisor/ui/src/host/pql.ts`): a type added here is
+/// added there.
 pub fn schema_handlers() -> CustomHandlers {
     let mut handlers = CustomHandlers::new();
     handlers
@@ -473,6 +474,9 @@ pub fn schema_handlers() -> CustomHandlers {
     handlers
         .add_type::<crate::services::tokens::Seq>()
         .expect("Seq is a custom type");
+    handlers
+        .add_type::<crate::Checksum256>()
+        .expect("Checksum256 is a custom type");
     handlers
         .add_type::<crate::services::token_types::Decimal>()
         .expect("Decimal is a custom type");

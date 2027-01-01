@@ -28,7 +28,7 @@ struct Scratch(PathBuf);
 impl Scratch {
     fn new(name: &str) -> Scratch {
         let dir = std::env::temp_dir().join(format!(
-            "psinode-rs-integ-old-database-{}-{}",
+            "psinoder-integ-old-database-{}-{}",
             name,
             std::process::id()
         ));
@@ -61,7 +61,7 @@ fn settings(scratch: &Scratch) -> Settings {
 fn block_id(num: u32) -> Checksum256 {
     let mut id = [0x5a; 32];
     id[..4].copy_from_slice(&num.to_be_bytes());
-    id
+    id.into()
 }
 
 /// A status row of this version, packed: the state of block 1.

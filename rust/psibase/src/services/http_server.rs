@@ -65,6 +65,11 @@ mod service {
     /// `http-server` calls the registered server's `serveSys`. If there is no registered server,
     /// the request is forwarded to `sites` for static hosting.
     ///
+    /// Ahead of all of it: nothing is served as an account that its owner froze
+    /// (`accounts::ownerFreeze`). A request at its subdomain, or for it through another
+    /// app's (`/proxy/<account>/`), gets status 404 and `<account> is frozen by its
+    /// owner: its address answers nothing`, and `getServer` names no server for it.
+    ///
     /// Registered services may optionally:
     /// * Serve files via HTTP
     /// * Respond to RPC requests
@@ -74,7 +79,8 @@ mod service {
         unimplemented!()
     }
 
-    /// Returns the server registered for `service`, if any
+    /// Returns the server registered for `service`, if any. None for an
+    /// account that its owner froze (`accounts::ownerFreeze`).
     #[action]
     fn getServer(service: AccountNumber) -> Option<AccountNumber> {
         unimplemented!()
@@ -136,9 +142,10 @@ mod service {
     /// Precedence: the redirect comes FIRST. Every request to the
     /// subdomain is redirected, those whose path starts with `/common/`
     /// included, before `common-api`, the registered server (if any), or
-    /// the account's site is asked.
+    /// the account's site is asked. Only the freeze of an account by its
+    /// owner stands ahead of it (see `registerServer`).
     ///
-    /// A caller may not redirect to its own subdomain.
+    /// A caller may not redirect to its own subdomain, nor to a sub-account (it has none).
     #[action]
     fn setRedirect(destination: AccountNumber) {
         unimplemented!()

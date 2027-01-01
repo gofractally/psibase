@@ -1,4 +1,4 @@
-//! `testerVault` (`psitest/src/host.rs`): a chain has no vault until a
+//! `testerVault` (`psitest-chain/src/host.rs`): a chain has no vault until a
 //! test asks for one; mode 1 makes it and unlocks it with the tester's
 //! fixed secret, mode 2 locks it, and anything else ends the program.
 
@@ -48,7 +48,7 @@ fn module_with(path: &Path, modes: &[u32], secret: bool) -> String {
 }
 
 fn psitest(module: &Path) -> (i32, String) {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_psitest-rs"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_psitestr"))
         .arg(module)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -56,7 +56,7 @@ fn psitest(module: &Path) -> (i32, String) {
         .env_remove("PSITEST_TIMEOUT")
         .env_remove("PSITEST_DEBUG_MODULE")
         .spawn()
-        .expect("psitest-rs starts");
+        .expect("psitestr starts");
     let mut stderr = String::new();
     child
         .stderr

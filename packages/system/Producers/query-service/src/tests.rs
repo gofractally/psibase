@@ -116,7 +116,7 @@ fn keyed_candidate(chain: &Chain, account: AccountNumber, key: &SigningKey) -> C
     // on the chain: the code the key type's checker account holds.)
     let claim = chain.key_claim(&public);
     let signature: Signature = key
-        .sign_prehash(&candidate_key_digest(account, &claim))
+        .sign_prehash(&candidate_key_digest(account, &claim)[..])
         .unwrap();
     // The verifiers only accept the low-S form.
     let proof = signature
@@ -690,7 +690,7 @@ fn the_network_is_the_set_in_force_and_the_pending_one(
     candidate(&chain, C);
     let keyed_seat = json!({
         "account": B.to_string(),
-        "keyVerifier": bytes(&claim.verifier),
+        "keyVerifier": bytes(&claim.verifier[..]),
         "keyId": key_id(&claim),
         "key": bytes(&claim.rawData),
     });
@@ -758,7 +758,7 @@ fn a_candidate_is_answered_whole(chain: psibase::Chain) -> Result<(), psibase::E
         json!({
             "account": B.to_string(),
             "endpoint": address(B),
-            "keyVerifier": bytes(&claim.verifier),
+            "keyVerifier": bytes(&claim.verifier[..]),
             "keyId": key_id(&claim),
             "key": bytes(&claim.rawData),
             "proven": true,
@@ -992,11 +992,11 @@ fn a_script_asks_in_text(chain: psibase::Chain) -> Result<(), psibase::Error> {
         text(KEYS, Some(B))["data"]["network"]["producers"],
         json!([
             {"account": A.to_string(), "keyVerifier": bytes(&[0; 32])},
-            {"account": B.to_string(), "keyVerifier": bytes(&claim.verifier)},
+            {"account": B.to_string(), "keyVerifier": bytes(&claim.verifier[..])},
         ])
     );
     assert_eq!(
-        text(&code_account(&claim.verifier), Some(B))["data"],
+        text(&code_account(&claim.verifier[..]), Some(B))["data"],
         json!({"codeAccount": verifier_for(&claim.rawData).unwrap().to_string()})
     );
 
@@ -1068,7 +1068,7 @@ fn the_trees_readers_ask_in_text(chain: psibase::Chain) -> Result<(), psibase::E
         text(KEYS, Some(B))["data"],
         json!({"network": {"producers": [
             {"account": A.to_string(), "keyVerifier": bytes(&[0; 32]), "key": []},
-            {"account": B.to_string(), "keyVerifier": bytes(&claim.verifier), "key": bytes(&claim.rawData)},
+            {"account": B.to_string(), "keyVerifier": bytes(&claim.verifier[..]), "key": bytes(&claim.rawData)},
         ]}})
     );
 
@@ -1112,7 +1112,7 @@ fn name_release(chain: &Chain, sender: AccountNumber, release: &Release) -> [u8;
         .get()
         .unwrap();
     chain.start_block();
-    id
+    id.into()
 }
 
 /// A release of `accounts`, each with one code file of `mark`ed code,
@@ -1478,11 +1478,10 @@ fn a_card_is_answered_with_its_account(chain: psibase::Chain) -> Result<(), psib
 /// unfreezes it. An account nobody can act as that no decision froze
 /// (one made so) is not answered as frozen: no decision of the
 /// producers gives it an auth service, and a page must not offer to
-/// unfreeze it. The answer says the account and no more: the auth
-/// service the freeze took is the accounts service's record, which
-/// this service cannot read ("cannot read from another service's
-/// prefix"). That service's own query side answers it as a paged list
-/// of all the frozen accounts
+/// unfreeze it. The answer says the account and no more: the hold
+/// itself is a mark in the account's row, which is the accounts
+/// service's to answer. That service's own query side answers it as a
+/// paged list of all the frozen accounts
 /// (`frozenAccounts(first: N) { edges { node { account authService } } }`)
 /// and has no read by one account yet.
 ///
@@ -1548,10 +1547,10 @@ fn the_account_of_a_keys_code_is_the_records_at_the_time(
         answer(&chain, Some(STRANGER), &query)["candidate"].clone()
     };
     let registered = key_of_b();
-    assert_eq!(registered["keyVerifier"], bytes(&claim.verifier));
+    assert_eq!(registered["keyVerifier"], bytes(&claim.verifier[..]));
 
     assert_eq!(
-        account_of(&claim.verifier)["data"],
+        account_of(&claim.verifier[..])["data"],
         json!({"codeAccount": checker.to_string()})
     );
     assert_eq!(account_of(&[9; 32])["data"], json!({"codeAccount": null}));
@@ -1559,7 +1558,10 @@ fn the_account_of_a_keys_code_is_the_records_at_the_time(
         account_of(&claim.verifier[..31]),
         "the hash of code is 32 bytes",
     );
-    let query = format!("{{ codeAccount(hash: {}) }}", bytes_arg(&claim.verifier));
+    let query = format!(
+        "{{ codeAccount(hash: {}) }}",
+        bytes_arg(&claim.verifier[..])
+    );
     refused(ask(&chain, None, &query), SIGN_IN);
 
     // THE LISTING CHANGES AFTER THE REGISTRATION: the checker's account
@@ -1571,7 +1573,7 @@ fn the_account_of_a_keys_code_is_the_records_at_the_time(
     settle(&chain);
     settle(&chain);
     assert_eq!(
-        account_of(&claim.verifier)["data"],
+        account_of(&claim.verifier[..])["data"],
         json!({"codeAccount": null})
     );
     assert_eq!(key_of_b(), registered, "what is answered of the key");
@@ -1604,5 +1606,116 @@ fn the_schema_the_plugin_is_built_against_is_the_one_published(
         published.len(),
         FILE.len()
     );
+    Ok(())
+}
+
+/// Q18. EACH ADDRESS OF THE PAGE IS THE PAGE, AND A QUERY'S ADDRESS NEVER
+/// IS. The app's page is one document, which draws the view its address
+/// names (`_spa` in its site folder). The node gives an account that has
+/// a server the files of its site and nothing more, so the server answers
+/// the document where an address names no file. The test publishes a
+/// site of two files as the package's build does for the page, and asks
+/// as a browser loads a page. `/pql`, `/pql-schema` and `/graphql` are
+/// answered as they were: by the query, by the node's own `/graphql`, or
+/// not found.
+///
+/// Faults it catches: the service answers pql alone, so a view's address
+/// opened as a document (a link, a reload, a bookmark) is a 404 and Home
+/// says that the app cannot open; and the service hands every other
+/// request to the site, so a query's address asked with the wrong method
+/// is answered with the page.
+#[psibase::test_case(packages("Producers"))]
+fn each_address_of_the_page_is_the_page(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    const PAGE: &[u8] = b"<!doctype html><title>Producers</title>";
+    let site = publish(
+        &chain,
+        PRODUCERS,
+        "/site",
+        &[
+            (
+                "index.html".to_string(),
+                PAGE.to_vec(),
+                files_format::OBJECTIVE,
+            ),
+            ("_spa".to_string(), b"\n".to_vec(), files_format::OBJECTIVE),
+        ],
+    );
+    let mut publishing = Transaction {
+        tapos: Default::default(),
+        actions: publish_actions(PRODUCERS, &files_format::Cid::node(site.folder)).to_vec(),
+        claims: vec![],
+    };
+    chain.fill_tapos(&mut publishing, 2);
+    let published = chain.push(&SignedTransaction {
+        transaction: psio::pssz::Nested::new(&publishing).unwrap(),
+        proofs: Default::default(),
+        subjectiveData: None,
+    });
+    assert_eq!(published.error_text(), None, "publishing the site");
+    chain.start_block();
+
+    let ask = |method: &str, target: &str, body: &[u8]| {
+        chain
+            .http(&HttpRequest {
+                host: format!("{PRODUCERS}.psibase.io"),
+                method: method.into(),
+                target: target.into(),
+                contentType: "".into(),
+                body: body.to_vec().into(),
+                headers: vec![HttpHeader::new(
+                    "Accept",
+                    "text/html,application/xhtml+xml,*/*;q=0.8",
+                )],
+            })
+            .unwrap()
+    };
+    let front = ask("GET", "/", b"");
+    assert_eq!(front.status, 200, "/");
+    assert!(&front.body[..] == PAGE, "/");
+
+    // A query's address is never the page: asked in a way the query does
+    // not answer, it is not found, or it is the node's own `/graphql`.
+    assert_eq!(ask("GET", "/pql", b"").status, 404, "GET /pql");
+    for (method, target) in [
+        ("HEAD", "/pql"),
+        ("HEAD", "/pql-schema"),
+        ("HEAD", "/graphql"),
+        ("POST", "/pql-schema"),
+    ] {
+        let reply = ask(method, target, b"");
+        assert!(reply.status >= 400, "{method} {target}: {}", reply.status);
+    }
+    for method in ["GET", "POST"] {
+        assert!(
+            &ask(method, "/graphql", b"{}").body[..] != PAGE,
+            "{method} /graphql"
+        );
+    }
+    let no_query = ask("POST", "/pql", b"no query");
+    assert_eq!(
+        (no_query.status, no_query.contentType.as_str()),
+        (200, "application/octet-stream"),
+        "POST /pql with a body that is no query"
+    );
+    let schema = ask("GET", "/pql-schema", b"");
+    assert_eq!(
+        (schema.status, schema.contentType.as_str()),
+        (200, "application/octet-stream"),
+        "GET /pql-schema"
+    );
+
+    // An address that names no file is the page.
+    for target in [
+        "/settings",
+        "/decision/1",
+        "/producer/alice",
+        "/about/votes",
+    ] {
+        let page = ask("GET", target, b"");
+        assert_eq!(page.status, 200, "{target}");
+        assert!(page.contentType.starts_with("text/html"), "{target}");
+        assert!(&page.body[..] == PAGE, "{target}");
+    }
+    assert_eq!(ask("GET", "/assets/nothing.js", b"").status, 404);
     Ok(())
 }

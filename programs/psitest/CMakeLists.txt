@@ -1,6 +1,9 @@
 find_package(Boost 1.75 CONFIG REQUIRED COMPONENTS filesystem)
 
+# The target is psitest; the program it makes is psitestc (the names of the
+# programs: the top CMakeLists.txt).
 add_executable(psitest main.cpp)
+set_target_properties(psitest PROPERTIES OUTPUT_NAME psitestc)
 target_include_directories(psitest PRIVATE "${CMAKE_SOURCE_DIR}/libraries/psibase/native/tests")
 
 # The test module runs on wasmtime in every build, whichever engine the node
@@ -31,15 +34,17 @@ set_target_properties(psitest PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${ROOT_BINARY_
 # registered.
 if(PSIBASE_TESTER STREQUAL "cpp")
     install(TARGETS psitest RUNTIME COMPONENT Tester)
+    psibase_install_program_link(psitest psitestc Tester)
 else()
     set_target_properties(psitest PROPERTIES EXCLUDE_FROM_ALL ON)
 endif()
 
-configure_file(psitest-gdb.py ${ROOT_BINARY_DIR}/psitest-gdb.py COPYONLY)
+# (gdb loads <program>-gdb.py for a program: the copies are named for psitestc.)
+configure_file(psitest-gdb.py ${ROOT_BINARY_DIR}/psitestc-gdb.py COPYONLY)
 configure_file(psibase.py ${ROOT_BINARY_DIR}/share/psibase/python/psibase.py COPYONLY)
 
 include(GNUInstallDirs)
-install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/psitest-gdb.py DESTINATION ${CMAKE_INSTALL_DATADIR}/gdb/auto-load/${CMAKE_INSTALL_FULL_BINDIR} COMPONENT Tester)
+install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/psitest-gdb.py DESTINATION ${CMAKE_INSTALL_DATADIR}/gdb/auto-load/${CMAKE_INSTALL_FULL_BINDIR} COMPONENT Tester RENAME psitestc-gdb.py)
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/psibase.py DESTINATION ${CMAKE_INSTALL_DATADIR}/psibase/python COMPONENT Tester)
 # TODO: find out why this is necessary. Without this,
 # psitest, when compiled with gcc, produces

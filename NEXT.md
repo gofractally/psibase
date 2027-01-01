@@ -41,7 +41,7 @@ came, and the tree has not been configured with it on. Two losses to know: the n
 in which the C++ service library reads the shared vectors run nowhere with the option off
 (issue #3477), and nothing compares a new build's own modules with the C++ engine any more.
 
-**Which `psinode-rs` is installed** (27 December, issue #3469). The `psinode-rs` in the build
+**Which `psinoder` is installed** (27 December, issue #3469). The `psinoder` in the build
 directory is the test build, with three switches that the environment of the process arms
 (`PSINODE_RS_CRASH_AFTER`, `PSINODE_RS_RUN_FAULT`, `PSINODE_RS_STORE_FAULT`). Installing
 component `ServerBin` builds the node again without them (target `rust-node-for-install`, not
@@ -119,7 +119,7 @@ hash" (H.2 to H.5). What a builder meets:
 - A record is read by a prepared query at `POST /pql` (`application/x-pql`): by the
   browser's host, by the terminal client and by the key service's two plugins (the http
   plugin has `post-pql`). Hashes travel as bytes there. The service's text door (`/graphql`)
-  still answers; it writes a hash as a list of 32 numbers (#3368): build nothing on that.
+  still answers; it writes a hash as its 64 hex digits, in capitals (#3610).
 - The key service's two plugins read ONE account's record and a recovery partner's two
   lists (the accounts it stands for, the accounts that wait on it), each list whole, page
   by page, or not at all. Added after the package set of this tip was built: a set built

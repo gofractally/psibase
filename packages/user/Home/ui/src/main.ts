@@ -51,13 +51,14 @@ import { askUntilAnswered, unreachedWords, nextWait } from "./reach";
 // (What the dock keeps on this device is filed by network: its two stores, and where this load's chain id comes from.)
 import { askNode, chainAsker, startGate } from "./by-network";
 import { kept } from "./kept";
-import { type AskedFrom, type Carried, accountControl, knownWho, welcomeShown, askedFrom, askedOnce, sharedAsking, stillWhereAsked, helloTo, askingWords, atListing, blockWords, carriedAdd, carriedPress, carriedWords, unpublishedWords, holdsPresses, keptPlace, mayFrame, isNetworksOwn, networksOwnKnown, asksStandingFirst, unframedGets, mayGoOn, mutedRemove, mutedWords, namedApp, mayBeAccount, strayKindOf, type StrayKind, outsideWords, refusedWords, visitorWords, sendingWords, visitorRound, forgetSent, signInAsksTab, pageAsksSignIn, pageAskGets, waitsForList, STORE_ASKS, strayWords } from "./arrive";
+import { type AskedFrom, type Carried, accountControl, knownWho, welcomeShown, askedFrom, askedOnce, sharedAsking, stillWhereAsked, helloTo, askingWords, atListing, blockWords, carriedAdd, carriedPress, carriedWords, unpublishedWords, otherAccountKeyWords, otherAppKeyWords, removedKeyWords, pressFailedWords, lineOnceRead, holdsPresses, keptPlace, mayFrame, isNetworksOwn, networksOwnKnown, asksStandingFirst, unframedGets, mayGoOn, mutedRemove, mutedWords, namedApp, mayBeAccount, strayKindOf, type StrayKind, outsideWords, refusedWords, visitorWords, sendingWords, visitorRound, forgetSent, signInAsksTab, pageAsksSignIn, pageAskGets, waitsForList, STORE_ASKS, strayWords } from "./arrive";
 import { askWaits } from "./ask-waits";
 import { type Goes, type Known, blockAsker, carrying as carryingFor, whatGoes } from "./what-goes";
 import { type Entered, type Relay, proposedWords,  roleWordFor, sendHold, roleLeftWords, confirmDown, saysUnread, cantConfirmWords, readThrough, askTillAnswered, oneAnswer, rolesAsked, rolesDrawn, ROLES_AGAIN, ROLE_KEY, stackOnStart, stackFor, notEnteredWords, type RoleNote, roleNoteOf, roleNoteAfter, sendAfterConfirm, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, roleRowLabel, rowsListed, MORE_WORDS, enteredFrom, mustApprove, approvalOf, keysAfterApproval, relayAnswerAsked, type ApprovalSheet } from "./roles-core";
-import { type Action, type Role, type Standing, connectRoles, connectRolesSend, makeAccountWays, makeWaysAsker, menuOffers, roles, tellRole } from "./roles-hooks";
+import { type Action, type Role, type Standing, CHAIN_ASK_MS, connectAuths, connectRoles, connectRolesSend, makeAccountWays, makeWaysAsker, menuOffers, roles, tellRole } from "./roles-hooks";
 import { accountWayRows } from "./account-ways";
-import { ACCOUNT_ROW, KIND_ROOTS, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
+import { ownPicture, ownProfile } from "./own-picture";
+import { ACCOUNT_ROW, KIND_ROOTS, KeyRowsChanged, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, pressedRow, startCarrier } from "./carry";
 import { PROFILE_APP, dockMayAsk, mayAskApps, throughHome } from "./asks";
 // (What the dock shows of another app's state, and what it does there: asked of the one hooks module, whichever the build has.)
 import { hooks } from "#hooks";
@@ -65,6 +66,7 @@ import type { ChangedKey } from "./hooks";
 // (`always`: a watch of what is known without asking. Named so here, where `known` is the start's own word.)
 import { asked, known as always, mapped } from "./watch";
 import { introLink } from "./intro-link";
+import { introNames } from "./intro-names";
 import { isAccount, peerRouter } from "./peer";
 import { schemaCheck } from "./peer-schema";
 // (The one list of what each app is called: read as text, as it is written.)
@@ -93,6 +95,8 @@ import { type Desk, type HomeSettings, type Named, type WelcomeKnown, welcomeOnS
 import { NET_CLOSE, netPanel as netPanelOf } from "./net-panel";
 import { openApps } from "./open-apps";
 import { stageUnderPanel } from "./panel-stage";
+import { sentListener } from "./sent-heard";
+import { sentPulse } from "./sent-pulse";
 import { seeded, withoutStars } from "./starred";
 import { submitAsked } from "./submit-asked";
 import { NOT_READ, sendRead } from "./submit-read";
@@ -198,6 +202,19 @@ const keys = keyRound({
 // (THE PAGE IS SHOWN AGAIN AS IT WAS WHILE IT WAS LEAVING for that round: Back, in a browser that kept this page. What fails next is heard again.)
 window.addEventListener("pageshow", (event) => {
     if (event.persisted) keys.shown();
+});
+/**
+ * A TRANSACTION WENT OUT AS THE ACCOUNT IN USE (sent-pulse.ts): the account's button pulses for a second, and one
+ * line that is not drawn says it to a person who cannot see the bar. On the button ITSELF: the bar's draw makes its
+ * children anew (`fillTop`) and never the button. Only while somebody is signed in and this device's supervisor is
+ * entered as that account. What starts it is the supervisor's frames' own word and nothing else: the listener is
+ * below, beside the dock's others.
+ */
+const sentSignal = sentPulse({
+    on: $("me"),
+    who: () => knownWho(answered, who),
+    apart: () => apart !== undefined,
+    say: (words) => void ($("sent-said").textContent = words),
 });
 let desk: Desk = emptyDesk();
 /**
@@ -669,6 +686,8 @@ const tell = (app: string, message: object) => frames.get(app)?.contentWindow?.p
 let carry: Carrier | undefined;
 // (The hooks of roles ask the registry's own client plugin, as its view, through the one supervisor: the dock's hooks.)
 connectRoles((of) => hooks.rolesOf(of), () => knownWho(answered, who));
+// (And whom an account's signing is done by, of the accounts app's own client plugin, the same way.)
+connectAuths((accounts) => hooks.authServices(accounts));
 connectRolesSend((action, payload) => (carry && who ? carry.roles(action, who, payload) : Promise.reject(new Error("no supervisor yet"))));
 
 // ---------------------------------------------------------------------
@@ -720,13 +739,9 @@ const peer = peerRouter({
             ticket: () => (carry && peerReady() && who === as ? carry.ticket(as, provider) : Promise.reject(new Error("the supervisor is not this account's yet"))),
             open: (url) => new WebSocket(url) as unknown as import("./intro-link").SocketLike,
             // (psio, which packs the records, is most of what the introducer weighs: loaded when the dock first connects.)
-            codec: () => import("./intro-codec").then((m) => m.resolvedIntroCodec(async (query) => {
-                const address = throughHome(who, "accounts", "/graphql");
-                if (!address || who !== as) throw new Error("the account has changed");
-                const reply = await fetch(address, { method: "POST", headers: { "Content-Type": "application/graphql" }, body: query, signal: AbortSignal.timeout(10_000) });
-                if (!reply.ok) throw new Error("account names unavailable");
-                return (await reply.json()).data?.accountNames;
-            })),
+            // WHAT AN ACCOUNT ON THE CONNECTION IS CALLED is asked of the accounts plugin (intro-names.ts), each asking
+            // with the time the dock gives one request about the chain.
+            codec: () => import("./intro-codec").then((m) => m.resolvedIntroCodec(introNames({ as, who: () => who, names: hooks.accountNames, until: () => AbortSignal.timeout(CHAIN_ASK_MS) }))),
             delivery,
             opened,
             later: (run, ms) => {
@@ -1144,7 +1159,7 @@ const holdCarried = () => {
  * A browser lets a framed page of another site move the focus to one of its own fields only while its frame HAS the
  * focus (or the person has just pressed in it), so without this a page that asks for the focus as it opens is
  * refused: the Terminal's prompt (the browser wrote "focus-without-user-activation is not allowed" to the console
- * on every load), the Resources page's "Get resources" section when it is opened by its address.
+ * on every load).
  * NOT while the person is in something of the dock's own (a panel, a note, another app's approval): nothing is
  * taken from them. And only for the app in front: a page that is not shown never gets the keyboard this way.
  * ALTERNATIVE NOT TAKEN: `allow="focus-without-user-activation"` on the frames. That lets EVERY app's page take
@@ -1220,6 +1235,32 @@ const mark = (name: string, label: string, cls = "mark") => {
 
 /** An account's name as the dock says it, everywhere it says one: the mark in front, whole. ONE FUNCTION. */
 const acct = (name: string) => el("span", { class: "acct" }, `@${name}`);
+
+/**
+ * THE SIGNED-IN PERSON'S OWN PICTURE AND DISPLAY NAME (own-picture.ts): what Profiles' plugin answers the dock of the
+ * account that is signed in, and of no other. Drawn in the bar's button (`fillTop`) and at the head of the account's
+ * panel (`mePanel`); every other account's mark (a crumb, a row of "Switch account") is its letter, as it was.
+ */
+const myPicture = ownPicture(el, location.origin);
+/** The signed-in person's mark: their picture where their profile names one, else their letter. */
+const myMark = (person: string, cls: string) => myPicture.mark(person, cls, () => mark(person, person, cls));
+/** The way to let go of the watch of the signed-in account's own profile, while it is open. */
+let myProfileWatch: (() => void) | undefined;
+/**
+ * THE SIGNED-IN ACCOUNT'S OWN PROFILE IS WATCHED from when the dock has its supervisor for the account (`start`), and
+ * let go of when the account changes (`stopWatches`). For nobody there is no watch and nothing is asked
+ * (own-picture.ts `ownProfile`). An answer that changes what is drawn has the bar and the open panel drawn again.
+ * Nothing is asked a second time and nothing runs on a clock: the plugin answers again by itself.
+ */
+const watchMyProfile = () => {
+    const as = who;
+    myProfileWatch?.();
+    myProfileWatch = ownProfile(hooks, as)?.((now) => {
+        if (who !== as || !as || !myPicture.heard(as, now)) return;
+        drawTop();
+        drawPanels();
+    });
+};
 
 // ---------------------------------------------------------------------
 // SETTINGS: a full frame of the dock's own on the stage (settings.ts; the rules: settings-core.ts). Never in the
@@ -2079,8 +2120,8 @@ const addRow = mountAddField(
     {
         // (A name the list can hold, and that the chain's rule lets an account have: nothing is asked about another.)
         isAccount: (text) => isApp(text) && mayBeAccount(text, accountNumber),
-        // WHERE THE ACCOUNT STANDS, the dock's own question of the chain through its own host (roles-hooks.ts
-        // `standingOf`). ONE ASKING FOR A PRESS: where the chain cannot be asked the line says so, and the person's
+        // WHERE THE ACCOUNT STANDS, the dock's own question of the chain (roles-hooks.ts `standingOf`: the accounts
+        // app's plugin, then the owners' service through the dock's own host). ONE ASKING FOR A PRESS: where the chain cannot be asked the line says so, and the person's
         // next press is the "again"; no clock is set for it. A press joins an asking about the same account that is
         // still in the air (`standingFlights`: the same question, still open); A KEPT ANSWER IS NEVER USED IN ITS
         // PLACE. What is answered is kept where `show` keeps it (`standings`), and WHAT WAITS FOR THAT ACCOUNT'S
@@ -2317,7 +2358,8 @@ const accountSettingsPath = (account: string) => `/${account}/profile`;
  * account in that app. An app's key is published with something the person does in the app; HERE THE PERSON SEES
  * THEM AND CAN REMOVE ONE, by a press of their own and nothing else (one transaction of the account's). `rows`:
  * as the supervisor's frame said when the panel was opened (undefined: not said, or no directory). `rowBusy`: the
- * app whose row is being removed; `rowSaid`: why a removal did not happen.
+ * app whose row is being removed; `rowSaid`: why a press did not do what it says, or that it is not known whether
+ * it did. That line goes at the next press, and when the rows are read again (`readKeyRows`).
  */
 let rows: KeyRow[] | undefined;
 /** How long after the account is known the dock looks for a key that is not this device's. */
@@ -2336,10 +2378,16 @@ const UNREAD_KEYS = "Could not read your published keys.";
  */
 const NO_DIRECTORY = "no-directory";
 let noDirectory = false;
-/** `atStart`: the look for the notice once the dock has settled (answered from the frame's marks alone); else the panel's read, after which `then` runs unless the network has no directory. */
-const readKeyRows = (atStart = false, then?: () => void) => {
+/** How many presses on a row have ended while this page lives: by it a read of the rows knows whether it was asked after the press whose line stands under them (`rowSaid`). */
+let rowPresses = 0;
+/**
+ * `atStart`: the look for the notice once the dock has settled (answered from the frame's marks alone); else the panel's read, after which `then` runs unless the network has no directory.
+ * `ownLook`: the panel's own read after a press that was refused because the list changed: the line of that refusal stays under the rows it reads.
+ */
+const readKeyRows = (atStart = false, then?: () => void, ownLook = false) => {
     const as = who;
     if (!as || !carry || apart !== undefined || rowBusyOn || noDirectory) return;
+    const asked = rowPresses;
     void carry.keyRows(as, undefined, false, atStart).then(
         (said) => {
             if (who !== as || rowBusyOn) return;
@@ -2348,6 +2396,9 @@ const readKeyRows = (atStart = false, then?: () => void) => {
             then?.();
             rows = said;
             rowsUnread = false;
+            // THE LINE UNDER THE ROWS GOES WHEN THE ROWS ARE READ: they say how the keys are listed now (arrive.ts
+            // `lineOnceRead` has the rule, and which two reads leave the line).
+            rowSaid = lineOnceRead(rowSaid, asked === rowPresses, ownLook);
             // (The top bar says it too: ./dock notice, `drawTop`.)
             drawTop();
             drawPanels();
@@ -2369,18 +2420,27 @@ const readKeyRows = (atStart = false, then?: () => void) => {
         },
     );
 };
-/** THE PERSON'S PRESS on "Remove" of `app`'s row. `pressed`: the browser's word that a person made the press (`isTrusted`); anything else sends nothing. */
+/**
+ * THE PERSON'S PRESS on the button of `app`'s row ("Remove"; "Publish again" on a removed app's). `pressed`: the
+ * browser's word that a person made the press (`isTrusted`); anything else sends nothing. THE PRESS CARRIES THE ROW
+ * AS THE PANEL SHOWS IT (carry.ts `pressedRow`, `keyRows`): the frame is told the kind the row showed, and whether
+ * it showed a key that is not this device's.
+ */
 const removeKeyRow = (app: string, pressed: boolean) => {
     const as = who;
-    if (pressed !== true || !as || !carry || apart !== undefined || rowBusyOn || !rows?.some((row) => row.app === app)) return;
+    const row = pressedRow(rows, app);
+    if (pressed !== true || !as || !carry || apart !== undefined || rowBusyOn || !row) return;
     // (A removed app's press is "Publish again": the hold is lifted on this device, and nothing is sent.)
-    const again = rows.some((row) => row.app === app && row.kind === 0);
+    const again = row.kind === 0;
+    // (The answer's code said that THE LIST CHANGED under the press: nothing was done, and the panel reads the rows
+    // again once this press is over, so that it shows the list as it is.)
+    let changed = false;
     rowBusy = app;
     rowBusyOn = true;
     rowSaid = "";
     drawPanels();
     void carry
-        .keyRows(as, app, true)
+        .keyRows(as, row, true)
         .then(
             (said) => {
                 if (who !== as) return;
@@ -2388,25 +2448,28 @@ const removeKeyRow = (app: string, pressed: boolean) => {
             },
             (e: unknown) => {
                 if (who !== as) return;
-                rowSaid = `${again ? "Not changed" : "Not removed"}: ${e instanceof Error ? e.message : String(e)}`.slice(0, 200);
+                // (The row's app as the panel names it: the line of a hold that stands says it.)
+                rowSaid = pressFailedWords(again, e, row.app);
+                changed = e instanceof KeyRowsChanged;
             },
         )
         .finally(() => {
+            // (A read that was asked before this press ended does not take its line away: `readKeyRows`.)
+            rowPresses += 1;
             if (who !== as) return;
             rowBusy = "";
             rowBusyOn = false;
             drawTop();
             drawPanels();
+            if (changed) readKeyRows(false, undefined, true);
         });
 };
 /**
  * WHAT THE PERSON IS TOLD OF A ROW THAT HOLDS ANOTHER PASSKEY'S KEY (`app` "": the account's own row), in the dock's
- * own words: what it means here, what the press does, what it costs, and what it does to their other devices.
+ * own words (arrive.ts has them): what it means here, what the press does, what it costs, and what it does to their
+ * other devices.
  */
-const otherSentence = (app: string): string =>
-    app === ACCOUNT_ROW
-        ? "The key published for your account was not made by the passkey on this device, so what people seal to you with it cannot be opened here. It may come from another passkey of yours. Press to remove it (one transaction of your account's): this device's key is then published with the next thing you do on this network. Devices that use the other passkey will then be the ones that cannot open what is new."
-        : `The key published for you in ${app} was not made by the passkey on this device, so what people seal to you in ${app} cannot be opened here. It may come from another passkey of yours. Press to remove it (one transaction of your account's): ${app} then publishes this device's key with the next thing you do there. Devices that use the other passkey will then be the ones that cannot open what is new.`;
+const otherSentence = (app: string): string => (app === ACCOUNT_ROW ? otherAccountKeyWords() : otherAppKeyWords(app));
 /** What the person is told of THE ACCOUNT'S OLDER KEY ROOTS where another passkey's are published: what it means here, and that nothing here changes it. */
 const OTHER_ROOTS =
     "The key roots published for your account were not made by the passkey on this device. They are what the network checks this account's signatures for stored files against, so what this device signs for them may be refused. They may come from another passkey of yours. Nothing was changed, and this device cannot replace them.";
@@ -2538,7 +2601,7 @@ const keyRowsList = (): Node[] => {
                   ? el(
                         "button",
                         { class: "item", type: "button", "data-key-row": row.app, "data-remove-key": row.app, "data-key-state": "removed" },
-                        el("div", {}, `${row.app}: Removed — Publish again`, el("small", {}, `You removed your key in ${row.app}, and ${row.app} is not let publish it again from this device. Press to allow it: the key then goes with the next thing you do in ${row.app}, and nothing is sent now. (Another device of yours may still publish it.)`)),
+                        el("div", {}, `${row.app}: Removed — Publish again`, el("small", {}, removedKeyWords(row.app))),
                     )
                   : el(
                       "button",
@@ -2734,9 +2797,9 @@ const fillTop = () => {
     me.title = said || `Signed in as ${who}`;
     me.replaceChildren(
         ...(said ? [el("span", { class: "dot notice", "aria-hidden": "true" })] : []),
-        mark(who, who, "avatar"),
+        myMark(who, "avatar"),
         el("span", { class: "who" }, acct(who), ...(off ? [el("small", { class: "off", id: "me-off" }, off)] : [])),
-        el("span", { class: "ava" }, mark(who, who, "avatar")),
+        el("span", { class: "ava" }, myMark(who, "avatar")),
         el("span", { class: "caret", "aria-hidden": "true" }, "▾"),
     );
 };
@@ -3163,6 +3226,8 @@ const roleRows = rolesAsked<Role>(
         if (who && listed) loadNotes.known(inUse(who, rolePath), listed);
         drawPanels();
     },
+    // (The section says only that they could not be read: why is said here, in the failure's own words.)
+    (of, why) => console.debug(`dock: the shared accounts of ${of} could not be read: ${why.slice(0, 300)}`),
 );
 /** The accounts the registry lists for the account in use, as last read; undefined: not known (not read, or it failed). */
 function listedNow(): string[] | undefined {
@@ -3633,7 +3698,8 @@ const mePanel = (): (Node | string)[] => {
     const off = networkWords(link.down);
     return [
         ...(off ? [el("p", { class: "said", id: "panel-off", role: "status" }, off)] : []),
-        el("div", { class: "item", id: "me-who" }, mark(who, who, "avatar big"), el("div", {}, el("b", {}, acct(who)), el("small", {}, "Signed in, for every app here"))),
+        // (Who is signed in: their picture and the name they show, where their profile has them. own-picture.ts `head`.)
+        myPicture.head(who, myMark(who, "avatar big"), acct(who)),
         el("div", { class: "rule" }),
         ...(rest.length ? [el("div", { class: "head" }, el("span", {}, "Switch account"))] : []),
         ...rest.map((name) => el("button", { class: "item", type: "button", "data-switch": name }, mark(name, name, "avatar"), acct(name))),
@@ -4894,6 +4960,12 @@ window.addEventListener("message", (event: MessageEvent) => {
     askRole(app, read.actions, (answer) => back({ role: true, done: true, ...("result" in answer ? { ok: true, result: answer.result, words: answer.result === "proposed" ? proposedWords(roles.nameOf(sender)) : `as ${roles.nameOf(sender)}` } : { ok: false, words: answer.refused }) }), word.rungs);
     });
 });
+// A FRAME OF THE SUPERVISOR'S SAYS THAT A TRANSACTION IS HANDED TO THE NETWORK: the account's button pulses
+// (`sentSignal`). Heard only from the supervisor's own origin; nothing of the window it came from is read, and
+// NOTHING IS ANSWERED (sent-heard.ts, which says why). It is said for every send under the dock: a page's own, one
+// made as an account the person acts as, a background send, the dock's own. The key round's word (`keyNeeded`) is
+// another, and starts no pulse.
+window.addEventListener("message", sentListener(() => originOf("supervisor", here), sentSignal));
 /** Back: to the last layer whose page was shown. What the layers after it answered is forgotten, and it asks again. */
 const backRole = () => {
     const mine = asking;
@@ -5552,8 +5624,10 @@ const fromOutside = (id: number, data: unknown) => {
 
 /** Nothing of another app's state is watched any longer (the account changes), and whoever waited for some of it is answered that it was not said. */
 const stopWatches = () => {
-    for (const stop of [listWatch, featuredWatch, changedWatch, ...membersHeard.values()]) stop?.();
-    listWatch = featuredWatch = changedWatch = undefined;
+    for (const stop of [listWatch, featuredWatch, changedWatch, myProfileWatch, ...membersHeard.values()]) stop?.();
+    listWatch = featuredWatch = changedWatch = myProfileWatch = undefined;
+    // (The picture and the name held were the account before's.)
+    myPicture.forget();
     listAgain = featuredAgain = undefined;
     storeCant = undefined;
     membersHeard.clear();
@@ -5661,6 +5735,8 @@ const start = (account_: string | null) => {
     drawUnpublished();
     // (The note that this device cannot sign was the account's before: it is not this one's.)
     keys.forget();
+    // (Nor is a pulse for a transaction that went out as the account before.)
+    sentSignal.clear();
     desk = who ? deskFor(stored, who, rolePath) : emptyDesk();
     // (Somebody is signed in: what was kept of a visitor taken to sign in from a place is let go. arrive.ts `visitorRound`.)
     if (who) forgetSent(tabKeeper());
@@ -5711,9 +5787,9 @@ const start = (account_: string | null) => {
         parted: () => apart !== undefined,
         // THE DOCK'S OWN QUESTIONS go to any app the store lists (the store itself), to the
         // dock's own plugin, to an auth service on the stack in use (listened to for a change of members,
-        // `hearMembers`), and to four of the network's own, listed or not. WHICH, AND WHY EACH, is asks.ts
+        // `hearMembers`), and to five of the network's own, listed or not. WHICH, AND WHY EACH, is asks.ts
         // `dockMayAsk`: the rule is there, with its test; here it is handed what this page knows of the app.
-        // (The Hosts registry among the four was found on a live chain, where Hosts was installed and not listed:
+        // (The Hosts registry among the five was found on a live chain, where Hosts was installed and not listed:
         // the question about a host is put only after the registry is read, `askHost`.)
         asks: (app) => apart === undefined && dockMayAsk(app, { listed: isListed(app), dock: app === DOCK_APP, onStack: rolePath.length > 0 && roleAuth.includes(app) }),
         device: onDevice,
@@ -5724,6 +5800,8 @@ const start = (account_: string | null) => {
     // THE DOCK'S HOOKS ask through this one supervisor. (What a plugin tells of by itself - a listing changed, an
     // account named another node - comes with what is watched: hooks-live.ts.)
     hooks.connect(carry);
+    // (What the account shows of itself in Profile: watched from here on, for the bar's button and the panel's head.)
+    watchMyProfile();
     // (A stack kept from before this page was loaded: the frame is told it, and confirms it or it is left.)
     if (rolePath.length) {
         const as = who;

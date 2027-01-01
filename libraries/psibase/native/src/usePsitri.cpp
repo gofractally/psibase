@@ -76,7 +76,7 @@ namespace psibase
    static layout::BlockIdBytes idBytes(const Checksum256& blockId)
    {
       layout::BlockIdBytes result;
-      static_assert(sizeof(result) == std::tuple_size<Checksum256>());
+      static_assert(sizeof(result) == Checksum256::size());
       std::memcpy(result.data(), blockId.data(), result.size());
       return result;
    }

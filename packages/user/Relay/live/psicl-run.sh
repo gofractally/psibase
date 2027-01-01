@@ -4,7 +4,7 @@
 #
 #   psicl-run.sh <build-dir> <work-dir> <psicl> [<dir of relay's client/client-plugin.wasm> <dir of rly-echo's>]
 #
-# On chain B it makes an account `alice` with a key and fuel, signs the
+# On chain B it makes an account `alice` with a key, signs the
 # terminal client in as her, and then:
 #
 # AS RELAY'S OWN SEAT (`psicl call relay …`): enters the provider of chain
@@ -38,7 +38,6 @@ IDA=$(q $A relay chainId | field chainId); IDB=$(q $B relay chainId | field chai
 (cd "$BUILD" && ./rust/release/psibase key generate 2>/dev/null | head -1 > "$W/alice.key" && chmod 600 "$W/alice.key" &&
     ./rust/release/psibase key show "$W/alice.key" > "$W/alice.pub.pem" &&
     ./rust/release/psibase create -a "http://$HOST_B/" --proxy "unix:$W/b/socket" -k "$W/alice.pub.pem" alice > /dev/null)
-"$(dirname "$0")/fuel.sh" "$BUILD" "$W/b" "$HOST_B" alice
 C key import "$W/alice.key" --name alice > /dev/null
 run login alice
 

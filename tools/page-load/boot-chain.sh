@@ -3,7 +3,7 @@
 #
 #   boot-chain.sh <build-dir> [port] [chain-dir]
 #
-# Starts the node (psinode-rs of <build-dir>, or the one PSINODE_BIN names)
+# Starts the node (psinoder of <build-dir>, or the one PSINODE_BIN names)
 # as a TEST NODE (--insecure-test-mode) on https://$PSIBASE_HOST:<port> (default host
 # psibase.localhost; port
 # 8553) in <chain-dir> (default: a new directory under TMPDIR, or /tmp), boots DevDefault,
@@ -77,7 +77,7 @@ fi
 # (Compared with the directory as it is named and as it resolves: /tmp is /private/tmp on a Mac.)
 REAL=$( (cd "$DIR" 2>/dev/null && pwd -P) || echo "$DIR")
 RUNNING=$(ps -axo pid=,command= | awk -v dir="$DIR" -v real="$REAL" -v host="$HOST" '
-    { exe = $2; sub(/.*\//, "", exe); if (exe != "psinode" && exe != "psinode-rs") next
+    { exe = $2; sub(/.*\//, "", exe); if (exe != "psinode" && exe != "psinoder") next
       for (i = 3; i <= NF; i++) {
           d = $i; sub(/\/+$/, "", d)
           if (d == dir || d == real) { print "pid " $1 " runs with the directory " $i; next }
@@ -106,12 +106,12 @@ if [ ! -f "$CERT" ] || [ ! -f "$KEY" ]; then
 fi
 cd "$BUILD"
 BUILD=$(pwd -P)
-# PSINODE_BIN: the node to start (default the build directory's psinode-rs,
+# PSINODE_BIN: the node to start (default the build directory's psinoder,
 # the Rust node: the node that has a vault). A binary that is not in an
 # installation finds the node-local services (share/psibase) through
 # PSINODE_RS_PREFIX, which is set to the build directory unless the caller
 # set it. Node and packages must be of one commit.
-NODE=${PSINODE_BIN:-./rust/rust-node-target/release/psinode-rs}
+NODE=${PSINODE_BIN:-./rust/rust-node-target/release/psinoder}
 [ -x "$NODE" ] && [ -x ./rust/release/psibase ] || { echo "no node at $NODE / no psibase in $BUILD" >&2; exit 1; }
 export PSINODE_RS_PREFIX=${PSINODE_RS_PREFIX:-$BUILD}
 # A node does nothing until its vault is unlocked (an admin's passkey at
@@ -167,21 +167,57 @@ P boot $API -p prod ${BOOT_KEY_ARGS[@]+"${BOOT_KEY_ARGS[@]}"} $SRC ${BOOT_PACKAG
 sleep 5
 P install $API $SRC --local -y XSignup > "$DIR/signup-install.log" 2>&1 || { echo "XSignup install failed" >&2; kill $PID; exit 1; }
 
-# The network's token (made by the boot), in <chain-dir>/psi-token, as
-# tools/apps-demo/demo-chain.sh writes it: the walks that fund an account
-# from the treasury read it there (packages/user/Supervisor/ui/e2e/signin-lib.mjs,
-# packages/user/Home/ui/e2e/home.mjs).
-echo '[{"sender":"prod","service":"genesis","method":"get_token","data":{}}]' | P push $API ${SIGN[@]+"${SIGN[@]}"} --trace json - 2>/dev/null | python3 -c '
+# The network's token, in <chain-dir>/psi-token: the walks and the demo
+# scripts that fund an account from the treasury read it there (chain-tool.mjs
+# of the walks of Home's page, tools/apps-demo/fuel.sh and their like).
+#
+# IT IS ASKED OF THE SERVICE THE CHAIN NAMES AS THE ONE THAT BILLS: `transact`
+# says which account that is (getBillingService), and that account says which
+# token resources are billed in (get_billing_token). This script names no
+# billing service. (It asked an account `genesis` for it, which no set of the
+# base installs.)
+#
+# THERE MAY BE NONE, and then NO psi-token FILE IS WRITTEN (a reader finds no
+# file, not an empty one) and the script says why and goes on:
+#   - nobody bills on this chain (`transact` names the null account);
+#   - the service that bills has named no token (yet);
+#   - the chain did not say who bills. That is said as what it is: it is not
+#     taken for "nobody bills".
+# What a pushed transaction's trace shows the method `$1` answered, as JSON;
+# fails where the trace shows no answer of it.
+answered() {
+    P push $API ${SIGN[@]+"${SIGN[@]}"} --trace json - 2>/dev/null | python3 -c '
 import json, sys
 def walk(x):
     if isinstance(x, dict):
         a = x.get("action")
-        if isinstance(a, dict) and a.get("method") == "get_token" and x.get("retval") is not None:
-            print(x["retval"]); sys.exit(0)
+        if isinstance(a, dict) and a.get("method") == sys.argv[1] and "retval" in x:
+            print(json.dumps(x["retval"])); sys.exit(0)
         for v in x.values(): walk(v)
     elif isinstance(x, list):
         for v in x: walk(v)
-walk(json.load(sys.stdin))' > "$DIR/psi-token" || true
+try:
+    walk(json.load(sys.stdin))
+except ValueError:
+    pass
+sys.exit(1)' "$1"
+}
+WHO=$(echo '[{"sender":"prod","service":"transact","method":"getBillingService","data":{}}]' | answered getBillingService) || WHO=
+case "$WHO" in
+    '""') echo "token: nobody bills on this chain (transact names no billing service), so it has no token: no psi-token file is written";;
+    '"'*'"')
+        BILLING=${WHO#\"}; BILLING=${BILLING%\"}
+        case "$BILLING" in
+            *[!a-z0-9-]*) echo "token: the chain's answer to who bills is no account's name: no psi-token file is written" >&2;;
+            *)
+                TOKEN=$(printf '[{"sender":"prod","service":"%s","method":"get_billing_token","data":{}}]' "$BILLING" | answered get_billing_token) || TOKEN=
+                case "$TOKEN" in
+                    ''|*[!0-9]*) echo "token: the service that bills, $BILLING, has named no token: no psi-token file is written";;
+                    *) echo "$TOKEN" > "$DIR/psi-token"; echo "token: #$TOKEN, the token $BILLING bills in (psi-token)";;
+                esac;;
+        esac;;
+    *) echo "token: the chain did not say who bills (transact.getBillingService, sent by prod): no psi-token file is written" >&2;;
+esac
 
 # What only the node's admin may ask goes over the node's own socket, which on
 # a test node (and on no other) is an admin's by itself: no connection to a
@@ -191,12 +227,19 @@ A() { curl -sS --unix-socket "$DIR/socket" "$@"; }
 R="--resolve x-signup.$HOST:$PORT:127.0.0.1"
 # EVERY NEW ACCOUNT ENTERS BY AN INVITE (gofractally/psibase#2532): the sign-up
 # service makes one for each visitor, as the account `signupsvc`, whose key this
-# node holds. Billing is on from the boot (the Genesis package), and the invite
-# carries what the service is set to give: a full buffer of fuel, and 100 psi
-# that wait, held by the invite service, until the new account accepts psi and
-# takes them. The account pays for that out of its own balance, which the
-# treasury fills here.
-bash "$HERE/../signup/open-signup.sh" "$DIR/socket" "$HOST" "$PWD/rust/release/psibase" -a "http://$HOST/" --proxy "unix:$DIR/socket" ${SIGN[@]+"${SIGN[@]}"} \
+# node holds. WHERE THE CHAIN BILLS IN A TOKEN the invite carries what the
+# service is set to give: a full buffer of fuel, and 100 of the token that
+# wait, held by the invite service, until the new account accepts the token
+# and takes them. The account pays for that out of its own balance, which the
+# treasury (`prod`) fills here. WHERE NOBODY BILLS an invite carries nothing
+# and the account needs nothing: it is made, and sign-up opens.
+# (No billing service is named: the script that opens sign-up asks the chain
+# who bills. A set that names a billing service which has named no token yet
+# does not open sign-up: signup-open.log says so in the script's words.
+# THE DEVELOPMENT PROVIDER IS ASKED FOR HERE, in so many words: the script
+# that opens sign-up switches it on for no other reason.)
+bash "$HERE/../signup/open-signup.sh" --from prod --dev-provider \
+    "$DIR/socket" "$HOST" "$PWD/rust/release/psibase" -a "http://$HOST/" --proxy "unix:$DIR/socket" ${SIGN[@]+"${SIGN[@]}"} \
     > "$DIR/signup-open.log" 2>&1 || { echo "opening sign-up failed; see $DIR/signup-open.log" >&2; }
 A -X PUT "http://x-http.$HOST/identity_gate" -H "Content-Type: application/json" \
     -d '{"required":true}' -o /dev/null -w "identity gate: %{http_code}\n"

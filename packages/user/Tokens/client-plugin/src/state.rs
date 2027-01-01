@@ -322,6 +322,21 @@ struct State {
     started: bool,
     /// The view the events are folded into. `None` until the first answer.
     view: Option<View>,
+    /// WHO BILLS ON THE NETWORK, as the answer the view was read from
+    /// said it (the same query, the same block: `logic::snapshot_query`).
+    /// What the rows of the tables are WORDED with ([`bills`]): which
+    /// escrow is the account's fuel. NO EVENT SAYS THAT THE SETTING
+    /// CHANGED (only the account `transact` changes it): this is as of
+    /// the last answer, and is read again when the subscription is opened
+    /// again or the plugin is loaded anew. UNTIL THEN, AFTER A CHANGE OF
+    /// THE SETTING, the rows of the tables are worded by the account that
+    /// billed before. Nothing reads it on a timer.
+    ///
+    /// (Who may CALL is not decided from this: the refill and the first
+    /// fuel ask the chain at each call, `plugin::billing_app_only`. And a
+    /// page that reads the node itself words its rows by its own answer:
+    /// a token's groups, a page of history.)
+    bills: logic::WhoBills,
     /// What the senders of the view's waiting transfers said: in no row,
     /// read from the history when the view is read, and from each
     /// transfer's own event after that.
@@ -411,6 +426,14 @@ fn emit() -> events::api::Proxy<Notify> {
 fn tell() -> events::api::Proxy<Notify> {
     crate::live::announce(false);
     events::api::Proxy(Notify::views())
+}
+
+/// The account of the service that bills, for the words of the tables'
+/// rows (`State::bills`, `logic::WhoBills::account`): what the answer
+/// the tables were filled from said; empty where nobody bills, and where
+/// no answer has said.
+pub fn bills() -> String {
+    STATE.with(|s| s.borrow().bills.account().to_string())
 }
 
 /// Whether the wallet's subscription has been answered a first time: what
@@ -781,14 +804,21 @@ async fn publish(block: u32) -> Result<()> {
     // (The list of the tokens the user issues changes only when the user
     // creates one, `issued_set`; a token's changed details are put into
     // its row here, with no read.)
+    let mut issued = false;
     for token in &tokens_changed {
         if let Some(mut row) = Table::<Issued>::new().get(&token.id).await? {
             if row.info != token.info {
                 row.info = token.info.clone();
                 Table::<Issued>::new().put(&row).await?;
-                emit().issued_changed();
+                issued = true;
             }
         }
+    }
+    // (Said ONCE, with every row written: the event names no token and a
+    // view reads the list again for it, however many rows changed. So
+    // `issued_set`, `issued_gone` and `refresh_issued` say it.)
+    if issued {
+        emit().issued_changed();
     }
     let _ = moved;
     if moved && old.block != 0 {
@@ -797,21 +827,38 @@ async fn publish(block: u32) -> Result<()> {
         crate::live::announce_moves();
         tell().history_changed(new.since, new.moves);
     }
-    for token in tokens_changed {
-        emit().token_changed(crate::names::called(token.info));
+    // THE MOST OF A KIND (`events::MAX_OF_A_KIND`): where more of a kind
+    // changed in this step than that, ONE event that names none is said
+    // in place of the single ones of that kind, and a view reads again;
+    // up to it, each is said. So the step says at most
+    // `events::MOST_OF_A_STEP` events however much changed: whoever
+    // carries them to a view may refuse to begin more than a set number
+    // at a time, and what is not carried is not said again.
+    if tokens_changed.len() > events::MAX_OF_A_KIND {
+        emit().many_tokens_changed();
+    } else {
+        for token in tokens_changed {
+            emit().token_changed(crate::names::called(token.info));
+        }
     }
-    for balance in &balances_changed {
-        emit().balance_changed(balance_line(balance, info(balance.token_id)));
-    }
-    for balance in &balances_gone {
-        let zero = Balance {
-            amount: "0".into(),
-            held_for_me: "0".into(),
-            held_for_others: "0".into(),
-            frozen: false,
-            ..balance.clone()
-        };
-        emit().balance_changed(balance_line(&zero, info(balance.token_id)));
+    // (A line that changed and a line that went are the same event: one
+    // count for both.)
+    if balances_changed.len() + balances_gone.len() > events::MAX_OF_A_KIND {
+        emit().many_balances_changed();
+    } else {
+        for balance in &balances_changed {
+            emit().balance_changed(balance_line(balance, info(balance.token_id)));
+        }
+        for balance in &balances_gone {
+            let zero = Balance {
+                amount: "0".into(),
+                held_for_me: "0".into(),
+                held_for_others: "0".into(),
+                frozen: false,
+                ..balance.clone()
+            };
+            emit().balance_changed(balance_line(&zero, info(balance.token_id)));
+        }
     }
     let escrow_tokens: BTreeSet<u32> = waiting_changed
         .iter()
@@ -819,8 +866,12 @@ async fn publish(block: u32) -> Result<()> {
         .map(|w| w.token_id)
         .chain(held_changed.iter().chain(&held_gone).map(|h| h.token_id))
         .collect();
-    for token_id in escrow_tokens {
-        emit().escrow_changed(token_id);
+    if escrow_tokens.len() > events::MAX_OF_A_KIND {
+        emit().many_escrows_changed();
+    } else {
+        for token_id in escrow_tokens {
+            emit().escrow_changed(token_id);
+        }
     }
     let synced = STATE.with(|s| {
         let mut s = s.borrow_mut();
@@ -896,6 +947,22 @@ async fn watch_list() -> Result<Vec<u32>> {
     Ok(logic::watch_list(&ids)?)
 }
 
+/// THE NOTICE THAT STANDS FOR THE NOTICES THAT WERE NOT SAID: `n` of them,
+/// past the most of one update's events (`events::MAX_OF_A_KIND`). The
+/// text of a notice like any other, with nothing before it: a notice is
+/// one text, and none has a title of its own. IT IS READ BY ITSELF: a
+/// client that shows one notice at a time shows this one, the last, and
+/// none of those before it; so it names what it counts and leans on no
+/// notice said before. (The count is of one update's events, which is not
+/// always a whole block's: the words name no block.) ONE IS SAID AS ONE:
+/// "1 more transfer: the history has it".
+fn more_notices(n: usize) -> String {
+    match n {
+        1 => "1 more transfer: the history has it".to_string(),
+        n => format!("{n} more transfers: the history has them"),
+    }
+}
+
 /// One subscription, from its query's answer to its end. Returns why it
 /// ended. `answered` is set once the query was answered.
 async fn follow(answered: &mut bool) -> Result<String> {
@@ -919,8 +986,9 @@ async fn follow(answered: &mut bool) -> Result<String> {
                 // An answer that cannot be read (the service says the
                 // query is not one of its: its shape changed) is no answer:
                 // the stream is let go of, and the failure is the reason.
-                let view = logic::view_from_snapshot(answer, me, update.block, &watch)
-                    .map_err(|e| pcp::Error::of(pcp::kind::REFUSED, e.to_string()))?;
+                let (view, bills) =
+                    logic::wallet_from_snapshot(answer, me, update.block, &watch)
+                        .map_err(|e| pcp::Error::of(pcp::kind::REFUSED, e.to_string()))?;
                 *answered = true;
                 // What the senders of the transfers that already wait
                 // said is in no row: ONE query of the history for all of
@@ -936,6 +1004,8 @@ async fn follow(answered: &mut bool) -> Result<String> {
                         ..View::default()
                     };
                     s.view = Some(view);
+                    // (Read with the view: who bills as of the same block.)
+                    s.bills = bills;
                     s.memos = memos;
                     // (The list of the tokens the user issues is stale as
                     // of THIS answer: a read of it still owed for an
@@ -966,12 +1036,23 @@ async fn follow(answered: &mut bool) -> Result<String> {
                     })
                 })
                 .await?;
-                for notice in told {
+                // THE MOST OF THEM (`events::MAX_OF_A_KIND`): that many are
+                // said, in the order they have; where these events gave
+                // more, ONE more notice says how many were not said. Each
+                // notice is of a transfer the user is a party of, and the
+                // history lists every one of those
+                // (`tokens_core::log::accounts`; `history` leaves none
+                // out): the last notice says where the rest are.
+                let more = told.len().saturating_sub(events::MAX_OF_A_KIND);
+                for notice in told.into_iter().take(events::MAX_OF_A_KIND) {
                     emit().notice(if notice.text.is_empty() {
                         notice.title
                     } else {
                         format!("{}: {}", notice.title, notice.text)
                     });
+                }
+                if more != 0 {
+                    emit().notice(more_notices(more));
                 }
                 // A token the user created is in the list of the tokens
                 // they issue from now on: the service says who created it
@@ -1413,6 +1494,12 @@ pub async fn request_asked(what: String) -> Result<api::Request> {
     Ok(request)
 }
 
+/// A transaction's id as a record of the wallet's holds it: hex, and
+/// nothing where the host states none.
+pub fn id_text(applied: &host::Applied) -> String {
+    applied.id.map(psio::to_hex_lower).unwrap_or_default()
+}
+
 /// Records what became of a command.
 pub async fn request_done(
     mut request: api::Request,
@@ -1421,7 +1508,7 @@ pub async fn request_done(
     match outcome {
         Ok(applied) => {
             request.status = api::status::CONFIRMED.to_string();
-            request.transaction = applied.id.clone();
+            request.transaction = id_text(applied);
         }
         Err(error) => {
             request.status = api::status::FAILED.to_string();

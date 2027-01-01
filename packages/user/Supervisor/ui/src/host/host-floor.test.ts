@@ -14,6 +14,8 @@ import { ASK_AGAIN, NEAR_BLOCKS, REREAD_EVERY_MS, askAgain, judge, wanted } from
 import { FLOOR_STATED_MS } from "./floor-record";
 import { type Channel, ClientHost, type HostDeps, type Payload, type Stamped, type SubmitRequest, type Submitted, toHex } from "./host";
 import { memorySubscribed } from "./subscribed";
+import { appliedOf, handedOut } from "../test/handed-out";
+import { channelOf } from "../test/named";
 
 const turns = async (n = 6) => {
     for (let i = 0; i < n; ++i) await new Promise((r) => setTimeout(r, 0));
@@ -64,7 +66,7 @@ const playedNode = (head: number, honours: boolean, session = true) => {
 
 type Fake = SocketLike & { sent: unknown[] };
 
-const made = (node: ReturnType<typeof playedNode>, user = "alice", submitted: Submitted = { id: "", block: 0 }) => {
+const made = (node: ReturnType<typeof playedNode>, user = "alice", submitted: Submitted = { block: 0 }) => {
     const waits: number[] = [];
     const logs: string[] = [];
     const replies: { id: number; method: string; value: any }[] = [];
@@ -111,22 +113,26 @@ const made = (node: ReturnType<typeof playedNode>, user = "alice", submitted: Su
         open: Map<number, { channel: Channel; id: number }>;
         hostCall(call: HostCall): void;
         answer(id: number, method: string, json: string): void;
+        applied(id: number, packed: Uint8Array): void;
     };
     inner.answer = (id, method, json) => void replies.push({ id, method, value: JSON.parse(json) });
+    // (A transaction that was applied is answered by one packed `Applied`: noted as `applied`, with the members the record has.)
+    inner.applied = (id, packed) => void replies.push({ id, method: "applied", value: appliedOf(packed) });
     let last = 100;
+    // (A transaction is handed over as the broker hands one out, one packed record: ../test/handed-out.ts writes it from the arguments.)
     const call = (method: string, args: unknown, app = "tokens", root = 0) => {
         const id = ++last;
-        inner.hostCall({ id, from: app, app, origin: app, root, notification: false, confirm: false, method, json: JSON.stringify(args) } as HostCall);
+        inner.hostCall(handedOut({ id, from: app, app, origin: app, root, own: root !== 0, notification: false, confirm: false, method, json: JSON.stringify(args) }));
         return id;
     };
     const answerTo = async (id: number) => {
         for (let i = 0; i < 100 && !replies.some((a) => a.id === id && a.method !== "next"); ++i) await turns(1);
         return replies.find((a) => a.id === id && a.method !== "next");
     };
-    /** A page view of `app`: what a page load attaches. */
-    const page = (app: string) => {
+    /** A page view of `app`: what a page load attaches. With `shows`: the channel of a frame that shows one stored action of it, as the dock names it on this host. */
+    const page = (app: string, shows: Partial<Channel> = {}) => {
         const got: Payload[] = [];
-        const channel: Channel = { app, send: (p) => void got.push(p) };
+        const channel: Channel = channelOf({ app, ...shows, send: (p) => void got.push(p) });
         host.attach(channel);
         return { channel, got };
     };
@@ -245,7 +251,7 @@ describe("a floor per page view", () => {
     });
     it("it rises with the block the user's own transaction is in: for the pages open, for a page opened in the next moments, and no longer after that", async () => {
         const node = playedNode(60, false);
-        const h = made(node, "alice", { id: "", block: 60 });
+        const h = made(node, "alice", { block: 60 });
         const wallet = h.page("tokens");
         h.inner.open.set(7, { channel: wallet.channel, id: 1 });
         await h.answerTo(h.call("submit", { actions: [{ service: "tokens", method: "credit", data: "0102" }] }, "tokens", 7));
@@ -290,6 +296,26 @@ describe("a floor per page view", () => {
         await h.answerTo(h.call("read", { request }));
         expect(node.asked.map((a) => `${a.app} ${a.atLeast}`)).toEqual(["tokens 0", "branding 41", "tokens 44"]);
         expect(wallet.got.find((p) => p.kind === "network-name")).toMatchObject({ ok: true, name: "net", block: 44 });
+    });
+    it("A CHANNEL THAT SHOWS ONE STORED ACTION has a floor as a page view has, with no page of its app open: it rises with an answer used for its app, with the block of an event delivered, and with the block the user's own transaction is in", async () => {
+        const node = playedNode(49, false);
+        const h = made(node, "alice", { block: 60 });
+        const wallet = h.page("tokens");
+        h.page("exchange", { shell: "home", ticket: 7n, session: 1 });
+        // Its app's subscription is answered as of block 49: what its app's plugin reads next is not below that.
+        const { sub } = await h.subscribe("exchange", 49);
+        await h.answerTo(h.call("read", { request }, "exchange"));
+        // An event of block 50 is delivered, and the node publishes that block.
+        h.event(sub, 50);
+        node.head = 50;
+        await h.answerTo(h.call("read", { request }, "exchange"));
+        // The user's own transaction, made in another app's page, is in block 60. Long after, only the floors hold that.
+        h.inner.open.set(7, { channel: wallet.channel, id: 1 });
+        await h.answerTo(h.call("submit", { actions: [{ service: "tokens", method: "credit", data: "0102" }] }, "tokens", 7));
+        h.clock.now += FLOOR_STATED_MS;
+        node.head = 60;
+        await h.answerTo(h.call("read", { request }, "exchange"));
+        expect(node.asked.flatMap((a) => (a.app === "exchange" ? [a.atLeast] : []))).toEqual([49, 50, 60]);
     });
 });
 

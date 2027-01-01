@@ -28,7 +28,7 @@ CPP_NODE_HAS_NOT = {
 def cpp_node_has_not(node, what):
     '''Whether `node` is the C++ node, which does not have `what`
     (CPP_NODE_HAS_NOT); if so, said once in the run's output.'''
-    if 'psinode-rs' in os.path.basename(node.executable):
+    if 'psinoder' in os.path.basename(node.executable):
         return False
     print('C++ node, not checked (%s): %s' % (what, CPP_NODE_HAS_NOT[what]), flush=True)
     return True

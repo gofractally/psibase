@@ -11,8 +11,15 @@
 // (section 8).
 import { siblingUrl } from "@psibase/common-lib";
 
+import { forPost, notPosted } from "../../../Vault/ui/src/keystore-wire";
+
 export interface VaultAnswer {
     ok: boolean;
+    /**
+     * As the vault's frame answered. A byte member of a `ks/` answer is a Uint8Array OF THE WINDOW THAT HEARD THE
+     * REPLY, which is the page's above where that page's frame is shared (`sharedByParent`): whoever reads one
+     * reads it by what it is (Vault ui keystore-wire.ts `bytesExactly`), never by `instanceof`.
+     */
     value?: unknown;
     /** "locked", "unavailable", or the vault's own code for a refusal. */
     code?: string;
@@ -147,7 +154,18 @@ export const vaultRequest = async (
             const { ok, value, code, message, detail } = event.data;
             done({ ok: ok === true, value, code, message, detail });
         };
-        window.addEventListener("message", heard);
-        target.postMessage({ type: "vault-request", id, service, account, request }, origin());
+        // THE ONE PLACE THIS ORIGIN POSTS TO THE VAULT'S FRAME. The message is walked whole first (`forPost`): every
+        // typed array in it, at any depth, leaves as a new array of exactly its own size, because a browser copies
+        // the WHOLE buffer a typed array is a window onto. A request that holds what cannot be made so (a bare
+        // ArrayBuffer, a DataView) is not posted: its caller is answered that, in words. No transfer list is passed.
+        // THE POST ITSELF IS INSIDE WHAT ANSWERS THAT: a value the walk lets through and the browser refuses to copy
+        // (a function, a symbol) is answered the same way, and this function never rejects.
+        try {
+            const message = forPost({ type: "vault-request", id, service, account, request });
+            window.addEventListener("message", heard);
+            target.postMessage(message, origin());
+        } catch (e) {
+            done({ ok: false, code: "invalid-input", message: notPosted(e) });
+        }
     });
 };

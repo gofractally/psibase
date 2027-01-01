@@ -18,6 +18,14 @@ export default defineConfig((config) => ({
         createPsibaseConfig(config, { appDirectory }),
         ...getSharedUIPlugins(),
     ],
+    resolve: {
+        alias: [
+            {
+                find: "@generated",
+                replacement: path.resolve(appDirectory, "generated"),
+            },
+        ],
+    },
     build: {
         minify: true,
         sourcemap: false,

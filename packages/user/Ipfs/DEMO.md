@@ -1,6 +1,6 @@
 # Files: where to try the page
 
-A chain is running for this, on the Rust node (`psinode-rs`), booted 2026-12-07.
+A chain is running for this, on the Rust node (`psinoder`), booted 2026-12-07.
 
 ## Open
 
@@ -34,19 +34,9 @@ the `http` service), so its website opens for a visitor who is not signed
 in. Another account's site is seen by signed-in visitors only, until it does
 the same.
 
-## Fuel (billing is ON)
+## Fuel
 
-Sign-up gives a new account one standard buffer of fuel. It pays for folders,
-moves, copies, unpins and small files. **It does not pay for a large file**:
-a file over 1 MiB is sent 2 MiB to a transaction, which costs more than the
-buffer holds. The uploads strip then says "Could not finish: Your account
-does not have enough fuel to pay for this." with **Continue**. Give the
-account fuel from the treasury, then press Continue:
-
-```sh
-PSIBASE_HOST=files.lvh.me packages/user/Ipfs/live/fuel.sh \
-    <build> /tmp/files-chain <your account>
-```
+A chain of this tree names no billing service, so an account needs no fuel.
 
 ## What works
 
@@ -90,13 +80,11 @@ PSIBASE_HOST=files.lvh.me packages/user/Ipfs/live/fuel.sh \
   again to continue; one that had not been read through can only be
   cancelled.
 - An empty folder inside a dropped folder is not made.
-- No fuel meter in the top bar (no shared one exists for a page that uses
-  only the host).
 - Not tried: real Safari, a phone.
 
 ## The node
 
-- Binary: `<build>/rust-node-target/release/psinode-rs`
+- Binary: `<build>/rust-node-target/release/psinoder`
 - Data: `/tmp/files-chain`. Log: `/tmp/files-chain/node.log`. Pid file:
   `/tmp/files-chain/psinode.pid`.
 - Stop: `kill $(cat /tmp/files-chain/psinode.pid)`
@@ -105,7 +93,7 @@ PSIBASE_HOST=files.lvh.me packages/user/Ipfs/live/fuel.sh \
   ```sh
   cd <build>
   PSINODE_RS_PREFIX=$PWD PSIBASE_ADMIN_ENROLL_PASSWORD=$(cat /tmp/files-chain/admin-enroll-password.txt) \
-  nohup ./rust-node-target/release/psinode-rs /tmp/files-chain --producer prod --host files.lvh.me \
+  nohup ./rust-node-target/release/psinoder /tmp/files-chain --producer prod --host files.lvh.me \
       --listen https://127.0.0.1:8741 --listen /tmp/files-chain/socket \
       --tls-cert ~/.psibase-dev-ca-lvh/files.lvh.me.pem --tls-key ~/.psibase-dev-ca-lvh/files.lvh.me.key \
       >> /tmp/files-chain/node.log 2>&1 &

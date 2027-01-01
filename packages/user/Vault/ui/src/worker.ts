@@ -6,7 +6,10 @@
 import { type Op, answer } from "./answer";
 import { VaultError } from "./core";
 import { dropFallenApart } from "./enter/kept";
+import { forPost, notPosted } from "./keystore-wire";
 import { type Place, setPlace } from "./place";
+import { setRunnerDoor } from "./sealed/runner-client";
+import type { RunnerAsked } from "./sealed/wire";
 
 interface Ask {
     id: string;
@@ -16,6 +19,26 @@ interface Ask {
     /** The accounts' present epochs, as the frame's page read them (enter/epoch.ts): a worker cannot. */
     epochs?: Record<string, number>;
 }
+
+const tell = (asked: RunnerAsked, transfer: Transferable[] = []) => self.postMessage(asked, { transfer });
+setRunnerDoor({ make: (port) => tell({ runner: "make", port }, [port]), drop: () => tell({ runner: "drop" }) });
+
+/**
+ * THE ONE PLACE THE WORKER ANSWERS A REQUEST. The answer is walked whole first (keystore-wire.ts `forPost`): every
+ * typed array in it, at any depth, leaves as a new array of exactly its own size. A browser copies the WHOLE buffer
+ * a typed array is a window onto, and the frame's page is to hold no secret (frame.ts): an answer cut out of a
+ * larger buffer would hand that page the rest of the buffer.
+ *
+ * AN ANSWER THAT IS NOT POSTED (the walk refuses it, or the browser refuses to copy it) IS ANSWERED `failed` BY ITS
+ * ID, in words: no request is left with no answer.
+ */
+const reply = (id: string, said: Record<string, unknown>): void => {
+    try {
+        self.postMessage(forPost({ id, ...said }));
+    } catch (e) {
+        self.postMessage({ id, ok: false, code: "failed", message: notPosted(e) });
+    }
+};
 
 self.onmessage = (event: MessageEvent<Ask | { place: Place; epochs?: Record<string, number> }>) => {
     // The frame's first word: where it is (a worker cannot look), and the accounts' present epochs. Whatever is
@@ -27,10 +50,9 @@ self.onmessage = (event: MessageEvent<Ask | { place: Place; epochs?: Record<stri
     }
     const { id, service, account, request, epochs } = event.data;
     answer(service, account, request, epochs ?? {}).then(
-        (value) => self.postMessage({ id, ok: true, value }),
+        (value) => reply(id, { ok: true, value }),
         (e) =>
-            self.postMessage({
-                id,
+            reply(id, {
                 ok: false,
                 code: e instanceof VaultError ? e.code : "failed",
                 detail: e instanceof VaultError ? e.detail : undefined,

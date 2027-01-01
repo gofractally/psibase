@@ -1,11 +1,22 @@
 // The command-line client for the browser scripts, pointed at the node a
 // script drives: for what no page does (a service acting on its own
 // account), and for the accounts and fuel a script needs on a chain that
-// bills from its boot.
+// bills.
 //
 //   PSIBASE    the client (default ~/psibase-tokens-build/rust/release/psibase)
 //   CHAIN_DIR  the node's directory, which holds its `socket` (default:
 //              the /tmp/tokens-chain* whose psinode listens on the port)
+//   NETWORK_TOKEN_ID  the number of the network's token, which fuel is
+//              bought in and a new account is paid in: NAMED BY WHOEVER
+//              RUNS THE SCRIPT, who made the token or knows which it is.
+//              No service is asked for it. Not set: the chain has no such
+//              token as far as this client knows, and it funds nothing
+//              (`fuel`, `fund` and the payment of `account` send nothing).
+//
+// WHICH ACCOUNT BILLS IS ASKED OF THE CHAIN, and no account is named here:
+// `transact`'s own setting, read once a run by the node's text query at
+// `transact`'s host (`whoBills`, below). Where the chain names none,
+// nobody bills, and no fuel is sent.
 //   BOOT_KEY   the private key file of the producer's ACCOUNT (`prod`), on
 //              a chain booted with a key (boot-chain.sh's BOOT_KEY). It
 //              signs what is sent as `prod` and what is sent as the
@@ -38,11 +49,69 @@ import path from "node:path";
 import { numberText } from "./names.mjs";
 
 /**
- * The kind the network's billing service (`vserver`) holds an account's
- * fuel under: its own (`psibase::services::virtual_server::KIND_FUEL`),
- * and no kind of the token service.
+ * The kind the network's billing service holds an account's fuel under:
+ * its own (`psibase::services::virtual_server::KIND_FUEL`), and no kind
+ * of the token service. (A number, and no account: which account bills is
+ * the chain's to say, `whoBills`.)
  */
 export const FUEL_KIND = 31;
+
+/** A payment that WAITS for its receiver whatever the receiver takes in by itself (`TransferFlags::WAIT`). */
+const WAIT = 2;
+
+/**
+ * WHICH SERVICE BILLS ON THE CHAIN, AS THE CHAIN SAYS IT: `transact`'s own
+ * setting, read by the node's text query at `transact`'s host
+ * (`query { billingService }`), over the node's socket. The account's
+ * name; or `null` where the chain names none: nobody bills.
+ *
+ * AN ANSWER THAT IS NOT ONE IS NEVER TAKEN FOR "NOBODY BILLS": the node
+ * not reached, the query refused, an answer that is no JSON or has no such
+ * field each throw, in words that say the node did not answer. There is no
+ * account to fall back to.
+ *
+ * `socket`: the node's socket; `host`: the network's host name; `token`:
+ * who asks, as `psibase login` said it (the token alone). A NODE THAT
+ * SERVES ONLY ITS OWN USERS ANSWERS NOBODY ELSE, over its socket as through
+ * its port ("sign-in required"), so a chain booted by boot-chain.sh is
+ * asked with one. The token goes to curl on its standard input: it is on
+ * no command line and in no error's words.
+ */
+export function whoBills({ socket, host, token }) {
+    const unanswered = (why) => new Error(`the node did not answer which service bills (query { billingService } at transact.${host}): ${why}`);
+    // (curl's own file of options, read from its standard input: a value in quotes, `\` and `"` escaped.)
+    const quoted = (text) => `"${text.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+    const options = [
+        `url = ${quoted(`http://transact.${host}/graphql`)}`,
+        `unix-socket = ${quoted(socket)}`,
+        'request = "POST"',
+        'header = "Content-Type: application/graphql"',
+        ...(token ? [`header = ${quoted(`Authorization: Bearer ${token}`)}`] : []),
+        'data-binary = "query { billingService }"',
+        "silent",
+        "show-error",
+        "max-time = 30",
+    ];
+    let said;
+    try {
+        said = execFileSync("curl", ["-K", "-"], { input: `${options.join("\n")}\n`, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] });
+    } catch (e) {
+        throw unanswered(`${e.stderr ?? ""}`.trim().split("\n").pop()?.slice(0, 160) || e.message);
+    }
+    const flat = said.replace(/\s+/g, " ").trim().slice(0, 160);
+    let answer;
+    try {
+        answer = JSON.parse(said);
+    } catch {
+        throw unanswered(`it said ${JSON.stringify(flat)}`);
+    }
+    const data = answer?.data;
+    if (answer?.errors || !data || typeof data !== "object" || !("billingService" in data)) throw unanswered(`it said ${JSON.stringify(flat)}`);
+    const named = data.billingService;
+    if (named === null) return null;
+    if (typeof named !== "string" || !named) throw unanswered(`it said ${JSON.stringify(flat)}`);
+    return named;
+}
 
 /**
  * The client for the node behind `port`, for a script that cannot do its
@@ -66,13 +135,21 @@ export function requireCli(port) {
 }
 
 /**
+ * WHAT IS PUSHED AS `root` TO SEE WHOSE SIGNATURE THE PRODUCERS' AUTHORITY
+ * TAKES: an action that changes nothing, that anybody may send, and that
+ * every chain has, whatever it is booted with (`transact` asked which
+ * service bills; what it answers is not read here).
+ */
+const ROOT_PROBE = JSON.stringify([{ sender: "root", service: "transact", method: "getBillingService", data: {} }]);
+
+/**
  * ON A CHAIN BOOTED WITH A KEY, WHAT IS SENT AS THE PRODUCERS' NEEDS THE
  * SIGNATURE OF THE PRODUCER'S ACCOUNT, AND THE BLOCK KEY SIGNS NOTHING OF
  * IT (gofractally/psibase#2536). Four things are asked of the chain, and
  * what each answer other than the expected one means is said in the error
  * thrown:
  *
- *  1. a push as `root` with no signature (`genesis.get_token`, which changes
+ *  1. a push as `root` with no signature (`ROOT_PROBE`, which changes
  *     nothing), over the node's socket, is REFUSED for want of `root`'s
  *     authorization. Taken: the producer's account takes anything (it is on
  *     auth-any: the chain was booted without `-k`).
@@ -96,7 +173,7 @@ export function requireCli(port) {
  * was seen.
  */
 export function producersSign({ run, bin, host, port, accountKey, producerKey, blockKey }) {
-    const probe = JSON.stringify([{ sender: "root", service: "genesis", method: "get_token", data: {} }]);
+    const probe = ROOT_PROBE;
     const said = (fn) => {
         try {
             fn();
@@ -143,7 +220,7 @@ export function producersSign({ run, bin, host, port, accountKey, producerKey, b
  * throws if the chain refuses.
  */
 export function producersOpen({ run }) {
-    const probe = JSON.stringify([{ sender: "root", service: "genesis", method: "get_token", data: {} }]);
+    const probe = ROOT_PROBE;
     try {
         run(["push", "-"], probe);
     } catch (e) {
@@ -239,59 +316,114 @@ export function findCli(port) {
     };
     const cli = { run, push, pushed, key };
 
-    // A chain that bills from its boot (the Genesis package): the network's
-    // token exists, `prod` holds its treasury, and an account without fuel
-    // can send nothing.
-    let networkToken;
-    /** The network's token, which fuel is bought in; 0 on a chain that has none. */
+    // THE NETWORK'S TOKEN IS NAMED BY WHOEVER RUNS THE SCRIPT
+    // (NETWORK_TOKEN_ID): no service of the chain is asked which it is.
+    // What is paid in it comes out of an ordinary account's OWN balance
+    // (`prod`'s unless another payer is named), which whoever made the
+    // token filled.
+    /**
+     * The network's token, which fuel is bought in, as NETWORK_TOKEN_ID
+     * names it; 0 where it is not set: a chain with no such token, on
+     * which this client funds nothing. A value that is no token's number
+     * is an error, and never 0.
+     */
     cli.networkToken = () => {
-        if (networkToken === undefined) {
-            try {
-                const got = pushed([{ sender: "prod", service: "genesis", method: "get_token", data: {} }], "genesis", "get_token");
-                networkToken = Number(got ?? 0) || 0;
-            } catch {
-                networkToken = 0; // No such service: a chain from before it.
-            }
+        const named = process.env.NETWORK_TOKEN_ID ?? "";
+        if (named === "") return 0;
+        if (!/^[1-9]\d*$/.test(named)) throw new Error(`NETWORK_TOKEN_ID is ${JSON.stringify(named)}: it names the network's token by its number`);
+        return Number(named);
+    };
+    let billing;
+    /**
+     * The account the chain names as billing (`whoBills`), asked ONCE a
+     * run; `null`: nobody bills. A chain that does not answer throws, each
+     * time it is asked.
+     *
+     * ASKED AS `prod`, SIGNED IN FOR THE QUESTION (`psibase login`, with
+     * the producer's account's key on a chain booted with one): a node that
+     * serves only its own users answers a query of nobody else. The token
+     * is kept nowhere and printed nowhere.
+     */
+    cli.billingService = () => {
+        if (billing !== undefined) return billing;
+        const host = process.env.PSIBASE_HOST ?? "psibase.localhost";
+        let token;
+        try {
+            token = run(["login", ...(producerKey ? ["--sign", producerKey] : []), "prod"]).trim().split("\n").pop().replace(/^bearer\s+/i, "");
+        } catch (e) {
+            throw new Error(`the node was not asked which service bills: \`prod\` could not sign in to ask (${`${e.stderr ?? ""}`.trim().split("\n").pop()?.slice(0, 160) || "psibase login failed"})`);
         }
-        return networkToken;
+        billing = whoBills({ socket: `${dir}/socket`, host, token });
+        return billing;
     };
     // (A tag is a number of 64 bits, which an action's JSON carries as its decimal digits in a text; "0": none.)
     const own = (account) => ({ trustee: account, beneficiary: account, kind: 0, tag: "0" });
     /**
-     * Fuel for an account a script drives, from the treasury: far more than
-     * the buffer a sign-up starts with, so that a script that sends hundreds
-     * of transactions from one account tests the page it is about and not
-     * what fuel costs. (What a new account can do on its own gift is the
-     * store walk's and the sign-up steps' to show; this is not how a person
-     * gets fuel.) `units` of the token's smallest unit; default 5,000.0000.
+     * Fuel for an account a script drives, out of `payer`'s own balance:
+     * far more than the buffer a sign-up starts with, so that a script that
+     * sends hundreds of transactions from one account tests the page it is
+     * about and not what fuel costs. (What a new account can do on its own
+     * gift is the store walk's and the sign-up steps' to show; this is not
+     * how a person gets fuel.) `units` of the token's smallest unit;
+     * default 5,000.0000.
+     *
+     * HELD BY THE ACCOUNT THE CHAIN NAMES AS BILLING (`cli.billingService`),
+     * under its fuel kind. Nothing is sent, and nothing fails, where no
+     * token is named (the chain is then not asked who bills) or where the
+     * chain says that nobody bills.
+     *
+     * A BILLING SERVICE THAT WAS NOT TOLD THE TOKEN TAKES NO FUEL IN IT: the
+     * token service refuses the payment ("the trustee does not offer one"),
+     * which is said here as what it is, a set-up that was not made, and is
+     * an error: the caller named this token as the one fuel is bought in.
      */
-    cli.fuel = (account, units = 50_000_000) => {
+    cli.fuel = (account, units = 50_000_000, payer = "prod") => {
+        const token = cli.networkToken();
+        if (!token) return;
+        const bills = cli.billingService();
+        if (!bills) return;
+        try {
+            push([
+                {
+                    sender: payer,
+                    service: "tokens",
+                    method: "transfer",
+                    data: { token_id: token, from: own(payer), to: { trustee: bills, beneficiary: account, kind: FUEL_KIND, tag: "0" }, amount: { value: units }, memo: "fuel for a test", data: "", flags: 0, terms: 0 },
+                },
+            ]);
+        } catch (e) {
+            if (!/the trustee does not offer one/.test(`${e.stderr ?? ""}`)) throw e;
+            throw new Error(
+                `@${bills}, which the chain names as billing, offers no fuel in token #${token} (NETWORK_TOKEN_ID): it was not set up to bill in that token, or the token named is not the one it bills in. No fuel was sent to ${account}`,
+            );
+        }
+    };
+    /**
+     * Funds an account that exists: 100.0000 of the network's token that
+     * WAIT for it (nothing is accepted for an account:
+     * gofractally/psibase#2404), and fuel for a script's worth of
+     * transactions. The payment is a plain transfer out of `payer`'s OWN
+     * balance (`prod`'s unless another account is named), sent to wait: it
+     * is held by the payer for the account until the account accepts the
+     * token and claims it, and the wallet shows it as waiting from the
+     * payer, with the memo "Welcome". The account has NO balance of its own
+     * after this: for an account that is to act (it has fuel, where
+     * somebody bills) and not to pay. Once for an account: the payment is
+     * made each time it is asked for. Nothing is sent where no token is
+     * named.
+     */
+    cli.fund = (name, payer = "prod") => {
         const token = cli.networkToken();
         if (!token) return;
         push([
             {
-                sender: "prod",
+                sender: payer,
                 service: "tokens",
                 method: "transfer",
-                data: { token_id: token, from: own("prod"), to: { trustee: "vserver", beneficiary: account, kind: FUEL_KIND, tag: "0" }, amount: { value: units }, memo: "fuel for a test", data: "", flags: 0, terms: 0 },
+                data: { token_id: token, from: own(payer), to: own(name), amount: { value: 1_000_000 }, memo: "Welcome", data: "", flags: WAIT, terms: 0 },
             },
         ]);
-    };
-    /**
-     * Funds an account that exists much as a page sign-up is funded:
-     * 100.0000 of the network's token that WAIT for it (nothing is
-     * accepted for an account: gofractally/psibase#2404), and fuel for a
-     * script's worth of transactions. The payment is released by the
-     * producer from what genesis holds (`genesis.release`), so it waits
-     * held by genesis; a page sign-up's waits held by the invite service
-     * (gofractally/psibase#2532). It has NO balance of its own after this:
-     * for an account that is to act (it has fuel) and not to pay. Once for
-     * an account: the payment is made each time it is asked for.
-     */
-    cli.fund = (name) => {
-        if (!cli.networkToken()) return;
-        push([{ sender: "prod", service: "genesis", method: "release", data: { to: name, amount: { value: 1_000_000 } } }]);
-        cli.fuel(name);
+        cli.fuel(name, undefined, payer);
     };
     /**
      * Makes an account the command line acts as (it authenticates with
@@ -300,9 +432,10 @@ export function findCli(port) {
      * 100.0000 of the network's token IN ITS OWN BALANCE. Nothing lands in
      * a balance without its account's act, so the account acts, here, by
      * the command line that is its only hand: it accepts the token and
-     * lets payments of it land, and then the treasury pays it. (No welcome
-     * is asked for it: a welcome waits, and is claimed by its tag, which a
-     * person's wallet reads and this client does not.)
+     * lets payments of it land, and then `prod` pays it out of its own
+     * balance. (No welcome is asked for it: a welcome waits, and is claimed
+     * by its tag, which a person's wallet reads and this client does not.)
+     * Where no token is named the account is made and given nothing.
      */
     cli.account = (name) => {
         signed(["create", "-k", key, name]);

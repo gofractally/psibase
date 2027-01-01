@@ -9,9 +9,17 @@ import { type Fuel } from "@/lib/schemas";
 // row shows what the token service holds (the escrow), with the plugin's
 // own sentence that the credit is not in it. When the billing service
 // has a client plugin the WALLET'S plugin can ask, this is where its
-// answer comes in.
+// answer comes in, and with it WHO SAID IT (`service`): the account the
+// chain names as the one that bills, which whoever asks has to know to
+// ask it. The page names no account itself.
 
-/** The user's fuel as the billing service says it: not asked (see above). */
+/**
+ * The user's fuel as the billing service says it, and the account of that
+ * service: neither is asked (see above).
+ */
 export const useFuel = (
     _user: string | null | undefined,
-): { data: Fuel | undefined } => ({ data: undefined });
+): { data: Fuel | undefined; service: string | undefined } => ({
+    data: undefined,
+    service: undefined,
+});

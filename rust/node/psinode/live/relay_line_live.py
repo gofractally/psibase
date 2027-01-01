@@ -37,7 +37,7 @@ past a neighbour, the case `far` fails: the test is red. It goes green
 when the node forwards those messages.
 
   relay_line_live.py --build <prefix with rust/release/psibase and share/psibase/packages>
-                     --psinode-rs <binary> --work <empty dir> [--transfers 20]
+                     --psinoder <binary> --work <empty dir> [--transfers 20]
 
 Nothing listens on TCP. The interpreter needs the modules of
 programs/psinode/tests/requirements.txt.
@@ -209,7 +209,7 @@ class Line(delta_join_live.Live):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--build', required=True)
-    parser.add_argument('--psinode-rs', required=True)
+    parser.add_argument('--psinoder', required=True)
     parser.add_argument('--work', required=True)
     parser.add_argument('--transfers', type=int, default=20, help='pushed to each node, one after another')
     parser.add_argument('--limit', type=int, default=8, help='seconds a transfer is valid and is waited for')
@@ -220,7 +220,7 @@ def main():
     parser.add_argument('--consensus', default='cft', choices=['cft', 'bft'])
     args = parser.parse_args()
     args.build = os.path.abspath(args.build)
-    args.psinode_rs = os.path.abspath(args.psinode_rs)
+    args.psinoder = os.path.abspath(args.psinoder)
     args.work = os.path.abspath(args.work)
     os.makedirs(args.work, exist_ok=True)
     if os.listdir(args.work):

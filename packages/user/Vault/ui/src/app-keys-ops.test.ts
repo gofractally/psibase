@@ -14,6 +14,7 @@ import { accountNumber } from "./derive";
 import { type AppScope, appNumber, boxOpen, encodeXpub, publicOf, sealTo } from "./key-roots";
 import { rootFrom, vaultSecretOf, vaultWrapKey } from "./passkey/account-keys";
 import { openVault } from "./vault.testkit";
+import { overWire } from "./wire.testkit";
 
 const CHAIN = new Uint8Array(32).fill(7);
 const hex = bytesToHex;
@@ -52,7 +53,8 @@ beforeEach(() => load(true));
 
 /** The account's vault is made in the browser in use, which keeps none of it yet, with a passkey that was found to be the account's. */
 const open = (k: ReturnType<typeof passkey>, account: string, legacy = false) => openVault(session, store, account, k.key, k.credentialId, { derived: legacy ? undefined : k.p, foundOwn: true });
-const ks = <T>(request: Record<string, unknown>, as = "host", account = "host") => answer(as, account, request as never) as Promise<T>;
+/** (The message carries bytes and the child's number; what is written and compared here is their hex and its decimal: wire.testkit.ts.) */
+const ks = <T>(request: Record<string, unknown>, as = "host", account = "host") => overWire<T>((sent) => answer(as, account, sent as never))(request);
 const scope = (account: string, app: string): AppScope => ({ chainId: CHAIN, account: accountNumber(account), app: appNumber(app) });
 const whose = (account: string) => ({ chainId: CHAIN, account: accountNumber(account) });
 const pub = async (account: string, app: string, name = "enc") => (await ks<{ key: string }>({ op: "ks/app-pub", account, app, label: name })).key;
@@ -146,8 +148,12 @@ describe("what the vault says of an account's and an app's keys", () => {
                 await expect(ks(request), `${request.op} ${String(app)}`).rejects.toMatchObject({ code: "invalid-input" });
         }
         const item = { eph: hex(publicKeyOf(sha256(utf8ToBytes("e")))), context: NOTE };
-        for (const key of [{}, { kind: "root" }, { kind: "plain" }, { kind: "child", label: "in" }, { kind: "child", label: "in", child: "0" }, { kind: "child", label: "in", child: "18446744073709551616" }, { kind: "child", label: "in", child: 5 }, null])
+        for (const key of [{}, { kind: "root" }, { kind: "plain" }, { kind: "child", label: "in" }, null])
             await expect(ks({ op: "ks/app-decap", account: "bob", app: "chat", key, items: [item] }), JSON.stringify(key)).rejects.toMatchObject({ code: "invalid-input" });
+        // (A child's number above 2^64 - 1, and one that is no text, are no text of a child: the door that makes the
+        // message refuses them, wire.testkit.ts, and the vault is not asked.)
+        for (const child of ["18446744073709551616", 5])
+            await expect(ks({ op: "ks/app-decap", account: "bob", app: "chat", key: { kind: "child", label: "in", child }, items: [item] }), String(child)).rejects.toMatchObject({ name: "TextRefusal", code: "invalid-input" });
     });
 });
 
@@ -202,18 +208,23 @@ describe("the ask (ks/key-ask, ks/key-answer, ks/key-answer-open): one account l
             { ...good[0], to: "psibase/coordinator" },
             { ...good[0], to: undefined },
             { ...good[0], app: "psibase/key-ask" },
-            { ...good[0], nonce: "5a".repeat(15) },
-            { ...good[0], firstContact: first.slice(2) },
             { ...good[1], kind: 0 },
             { ...good[1], kind: 3 },
             { ...good[1], kind: "1" },
-            { ...good[1], ask: asked.slice(2) },
             { ...good[1], app: undefined },
-            { ...good[2], answer: "00".repeat(65) },
-            { ...good[2], answer: "00".repeat(99) },
             { ...good[2], from: "Not A Name" },
         ])
             await expect(ks(bad), JSON.stringify(bad)).rejects.toMatchObject({ code: "invalid-input" });
+        // (An ask, an answer, a first-contact key and an ask's random bytes of another size are no text of the member's
+        // size: the door that makes the message refuses them, wire.testkit.ts, and the vault is not asked.)
+        for (const bad of [
+            { ...good[0], nonce: "5a".repeat(15) },
+            { ...good[0], firstContact: first.slice(2) },
+            { ...good[1], ask: asked.slice(2) },
+            { ...good[2], answer: "00".repeat(65) },
+            { ...good[2], answer: "00".repeat(99) },
+        ])
+            await expect(ks(bad), JSON.stringify(bad)).rejects.toMatchObject({ name: "TextRefusal", code: "invalid-input" });
     });
 });
 

@@ -7,7 +7,7 @@
 //! `rust/psibase/tests/claims_vectors.rs` holds them to the vector files
 //! both nodes read.
 
-use crate::{sha256, Checksum256, Seconds, Tapos, TimePointSec};
+use crate::{sha256, Checksum256, Seconds, Tapos, TimePointSec, Transaction};
 
 /// What begins the bytes a key signs for a transaction. ASCII, no
 /// terminator: 22 bytes.
@@ -15,12 +15,24 @@ pub const TRANSACTION_TAG: &str = "psibase:transaction:v1";
 
 /// What stands in place of a block's id for a transaction that names no
 /// block: a sign-in, which is never put in a block. No block has this id.
-pub const NO_BLOCK_ID: Checksum256 = [0; 32];
+pub const NO_BLOCK_ID: Checksum256 = Checksum256([0; 32]);
 
 /// What a signer says in place of signing for one block under a header
 /// that names another ([`SigningHead::bytes_to_sign`]).
 pub const NOT_THE_HEADS_BLOCK: &str =
     "the transaction's header does not name the block it would be signed for";
+
+/// What a signer says where the chain's limit for a transaction's proofs
+/// does not cover the checks of `claims` signatures
+/// ([`SigningHead::signature_budget`] gives none). Such a transaction is
+/// not made: it is never signed with a budget of 0 in the place of the one
+/// it needs. The one sentence of every signer in Rust.
+pub fn limit_does_not_cover(claims: usize) -> String {
+    match claims {
+        1 => "the chain's limit for proofs does not cover one signature".to_string(),
+        claims => format!("the chain's limit for proofs does not cover {claims} signatures"),
+    }
+}
 
 /// What a node refuses a transaction with whose `refBlockIndex` names a
 /// slot of the record of recent blocks that was never written. The same
@@ -32,8 +44,8 @@ pub const NAMES_NO_BLOCK: &str = "the transaction names a block this chain does 
 pub fn signed_hash_preimage(block_id: &Checksum256, transaction_id: &Checksum256) -> [u8; 86] {
     let mut bytes = [0u8; 86];
     bytes[..22].copy_from_slice(TRANSACTION_TAG.as_bytes());
-    bytes[22..54].copy_from_slice(block_id);
-    bytes[54..].copy_from_slice(transaction_id);
+    bytes[22..54].copy_from_slice(&block_id[..]);
+    bytes[54..].copy_from_slice(&transaction_id[..]);
     bytes
 }
 
@@ -106,8 +118,8 @@ pub fn key_claim(checker: &Checksum256, key: &[u8]) -> crate::Claim {
 // same code through `psibase_code_c`, so that both nodes give one answer
 // for every stream (`doc/consensus/claims.md`, section 5).
 pub use psibase_code::{
-    code_not_compressed, compress_code, compress_code_quick, inflate_code, inflated_size,
-    stored_module, NotCode, MAX_INFLATED_CODE,
+    code_compressor, code_not_compressed, compress_code, compress_code_quick, inflate_code,
+    inflated_size, stored_module, NotCode, MAX_INFLATED_CODE,
 };
 
 /// The budget for a transaction's proofs: the 16 bits of the header's
@@ -776,5 +788,130 @@ impl SigningHead {
             claimBudget: self.key_signature_budget(keys)?,
             ..self.hash_tapos()
         })
+    }
+}
+
+/// What a signing is for (`doc/consensus/claims.md`, sections 3 and 7):
+/// the block the transaction names, by the header's index and by its whole
+/// id, and the pair its budget is counted in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SignFor {
+    pub ref_block_index: u8,
+    /// What stands in the block's place in what the key signs.
+    pub block_id: Checksum256,
+    pub pair: claim_gas::Pair,
+}
+
+impl SignFor {
+    /// A transaction: it names the block the head says to name.
+    pub fn block(head: &SigningHead) -> SignFor {
+        SignFor {
+            ref_block_index: head.refBlockIndex,
+            block_id: head.refBlockId,
+            pair: head.pair(),
+        }
+    }
+
+    /// A sign-in, which is never put in a block and names none: index 0,
+    /// and [`NO_BLOCK_ID`] in the block's place. It is held to the chain's
+    /// current pair, which is all it takes of a head.
+    pub fn sign_in(pair: claim_gas::Pair) -> SignFor {
+        SignFor {
+            ref_block_index: 0,
+            block_id: NO_BLOCK_ID,
+            pair,
+        }
+    }
+}
+
+/// A transaction as it is signed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToSign {
+    /// The packed transaction: what is sent, and what the id is of.
+    pub packed: Vec<u8>,
+    /// The transaction's id, SHA-256 of `packed`. No key signs it.
+    pub id: Checksum256,
+    /// What the key signs, and what the node's verify code is handed:
+    /// [`signed_hash`] of the named block's whole id and `id`. A signer
+    /// that is handed 32 bytes to sign as they are is handed these.
+    pub signed_hash: Checksum256,
+}
+
+/// Why [`to_sign`] made nothing to sign.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NothingToSign {
+    /// The header names another block than the one the signing is for
+    /// ([`NOT_THE_HEADS_BLOCK`]).
+    NotTheHeadsBlock,
+    /// The chain's limit for proofs does not cover the checks of this
+    /// many claims ([`limit_does_not_cover`]).
+    LimitDoesNotCover(usize),
+}
+
+impl std::fmt::Display for NothingToSign {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NothingToSign::NotTheHeadsBlock => f.write_str(NOT_THE_HEADS_BLOCK),
+            NothingToSign::LimitDoesNotCover(claims) => f.write_str(&limit_does_not_cover(*claims)),
+        }
+    }
+}
+
+impl std::error::Error for NothingToSign {}
+
+/// `transaction`, whose claims are complete, as it is signed for
+/// `sign_for`: its header states the smallest budget that covers one
+/// signature check for each claim under that pair (none: 0); then its id,
+/// and what the key signs.
+///
+/// Its header names the block it is signed for, by `sign_for`'s index (a
+/// sign-in: 0), or nothing is made to sign: a header that names another
+/// block would be signed with the id of a block it does not name. Nor is
+/// anything made to sign where the chain's limit does not cover its
+/// claims: a transaction with a claim never states the budget 0.
+pub fn to_sign(mut transaction: Transaction, sign_for: &SignFor) -> Result<ToSign, NothingToSign> {
+    if transaction.tapos.refBlockIndex != sign_for.ref_block_index {
+        return Err(NothingToSign::NotTheHeadsBlock);
+    }
+    let needs = vec![claim_gas::SIGNATURE_CHECK; transaction.claims.len()];
+    transaction.tapos.claimBudget = claim_gas::budget(sign_for.pair, &needs)
+        .ok_or(NothingToSign::LimitDoesNotCover(needs.len()))?;
+    let packed = psio::to_pssz(&transaction);
+    let id = sha256(&packed);
+    let signed_hash = signed_hash(&sign_for.block_id, &id);
+    Ok(ToSign {
+        packed,
+        id,
+        signed_hash,
+    })
+}
+
+/// The signed transaction as it is pushed, packed: the packed transaction
+/// ([`ToSign::packed`]) and its proofs, one for each claim in the claims'
+/// order.
+pub fn signed_transaction(packed: Vec<u8>, proofs: Vec<Vec<u8>>) -> Vec<u8> {
+    psio::to_pssz(&crate::SignedTransaction {
+        transaction: psio::pssz::Nested::unchecked(packed),
+        proofs,
+        subjectiveData: None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// THE FAULT: the words for one signature said of several, or the
+    /// other way round.
+    #[test]
+    fn the_limits_words_count_the_signatures() {
+        assert_eq!(
+            [1, 2, 3].map(limit_does_not_cover),
+            [
+                "the chain's limit for proofs does not cover one signature",
+                "the chain's limit for proofs does not cover 2 signatures",
+                "the chain's limit for proofs does not cover 3 signatures",
+            ]
+        );
     }
 }

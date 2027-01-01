@@ -74,9 +74,16 @@ device be able to revoke it?
 
 ## Engineering tasks
 
-- **Replace the legacy browser signing bridge.** Move from `Supervisor.hostSubmit`
-  to `ks/sign-tx`, so the vault receives the transaction itself from the broker.
-  Plan removal of the legacy `transact` dependency and its [proof limit](evidence.md).
+- **Replace the legacy browser signing bridge.** Built for an account of `auth-sig`
+  and of `auth-any`: the host packs and hashes the transaction itself, from the
+  actions it checked ([Signing and the legacy bridge](browser.md#signing-and-the-legacy-bridge)).
+  The vault keeps signing a hash (`ks/sign`):
+  it never receives a transaction, and knows nothing of any application.
+  Left: an account that signs another way, and the pages that have only a legacy
+  plugin; the host's own senders that still pack in TypeScript
+  (`host/publish-roots.ts`, `sign-in/owner-tx.ts`); the [proof limit](evidence.md) of
+  the legacy `transact` plugin, which the host keeps for now; who the app is entered as
+  and the query token, which are still asked of legacy plugins.
   Resolve the [frame policy](#signing-and-frame-policy) as part of that work.
 
 - **Test [broker behavioral parity](hosts.md#broker-behavioral-parity).** Run one set

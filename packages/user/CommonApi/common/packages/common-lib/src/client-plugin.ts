@@ -9,6 +9,11 @@
 //     const tokens = clientPlugin<TokensMethods, TokensEvents>();
 //     const page = await tokens.call("balances", { page: { first: 20 } });
 //     const off = tokens.on("balance_changed", ({ balance }) => redraw(balance));
+//     // An event may name no row: more changed in one step than the plugin
+//     // tells one by one. A view that keeps rows reads them again then. The
+//     // wallet has three such: `many_balances_changed`, `many_tokens_changed`
+//     // and `many_escrows_changed`.
+//     tokens.on("many_balances_changed", () => readAgain());
 //     tokens.onState((s) => banner(s.status, s.reason));
 //
 // RULES (the supervisor enforces them; nothing here can get around them)
@@ -168,14 +173,17 @@
 //   type maps, so calls and handlers are checked:
 //
 //     type Methods = { balances: { args: { page: Page }; result: Connection<BalanceLine> }; ... };
-//     type Events  = { balance_changed: { balance: BalanceLine }; ... };
+//     type Events  = { balance_changed: { balance: BalanceLine }; many_balances_changed: {}; ... };
 //
 //   They are generated from the plugin's own schema
 //   (`psicl describe <service> --typescript`), not written by hand.
 //   Without them every method takes and gives `unknown`-typed JSON.
 //   Bytes are a `Uint8Array` (see RULES; hex text in a call that gives
 //   none); 64-bit integers that do not fit a JS number are text, an
-//   absent optional is `null`.
+//   absent optional is `null`. An event with no arguments is `{}`: it
+//   carries nothing to apply, and its handler reads again (the wallet's
+//   `many_balances_changed`, `many_tokens_changed` and
+//   `many_escrows_changed` are such).
 //
 // LIVE QUERIES
 //   `live(prepared, onItem, onEnd?)` opens a live query on this page's own
@@ -700,8 +708,8 @@ const connect = (): ClientPlugin => {
                 const frame = element?.contentWindow;
                 if (!element || !frame)
                     throw new Error("the supervisor's frame is gone");
-                // The legacy frame is not asked for `session` or
-                // `network-name`: a page that has it asks it directly.
+                // The legacy frame is not asked for `session`: a page
+                // that has it asks it directly.
                 // It is asked for `live`, as for a call: the host behind
                 // it is the same one.
                 // It is asked for `accounts`: it is the same host's frame
@@ -711,7 +719,7 @@ const connect = (): ClientPlugin => {
                 return {
                     frame,
                     origin: new URL(element.src).origin,
-                    answers: ["accounts", "sign-out", "switch-intent", "live"],
+                    answers: ["accounts", "sign-out", "switch-intent", "live", "network-name"],
                 };
             });
 

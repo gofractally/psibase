@@ -21,7 +21,14 @@ verifyViteCache(appDirectory);
 export default defineConfig((config) => ({
     plugins: [
         createSharedViteConfig({ manualChunks: {} }),
-        createPsibaseConfig(config, { appDirectory }),
+        createPsibaseConfig(config, {
+            appDirectory,
+            // The run time of a prepared query, which a generated module
+            // (src/generated/*.pql.ts) imports by this name: PSIO's source,
+            // where this package takes all of PSIO's JavaScript from (the
+            // tests resolve it the same way: vitest.config.mts).
+            additionalAliases: [{ find: /^psio\/pql-runtime$/, replacement: path.resolve(appDirectory, "../../../../external/psio/js/src/pql-runtime.ts") }],
+        }),
         {
             // The frame loads what the sign-in page asks of it by address
             // (frame.ts PASSKEY_OPS), so that the frame itself is one small
@@ -84,7 +91,7 @@ export default defineConfig((config) => ({
             name: "vault-frame-is-one-script",
             enforce: "post",
             transformIndexHtml: (html, ctx) =>
-                ctx.filename.endsWith("frame.html") || ctx.filename.endsWith("enter.html") ? html.replace(/\s*<link rel="stylesheet"[^>]*>/g, "") : html,
+                ctx.filename.endsWith("frame.html") || ctx.filename.endsWith("enter.html") || ctx.filename.endsWith("runner.html") ? html.replace(/\s*<link rel="stylesheet"[^>]*>/g, "") : html,
         },
     ],
     build: {
@@ -109,6 +116,7 @@ export default defineConfig((config) => ({
                 enter: path.resolve(appDirectory, "enter.html"),
                 // Where an app's pages are given their keys (enter/page.ts).
                 grant: path.resolve(appDirectory, "grant.html"),
+                runner: path.resolve(appDirectory, "runner.html"),
             },
         },
     },

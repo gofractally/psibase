@@ -14,7 +14,8 @@ only owns the site.
 
 Every page has `default-src 'none'; script-src 'self'; style-src 'self'
 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none';
-object-src 'none'`. They differ in two directives only (`postinstall.json`):
+object-src 'none'`. They differ in two directives only (`site-settings/`),
+except the two frames of a sealed run (below the table):
 
 | Page | What it is | `frame-ancestors` | `form-action` |
 |---|---|---|---|
@@ -24,6 +25,15 @@ object-src 'none'`. They differ in two directives only (`postinstall.json`):
 | `/cli-login.html` | Signs a terminal client in: hands the account's signing key, sealed, to a listener on this computer | `'none'` | `http://127.0.0.1:*` |
 | `/grant.html` | On the way into an app, in a browser that keeps the vault's storage apart under each site: names the app and the account and gives the app's pages their keys, sealed to the vault's frame there | `'none'` | `'none'` |
 | `/enter.html` | The frame of the node's entering page on an app's host: says whether a key is needed there, and takes the grant; it shows nothing | `*.<root>` | `'none'` |
+| `/runner.html` | Where sealed modules run ([Sealed runs](#sealed-runs-data-only-one-module-can-read)): a walled frame inside `/frame.html`; it shows nothing | `<root>` and `*.<root>` | `'none'` |
+
+`/frame.html` also has `frame-src 'self'`, so that it can hold the runner's
+frame and nothing else. `/runner.html` has a policy of its own: `default-src
+'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src blob:; sandbox
+allow-scripts`. It is the one page of the vault that may compile wasm, and
+`sandbox` takes the vault's origin from it: it has no storage, no cookie and
+no reach into any other page. It has no `connect-src`, so it reaches no host
+at all.
 
 `connect-src 'self'` holds everywhere: the vault's pages reach no other host.
 `/cli-login.html` is the only page that may post a form, and only to this
@@ -53,8 +63,9 @@ vault's own page placed with it:
 - under Supervisor's sign-in page, what a passkey just unlocked, carried the
   same way from `/passkey.html` (`passkey/held.ts carried`).
 
-A grant is dropped, never by age: when the account's **epoch** has moved past
-it (signed out of the browser, the vault locked by its holder, keys destroyed:
+A grant is dropped, never by age: when the account's **epoch** is not the one
+it was made at (signed out of the browser, the vault locked by its holder,
+keys destroyed, or the epoch begun anew after its cookie went:
 `enter/epoch.ts`); when a newer one for the same account takes its place; and
 a grant whose signing key is not the one the chain names is simply not the key
 that is asked for, which leads the visitor round by the entering page again.
@@ -255,8 +266,18 @@ openBytes`): `ks/seal { account, app, name, data }` gives the sealed bytes,
 `ks/open { account, app, name, sealed }` gives the bytes back. AES-256-GCM
 under the app's settings key (from P), with the network, the account, the
 app and the name as additional data: what was sealed for one app, account or
-name does not open for another, and what was changed does not open. At most
-256 KiB a call (settings, not files). Neither asks the person anything: a
+name does not open for another, and what was changed does not open. THE
+SEALED BYTES ARE ONE PACKED RECORD (`sealed-data.ts` `VaultEnvelope`, pssz: a
+version byte, 1; the nonce, 12 bytes; the ciphertext with its tag), the same
+bytes the terminal's vault writes (`rust/psibase_vault/src/sealing.rs`), so a
+block sealed by either opens in the other. There is one form and no reader
+of another. What is not that record (JSON text with the nonce and the
+ciphertext in hex, too) is refused as no sealed data. What is that record and
+does not open (it was sealed for another app, account or name, or it was
+changed) is refused in other words: not sealed for this app and account, or
+changed. At most 256 KiB a call (settings, not files); the name and the size
+are held to their rule before the app's key is made, so what is refused for
+either has no key made for it. Neither asks the person anything: a
 locked vault answers `locked`, and the caller goes on with its device copy
 and tries later (common-lib `settings.ts load`). The operation that returned
 the key to the host (`ks/settings-key`) is removed. WHO NAMES THE APP: only
@@ -527,7 +548,8 @@ checked that the passkey is the account's). The owner's ruling: a terminal
 is trusted like a browser. Its vault process derives the two roots and the
 app-keys master from it, seals and opens the apps' data with it
 (`rust/psibase_vault/src/sealing.rs`, this vault's `session.ts` byte for
-byte), keeps it in memory only and never gives it out
+byte), makes the key of an app's sealed module from it ("Sealed runs", "In
+a terminal"), keeps it in memory only and never gives it out
 (`KeyRoots/APP-KEYS-DESIGN.md`, section 3). The page says so before the
 passkey is asked for.
 
@@ -561,9 +583,10 @@ through the browser").
   which hands the secret over anew.
 - **In use**: only `vault.wasm` (`rust/psibase_vault/src/roots.rs`, no
   imports) has them. It answers a box's secret or a signature under ONE
-  app's key, and seals or opens ONE app's data; the app is the broker's
-  stamp (`psibase_broker::Broker::app_keys`, `app_seals`), never a
-  module's word. There is no method that gives the secret, a root, an
+  app's key, and seals or opens ONE app's data, or the records of ONE
+  sealed module of one app; the app is the broker's
+  stamp (`psibase_broker::Broker::app_keys`, `app_seals`,
+  `sealed_run_call`), never a module's word. There is no method that gives the secret, a root, an
   app's secret or an app's private key out: a view or a plugin asks the
   cli supervisor (psicl), which asks the vault, and gets bytes.
 
@@ -573,7 +596,8 @@ vault process's memory, while it lives and until the account is signed out
 there: P, the account's vault secret, and what it makes: the master and the
 two root private keys with their chain codes, which are the account's key
 in EVERY app on this network, present and future, for as long as these
-roots are the account's; every app's sealed data and settings; and the
+roots are the account's; every app's sealed data and settings, and the
+records of every app's sealed modules; and the
 wallets could be derived from it (the terminal has no operation that
 does). Not the owner key, and not the passkey itself.
 
@@ -605,44 +629,446 @@ may ask; never a private key in an answer or a grant; the partitioned
 frame). End to end, outside Chat: `packages/user/KeyNotes` (two apps, two
 accounts, a second device; `e2e/key-roots.mjs`).
 
+## Sealed runs: data only one module can read
+
+*(The owner, 2026-12-29.)* An app keeps data that only its own code may
+read: a masked amount, a private note. The vault seals such data for ONE
+wasm module of ONE app and opens it for that module of that app alone. The
+app's plugin never holds the key or the opened bytes. It hands the vault
+sealed records and gets back what the module chose to say: a balance, a sum,
+a yes or no.
+
+The vault approves nothing here and keeps no list of modules. Whether a
+person lets a package run is for Supervisor and Home to ask. The vault's one
+promise is that **what an app's module sealed is opened only for the same
+bytes, run for the same app**: nobody outside the vault can swap the code
+that reads it, and no other app reads it by serving the same code.
+
+### The call
+
+`ks/sealed-run`, asked by Supervisor's `host` and nobody else
+(`ui/src/keystore.ts`, `ui/src/sealed/op.ts`):
+
+| Member | What it is |
+|---|---|
+| `account` | whose vault |
+| `app` | the app whose plugin asks: Supervisor's word, from the broker's stamp |
+| `hash` | SHA-256 of the module's bytes: 32 bytes (a `Uint8Array`) |
+| `module` | the module's bytes (a `Uint8Array`); optional, sent when the vault answers `module-needed` |
+| `libraries` | the bytes of libraries the module calls (at most four `Uint8Array`s); optional, sent when the vault answers `library-needed` |
+| `method` | 1 to 64 of `a-z`, `0-9` and `_`, the first a letter |
+| `records` | the sealed records, each a `Uint8Array`; at most 4096 |
+| `args` | the public arguments, bytes (a `Uint8Array`) |
+
+The answer is `{ result, sealed }`: the module's public result, and the
+records it had sealed, each a `Uint8Array`. Nothing else comes out.
+
+What the vault does, in order:
+
+1. Checks the request. With `module`, it hashes the bytes itself and
+   refuses unless that is `hash`. A hash somebody states is taken for no
+   bytes but those.
+2. Opens the account's vault as `ks/app-decap` does: `locked`, `not-here`
+   with `partition: true` and `no-secret` mean what they mean there.
+3. Has the runner compile the module, or use the compiled one it holds for
+   `hash`. Each of `libraries` is hashed here and compiled the same way,
+   kept under the hash of its own bytes. A library the module names that
+   the runner does not hold refuses the call (`library-needed`).
+4. Makes the key and opens every record. One that does not open refuses the
+   whole call.
+5. Hands the opened records and `args` to the module, in the runner.
+6. Seals each record the module gives back, under the same key, and answers.
+
+A refusal that is about the request is `invalid-input` with `detail.reason`:
+
+| `reason` | What happened |
+|---|---|
+| `module-needed` | the runner holds no module for `hash`: ask again with `module` |
+| `library-needed` | the runner lacks a library the module calls: `detail.package`, `detail.module` and `detail.hash` name it as the module's import does. Ask again with its bytes in `libraries` |
+| `not-this-module` | `module` is not the bytes `hash` names |
+| `module-refused` | the bytes are not a sealed module (the interface, below) |
+| `module-failed` | the module trapped, answered outside its memory, or did not answer in 10 seconds |
+| `module-declined` | the module refused; `detail.code` is its own code |
+| `not-sealed-here` | record `detail.index` was not sealed by this module for this app and account on this network, or was changed |
+
+### The key and a sealed record
+
+```text
+key    = K(P, 15, app, SHA-256(module's bytes))
+         derive.ts's K: HMAC-SHA-256 under P of
+         u32le(1) || u8(15) || chainId[32] || account u64le || app u64le || hash[32]
+record = u8(1) || nonce[12] || AES-256-GCM(key, nonce, plain)
+         additional data: "psibase/vault/sealed-run/v1"
+```
+
+P is the vault secret from the passkey, so a record sealed on one device
+opens on every device that has the passkey. The network, the account, the
+app and the module's hash are in the key: the key of another network,
+account, app or module opens nothing. A record is 29 bytes longer than what
+it holds. The nonce is random: one account can seal about four billion
+records for one module of one app before two nonces are likely to meet.
+
+**A changed module is another module.** One byte of difference is another
+hash and another key. An app that ships a new build keeps the old file on
+its site, under its own name, for as long as records it sealed are to be
+opened.
+
+**Only an app reads its own saved data** *(the owner, 2026-12-29)*. The
+app's name is in the key: another app that puts the same bytes on its own
+site runs the same code, and opens nothing this app sealed. Which app asks
+is never a plugin's word: the broker stamps it and Supervisor passes it on.
+What a module's result says is still the module's own code to decide, for
+the plugin of its app.
+
+### The runner
+
+Sealed modules run in ONE walled frame, `/runner.html`, which the vault's
+frame makes at the first sealed run and keeps (`ui/src/frame.ts`,
+`ui/src/sealed/`):
+
+```text
+Supervisor's page
+└─ /frame.html            the vault's frame: passes messages, holds no key
+   ├─ worker              the vault's core: holds the key, opens and seals
+   └─ /runner.html        sandboxed: no origin, no storage, no network
+      └─ worker           compiles the module and runs it
+```
+
+- The two workers talk over a channel that only they hold. The vault's
+  frame passes one end to the runner's page and reads nothing that crosses.
+- The runner's page takes that one port from the vault's frame directly
+  above it and from nothing else, once.
+- Each call runs in a fresh instance, whose memory is wiped when the call
+  is over. So does each library the call uses. Nothing is kept from one
+  call to the next, so one account's records are never in memory with
+  another's.
+- The runner keeps the compiled modules it used last, at most 16, under the
+  hashes the vault's worker computed. A library is one of them: one
+  compiled copy serves every module, of every app, that names its hash.
+- One request is with the runner at a time. A module that does not answer
+  in 10 seconds is stopped by destroying the runner; the next call makes a
+  new one. The page is not blocked meanwhile: the module runs in a worker.
+- The runner is destroyed when an app is logged out, when a person signs
+  out, and when a sealed run finds the account's vault locked.
+
+### The sealed module's interface (version 1)
+
+This is all a module needs to do to be run. An example in Rust is
+`examples/sealed-sum`.
+
+```text
+imports: sealed.random(ptr: u32, len: u32)     fills len bytes at ptr
+         "lib:<package>/<module>@<hash>".run    a library's `run` (below); no other import is allowed
+exports: memory                                the module's one memory; it states its most pages, at most 256 (16 MiB)
+         alloc(len: u32) -> u32                a place for len bytes; 0: no room; there is no free
+         version() -> u32                      1
+         run(method_ptr: u32, method_len: u32, input_ptr: u32, input_len: u32) -> u64
+result:  (ptr << 32) | len of the output
+         a refusal: ptr = 0, and len = the module's own code (not 0)
+input:   u32le(count) || count x (u32le(len) || opened record) || arguments
+output:  u32le(count) || count x (u32le(len) || record to seal) || public result
+```
+
+- No start function, and no import but randomness and libraries: a module
+  with either is refused before any of it runs.
+- The method's name and the input are written into memory the module gave
+  from `alloc`. The output is read from the module's memory.
+- A module is at most 8 MiB. The input (the count, each opened record after
+  its length, the arguments) is at most 4 MiB, and so is the output.
+- The module decides what its result says. The opened records are the
+  module's to read; what leaves is only what it puts in the output.
+
+### A library a module calls
+
+*(The owner, 2026-12-29.)* Code that many apps need, such as a prover, is
+published once as a module, and each app's own module calls it. The app's
+module stays small: its own rules about what may come out. A library is an
+ordinary sealed module of the interface above that imports nothing but
+`sealed.random`. One level: a library calls no library.
+
+```wat
+(import "lib:range-proof/prove@9f2c…64 hex in all…" "run"
+        (func $prove (param i32 i32 i32 i32) (result i64)))
+```
+
+```rust
+// The line with the hash can be written by a build script that hashes the file.
+#[link(wasm_import_module = "lib:range-proof/prove@9f2c…64 hex in all…")]
+extern "C" {
+    #[link_name = "run"]
+    fn prove(method: *const u8, method_len: usize, input: *const u8, input_len: usize) -> u64;
+}
+```
+
+- **The import names the library by the whole hash of its bytes.**
+  `<package>` is the app whose site has the file,
+  `/client/sealed/<module>.wasm`; `<hash>` is its SHA-256, 64 of `0-9` and
+  `a-f`. The package and the name say where the bytes are fetched; the
+  hash says which bytes run. A module names at most four libraries.
+- **The key does not change**: the account, the app, and the hash of the
+  module that was run. That module's bytes hold its libraries' hashes, so
+  its own hash fixes them too: a library cannot be swapped without changing
+  the module, and a changed module opens nothing.
+- **A library gets no key and no records.** It is handed the bytes the
+  module passes and answers bytes. The runner frames nothing for it: what
+  the two say to each other is theirs to define.
+- **The call** has `run`'s own shape. The module passes a method's name and
+  an input, both in its own memory. The runner copies them into the
+  library, runs the library's `run`, and copies the answer into memory it
+  asks of the module's `alloc`. The module gets `(ptr << 32) | len` of that
+  copy. A library's refusal comes back as it is: `ptr` 0 and the library's
+  code. An answer of no bytes is `ptr` 1 and `len` 0, and nothing is
+  written.
+- **A library that fails, fails the run** (`module-failed`): a trap, an
+  answer outside its memory or over 4 MiB, no room, a refusal without a
+  code. So does a module that hands a library what is not within its own
+  memory, more than 4 MiB, or a method that is none.
+- A library has one instance for a run, made when the run first calls it.
+  The 10 seconds are the whole run's.
+
+### From a plugin
+
+A plugin calls `psibase_client_plugin::host::sealed_run(module, method,
+records, args)`. The module is a file of the plugin's own app's site,
+`/client/sealed/<module>.wasm`. Supervisor fetches the file, names the app
+and the hash of the bytes it fetched to the vault, and sends the bytes when
+the vault asks (`Supervisor/ui/src/host/sealed-run.ts`). The broker lets
+only a plugin ask, for what its own app's view asked it or it does by itself
+(`rust/psibase_broker`, `sealed_run_call`). The answer is `{ declined,
+result, sealed }`: a module's own refusal is an answer (`declined` is its
+code), not a failure.
+
+**A module that another package publishes** *(the owner, 2026-12-29)*: code
+that many apps share, kept once. A plugin calls
+`host::sealed_run_shared(package, module, hash, method, records, args)`.
+Supervisor fetches `/client/sealed/<module>.wasm` from `package`'s site and
+hands it on only if its SHA-256 is `hash` (64 of `0-9` and `a-f`, as
+`sha256sum` prints it). Another package's code has no other name: its
+publisher could otherwise change what runs over the app's new secrets. The
+vault's call is the same one, and `app` is still the app whose plugin asks.
+So the key is the asker's: the publisher's own app, or any other app that
+runs the same bytes, opens nothing of it. The runner keeps one compiled copy
+of those bytes for every app that names them. What comes out is whatever
+the module's methods say: an app that needs rules of its own has a module of
+its own, which calls the shared code as a library (above).
+
+Where the vault answers `library-needed`, Supervisor fetches the library
+from the package the vault names, hands the vault its bytes only if they
+have the hash named, and asks again: one round a library.
+
+### In a terminal
+
+`psicl` answers the same two calls, by the rules above as they are written:
+the key, a record, the module's interface, a library, every bound, and each
+refusal's reason and words.
+
+```text
+a plugin ─ sealed_run ─> the broker ─> psicl ─────────────> the vault process (`psicl vault serve`)
+                         stamps the    fetches the file,     checks the bytes are the hash's,
+                         app           names app and hash    runs the module (wasmtime)
+                                                             └─ vault.wasm: makes the key, opens, seals
+```
+
+- **Who does what.** `psicl` is the supervisor here
+  (`rust/psicl/src/sealed_modules.rs`: what `Supervisor/ui/src/host/sealed-run.ts`
+  does, with its words for a plugin). The vault process runs the module
+  (`rust/psicl/src/sealed_run.rs`) and asks `vault.wasm` to open and to seal
+  the records (`rust/psibase_vault/src/sealed_run.rs`, its methods
+  `sealed-open` and `sealed-seal`). The key is made, used and wiped inside
+  `vault.wasm`, and no method answers it. The vault process holds the opened
+  records while the module runs, as the browser's worker does, and
+  overwrites them after.
+- **The same secret.** The key comes from P, which a terminal has only from
+  a sign-in through the browser ("Key roots in a terminal"). With it a
+  record sealed in the browser opens in the terminal, and the other way. A
+  terminal signed in with a key file has no P: a sealed run there fails
+  `vault-locked`, in words that say to sign in through the browser. P is in
+  the vault process's memory only: when that process ends, sealed runs fail
+  the same way until the next sign-in through the browser.
+- **The runner is the vault process.** A call runs in a wasmtime instance
+  of its own, and so does each library it uses. The 16 compiled modules
+  used last are kept, in memory only. A run that does not answer in 10
+  seconds is stopped where it is: the process goes on, and keeps its
+  compiled modules.
+
+What is not the same as in the browser:
+
+| | Browser | Terminal |
+|---|---|---|
+| The module's file | fetched once and kept by Supervisor until the app is forgotten | fetched at every call |
+| A file that is not wasm | handed to the vault, which refuses it (`module-refused`) | refused by `psicl` as a file that could not be fetched |
+| A locked vault | `vault-locked` | `host`, with the words of a locked terminal vault (`psicl vault unlock`) |
+| A library's package | any app's name | not a name that begins with `x-` (`psibase_broker::valid_app`) |
+| The tables of one run | the engine's own bound | 10,000,000 entries, the module's and its libraries' together |
+| Compiling a module | at most 10 seconds, apart from the run's 10 | no bound in the vault process; `psicl` waits 30 seconds for the whole call |
+| While a module runs | the page and the vault's frame go on answering | the vault process answers nothing else |
+
+Which bytes are valid wasm is each engine's to say (V8 or JavaScriptCore
+there, wasmtime here). A module built for the interface above, as
+`examples/sealed-sum` is, uses nothing they differ in.
+
+### What is tested, and what is not built
+
+- `ui/src/sealed/*.test.ts` and `ui/src/sealed-run-ops.test.ts`: the key,
+  a record, the module checks, the runner, a module's call of a library,
+  and the call against the real store. Another module, app, account or
+  network, and a changed record, each open nothing.
+- `rust/psibase_vault/tests/sealed_run.rs`: the terminal's key and record,
+  against the key written out as `sealed/records.ts` makes it; the packing;
+  what is read from a module's bytes. `rust/psicl/src/sealed_run.rs`
+  (`tests`): the interface, one run, libraries, the 16 kept, the 10 seconds,
+  the tables, and one sealed run with the vault's code, each bound at its
+  edge. `rust/psicl/src/sealed_modules.rs` (`tests`): from the broker's stamp
+  to the vault's code, the module's file from a `--dev` site; a shared
+  module; a library; every refusal's words. `rust/psicl/src/driver.rs` and
+  `vaultd.rs`: a plugin's call through the runtime's binding; a locked
+  vault; the idle time; a frame of the most bytes; and, where
+  `PSICL_VAULT_WASM` names the built `vault.wasm`, the records of a run
+  opened and sealed by it, and a sealed run asked of the vault process over
+  its socket (below). All in ctest `rs-test-terminal`. The module's test kit
+  (`rust/psibase_vault/tests/sealed_kit`) makes the same bytes as
+  `ui/src/sealed/wasm.testkit.ts`.
+- `e2e/sealed-run.mjs`: the built pages in Chromium and WebKit, run by hand.
+  It is a harness, not a chain: a local server stands in for the node. It
+  serves `ui/dist` with the headers the node sends a site's file and the
+  policies word for word from `site-settings/`, under `vault.<root>`,
+  `supervisor.<root>` and `home.<root>`; a page at `supervisor.<root>`,
+  framed by one at `home.<root>` as Supervisor is by the dock, stands in for
+  Supervisor and talks to the real frame. No passkey and no account exist:
+  `e2e/sealed-run-seed.ts` makes an unlocked vault in the frame's own
+  storage with the vault's own functions. Every step prints "ok" or "FAIL".
+
+  ```sh
+  (cd packages/user/Vault/ui && yarn build)
+  cargo build --release --target wasm32-unknown-unknown --manifest-path examples/sealed-sum/Cargo.toml
+  PLAYWRIGHT_FROM=<a directory with playwright-core in its node_modules> \
+      yarn node packages/user/Vault/e2e/sealed-run.mjs chromium webkit
+  ```
+
+  **The two vaults on each other's records.** With `SEALED_RUN_TERMINAL`
+  naming the program of `psicl`'s own tests, the walk also hands what this
+  vault sealed to a terminal's vault, and opens what the terminal's sealed:
+  by the app's own module, by a shared module's run, and by the example
+  module. Another account, another app and a module one byte apart are
+  refused on both sides.
+
+  ```sh
+  (cd rust && cargo test --no-run -p psicl --bin psicl)     # prints the program's path
+  SEALED_RUN_TERMINAL=<that path> PLAYWRIGHT_FROM=<as above> \
+      yarn node packages/user/Vault/e2e/sealed-run.mjs chromium
+  ```
+
+  The browser's half is the walk above. The terminal's half is `psicl`'s
+  code from the broker's stamp to the vault's code
+  (`sealed_modules::tests`, the test the walk names), with P taken in from
+  the record a sign-in through the browser hands a terminal: made by
+  `cli-login`'s own functions (`e2e/sealed-run-terminal.ts`) and read by the
+  sign-in's own reader. Not in it: a passkey, the sign-in page and its
+  sealing to the terminal's one-time key, a chain, a signing key, and the
+  vault process's socket (a test of its own, below).
+- **Not run on a chain**: no real plugin has called `sealed_run` through a
+  node yet.
+- **Two implementations of one rule.** The key, the record's form, the
+  module checks and the bounds are held twice: in TypeScript here
+  (`ui/src/sealed/`) and in Rust for the terminal (`rust/psibase_vault`,
+  `rust/psicl`). The Rust carries a note where a function is the other's
+  mirror, the tests on each side pin the same bytes, and the walk above
+  runs the two on each other's records. `rust/psibase_vault/src/sealed_run.rs`
+  has no imports and builds for wasm: this vault could take the key, the
+  record, the packing and the module's first check from it. That is not
+  done.
+- **Through the vault process's socket, in one test**
+  (`rust/psicl/src/vaultd.rs`, `tests`): the process's own `serve` runs in a
+  thread of the test on the built `vault.wasm`, and is asked over the home's
+  socket as `psicl` asks it. A module it does not hold is asked for, sent
+  and run; the record it sealed opens on a second connection; one call
+  sends a module of the most bytes with the most bytes a call wraps;
+  another account is refused; told to stop, it ends and leaves the keys'
+  files and the lock's. The terminal's other tests ask the process's code in
+  their own thread. Not run: a sealed run asked of a separate
+  `psicl vault serve` process, which happens first on a chain, with a real
+  plugin.
+- A browser that keeps the vault's storage apart under each site answers a
+  sealed run as it answers `ks/app-decap`: only under the dock's pages.
+
 ## What the vault depends on outside its own origin
 
 The vault's pages ask their own host for these things, and nothing else:
 
 1. `/common/chainid`, the chain's id (the keys are derived for one chain).
 
-2. `/proxy/auth-sig/graphql`, **by the terminal hand-off only**
-   (`/cli-login.html`; `ui/src/cli-login/chain-record.ts`). Before it hands a
-   key to a terminal, the page reads what the chain says of the account now,
+2. `/proxy/auth-sig/pql`: what the chain says of an account now, its state
+   and its two keys with their numbers. One function asks for it
+   (`ui/src/cli-login/chain-record.ts` `readRecord`), and **four places call
+   it**: the terminal hand-off (`/cli-login.html`,
+   `ui/src/cli-login/page.ts`), which this item is about; the page on the
+   way into an app (`/grant.html`, `ui/src/enter/page.ts`); the vault's own
+   unlock and a sign-up's passkey (`/passkey.html`,
+   `ui/src/passkey/page.ts`); and the vault's worker where it works from
+   the dock's grant (`ui/src/keystore.ts` `chainKeyOf`). The last three are
+   item 5.
+
+   Before it hands a key to a terminal, the hand-off page reads the record,
    so that the key handed over is the one the chain names and not whatever
-   this browser happens to keep:
+   this browser happens to keep. It asks a prepared query: the text
+   `ui/src/queries/record.graphql`, compiled when the page is built against
+   the schema the service publishes (`packages/system/AuthSig/schema.bin`),
+   with the account's number after it. The text asks the whole record (it is
+   the one text of the record the pages have); the hand-off uses the state
+   and the two keys with their numbers:
 
    ```graphql
-   { account(name: "<name>") { state owner { key seq } active { key seq } } }
+   query ($name: AccountNumber!) { account(name: $name) { … } }
    ```
 
    That is the query `account` of auth-sig's query service,
-   `packages/system/AuthSig/src/RAuthSig.cpp`.
+   `packages/system/AuthSig/src/RAuthSig.cpp`, asked at the address the
+   service takes a prepared query (`POST /pql`). The answer is packed bytes,
+   read by the one reader of the record the pages have
+   (`ui/src/auth-record.ts`).
 
-   The hand-off depends on that query being **readable without a session**
-   through the proxy on the vault's host. The node hands a proxied request to
-   the other service as from nobody, and it takes a proxied request only from
-   a browser that carries the network's visitor cookie (`__Secure-VISITOR`,
-   which a browser has once it has signed in to anything on the network); a
-   browser without it is answered 401.
+   Every one of the four depends on that query being **readable without a
+   session** through the proxy on the vault's host. The node hands a proxied
+   request to the other service as from nobody, and it takes a proxied
+   request only from a browser that carries the network's visitor cookie
+   (`__Secure-VISITOR`, which a browser has once it has signed in to
+   anything on the network); a browser without it is answered 401.
 
    **This is a present fact, not a promise.** The chain's content is private
    by default, and what auth-sig answers a reader with no session may be
-   narrowed. If it is, the hand-off stops working until it is given another
-   way to learn the account's present key. It does not become unsafe: if the
-   read is refused or fails in any way (401, 403, a server error, the request
-   not arriving, an answer that is an error or is not a record, the query
-   answering nothing), the page says so in words, asks for no passkey and
-   hands over **nothing**. It never falls back to the key the vault keeps.
-   The steps "the account's record cannot be read (…)" of
-   `packages/user/Supervisor/ui/e2e/cli-login.mjs` hold this for each of
-   those answers, and `ui/src/cli-login/chain-record.test.ts` holds it for
-   the reader.
+   narrowed. If it is, and what is then answered is a refusal or a failure,
+   the hand-off stops working until it is given another way to learn the
+   account's present key, and the other three do what item 5 says of a read
+   that fails. An answer narrowed to "no such account" is to each of the
+   four a read that succeeded: the hand-off says that there is no account of
+   that name and hands over nothing, the vault's worker deletes the dock's
+   grant (`ui/src/enter/kept.ts` `vaultSecretKept`), and a sign-up's passkey
+   forgets the signing key kept beside a marked vault and starts that vault
+   again (`ui/src/passkey/page.ts` `mayStartAgain`). The hand-off does not
+   become unsafe: if the read is refused or fails in any way (401, 403, a
+   server error, the request not arriving, the service refusing the
+   question, bytes that are no answer to it), the page says so in words,
+   asks for no passkey and hands over **nothing**. It never falls back to
+   the key the vault keeps.
+   `ui/src/cli-login/chain-record.test.ts` holds this for the reader, each
+   way, on the service's own bytes
+   (`packages/system/AuthSig/test/vectors/record-pql.json`); the steps "the
+   account's record cannot be read (…)" of
+   `packages/user/Supervisor/ui/e2e/cli-login.mjs` hold it for the page where
+   the node's answer is a status, a request that does not arrive, or a body
+   that is no packed answer.
+
+   Where the record is read, the page hands over the key only if what the
+   approval is given with (the passkey, or the secret key typed in its place)
+   makes both keys the record names. `ui/src/cli-login/page.test.ts` holds
+   that comparison by running the page with the read stood in for: what
+   makes neither key, or one of the two, is refused in the page's words for
+   it, and so is a name with no record; nothing is posted to the terminal,
+   no signing key is kept, the vault's record is as it was and the note that
+   a terminal was handed the key is not written. And the other way, for the
+   account's first keys and for keys of other numbers: the passkey that
+   makes both keys is taken, and the record posted opens with the
+   terminal's key to the signing key of those numbers.
 
 3. `/common/transit/<slot>` (`ui/src/transit.ts`): a value handed between two
    of the vault's documents that do not share storage. `PUT` leaves it,
@@ -660,8 +1086,57 @@ The vault's pages ask their own host for these things, and nothing else:
    psibase#2380), which frames `/enter.html` and speaks the messages written
    at the top of `ui/src/enter/frame.ts`.
 
-5. `/proxy/auth-sig/graphql` once more, from `/grant.html`, only when it is
-   opened without the account's key numbers (the sign-in page passes them).
+5. `/proxy/auth-sig/pql` again (item 2), from three more places. None of
+   them takes a key from the answer. Where one of them compares a key, it
+   is the **signing** key the record names, with the one kept here or with
+   the one that what was given makes for the record's numbers
+   (`ui/src/passkey/whose.ts` `whoseIs`). None of the three compares the
+   owner key: the hand-off alone compares both (item 2). And two of their
+   reads compare no key: the look before the vault's own unlock asks only
+   whether the node refused the read (`ui/src/passkey/ops.ts` `beginUnlock`,
+   `refusedFirst`), and a sign-up's passkey asks only whether there is a
+   record for the name (`mayStartAgain`).
+
+   - **`/grant.html`** (`ui/src/enter/page.ts` `ownCopy`), in the first step
+     of every visit on the way into an app. A signing key kept here that is
+     not the one the record names is forgotten, and the vault's secret is
+     then taken in hand only with what the account's passkey unlocked. A
+     vault that carries the mark of a new account's making gives its secret
+     only once the record names the key kept beside it. Where no vault of
+     the account is kept here, one is made only with a passkey that makes
+     the signing key the record names. Where the record cannot be read: a
+     vault and a key of the account's own are used as they are kept, and the
+     key numbers the sign-in page passed in the address stand in for the
+     record's; at a marked vault the page says that the account could not be
+     checked and asks for no passkey; and where no vault is kept and the
+     node refused the read, the page says so before a passkey is asked for.
+     Where the record was read and names no such account, a kept key is not
+     forgotten either, and a vault without the mark is used with it as they
+     are kept.
+   - **`/passkey.html`** (`ui/src/passkey/page.ts`). The vault's own unlock
+     reads it once in each try, before anything is asked of the person,
+     where this browser keeps no vault of the account and holds nothing from
+     its backup file: a refusal is said at once. It reads it again with what
+     was used in hand (`ui/src/passkey/ops.ts` `openOwnWith`) wherever the
+     opening needs the chain's word on whose that is: no vault is kept here;
+     the vault carries the mark of a new account's making; or what was used
+     opens none of the wrappers of a vault that is open, or whose secret is
+     held from its backup file. Where that read fails nothing is opened or
+     made by the chain's word. At a vault that carries the mark, and at one
+     that is open, that ends the opening with nothing taken. Where no vault
+     is kept here, or the vault kept has no mark and is locked, one thing is
+     still taken: a secret that is held from the vault's backup file, by a
+     passkey that says the account. And a sign-up's passkey reads it
+     (`mayStartAgain`) where a marked vault and a signing key of the name
+     are kept here already: that vault is started again only if the record
+     was read and there is no such account.
+   - **the vault's worker** (`ui/src/keystore.ts` `chainKeyOf`;
+     `ui/src/enter/kept.ts` `vaultSecretKept`), under the dock's pages in a
+     browser that keeps the vault's storage apart under each site: before
+     the vault secret in the dock's grant is used, the account's present
+     signing key is read, and asked again after a minute. A grant whose key
+     the record no longer names is deleted; where the record cannot be read,
+     nothing is answered.
 
 Kept in a cookie by script, **provisionally**: an account's epoch
 (`__Host-VE-<account>`, `ui/src/enter/epoch.ts`). It is not secret, and a

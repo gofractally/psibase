@@ -24,8 +24,13 @@ query with `host::subscribe`: the node answers at a block and follows with
 the service's events from the next block. `logic::view_from_snapshot` and
 `logic::apply_bodies` fold them into a `View`; after each step the view is
 written out as rows, compared with what the tables hold, and what changed
-is written in one batch and told to the views (`balance_changed`,
-`escrow_changed`, `token_changed`, then `synced(block)`). When the
+is written in one batch and told to the views (`token_changed`,
+`balance_changed`, `escrow_changed`, then `synced(block)`). One step tells
+at most 64 of each of the three one by one (`events::MAX_OF_A_KIND`): where
+more of a kind changed, it says `many_tokens_changed`,
+`many_balances_changed` or `many_escrows_changed` once in their place.
+Those three name nothing, so a view cannot apply them: it reads again what
+it shows. When the
 subscription ends (the connection dropped, a fork, the node could not keep
 up) it says `stale(reason)` and subscribes again; the host answers when the
 node is reachable. Nothing polls.
@@ -50,7 +55,7 @@ views may give them.
 
 The wallet's page reads through LIVE QUERIES (gofractally/psibase#2583), not
 by calling the reads below one by one and again after each event. The plugin
-is of contract 2 and has one method for it, `live(query)`: `query` is the
+is of contract 6 and has one method for it, `live(query)`: `query` is the
 bytes of a query prepared against the schema the plugin publishes
 (`api/schema.bin`; the same as text, with each field's description, is
 `api/schema.graphql`), and it is answered at once and again whenever its
@@ -215,6 +220,19 @@ without a line in `CALLERS` is not answered, and `tests/callers.rs` fails.
   never an argument: `held_by_app(token, page)` takes no account, and the
   node is asked for the sender's rows alone. `first_fuel` is the same
   rule for one address (the fuel the resource app holds).
+- **Which app is the resource app, the network says.** The wallet names
+  no account for it. The refill (`refuel`) and `first_fuel` answer the
+  app of the account the chain's `transact` names as its billing service,
+  which the wallet asks of the chain at each call (the token query
+  service's `billingService`). Where the network names none, both are
+  refused to everybody; where the network did not answer, both are
+  refused in other words, and that is never taken to mean that nobody
+  bills. The rows are worded with the same answer: an escrow is "Fuel"
+  where its keeper is that account. The tables' rows use the answer the
+  tables were filled from, which is read again when the wallet's
+  subscription is opened again or the plugin is loaded anew (no event
+  says that the setting changed, and nothing reads it on a timer); a
+  token's groups and a page of history use their own answer.
 - **Anybody else's addresses: the person's grant.** The person's own
   balances, which tokens they accepted, what they created, what ANOTHER
   app holds for them: `request_read` and the reads under it
@@ -492,7 +510,7 @@ SAYS is answered here, so that no view computes a word. Pure functions in
   transaction: its form says whose terms), `Send back`, `Take back`,
   `Withdraw` (all of it, at once), `Withdraw part`, `Deposit more`, `Add
   fuel`, a sub-account's `Put in` / `Take out`. Where the user may not
-  move it the row says who may (`only @vserver moves it`); a frozen row
+  move it the row says who may (`only @fuel moves it`); a frozen row
   and a cancelled token offer nothing and say so. FUEL: where a view
   passes on what the billing service's plugin told it (`FuelSaid`: the
   credit, which the token service knows nothing of, and what waits in the
@@ -581,6 +599,11 @@ Reads: `summary`, `groups`, `figures`, `balances`, `waiting`, `held_for_me`, `su
 `request_changed`, `issued_changed`, `history_changed`, `permission_changed`,
 `decisions_changed`, `notice`. All of these but the sub-account methods and
 `set_offer` were in `tokens-client-api` before this table was written.
+Four more events: `many_tokens_changed`, `many_balances_changed` and
+`many_escrows_changed` (each sent once in a step in which more than 64 of
+its kind changed, in the place of the single events; it names nothing, and
+a view reads again: `docs/tokens.md`, "The most of a step"), and
+`liveness_changed` (the liveness changed its state).
 
 **Sub-accounts are our reading of the owner's request**, confirmed by the
 tokens session against the service ("named sub-accounts became escrows"):

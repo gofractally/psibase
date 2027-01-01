@@ -77,8 +77,7 @@ packages/user/Teams/
 # a folder that is not there breaks nothing, and the check is left as it is.
 #~ tools/check-no-home-paths.py packages/user/Chat/
 # Walks against a running chain that open these apps stay as they are; each runs where the
-# app is installed from its own repository: packages/user/Home/ui/e2e/peer.mjs (Chat),
-# packages/user/Config/ui/e2e/install-package.mjs (its PRESENT_APPS setting).
+# app is installed from its own repository: packages/user/Home/ui/e2e/peer.mjs (Chat).
 
 ## own repository: the demonstration auth service
 # UnionVote: an auth service whose members vote by weight, with its plugin, client plugin,
@@ -90,8 +89,7 @@ packages/user/UnionVote/
 # Walks against a running chain that open the app stay as they are; each runs where the
 # app is installed from its own repository: packages/user/Home/ui/e2e/roles.mjs,
 # tools/landing/roles-demo-walk.mjs (tools/landing/roles-demo-setup.sh leaves the union
-# out where the service is not installed), packages/user/Config/ui/e2e/install-package.mjs
-# (its INSTALL_APPS setting).
+# out where the service is not installed).
 
 ## own repository: the web terminal
 # Cli: the terminal in a page, served at cli.<network>: its page, and the module that runs
@@ -133,6 +131,77 @@ doc/src/default-apps/invite.md
 # node's invites, which go through the invite service, and for the miner's pot of the mining
 # app (packages/user/Mining/, below). Its head lists the steps; they stay as written.
 
+## psinet: the billing app
+# VirtualServer: the service at `vserver` that prices what a transaction uses and takes it
+# from an account's prepaid fuel, with its plugin, client plugin, terminal view and page,
+# and the package TestStorage its own tests install. Transact calls a billing service only
+# where a chain names one (`setBillingService`), and no package set of this tree names one.
+packages/system/VirtualServer/
+# The package TestStorage has its folder under the billing app's and a manifest of its own.
+#= package TestStorage
+# The tool that built the billing service as it was at a pinned commit, for the folder's
+# own differential test.
+tools/vserver-baseline.sh
+# Two services of the tree's tests that only tests of billing installed: `cred-thief`, which
+# the Credentials test of the theft of a reserve ran the theft with, and the stand-in for
+# `cpu-limit` that answers one fixed time, which the billing app's own tests took from the
+# build. Each had one line of packages/psibase_tests/CMakeLists.txt and no test.
+packages/psibase_tests/src/CredResThief.cpp
+packages/psibase_tests/include/services/test/CredResThief.hpp
+packages/psibase_tests/src/MockCpuLimit.cpp
+# What stays and still says the name: the wrapper of the service's calls
+# (rust/psibase/src/services/virtual_server.rs), for callers on a chain that has the
+# service; and walks against a running chain, each of which runs where the service is
+# installed. (The name `vserver` is no longer reserved: the names file holds `fuel`, the
+# name of the billing service of a network that bills.) The header of what x-signup asks
+# of a billing service (packages/local/XSignup/include/services/local/XSignupAsksBilling.hpp)
+# stays and names no account: what it states is asked of the account `transact` names.
+#
+# NOT RUNNABLE ON A CHAIN THIS TREE BOOTS, until each is changed: walks and demos run by
+# hand that boot a chain from this build, or take one that is booted, and then pay into
+# what `vserver` holds or call it. No chain of this tree has the account.
+# None has a ctest entry, and none was run to see where it stops. Each is left as it is,
+# but those under the last heading.
+#   They pay fuel to the account, or call it:
+#     tools/tokens-demo/fuel.sh
+#     tools/apps-demo/fuel.sh
+#     packages/user/Ipfs/live/fuel.sh
+#     packages/user/Relay/live/fuel.sh
+#     rust/node/psinode/live/bank_bench.py (beside the fuel it gives, it moves the account's
+#       price thresholds unless it is told to leave them, and the result of its `start`
+#       says which: it measures a chain that bills, so it is left whole)
+#     packages/user/Ipfs/live/live.py (in its `billing` part alone, which switches billing
+#       on and compares what was charged with the file store's estimate: it measures
+#       billing, so it is left whole; the first part pays nobody)
+#   They pay nobody for fuel any more (gofractally/psibase#3698). Each is here still for
+#   what it asks that no chain of this tree has:
+#     packages/user/Ipfs/ui/e2e/files.mjs, packages/user/Ipfs/ui/e2e/link.mjs: each signs a
+#       new account up in a browser, which ends on the invite service's page
+#       (`invite.<network>`); the sign-up service gives no invite where that service is not
+#       installed, and it is not of this tree
+#     packages/user/Bridge/live/two-chains.sh (and packages/user/Bridge/live/open-closed.sh,
+#       which boots with it; its own call of open-signup.sh names no billing service): the
+#       boot asks the account `genesis` for the network's token, which the two-network demo
+#       is there to send, and the package that made the account is not of this tree. (The
+#       ask is let fail and the boot goes on, with an empty file where the token's number
+#       would be.)
+#     packages/user/Relay/live/two-chains.sh: its boot asks the account `genesis` for the
+#       network's token, and the package that made the account is not of this tree. (The
+#       ask is let fail and the boot goes on; only the fuel script beside it reads the
+#       answer.)
+#     packages/local/XSignup/e2e/signup-via-invite.mjs: the invite service (its page at
+#       `invite.<network>` and its action `giftInvite`), the network's token, asked of
+#       `genesis`, and an invite that carries fuel, which the walk reads from the sign-up
+#       service and expects on its first page
+#     tools/tokens-demo/fund.sh: it reads the network's token from the file that
+#       tools/tokens-demo/demo-chain.sh writes, and that script stops where `genesis`, which
+#       it asks for the token, is not an account of the chain
+#     rust/node/psibrowser/dev/dummy-signup.sh: the script it calls to open sign-up,
+#       tools/signup/open-signup.sh, ends by waiting for the sign-up service to say that it
+#       is open, and that service says so only where an invite can be made: not where the
+#       invite service is not installed, and it is not of this tree. (The two-network demo
+#       above calls the same script, and goes on where it fails.)
+
 ## own repository: the apps outside the smallest boot
 # Eleven apps, each with its service, plugins and pages. None is among the 40 packages of
 # the smallest boot and no crate that stays depends on them.
@@ -152,3 +221,16 @@ packages/user/Mining/
 rust/psibase_mining_proxy/
 packages/user/PowerPlay/
 packages/user/Subgroups/
+
+## retired: the network settings app
+# Config: the page for the people who run a network (branding, packages, pending
+# proposals, the billing set-up, freezing accounts, the snapshot interval) and its plugin
+# (config:plugin). What a network decides is proposed and approved in the Producers app;
+# billing and branding are a network's own to set; packages are installed with
+# `psibase install`.
+packages/user/Config/
+
+## retired: a hook of the node's admin page that no page used
+# It asked the billing service for the network's variables (`getNetworkVariables`), and
+# nothing imported it. Its key left packages/local/XAdmin/ui/src/lib/query-keys.ts with it.
+packages/local/XAdmin/ui/src/hooks/use-network-variables.ts

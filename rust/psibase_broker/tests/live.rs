@@ -44,7 +44,7 @@ fn module(dispatcher: pcp::rt::Dispatcher, contract: u32) -> Box<dyn ModuleIo> {
     Box::new(Threaded { to, from, contract })
 }
 
-/// A plugin of contract 2: one text, and the block it was written in.
+/// A plugin that carries streams: one text, and the block it was written in.
 mod board {
     use super::pcp::{self, interface, live, live::Live, Result, Signal};
     use std::cell::{Cell, RefCell};
@@ -111,7 +111,7 @@ mod board {
     }
 
     pcp::export! {
-        contract: 2,
+        contract: 6,
         interfaces: [api::Tag],
         tables: [],
         dispatch: |m: pcp::Incoming| async move { api_dispatch(&Board, &m.method, &m.body).await },
@@ -152,7 +152,8 @@ mod old {
 }
 
 /// A view: the host tells it what to do (as keys would), and it tells the
-/// host what it shows (`show`, a line of text).
+/// host what it shows (`line`, a line of text: a name of this test's host
+/// alone, since the contract's own `show` is refused until it is built).
 mod desk {
     use super::pcp::{self, host, interface, live, Remote, Result};
     use std::cell::RefCell;
@@ -162,7 +163,7 @@ mod desk {
     }
 
     fn show(line: String) {
-        pcp::rt::notify("host", "show", line.into_bytes());
+        pcp::rt::notify("host", "line", line.into_bytes());
     }
 
     interface! {
@@ -224,7 +225,7 @@ mod desk {
     }
 
     pcp::export! {
-        contract: 2,
+        contract: 6,
         interfaces: [api::Tag],
         tables: [],
         dispatch: |m: pcp::Incoming| async move { api_dispatch(&Desk, &m.method, &m.body).await },
@@ -238,7 +239,7 @@ fn shown(calls: Vec<HostCall>, app: &str) -> Vec<String> {
         .map(|call| {
             assert_eq!(
                 (call.from.as_str(), call.method.as_str()),
-                (format!("{app}/view").as_str(), "show"),
+                (format!("{app}/view").as_str(), "line"),
                 "only the view of {app} speaks to the host here"
             );
             String::from_utf8(call.body).unwrap()
@@ -343,15 +344,16 @@ fn when_the_view_closes_its_live_query_is_withdrawn_at_the_plugin() {
 #[test]
 fn a_module_exported_without_a_contract_is_not_carried_a_stream_of() {
     let mut broker = Broker::new("alice", "c0ffee");
-    assert_eq!(old::__CONTRACT, 1);
+    // (The numbers, written out: a module that names no contract is of 5,
+    // and one that carries streams is of 6.)
+    assert_eq!((old::__CONTRACT, board::__CONTRACT), (5, 6));
     assert!(broker.add_plugin("old", module(old::__dispatcher, old::__CONTRACT)));
     assert!(broker.add_view("old", module(desk::__dispatcher, desk::__CONTRACT)));
     broker.pump();
     let shown = open(&mut broker, "old", "", b"q:");
-    assert_eq!(shown.len(), 1, "{shown:?}");
-    assert!(
-        shown[0].starts_with("ended: host: old answered more than once"),
-        "{shown:?}"
+    assert_eq!(
+        shown,
+        ["ended: host: old answered more than once, which only a module of contract 6 does: it is of contract 5"]
     );
     assert_eq!(broker.open_requests(), 0);
 }
@@ -407,8 +409,8 @@ fn when_the_plugin_stops_the_view_is_told_its_live_query_ended() {
 
 use psibase_broker::live::{LiveCalls, LiveOut, MAX_QUERY_BYTES};
 
-/// A plugin of contract 2 whose `live` answers with what is not an answer
-/// of a live query, and counts how often it was asked.
+/// A plugin that carries streams whose `live` answers with what is not an
+/// answer of a live query, and counts how often it was asked.
 mod odd {
     use super::pcp::{self, interface, live::Live, Result, Signal};
     use std::cell::Cell;
@@ -439,7 +441,7 @@ mod odd {
     }
 
     pcp::export! {
-        contract: 2,
+        contract: 6,
         interfaces: [api::Tag],
         tables: [],
         dispatch: |m: pcp::Incoming| async move { api_dispatch(&Odd, &m.method, &m.body).await },
@@ -562,7 +564,8 @@ fn whether_the_plugin_is_followed_reaches_the_page_as_the_plugin_said_it() {
 }
 
 #[test]
-fn a_page_is_refused_a_live_query_of_a_plugin_of_contract_1_in_words_and_it_is_not_asked() {
+fn a_page_is_refused_a_live_query_of_a_plugin_that_carries_no_streams_in_words_and_it_is_not_asked()
+{
     let mut broker = Broker::new("alice", "c0ffee");
     assert!(broker.add_plugin("old", module(old::__dispatcher, old::__CONTRACT)));
     broker.pump();
@@ -570,7 +573,7 @@ fn a_page_is_refused_a_live_query_of_a_plugin_of_contract_1_in_words_and_it_is_n
     let why = live.open(&mut broker, "old", b"q:").unwrap_err();
     assert_eq!(
         why,
-        "old's client plugin answers no live query: it is of contract 1, and only a module of contract 2 answers more than once"
+        "old's client plugin answers no live query: it is of contract 5, and only a module of contract 6 answers more than once"
     );
     assert_eq!(broker.open_requests(), 0, "nothing was asked of it");
     assert!(came(&mut broker, &mut live).is_empty());
@@ -663,4 +666,218 @@ fn when_the_plugin_stops_the_pages_live_query_ends_in_words() {
         )]
     );
     assert!(!live.has(request));
+}
+
+// ---------------------------------------------------------------------
+// The board a host that is not Rust runs as a module (`tests/live-plugin`)
+
+/// That plugin's own source, on the real runtime here: what a wasm host is
+/// handed for one of its calls is what the broker hands out for it here.
+#[allow(dead_code, unexpected_cfgs)]
+#[path = "live-plugin/src/lib.rs"]
+mod live_board;
+
+/// THE LIVE PLUGIN'S SEND WITH EVIDENCE (`proved`), asked by its own page:
+/// the broker asks the host, once, which verify services the board's
+/// plugin may name; handed the packed list, it hands out the transaction,
+/// and the packed record of it carries the one piece as the page gave it
+/// and says the board attached it.
+#[test]
+fn the_live_plugins_send_with_evidence_is_handed_out_with_its_piece_and_who_attached_it() {
+    let mut broker = Broker::new("alice", "c0ffee");
+    broker.set_host_lists_verifiers(true);
+    assert!(broker.add_plugin(
+        "board",
+        module(live_board::__dispatcher, live_board::__CONTRACT)
+    ));
+    assert!(broker.pump().is_empty());
+    let (board, verify) = (pcp::account!("board"), pcp::account!("verify-brd"));
+    let (claim, proof) = (vec![0xaa_u8; 4], vec![0xbb_u8, 0xcc]);
+    page_asks(
+        &mut broker,
+        "board",
+        "proved",
+        &(verify.value, claim.clone(), proof.clone()),
+    );
+    let asked: Vec<(String, String)> = broker
+        .pump()
+        .into_iter()
+        .map(|call| (call.method, call.app))
+        .collect();
+    broker.verifiers_said(
+        "board",
+        &psio::to_pssz(&psibase_broker::Verifiers {
+            list: Some(vec![verify]),
+        }),
+    );
+    let handed_out: Vec<(String, Option<psibase_broker::SubmitCall>)> = broker
+        .pump()
+        .into_iter()
+        .map(|call| (call.method, psio::from_pssz(&call.body).ok()))
+        .collect();
+    let said: Vec<_> = handed_out
+        .iter()
+        .map(|(method, record)| {
+            (
+                method.as_str(),
+                record.as_ref().map(|record| {
+                    (
+                        record.app,
+                        record.submit.evidence.clone(),
+                        record.submit.evidence_by.clone(),
+                    )
+                }),
+            )
+        })
+        .collect();
+    assert_eq!(
+        (asked, said),
+        (
+            vec![("verifiers".to_string(), "board".to_string())],
+            vec![(
+                "submit",
+                Some((
+                    board,
+                    Some(vec![pcp::host::Evidence {
+                        verify_service: verify,
+                        claim,
+                        proof,
+                    }]),
+                    Some(vec![board]),
+                ))
+            )]
+        )
+    );
+}
+
+/// The board's page asks its plugin `method`, and a host that keeps the
+/// library's own store answers the table calls that come up: what the
+/// plugin said, how many calls the host was handed, and each scan among
+/// them.
+fn asked_with_a_store(
+    broker: &mut Broker,
+    store: &mut pcp::store::Store,
+    method: &str,
+) -> (Vec<u8>, usize, Vec<pcp::page::ScanPage>) {
+    use pcp::host::api::args;
+    let asked = page_asks(broker, "board", method, &());
+    let (mut handed, mut scans) = (0, Vec::new());
+    loop {
+        let calls = broker.pump();
+        if calls.is_empty() {
+            break;
+        }
+        handed += calls.len();
+        for call in calls {
+            let packed = match call.method.as_str() {
+                "table_get" => {
+                    let get: args::table_get = psio::from_pssz(&call.body).unwrap();
+                    psio::to_pssz(&store.get(&get.table, &get.key).unwrap())
+                }
+                "table_scan" => {
+                    let scan: args::table_scan = psio::from_pssz(&call.body).unwrap();
+                    let page = store.scan(&scan.table, &scan.page).unwrap();
+                    scans.push(scan.page);
+                    psio::to_pssz(&page)
+                }
+                "table_apply" => {
+                    let apply: args::table_apply = psio::from_pssz(&call.body).unwrap();
+                    psio::to_pssz(&store.apply(&apply.writes).unwrap())
+                }
+                other => panic!("the board asked its host {other}"),
+            };
+            broker.host_reply(call.id, pcp::envelope::OK, packed);
+        }
+    }
+    let said = broker.take_outside();
+    let answer = said
+        .iter()
+        .find(|m| m.in_reply_to == Some(asked))
+        .expect("answered");
+    assert_eq!(answer.method, pcp::envelope::OK, "{method}");
+    (answer.body.clone(), handed, scans)
+}
+
+/// THE LIVE PLUGIN'S SCANS, asked by its own page: each is handed to the
+/// host as the plugin packed it and the host's page reaches the plugin as
+/// the host packed it. A scan after the key of no bytes starts behind that
+/// key's row; a scan after the last key is a page of no rows, whose two
+/// ends are none; and the plugin that pages on stops there.
+#[test]
+fn the_live_plugins_scans_reach_a_host_and_its_pages_the_plugin_to_the_page_of_no_rows() {
+    use pcp::page::ScanPage;
+    let mut broker = Broker::new("alice", "c0ffee");
+    assert!(broker.add_plugin(
+        "board",
+        module(live_board::__dispatcher, live_board::__CONTRACT)
+    ));
+    assert!(broker.pump().is_empty());
+    let mut store = pcp::store::Store::default();
+    let after = |key: &[u8]| ScanPage {
+        after: Some(key.to_vec()),
+        ..ScanPage::first(2)
+    };
+    let before = |key: &[u8]| ScanPage {
+        before: Some(key.to_vec()),
+        ..ScanPage::last(2)
+    };
+
+    // One group of writes, then the three scans.
+    let (said, handed, scans) = asked_with_a_store(&mut broker, &mut store, "table_scans");
+    assert_eq!(
+        (
+            psio::from_pssz::<Vec<String>>(&said).unwrap(),
+            handed,
+            scans
+        ),
+        (
+            vec![
+                "rows -,00 after true before false ends - 00".to_string(),
+                "rows 00,ff00 after false before true ends 00 ff00".to_string(),
+                "rows  after false before true ends none none".to_string(),
+            ],
+            4,
+            vec![ScanPage::first(2), after(&[]), after(&[0xff, 0])]
+        )
+    );
+
+    // Two groups of writes, then three scans each way.
+    let (said, handed, scans) = asked_with_a_store(&mut broker, &mut store, "table_pages");
+    assert_eq!(
+        (psio::from_pssz::<bool>(&said).unwrap(), handed, scans),
+        (
+            true,
+            8,
+            vec![
+                ScanPage::first(2),
+                after(&[0x80]),
+                after(&[0xff]),
+                ScanPage::last(2),
+                before(&[0x80, 0]),
+                before(&[0, 0xff]),
+            ]
+        )
+    );
+}
+
+/// THE LIVE PLUGIN'S TABLE CALL OVER A MOST (a get by a key one byte
+/// longer than a key may be) is answered to the plugin in the broker's
+/// words, and the host is handed nothing.
+#[test]
+fn the_live_plugins_table_call_over_a_most_is_answered_the_words_and_no_host_is_handed_it() {
+    let mut broker = Broker::new("alice", "c0ffee");
+    assert!(broker.add_plugin(
+        "board",
+        module(live_board::__dispatcher, live_board::__CONTRACT)
+    ));
+    assert!(broker.pump().is_empty());
+    let mut store = pcp::store::Store::default();
+    let (said, handed, _) = asked_with_a_store(&mut broker, &mut store, "table_refused");
+    assert_eq!(
+        (psio::from_pssz::<String>(&said).unwrap(), handed),
+        (
+            "host: table_get: a table's key is at most 1024 bytes".to_string(),
+            0
+        )
+    );
 }

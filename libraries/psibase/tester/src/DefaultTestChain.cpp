@@ -492,6 +492,10 @@ void TestChain::install(const PackagedService& package, bool installUI)
 
 std::vector<std::string> DefaultTestChain::defaultPackages()
 {
+   // No billing service: the base has none, and the default chain names
+   // none. A test about billing gives an account a stand-in and has the
+   // transaction service name it (packages/system/Transact/test/
+   // Transact-test.cpp, `addStandIn`).
    return {"Accounts",  "AuthAny",  "AuthDelegate", "AuthNone",   "AuthSig",
            "CommonApi", "CpuLimit", "Credentials",  "Events",     "Explorer",
            "Nft",       "Packages", "Producers",    "HttpServer", "Sites",

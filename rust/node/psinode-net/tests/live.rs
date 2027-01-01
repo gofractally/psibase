@@ -1,4 +1,4 @@
-//! The peer link against a live C++ `psinode`. Ignored by default: they
+//! The peer link against a live C++ `psinodec`. Ignored by default: they
 //! need a node, which `live/p2p_live.py` boots from an existing build and
 //! stops again. Run them through that script (see `NOTES.md`), or by hand:
 //!
@@ -74,7 +74,7 @@ fn runtime() -> tokio::runtime::Runtime {
 fn empty_chain_hello() -> Message {
     Message::Hello(HelloRequest {
         xid: ExtendedBlockId {
-            _id: [0u8; 32],
+            _id: [0u8; 32].into(),
             _num: 1,
         },
         committed: true,
@@ -85,7 +85,7 @@ fn empty_chain_hello() -> Message {
 /// checks that the blocks arrive in order with no gap and each on top of
 /// the one before, then closes normally.
 #[test]
-#[ignore = "needs a live C++ psinode: run live/p2p_live.py"]
+#[ignore = "needs a live C++ psinodec: run live/p2p_live.py"]
 fn follows_a_cpp_node() {
     let url = url();
     let stay = Duration::from_secs(seconds());
@@ -164,7 +164,7 @@ fn follows_a_cpp_node() {
                                     );
                                 }
                             }
-                            last = Some((header.blockNum, id));
+                            last = Some((header.blockNum, id.into()));
                             blocks += 1;
                             first_block_at.get_or_insert(started.elapsed());
                             writeln!(
@@ -300,7 +300,7 @@ fn hex(bytes: &[u8]) -> String {
 /// 3. a hello cut short (a body that does not decode);
 /// 4. an `InitMessage` of another version.
 #[test]
-#[ignore = "needs a live C++ psinode: run live/p2p_live.py"]
+#[ignore = "needs a live C++ psinodec: run live/p2p_live.py"]
 fn what_a_cpp_node_does_with_bad_peers() {
     let url = url();
     let runtime = runtime();

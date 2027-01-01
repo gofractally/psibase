@@ -2,7 +2,7 @@
 // block deltas alone (doc/consensus/state-deltas.md, sections 10 to 12).
 // For comparing two nodes on the same files: the lines it prints and the
 // files it writes are a function of the block deltas and the three
-// parameters. The Rust node's tool, psinode-rs-delta-merge, prints the
+// parameters. The Rust node's tool, psinoder-delta-merge, prints the
 // same lines and writes the same files from the same directory.
 //
 //   psibase-delta-merge DIR [--fan-out F] [--lowest-level L] [--rate R]

@@ -33,7 +33,7 @@ pub fn code_of(chain: &Chain, account: AccountNumber) -> Option<[u8; 32]> {
         .kv_get::<CodeRow, _>(CodeRow::DB, &code_key(account))
         .unwrap()
         .filter(|row| row.codeHash != [0u8; 32])
-        .map(|row| row.codeHash)
+        .map(|row| row.codeHash.into())
 }
 
 /// The module `account` runs, as it was compiled: read from the chain's
@@ -89,7 +89,7 @@ pub fn stored(chain: &Chain, who: AccountNumber, bytes: &[u8], tier: u8) -> (fil
         let chunks = group
             .iter()
             .map(|part| ipfs::ChunkIn {
-                hash: files::sha256(part),
+                hash: files::sha256(part).into(),
                 data: part.to_vec(),
             })
             .collect();
@@ -101,7 +101,11 @@ pub fn stored(chain: &Chain, who: AccountNumber, bytes: &[u8], tier: u8) -> (fil
     let (root, nodes) = files::build_tree(&list);
     for node in nodes {
         ipfs::Wrapper::push_from(chain, who)
-            .mkNode(node.digest, node.depth, node.children)
+            .mkNode(
+                node.digest.into(),
+                node.depth,
+                node.children.into_iter().map(Into::into).collect(),
+            )
             .get()
             .unwrap();
     }
@@ -221,7 +225,7 @@ pub fn pages_of(chain: &Chain, account: AccountNumber) -> Option<[u8; 32]> {
         .entries
         .iter()
         .find(|entry| entry.kind == SITE_KIND)
-        .map(|entry| entry.hash)
+        .map(|entry| entry.hash.into())
 }
 
 /// What a release says of one account: its folder in `out`, and its code

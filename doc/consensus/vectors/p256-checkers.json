@@ -1,0 +1,115 @@
+{
+ "about": "Keys, digests and signatures of P-256 (secp256r1) at three edges of the rule, and what the rule says of each: a key coordinate written with the field prime added, r of zero, and a digest of 0 modulo the group order. Written by p256_checker_vectors.py beside this file: do not edit. Bytes are lower-case hex.",
+ "rule": [
+  "a case is what a checker of the curve is handed: `key`, the DER SubjectPublicKeyInfo a claim holds; `digest`, the 32 bytes that were signed; `signature`, r then s, 32 bytes each",
+  "`outcome` is the rule's answer, accepted or refused. The test that puts the cases to the checkers names each case that a checker answers otherwise",
+  "the rule is ECDSA verification over P-256 (FIPS 186-5, 6.4.2) with two rules of form: each coordinate of a key is written as a number below the field prime p, so that a key has one uncompressed and one compressed writing; and s is at most n/2",
+  "r and s are from 1 to n - 1; the digest is read as a number and reduced modulo n, and 0 is a number like any other there",
+  "p = ffffffff00000001000000000000000000000000ffffffffffffffffffffffff",
+  "n = ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551",
+  "a coordinate below 2^256 - p can be written with p added to it in 32 bytes: the same number modulo p, and no writing of a key. The two keys with a small coordinate are the point with the smallest X above 0 and the point with the smallest Y above 0 that has one X",
+  "nobody knows the private key of those two points. Their digests and signatures are the equation of verification read backwards: with R = 11*G + 13*Q (17 and 19 for the second), r is R's x modulo n, s is r/13 and the digest is 11*s",
+  "the third key's private key is in the maker; it is made up for this file",
+  "a digest of 0 modulo n (32 zero bytes, or the bytes of n) is the SHA-256 of no known input: a checker is handed one only by a caller that chooses the 32 bytes itself. A valid signature of it is valid; r of zero is no signature of anything"
+ ],
+ "cases": [
+  {
+   "name": "a key with a small X, written as it is: 04, X, Y",
+   "key": "3059301306072a8648ce3d020106082a8648ce3d030107034200040000000000000000000000000000000000000000000000000000000000000005459243b9aa581806fe913bce99817ade11ca503c64d9a3c533415c083248fbcc",
+   "digest": "0d3f043998c571049ee817242a2a9654c1a7641f764b10f996f5fe5dffa6c61a",
+   "signature": "b2904acf11a38591bbcc78708eec831e2e875baaf621ed4d07b03948431b763b2d575cb4c390f5b9f18dcf59cd9f099b2803819113a06118c17fc7ec5c773a98",
+   "outcome": "accepted"
+  },
+  {
+   "name": "the same key with X written as X + p",
+   "key": "3059301306072a8648ce3d020106082a8648ce3d03010703420004ffffffff00000001000000000000000000000001000000000000000000000004459243b9aa581806fe913bce99817ade11ca503c64d9a3c533415c083248fbcc",
+   "digest": "0d3f043998c571049ee817242a2a9654c1a7641f764b10f996f5fe5dffa6c61a",
+   "signature": "b2904acf11a38591bbcc78708eec831e2e875baaf621ed4d07b03948431b763b2d575cb4c390f5b9f18dcf59cd9f099b2803819113a06118c17fc7ec5c773a98",
+   "outcome": "refused"
+  },
+  {
+   "name": "the same key compressed, written as it is: 02 or 03, X",
+   "key": "3039301306072a8648ce3d020106082a8648ce3d030107032200020000000000000000000000000000000000000000000000000000000000000005",
+   "digest": "0d3f043998c571049ee817242a2a9654c1a7641f764b10f996f5fe5dffa6c61a",
+   "signature": "b2904acf11a38591bbcc78708eec831e2e875baaf621ed4d07b03948431b763b2d575cb4c390f5b9f18dcf59cd9f099b2803819113a06118c17fc7ec5c773a98",
+   "outcome": "accepted"
+  },
+  {
+   "name": "the same key compressed, with X written as X + p",
+   "key": "3039301306072a8648ce3d020106082a8648ce3d03010703220002ffffffff00000001000000000000000000000001000000000000000000000004",
+   "digest": "0d3f043998c571049ee817242a2a9654c1a7641f764b10f996f5fe5dffa6c61a",
+   "signature": "b2904acf11a38591bbcc78708eec831e2e875baaf621ed4d07b03948431b763b2d575cb4c390f5b9f18dcf59cd9f099b2803819113a06118c17fc7ec5c773a98",
+   "outcome": "refused"
+  },
+  {
+   "name": "a key with a small Y, written as it is: 04, X, Y",
+   "key": "3059301306072a8648ce3d020106082a8648ce3d03010703420004d7325d7646cd60d80a92738ceb345f844cffaf35841022cab176f692de8de1d70000000000000000000000000000000000000000000000000000000000000005",
+   "digest": "0af73a09f8ac175f8fe4d3e65f84e4f9d8581c41474e7e89e99b40d370963e58",
+   "signature": "669bd774340ba1a76496563db60cffe9f83b871cd5f6a741884971e5d6e9078e2dd24eb51dafc523ea58c12bab440d780ff1b56dc754145bcf5718893329649b",
+   "outcome": "accepted"
+  },
+  {
+   "name": "the same key with Y written as Y + p",
+   "key": "3059301306072a8648ce3d020106082a8648ce3d03010703420004d7325d7646cd60d80a92738ceb345f844cffaf35841022cab176f692de8de1d7ffffffff00000001000000000000000000000001000000000000000000000004",
+   "digest": "0af73a09f8ac175f8fe4d3e65f84e4f9d8581c41474e7e89e99b40d370963e58",
+   "signature": "669bd774340ba1a76496563db60cffe9f83b871cd5f6a741884971e5d6e9078e2dd24eb51dafc523ea58c12bab440d780ff1b56dc754145bcf5718893329649b",
+   "outcome": "refused"
+  },
+  {
+   "name": "a key whose private key is known, a digest that is not 0 modulo n",
+   "key": "3059301306072a8648ce3d020106082a8648ce3d03010703420004d8cd12ea5c67f2f8a00c1124893edcfa6754c4d6cede6be13bdf2295c810a97fa5a89d2d2a360c0ca9a4d6c7c9ed4b28d3e199d6627f2e696d689c310a5b0f48",
+   "digest": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+   "signature": "557b119063cf7ca9f131b4c4e36917e9b2c53f9799a2007e7bfec044be1ed5412a696fff9c4eac5df3ee88f4baa48966d692cce1a96da491d273b77a642fddb1",
+   "outcome": "accepted"
+  },
+  {
+   "name": "that signature with r of zero",
+   "key": "3059301306072a8648ce3d020106082a8648ce3d03010703420004d8cd12ea5c67f2f8a00c1124893edcfa6754c4d6cede6be13bdf2295c810a97fa5a89d2d2a360c0ca9a4d6c7c9ed4b28d3e199d6627f2e696d689c310a5b0f48",
+   "digest": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+   "signature": "00000000000000000000000000000000000000000000000000000000000000002a696fff9c4eac5df3ee88f4baa48966d692cce1a96da491d273b77a642fddb1",
+   "outcome": "refused"
+  },
+  {
+   "name": "r of zero and s of 1 over that digest",
+   "key": "3059301306072a8648ce3d020106082a8648ce3d03010703420004d8cd12ea5c67f2f8a00c1124893edcfa6754c4d6cede6be13bdf2295c810a97fa5a89d2d2a360c0ca9a4d6c7c9ed4b28d3e199d6627f2e696d689c310a5b0f48",
+   "digest": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+   "signature": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001",
+   "outcome": "refused"
+  },
+  {
+   "name": "the known key's signature of a digest of 32 zero bytes",
+   "key": "3059301306072a8648ce3d020106082a8648ce3d03010703420004d8cd12ea5c67f2f8a00c1124893edcfa6754c4d6cede6be13bdf2295c810a97fa5a89d2d2a360c0ca9a4d6c7c9ed4b28d3e199d6627f2e696d689c310a5b0f48",
+   "digest": "0000000000000000000000000000000000000000000000000000000000000000",
+   "signature": "557b119063cf7ca9f131b4c4e36917e9b2c53f9799a2007e7bfec044be1ed541011cdcda54125debdcd4e1e9551ff68e80c32384918269f40d8a657188af89aa",
+   "outcome": "accepted"
+  },
+  {
+   "name": "the same signature over the bytes of n, which are 0 modulo n",
+   "key": "3059301306072a8648ce3d020106082a8648ce3d03010703420004d8cd12ea5c67f2f8a00c1124893edcfa6754c4d6cede6be13bdf2295c810a97fa5a89d2d2a360c0ca9a4d6c7c9ed4b28d3e199d6627f2e696d689c310a5b0f48",
+   "digest": "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551",
+   "signature": "557b119063cf7ca9f131b4c4e36917e9b2c53f9799a2007e7bfec044be1ed541011cdcda54125debdcd4e1e9551ff68e80c32384918269f40d8a657188af89aa",
+   "outcome": "accepted"
+  },
+  {
+   "name": "r of zero and s of 1 over a digest of 32 zero bytes",
+   "key": "3059301306072a8648ce3d020106082a8648ce3d03010703420004d8cd12ea5c67f2f8a00c1124893edcfa6754c4d6cede6be13bdf2295c810a97fa5a89d2d2a360c0ca9a4d6c7c9ed4b28d3e199d6627f2e696d689c310a5b0f48",
+   "digest": "0000000000000000000000000000000000000000000000000000000000000000",
+   "signature": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001",
+   "outcome": "refused"
+  },
+  {
+   "name": "r of zero and s of 1 over the bytes of n",
+   "key": "3059301306072a8648ce3d020106082a8648ce3d03010703420004d8cd12ea5c67f2f8a00c1124893edcfa6754c4d6cede6be13bdf2295c810a97fa5a89d2d2a360c0ca9a4d6c7c9ed4b28d3e199d6627f2e696d689c310a5b0f48",
+   "digest": "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551",
+   "signature": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001",
+   "outcome": "refused"
+  },
+  {
+   "name": "r of zero and s of 1 over a digest of 32 zero bytes, under the key with a small X",
+   "key": "3059301306072a8648ce3d020106082a8648ce3d030107034200040000000000000000000000000000000000000000000000000000000000000005459243b9aa581806fe913bce99817ade11ca503c64d9a3c533415c083248fbcc",
+   "digest": "0000000000000000000000000000000000000000000000000000000000000000",
+   "signature": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001",
+   "outcome": "refused"
+  }
+ ]
+}

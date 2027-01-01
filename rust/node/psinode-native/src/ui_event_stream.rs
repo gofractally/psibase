@@ -79,7 +79,7 @@ pub const MAX_SUBSCRIPTIONS_WAITING: u64 = 8192;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Delivery {
-    /// As each transaction is applied (the default of `psinode-rs`, and
+    /// As each transaction is applied (the default of `psinoder`, and
     /// `PSINODE_UI_EVENTS_DELIVERY=transaction`; what a hub is made with).
     PerTransaction = 0,
     /// When the block is the head, the whole block at once (the node as it

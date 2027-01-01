@@ -29,8 +29,8 @@ use api::{events, state, ApiHandler, Cost, Download, Entry, Opened, TreeFile, Up
 use ipfs_core::{self as core, Cid, Digest, CHUNK, MAX_CHUNKS_PER_ACTION};
 use psibase::AccountNumber;
 use psibase_client_plugin::{
-    self as pcp, envelope, host, kind, table, Connection, Error, Notify, Page, Remote, Result,
-    Table,
+    self as pcp, envelope, host, kind, method, table, Connection, Error, MethodNumber, Notify,
+    Page, Remote, Result, Table,
 };
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use std::cell::RefCell;
@@ -362,16 +362,22 @@ async fn follow() -> Result<()> {
     }
 }
 
+/// A transaction's id as a view shows it: hex, and nothing where the host
+/// states none.
+fn id_text(applied: &host::Applied) -> String {
+    applied.id.map(psio::to_hex_lower).unwrap_or_default()
+}
+
 /// One transaction of the service's actions; then the folder is read
 /// again as of its block.
-async fn act(actions: Vec<(&str, Vec<u8>)>) -> Result<String> {
+async fn act(actions: Vec<(MethodNumber, Vec<u8>)>) -> Result<String> {
     let mut transaction = host::transaction();
     for (method, data) in actions {
         transaction.add(method, data);
     }
     let applied = transaction.submit().await?;
     let _ = reload(applied.block.as_ref().map(|stamp| stamp.number)).await;
-    Ok(applied.id)
+    Ok(id_text(&applied))
 }
 
 // ---- uploads ----
@@ -480,14 +486,14 @@ async fn finish(mut row: UploadRow, chunks: &UploadChunks) -> Result<UploadRow> 
                 .map(|(spec, _)| spec.clone()),
         );
     }
-    let mut groups: Vec<Vec<(&str, Vec<u8>)>> = missing
+    let mut groups: Vec<Vec<(MethodNumber, Vec<u8>)>> = missing
         .chunks(NODES_PER_TRANSACTION)
         .map(|group| {
             group
                 .iter()
                 .map(|spec| {
                     (
-                        "mkNode",
+                        method!("mkNode"),
                         psio::to_pssz(&(spec.digest, spec.depth, spec.children.clone())),
                     )
                 })
@@ -496,7 +502,7 @@ async fn finish(mut row: UploadRow, chunks: &UploadChunks) -> Result<UploadRow> 
         .collect();
     if !row.upload.path.is_empty() {
         let set = (
-            "setPath",
+            method!("setPath"),
             psio::to_pssz(&(
                 stored_name(&row.upload.path, &row.upload.encoding),
                 root.to_string(),
@@ -622,7 +628,7 @@ impl ApiHandler for Files {
     async fn make_folder(&self, path: String) -> Result<String> {
         own_view()?;
         signed_in()?;
-        act(vec![("mkdir", psio::to_pssz(&(clean(&path)?,)))]).await
+        act(vec![(method!("mkdir"), psio::to_pssz(&(clean(&path)?,)))]).await
     }
 
     async fn move_to(&self, from: String, to: String) -> Result<String> {
@@ -641,7 +647,7 @@ impl ApiHandler for Files {
         };
         let ((from_folder, from_name), (to_folder, to_name)) = (split(&from), split(&to));
         act(vec![(
-            "mv",
+            method!("mv"),
             psio::to_pssz(&(from_folder, from_name, to_folder, to_name)),
         )])
         .await
@@ -650,13 +656,17 @@ impl ApiHandler for Files {
     async fn copy_to(&self, from: String, to: String) -> Result<String> {
         own_view()?;
         signed_in()?;
-        act(vec![("cp", psio::to_pssz(&(clean(&from)?, clean(&to)?)))]).await
+        act(vec![(
+            method!("cp"),
+            psio::to_pssz(&(clean(&from)?, clean(&to)?)),
+        )])
+        .await
     }
 
     async fn unpin(&self, path: String) -> Result<String> {
         own_view()?;
         signed_in()?;
-        act(vec![("unpin", psio::to_pssz(&(clean(&path)?,)))]).await
+        act(vec![(method!("unpin"), psio::to_pssz(&(clean(&path)?,)))]).await
     }
 
     async fn publish(&self, files: Vec<TreeFile>, path: String) -> Result<String> {
@@ -713,7 +723,7 @@ impl ApiHandler for Files {
                     .map(|(folder, _)| folder),
             );
         }
-        let mut groups: Vec<Vec<(&str, Vec<u8>)>> = vec![Vec::new()];
+        let mut groups: Vec<Vec<(MethodNumber, Vec<u8>)>> = vec![Vec::new()];
         let mut bytes = 0;
         for folder in missing {
             let entries: Vec<ipfs::EntryIn> = folder
@@ -736,13 +746,13 @@ impl ApiHandler for Files {
             groups
                 .last_mut()
                 .unwrap()
-                .push(("putFolder", psio::to_pssz(&(entries,))));
+                .push((method!("putFolder"), psio::to_pssz(&(entries,))));
         }
         // The switch: the last action of the last transaction.
         groups
             .last_mut()
             .unwrap()
-            .push(("setPath", psio::to_pssz(&(path, top.to_string()))));
+            .push((method!("setPath"), psio::to_pssz(&(path, top.to_string()))));
         let last = groups.len() - 1;
         let mut id = String::new();
         for (i, actions) in groups.into_iter().enumerate() {
@@ -789,7 +799,11 @@ impl ApiHandler for Files {
                 .set_entry(me.to_string(), psibase::SITE_KIND, cid.digest.to_vec())
                 .await;
         let ready = match named {
-            Ok(_) => transaction.add("followEntry", psio::to_pssz(&(me,))).await,
+            Ok(_) => {
+                transaction
+                    .add(method!("followEntry"), psio::to_pssz(&(me,)))
+                    .await
+            }
             Err(error) => Err(error),
         };
         if let Err(error) = ready {
@@ -801,7 +815,7 @@ impl ApiHandler for Files {
         let applied = transaction.submit().await?;
         // What the address shows is read again with the folder.
         let _ = reload(applied.block.as_ref().map(|stamp| stamp.number)).await;
-        Ok(applied.id)
+        Ok(id_text(&applied))
     }
 
     async fn estimate_upload(&self, uploads: Vec<String>) -> Result<Cost> {
@@ -1099,7 +1113,7 @@ impl ApiHandler for Files {
                 return Err(Error::new("these bytes are not the file that was hashed: the file changed, or the wrong part was given"));
             }
             put.push(ipfs::ChunkIn {
-                hash: chunks.hash(at),
+                hash: chunks.hash(at).into(),
                 data: rest[..size].to_vec(),
             });
             rest = &rest[size..];
@@ -1110,7 +1124,7 @@ impl ApiHandler for Files {
         }
         drop(bytes);
         let mut transaction = host::transaction();
-        transaction.add("putChunks", psio::to_pssz(&(put, row.upload.tier)));
+        transaction.add(method!("putChunks"), psio::to_pssz(&(put, row.upload.tier)));
         if let Err(error) = transaction.submit().await {
             return failed(row, error).await;
         }
@@ -1141,7 +1155,7 @@ impl ApiHandler for Files {
                     .collect();
                 for group in stored.chunks(ipfs::MAX_UNHOLD) {
                     let mut transaction = host::transaction();
-                    transaction.add("unhold", psio::to_pssz(&(group.to_vec(),)));
+                    transaction.add(method!("unhold"), psio::to_pssz(&(group.to_vec(),)));
                     transaction.submit().await?;
                 }
             }

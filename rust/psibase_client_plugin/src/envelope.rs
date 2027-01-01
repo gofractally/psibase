@@ -1,5 +1,6 @@
 //! The one message that crosses a module's boundary, in either direction.
 
+use crate::names::AccountNumber;
 use psio::{PsszPack, PsszUnpack};
 
 /// Every message between a client plugin, a view and the broker.
@@ -14,8 +15,8 @@ use psio::{PsszPack, PsszUnpack};
 /// service name (that app's client plugin), [`HOST`] (the broker's own
 /// services) or [`VIEWS`] (the sending plugin's own views).
 ///
-/// The last two members are additions to the seven of the design: optional,
-/// at the end, so an older reader skips them.
+/// The last three members are additions to the seven of the design:
+/// optional, at the end, so an older reader skips them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack)]
 pub struct Envelope {
     /// Which start of which module this message is for (in) or from (out).
@@ -32,6 +33,28 @@ pub struct Envelope {
     /// In, written by the broker: the app whose view started the chain of
     /// requests this one belongs to.
     pub origin: Option<String>,
+    /// Out, on a request from a plugin to another app's plugin: the
+    /// accounts whose standing the sender lends the plugin it asks, for
+    /// this one request and nothing after it. None lends nothing. Some
+    /// holds 1 to [`crate::host::MAX_LENT`] different numbers, none of them
+    /// 0 ([`crate::host::lent_out_of_bounds`]); Some of an empty list is
+    /// refused, it is not "none".
+    ///
+    /// THE MOST IS HELD ON THE TYPE (`#[psio(max = 8)]`; the attribute
+    /// takes a figure, and a test holds it to the constant): whoever
+    /// unpacks an envelope is refused one that lends more, by psio, before
+    /// any rule is looked at. That the list is not empty, names no 0 and
+    /// names no account twice is the function's to say.
+    ///
+    /// THE SHAPE ONLY, so far: nothing in this crate writes it. Until a
+    /// client carries the rule it stands for, a client MUST REFUSE, in
+    /// words, an envelope that has it (not built at this commit: no client
+    /// in the tree looks at the member, and one that only reads it and
+    /// passes it by lets the list drop unseen). It is never delivered: the
+    /// broker builds the envelope a module is handed, and that one has
+    /// none.
+    #[psio(max = 8)]
+    pub lends: Option<Vec<AccountNumber>>,
 }
 
 /// The broker's own services.

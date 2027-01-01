@@ -44,24 +44,45 @@ namespace SystemService
       }
 
       // A debug spelling must never become an origin, a login name or a
-      // redirect. Direct spellings need no extra database access.
+      // redirect. Direct spellings need no extra database access. The
+      // name of a number made from a hash is asked of accounts
+      // (services/system/Accounts.hpp, numberedName): `<primary>+N` for a
+      // sub-account, with the primary's name as it was registered.
+      //
+      // ONE ACCOUNT HAS A ROW AND NO NAME: a sub-account of a long name
+      // whose primary has no row. NO SUCH ROW CAN BE WRITTEN: the accounts
+      // service makes no sub-account without its primary's row and takes
+      // no row away, so it is a row of before that rule. For such an
+      // account the answer is its number written out (`#...+N`), which is
+      // no name and no host's label, and that is the one case where a
+      // debug spelling leaves here.
+      //
+      // THE ANSWER IS THE SAME FOR EVERY CALLER. A request of such an
+      // account's session is answered all the same, and told that number.
+      // The callers that make a host of the answer (the host of a proxied
+      // request, `getSiblingUrl`) make `#...+N.<root>` of it, which is no
+      // host any request arrives on, where they ended before. An account
+      // that has no row at all is refused as before.
       std::string registeredName(AccountNumber id)
       {
          if (!id.isHashed())
             return id.str();
-         auto row = to<Accounts>().getAccount(id);
-         check(row.has_value(), "unknown account");
-         return row->displayName();
+         if (auto name = numberedName(id))
+            return std::move(*name);
+         check(to<Accounts>().exists(id), "unknown account");
+         return id.str();
       }
 
+      // Whether `label`, a host's, is the name of the account `id`. A
+      // label is a primary account's name (it holds no `+`), so a
+      // sub-account, whose name has one, matches no host.
       bool matchesHost(AccountNumber id, std::string_view label)
       {
          if (!isAccountName(label))
             return false;
          if (!id.isHashed())
             return true;
-         auto row = to<Accounts>().getAccount(id);
-         return row && row->fullName == packAccountName(label);
+         return numberedName(id) == label;
       }
 
       std::optional<AccountNumber> getTargetService(const HttpRequest& req,
@@ -92,6 +113,25 @@ namespace SystemService
                           .contentType = "application/json",
                           .body        = std::vector(msg.begin(), msg.end())};
       }
+
+      template <typename T, typename Tables>
+      struct TableNumber;
+      template <typename T, DbId Db, typename... Ts>
+      struct TableNumber<T, DbTables<Db, Ts...>>
+          : boost::mp11::mp_find<boost::mp11::mp_list<Ts...>, T>
+      {
+      };
+
+      bool frozenByOwner(AccountNumber account)
+      {
+         UniqueKvHandle base{psibase::kvOpen(DbId::service, std::span<const char>{}, KvMode::read)};
+         AccountTable   rows{static_cast<KvHandle>(base),
+                             psibase::tablePrefix(Accounts::service,
+                                                  TableNumber<AccountTable, Accounts::Tables>::value),
+                             KvMode::read};
+         auto row = rows.getIndex<0>().get(account);
+         return row && (row->state & Account::ownerFrozen);
+      }
    }  // namespace
 
    void HttpServer::registerServer(AccountNumber server)
@@ -106,6 +146,8 @@ namespace SystemService
 
    std::optional<AccountNumber> HttpServer::getServer(AccountNumber service)
    {
+      if (frozenByOwner(service))
+         return std::nullopt;
       if (auto row = Tables{getReceiver(), KvMode::read}.open<RegServTable>().get(service))
          return row->server;
       return std::nullopt;
@@ -187,6 +229,23 @@ namespace SystemService
                           .contentType = "text/plain",
                           .body        = std::vector(words.begin(), words.end()),
                           .headers     = std::move(headers)};
+      }
+
+      // SAFETY: nothing is served as an account its owner froze, by
+      // whichever address a request came. This refusal is asked ahead of
+      // the account's redirect, its registered server, `sites` and its
+      // published folder, which a freeze leaves as they were set, and
+      // `getServer` names no server for it. The status stays 404: on that
+      // status alone a host of client plugins lets go of the account's plugin.
+      std::optional<HttpReply> frozenAddressRefusal(AccountNumber account)
+      {
+         if (!frozenByOwner(account))
+            return std::nullopt;
+         auto reply = plainRefusal(HttpStatus::notFound,
+                                   registeredName(account) +
+                                       " is frozen by its owner: its address answers nothing");
+         reply.headers.push_back({"Cache-Control", "no-store"});
+         return reply;
       }
 
       // A reply to a request that reached its service through another app's
@@ -613,10 +672,11 @@ namespace SystemService
 
       constexpr auto             vaultService = http_detail::vaultHost;
       // The one address the vault's pages ask through their own host (the
-      // record of an account's keys, packages/user/Vault/ui/src/cli-login/
+      // record of an account's keys, asked as a prepared query at the
+      // signing service's `/pql`: packages/user/Vault/ui/src/cli-login/
       // chain-record.ts). The vault's host holds every account's keys:
       // it answers nothing else under `/proxy/`.
-      constexpr std::string_view vaultProxied = "/proxy/auth-sig/graphql";
+      constexpr std::string_view vaultProxied = "/proxy/auth-sig/pql";
       constexpr std::string_view enteringPath = "/common/enter";
       constexpr std::string_view vaultFrame   = http_detail::vaultEnterFramePath;
       // The last step of a sign-in: the route that is told whether a
@@ -652,6 +712,8 @@ namespace SystemService
 
       // WHO ANSWERS A REQUEST TO `<account>.<host>`, in this order:
       //
+      //   0. this service alone, for an account its owner froze
+      //      (frozenAddressRefusal), ahead of the account's redirect too;
       //   1. the server the account registered (registerServer). Its
       //      answer is sent with its own headers;
       //   2. the `sites` service: where there is no registered server, or
@@ -851,7 +913,10 @@ namespace SystemService
       // hash of that code: a schema is made from the service's types, so
       // it changes when the code does. After the first request, a service
       // with a schema is asked for nothing but the query, and one without
-      // is asked nothing at all before its own `/graphql`. (Should a
+      // is asked nothing at all before its own `/graphql`. A read that
+      // fails (any status but 200 and 404) is not an answer and is not
+      // kept: that request is the service's own, and the next asks again.
+      // (Should a
       // schema ever differ under one code, the service says so when it is
       // sent a query, pql's "compiled for other field definitions", and
       // the schema is fetched again, once.)
@@ -873,14 +938,38 @@ namespace SystemService
                             .body        = std::move(body)};
       }
 
-      // The bytes of the schema the server publishes; empty: none.
-      std::vector<char> publishedSchema(const HttpRequest& req, const AskServer& ask)
+      // The bytes of the schema the server publishes; empty: it says it
+      // has none (no answer, "not found", or an answer that is no schema).
+      // nullopt: the read failed, which says nothing about the service and
+      // is not kept.
+      //
+      // The read is the node's own and carries none of the caller's
+      // headers: with them a conditional request (`If-None-Match`) was
+      // answered without a body, and "no schema" was kept for the code.
+      std::optional<std::vector<char>> publishedSchema(const HttpRequest& req,
+                                                       const AskServer&   ask)
       {
-         auto reply = ask(doorOf(req, "GET", "/pql-schema"));
-         if (!reply || reply->status != HttpStatus::ok ||
-             reply->contentType != "application/octet-stream")
-            return {};
+         auto reply =
+             ask(HttpRequest{.host = req.host, .method = "GET", .target = "/pql-schema"});
+         if (!reply || reply->status == HttpStatus::notFound)
+            return std::vector<char>{};
+         if (reply->status != HttpStatus::ok)
+            return std::nullopt;
+         if (reply->contentType != "application/octet-stream")
+            return std::vector<char>{};
          return std::move(reply->body);
+      }
+
+      // A content type without its parameters: `application/json` of
+      // `application/json; charset=utf-8`.
+      std::string_view mediaType(std::string_view contentType)
+      {
+         auto type = contentType.substr(0, contentType.find(';'));
+         while (!type.empty() && (type.front() == ' ' || type.front() == '\t'))
+            type.remove_prefix(1);
+         while (!type.empty() && (type.back() == ' ' || type.back() == '\t'))
+            type.remove_suffix(1);
+         return type;
       }
 
       HttpReply badGateway(std::string_view message)
@@ -908,8 +997,9 @@ namespace SystemService
          // `application/x-ipfs-chunk`, is one). It is the service's own, as it
          // always was. (Before this, a service that began to publish a pql
          // schema lost every such door: the request was answered 415 here.)
+         const auto posted = mediaType(req.contentType);
          if (req.method == "POST" && req.target.find("?query=") == std::string::npos &&
-             req.contentType != "application/graphql" && req.contentType != "application/json")
+             posted != "application/graphql" && posted != "application/json")
             return std::nullopt;
 
          auto code = Native::tables(KvMode::read).open<CodeTable>().get(server);
@@ -931,7 +1021,12 @@ namespace SystemService
             }
          };
          if (!kept || kept->codeHash != code->codeHash)
-            keep(publishedSchema(req, ask));
+         {
+            auto read = publishedSchema(req, ask);
+            if (!read)
+               return std::nullopt;
+            keep(std::move(*read));
+         }
          if (kept->schema.empty())
             return std::nullopt;
          // The compiler, if this chain has it (the two are one package;
@@ -980,9 +1075,9 @@ namespace SystemService
                if (attempt == 0)
                {
                   auto fresh = publishedSchema(req, ask);
-                  if (!fresh.empty() && fresh != kept->schema)
+                  if (fresh && !fresh->empty() && *fresh != kept->schema)
                   {
-                     keep(std::move(fresh));
+                     keep(std::move(*fresh));
                      continue;
                   }
                }
@@ -1187,6 +1282,12 @@ namespace SystemService
       {
          std::string msg = "The resource '" + req.target + "' was not found";
          sendReplyImpl(HttpServer::service, sock, plainRefusal(HttpStatus::notFound, msg));
+         return;
+      }
+
+      if (auto refusal = frozenAddressRefusal(*service_opt))
+      {
+         sendReplyImpl(HttpServer::service, sock, std::move(*refusal));
          return;
       }
 
@@ -1446,10 +1547,23 @@ namespace SystemService
             notFound();
             return;
          }
+         auto refusedAsFrozen = [&](AccountNumber account)
+         {
+            auto refusal = frozenAddressRefusal(account);
+            if (refusal)
+               sendReplyImpl(HttpServer::service, sock, std::move(*refusal), Via::proxy);
+            return refusal.has_value();
+         };
+         if (refusedAsFrozen(other))
+            return;
          // A service that only redirects (the home page's name) is asked
          // where it is served.
          if (auto dest = getRedirect(other))
+         {
             other = *dest;
+            if (refusedAsFrozen(other))
+               return;
+         }
          req.headers.push_back(
              {std::string{http_detail::viaHeader}, registeredName(*service_opt)});
          req.target = std::move(path);
@@ -1625,6 +1739,8 @@ namespace SystemService
       {
          if (auto refusal = refusedBetweenHosts(req, root, *service_opt))
             return refusal;
+         if (auto refusal = frozenAddressRefusal(*service_opt))
+            return refusal;
       }
       if (!service_opt || service_opt->subaccount() || getRedirect(*service_opt))
          return {};
@@ -1683,8 +1799,8 @@ namespace SystemService
       std::string label = target.str();
       if (target.isHashed())
       {
-         if (auto row = to<Accounts>().getAccount(target))
-            label = row->displayName();
+         if (auto name = numberedName(target))
+            label = std::move(*name);
       }
       req.host = label + "." + root;
       return refusedBetweenHosts(req, root, target);
@@ -1731,6 +1847,13 @@ namespace SystemService
       auto sender = getSender();
       check(!sender.subaccount(), "Subaccounts do not have domain names");
       check(destination != sender, "redirect destination must not be the sender");
+      // A redirect leads to a host, and a sub-account has none: `+` is in
+      // no host's label, so `<primary>+N.<root>` is taken for the bare
+      // root and answered with a redirect to the front page. The sender's
+      // own pages were then out of reach through its host, and where the
+      // sender was the front page itself the two answers sent a browser
+      // from one to the other without end.
+      check(!destination.subaccount(), "Subaccounts do not have domain names");
       Tables{getReceiver()}.open<RedirectTable>().put(RedirectRow{
           .account     = sender,
           .destination = destination,

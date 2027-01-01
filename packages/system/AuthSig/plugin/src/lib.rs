@@ -4,6 +4,8 @@ use psibase_plugin_workspace_hack as _;
 mod bindings;
 mod errors;
 use errors::ErrorType::*;
+mod headline;
+use headline::own_headline;
 mod helpers;
 use helpers::*;
 mod keys;
@@ -417,29 +419,6 @@ mod roles {
     };
 }
 
-/// What one of auth-sig's own actions says, in at most 60 characters.
-fn own_headline(method: &str) -> String {
-    match method {
-        "setActive" => "Replace the sign-in key",
-        "setKeys" => "Set the owner key and the sign-in key",
-        "requestOwnerChange" => "Ask for a new owner key (after the wait)",
-        "requestPartnerChange" => "Ask for another recovery partner (after the wait)",
-        "requestDelays" => "Ask for other wait lengths (after the wait)",
-        "pause" => "Pause the account",
-        "freeze" => "Freeze the account",
-        "proposeRecovery" => "Ask the recovery partner for new keys",
-        "confirm" => "Confirm an account's pending change, as its partner",
-        "reject" => "Reject an account's pending change, as its partner",
-        "endPause" => "End an account's pause, as its partner",
-        "unfreeze" | "unfreezeWith" => "Release a frozen account, as its partner",
-        "rejectRecovery" => "Drop an account's recovery request, as its partner",
-        "newAccount" => "Create an account",
-        "refresh" => "Read an account's state again",
-        _ => return format!("auth-sig · {}", method.chars().take(40).collect::<String>()),
-    }
-    .to_string()
-}
-
 impl roles::Guest for AuthSig {
     fn wrap(
         account: String,
@@ -510,7 +489,7 @@ mod tests {
     #[test]
     fn a_keys_claim_is_the_records_32_bytes_and_the_key() {
         let stored: [u8; 32] = std::array::from_fn(|at| 0x8f ^ (at as u8).wrapping_mul(29));
-        let claim = super::key_claim(stored, vec![0x30, 0x56, 0x30]);
+        let claim = super::key_claim(stored.into(), vec![0x30, 0x56, 0x30]);
         assert_eq!(claim.checker, stored);
         assert_eq!(claim.raw_data, [0x30, 0x56, 0x30]);
     }

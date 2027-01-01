@@ -7,6 +7,8 @@ import { describe, expect, it } from "vitest";
 
 import type { HostCall, Outcome, Outside } from "./broker";
 import { type Channel, ClientHost, type HostDeps, type Payload } from "./host";
+import { tableWire } from "./table-wire";
+import { channelOf } from "../test/named";
 
 const turns = () => new Promise((r) => setTimeout(r, 0));
 const none = (more: Partial<Outcome> = {}): Outcome => ({ error: null, request: 0, hostCalls: [], outside: [], log: [], nextDeadline: 0, ...more });
@@ -22,7 +24,7 @@ const made = () => {
         setTimeout: () => undefined,
         clearTimeout: () => undefined,
         log: () => undefined,
-        tables: { apply: () => new Promise<void>((kept) => writes.push(kept)) },
+        tables: { apply: () => new Promise<boolean>((kept) => writes.push(() => kept(true))) },
     } as unknown as HostDeps);
     let last = 40;
     const cancelled: number[] = [];
@@ -31,13 +33,14 @@ const made = () => {
         live: () => none({ request: ++last }),
         cancel: (_app: string, request: number) => (cancelled.push(request), none()),
         hostReply: () => none(),
+        tableReply: () => none(),
         listen: () => undefined,
     };
     const inner = host as unknown as { broker: unknown; plugins: Map<string, Promise<boolean>>; channels: Set<Channel>; process(outcome: Outcome): void };
     inner.broker = broker;
     const page = (app: string) => {
         const got: Payload[] = [];
-        const channel: Channel = { app, send: (payload) => void got.push(payload) };
+        const channel: Channel = channelOf({ app, send: (payload) => void got.push(payload) });
         inner.plugins.set(app, Promise.resolve(true));
         inner.channels.add(channel);
         return { channel, got };
@@ -45,7 +48,8 @@ const made = () => {
     /** The plugin answers the call `request`; with `keeps`: and has the host keep something in its tables with that. */
     const answers = (request: number, app: string, keeps = false) => {
         const reply: Outside = { to: `${app}/view`, from: app, inReplyTo: request, method: "ok", json: "null", live: null } as Outside;
-        const write = { id: 900 + request, from: app, app, origin: app, root: request, method: "table_apply", json: JSON.stringify({ writes: [] }), notification: false } as unknown as HostCall;
+        // (A table call is one packed record and no JSON: broker.ts `HostCall.packed`.)
+        const write = { id: 900 + request, from: app, app, origin: app, root: request, method: "table_apply", json: "", packed: tableWire.apply.encode({ writes: [] }), notification: false } as unknown as HostCall;
         inner.process(none({ outside: [reply], hostCalls: keeps ? [write] : [] }));
     };
     /** Whether `settled()` has resolved, looked at after the turns a promise needs. */

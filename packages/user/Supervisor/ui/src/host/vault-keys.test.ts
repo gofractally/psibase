@@ -8,17 +8,21 @@ import type { AppKeyRequest, AppKeySaid } from "./app-keys";
 import type { HostCall } from "./broker";
 import { type Channel, ClientHost, type HostDeps } from "./host";
 import { MAX_VAULT_ITEMS, MAX_VAULT_PATH } from "./vault-keys";
+import { channelOf } from "../test/named";
 
 const turns = () => new Promise((r) => setTimeout(r, 5));
 const H = 0x80000000;
 const PATH = [(H | 84) >>> 0, (H | 1) >>> 0, H >>> 0, 0, 5];
 const KEY = { seed: "bitcoin", path: PATH, tweak: "" };
-const DIGEST = "33".repeat(32);
-const TWEAK = "44".repeat(32);
+/** (Hex in small letters, as a call is answered. The broker writes an argument's hex in capitals.) */
+const DIGEST = "3c".repeat(32);
+const TWEAK = "4d".repeat(32);
 const SIGNATURE = "cd".repeat(64);
-const XPUB = "0488b21e" + "55".repeat(74);
+const XPUB = "0488b21e" + "5e".repeat(74);
 const SUITE = "bip39-bip32-k1-v1";
+const bytes = (hex: string) => Uint8Array.from(hex.match(/../g) ?? [], (b) => parseInt(b, 16));
 
+/** A stand-in for the vault's frame: it answers `ks/own` as the vault does, its bytes as bytes. */
 const opens = (request: AppKeyRequest): AppKeySaid => {
     if (request.op !== "ks/own") return { ok: false, code: "invalid-input" };
     const inner = request.request;
@@ -26,9 +30,9 @@ const opens = (request: AppKeyRequest): AppKeySaid => {
         case "status":
             return { ok: true, value: { state: "unlocked" } };
         case "extended-public":
-            return { ok: true, value: { key: XPUB } };
+            return { ok: true, value: { key: bytes(XPUB) } };
         case "sign":
-            return { ok: true, value: { signatures: inner.items.map(() => SIGNATURE) } };
+            return { ok: true, value: { signatures: inner.items.map(() => bytes(SIGNATURE)) } };
         case "list-imported":
             return { ok: true, value: { names: ["imported/1"] } };
         default:
@@ -57,7 +61,7 @@ const made = (user: string, vault: (request: AppKeyRequest) => AppKeySaid = open
     inner.answer = (id, method, json) => void answers.push({ id, method, json });
     /** A page of `app`, attached, whose own call `root` is open. */
     const page = (app: string, root: number) => {
-        const channel: Channel = { app, send: () => undefined };
+        const channel: Channel = channelOf({ app, send: () => undefined });
         inner.channels.add(channel);
         inner.open.set(root, { channel, id: 1 });
         return channel;
@@ -66,7 +70,7 @@ const made = (user: string, vault: (request: AppKeyRequest) => AppKeySaid = open
     /** `from` asks, in the chain that `origin`'s page began with its call `root` (0: no page's). */
     const ask = async (who: { from: string; app: string; origin: string; root: number; own: boolean }, method: string, args: object = {}) => {
         const id = ++last;
-        inner.hostCall({ id, notification: false, confirm: false, method, json: JSON.stringify(args), ...who } as unknown as HostCall);
+        inner.hostCall({ id, notification: false, method, json: JSON.stringify(args), ...who } as unknown as HostCall);
         await turns();
         const answer = answers.find((a) => a.id === id);
         return answer && { method: answer.method, value: JSON.parse(answer.json) };
@@ -102,13 +106,32 @@ describe("the host calls `vault_xpub` and `vault_sign`", () => {
             request: {
                 op: "sign",
                 items: [
-                    { kind: "ecdsa", key: { seed: "bitcoin", suite: SUITE, path: PATH }, digest: DIGEST },
-                    { kind: "schnorr", key: { seed: "bitcoin", suite: SUITE, path: PATH, tweak: TWEAK }, message: DIGEST },
+                    { kind: "ecdsa", key: { seed: "bitcoin", suite: SUITE, path: PATH }, digest: bytes(DIGEST) },
+                    { kind: "schnorr", key: { seed: "bitcoin", suite: SUITE, path: PATH, tweak: bytes(TWEAK) }, message: bytes(DIGEST) },
                 ],
             },
         });
         // (No account crosses from the host: the frame that asks the vault says its own user.)
         expect(Object.keys(h.asked[1]).sort()).toEqual(["app", "op", "request"]);
+    });
+
+    // FAULT CAUGHT: what is signed or a tweak leaves this host as text (its hex as it came, or made small), or the
+    // vault's bytes are handed to the plugin as they are (a typed array written as JSON is a list of indices).
+    it("MAKE BYTES OF THE CALL'S ARGUMENTS AT ONCE, whichever way they are written (hex in capitals, in small letters, a list of numbers), and hex in small letters of the vault's bytes only where the call is answered", async () => {
+        const forms = [DIGEST.toUpperCase(), DIGEST, Array.from(bytes(DIGEST))];
+        for (const digest of forms) {
+            const h = wallet();
+            const tweak = typeof digest === "string" ? (digest === DIGEST ? TWEAK : TWEAK.toUpperCase()) : Array.from(bytes(TWEAK));
+            expect(await h.ask(OWN, "vault_sign", { items: [{ kind: 1, key: { ...KEY, tweak }, digest }] })).toEqual({ method: "ok", value: [SIGNATURE] });
+            const [item] = (h.asked[0] as { request: { items: { key: { tweak: unknown }; message: unknown }[] } }).request.items;
+            expect([item.message instanceof Uint8Array, item.key.tweak instanceof Uint8Array]).toEqual([true, true]);
+            expect(item).toEqual({ kind: "schnorr", key: { seed: "bitcoin", suite: SUITE, path: PATH, tweak: bytes(TWEAK) }, message: bytes(DIGEST) });
+        }
+        expect(await wallet().ask(OWN, "vault_xpub", { key: { ...KEY, path: PATH.slice(0, 3) } })).toEqual({ method: "ok", value: XPUB });
+        // (A signature that is a window onto a larger buffer is answered as its own 64 bytes.)
+        const larger = Uint8Array.of(0xee, 0xee, ...bytes(SIGNATURE), 0xee);
+        const cut = wallet("bob", () => ({ ok: true, value: { signatures: [larger.subarray(2, 66)] } }));
+        expect(await cut.ask(OWN, "vault_sign", { items: [{ kind: 0, key: KEY, digest: DIGEST }] })).toEqual({ method: "ok", value: [SIGNATURE] });
     });
 
     // FAULT CAUGHT: a hostile app has a signature made under ANOTHER app's keys: its page calls the wallet app's
@@ -146,7 +169,7 @@ describe("the host calls `vault_xpub` and `vault_sign`", () => {
             }
         // evil's own plugin, in evil's own page's call, gets EVIL's keys: the app is the broker's word.
         expect((await h.ask({ from: "evil", app: "evil", origin: "evil", root: 9, own: true }, "vault_sign", item))?.method).toBe("ok");
-        expect(h.asked).toEqual([{ op: "ks/own", app: "evil", request: { op: "sign", items: [{ kind: "ecdsa", key: { seed: "bitcoin", suite: SUITE, path: PATH }, digest: DIGEST }] } }]);
+        expect(h.asked).toEqual([{ op: "ks/own", app: "evil", request: { op: "sign", items: [{ kind: "ecdsa", key: { seed: "bitcoin", suite: SUITE, path: PATH }, digest: bytes(DIGEST) }] } }]);
     });
 
     // FAULT CAUGHT: what is not a request is passed to the vault to be found out there (or signed): a digest that
@@ -181,7 +204,8 @@ describe("the host calls `vault_xpub` and `vault_sign`", () => {
     it("answer exactly a signature an item (64 bytes) or the extended key (78 bytes), and nothing else of what the vault said", async () => {
         const extra = wallet("bob", (request) => ({ ...opens(request), value: { ...(opens(request).value as object), secret: "ff".repeat(32) } }));
         expect(await extra.ask(OWN, "vault_sign", { items: [{ kind: 0, key: KEY, digest: DIGEST }] })).toEqual({ method: "ok", value: [SIGNATURE] });
-        for (const bad of [{ signatures: [] }, { signatures: ["cd".repeat(63)] }, { signatures: [SIGNATURE, SIGNATURE] }, { key: "55".repeat(77) }, {}]) {
+        // (Bytes of another size or count; and TEXT, the hex of the very bytes: it is not converted.)
+        for (const bad of [{ signatures: [] }, { signatures: [bytes(SIGNATURE).subarray(1)] }, { signatures: [bytes(SIGNATURE), bytes(SIGNATURE)] }, { key: bytes(XPUB).subarray(1) }, { signatures: [SIGNATURE] }, { key: XPUB }, { signatures: [bytes(SIGNATURE).buffer] }, {}]) {
             const h = wallet("bob", () => ({ ok: true, value: bad }));
             for (const [method, args] of [
                 ["vault_sign", { items: [{ kind: 0, key: KEY, digest: DIGEST }] }],

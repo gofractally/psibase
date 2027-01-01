@@ -5,7 +5,7 @@
 //! In the C++ these are a wasm program that `psitest` runs (`psibase
 //! load-snapshot DATABASE SNAPSHOT-FILE`). `psitest` is not ported, so this
 //! is native code against the node's database layer, offered as the binary
-//! `psinode-rs-load-snapshot` (`src/bin/`). It does what the C++ program
+//! `psinoder-load-snapshot` (`src/bin/`). It does what the C++ program
 //! does, in its order, and refuses a file with the C++ program's words:
 //! every message a refusal can end with is a line the C++ writes to stderr
 //! or the text of the `check` that aborts it.
@@ -138,8 +138,8 @@ impl Loaded {
     pub fn summary(&self) -> String {
         format!(
             "Snapshot successfully loaded\nChain: {}\nHead: {}",
-            to_hex_upper(&self.chain_id),
-            to_hex_upper(&self.head.blockId)
+            to_hex_upper(&self.chain_id[..]),
+            to_hex_upper(&self.head.blockId[..])
         )
     }
 }
@@ -639,7 +639,7 @@ fn verify_write_only_rows(database: &Database, taken: &mut WriteOnlyTaken) -> Re
         return refuse(format!(
             "the snapshot leaves out the bytes of {} of the chunks its state names; the first is {}",
             named.saturating_sub(taken.rows),
-            psibase::files_format::Cid::raw(first)
+            psibase::files_format::Cid::raw(first.into())
         ));
     }
     taken.check += started.elapsed();
@@ -1497,8 +1497,8 @@ mod tests {
         });
         let footer = SnapshotFooter {
             hash: Some(psibase::StateChecksum {
-                serviceRoot: [1; 32],
-                nativeRoot: [2; 32],
+                serviceRoot: [1; 32].into(),
+                nativeRoot: [2; 32].into(),
                 eventsRoots: None,
                 headDelta: None,
             }),

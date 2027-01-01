@@ -167,7 +167,7 @@ impl TestNode {
         };
         // A short path: a unix socket's path is limited to about 100 bytes.
         let dir = tempfile::Builder::new()
-            .prefix("psinode-rs-http-t")
+            .prefix("psinoder-http-t")
             .tempdir_in("/tmp")
             .unwrap();
         let sock = dir.path().join("s");

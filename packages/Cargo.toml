@@ -15,8 +15,6 @@ members = [
     "user/Aes/plugin",
     "user/Base64/plugin",
     "user/ClientData/plugin",
-    "user/Config/plugin",
-    "user/Explorer/plugin",
     "user/Host/plugin/accounts",
     "user/Host/plugin/auth",
     "user/Host/plugin/login",
@@ -30,9 +28,7 @@ members = [
     "user/Host/LoginPrompt/plugin",
     "user/Kdf/plugin",
     "user/KvTests/plugin",
-    "user/Packages/plugin",
     "user/Permissions/plugin",
-    "user/Sites/plugin",
 ]
 resolver = "2"
 

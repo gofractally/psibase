@@ -41,10 +41,15 @@ if [ "$(A -o /dev/null -w '%{http_code}' "http://x-signup.$HOST/status")" != 200
     "$CLI" install -a "http://$HOST/" --proxy "unix:$SOCKET" --package-source "$BUILD/share/psibase/packages" --local -y XSignup \
         > "$WORK/install.log" 2>&1 || { echo "installing XSignup on the browser's node failed: see $WORK/install.log" >&2; exit 1; }
 fi
-# The inviting account: made with the key the browser's node holds, funded
-# from the treasury by the producer. (The browser's node sees the account
+# The inviting account: made with the key the browser's node holds, and
+# funded from the treasury by the producer where the chain bills. (The
+# browser's node sees the account
 # once it has the block: on a node that is still syncing that is when it has
 # caught up; open-signup.sh waits a minute for it.)
-INVITER=$SPONSOR bash "$(dirname "$0")/../../../../tools/signup/open-signup.sh" "$SOCKET" "$HOST" "$CLI" -a "$PRODUCER" \
+# (The development provider is asked for in so many words. No billing
+# service is named: the script asks the chain who bills, and where nobody
+# does it pays nothing. `prod` holds the treasury.)
+bash "$(dirname "$0")/../../../../tools/signup/open-signup.sh" --from prod --inviter "$SPONSOR" --dev-provider \
+    "$SOCKET" "$HOST" "$CLI" -a "$PRODUCER" \
     > "$WORK/open.log" 2>&1 || { echo "opening sign-up on the browser's node failed: see $WORK/open.log" >&2; exit 1; }
 tail -1 "$WORK/open.log"

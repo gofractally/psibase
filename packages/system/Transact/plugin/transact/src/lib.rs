@@ -17,13 +17,12 @@ mod packed_claim;
 use transact::plugin::hook_handlers::*;
 
 use host::client::api as Client;
-use host::http::api as Server;
 use host::types::types::{self as HostTypes, Claim, PluginRef};
 
 use exports::transact::plugin::types::Action;
 use exports::transact::plugin::{
-    api::Guest as Api, authorized::Guest as Authorized, hooks::Guest as Hooks,
-    network::Guest as Network,
+    api::Guest as Api, hooks::Guest as Hooks, network::Guest as Network,
+    supervisor::Guest as Supervisor,
 };
 
 use crate::trust::*;
@@ -100,7 +99,14 @@ fn taken(claim: Claim) -> Result<psibase::Claim, HostTypes::Error> {
     Ok(packed_claim::of(claim).map_err(BadClaim)?)
 }
 
-fn get_action_sender(service: &str, method: &str) -> Result<String, HostTypes::Error> {
+// `service`, `method`: what the action is of, as its caller holds them (two
+// names, or two numbers). They are made text only for a sender hook, which
+// reads names; a number that does not give its name back is handed to the
+// hook as its `#` text.
+fn get_action_sender(
+    service: &dyn std::fmt::Display,
+    method: &dyn std::fmt::Display,
+) -> Result<String, HostTypes::Error> {
     if OpenTx::publication_started() {
         return Err(PrePublishHook("cannot add actions during publication callbacks").into());
     }
@@ -112,8 +118,8 @@ fn get_action_sender(service: &str, method: &str) -> Result<String, HostTypes::E
     if let Some(plugin) = OpenTx::sender_hook() {
         let sender = on_actions_sender(
             PluginRef::new(plugin.as_str(), "plugin", "transact-hook-actions-sender"),
-            service,
-            method,
+            &service.to_string(),
+            &method.to_string(),
         )?;
         OpenTx::validate_connection(bindings::host::accounts::api::get_current_user())
             .map_err(ConnectionChanged)?;
@@ -134,22 +140,40 @@ fn schedule_action(
     packed_args: Vec<u8>,
 ) -> Result<(), HostTypes::Error> {
     let method = action_method(&method_name)?;
-    let sender = get_action_sender(service.as_str(), method_name.as_str())?;
+    let sender = get_action_sender(&service, &method_name)?;
 
-    let action = psibase::Action {
+    add(psibase::Action {
         sender: action_account(&sender)?,
         service: action_account(&service)?,
         method,
         rawData: packed_args.into(),
-    };
+    });
+    Ok(())
+}
 
+fn add(action: psibase::Action) {
     if OpenTx::latch_is_active() {
         OpenTx::add_latched(action);
     } else {
         OpenTx::add_action(action);
     }
+}
 
-    Ok(())
+// The two numbers of an action as the supervisor hands them: the rules of
+// `action_account` and `action_method` for a number. Zero names no method,
+// and a service needs a primary account.
+fn numbered(
+    service: u64,
+    method: u64,
+) -> Result<(psibase::AccountNumber, psibase::MethodNumber), HostTypes::Error> {
+    let service = psibase::AccountNumber::new(service);
+    if service.base().value == 0 {
+        return Err(InvalidActionAccount(&service.value.to_string()).into());
+    }
+    if method == 0 {
+        return Err(InvalidActionName("0").into());
+    }
+    Ok((service, psibase::MethodNumber::new(method)))
 }
 
 fn pack_staged_propose(
@@ -284,15 +308,29 @@ impl Network for TransactPlugin {
     }
 }
 
-impl Authorized for TransactPlugin {
-    fn graphql(query: String) -> Result<String, HostTypes::Error> {
-        Server::post_graphql_get_json(&query)
+impl Supervisor for TransactPlugin {
+    fn add_action(service: u64, method: u64, packed_args: Vec<u8>) -> Result<(), HostTypes::Error> {
+        // The service is an argument here, not the caller: only the
+        // supervisor, which knows whose action it hands on, may say it.
+        let caller = Client::get_sender();
+        if caller != "supervisor" {
+            return Err(WrongOrigin(&caller).into());
+        }
+        let (service, method) = numbered(service, method)?;
+        let sender = get_action_sender(&service, &method)?;
+        add(psibase::Action {
+            sender: action_account(&sender)?,
+            service,
+            method,
+            rawData: packed_args.into(),
+        });
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{action_account, action_method, taken, Claim};
+    use super::{action_account, action_method, numbered, taken, Claim};
 
     /// THE FAULT: `add-signature` or `add-evidence` keeping a claim whose
     /// checker is 31 or 33 bytes (made to fit), or keeping a claim with
@@ -331,6 +369,30 @@ mod tests {
         }
         for name in ["", "?", "+1", "bad!+1", "alice+256", "alice+0", "ALICE"] {
             assert!(action_account(name).is_err(), "{name}");
+        }
+    }
+
+    /// THE FAULT: an action handed on by numbers with no method (0), or of
+    /// a service with no primary account (0, or a numbered account of
+    /// nothing), kept in the transaction; or a number changed on the way.
+    #[test]
+    fn an_action_by_numbers_needs_a_method_and_a_primary_account() {
+        let alice = psibase::AccountNumber::from_exact("alice+255").unwrap();
+        let hashed = psibase::MethodNumber::from_name("someVeryLongMethodNameThatHashes");
+        assert!(hashed.is_hashed());
+        for (service, method) in [(alice.value, hashed.value), (alice.base().value, 1)] {
+            let (kept_service, kept_method) = numbered(service, method).unwrap();
+            assert_eq!((kept_service.value, kept_method.value), (service, method));
+        }
+        assert_eq!(
+            numbered(alice.value, 0).unwrap_err().message,
+            "Invalid action name: 0"
+        );
+        for nobody in [0, alice.value & !alice.base().value] {
+            assert_eq!(
+                numbered(nobody, hashed.value).unwrap_err().message,
+                format!("Invalid action account: {nobody}")
+            );
         }
     }
 

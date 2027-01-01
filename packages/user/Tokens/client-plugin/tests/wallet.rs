@@ -7,7 +7,7 @@ mod played;
 use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, NEXT, OK, VIEWS};
 use psibase_client_plugin::host::{self, api::args};
 use psibase_client_plugin::rt::testing as broker;
-use psibase_client_plugin::{Connection, Page};
+use psibase_client_plugin::{method, Connection, MethodNumber, Page};
 use tokens_client_plugin::__dispatcher as plugin;
 use tokens_client_plugin::api::{self, sync};
 use tokens_core::events::{self, Audience, Event};
@@ -30,13 +30,15 @@ fn body(event: Event) -> Vec<u8> {
 }
 
 /// What the node answers the wallet query: the first page of each of the
-/// account's two lists, each row with its token, and the watched tokens.
+/// account's two lists, each row with its token, the watched tokens, and
+/// which service bills. (THIS NETWORK NAMES `fuel`, not the base's
+/// `vserver`: the wallet names no account of its own.)
 const SNAPSHOT: &str = r#"{"data":{
   "mine":{"edges":[{"node":{"tokenId":1,"trustee":"alice","beneficiary":"alice","kind":0,"tag":"0","amount":"1000000","terms":3,"orders":0,
     "token":{"id":1,"precision":4,"flags":0,"issuer":"psi","issued":"10000000","retired":"0","maxIssued":"1000000000","icon":null,"name":"psi"}}}],
     "pageInfo":{"hasNextPage":false}},
   "heldByMe":{"edges":[],"pageInfo":{"hasNextPage":false}},
-  "tokens":[]}}"#;
+  "tokens":[],"billingService":"fuel"}}"#;
 
 /// What the plugin sent, without the runtime's own word to the host that
 /// the plugin's state changed (`card_changed`: tested for itself).
@@ -78,10 +80,10 @@ fn start() -> u64 {
     played::reset();
     broker::login(plugin, "alice", "tokens", "c0ffee");
     // First the watch list, from the host's storage: empty.
-    let range = one(sent(), "table_range");
+    let range = one(sent(), "table_scan");
     assert_eq!(range.to, HOST);
     assert_eq!(
-        psio::from_pssz::<args::table_range>(&range.body)
+        psio::from_pssz::<args::table_scan>(&range.body)
             .unwrap()
             .table,
         "Watched"
@@ -90,7 +92,7 @@ fn start() -> u64 {
         plugin,
         range.request,
         OK,
-        psio::to_pssz(&Connection::<Vec<u8>>::default()),
+        scanned(std::iter::empty(), &range.body),
     );
     // Then one subscription: the wallet query.
     let subscribe = one(sent(), "subscribe");
@@ -109,9 +111,14 @@ fn start() -> u64 {
 }
 
 fn answer(subscription: u64, block: u32) -> Vec<Envelope> {
+    answer_with(subscription, block, SNAPSHOT)
+}
+
+/// The same, with a wallet of the test's own.
+fn answer_with(subscription: u64, block: u32, snapshot: &str) -> Vec<Envelope> {
     let update = host::Update {
         block,
-        answer: Some(SNAPSHOT.as_bytes().to_vec()),
+        answer: Some(snapshot.as_bytes().to_vec()),
         events: vec![],
         time: None,
     };
@@ -296,7 +303,7 @@ fn when_the_subscription_ends_the_plugin_says_stale_and_asks_again() {
     let out = sent();
     assert_eq!(events_of(&out), ["stale"]);
     // It reads its watch list and subscribes again, with no timer between.
-    let range = one(out, "table_range");
+    let range = one(out, "table_scan");
     // What it holds is still answered, and says it is not current.
     let summary: api::Summary = call("summary", psio::to_pssz(&())).unwrap();
     assert_eq!(
@@ -313,7 +320,7 @@ fn when_the_subscription_ends_the_plugin_says_stale_and_asks_again() {
         plugin,
         range.request,
         OK,
-        psio::to_pssz(&Connection::<Vec<u8>>::default()),
+        scanned(std::iter::empty(), &range.body),
     );
     let again = one(sent(), "subscribe");
     let out = answer(again.request, 50);
@@ -349,14 +356,14 @@ fn a_command_is_a_request_one_transaction_and_its_outcome() {
         .unwrap()
         .actions;
     assert_eq!(actions.len(), 1);
-    assert_eq!(actions[0].method, "transfer");
+    assert_eq!(actions[0].method, method!("transfer"));
 
     broker::reply(
         plugin,
         submit.request,
         OK,
         psio::to_pssz(&host::Applied {
-            id: "ab".repeat(32),
+            id: Some([0xab; 32]),
             block: None,
             answers: None,
         }),
@@ -874,12 +881,12 @@ fn a_query_the_node_refuses_is_said_and_fails_the_reads_that_waited() {
 /// The plugin asks again: its watch list from the host's storage (empty),
 /// then the subscription.
 fn resubscribed(out: Vec<Envelope>) -> Envelope {
-    let range = one(out, "table_range");
+    let range = one(out, "table_scan");
     broker::reply(
         plugin,
         range.request,
         OK,
-        psio::to_pssz(&Connection::<Vec<u8>>::default()),
+        scanned(std::iter::empty(), &range.body),
     );
     one(sent(), "subscribe")
 }
@@ -1174,7 +1181,7 @@ fn the_first_payment_of_a_token_is_claimed_with_the_tokens_acceptance_in_one_tra
         };
         format!(r#"{{"data":{{"address":{own},"holder":"none",{CAT}}}}}"#).into_bytes()
     };
-    let claim = |request: u64, tag: u64, accepted: bool| -> Vec<String> {
+    let claim = |request: u64, tag: u64, accepted: bool| -> Vec<MethodNumber> {
         let args = psio::to_pssz(&(7u32, "bob".to_string(), tag, "thanks".to_string()));
         broker::request(plugin, VIEW, request, "accept", args);
         // Whether she has accepted the token is asked of the node, by key.
@@ -1205,7 +1212,7 @@ fn the_first_payment_of_a_token_is_claimed_with_the_tokens_acceptance_in_one_tra
             submit.request,
             OK,
             psio::to_pssz(&host::Applied {
-                id: "ab".repeat(32),
+                id: Some([0xab; 32]),
                 block: None,
                 answers: None,
             }),
@@ -1222,9 +1229,12 @@ fn the_first_payment_of_a_token_is_claimed_with_the_tokens_acceptance_in_one_tra
     };
     // The first: ONE transaction, the acceptance of the token and then the
     // claim. Neither is applied without the other.
-    assert_eq!(claim(51, 0xa1, false), ["accept", "transfer"]);
+    assert_eq!(
+        claim(51, 0xa1, false),
+        [method!("accept"), method!("transfer")]
+    );
     // Once she has accepted the token a claim is the claim alone.
-    assert_eq!(claim(52, 0xa2, true), ["transfer"]);
+    assert_eq!(claim(52, 0xa2, true), [method!("transfer")]);
 
     // Accepting the token by itself is one action of its own.
     broker::request(plugin, VIEW, 53, "accept_token", psio::to_pssz(&(7u32,)));
@@ -1233,11 +1243,8 @@ fn the_first_payment_of_a_token_is_claimed_with_the_tokens_acceptance_in_one_tra
         .unwrap()
         .actions;
     assert_eq!(
-        actions
-            .iter()
-            .map(|a| a.method.as_str())
-            .collect::<Vec<_>>(),
-        ["accept"]
+        actions.iter().map(|a| a.method).collect::<Vec<_>>(),
+        [method!("accept")]
     );
 }
 
@@ -1264,6 +1271,25 @@ fn own() -> tokens::Address {
 
 type Store = std::collections::BTreeMap<(String, Vec<u8>), Vec<u8>>;
 
+/// What a host answers `table_scan`: the page asked for, of the rows it
+/// keeps under that table, read as every table's page is read
+/// (`psibase_client_plugin::store::Store::scan`).
+fn scanned<'a>(
+    rows: impl Iterator<Item = (&'a (String, Vec<u8>), &'a Vec<u8>)>,
+    body: &[u8],
+) -> Vec<u8> {
+    let asked = psio::from_pssz::<args::table_scan>(body).unwrap();
+    let mut store = psibase_client_plugin::store::Store::default();
+    for ((table, key), value) in rows {
+        store
+            .tables
+            .entry(table.clone())
+            .or_default()
+            .insert(key.clone(), value.clone());
+    }
+    psio::to_pssz(&store.scan(&asked.table, &asked.page).unwrap())
+}
+
 /// Answers what the plugin asks of the host's storage and of its
 /// presenting, until it asks no more. Returns everything else it sent.
 fn host_serves(store: &mut Store) -> Vec<Envelope> {
@@ -1288,20 +1314,8 @@ fn host_serves(store: &mut Store) -> Vec<Envelope> {
                         psio::to_pssz(&store.get(&(get.table, get.key)).cloned()),
                     );
                 }
-                "table_range" => {
-                    let range = psio::from_pssz::<args::table_range>(&e.body).unwrap();
-                    let mut rows = Connection::<Vec<u8>>::default();
-                    for (n, ((_, _), value)) in store
-                        .iter()
-                        .filter(|((table, _), _)| *table == range.table)
-                        .enumerate()
-                    {
-                        rows.edges.push(psibase_client_plugin::page::Edge {
-                            node: value.clone(),
-                            cursor: n.to_string(),
-                        });
-                    }
-                    broker::reply(plugin, e.request, OK, psio::to_pssz(&rows));
+                "table_scan" => {
+                    broker::reply(plugin, e.request, OK, scanned(store.iter(), &e.body));
                 }
                 "table_apply" => {
                     for write in psio::from_pssz::<args::table_apply>(&e.body)
@@ -1836,12 +1850,8 @@ fn an_app_asks_for_the_users_acceptance_of_a_token_and_the_user_decides_once() {
     assert_eq!(adds.len(), 1);
     let add = psio::from_pssz::<args::tx_add_allowed>(&adds[0].body).unwrap();
     assert_eq!(
-        (
-            add.handle,
-            add.actions.len(),
-            add.actions[0].method.as_str()
-        ),
-        (81, 1, "accept")
+        (add.handle, add.actions.len(), add.actions[0].method),
+        (81, 1, method!("accept"))
     );
     assert_eq!(
         add.actions[0].data,
@@ -3328,7 +3338,7 @@ fn a_send_link_keeps_a_full_length_name_and_sends_to_the_account_stored_under_it
     let actions = psio::from_pssz::<args::submit>(&submit.body)
         .unwrap()
         .actions;
-    assert_eq!((actions.len(), actions[0].method.as_str()), (1, "transfer"));
+    assert_eq!((actions.len(), actions[0].method), (1, method!("transfer")));
     let to = tokens::Address::own(psibase::AccountNumber::new(account(name)));
     let packed = psio::to_pssz(&to);
     assert!(
@@ -3418,13 +3428,13 @@ fn a_form_says_what_is_wrong_and_place_does_what_a_ready_one_says() {
     let actions = psio::from_pssz::<args::submit>(&submit.body)
         .unwrap()
         .actions;
-    assert_eq!((actions.len(), actions[0].method.as_str()), (1, "transfer"));
+    assert_eq!((actions.len(), actions[0].method), (1, method!("transfer")));
     broker::reply(
         plugin,
         submit.request,
         OK,
         psio::to_pssz(&host::Applied {
-            id: "ab".repeat(32),
+            id: Some([0xab; 32]),
             block: None,
             answers: None,
         }),
@@ -3546,7 +3556,7 @@ fn a_form_says_what_is_wrong_and_place_does_what_a_ready_one_says() {
         submit.request,
         OK,
         psio::to_pssz(&host::Applied {
-            id: "cd".repeat(32),
+            id: Some([0xcd; 32]),
             block: None,
             answers: None,
         }),
@@ -3605,13 +3615,16 @@ fn activity_is_sentences_and_a_movement_of_the_fuel_is_one_of_them() {
     answer(subscription, 40);
     // (As the service answers: newest first, each entry by its number, a
     // movement as `transfer` with its two addresses; an entry that is no
-    // movement, a change of a token alice issues, is no row.)
+    // movement, a change of a token alice issues, is no row. And WHO
+    // BILLS, beside the page: this network names `fuel`, not the base's
+    // `vserver`. The wallet names no account: a movement is the fuel's by
+    // the account the page's own answer names.)
     let history = r#"{"data":{"history":{"edges":[
       {"cursor":"7669584326409289730","node":{"seq":"7669584326409289730","transfer":{"time":"2026-12-03T10:00:02Z","tokenId":1,"from":{"trustee":"bob","beneficiary":"bob","kind":0,"tag":"0"},"to":{"trustee":"alice","beneficiary":"alice","kind":0,"tag":"0"},"amount":"12340000","flags":0,"memo":"thanks @mallory","by":"bob","waited":null}}},
       {"cursor":"7669584326409289729","node":{"seq":"7669584326409289729","transfer":null}},
-      {"cursor":"7669584326409289728","node":{"seq":"7669584326409289728","transfer":{"time":"2026-12-03T10:00:02Z","tokenId":1,"from":{"trustee":"vserver","beneficiary":"alice","kind":31,"tag":"0"},"to":{"trustee":"vserver","beneficiary":"vserver","kind":0,"tag":"0"},"amount":"100","flags":0,"memo":"","by":"vserver","waited":null}}},
+      {"cursor":"7669584326409289728","node":{"seq":"7669584326409289728","transfer":{"time":"2026-12-03T10:00:02Z","tokenId":1,"from":{"trustee":"fuel","beneficiary":"alice","kind":31,"tag":"0"},"to":{"trustee":"fuel","beneficiary":"fuel","kind":0,"tag":"0"},"amount":"100","flags":0,"memo":"","by":"fuel","waited":null}}},
       {"cursor":"7669584322114322432","node":{"seq":"7669584322114322432","transfer":{"time":"2026-12-03T10:00:01Z","tokenId":1,"from":{"trustee":"alice","beneficiary":"alice","kind":0,"tag":"0"},"to":{"trustee":"exchange","beneficiary":"alice","kind":16,"tag":"0"},"amount":"1250000","flags":0,"memo":"to trade","by":"alice","waited":null}}}
-    ],"pageInfo":{"hasPreviousPage":false,"endCursor":"7669584322114322432"}},"headBlock":40}}"#;
+    ],"pageInfo":{"hasPreviousPage":false,"endCursor":"7669584322114322432"}},"billingService":"fuel","headBlock":40}}"#;
     let read =
         |request: u64, address: Option<api::Address>| -> (String, Connection<api::ActivityRow>) {
             broker::request(
@@ -3683,7 +3696,7 @@ fn activity_is_sentences_and_a_movement_of_the_fuel_is_one_of_them() {
                 "thanks @mallory"
             ),
             (
-                "@vserver took your fuel into your credit with it",
+                "@fuel took your fuel into your credit with it",
                 "",
                 "0.0100 psi",
                 ""
@@ -4071,7 +4084,7 @@ fn icon_submitted(out: Vec<Envelope>) -> Envelope {
             .map(|a| (a.method, a.data))
             .collect::<Vec<_>>(),
         [(
-            "seticon".to_string(),
+            method!("setIcon"),
             tokens::Wrapper::pack()
                 .setIcon(OWN, handle)
                 .rawData
@@ -4120,7 +4133,7 @@ fn failure_of(out: &[Envelope], request: u64) -> String {
 
 fn applied_in(block: u32) -> Vec<u8> {
     psio::to_pssz(&host::Applied {
-        id: "ab".repeat(32),
+        id: Some([0xab; 32]),
         block: Some(psibase_client_plugin::stamp::Stamp {
             number: block,
             id: String::new(),
@@ -4168,7 +4181,7 @@ fn a_send_within_the_true_balance_is_not_refused_by_a_form_whose_state_is_behind
             .unwrap()
             .actions[0]
             .method,
-        "transfer"
+        method!("transfer")
     );
     broker::reply(plugin, submit.request, OK, applied_in(46));
     let (method, body) = reply_to(&sent(), 41);
@@ -4210,7 +4223,7 @@ fn a_send_within_the_true_balance_is_not_refused_by_a_form_whose_state_is_behind
         submit.request,
         OK,
         psio::to_pssz(&host::Applied {
-            id: "cd".repeat(32),
+            id: Some([0xcd; 32]),
             block: None,
             answers: None,
         }),
@@ -4375,7 +4388,7 @@ fn an_outcome_that_is_not_applied_never_reaches_a_receipt_and_is_never_said_to_b
         submit.request,
         OK,
         psio::to_pssz(&host::Applied {
-            id: "ab".repeat(32),
+            id: Some([0xab; 32]),
             block: None,
             answers: None,
         }),
@@ -4700,7 +4713,7 @@ fn removing_an_icon_takes_its_file_out_of_the_users_files_once_the_action_is_app
                 .map(|a| (a.method, a.data))
                 .collect::<Vec<_>>(),
             [(
-                "removeicon".to_string(),
+                method!("removeIcon"),
                 tokens::Wrapper::pack().removeIcon(OWN).rawData.to_vec()
             )]
         );
@@ -4843,7 +4856,7 @@ fn an_issuer_allows_denies_and_forgets_a_holder_each_by_its_own_action() {
                 .collect::<Vec<_>>(),
             // (The action's name and its packed arguments, as the SDK's
             // wrapper makes them: the three differ only in the name.)
-            [(action.method.to_string(), action.rawData.to_vec())],
+            [(action.method, action.rawData.to_vec())],
             "{method}"
         );
         broker::reply(plugin, submit.request, OK, applied_in(41));
@@ -4852,11 +4865,15 @@ fn an_issuer_allows_denies_and_forgets_a_holder_each_by_its_own_action() {
     }
     assert_eq!(
         [
-            pack().allowHolder(1, bob).method.to_string(),
-            pack().denyHolder(1, bob).method.to_string(),
-            pack().forgetHolder(1, bob).method.to_string()
+            pack().allowHolder(1, bob).method,
+            pack().denyHolder(1, bob).method,
+            pack().forgetHolder(1, bob).method
         ],
-        ["allowholder", "denyholder", "forgetholder"]
+        [
+            method!("allowHolder"),
+            method!("denyHolder"),
+            method!("forgetHolder")
+        ]
     );
     // Not an account: refused before anything is sent.
     assert!(submitted(
@@ -4907,7 +4924,7 @@ fn a_right_given_up_is_set_by_its_bit_and_turning_it_off_is_refused_before_anyth
         assert_eq!(
             flag(request, name, true).unwrap(),
             [(
-                "settokenconf".to_string(),
+                method!("setTokenConf"),
                 pack().setTokenConf(1, setting).rawData.to_vec()
             )],
             "{name}"
@@ -4930,7 +4947,7 @@ fn a_right_given_up_is_set_by_its_bit_and_turning_it_off_is_refused_before_anyth
         assert_eq!(
             sent,
             [(
-                "setproxies".to_string(),
+                method!("setProxies"),
                 pack()
                     .setProxies(
                         1,
@@ -5031,7 +5048,11 @@ fn the_wait_for_a_silence_is_one_sleep_for_news_that_came_and_never_arms_itself_
 }
 
 /// The actions of the one transaction a command of the wallet's view submits.
-fn submitted(request: u64, method: &str, args: Vec<u8>) -> Result<Vec<(String, Vec<u8>)>, String> {
+fn submitted(
+    request: u64,
+    method: &str,
+    args: Vec<u8>,
+) -> Result<Vec<(MethodNumber, Vec<u8>)>, String> {
     broker::request(plugin, VIEW, request, method, args);
     let out = sent();
     match out.iter().find(|e| e.method == "submit") {
@@ -5086,7 +5107,7 @@ fn the_issuer_takes_and_freezes_and_a_trustee_sets_an_escrow_up_each_as_the_serv
     assert_eq!(
         took,
         [(
-            "transfer".to_string(),
+            method!("transfer"),
             pack()
                 .transfer(
                     1,
@@ -5117,7 +5138,7 @@ fn the_issuer_takes_and_freezes_and_a_trustee_sets_an_escrow_up_each_as_the_serv
     assert_eq!(
         kept,
         [(
-            "transfer".to_string(),
+            method!("transfer"),
             pack()
                 .transfer(
                     1,
@@ -5151,7 +5172,7 @@ fn the_issuer_takes_and_freezes_and_a_trustee_sets_an_escrow_up_each_as_the_serv
     assert_eq!(
         froze,
         [(
-            "freeze".to_string(),
+            method!("freeze"),
             pack()
                 .freeze(1, chain("bob", "bob", 0, 0), true)
                 .rawData
@@ -5165,7 +5186,7 @@ fn the_issuer_takes_and_freezes_and_a_trustee_sets_an_escrow_up_each_as_the_serv
     assert_eq!(
         placed,
         [(
-            "setorder".to_string(),
+            method!("setOrder"),
             pack()
                 .setOrder(1, chain("exchange", "alice", 16, 0), true, None)
                 .rawData
@@ -5192,7 +5213,7 @@ fn the_issuer_takes_and_freezes_and_a_trustee_sets_an_escrow_up_each_as_the_serv
     assert_eq!(
         set_up,
         [(
-            "setorder".to_string(),
+            method!("setOrder"),
             pack()
                 .setOrder(
                     1,
@@ -5222,11 +5243,8 @@ fn the_issuer_takes_and_freezes_and_a_trustee_sets_an_escrow_up_each_as_the_serv
     )
     .unwrap();
     assert_eq!(
-        quiet
-            .iter()
-            .map(|(method, _)| method.as_str())
-            .collect::<Vec<_>>(),
-        ["setorder", "setorder"]
+        quiet.iter().map(|(method, _)| *method).collect::<Vec<_>>(),
+        [method!("setOrder"), method!("setOrder")]
     );
     assert_eq!(
         quiet[1].1,
@@ -5270,7 +5288,7 @@ fn the_issuer_takes_and_freezes_and_a_trustee_sets_an_escrow_up_each_as_the_serv
     assert_eq!(
         moved,
         [(
-            "transfer".to_string(),
+            method!("transfer"),
             pack()
                 .transfer(
                     1,
@@ -5346,6 +5364,185 @@ fn the_list_of_tokens_is_said_from_the_tables_and_fuel_as_the_view_was_told() {
             .method,
         ERROR
     );
+}
+
+/// WHAT THE NETWORK SAID OF WHO BILLS, as a played answer has it: the
+/// field with an account, the field null (nobody bills), or no field.
+#[derive(Clone, Copy, Debug)]
+enum Bills {
+    Named(&'static str),
+    Nobody,
+    NotSaid,
+}
+
+impl Bills {
+    /// The field, with the comma before it; nothing where it is left out.
+    fn field(self) -> String {
+        match self {
+            Bills::Named(account) => format!(r#","billingService":"{account}""#),
+            Bills::Nobody => r#","billingService":null"#.to_string(),
+            Bills::NotSaid => String::new(),
+        }
+    }
+    /// The account whose escrow of the fuel kind is the fuel, if any is.
+    fn account(self) -> Option<&'static str> {
+        match self {
+            Bills::Named(account) => Some(account),
+            Bills::Nobody | Bills::NotSaid => None,
+        }
+    }
+}
+
+/// THE ROWS OF THE TABLES ARE WORDED BY THE ACCOUNT THE WALLET'S OWN
+/// ANSWER NAMES AS BILLING (the field `billingService` of the answer the
+/// tables were filled from): what THAT account holds for the user under
+/// the fuel kind is the fuel, in the list of accounts and in the figures
+/// of the list of tokens. Alice has two escrows of that kind, one with
+/// `fuel` and one with the base's `vserver`: which is the fuel follows
+/// the answer, and neither is where the network names nobody or the
+/// answer does not say. The fault this catches: an account written into
+/// the wallet again, and an answer's word not carried to the rows.
+#[test]
+fn the_tables_fuel_is_what_the_account_the_wallets_own_answer_names_holds() {
+    let kind = tokens_client_plugin::logic::FUEL_KIND;
+    for bills in [
+        Bills::Named("fuel"),
+        Bills::Named("vserver"),
+        Bills::Nobody,
+        Bills::NotSaid,
+    ] {
+        std::thread::scope(|scope| {
+            let run = scope.spawn(move || {
+                let token = r#""token":{"id":1,"precision":4,"flags":0,"issuer":"psi","issued":"10000000","retired":"0","maxIssued":"1000000000","icon":null,"name":"psi"}"#;
+                let row = |trustee: &str, kind: u8, amount: u64, terms: u8| {
+                    format!(
+                        r#"{{"node":{{"tokenId":1,"trustee":"{trustee}","beneficiary":"alice","kind":{kind},"tag":"0","amount":"{amount}","terms":{terms},"orders":0,{token}}}}}"#
+                    )
+                };
+                let snapshot = format!(
+                    r#"{{"data":{{"mine":{{"edges":[{},{},{}],"pageInfo":{{"hasNextPage":false}}}},"heldByMe":{{"edges":[],"pageInfo":{{"hasNextPage":false}}}},"tokens":[]{}}}}}"#,
+                    row("alice", 0, 1_000_000, 3),
+                    row("fuel", kind, 4_500, 5),
+                    row("vserver", kind, 3_000, 5),
+                    bills.field(),
+                );
+                let subscription = start();
+                answer_with(subscription, 40, &snapshot);
+                let rows: Connection<api::AccountRow> =
+                    call("accounts", psio::to_pssz(&(0u32, Page::first(10)))).unwrap();
+                let mut said: Vec<(&str, &str)> = rows
+                    .edges
+                    .iter()
+                    .filter(|e| !e.node.keeper.is_empty())
+                    .map(|e| (e.node.keeper.as_str(), e.node.shown.detail.as_str()))
+                    .collect();
+                // (By the keeper's name: the list's own order is its keys'.)
+                said.sort();
+                let other = format!("account type {kind}");
+                let word = |keeper: &str| match bills.account() == Some(keeper) {
+                    true => "fuel",
+                    false => other.as_str(),
+                };
+                assert_eq!(
+                    said,
+                    [("fuel", word("fuel")), ("vserver", word("vserver"))],
+                    "{bills:?}"
+                );
+                // The figures: the credit a view was told of counts with
+                // the named account's escrow (2.0000 and what waits in
+                // that escrow), beside the other escrow; and where nobody
+                // is named it counts nowhere.
+                let told = Some(api::FuelSaid {
+                    token: 1,
+                    credit: "2.0000".into(),
+                    waiting: "0.0000".into(),
+                });
+                let page: Connection<api::TokenFigures> =
+                    call("figures", psio::to_pssz(&(told, Page::first(10)))).unwrap();
+                let held = match bills.account() {
+                    Some(_) => "2.7500",
+                    None => "0.7500",
+                };
+                assert_eq!(page.edges[0].node.figures[1].figure, held, "{bills:?}");
+            });
+            if let Err(panic) = run.join() {
+                std::panic::resume_unwind(panic);
+            }
+        });
+    }
+}
+
+/// A TOKEN'S GROUPS ARE WORDED BY THE ACCOUNT THEIR OWN ANSWER NAMES AS
+/// BILLING: the page of the token's rows is read of the node, and who
+/// bills is asked in that same query and taken from that same answer,
+/// not from what the wallet's tables were filled with (this wallet's
+/// tables were told `fuel`; the page is told what each case says). The
+/// fault this catches: the page's fuel worded by an account written into
+/// the wallet, or by an older answer than the rows'.
+#[test]
+fn a_tokens_fuel_is_what_the_account_its_own_answer_names_holds() {
+    let kind = tokens_client_plugin::logic::FUEL_KIND;
+    let subscription = start();
+    answer(subscription, 40);
+    let holding = format!("Holding · type {kind}");
+    for (request, bills) in [
+        (931, Bills::Named("fuel")),
+        (932, Bills::Named("vserver")),
+        (933, Bills::Nobody),
+        (934, Bills::NotSaid),
+    ] {
+        let none: Option<api::FuelSaid> = None;
+        broker::request(
+            plugin,
+            VIEW,
+            request,
+            "groups",
+            psio::to_pssz(&(1u32, none, 0u32)),
+        );
+        let asked = one(sent(), "query");
+        let text = query_of(&asked);
+        assert!(
+            text.contains("billingService") && !text.contains("vserver") && !text.contains("fuel"),
+            "the page asks who bills, and names no account: {text}"
+        );
+        let row = |trustee: &str, kind: u8, amount: u64, terms: u8| {
+            format!(
+                r#"{{"node":{{"tokenId":1,"trustee":"{trustee}","beneficiary":"alice","kind":{kind},"tag":"0","amount":"{amount}","terms":{terms},"orders":0}}}}"#
+            )
+        };
+        let rows = format!(
+            r#"{{"data":{{"mine":{{"edges":[{},{},{}],"pageInfo":{{"hasNextPage":false}}}},"heldByMe":{{"edges":[],"pageInfo":{{"hasNextPage":false}}}}{},"headBlock":77}}}}"#,
+            row("alice", 0, 1_000_000, 3),
+            row("fuel", kind, 4_500, 5),
+            row("vserver", kind, 3_000, 5),
+            bills.field(),
+        );
+        broker::reply(plugin, asked.request, OK, psio::to_pssz(&rows.into_bytes()));
+        let reply = sent()
+            .into_iter()
+            .find(|e| e.in_reply_to == Some(request))
+            .expect("the groups");
+        assert_eq!(
+            reply.method,
+            OK,
+            "{:?}",
+            psio::from_pssz::<String>(&reply.body)
+        );
+        let g: api::Groups = psio::from_pssz(&reply.body).unwrap();
+        let name = |keeper: &str| match bills.account() == Some(keeper) {
+            true => "Fuel",
+            false => holding.as_str(),
+        };
+        assert_eq!(
+            g.held_for_you
+                .rows
+                .iter()
+                .map(|r| (r.party.as_str(), r.name.as_str()))
+                .collect::<Vec<_>>(),
+            [("fuel", name("fuel")), ("vserver", name("vserver"))],
+            "{bills:?}"
+        );
+    }
 }
 
 #[test]
@@ -5469,11 +5666,8 @@ fn a_tokens_groups_are_read_from_both_of_its_lists_at_a_block() {
         .unwrap()
         .actions;
     assert_eq!(
-        actions
-            .iter()
-            .map(|a| a.method.as_str())
-            .collect::<Vec<_>>(),
-        ["transfer"]
+        actions.iter().map(|a| a.method).collect::<Vec<_>>(),
+        [method!("transfer")]
     );
     assert_eq!(
         actions[0].data,
@@ -5604,7 +5798,10 @@ fn waiting_now() -> Vec<(u32, String, String, bool)> {
 /// `accept_all(token)` as a view gives it: what the plugin sent, and the
 /// transaction's actions (method, packed arguments) with its request at
 /// the host; `None` where no transaction was made.
-fn accept_all(request: u64, token: u32) -> (Vec<Envelope>, Option<(u64, Vec<(String, Vec<u8>)>)>) {
+fn accept_all(
+    request: u64,
+    token: u32,
+) -> (Vec<Envelope>, Option<(u64, Vec<(MethodNumber, Vec<u8>)>)>) {
     broker::request(
         plugin,
         VIEW,
@@ -5631,7 +5828,7 @@ fn applied(submit: u64) -> Vec<Envelope> {
         submit,
         OK,
         psio::to_pssz(&host::Applied {
-            id: "ab".repeat(32),
+            id: Some([0xab; 32]),
             block: None,
             answers: None,
         }),
@@ -5712,9 +5909,9 @@ fn accept_all_is_one_transaction_of_one_transfer_a_waiting_row_in_the_lists_orde
     assert_eq!(
         actions,
         [
-            ("transfer".to_string(), accepting(1, "bob", 0xa1, 25_000)),
-            ("transfer".to_string(), accepting(1, "carol", 0xa2, 10_000)),
-            ("transfer".to_string(), accepting(7, "bob", 0xa3, 300)),
+            (method!("transfer"), accepting(1, "bob", 0xa1, 25_000)),
+            (method!("transfer"), accepting(1, "carol", 0xa2, 10_000)),
+            (method!("transfer"), accepting(7, "bob", 0xa3, 300)),
         ]
     );
     // THE PLUGIN'S PENDING STATE: the three are settling, and the views
@@ -5791,8 +5988,8 @@ fn accept_all_leaves_out_a_row_that_is_no_longer_in_the_picture() {
     assert_eq!(
         submit.unwrap().1,
         [
-            ("transfer".to_string(), accepting(1, "carol", 0xa2, 10_000)),
-            ("transfer".to_string(), accepting(7, "bob", 0xa3, 300)),
+            (method!("transfer"), accepting(1, "carol", 0xa2, 10_000)),
+            (method!("transfer"), accepting(7, "bob", 0xa3, 300)),
         ]
     );
 }
@@ -5857,10 +6054,7 @@ fn accept_all_takes_the_first_sixteen_and_says_how_many_wait() {
     assert_eq!(
         actions,
         (0..16u64)
-            .map(|i| (
-                "transfer".to_string(),
-                accepting(1, "bob", 0x100 + i, 10_000)
-            ))
+            .map(|i| (method!("transfer"), accepting(1, "bob", 0x100 + i, 10_000)))
             .collect::<Vec<_>>()
     );
     applied(submit);
@@ -5877,7 +6071,7 @@ fn accept_all_of_one_token_takes_that_tokens_rows_and_is_refused_where_none_can_
     let (_, submit) = accept_all(65, 7);
     assert_eq!(
         submit.unwrap().1,
-        [("transfer".to_string(), accepting(7, "bob", 0xa3, 300))]
+        [(method!("transfer"), accepting(7, "bob", 0xa3, 300))]
     );
     // Token 9 is not accepted: its payment is accepted with its terms, by itself.
     let (out, submit) = accept_all(66, 9);
@@ -6291,8 +6485,7 @@ fn an_issuer_names_a_token_in_small_letters_and_a_text_that_is_no_name_is_refuse
     assert_eq!(
         create(50, " Usd-Savings ").unwrap(),
         [(
-            // (An action's method, as its number spells it.)
-            "createnamed".to_string(),
+            method!("createNamed"),
             pack()
                 .createNamed(
                     Precision::new(2).unwrap(),
@@ -6377,7 +6570,7 @@ fn an_issuer_names_a_token_in_small_letters_and_a_text_that_is_no_name_is_refuse
     assert_eq!(
         set(60, "GOLD").unwrap(),
         [(
-            "setname".to_string(),
+            method!("setName"),
             pack().setName(7, name("gold")).rawData.to_vec()
         )]
     );
@@ -6526,7 +6719,7 @@ fn the_record_of_transfers_is_kept_from_creation_and_turned_on_and_off_by_one_ac
         assert_eq!(
             submitted(request, "set_history", psio::to_pssz(&(1u32, on))).unwrap(),
             [(
-                "sethistory".to_string(),
+                method!("setHistory"),
                 pack().setHistory(1, on).rawData.to_vec()
             )],
             "{on}"
@@ -6548,7 +6741,7 @@ fn the_record_of_transfers_is_kept_from_creation_and_turned_on_and_off_by_one_ac
         )
         .unwrap(),
         [(
-            "createwith".to_string(),
+            method!("createWith"),
             pack()
                 .createWith(
                     places,
@@ -6568,7 +6761,7 @@ fn the_record_of_transfers_is_kept_from_creation_and_turned_on_and_off_by_one_ac
         )
         .unwrap(),
         [(
-            "createnamed".to_string(),
+            method!("createNamed"),
             pack()
                 .createNamed(
                     places,
@@ -6591,7 +6784,7 @@ fn the_record_of_transfers_is_kept_from_creation_and_turned_on_and_off_by_one_ac
         )
         .unwrap(),
         [(
-            "createwith".to_string(),
+            method!("createWith"),
             pack()
                 .createWith(
                     places,
@@ -6623,4 +6816,559 @@ fn the_record_of_transfers_is_kept_from_creation_and_turned_on_and_off_by_one_ac
             .rawData
             .to_vec()
     );
+}
+
+// ---------------------------------------------------------------------
+// THE MOST OF A KIND, AND OF A STEP (`api::events::MAX_OF_A_KIND`,
+// `MOST_OF_A_STEP`). A step says a token, a balance and a token's escrows
+// one by one up to the most of a kind; where more of a kind changed, ONE
+// event that names none stands where its single ones would, and none of
+// them is said. Each kind is counted for itself.
+
+const MOST: u32 = api::events::MAX_OF_A_KIND as u32;
+
+/// A plugin of its own for one case: what a plugin holds is its thread's.
+fn fresh<R: Send>(case: impl FnOnce() -> R + Send) -> R {
+    std::thread::scope(|scope| scope.spawn(case).join())
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
+/// A token's record as the node answers it: `issuer`'s, called `t<id>`.
+fn token_of(id: u32, issuer: &str) -> String {
+    format!(
+        r#"{{"id":{id},"precision":4,"flags":0,"issuer":"{issuer}","issued":"10000000","retired":"0","maxIssued":"1000000000","icon":null,"name":"t{id}"}}"#
+    )
+}
+
+/// What the node answers the wallet query for alice with these balances of
+/// her own (a token, its units), every token `issuer`'s.
+fn wallet_of(issuer: &str, rows: impl IntoIterator<Item = (u32, u64)>) -> String {
+    let edges: Vec<String> = rows
+        .into_iter()
+        .map(|(id, units)| {
+            format!(
+                r#"{{"node":{{"tokenId":{id},"trustee":"alice","beneficiary":"alice","kind":0,"tag":"0","amount":"{units}","terms":3,"orders":0,"token":{}}}}}"#,
+                token_of(id, issuer)
+            )
+        })
+        .collect();
+    format!(
+        r#"{{"data":{{"mine":{{"edges":[{}],"pageInfo":{{"hasNextPage":false}}}},"heldByMe":{{"edges":[],"pageInfo":{{"hasNextPage":false}}}},"tokens":[],"billingService":"fuel"}}}}"#,
+        edges.join(",")
+    )
+}
+
+/// 100.0000 of each of the tokens 1 to `n`, every one psi's.
+fn wallet_of_tokens(n: u32) -> String {
+    wallet_of("psi", (1..=n).map(|id| (id, 1_000_000)))
+}
+
+/// How often `event` is among what was said to the views.
+fn count_of(sent: &[Envelope], event: &str) -> usize {
+    events_of(sent).into_iter().filter(|e| *e == event).count()
+}
+
+/// bob pays alice 2.5000 of `token` (the transfer `n` of its second).
+fn paid(token: u32, n: u64) -> Event {
+    paid_of(token, n, 25000)
+}
+
+/// bob pays alice `units` of `token` (the transfer `n` of its second).
+fn paid_of(token: u32, n: u64, units: u64) -> Event {
+    let (alice, bob) = (account("alice"), account("bob"));
+    Event::Transferred {
+        token,
+        seq: (1_800_000_000 << 32) | n,
+        from: Addr::own(bob),
+        from_terms: 0,
+        to: Addr::own(alice),
+        amount: units,
+        to_terms: 0,
+        flags: 0,
+        memo: String::new(),
+        data: vec![],
+        by: bob,
+    }
+}
+
+fn settings(token: u32, flags: u8) -> Event {
+    Event::TokenFlagsSet { token, flags }
+}
+
+fn balances_held() -> Connection<api::BalanceLine> {
+    call("balances", psio::to_pssz(&(Page::first(100),))).unwrap()
+}
+
+#[test]
+fn the_first_answer_says_each_token_and_each_balance_up_to_the_most_of_a_kind_and_one_event_a_kind_past_it(
+) {
+    // Exactly the most of each kind: every token and every line is said.
+    fresh(|| {
+        let subscription = start();
+        let out = answer_with(subscription, 40, &wallet_of_tokens(MOST));
+        assert_eq!(
+            [
+                "token_changed",
+                "many_tokens_changed",
+                "balance_changed",
+                "many_balances_changed",
+                "synced"
+            ]
+            .map(|event| count_of(&out, event)),
+            [MOST as usize, 0, MOST as usize, 0, 1]
+        );
+        assert_eq!(events_of(&out).len(), 2 * MOST as usize + 1);
+    });
+
+    // One more of each: one event a kind, where its single ones stood,
+    // and none of them.
+    let subscription = start();
+    let out = answer_with(subscription, 40, &wallet_of_tokens(MOST + 1));
+    assert_eq!(
+        events_of(&out),
+        ["many_tokens_changed", "many_balances_changed", "synced"]
+    );
+    // The two carry nothing: they are read as the interface declares them.
+    psio::from_pssz::<api::events::api::args::many_tokens_changed>(
+        &one(out.clone(), "many_tokens_changed").body,
+    )
+    .unwrap();
+    psio::from_pssz::<api::events::api::args::many_balances_changed>(
+        &one(out, "many_balances_changed").body,
+    )
+    .unwrap();
+    // What a view reads anew, by the call it read with at its start, is
+    // every line the plugin holds.
+    let held = balances_held();
+    assert_eq!(held.edges.len(), MOST as usize + 1);
+    assert!(
+        held.edges.iter().all(|e| e.node.amount == "100.0000"),
+        "{:?}",
+        held.edges
+            .iter()
+            .map(|e| &e.node.amount)
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn more_balances_than_the_most_in_one_block_are_one_event_and_the_other_kinds_are_said_one_by_one()
+{
+    let subscription = start();
+    answer_with(subscription, 40, &wallet_of_tokens(MOST + 1));
+    let counts = |out: &[Envelope]| {
+        [
+            "balance_changed",
+            "many_balances_changed",
+            "token_changed",
+            "many_tokens_changed",
+        ]
+        .map(|event| count_of(out, event))
+    };
+
+    // bob pays alice in exactly the most tokens, and two tokens' settings
+    // change: each line is said, and each of the two tokens.
+    let mut events: Vec<Event> = (1..=MOST).map(|token| paid(token, token as u64)).collect();
+    events.extend([settings(1, 16), settings(2, 16)]);
+    let out = block(subscription, 41, events);
+    assert_eq!(counts(&out), [MOST as usize, 0, 2, 0]);
+
+    // In one token more: ONE event for the balances and no line; the two
+    // tokens are said one by one, each kind in its place.
+    let mut events: Vec<Event> = (1..=MOST + 1)
+        .map(|token| paid(token, 1000 + token as u64))
+        .collect();
+    events.extend([settings(1, 24), settings(2, 24)]);
+    let out = block(subscription, 42, events);
+    assert_eq!(counts(&out), [0, 1, 2, 0]);
+    // (Before the step, the notices of the payments: the most of them and
+    // one that counts the rest, tested for itself below.)
+    let step: Vec<&str> = events_of(&out)
+        .into_iter()
+        .filter(|event| *event != "notice")
+        .collect();
+    assert_eq!(
+        step,
+        [
+            "history_changed",
+            "token_changed",
+            "token_changed",
+            "many_balances_changed",
+            "synced"
+        ]
+    );
+    // Read anew, every line is as the plugin holds it: paid twice, and
+    // the last token once.
+    let held = balances_held();
+    let amounts: Vec<(u32, &str)> = held
+        .edges
+        .iter()
+        .map(|e| (e.node.token.id, e.node.amount.as_str()))
+        .collect();
+    let expected: Vec<(u32, &str)> = (1..=MOST + 1)
+        .map(|id| (id, if id <= MOST { "105.0000" } else { "102.5000" }))
+        .collect();
+    assert_eq!(amounts, expected);
+}
+
+#[test]
+fn lines_that_went_are_counted_with_lines_that_changed() {
+    // The wallet is read anew and holds its first token only, as it was:
+    // the most lines went, and each is said.
+    fresh(|| {
+        let subscription = start();
+        answer_with(subscription, 40, &wallet_of_tokens(MOST + 1));
+        let out = answer_with(subscription, 41, &wallet_of_tokens(1));
+        assert_eq!(
+            ["balance_changed", "many_balances_changed"].map(|event| count_of(&out, event)),
+            [MOST as usize, 0]
+        );
+    });
+
+    // The same, and the line that stayed changed too: one more than the
+    // most of the one kind, so the one event.
+    let subscription = start();
+    answer_with(subscription, 40, &wallet_of_tokens(MOST + 1));
+    let out = answer_with(subscription, 41, &wallet_of("psi", [(1, 2_000_000)]));
+    assert_eq!(
+        ["balance_changed", "many_balances_changed"].map(|event| count_of(&out, event)),
+        [0, 1]
+    );
+    let held = balances_held();
+    assert_eq!(
+        held.edges
+            .iter()
+            .map(|e| (e.node.token.id, e.node.amount.as_str()))
+            .collect::<Vec<_>>(),
+        [(1, "200.0000")]
+    );
+}
+
+#[test]
+fn escrows_of_more_tokens_than_the_most_in_one_block_are_one_event() {
+    // alice sends carol 1.0000 of each of `n` tokens, to be acknowledged.
+    let sent_to_wait = |n: u32| -> Vec<Event> {
+        (1..=n)
+            .map(|token| waits(token, "alice", "carol", 0x100 + token as u64, 10_000))
+            .collect()
+    };
+    let counts = |out: &[Envelope]| {
+        [
+            "escrow_changed",
+            "many_escrows_changed",
+            "token_changed",
+            "many_tokens_changed",
+        ]
+        .map(|event| count_of(out, event))
+    };
+
+    // In exactly the most tokens: each token's escrows are said.
+    fresh(|| {
+        let subscription = start();
+        answer_with(subscription, 40, &wallet_of_tokens(MOST + 1));
+        let mut events = sent_to_wait(MOST);
+        events.push(settings(1, 16));
+        let out = block(subscription, 41, events);
+        assert_eq!(counts(&out), [MOST as usize, 0, 1, 0]);
+    });
+
+    // In one more: the one event, and no token's own. (The balances are
+    // one more than the most too; the token whose setting changed is said
+    // by itself.)
+    let subscription = start();
+    answer_with(subscription, 40, &wallet_of_tokens(MOST + 1));
+    let mut events = sent_to_wait(MOST + 1);
+    events.push(settings(1, 16));
+    let out = block(subscription, 41, events);
+    assert_eq!(
+        events_of(&out),
+        [
+            "history_changed",
+            "token_changed",
+            "many_balances_changed",
+            "many_escrows_changed",
+            "synced"
+        ]
+    );
+    // Read anew, by the call a view has: every transfer that waits.
+    let waiting: Connection<api::PendingTransfer> =
+        call("waiting", psio::to_pssz(&(Page::first(100),))).unwrap();
+    assert_eq!(waiting.edges.len(), MOST as usize + 1);
+}
+
+/// Answers the read of the tokens alice issues, asked at the first look:
+/// the tokens 1 to `n`, as the wallet has them.
+fn issued_list_read(n: u32) {
+    broker::request(
+        plugin,
+        VIEW,
+        930,
+        "issued_tokens",
+        psio::to_pssz(&(Page::first(10),)),
+    );
+    let asked = one(sent(), "read_at");
+    let edges: Vec<String> = (1..=n)
+        .map(|id| format!(r#"{{"node":{}}}"#, token_of(id, "alice")))
+        .collect();
+    let list = psibase_client_plugin::stamp::Stamped {
+        body: format!(
+            r#"{{"data":{{"issuedTokens":{{"edges":[{}],"pageInfo":{{"hasNextPage":false}}}}}}}}"#,
+            edges.join(",")
+        )
+        .into_bytes(),
+        block: Some(psibase_client_plugin::stamp::Stamp {
+            number: 40,
+            id: "ab".repeat(32),
+        }),
+    };
+    broker::reply(plugin, asked.request, OK, psio::to_pssz(&list));
+    sent();
+}
+
+/// `issued_changed` names no token: a step in which the details of several
+/// of the tokens the user issues changed says it ONCE, with every row
+/// written before it.
+#[test]
+fn a_step_that_changes_several_of_the_users_issued_tokens_says_so_once() {
+    let subscription = start();
+    answer_with(
+        subscription,
+        40,
+        &wallet_of("alice", (1..=3).map(|id| (id, 1_000_000))),
+    );
+    issued_list_read(3);
+    let out = block(
+        subscription,
+        41,
+        (1..=3).map(|token| settings(token, 16)).collect(),
+    );
+    assert_eq!(
+        events_of(&out),
+        [
+            "issued_changed",
+            "token_changed",
+            "token_changed",
+            "token_changed",
+            "synced"
+        ]
+    );
+    let list: Connection<api::TokenInfo> =
+        call("issued_tokens", psio::to_pssz(&(Page::first(10),))).unwrap();
+    assert_eq!(
+        list.edges
+            .iter()
+            .map(|e| (e.node.id, e.node.issuer_sees_all))
+            .collect::<Vec<_>>(),
+        [(1, true), (2, true), (3, true)]
+    );
+}
+
+/// The texts of the notices among what was said, in the order said.
+fn notices_said(sent: &[Envelope]) -> Vec<String> {
+    sent.iter()
+        .filter(|e| e.to == VIEWS && e.method == "notice")
+        .map(|e| {
+            psio::from_pssz::<api::events::api::args::notice>(&e.body)
+                .unwrap()
+                .text
+        })
+        .collect()
+}
+
+/// Units of a token of four places, as the wallet writes them.
+fn written(units: u64) -> String {
+    format!("{}.{:04}", units / 10_000, units % 10_000)
+}
+
+/// THE NOTICES OF ONE UPDATE'S EVENTS HAVE THE MOST OF A KIND TOO: that
+/// many are said, in the order the events have, and where the events
+/// gave more ONE more notice counts those that were not said, in words
+/// that are read by themselves. They come before the step: every event
+/// of the step follows the last notice. (The fault this catches: a
+/// notice for each of a block's payments however many, so that whoever
+/// carries the events to a view carries those and not the step's
+/// `synced`.)
+#[test]
+fn the_notices_of_a_block_are_said_up_to_the_most_and_one_more_counts_the_rest() {
+    // bob pays alice: the payment k is k units, in the token `token(k)`.
+    let payments = |n: u64, token: &dyn Fn(u64) -> u32| -> Vec<Event> {
+        (1..=n).map(|k| paid_of(token(k), k, k)).collect()
+    };
+    // What the notice of the payment k says: bob's payments are told in
+    // the order they were made.
+    let told = |k: u64, token: u32| format!("You received {} psi.t{token} from bob", written(k));
+    let most = MOST as u64;
+    let after = |out: &[Envelope], notices: usize| -> Vec<String> {
+        let events = events_of(out);
+        assert!(
+            events[..notices].iter().all(|event| *event == "notice"),
+            "{events:?}"
+        );
+        events[notices..].iter().map(|e| e.to_string()).collect()
+    };
+
+    // Exactly the most, one in each of as many tokens: each is said, and
+    // no notice counts anything. Then the step: each line by itself.
+    fresh(|| {
+        let subscription = start();
+        answer_with(subscription, 40, &wallet_of_tokens(MOST + 1));
+        let out = block(subscription, 41, payments(most, &|k| k as u32));
+        let said: Vec<String> = (1..=most).map(|k| told(k, k as u32)).collect();
+        assert_eq!(notices_said(&out), said);
+        let mut step = vec!["history_changed".to_string()];
+        step.extend((0..most).map(|_| "balance_changed".to_string()));
+        step.push("synced".to_string());
+        assert_eq!(after(&out, MOST as usize), step);
+    });
+
+    // One more: the most are said, and one more notice says that one was
+    // not, as of one: "transfer", "it". The step's own events follow: here
+    // the one event for the balances, which are one more than the most too.
+    fresh(|| {
+        let subscription = start();
+        answer_with(subscription, 40, &wallet_of_tokens(MOST + 1));
+        let out = block(subscription, 41, payments(most + 1, &|k| k as u32));
+        let mut said: Vec<String> = (1..=most).map(|k| told(k, k as u32)).collect();
+        said.push("1 more transfer: the history has it".to_string());
+        assert_eq!(notices_said(&out), said);
+        assert_eq!(
+            after(&out, MOST as usize + 1),
+            ["history_changed", "many_balances_changed", "synced"]
+        );
+    });
+
+    // Far more: ten payments in each of one token more than the most.
+    // The same number of notices as for one more, the first of the block
+    // in their order, and the count of the rest, as of many: "transfers",
+    // "them".
+    let subscription = start();
+    answer_with(subscription, 40, &wallet_of_tokens(MOST + 1));
+    let tokens = most + 1;
+    let token = move |k: u64| ((k - 1) % tokens) as u32 + 1;
+    let out = block(subscription, 41, payments(10 * tokens, &token));
+    let mut said: Vec<String> = (1..=most).map(|k| told(k, token(k))).collect();
+    said.push(format!(
+        "{} more transfers: the history has them",
+        10 * tokens - most
+    ));
+    assert_eq!(
+        said.last().unwrap(),
+        "586 more transfers: the history has them"
+    );
+    assert_eq!(notices_said(&out), said);
+    assert_eq!(
+        after(&out, MOST as usize + 1),
+        ["history_changed", "many_balances_changed", "synced"]
+    );
+    // What was not told one by one was taken all the same: every line
+    // holds its ten payments (the payments k of the token t are t, t + 65
+    // and so on: ten times t and 65 times 45 units more than before).
+    let held = balances_held();
+    let amounts: Vec<(u32, String)> = held
+        .edges
+        .iter()
+        .map(|e| (e.node.token.id, e.node.amount.clone()))
+        .collect();
+    let expected: Vec<(u32, String)> = (1..=tokens)
+        .map(|t| (t as u32, written(1_000_000 + 10 * t + tokens * 45)))
+        .collect();
+    assert_eq!(amounts, expected);
+}
+
+/// THE MOST OF A STEP IS FAR UNDER WHAT IS CARRIED TO ONE VIEW AT A TIME.
+/// What this test needs is the number of messages a broker begins for
+/// one view before it drops a notification. `psibase_broker` names no
+/// such number, so the figure stands here as a constant of this test:
+/// 4096. A broker that names its own gives this test the name to put in
+/// the literal's place.
+///
+/// AND SO IS THE MOST OF ONE UPDATE: the step with what is said before it
+/// for the same events (the notices, at most the most of a kind and one
+/// that counts the rest; `issued_changed` twice).
+#[test]
+fn the_most_one_step_says_is_far_under_what_is_carried_to_one_view_at_a_time() {
+    const CARRIED_IN_A_PASS: usize = 4096;
+    let most = api::events::MOST_OF_A_STEP;
+    assert_eq!(most, 3 * MOST as usize + 4);
+    // Far under: a sixteenth at most.
+    assert!(most * 16 <= CARRIED_IN_A_PASS, "{most}");
+    // With the notices and the two before the step: a fifteenth at most.
+    // (Not a sixteenth: 16 times 263 is 4208.)
+    let whole = api::events::MOST_OF_AN_UPDATE;
+    assert_eq!(whole, most + (MOST as usize + 1) + 2);
+    assert!(whole * 15 <= CARRIED_IN_A_PASS, "{whole}");
+
+    // A step in which each of the three kinds is at its most and every
+    // event that is said once is said (but the liveness, whose state
+    // changes in no step played here): alice issues the tokens, sends
+    // carol 1.0000 of each of the most of them to wait, and the settings
+    // of each of those change. And bob pays alice twice in each of those
+    // tokens: twice the most of notices are due.
+    let said = |out: &[Envelope]| out.iter().filter(|e| e.to == VIEWS).count();
+    let subscription = start();
+    answer_with(
+        subscription,
+        40,
+        &wallet_of("alice", (1..=MOST + 1).map(|id| (id, 1_000_000))),
+    );
+    issued_list_read(MOST + 1);
+    let step = |n: u32, flags: u8, tag: u64| -> Vec<Event> {
+        (1..=n)
+            .map(|token| settings(token, flags))
+            .chain((1..=n).map(|token| waits(token, "alice", "carol", tag + token as u64, 10_000)))
+            .collect()
+    };
+    let mut events = step(MOST, 16, 0x100);
+    events.extend((1..=2 * MOST).map(|n| paid((n - 1) % MOST + 1, n as u64)));
+    let out = block(subscription, 41, events);
+    assert_eq!(
+        [
+            "notice",
+            "issued_changed",
+            "history_changed",
+            "token_changed",
+            "balance_changed",
+            "escrow_changed",
+            "synced"
+        ]
+        .map(|event| count_of(&out, event)),
+        [
+            MOST as usize + 1,
+            1,
+            1,
+            MOST as usize,
+            MOST as usize,
+            MOST as usize,
+            1
+        ]
+    );
+    // The notices first, the one that counts the rest last of them; then
+    // the step, which is within its own most.
+    let notices = notices_said(&out);
+    assert!(events_of(&out)[..notices.len()]
+        .iter()
+        .all(|event| *event == "notice"));
+    assert_eq!(
+        notices.last().unwrap(),
+        &format!("{MOST} more transfers: the history has them")
+    );
+    assert_eq!(said(&out) - notices.len(), 3 * MOST as usize + 3);
+    assert!(said(&out) - notices.len() <= most);
+    assert_eq!(said(&out), 4 * MOST as usize + 4);
+    assert!(said(&out) <= whole);
+
+    // And one in which each kind is one over its most says six.
+    let out = block(subscription, 42, step(MOST + 1, 24, 0x1000));
+    assert_eq!(
+        events_of(&out),
+        [
+            "issued_changed",
+            "history_changed",
+            "many_tokens_changed",
+            "many_balances_changed",
+            "many_escrows_changed",
+            "synced"
+        ]
+    );
+    assert_eq!(said(&out), 6);
 }

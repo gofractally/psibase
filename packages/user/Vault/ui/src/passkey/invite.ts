@@ -14,6 +14,7 @@
 // when the keys and the sign-in are left for the app (`done`), and is asked
 // nothing after it said the account was created. A window that is not the
 // invite service's gets nothing and is told nothing.
+import { forPost, notPosted } from "../keystore-wire";
 import type { FinaliseCode, Outcome } from "./signup";
 
 /** The invite service's host label: the one opener this page speaks to. */
@@ -81,16 +82,29 @@ export const openChannel = (origin: string, opener: Window | null = window.opene
         waiting.get(said.n)?.(said);
         waiting.delete(said.n);
     });
+    // WHAT IS POSTED IS THE WALKED MESSAGE (../keystore-wire.ts `forPost`), as everything this origin posts to another
+    // window is: `body` is whatever a caller hands, and an array in it that is a window onto a larger buffer would take
+    // that whole buffer across. What the walk cannot look into is not posted, and `tell` throws. `ASK` DOES NOT
+    // REJECT: a question that was not posted (the walk refused its body, or the browser the post) has no answer
+    // coming, and is answered as its type says of one that does not come, at once. Why is said to the console, in
+    // words that hold nothing of the body.
     return {
         ask: (what, body = {}, waitMs = 60_000) =>
             new Promise((resolve) => {
                 const n = next++;
-                waiting.set(n, resolve);
+                try {
+                    const message = forPost({ ...body, invite: 1, n, ask: what });
+                    waiting.set(n, resolve);
+                    opener.postMessage(message, origin);
+                } catch (e) {
+                    waiting.delete(n);
+                    console.warn("The window that opened this page was not asked:", notPosted(e));
+                    return resolve(undefined);
+                }
                 setTimeout(() => {
                     if (waiting.delete(n)) resolve(undefined);
                 }, waitMs);
-                opener.postMessage({ ...body, invite: 1, n, ask: what }, origin);
             }),
-        tell: (what, body = {}) => opener.postMessage({ ...body, invite: 1, n: 0, ask: what }, origin),
+        tell: (what, body = {}) => opener.postMessage(forPost({ ...body, invite: 1, n: 0, ask: what }), origin),
     };
 };

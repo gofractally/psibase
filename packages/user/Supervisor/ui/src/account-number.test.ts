@@ -78,11 +78,10 @@ describe("account display", () => {
     it("resolves only missing bases in batches, retaining the suffix and the block of the answer", async () => {
         const names = Array.from({ length: 129 }, (_, i) => "abcdefghijklmnopqrst-" + i);
         const ids = names.map(accountNumber);
-        const directory = new Map(names.map((name, index) => [accountName(ids[index]), name]));
+        const directory = new Map(names.map((name, index) => [ids[index], name]));
         const sizes: number[] = [];
-        const resolve = accountResolver(async (query, block) => {
+        const resolve = accountResolver(async (batch, block) => {
             expect(block).toBe(999);
-            const batch = JSON.parse(query.slice(query.indexOf("["), query.indexOf("]") + 1)) as string[];
             sizes.push(batch.length);
             return batch.map((id) => directory.get(id));
         });

@@ -1,9 +1,9 @@
 #!/bin/bash
 # A chain on which the network's front page, the dock, shows the network's
-# apps (gofractally/psibase#2438): one Rust node (psinode-rs), DevDefault,
-# billing ON as the boot leaves it. An account is made with the psibase tool
-# over the node's socket (`psibase create`), and fuel.sh beside this script
-# gives it fuel.
+# apps (gofractally/psibase#2438): one Rust node (psinoder), DevDefault,
+# and billing as the boot leaves it: a chain of this tree names no billing
+# service, so an account needs no fuel. An account is made with the psibase
+# tool over the node's socket (`psibase create`).
 #
 #   demo-chain.sh <build-dir> <port> <chain-dir>
 #
@@ -27,19 +27,8 @@ SRC="--package-source $BUILD/share/psibase/packages"
 # The node's history index and event socket (a node has them in its
 # default set already; installing them again changes nothing).
 P install $SRC --local -y XIndex XEvents > "$DIR/install-local.log" 2>&1 || { echo "installing XIndex, XEvents failed; see $DIR/install-local.log" >&2; exit 1; }
-# The network's token (made by the boot; billing in it is on), for fuel.sh.
-echo '[{"sender":"prod","service":"genesis","method":"get_token","data":{}}]' | P push --trace json - 2>/dev/null | python3 -c '
-import json, sys
-def walk(x):
-    if isinstance(x, dict):
-        a = x.get("action")
-        if isinstance(a, dict) and a.get("method") == "get_token" and x.get("retval") is not None:
-            print(x["retval"]); sys.exit(0)
-        for v in x.values(): walk(v)
-    elif isinstance(x, list):
-        for v in x: walk(v)
-walk(json.load(sys.stdin))' > "$DIR/psi-token" || true
-echo "token: #$(cat "$DIR/psi-token") is the network's token; billing is on; fuel.sh gives an account fuel"
+# Who bills, and in which token, is the boot's to say: it prints the line
+# and writes <chain-dir>/psi-token only where a billing service named one.
 echo "home:  https://home.$PSIBASE_HOST:$PORT/"
 for app in ipfs profiles; do echo "       https://$app.$PSIBASE_HOST:$PORT/"; done
 echo "stop:  kill \$(cat $DIR/psinode.pid)"

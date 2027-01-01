@@ -19,6 +19,6 @@ world impl {
     export api;
     export hooks;
     export types;
-    export authorized;
     export network;
+    export supervisor;
 }

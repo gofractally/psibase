@@ -55,11 +55,11 @@ button { font: inherit; cursor: pointer; color: inherit; }
 .grow { flex: 1; min-width: 8px; }
 .dim { color: var(--dim); }
 
-/* ---- marks: an app's icon or letter, an account's letter ---- */
+/* ---- marks: an app's icon or letter, an account's letter, the signed-in person's own picture ---- */
 .mark, .avatar { flex: none; width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; font-size: 12px; font-weight: 700; line-height: 1; color: #fff; background: hsl(var(--h, 210) 55% 42%); }
 .avatar { border-radius: 50%; }
 .mark.plain, .avatar.plain { background: var(--track); color: var(--text); font-weight: 400; }
-img.mark.icon { background: none; object-fit: cover; padding: 0; }
+img.mark.icon, img.avatar.icon { background: none; object-fit: cover; padding: 0; }
 .big { width: 34px; height: 34px; font-size: 16px; border-radius: 9px; }
 .avatar.big { border-radius: 50%; }
 /* An account's name, wherever the dock says one: the mark in front, one weight, never broken. */
@@ -413,6 +413,20 @@ body[data-width="narrow"][data-win] #stage { top: calc(var(--top) + 44px); }
 #me .dot.notice { width: 8px; height: 8px; border-radius: 50%; background: var(--warn, #c77700); flex: none; }
 @media (prefers-reduced-motion: no-preference) { #intro .dot { animation: intro-dot 1.6s ease-in-out infinite; } }
 @keyframes intro-dot { 50% { opacity: .35; } }
+/* A TRANSACTION WENT OUT AS THE ACCOUNT IN USE (sent-pulse.ts): the account's button pulses for a second. ON THE
+   BUTTON ITSELF, which no draw of the bar makes anew (its children are). THE ATTRIBUTE ALONE DRAWS NOTHING: all that
+   is seen is in the keyframes, and they have no `to`, so the pulse fades to whatever the button is underneath (plain,
+   hovered, open, a role's path). TWO KEYFRAMES OF ONE SHAPE: a send during a pulse sets the other name, and the
+   change of name starts it again. A TINT AND A RING: the ring alone stands where the focus outline stands, the tint
+   alone is weak against the bar. The palette's own colour; in a role the role's. */
+@keyframes sent-a { from { background-color: color-mix(in srgb, var(--role, var(--acc)) 34%, transparent); box-shadow: inset 0 0 0 2px var(--role, var(--acc)); } }
+@keyframes sent-b { from { background-color: color-mix(in srgb, var(--role, var(--acc)) 34%, transparent); box-shadow: inset 0 0 0 2px var(--role, var(--acc)); } }
+#me[data-sent="a"] { animation: sent-a 1s ease-out; }
+#me[data-sent="b"] { animation: sent-b 1s ease-out; }
+/* (Reduced motion: the same tint and ring, steady for the same second, then gone. Nothing fades and nothing moves.) */
+@media (prefers-reduced-motion: reduce) { #me[data-sent] { animation-timing-function: step-end; } }
+/* The pulse for a person who cannot see the bar: one polite line (index.html, `#sent-said`). SPOKEN, NOT DRAWN. */
+#sent-said { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .intro-row { display: flex; align-items: center; gap: 4px; }
 .intro-row .item { flex: 1; }
 .intro-row .link { flex: none; min-height: 36px; padding: 0 9px; }

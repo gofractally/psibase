@@ -67,7 +67,7 @@ struct Scratch(PathBuf);
 impl Scratch {
     fn new(name: &str) -> Scratch {
         let dir = std::env::temp_dir().join(format!(
-            "psinode-rs-integ-store-failure-{}-{}",
+            "psinoder-integ-store-failure-{}-{}",
             name,
             std::process::id()
         ));
@@ -170,8 +170,8 @@ fn damage_and_meet(node: &mut Node) -> (Checksum256, String) {
         })
         .unwrap();
     let checksum = StateChecksum {
-        serviceRoot: [0x51; 32],
-        nativeRoot: [0x52; 32],
+        serviceRoot: [0x51; 32].into(),
+        nativeRoot: [0x52; 32].into(),
         eventsRoots: None,
         headDelta: None,
     };

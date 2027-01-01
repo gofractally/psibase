@@ -9,7 +9,7 @@
 pub use hosts_client_api as api;
 
 use api::{ApiHandler, DepositsHandler, Host, OwnHandler};
-use psibase_client_plugin::{envelope, host, kind, Error, Result};
+use psibase_client_plugin::{envelope, host, kind, method, Error, MethodNumber, Result};
 use serde_json::Value;
 
 struct Hosts;
@@ -338,11 +338,14 @@ fn own_page() -> Result<()> {
     signed_in().map(|_| ())
 }
 
-/// One action of the service, shown to the person, signed, pushed.
-async fn act(method: &str, data: Vec<u8>) -> Result<String> {
+/// One action of the service, shown to the person, signed, pushed. The
+/// answer is the transaction's id as a page shows it: hex, and nothing
+/// where the host states none.
+async fn act(method: MethodNumber, data: Vec<u8>) -> Result<String> {
     let mut transaction = host::transaction();
     transaction.add(method, data);
-    Ok(transaction.submit().await?.id)
+    let applied = transaction.submit().await?;
+    Ok(applied.id.map(psio::to_hex_lower).unwrap_or_default())
 }
 
 /// The packed arguments of the service's `setMyHosts`.
@@ -374,41 +377,41 @@ pub fn review_action(host: &str, stars: u8, text: &str) -> Result<Vec<u8>> {
 impl OwnHandler for Hosts {
     async fn set_my_hosts(&self, hosts: Vec<String>) -> Result<String> {
         own_page()?;
-        act("setMyHosts", my_hosts_action(&hosts)?).await
+        act(method!("setMyHosts"), my_hosts_action(&hosts)?).await
     }
     async fn post_review(&self, host: String, stars: u8, text: String) -> Result<String> {
         own_page()?;
-        act("review", review_action(&host, stars, &text)?).await
+        act(method!("review"), review_action(&host, stars, &text)?).await
     }
     async fn remove_review(&self, host: String) -> Result<String> {
         own_page()?;
-        act("removeReview", host_action(&host)?).await
+        act(method!("removeReview"), host_action(&host)?).await
     }
 }
 
 impl DepositsHandler for Hosts {
     async fn set_cap(&self, host: String, cap: String) -> Result<String> {
         own_page()?;
-        act("setCap", cap_action(&host, &cap)?).await
+        act(method!("setCap"), cap_action(&host, &cap)?).await
     }
     async fn give_notice(&self, host: String) -> Result<String> {
         own_page()?;
-        act("giveNotice", host_action(&host)?).await
+        act(method!("giveNotice"), host_action(&host)?).await
     }
     async fn cancel_notice(&self, host: String) -> Result<String> {
         own_page()?;
-        act("cancelNotice", host_action(&host)?).await
+        act(method!("cancelNotice"), host_action(&host)?).await
     }
     async fn take_back(&self, host: String) -> Result<String> {
         own_page()?;
-        act("takeBack", host_action(&host)?).await
+        act(method!("takeBack"), host_action(&host)?).await
     }
     async fn set_notice(&self, seconds: u32) -> Result<String> {
         own_page()?;
         if seconds > 90 * 86_400 {
             return Err(Error::new("a notice is at most ninety days"));
         }
-        act("setNotice", psio::to_pssz(&(seconds,))).await
+        act(method!("setNotice"), psio::to_pssz(&(seconds,))).await
     }
     async fn claim(
         &self,
@@ -420,7 +423,7 @@ impl DepositsHandler for Hosts {
     ) -> Result<String> {
         own_page()?;
         act(
-            "claim",
+            method!("claim"),
             claim_action(&account, &app, period, &amount, &statement)?,
         )
         .await

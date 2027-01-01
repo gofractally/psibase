@@ -198,7 +198,7 @@ pub mod read {
         }
         match NodeTable::with_service(IPFS)
             .get_index_pk()
-            .get(&entry.cid.digest)
+            .get(&entry.cid.digest.into())
         {
             Some(node) => node.size,
             None => fault(&entry.cid, "its top node"),
@@ -225,7 +225,9 @@ pub mod read {
 
     /// A stored folder as an entry that names it would have it.
     fn folder_entry(hash: &[u8; 32]) -> Option<Entry> {
-        let row = FolderTable::with_service(IPFS).get_index_pk().get(hash)?;
+        let row = FolderTable::with_service(IPFS)
+            .get_index_pk()
+            .get(&(*hash).into())?;
         Some(Entry {
             name: String::new(),
             cid: Cid::node(*hash),
@@ -244,7 +246,7 @@ pub mod read {
             if at.kind != FOLDER {
                 return None;
             }
-            at = store::entry_in(IPFS, &at.cid.digest, name)?;
+            at = store::entry_in(IPFS, &at.cid.digest.into(), name)?;
             if i + 1 == base {
                 if at.kind != FOLDER {
                     return None;
@@ -297,7 +299,7 @@ pub mod read {
             };
         }
         answer.version = version.to_string();
-        answer.root = Cid::node(root).to_string();
+        answer.root = Cid::node(root.into()).to_string();
         Some(answer)
     }
 
@@ -308,7 +310,9 @@ pub mod read {
     }
 
     pub fn chunk_bytes(hash: &[u8; 32]) -> Option<Vec<u8>> {
-        let row = ChunkTable::with_service(IPFS).get_index_pk().get(hash)?;
+        let row = ChunkTable::with_service(IPFS)
+            .get_index_pk()
+            .get(&(*hash).into())?;
         if row.refs == 0 {
             return None;
         }
@@ -351,7 +355,9 @@ pub mod read {
         Some((
             size,
             pages,
-            rows.into_iter().map(|row| (row.hash, row.size)).collect(),
+            rows.into_iter()
+                .map(|row| (row.hash.into(), row.size))
+                .collect(),
         ))
     }
 
@@ -380,7 +386,10 @@ pub mod read {
                 if bytes % core::CHUNK as u64 != 0 || chunk.size == 0 {
                     fault(
                         cid,
-                        &format!("the whole of a chunk before {}", Cid::raw(chunk.hash)),
+                        &format!(
+                            "the whole of a chunk before {}",
+                            Cid::raw(chunk.hash.into())
+                        ),
                     );
                 }
                 bytes += chunk.size as u64;
@@ -415,7 +424,7 @@ pub mod read {
         if cid.is_raw() {
             let row = chunks
                 .get_index_pk()
-                .get(&cid.digest)
+                .get(&cid.digest.into())
                 .filter(|c| c.refs > 0)?;
             return Some((
                 row.size as u64,
@@ -426,12 +435,12 @@ pub mod read {
         let nodes = NodeTable::with_service(IPFS);
         let root = nodes
             .get_index_pk()
-            .get(&cid.digest)
+            .get(&cid.digest.into())
             .filter(|n| n.refs > 0)?;
         let size = root.size;
         let pages = size.div_ceil((core::CHUNK * core::MAX_LINKS) as u64) as u32;
         let links = |hash: &[u8; 32]| {
-            store::node_links(IPFS, hash).unwrap_or_else(|| {
+            store::node_links(IPFS, &(*hash).into()).unwrap_or_else(|| {
                 fault(cid, &format!("the links of its node {}", Cid::node(*hash)))
             })
         };
@@ -454,10 +463,9 @@ pub mod read {
         let mut out = Vec::with_capacity(children.len());
         for hash in &children {
             out.push(
-                chunks
-                    .get_index_pk()
-                    .get(hash)
-                    .unwrap_or_else(|| fault(cid, &format!("its chunk {}", Cid::raw(*hash)))),
+                chunks.get_index_pk().get(hash).unwrap_or_else(|| {
+                    fault(cid, &format!("its chunk {}", Cid::raw((*hash).into())))
+                }),
             );
         }
         Some((size, pages, out))
@@ -468,7 +476,7 @@ pub mod read {
     /// The page's entries are decoded, and no others.
     pub fn list(folder: &[u8; 32], after: &str, first: usize) -> (Vec<Entry>, bool, usize) {
         let first = first.clamp(1, MAX_PAGE);
-        let Some(bytes) = store::folder_bytes(IPFS, folder) else {
+        let Some(bytes) = store::folder_bytes(IPFS, &(*folder).into()) else {
             fault(&Cid::node(*folder), "its entries")
         };
         let view = core::folder_view(&bytes);
@@ -509,7 +517,7 @@ pub mod read {
             if cid.is_raw() {
                 if let Some(chunk) = chunks
                     .get_index_pk()
-                    .get(&cid.digest)
+                    .get(&cid.digest.into())
                     .filter(|c| c.refs == 1)
                 {
                     bytes += if chunk.tier == core::REPLICATED {
@@ -518,29 +526,29 @@ pub mod read {
                         rows.chunk_rows(chunk.size as u64)
                     };
                 }
-            } else if let Some(node) = nodes.get_index_pk().get(&cid.digest) {
+            } else if let Some(node) = nodes.get_index_pk().get(&cid.digest.into()) {
                 if node.refs != 1 {
                     continue;
                 }
                 bytes += rows.node_rows(node.children as usize);
                 // The same child twice under one node holds it twice.
                 let mut seen: Vec<[u8; 32]> = Vec::new();
-                for child in store::node_links(IPFS, &cid.digest).unwrap_or_default() {
+                for child in store::node_links(IPFS, &cid.digest.into()).unwrap_or_default() {
                     if !seen.contains(&child) {
-                        seen.push(child);
+                        seen.push(child.into());
                         blocks.push(if node.depth == 1 {
-                            Cid::raw(child)
+                            Cid::raw(child.into())
                         } else {
-                            Cid::node(child)
+                            Cid::node(child.into())
                         });
                     }
                 }
             } else if folders
                 .get_index_pk()
-                .get(&cid.digest)
+                .get(&cid.digest.into())
                 .is_some_and(|f| f.refs == 1)
             {
-                let stored = store::folder_bytes(IPFS, &cid.digest).unwrap_or_default();
+                let stored = store::folder_bytes(IPFS, &cid.digest.into()).unwrap_or_default();
                 bytes += rows.folder_rows(stored.len() as u64);
                 if !stored.is_empty() {
                     let view = core::folder_view(&stored);
@@ -566,7 +574,7 @@ pub mod read {
         let mut only = folders.get_index_pk().get(&folder)?.refs == 1;
         for name in above {
             let entry = store::entry_in(IPFS, &folder, name).filter(|e| e.kind == FOLDER)?;
-            folder = entry.cid.digest;
+            folder = entry.cid.digest.into();
             only = only && folders.get_index_pk().get(&folder)?.refs == 1;
         }
         let target = store::entry_in(IPFS, &folder, name)?;
@@ -579,22 +587,23 @@ pub mod read {
         Some((bytes + core::cost::entry(name.len()), complete))
     }
 
-    /// Whether the network bills storage: the resource service is
-    /// installed and its billing is on.
-    fn billed() -> bool {
-        use psibase::services::virtual_server as vserver;
+    /// The service that bills storage on this network, where one does:
+    /// the account `transact` names as billing (its own setting, asked of
+    /// it and not read from its table), where that account says its
+    /// billing is on. None: `transact` names nobody, or the account it
+    /// names has its billing off.
+    ///
+    /// NO ACCOUNT IS NAMED HERE. The two questions asked of the named
+    /// account (`is_billing_enabled` here, `get_disk_cost` in [`quote`])
+    /// are the resource service's own, and no part of the interface
+    /// `transact` calls a billing service by: an account named as billing
+    /// that does not answer them fails the query that asks a price.
+    fn billing() -> Option<psibase::AccountNumber> {
+        use psibase::services::{transact, virtual_server as resources};
         use psibase::ServiceWrapper;
-        let native = psibase::KvHandle::new(psibase::DbId::Native, &[], KvMode::Read);
-        let key = (
-            psibase::CODE_TABLE,
-            psibase::NATIVE_TABLE_PRIMARY_INDEX,
-            vserver::SERVICE,
-        );
-        let installed = psibase::kv_get::<psibase::CodeRow, _>(&native, &key)
-            .ok()
-            .flatten()
-            .is_some_and(|row| row.codeHash != psibase::Checksum256::default());
-        installed && vserver::Wrapper::call().is_billing_enabled()
+        let named = transact::Wrapper::call().getBillingService();
+        (named.value != 0 && resources::Wrapper::call_to(named).is_billing_enabled())
+            .then_some(named)
     }
 
     /// What a stored row is billed as: the node's rule
@@ -607,8 +616,8 @@ pub mod read {
 
     /// The price now of taking `bytes` billed bytes of disk from the
     /// market (the curve's price and the network's surge fee), in the
-    /// smallest unit of the network's billing token, as the resource
-    /// service quotes it; and what freeing them pays in tokens, which is
+    /// smallest unit of the network's billing token, as the service that
+    /// bills quotes it; and what freeing them pays in tokens, which is
     /// NOTHING (gofractally/psibase#2445): freed bytes return to the
     /// payer's reserved disk, to be used again before any is bought.
     /// The price is an ESTIMATE of what a transaction will be charged: an
@@ -616,12 +625,15 @@ pub mod read {
     /// takes disk fast pays a surge of its own, and what others store in
     /// between moves the price. None: the network does not bill.
     pub fn quote(bytes: u64) -> Option<(u64, u64)> {
-        use psibase::services::virtual_server as vserver;
+        use psibase::services::virtual_server as resources;
         use psibase::ServiceWrapper;
-        if !billed() {
-            return None;
-        }
-        Some((vserver::Wrapper::call().get_disk_cost(bytes).value, 0))
+        let bills = billing()?;
+        Some((
+            resources::Wrapper::call_to(bills)
+                .get_disk_cost(bytes)
+                .value,
+            0,
+        ))
     }
 }
 
@@ -879,10 +891,10 @@ mod service {
             let after = after.and_then(|a| Cid::parse(&a));
             table
                 .get_index_pk()
-                .range((account, 0u8, [0u8; 32])..=(account, 0xffu8, [0xffu8; 32]))
+                .range((account, 0u8, [0u8; 32].into())..=(account, 0xffu8, [0xffu8; 32].into()))
                 .map(|hold| Cid {
                     codec: hold.codec,
-                    digest: hold.hash,
+                    digest: hold.hash.into(),
                 })
                 .filter(|cid| after.map_or(true, |a| (cid.codec, cid.digest) > (a.codec, a.digest)))
                 .take(first)

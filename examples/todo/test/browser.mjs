@@ -1,20 +1,24 @@
 // THE PAGE, END TO END: a real browser (Chromium, with a virtual passkey)
-// against a running chain that has the app installed. It does what a new
-// person does: makes an account at the network's landing page, opens the
-// app, adds, finishes and removes items; opens the app inside the network's
-// home page (the dock); and then a SECOND person finds none of the first
-// one's items and is refused the first one's list by the chain itself.
+// against a running chain that has the app installed. Its people are
+// accounts the chain's administrator made from the command line with a
+// public key (key-file.mjs). The first signs in with the key file, opens the
+// app, adds, finishes and removes items; puts the app on their Home and
+// opens it there, inside the network's home page (the dock); and then a
+// SECOND person finds none of the first one's items and is refused the
+// first one's list by the chain itself.
 //
 // Every step prints "ok" or "FAIL". Screenshots go to $SHOTS.
 //
 //   PSIBASE_HOST=<the network's name> NODE_EXTRA_CA_CERTS=<ca.pem> SHOTS=<dir> \
+//   PSIBASE=<the psibase command> CHAIN_DIR=<the node's directory> \
 //   node browser.mjs <port>
 //
-// It is run from a directory that holds node_modules/playwright-core and a
-// copy of lib.mjs from the psibase repository
-// (packages/user/Home/ui/e2e/lib.mjs: the visitor, the sign-up steps).
+// It is run from a directory that holds node_modules/playwright-core,
+// key-file.mjs and a copy of lib.mjs from the psibase repository
+// (packages/user/Home/ui/e2e/lib.mjs: the visitor, the steps).
 // APP names the app's account (default: "todo").
-import { HOME, T, carryOn, check, done, frameOf, originOf, person, rand, root, shots, signUpAtWww, step } from "./lib.mjs";
+import { HOME, T, carryOn, check, done, frameOf, originOf, person, rand, root, shots, step } from "./lib.mjs";
+import { accountWithKeyFile, signInWithKeyFile } from "./key-file.mjs";
 
 const APP = process.env.APP ?? "todo";
 const SITE = originOf(APP);
@@ -50,7 +54,7 @@ const add = async (scope, text) => {
     await scope.fill("#text", text);
     await scope.click("#add button");
 };
-/** Opens the app's own page as `who` and waits for the form. The first visit asks "Continue as <who>", once. */
+/** Opens the app's own page as `who` and waits for the form. An account that is new to the app in this browser is asked "Continue as <who>", once. */
 const openApp = async (p, who) => {
     await p.page.goto(`${SITE}/`);
     await carryOn(p, who, async () => new URL(p.page.url()).host === `${APP}.${root}` && (await p.page.locator("#add").isVisible()), 90000);
@@ -60,9 +64,9 @@ const openApp = async (p, who) => {
 const a = await person({ width: 900, height: 700 });
 const shot = (p, name) => p.page.screenshot({ path: `${shots}/${name}.png` });
 
-await step(a, `${alice} makes an account at the network's landing page`, async () => {
-    await signUpAtWww(a, alice);
-    await shot(a, "01-signed-up-at-home");
+await step(a, `${alice}, an account made from the command line with a public key, signs in with the key file`, async () => {
+    await signInWithKeyFile(a, alice, accountWithKeyFile(alice), `${SITE}/`);
+    await shot(a, "01-signed-in-with-key-file");
 });
 
 await step(a, `${alice} opens the app on its own host: an empty list, an input and a button`, async () => {
@@ -114,13 +118,22 @@ const inDock = await step(
         await a.page.goto(`${HOME}/@${APP}/`);
         const atHome = async () => new URL(a.page.url()).host === `home.${root}` && (await a.page.evaluate(() => window.__home?.account)) === alice;
         await carryOn(a, alice, atHome, 60000);
-        // The dock frames only the apps of its own list. An account that is not on it is named, with a link.
+        // The dock frames only the apps on the person's Home. One that is not there is named in a line, with a
+        // link; she puts it there with the dock's own field ("Add an app": the account's name, "Add"), once, and
+        // opens it from her home screen.
         const end = Date.now() + T;
         let frame;
+        let added = false;
         for (;;) {
             if (await a.page.locator("#stray").isVisible().catch(() => false)) {
-                await shot(a, "06-dock-not-listed");
-                throw new Error(`the dock does not show this app: "${(await a.page.locator("#lead").innerText()).replace(/\s+/g, " ")}"`);
+                if (added || !(await a.page.locator("#add-app-field").isVisible().catch(() => false))) {
+                    await shot(a, "06-dock-not-listed");
+                    throw new Error(`the dock does not show this app: "${(await a.page.locator("#lead").innerText()).replace(/\s+/g, " ")}"`);
+                }
+                await a.page.fill("#add-app-field", APP);
+                await a.page.click("#add-app-go");
+                added = true;
+                await a.page.click(`#track .slot[data-key="${APP}"] .launch`, { timeout: T });
             }
             // The dock's own question, the first time an app is opened there as this account.
             const connect = a.page.locator('#note:not([hidden]) [data-do="connect"]');
@@ -145,7 +158,7 @@ const inDock = await step(
 
 const b = await person({ width: 900, height: 700 });
 await step(b, `${bob}, a second person with their own account, opens the app: none of ${alice}'s items`, async () => {
-    await signUpAtWww(b, bob);
+    await signInWithKeyFile(b, bob, accountWithKeyFile(bob), `${SITE}/`);
     await openApp(b, bob);
     await b.page.waitForSelector("#items li.empty", { timeout: T });
     check((await listed(b.page)).length === 0, `${bob} sees ${JSON.stringify(await listed(b.page))}`);

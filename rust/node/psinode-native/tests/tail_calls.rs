@@ -19,7 +19,7 @@ use psibase::{
     CodeByHashRow, CodeRow, Consensus, GenesisActionData, GenesisService, MethodNumber,
     SignedTransaction, StatusRow, Tapos, Transaction, WasmConfigRow,
 };
-use psinode_native::block_context::BlockContext;
+use psinode_native::block_context::{BlockContext, StatedGas};
 use psinode_native::db::{ConstRevisionPtr, Database, SharedDatabase, WriterPtr};
 use psinode_native::db_mode::DbMode;
 use psinode_native::fork_db::BlockAuthState;
@@ -371,7 +371,8 @@ impl Chain {
             &trx.proofs,
             None,
             None,
-            &[[0u8; 32]],
+            &[[0u8; 32].into()],
+            StatedGas::Held,
         );
         result.map(|_| ()).map_err(|e| e.what())
     }
@@ -537,7 +538,7 @@ fn a_state_delta_brings_no_verify_code_row_of_version_2() {
         let row = CodeRow {
             codeNum: account(name),
             flags,
-            codeHash: [7; 32],
+            codeHash: [7; 32].into(),
             vmType: 0,
             vmVersion: version,
         };
@@ -862,12 +863,6 @@ fn asker() -> Vec<u8> {
 const BY_HASH_TAIL_CALL: &str = "code named by its hash has a tail call: \
     it is run by the rules of code version 0, which have none";
 
-/// What a claim is refused with whose code holds a vector operator, here
-/// the constant that [`accepting_in_two_steps`] begins with: the code a
-/// claim names holds no float and no vector (doc/consensus/claims.md,
-/// section 7).
-const NO_VECTOR: &str = "the vector operator 0xfd 12: a claim's code may hold none";
-
 /// VERIFY MODE MAKES NO TAIL CALL (tail-calls.md, section 1), by either of
 /// the two modes code comes to run in it. In both the code is named by
 /// its hash. The hash is of the bytes and carries no version, so the rule
@@ -894,12 +889,12 @@ const NO_VECTOR: &str = "the vector operator 0xfd 12: a claim's code may hold no
 ///     rule's, and they are of code named by its hash alone.
 /// (b) Bytes with no tail call that are stored under version 2 alone are
 ///     run by their hash, and so are such bytes stored under version 1
-///     alone. What else the versions differ in, the float profile, no
-///     code named by its hash can show: code that tells the profiles
-///     apart by a relaxed multiply-add returns nothing as the service of
-///     version 2 it is, and is refused by its hash, under whichever
-///     version it is stored, because the code a claim names holds no
-///     vector and no float (doc/consensus/claims.md, section 7).
+///     alone. What else the versions differ in, the float profile, is
+///     that of version 0 for code named by its hash: code that tells the
+///     profiles apart by a relaxed multiply-add returns nothing as the
+///     service of version 2 it is, and accepts by its hash, under
+///     whichever version it is stored (doc/consensus/claims.md,
+///     section 7).
 ///
 /// The rows of stored code are put by a service in a transaction.
 #[test]
@@ -983,22 +978,21 @@ fn verify_mode_makes_no_tail_call_in_code_named_by_its_hash() {
     // The same of a row of version 1 alone:
     let one_alone = chain.store(&accepting(false, 5), 1).unwrap();
     assert_eq!(chain.claim(&one_alone), Ok(()));
-    // THE OTHER THING THE VERSIONS DIFFER IN, THE FLOAT PROFILE, NO CODE
-    // NAMED BY ITS HASH CAN SHOW. This code tells the profiles apart, by a
-    // relaxed multiply-add: as the service of version 2 it is, it returns
-    // nothing. Named by a claim it is refused, whatever version it is
-    // stored under: the code a claim names holds no vector and no float
-    // (doc/consensus/claims.md, section 7).
-    let no_vector: Result<(), String> = Err(NO_VECTOR.to_string());
+    // THE OTHER THING THE VERSIONS DIFFER IN, THE FLOAT PROFILE, IS THAT
+    // OF VERSION 0 FOR CODE NAMED BY ITS HASH. This code tells the
+    // profiles apart, by a relaxed multiply-add: as the service of version
+    // 2 it is, it returns nothing. Named by a claim it accepts, whatever
+    // version it is stored under: it is run by the rules of version 0,
+    // which compute the multiply-add in two steps.
     let two_steps = chain.store(&accepting_in_two_steps(4), 2).unwrap();
     chain.give("twosteps", &two_steps);
-    assert_eq!(chain.claim(&two_steps), no_vector);
+    assert_eq!(chain.claim(&two_steps), Ok(()));
     assert_eq!(
         chain.act("twosteps", 0, Vec::new(), transaction),
         Ok(Vec::new())
     );
     let under_one = chain.store(&accepting_in_two_steps(6), 1).unwrap();
-    assert_eq!(chain.claim(&under_one), no_vector);
+    assert_eq!(chain.claim(&under_one), Ok(()));
 }
 
 /// (c) A NODE THAT HOLDS THE BYTES COMPILED UNDER VERSION 2 AND ONE THAT
@@ -1062,19 +1056,18 @@ fn code_named_by_its_hash_is_answered_the_same_whatever_the_node_has_compiled() 
     assert_eq!(chain.claim(&plain), Ok(()));
     assert_eq!(chain.compiled(), before + 3);
 
-    // CODE THAT HOLDS A VECTOR OPERATOR is refused by its hash as code with a
-    // tail call is, and compiles nothing either, whether or not the node
-    // holds it compiled as a service.
-    let no_vector: Result<(), String> = Err(NO_VECTOR.to_string());
+    // CODE THAT HOLDS A VECTOR OPERATOR is compiled for version 0 where it
+    // is named by its hash, and for its own version as a service: two
+    // compiled modules of the same bytes, each found again by its version.
     let two_steps = chain.store(&accepting_in_two_steps(23), 2).unwrap();
     chain.give("stepsthird", &two_steps);
     let before = chain.compiled();
-    assert_eq!(chain.claim(&two_steps), no_vector);
-    assert_eq!(chain.compiled(), before);
+    assert_eq!(chain.claim(&two_steps), Ok(()));
+    assert_eq!(chain.compiled(), before + 1);
     assert_eq!(runs(&chain, "stepsthird"), Ok(Vec::new()));
-    assert_eq!(chain.compiled(), before + 1);
-    assert_eq!(chain.claim(&two_steps), no_vector);
-    assert_eq!(chain.compiled(), before + 1);
+    assert_eq!(chain.compiled(), before + 2);
+    assert_eq!(chain.claim(&two_steps), Ok(()));
+    assert_eq!(chain.compiled(), before + 2);
 }
 
 /// The engine's limit of the native stack is made for a budget of at most

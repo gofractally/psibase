@@ -398,7 +398,7 @@ impl PsinodeConfig {
         ] {
             file.keep("", key);
         }
-        // Plan T32: the thread options of psinode-rs are the operator's
+        // Plan T32: the thread options of psinoder are the operator's
         // and are not in the host configuration either.
         for key in crate::options::THREAD_OPTIONS {
             file.keep("", key);
@@ -690,7 +690,7 @@ mod tests {
     fn options_of(name: &str, file: &str) -> (Box<Options>, std::path::PathBuf) {
         use crate::options::{parse, Environment, Outcome};
         let dir = std::env::temp_dir().join(format!(
-            "psinode-rs-config-roundtrip-{name}-{}",
+            "psinoder-config-roundtrip-{name}-{}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&dir);

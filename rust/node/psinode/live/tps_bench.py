@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Token transfers per second of one psibase node: the C++ `psinode` or the
-Rust `psinode-rs`, as the single producer of a fresh dev chain.
+"""Token transfers per second of one psibase node: the C++ `psinodec` or the
+Rust `psinoder`, as the single producer of a fresh dev chain.
 
     python3 rust/node/psinode/live/tps_bench.py --build <C++ build> \\
-        --psinode-rs <psinode-rs> --load <psibase-load> --replay <psinode-replay> \\
+        --psinoder <psinoder> --load <psibase-load> --replay <psinode-replay> \\
         --work /tmp/psibase-tps-<name> run --impl cpp|rust [options]
 
 What one `run` does (the same for both nodes; ../PERF.md has the numbers):
@@ -15,8 +15,7 @@ What one `run` does (the same for both nodes; ../PERF.md has the numbers):
   2. `psibase boot -p prod`: the dev chain (DevDefault), from the packages of
      the C++ build, so both run the same service wasm;
   3. creates --accounts accounts that sign with one secp256k1 key (auth-sig,
-     verify-k1), gives each fuel from the producer's treasury (the dev chain
-     bills resources), creates a token of the `tokens` service and gives each
+     verify-k1), creates a token of the `tokens` service and gives each
      account a balance of it (each accepts the token and takes it at once);
   4. runs psibase-load: signed `tokens::transfer` of 1 unit around the ring of
      accounts, each transaction with a memo of its own, --connections
@@ -129,7 +128,7 @@ class Node:
         self.url = 'http://psibase.localhost/'
         with open(os.path.join(self.dir, 'config'), 'x') as f:
             f.write(CONFIG % (bench.args.service_threads, LOG_FILTER, LOG_FORMAT))
-        exe = bench.psinode_rs if kind == 'rust' else os.path.join(bench.build, 'psinode')
+        exe = bench.psinoder if kind == 'rust' else os.path.join(bench.build, 'psinodec')
         argv = [exe, self.dir, '-l', self.socketpath]
         if kind == 'rust':
             argv.append('--insecure-test-mode')
@@ -146,7 +145,7 @@ class Node:
         env.setdefault(ADMIN_ENROLL_VARIABLE, ADMIN_ENROLL_PASSWORD)
         if kind == 'rust':
             argv += ['--artifacts', os.path.join(bench.cache, 'rs-artifacts')]
-            # More options of psinode-rs (the thread options of plan T32)
+            # More options of psinoder (the thread options of plan T32)
             argv += os.environ.get('PSINODE_RS_EXTRA', '').split()
             env['PSINODE_RS_PREFIX'] = bench.build
         else:
@@ -256,7 +255,7 @@ class Bench:
         self.args = args
         self.build = os.path.abspath(args.build)
         self.psibase = os.path.join(self.build, 'rust', 'release', 'psibase')
-        self.psinode_rs = os.path.abspath(args.psinode_rs)
+        self.psinoder = os.path.abspath(args.psinoder)
         self.load_tool = os.path.abspath(args.load)
         self.replay_tool = os.path.abspath(args.replay) if args.replay else None
         self.work = os.path.abspath(args.work)
@@ -305,7 +304,7 @@ class Bench:
         return count, time.time() - t
 
     def accounts(self, node):
-        """Accounts tps1..N with one key, fuel, and a balance of a new token
+        """Accounts tps1..N with one key and a balance of a new token
         of the token service. Returns (names, token id, PEM key file)."""
         a = self.args
         wif = os.path.join(node.dir, 'key.wif')
@@ -334,13 +333,6 @@ class Bench:
 
         def address(trustee, beneficiary, kind):
             return {'trustee': trustee, 'beneficiary': beneficiary, 'kind': kind, 'tag': '0'}
-        # Fuel: a tokens transfer of the billing token (psi, token 1 of
-        # tokens on a booted chain) to vserver.<account>.31 (the billing service's fuel kind).
-        fuel = int(a.fuel * 10000)
-        node.push([{'sender': 'prod', 'service': SERVICE, 'method': 'transfer',
-                    'data': {'token_id': 1, 'from': address('prod', 'prod', 0), 'to': address('vserver', name, 31),
-                             'amount': {'value': fuel}, 'memo': 'fuel', 'data': '', 'flags': 0, 'terms': 0}}
-                   for name in names + ['transact']], name='fuel')
         first = names[0]
         node.push([{'sender': first, 'service': SERVICE, 'method': 'create',
                     'data': {'precision': 4, 'max_issued': {'value': 10 ** 15}}}], sign=wif, name='create')
@@ -871,7 +863,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--build', default=os.environ.get('PSINODE_CPP_BUILD'),
                         help='the C++ build: psinode, rust/release/psibase, share/psibase/packages (default: $PSINODE_CPP_BUILD; there is no other default)')
-    parser.add_argument('--psinode-rs', default='rust/node/target/release/psinode-rs')
+    parser.add_argument('--psinoder', default='rust/node/target/release/psinoder')
     parser.add_argument('--load', default='rust/target/release/psibase-load')
     parser.add_argument('--replay', default='rust/node/target/release/psinode-replay',
                         help="psinode-replay: reads the block log (transactions per block) and replays it; '' to skip")
@@ -888,7 +880,6 @@ def main():
     run.add_argument('--warmup', type=int, default=15)
     run.add_argument('--connections', type=int, default=512)
     run.add_argument('--accounts', type=int, default=16)
-    run.add_argument('--fuel', type=float, default=500000, help='psi of fuel per account')
     run.add_argument('--signers', type=int, default=4)
     run.add_argument('--queue', type=int, default=4096)
     run.add_argument('--expire-seconds', type=int, default=8,
@@ -910,7 +901,6 @@ def main():
     sweep.add_argument('--warmup', type=int, default=6)
     sweep.add_argument('--pause', type=float, default=5)
     sweep.add_argument('--accounts', type=int, default=16)
-    sweep.add_argument('--fuel', type=float, default=500000)
     sweep.add_argument('--signers', type=int, default=4)
     sweep.add_argument('--queue', type=int, default=4096)
     sweep.add_argument('--expire-seconds', type=int, default=8,

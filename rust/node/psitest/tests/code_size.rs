@@ -1,4 +1,4 @@
-//! `testerCodeInflatedSize` (`psitest/src/host.rs`): what a tester program
+//! `testerCodeInflatedSize` (`psitest-chain/src/host.rs`): what a tester program
 //! is told about a code's stream is what the one decoder says of it, for
 //! every stream of the vector file and for one that inflates past the
 //! limit. A program that forms a code row and links no decoder (the
@@ -44,7 +44,7 @@ fn module(code: &[u8], expected: u64) -> String {
 }
 
 fn psitest(module: &Path) -> (i32, String) {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_psitest-rs"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_psitestr"))
         .arg(module)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -52,7 +52,7 @@ fn psitest(module: &Path) -> (i32, String) {
         .env_remove("PSITEST_TIMEOUT")
         .env_remove("PSITEST_DEBUG_MODULE")
         .spawn()
-        .expect("psitest-rs starts");
+        .expect("psitestr starts");
     let mut stderr = String::new();
     child
         .stderr

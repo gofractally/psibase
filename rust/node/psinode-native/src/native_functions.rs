@@ -2346,9 +2346,9 @@ fn indexer_of(host: &NativeFunctions) -> Result<Rc<crate::event_indexer::Indexer
 }
 
 fn random_bytes(dest: &mut [u8]) -> Result<()> {
-    use std::io::Read;
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(dest))
+    use rand_core::RngCore;
+    rand_core::OsRng
+        .try_fill_bytes(dest)
         .map_err(|e| Error::caused(Cause::Node, format!("getRandom: {e}")))
 }
 
@@ -3254,7 +3254,7 @@ impl Host for NativeFunctions {
         // One tree, one root: the chain's root service's. What another
         // service reports is not kept.
         if tc.block_context.index_root_service.get() == Some(host.code.codeNum) {
-            tc.block_context.index_root.set(Some(value));
+            tc.block_context.index_root.set(Some(value.into()));
         }
         Ok(())
     }
@@ -3509,6 +3509,21 @@ mod stored_code_count_tests {
             counted_change(DbId::Service, &key, Some(&large), None),
             (0, psibase::storage_cost(37, large.len() as u64))
         );
+    }
+}
+
+#[cfg(test)]
+mod random_bytes_tests {
+    use super::*;
+
+    #[test]
+    fn a_fill_is_written_to_its_end_and_differs_from_the_next() {
+        let (mut first, mut second) = ([0u8; 64], [0u8; 64]);
+        random_bytes(&mut first).unwrap();
+        random_bytes(&mut second).unwrap();
+        assert_ne!(first, second);
+        assert_ne!(first[..8], [0; 8]);
+        assert_ne!(first[56..], [0; 8]);
     }
 }
 

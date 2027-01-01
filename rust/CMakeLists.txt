@@ -2,12 +2,23 @@ enable_testing()
 
 # The C++ node and the Rust node build against the same psitri and the same
 # wasm engine revision (gofractally/psibase#2389).
+#
+# The engine's revision on the C++ side is read from psizam's sources, which
+# only a build of the C++ node fetches (external/psizam-core.cmake). Without
+# PSIBASE_BUILD_CPP_NODE a source tree that never fetched them has nothing to
+# read: the entry then compares psitri, says that the engine was not checked
+# and reads as SKIPPED (exit code 77), never as passed. Where the sources are
+# there they are read, whatever this build builds. (gofractally/psibase#3667.)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(pins_agree_args)
+if(NOT PSIBASE_BUILD_CPP_NODE)
+    list(APPEND pins_agree_args --engine-sources-optional)
+endif()
 add_test(
     NAME pins-agree
-    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/cmake/dependencies/check-pins.py ${CMAKE_SOURCE_DIR}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/cmake/dependencies/check-pins.py ${pins_agree_args} ${CMAKE_SOURCE_DIR}
 )
-set_tests_properties(pins-agree PROPERTIES LABELS rust-node)
+set_tests_properties(pins-agree PROPERTIES LABELS rust-node SKIP_RETURN_CODE 77)
 
 # A collision can silently dispatch another table's state deltas to the
 # wrong validator. Check the two registries before compiling either node.
@@ -115,12 +126,16 @@ set_tests_properties(secret-text-vectors-current wif-vectors-current PROPERTIES 
 
 # The client-state compliance audit (tools/client-state/README.md): every
 # client plugin of the build's packages, held to the checks of the pattern.
-# It reads built artefacts only (the .psi files of the packages directory,
-# and what a package's own chain test wrote under client-state/), so it
-# needs the packages built, as every test of a build does; it builds
-# nothing and takes about a second. A package's site files are
-# brotli-compressed: with no `brotli` program the checks that read a
-# plugin's wasm are shown as not run, never as passed.
+# It reads built artefacts only (the .psi files of the packages directory
+# that this build declares, which the root CMakeLists.txt lists in
+# declared-packages.txt, and what a package's own chain test wrote under
+# client-state/), so it needs the packages built, as every test of a build
+# does; it builds nothing and takes about a second. A .psi of the directory
+# that this build does not declare is not read and fails the entry: the
+# file of a package that left the tree, which cmake/RetiredPackages.cmake
+# removes at a configure once the package is in its list. A package's site
+# files are brotli-compressed: with no `brotli` program the checks that
+# read a plugin's wasm are shown as not run, never as passed.
 # -unit is the tool's own tests, on made-up artefacts: it needs no build.
 find_program(PSIBASE_BROTLI brotli)
 set(CLIENT_STATE_AUDIT_BROTLI)
@@ -129,13 +144,36 @@ if(PSIBASE_BROTLI)
 endif()
 add_test(
     NAME client-state-audit
-    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/client-state-audit ${CMAKE_BINARY_DIR} ${CLIENT_STATE_AUDIT_BROTLI}
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/client-state-audit ${CMAKE_BINARY_DIR} --declared ${CMAKE_BINARY_DIR}/declared-packages.txt ${CLIENT_STATE_AUDIT_BROTLI}
 )
 add_test(
     NAME client-state-audit-unit
     COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/client-state/test/test_audit.py
 )
 set_tests_properties(client-state-audit client-state-audit-unit PROPERTIES TIMEOUT 300)
+
+# The direct-GraphQL check (tools/direct-graphql/README.md): queries go
+# through client plugins, and what the sources still hold of a page that
+# asks `/graphql` itself, of a plugin that sends GraphQL text and of a
+# host's door for a plugin's read is held to the list beside the check: a
+# file has exactly the count its line says, and a file without a line has
+# none. The list's totals are the numbers of CEILING in the check, so no
+# group's total goes up unless the check changes. This entry gives the
+# check no older list: a place out of one file and a new one in another
+# file of the same group passes here, and only --base refuses that (the
+# README's "Only shrink"). It reads source text (in a git checkout, the
+# tracked files), so it needs no build; it does not follow a value or a
+# call, and its README says what that leaves unseen.
+# -unit is the check's own tests, on small source trees it makes.
+add_test(
+    NAME direct-graphql-check
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/check-direct-graphql.py ${CMAKE_SOURCE_DIR}
+)
+add_test(
+    NAME direct-graphql-unit
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/direct-graphql/test_check.py
+)
+set_tests_properties(direct-graphql-check direct-graphql-unit PROPERTIES TIMEOUT 300)
 
 # No PSIBASE_SUBJECTIVE_TX body sends on a socket: a body runs again when
 # its socket changes cannot be applied, and a send is not undone
@@ -167,6 +205,30 @@ add_test(
 # Exit 3 is "not a git checkout": shown as skipped, never as passed.
 set_tests_properties(no-home-paths no-home-paths-unit PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 3)
 
+# No module of the build's packages holds such a path either
+# (gofractally/psibase#3752): a package publishes its modules, and a compiler
+# writes the machine's folders into what it builds unless the build renames
+# them (tools/without-machine-paths.sh). The script says what it looks at
+# and the three paths it lets through. It reads the packages this build
+# declares (declared-packages.txt, as client-state-audit does), so it needs
+# them built; it builds nothing. A packed member is read with the `brotli`
+# program or with Node: with neither the entry fails, and is never skipped.
+# -unit is the rule's own cases, on modules and packages made in memory.
+find_program(PSIBASE_NODE node)
+set(BUILT_MODULE_PATHS_READERS ${CLIENT_STATE_AUDIT_BROTLI})
+if(PSIBASE_NODE)
+    list(APPEND BUILT_MODULE_PATHS_READERS --node ${PSIBASE_NODE})
+endif()
+add_test(
+    NAME built-modules-hold-no-home-path
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/check-built-module-paths.py ${CMAKE_BINARY_DIR}/share/psibase/packages --declared ${CMAKE_BINARY_DIR}/declared-packages.txt ${BUILT_MODULE_PATHS_READERS}
+)
+add_test(
+    NAME built-modules-hold-no-home-path-unit
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/check-built-module-paths.py --self-test
+)
+set_tests_properties(built-modules-hold-no-home-path built-modules-hold-no-home-path-unit PROPERTIES TIMEOUT 300)
+
 # A claim names its code by the whole hash, and no file names code by a
 # shorter name unseen (gofractally/psibase#3275). The script holds the
 # patterns and the list of the files that still hold one, each with its
@@ -184,6 +246,27 @@ add_test(
 )
 # Exit 3 is "not a git checkout": shown as skipped, never as passed.
 set_tests_properties(code-is-named-by-its-hash code-is-named-by-its-hash-unit PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 3)
+
+# The SDK is a part of the library rust/psibase, named by compile switches
+# (the head of rust/psibase/src/lib.rs): `--cfg psibase_sdk` leaves in what
+# a service or a plugin links, and `--cfg psibase_sdk_tester` with it adds
+# the chain a service's tests run on. rust/psibase/sdk/guest.txt is the
+# statement of both, one line a module, and this holds the marks in the two
+# top files to that list: a module joins or leaves only where its line says
+# so, and the switches are named nowhere below those two files. It also
+# prints each part's digest, the name a network that pins this tree can
+# compare in place of the commit. Reads the sources, so it needs no build;
+# the proof by the compiler is the same script with --compile, which is not
+# run from here. -unit is the rules' own cases on trees it makes.
+add_test(
+    NAME guest-sdk-is-as-listed
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/check-guest-sdk.py ${CMAKE_SOURCE_DIR}
+)
+add_test(
+    NAME guest-sdk-is-as-listed-unit
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/check-guest-sdk.py --self-test
+)
+set_tests_properties(guest-sdk-is-as-listed guest-sdk-is-as-listed-unit PROPERTIES TIMEOUT 120)
 
 # No service takes a request's session as it comes: every read of one
 # (RTransact getSession, getUser, lookupSession, getBoundSession) in a
@@ -210,7 +293,9 @@ set_tests_properties(session-readers session-readers-unit PROPERTIES TIMEOUT 120
 # that give or close a database handle, or the library's ways to a bare one,
 # as code or as a link_name: a handle is opened through the library's
 # KvHandle, which closes it when it is dropped (gofractally/psibase#2725;
-# the names and the folders left out are in the script). Reads the tracked
+# the names and the folders left out are in the script). Nor does one name
+# `callFrame` as code: a service asks its library for the frame of a call
+# (psibase_service::call_frame), not `transact` itself. Reads the tracked
 # sources, so it needs no build. -unit is the reader's own cases.
 add_test(
     NAME service-handles-close
@@ -566,15 +651,18 @@ set(rs_tests_softhsm)
 if(LIBSOFTHSM2 AND SOFTHSM2_UTIL)
     set(rs_tests_softhsm PSIBASE_TEST_SOFTHSM2=${LIBSOFTHSM2} PSIBASE_TEST_SOFTHSM2_UTIL=${SOFTHSM2_UTIL})
 endif()
+# `burst-transfer` is named here because nothing else compiles it: the
+# build names its programs one by one and this is none of them, and its
+# test stopped compiling unseen when the checker id became 32 bytes.
 add_test(
     NAME rs-tests
-    COMMAND env PSIBASE_DATADIR=${CMAKE_BINARY_DIR}/share/psibase ${rs_tests_softhsm} cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} -p psibase -p psibase_checker_list -p psibase-cli -p cargo-psibase -p psibase-macros-lib -p psibase-macros-derive -p psibase_plugin
+    COMMAND env PSIBASE_DATADIR=${CMAKE_BINARY_DIR}/share/psibase ${rs_tests_softhsm} cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} -p psibase -p psibase_checker_list -p psibase-cli -p cargo-psibase -p psibase-macros-lib -p psibase-macros-derive -p psibase_plugin -p burst-transfer
 )
 
 # The terminal's own tests (psicl: its driver, vault process, hand-over, views' host) and the crates the keys
 # and names come from: the vault module, the app keys, the account names, the reserved names, the load tool.
 # NONE of these had an entry: `rs-tests` names six crates and not these, so the gate knew the terminal and the
-# key code by the drivers (psicl-drivers) and the walks alone. In the same target folder as `rs-tests`.
+# key code by the drivers (tools/landing/psicl-drivers.sh) and the walks alone. In the same target folder as `rs-tests`.
 # psicl's tests/vault_peer.rs runs the real vault process and needs the vault module the tree builds (the
 # `rust` step of the top CMakeLists.txt).
 add_test(
@@ -643,6 +731,14 @@ add_test(
     COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/plugin-tests -p auth-multi --lib --test logic
 )
 
+# What auth-sig's plugin says for one of its own actions where a person approves it (packages/system/AuthSig/
+# plugin/src/headline.rs), run natively: a method is told by its number, so its sentence is the same whether
+# its name comes in the service's spelling or as the number spells it.
+add_test(
+    NAME plugin-auth-sig-tests
+    COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/plugin-tests -p auth-sig --test headline
+)
+
 # auth-delg's client plugin with a played host (packages/system/AuthDelegate/client-plugin): the one action
 # `new_account` sends and for whom, who may ask for it, and the facts of a name's rule against its check.
 add_test(
@@ -675,7 +771,10 @@ add_test(
 # tokens' client plugin with a played host (packages/user/Tokens/client-plugin: its tables kept current by
 # the service's events, the wallet's words and forms, what it packs and sends, who may call each method, and
 # accounts whose names are hashed: tests/long_names.rs) and its terminal view with a played plugin
-# (packages/user/Tokens/cli-view).
+# (packages/user/Tokens/cli-view). The plugin's crate also holds what needs no host, with its tests: the
+# queries' text, the reading of their answers and the fold of events (src/logic.rs, src/logic/tests.rs),
+# the rules of a standing permission (src/standing.rs) and the replay of a recording (tests/replay.rs).
+# These were the older plugin's crate's (tokens-plugin) and ran as OlderPlugins-host-tests.
 add_test(
     NAME Tokens-client-tests
     COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/auth-delg-client-tests -p tokens-client-plugin -p tokens-client-api -p tokens-cli-view
@@ -746,31 +845,31 @@ set_tests_properties(Home-ui-tests PROPERTIES TIMEOUT 600)
 set(PAGE_UNIT_TESTS_PACKAGES ${CMAKE_CURRENT_SOURCE_DIR}/../packages)
 include(${CMAKE_CURRENT_SOURCE_DIR}/page-unit-tests.cmake)
 
-# A page's live query through the `supervisor.wasm` this build ships and a real client plugin of contract 2
+# A page's live query through the `supervisor.wasm` this build ships and a real client plugin of contract 6
 # (packages/user/Supervisor/ui/src/host/live-wasm.test.ts). That test skips itself where its modules are not
 # built, and no build of the tree makes its plugin (rust/psibase_broker/tests/live-plugin, a workspace of its
-# own): the two set-up entries build it, with and without a contract, and the test is given the three files
+# own): the two set-up entries build it, with streams and without, and the test is given the three files
 # by name, so that here it runs or fails and is never skipped.
 set(LIVE_PLUGIN_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/psibase_broker/tests/live-plugin)
 set(LIVE_PLUGIN_TARGET ${CMAKE_CURRENT_BINARY_DIR}/live-plugin)
 add_test(
     NAME Supervisor-live-wasm-build-plugin
-    COMMAND cargo build -r --locked --manifest-path ${LIVE_PLUGIN_SOURCE}/Cargo.toml --target wasm32-unknown-unknown --target-dir ${LIVE_PLUGIN_TARGET}/contract-2
+    COMMAND cargo build -r --locked --manifest-path ${LIVE_PLUGIN_SOURCE}/Cargo.toml --target wasm32-unknown-unknown --target-dir ${LIVE_PLUGIN_TARGET}/streams
 )
 add_test(
-    NAME Supervisor-live-wasm-build-plugin-contract-1
-    COMMAND cargo build -r --locked --manifest-path ${LIVE_PLUGIN_SOURCE}/Cargo.toml --target wasm32-unknown-unknown --target-dir ${LIVE_PLUGIN_TARGET}/contract-1 --features contract-1
+    NAME Supervisor-live-wasm-build-plugin-no-streams
+    COMMAND cargo build -r --locked --manifest-path ${LIVE_PLUGIN_SOURCE}/Cargo.toml --target wasm32-unknown-unknown --target-dir ${LIVE_PLUGIN_TARGET}/no-streams --features no-streams
 )
 add_test(
     NAME Supervisor-live-wasm-test
     COMMAND ${CMAKE_COMMAND} -E env YARN_ENABLE_NETWORK=0
             LIVE_WASM_SUPERVISOR=${CMAKE_BINARY_DIR}/components/supervisor.wasm
-            LIVE_WASM_PLUGIN=${LIVE_PLUGIN_TARGET}/contract-2/wasm32-unknown-unknown/release/live_plugin.wasm
-            LIVE_WASM_PLUGIN_OF_CONTRACT_1=${LIVE_PLUGIN_TARGET}/contract-1/wasm32-unknown-unknown/release/live_plugin.wasm
+            LIVE_WASM_PLUGIN=${LIVE_PLUGIN_TARGET}/streams/wasm32-unknown-unknown/release/live_plugin.wasm
+            LIVE_WASM_PLUGIN_NO_STREAMS=${LIVE_PLUGIN_TARGET}/no-streams/wasm32-unknown-unknown/release/live_plugin.wasm
             yarn vitest run src/host/live-wasm.test.ts
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Supervisor/ui
 )
-set_tests_properties(Supervisor-live-wasm-build-plugin Supervisor-live-wasm-build-plugin-contract-1 PROPERTIES
+set_tests_properties(Supervisor-live-wasm-build-plugin Supervisor-live-wasm-build-plugin-no-streams PROPERTIES
     FIXTURES_SETUP live-wasm-plugin TIMEOUT 1200)
 set_tests_properties(Supervisor-live-wasm-test PROPERTIES FIXTURES_REQUIRED live-wasm-plugin TIMEOUT 600)
 
@@ -779,6 +878,25 @@ set_tests_properties(Supervisor-live-wasm-test PROPERTIES FIXTURES_REQUIRED live
 execute_process(COMMAND rustc -vV OUTPUT_VARIABLE RUSTC_VERSION_VERBOSE ERROR_QUIET)
 string(REGEX MATCH "host: ([^\n]+)" _rust_host "${RUSTC_VERSION_VERBOSE}")
 set(RUST_HOST_TRIPLE "${CMAKE_MATCH_1}")
+
+# The maker of transactions the browser's supervisor loads (packages/user/Supervisor/transaction-maker).
+# Natively: against the library's vectors and the library called directly. Then the supervisor's own tests of
+# it and of the transaction it makes with it, given the module this build ships by name, so that here they run
+# or fail and are never skipped.
+if(RUST_HOST_TRIPLE)
+    add_test(
+        NAME transaction-maker-tests
+        COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/auth-delg-client-tests --target ${RUST_HOST_TRIPLE} -p transaction-maker
+    )
+endif()
+add_test(
+    NAME Supervisor-transaction-maker-test
+    COMMAND ${CMAKE_COMMAND} -E env YARN_ENABLE_NETWORK=0
+            TRANSACTION_MAKER_WASM=${CMAKE_BINARY_DIR}/components/transaction-maker.wasm
+            yarn vitest run src/host/maker.test.ts src/host-submit-made.test.ts src/host/how-signed.test.ts src/host/sequence-kept.test.ts
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Supervisor/ui
+)
+set_tests_properties(Supervisor-transaction-maker-test PROPERTIES TIMEOUT 600)
 
 # The file store's tests that need no chain, run natively: its format
 # against the IPFS tools' vectors (ipfs-core), its client plugin with a
@@ -817,9 +935,7 @@ endif()
 # plugin's, terminal view's or pure crate's own, and a change that broke one was seen only by a hand run.
 #   add_user_workspace_tests(<test name> <crate>...)  crates of the workspace packages/user, in one invocation
 #   add_client_plugin_tests(<Name> <crate>...)        the same, named <Name>-client-tests
-#   add_own_workspace_client_plugin_tests(<Name> <folder under packages/>)
-#                                                     <Name>-client-tests, a crate that is its own workspace
-# The first two build into the cargo target folder the entries above already use for this workspace
+# Both build into the cargo target folder the entries above already use for this workspace
 # (auth-delg-client-tests) and hold its lock, so the workspace's dependencies are built ONCE for all of them
 # and ctest never runs two cargo processes in that folder. A run after the build is seconds; the build is the cost.
 # (--no-fail-fast: one crate's red test does not keep the crates after it from running.)
@@ -840,16 +956,6 @@ endfunction()
 function(add_client_plugin_tests name)
     add_user_workspace_tests(${name}-client-tests ${ARGN})
 endfunction()
-function(add_own_workspace_client_plugin_tests name folder)
-    add_test(
-        NAME ${name}-client-tests
-        COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/${folder}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/client-plugin-tests-${name} --target ${RUST_HOST_TRIPLE}
-    )
-    set_tests_properties(${name}-client-tests PROPERTIES TIMEOUT 1800)
-    if(NPROC)
-        set_tests_properties(${name}-client-tests PROPERTIES PROCESSORS ${NPROC})
-    endif()
-endfunction()
 
 # The client plugins' own tests, each with a played host.
 add_client_plugin_tests(KeyRoots key-roots-client-plugin)
@@ -860,41 +966,32 @@ add_client_plugin_tests(AppStore appstore-client-plugin)
 # both of auth-sig's plugins link, held to packages/system/AuthSig/test/vectors/record-pql.json.)
 add_client_plugin_tests(AuthSig auth-sig-client-plugin auth-sig-record)
 add_client_plugin_tests(Bridge bridge-client-plugin)
+add_client_plugin_tests(Explorer explorer-client-plugin)
 add_client_plugin_tests(Hosts hosts-client-plugin)
 add_client_plugin_tests(Home home-client-plugin)
 add_client_plugin_tests(Nft nft-client-plugin)
 add_client_plugin_tests(Relay relay-client-plugin)
 if(RUST_HOST_TRIPLE)
-    add_own_workspace_client_plugin_tests(VirtualServer system/VirtualServer/client-plugin)
-    # Two more crates that are their own workspace: VirtualServer's terminal view (in its client plugin's
-    # folder, one at a time there) and the x-admin page's wasm crate.
-    add_test(
-        NAME VirtualServer-cli-view-tests
-        COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/system/VirtualServer/cli-view/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/client-plugin-tests-VirtualServer --target ${RUST_HOST_TRIPLE}
-    )
-    set_tests_properties(VirtualServer-client-tests VirtualServer-cli-view-tests PROPERTIES RESOURCE_LOCK client-plugin-tests-VirtualServer-target)
+    # A crate that is its own workspace: the x-admin page's wasm crate.
     add_test(
         NAME XAdmin-wasm-tests
         COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/local/XAdmin/ui/wasm/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/xadmin-wasm-tests --target ${RUST_HOST_TRIPLE}
     )
-    set_tests_properties(VirtualServer-cli-view-tests XAdmin-wasm-tests PROPERTIES TIMEOUT 1800)
+    set_tests_properties(XAdmin-wasm-tests PROPERTIES TIMEOUT 1800)
 endif()
 
 # The terminal views' own tests (each view with a played client and plugin), in one invocation.
-# NOT bridge-cli-view: one red test, gofractally/psibase#2733 (tests/screen.rs:757, the address of the bridge's page).
 add_user_workspace_tests(TerminalViews-tests
-    auth-multi-cli-view auth-sig-cli-view hosts-cli-view)
+    auth-multi-cli-view auth-sig-cli-view bridge-cli-view hosts-cli-view)
 # The crates that hold an app's rules apart from its service and its plugin, and the wire formats.
 add_user_workspace_tests(UserCores-tests
     bridge-core event-wire merkle-core
     relay-core tokens-core tokens-terms xfiles-client xfiles-wire xnotify-wire)
 # The query services' tests that need no chain (their chain tests are the service's rs-test-<Package>).
-add_user_workspace_tests(QueryServices-host-tests r-appstore r-nft r-tokens)
+add_user_workspace_tests(QueryServices-host-tests r-appstore r-bridge r-nft r-tokens)
 # x-files and the node's file store, against stand-ins for the node's calls that can refuse (its chain tests are
 # rs-test-XFiles; a chain test cannot make a node's file store refuse).
 add_user_workspace_tests(XFiles-host-tests x-files)
-# The plugins of the older kind and the miner: their tests that need no host.
-add_user_workspace_tests(OlderPlugins-host-tests tokens-plugin)
 
 # The same for the workspace packages/system (in the target folder of rs-test-p384-signer-vectors): the
 # shared account's rules and the two verify services' published vectors.
@@ -920,8 +1017,7 @@ endif()
 
 # The plugins built as components (workspace packages), their own tests linked for the host, in the target
 # folder of plugin-web-crypto-tests. `aes` is named with the workspace's version: `-p aes` alone is ambiguous
-# there (a crate of the registry has the name). `setcode`: who its `authorized.graphql` answers (the tests in
-# its src/lib.rs, with a played host); no entry ran them before.
+# there (a crate of the registry has the name).
 # NOT permissions: it does not build for the host, gofractally/psibase#2733.
 file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/../packages/Cargo.toml packages_workspace_version REGEX "^version *= *\"[^\"]+\"" LIMIT_COUNT 1)
 string(REGEX REPLACE "^version *= *\"([^\"]+)\".*" "\\1" packages_workspace_version "${packages_workspace_version}")
@@ -930,7 +1026,7 @@ if(NOT packages_workspace_version)
 endif()
 add_test(
     NAME plugin-components-tests
-    COMMAND cargo test -r --no-fail-fast --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/plugin-tests -p aes@${packages_workspace_version} -p auth-sig -p host-db -p host-http -p host-prompt -p setcode -p transact -p transact-admin
+    COMMAND cargo test -r --no-fail-fast --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/plugin-tests -p aes@${packages_workspace_version} -p auth-sig -p host-db -p host-http -p host-prompt -p transact -p transact-admin
 )
 set_tests_properties(plugin-components-tests PROPERTIES TIMEOUT 1800)
 
@@ -1042,9 +1138,9 @@ endif()
 
 # ---- fixtures: the tools --------------------------------------------------
 
-# psinode-rs, psinode-rs-load-snapshot, psinode-rs-create-snapshot,
-# psinode-rs-truncate-block-log, psinode-rs-verify-store, psinode-replay and
-# psitest-rs. The command is the one the target psibase-tester runs when
+# psinoder, psinoder-load-snapshot, psinoder-create-snapshot,
+# psinoder-truncate-block-log, psinoder-verify-store, psinode-replay and
+# psitestr. The command is the one the target psibase-tester runs when
 # PSIBASE_TESTER is rust (the top CMakeLists.txt): `ninja` has then built
 # these already, and this entry finds nothing to do.
 add_test(
@@ -1057,7 +1153,7 @@ add_test(
     NAME rust-node-build-difftest-tools
     COMMAND cargo build -r --locked --manifest-path ${rust_node_manifest} --target-dir ${rust_node_target} -p psinode-difftest --bins
 )
-# The C++ psitest, which the snapshot tests run from PSINODE_CPP_BUILD (the
+# The C++ psitestc, which the snapshot tests run from PSINODE_CPP_BUILD (the
 # captures run the build's tester, whichever it is: rust_node_ci_inputs).
 # With PSIBASE_TESTER=rust it is not part of `all`
 # (programs/psitest/CMakeLists.txt), so a build directory can hold one that is
@@ -1093,13 +1189,13 @@ set_tests_properties(rust-node-build-state-dump PROPERTIES
 
 # ---- fixtures: what nodes of this build did --------------------------------
 #
-# The captures are of the Rust node (--psinode-rs): the C++ psinode is no
+# The captures are of the Rust node (--psinoder): the C++ psinodec is no
 # test node (it does not know --insecure-test-mode, which every node of the
 # tests is started with), so a capture from it cannot start. What the crate
 # tests then hold is that a replay, a second node and the tools agree with
 # what a running Rust node did and wrote; the comparison with the C++ node
 # comes back with a C++ node that can be a test node.
-set(rust_node_capture_node --psinode-rs ${rust_node_tools}/psinode-rs)
+set(rust_node_capture_node --psinoder ${rust_node_tools}/psinoder)
 
 # The two scenarios of capture_chain.py in full (PSINODE_DIFFTEST_CORPUS):
 # about 12 minutes, about 750 MB.
@@ -1288,7 +1384,7 @@ set_tests_properties(rust-node-consensus-sim PROPERTIES
 # for a claim, and a K1 check on it answers: the ignored test
 # the_verify_k1_that_is_named_is_admitted_and_answers of
 # psinode-native/tests/claim_gas_checkers.rs, with the module named. It is
-# admitted (a module that holds a float is refused in the rule's words), an
+# admitted, an
 # accepted check answers the byte 01, and every refusal is the one the
 # stored Rust build gives. No figure is pinned for it. THE ENTRY FAILS WHERE
 # THE FILE IS NOT THERE: the test reads it and says so. The default build
@@ -1310,6 +1406,36 @@ set_tests_properties(rust-node-cpp-verify-k1 PROPERTIES
 )
 if(NOT PSIBASE_FORM_VerifyK1 STREQUAL "cpp" AND NOT PSIBASE_BUILD_CPP_NODE)
     set_property(TEST rust-node-cpp-verify-k1 PROPERTY FIXTURES_REQUIRED wasm-tests)
+endif()
+
+# The query service of accounts is written in C++ and has no Rust form
+# (RAccounts.wasm, of this build's wasm project), and it reads the rows
+# that the Rust form of accounts writes: the ignored test
+# the_cpp_query_service_names_a_sub_account_by_its_primarys_row of
+# psinode-native/tests/system_services.rs, with the build directory named.
+# It runs the stored module of the Rust form of accounts with the built
+# RAccounts.wasm and Db.wasm on the Rust node, and holds every answer that
+# names a sub-account to the primary's name, from the primary's row, and
+# the sub-account's number (gofractally/psibase#3612). THE ENTRY FAILS
+# WHERE ONE OF THE TWO FILES IS NOT THERE: the test reads both.
+# RAccounts.wasm is of the default build. So is Db.wasm where the build
+# packs the C++ form of db (the default, cmake/ServiceForms.cmake); where
+# it packs the Rust form (-DPSIBASE_FORM_Db=rust) the target wasm-tests
+# makes that module, and the entry requires that fixture.
+add_test(
+    NAME rust-node-cpp-raccounts
+    COMMAND ${CMAKE_COMMAND} -E env ${rust_node_env} PSIBASE_ACCOUNT_WASM=${CMAKE_BINARY_DIR}
+            cargo test -r --locked --manifest-path ${rust_node_manifest} --target-dir ${rust_node_target}
+            -p psinode-native --test system_services
+            -- --ignored --exact the_cpp_query_service_names_a_sub_account_by_its_primarys_row --nocapture
+)
+set_tests_properties(rust-node-cpp-raccounts PROPERTIES
+    RESOURCE_LOCK rust-node-target
+    LABELS rust-node
+    TIMEOUT 3600
+)
+if(NOT PSIBASE_FORM_Db STREQUAL "cpp")
+    set_property(TEST rust-node-cpp-raccounts PROPERTY FIXTURES_REQUIRED wasm-tests)
 endif()
 
 # The three entries below compare the Rust side with a program written in
@@ -1350,13 +1476,13 @@ if(PSIBASE_BUILD_CPP_NODE)
         TIMEOUT 7200
     )
 
-    # psitest-rs against the C++ psitest: every *-test.wasm of the build under
+    # psitestr against the C++ psitestc: every *-test.wasm of the build under
     # both, case by case (rust/node/psitest/NOTES.md). The reports stay in
     # ${CMAKE_BINARY_DIR}/rust-node-psitest-compare.
     add_test(
         NAME rust-node-psitest-compare
         COMMAND ${Python_EXECUTABLE} ${rust_node_dir}/psitest/compare.py --build ${CMAKE_BINARY_DIR}
-                --rs ${rust_node_tools}/psitest-rs --out ${CMAKE_BINARY_DIR}/rust-node-psitest-compare --time-limit 1200
+                --rs ${rust_node_tools}/psitestr --out ${CMAKE_BINARY_DIR}/rust-node-psitest-compare --time-limit 1200
     )
     set_tests_properties(rust-node-psitest-compare PROPERTIES
         FIXTURES_REQUIRED "rust-node-tools;wasm-tests"
@@ -1392,7 +1518,7 @@ set_tests_properties(rust-node-psitest-compare-selftest PROPERTIES
 add_test(
     NAME rust-node-service-count
     COMMAND ${Python_EXECUTABLE} ${rust_node_dir}/psitest/run_module.py --build ${CMAKE_BINARY_DIR}
-            --rs ${rust_node_tools}/psitest-rs --out ${CMAKE_BINARY_DIR}/rust-node-service-count
+            --rs ${rust_node_tools}/psitestr --out ${CMAKE_BINARY_DIR}/rust-node-service-count
             psibase-tests.wasm "[service-count]"
 )
 set_tests_properties(rust-node-service-count PROPERTIES
@@ -1408,7 +1534,7 @@ set_tests_properties(rust-node-service-count PROPERTIES
 add_test(
     NAME rust-node-handle-mode
     COMMAND ${Python_EXECUTABLE} ${rust_node_dir}/psitest/run_module.py --build ${CMAKE_BINARY_DIR}
-            --rs ${rust_node_tools}/psitest-rs --out ${CMAKE_BINARY_DIR}/rust-node-handle-mode
+            --rs ${rust_node_tools}/psitestr --out ${CMAKE_BINARY_DIR}/rust-node-handle-mode
             psibase-tests.wasm "[handle-mode]"
 )
 set_tests_properties(rust-node-handle-mode PROPERTIES
@@ -1417,7 +1543,7 @@ set_tests_properties(rust-node-handle-mode PROPERTIES
     PASS_REGULAR_EXPRESSION "All tests passed"
 )
 
-# psinode-rs against live C++ nodes of this build: one phase of
+# psinoder against live C++ nodes of this build: one phase of
 # psinode/live/sync_live.py each. The node databases are in a scratch
 # directory in <build>/rust-node-work that is removed when the phase ends. The reports and logs
 # of a phase are in ${CMAKE_BINARY_DIR}/rust-node-live/<phase>: removed when
@@ -1431,7 +1557,7 @@ if(PSIBASE_BUILD_CPP_NODE)
     foreach(phase single produce produce-cft produce-bft snapshot run-pool call-limits service-count ui-events snapshot-make storage-full)
         add_test(
             NAME rust-node-live-${phase}
-            COMMAND ${rust_node_ci} live ${rust_node_ci_inputs} --psinode-rs ${rust_node_tools}/psinode-rs
+            COMMAND ${rust_node_ci} live ${rust_node_ci_inputs} --psinoder ${rust_node_tools}/psinoder
                     --phase ${phase} --out ${CMAKE_BINARY_DIR}/rust-node-live/${phase} --time-limit 1450
         )
         set_tests_properties(rust-node-live-${phase} PROPERTIES
@@ -1450,13 +1576,13 @@ if(PSIBASE_BUILD_CPP_NODE)
 endif()
 
 # The C++ node's Python tests of UI events (programs/psinode/tests/
-# test_ui_events.py) with psinode-rs as the node: the cases it passes, and
+# test_ui_events.py) with psinoder as the node: the cases it passes, and
 # test_block_without_room, the producer's deferral of a transaction the
 # block has no room for the events of (gofractally/psibase#2423). The
 # interpreter is the one of every Python entry here: it needs the modules of
 # programs/psinode/tests/requirements.txt (cryptography, websockets).
 set(rust_node_python_test ${rust_node_ci} node-test --build ${CMAKE_BINARY_DIR} --fixtures ${rust_node_fixtures}
-    --psinode-rs ${rust_node_tools}/psinode-rs --pythonpath ${PSIBASE_PSIO_SOURCE_DIR}/python/src)
+    --psinoder ${rust_node_tools}/psinoder --pythonpath ${PSIBASE_PSIO_SOURCE_DIR}/python/src)
 add_test(
     NAME rust-node-ui-events
     COMMAND ${rust_node_python_test} --test test_ui_events --time-limit 1700
@@ -1577,7 +1703,7 @@ set_tests_properties(rust-node-ui-events-test_slowest_is_shed
 
 # The sign-up service's roads that act for a guest, against a page of
 # another host (gofractally/psibase#3386; programs/psinode/tests/
-# test_signup.py, the C++ node's test too), with psinode-rs as the node: no
+# test_signup.py, the C++ node's test too), with psinoder as the node: no
 # road takes a body a page can send without asking; a guest's cookie on a
 # request that names another origin, or that a browser labels as another
 # host's page's and that names none, is no guest; and the arrival road
@@ -1601,7 +1727,7 @@ set_tests_properties(rust-node-signup-guest-roads PROPERTIES
 
 # The last step of a sign-in with `ifNoVisitor=1` in its form
 # (gofractally/psibase#3532; programs/psinode/tests/test_sites.py, the C++
-# node's test too), with psinode-rs as the node: the visitor's cookie is set
+# node's test too), with psinoder as the node: the visitor's cookie is set
 # only where the browser has none that stands, and a 200 means that one
 # stands once the answer is taken. One case of that file, and the only entry
 # that runs it where the C++ node is not built. No other case of the file is
@@ -1694,7 +1820,7 @@ set_tests_properties(rust-node-clean-stop PROPERTIES
     TIMEOUT 700
 )
 
-# A request psinode-rs holds when it is told to stop is answered 503
+# A request psinoder holds when it is told to stop is answered 503
 # {"outcome":"wait_ended"} (programs/psinode/tests/test_wait_ended.py;
 # packages/system/Transact/PUSH-LEVELS.md).
 add_test(
@@ -1709,7 +1835,7 @@ set_tests_properties(rust-node-wait-ended PROPERTIES
 )
 
 # A query sent on receipt of the reply that says a transaction is in a
-# block reads that block: psinode-rs holds what onBlock answers until the
+# block reads that block: psinoder holds what onBlock answers until the
 # block is its head, on the producer and on a node that is sent the block
 # (programs/psinode/tests/test_block_reply.py;
 # packages/system/Transact/PUSH-LEVELS.md, N1). The other outcome of the
@@ -1746,7 +1872,7 @@ set_tests_properties(rust-node-file-store PROPERTIES
 # The node's vault (node/psinode/VAULT.md): the block-signing key is the
 # vault's; the node holds its claim and produces while the vault is
 # unlocked, holds none and produces nothing when started locked, and is
-# stopped by a secret that does not unlock it. psinode-rs only: the C++
+# stopped by a secret that does not unlock it. psinoder only: the C++
 # node has no vault yet (programs/psinode/tests/test_vault.py).
 add_test(
     NAME rust-node-vault
@@ -1789,7 +1915,7 @@ set_tests_properties(rust-node-send-files PROPERTIES
 )
 
 # A P-384 key made by the command line signs a transaction that the
-# verify-384 service accepts, on psinode-rs, on a chain that names VerifyP384;
+# verify-384 service accepts, on psinoder, on a chain that names VerifyP384;
 # and a chain of the Minimal set has no verify-384 and refuses such a key as
 # an account's (gofractally/psibase#2554;
 # programs/psinode/tests/test_psibase.py). About 90 s.
@@ -1821,14 +1947,14 @@ set_tests_properties(rust-node-psibase-upgrade PROPERTIES
     TIMEOUT 400
 )
 
-# psinode-rs with file loggers: made to log, its files rotated by size, by
+# psinoder with file loggers: made to log, its files rotated by size, by
 # time and at its end (psinode/live/logging_live.py; psinode/LOGGING.md).
 # The node's files are kept in ${CMAKE_BINARY_DIR}/rust-node-live/logging
 # when it fails.
 add_test(
     NAME rust-node-live-logging
     COMMAND ${rust_node_ci} logging --build ${CMAKE_BINARY_DIR} --fixtures ${rust_node_fixtures}
-            --psinode-rs ${rust_node_tools}/psinode-rs --out ${CMAKE_BINARY_DIR}/rust-node-live/logging --time-limit 300
+            --psinoder ${rust_node_tools}/psinoder --out ${CMAKE_BINARY_DIR}/rust-node-live/logging --time-limit 300
 )
 set_tests_properties(rust-node-live-logging PROPERTIES
     FIXTURES_REQUIRED "rust-node-tools"
@@ -1837,7 +1963,7 @@ set_tests_properties(rust-node-live-logging PROPERTIES
     TIMEOUT 1800
 )
 
-# Mounts and readFile (rust/node/psinode/MOUNTS.md): psinode-rs with the
+# Mounts and readFile (rust/node/psinode/MOUNTS.md): psinoder with the
 # harness's default config and with mounts of the script's own, files read
 # through x-admin over HTTP and refused outside the mounts.
 # psinode/live/mounts_live.py; its scratch directory is in
@@ -1845,7 +1971,7 @@ set_tests_properties(rust-node-live-logging PROPERTIES
 add_test(
     NAME rust-node-live-mounts
     COMMAND ${rust_node_ci} mounts --build ${CMAKE_BINARY_DIR} --fixtures ${rust_node_fixtures}
-            --psinode-rs ${rust_node_tools}/psinode-rs --out ${CMAKE_BINARY_DIR}/rust-node-live/mounts --time-limit 1400
+            --psinoder ${rust_node_tools}/psinoder --out ${CMAKE_BINARY_DIR}/rust-node-live/mounts --time-limit 1400
 )
 set_tests_properties(rust-node-live-mounts PROPERTIES
     FIXTURES_REQUIRED "rust-node-tools"
@@ -1855,7 +1981,7 @@ set_tests_properties(rust-node-live-mounts PROPERTIES
 )
 
 # A node that joins by state deltas itself (doc/consensus/state-deltas.md,
-# section 12, "In the node"): psinode-rs nodes only, each reached through
+# section 12, "In the node"): psinoder nodes only, each reached through
 # the unix socket in its directory, nothing on TCP.
 # psinode/live/delta_join_live.py: one producer and joiners (killed part
 # way, far behind, a wrong trusted block, a changed byte), a producer that
@@ -1867,7 +1993,7 @@ set_tests_properties(rust-node-live-mounts PROPERTIES
 add_test(
     NAME rust-node-live-delta-join
     COMMAND ${rust_node_ci} delta-join --build ${CMAKE_BINARY_DIR} --fixtures ${rust_node_fixtures}
-            --psinode-rs ${rust_node_tools}/psinode-rs --pythonpath ${PSIBASE_PSIO_SOURCE_DIR}/python/src
+            --psinoder ${rust_node_tools}/psinoder --pythonpath ${PSIBASE_PSIO_SOURCE_DIR}/python/src
             --out ${CMAKE_BINARY_DIR}/rust-node-live/delta-join --time-limit 3000
 )
 set_tests_properties(rust-node-live-delta-join PROPERTIES
@@ -1879,9 +2005,9 @@ set_tests_properties(rust-node-live-delta-join PROPERTIES
 
 # A chain started from a snapshot file serves the pages the chain it was
 # cut from served (gofractally/psibase#3522): psinode/live/image_pages_live.py.
-# One psinode-rs produces a chain booted with Minimal and is asked four
-# addresses; psinode-rs-create-snapshot makes a file of its directory,
-# psinode-rs-load-snapshot loads it into a new one, and a psinode-rs started
+# One psinoder produces a chain booted with Minimal and is asked four
+# addresses; psinoder-create-snapshot makes a file of its directory,
+# psinoder-load-snapshot loads it into a new one, and a psinoder started
 # there must answer the same four with the same bytes, at once and after a
 # block of its own; a file made of ITS directory is loaded into a third, which
 # must answer the first of them. Nothing on TCP. Its
@@ -1891,7 +2017,7 @@ set_tests_properties(rust-node-live-delta-join PROPERTIES
 add_test(
     NAME rust-node-live-image-pages
     COMMAND ${rust_node_ci} image-pages --build ${CMAKE_BINARY_DIR} --fixtures ${rust_node_fixtures}
-            --psinode-rs ${rust_node_tools}/psinode-rs
+            --psinoder ${rust_node_tools}/psinoder
             --out ${CMAKE_BINARY_DIR}/rust-node-live/image-pages --time-limit 600
 )
 set_tests_properties(rust-node-live-image-pages PROPERTIES
@@ -1902,7 +2028,7 @@ set_tests_properties(rust-node-live-image-pages PROPERTIES
 )
 
 # Attesting delta sets (doc/consensus/delta-set-attestation.md, section 9):
-# psinode/live/delta_attest_live.py, psinode-rs nodes only, nothing on TCP.
+# psinode/live/delta_attest_live.py, psinoder nodes only, nothing on TCP.
 # One producer and a follower, then three and seven BFT producers under
 # transfers: every checkpoint is attested on every node with the id of the
 # node's own set; six of seven still attest. With the attested join: an
@@ -1919,7 +2045,7 @@ set_tests_properties(rust-node-live-image-pages PROPERTIES
 add_test(
     NAME rust-node-live-delta-attest
     COMMAND ${rust_node_ci} delta-attest --build ${CMAKE_BINARY_DIR} --fixtures ${rust_node_fixtures}
-            --psinode-rs ${rust_node_tools}/psinode-rs --pythonpath ${PSIBASE_PSIO_SOURCE_DIR}/python/src
+            --psinoder ${rust_node_tools}/psinoder --pythonpath ${PSIBASE_PSIO_SOURCE_DIR}/python/src
             --out ${CMAKE_BINARY_DIR}/rust-node-live/delta-attest --time-limit 3000
 )
 set_tests_properties(rust-node-live-delta-attest PROPERTIES
@@ -1932,10 +2058,10 @@ set_tests_properties(rust-node-live-delta-attest PROPERTIES
 # Configuration changes, restart and shutdown through x-admin
 # (gofractally/psibase#2389; rust/node/psinode/ADMIN-CONFIG.md): one Rust
 # node, no C++ node, psinode/live/admin_config_live.py. It needs the
-# node-local services of this build and psinode-rs, nothing else.
+# node-local services of this build and psinoder, nothing else.
 add_test(
     NAME rust-node-live-admin-config
-    COMMAND ${rust_node_ci} live ${rust_node_ci_inputs} --psinode-rs ${rust_node_tools}/psinode-rs
+    COMMAND ${rust_node_ci} live ${rust_node_ci_inputs} --psinoder ${rust_node_tools}/psinoder
             --phase admin-config --out ${CMAKE_BINARY_DIR}/rust-node-live/admin-config --time-limit 600
 )
 # (77: this machine has no development certificate; the phase says so)
@@ -1946,27 +2072,13 @@ set_tests_properties(rust-node-live-admin-config PROPERTIES
     SKIP_RETURN_CODE 77
 )
 
-# The terminal client's live drivers, whole (tools/landing/psicl-drivers.sh:
-# wallet_test.py, pty_test.py, landing_many_apps.py), each on
-# a chain it boots from this build with psinode-rs, over https and a unix
-# socket, with homes of its own under a new directory the script makes in
-# TMPDIR (/tmp if that is not set) and the run leaves (logs, chains, homes:
-# nothing is removed). With no PSIBASE_CA it makes a certificate authority of
-# its own for the run there. It builds psicl and the modules with cargo in
-# <build>/psicl-drivers-target. About an hour, so it is under the label `live`
-# and in no pattern a default run uses:
-#   ctest -L live          (PSIBASE_HOST and PSIBASE_CA as boot-chain.sh takes them, or neither)
-add_test(
-    NAME psicl-drivers
-    COMMAND ${CMAKE_COMMAND} -E env PSINODE_BIN=${rust_node_tools}/psinode-rs PSICL_TARGET=${CMAKE_BINARY_DIR}/psicl-drivers-target
-            bash ${CMAKE_SOURCE_DIR}/tools/landing/psicl-drivers.sh ${CMAKE_BINARY_DIR}
-)
-set_tests_properties(psicl-drivers PROPERTIES
-    FIXTURES_REQUIRED "rust-node-tools"
-    RUN_SERIAL TRUE
-    LABELS live
-    TIMEOUT 3600
-)
+# The terminal client's live drivers (tools/landing/psicl-drivers.sh:
+# wallet_test.py, pty_test.py, landing_many_apps.py) have NO entry here.
+# The script starts and builds; two of its three drivers (wallet_test.py,
+# pty_test.py) then end with "missing: ..." for want of the two modules
+# of the app `www`, and this tree has no www crates (rust/psicl/dev-build.sh
+# says the same), so an entry could only fail. The script stays for a
+# tree that builds them; an entry returns with it, under the label `live`.
 
 # The ignored tests of psinode-net/tests/live.rs, run by
 # psinode-net/live/p2p_live.py against a node it boots (the Rust node: see

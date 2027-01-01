@@ -11,8 +11,14 @@
 //! standard library (where a panic's message goes, the environment, the
 //! clock, exit). Those few are satisfied here by inert stand-ins: no file,
 //! no socket, no argument and no environment variable exists behind them.
+//!
+//! `send` takes an envelope only within the mosts of what a module sends
+//! (`psibase_broker::send_bounds`: one envelope, and the envelopes of one
+//! delivery together). It asks before it copies; a refusal fails the
+//! delivery, and what the delivery left is not kept.
 
 use anyhow::{anyhow, bail, Context, Result};
+use psibase_broker::send_bounds;
 use psibase_broker::ModuleIo;
 use psibase_client_plugin::Envelope;
 use psio::pssz::schema_ir::Schema;
@@ -41,7 +47,21 @@ fn now_ms() -> u64 {
 struct State {
     name: String,
     outbox: Vec<Vec<u8>>,
+    /// The bytes of the envelopes in `outbox`, together: added to where
+    /// an envelope is put there, and nothing again where the outbox is
+    /// emptied ([`State::take_outbox`]). So `send` asks a delivery's most
+    /// with one addition and no walk over the outbox.
+    left: usize,
     log: Vec<String>,
+}
+
+impl State {
+    /// Empties the outbox and gives what it held: the next delivery
+    /// starts at nothing.
+    fn take_outbox(&mut self) -> Vec<Vec<u8>> {
+        self.left = 0;
+        std::mem::take(&mut self.outbox)
+    }
 }
 
 fn memory(caller: &mut Caller<'_, State>) -> Result<Memory> {
@@ -73,8 +93,18 @@ fn linker(engine: &Engine) -> Result<Linker<State>> {
         "psi",
         "send",
         |mut caller: Caller<'_, State>, ptr: u32, len: u32| -> Result<()> {
+            // THE MOSTS OF WHAT A MODULE SENDS ARE ASKED BEFORE THE COPY
+            // (`send_bounds`): by the length handed over and the bytes this
+            // delivery has left so far. The refusal fails the module's
+            // `deliver`, and the broker ends the instance.
+            let left = caller.data().left;
+            if let Some(why) = send_bounds::refusal(len as usize, left) {
+                bail!("{why}");
+            }
             let envelope = bytes(&mut caller, ptr, len)?;
-            caller.data_mut().outbox.push(envelope);
+            let state = caller.data_mut();
+            state.left += envelope.len();
+            state.outbox.push(envelope);
             Ok(())
         },
     )?;
@@ -334,9 +364,13 @@ impl ModuleIo for Running {
             .deliver
             .call(&mut self.store, (ptr, packed.len() as u32));
         self.flush_log();
+        if result.is_err() {
+            // What a failed delivery left is nobody's: it is not kept.
+            self.store.data_mut().take_outbox();
+        }
         result?;
         let mut sent = Vec::new();
-        for bytes in std::mem::take(&mut self.store.data_mut().outbox) {
+        for bytes in self.store.data_mut().take_outbox() {
             match psio::from_pssz::<Envelope>(&bytes) {
                 Ok(envelope) => sent.push(envelope),
                 Err(error) => crate::dev_log(&format!(
@@ -376,6 +410,10 @@ pub fn config() -> wasmtime::Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use psibase_broker::send_bounds::{MAX_DELIVERY, MAX_ENVELOPE};
+    use psibase_client_plugin::envelope::{ERROR, LOGIN};
+    use std::cell::RefCell;
+    use std::rc::Rc;
 
     /// The smallest module a client loads: `memory`, `alloc`, `deliver`,
     /// `schema`, and `contract` if one is given, which answers it.
@@ -425,20 +463,364 @@ mod tests {
         wasm
     }
 
+    /// THE CONTRACTS THIS CLIENT RUNS ARE THE LIBRARY'S RANGE ([`CONTRACTS`],
+    /// from the library's two constants): a module of either end is run
+    /// and says which. One of a contract above the range is refused, when
+    /// it is started, as built for a newer client; one of a contract below
+    /// it, and one with no `contract` export at all (which is contract 1),
+    /// as built for an older contract: each in the words a person reads.
     #[test]
-    fn a_module_of_contract_1_or_2_is_run_and_says_which_and_a_newer_one_is_refused() {
+    fn a_module_of_the_librarys_contracts_is_run_and_says_which_and_an_older_or_a_newer_one_is_refused(
+    ) {
         let engine = engine().unwrap();
         let start = |contract: Option<u8>| {
             Code::load(&engine, "tiny", &module(contract), None)
                 .unwrap()
                 .start()
         };
-        for (declared, is) in [(None, 1), (Some(1), 1), (Some(2), 2)] {
-            let running = start(declared).unwrap();
-            assert_eq!(ModuleIo::contract(&running), is, "{declared:?}");
+        let (oldest, newest) = (*CONTRACTS.start() as u8, *CONTRACTS.end() as u8);
+        assert_eq!(
+            (oldest as u32, newest as u32),
+            (
+                psibase_client_plugin::CONTRACT,
+                psibase_client_plugin::CONTRACT_STREAMS
+            )
+        );
+        for declared in [oldest, newest] {
+            let running = start(Some(declared)).unwrap();
+            assert_eq!(ModuleIo::contract(&running), declared as u32, "{declared}");
         }
-        let refused = start(Some(3)).err().expect("contract 3 is not run");
-        assert_eq!(format!("{refused}"), format!("tiny: {BUILT_FOR_NEWER}"));
+        let refused = |contract: Option<u8>| start(contract).err().map(|why| format!("{why}"));
+        assert_eq!(
+            refused(Some(newest + 1)),
+            Some(format!("tiny: {BUILT_FOR_NEWER}"))
+        );
+        let older = Some(format!("tiny: {BUILT_FOR_OLDER}"));
+        assert_eq!(
+            [
+                refused(None),
+                refused(Some(1)),
+                refused(Some(2)),
+                refused(Some(oldest - 1))
+            ],
+            [older.clone(), older.clone(), older.clone(), older]
+        );
         assert_eq!(contract_refusal(0), Some(BUILT_FOR_OLDER));
+    }
+
+    // THE MOSTS OF WHAT A MODULE SENDS, AT THIS HOST'S `send`
+    // (`psibase_broker::send_bounds`), with modules built here byte by
+    // byte: each has a memory of a stated size and hands the host stated
+    // ranges of it.
+
+    /// A page of a module's memory.
+    const PAGE: u32 = 65536;
+
+    fn unsigned(mut n: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        loop {
+            let byte = (n & 0x7f) as u8;
+            n >>= 7;
+            if n == 0 {
+                out.push(byte);
+                return out;
+            }
+            out.push(byte | 0x80);
+        }
+    }
+
+    /// `i32.const n`, for an `n` that is not negative.
+    fn constant(mut n: u32) -> Vec<u8> {
+        let mut out = vec![0x41];
+        loop {
+            let byte = (n & 0x7f) as u8;
+            n >>= 7;
+            // (Signed: the number ends at a byte whose sign bit is clear.)
+            if n == 0 && byte & 0x40 == 0 {
+                out.push(byte);
+                return out;
+            }
+            out.push(byte | 0x80);
+        }
+    }
+
+    /// A module of the newest contract with `pages` pages of memory. Its
+    /// `deliver`, when it is delivered more than `over` bytes, hands the
+    /// host each of `sends` (where in its memory, how many bytes) by the
+    /// import `send`, in order.
+    fn sender(pages: u32, over: u32, sends: &[(u32, u32)]) -> Vec<u8> {
+        fn section(id: u8, content: Vec<u8>) -> Vec<u8> {
+            [vec![id], unsigned(content.len() as u32), content].concat()
+        }
+        fn named(name: &str) -> Vec<u8> {
+            [unsigned(name.len() as u32), name.as_bytes().to_vec()].concat()
+        }
+        /// A function's body: no locals, the code, end.
+        fn body(code: Vec<u8>) -> Vec<u8> {
+            [unsigned(code.len() as u32 + 2), vec![0], code, vec![0x0b]].concat()
+        }
+        let mut wasm = b"\0asm\x01\0\0\0".to_vec();
+        // (i32) -> i32, (i32, i32) -> (), () -> i32
+        wasm.extend(section(
+            1,
+            vec![
+                3, 0x60, 1, 0x7f, 1, 0x7f, 0x60, 2, 0x7f, 0x7f, 0, 0x60, 0, 1, 0x7f,
+            ],
+        ));
+        // The import `psi.send`, of the second type: function 0.
+        wasm.extend(section(
+            2,
+            [vec![1], named("psi"), named("send"), vec![0, 1]].concat(),
+        ));
+        // alloc, deliver, schema, contract: functions 1 to 4.
+        wasm.extend(section(3, vec![4, 0, 1, 0, 2]));
+        wasm.extend(section(5, [vec![1, 0], unsigned(pages)].concat()));
+        let mut exports = vec![5];
+        for (name, kind, index) in [
+            ("memory", 2, 0),
+            ("alloc", 0, 1),
+            ("deliver", 0, 2),
+            ("schema", 0, 3),
+            ("contract", 0, 4),
+        ] {
+            exports.extend(named(name));
+            exports.extend([kind, index]);
+        }
+        wasm.extend(section(7, exports));
+        // deliver: if its second argument (a length) is over `over`, each
+        // send in turn (where, how many, call 0).
+        let mut deliver = [vec![0x20, 1], constant(over), vec![0x4b, 0x04, 0x40]].concat();
+        for (ptr, len) in sends {
+            deliver.extend([constant(*ptr), constant(*len), vec![0x10, 0]].concat());
+        }
+        deliver.push(0x0b);
+        wasm.extend(section(
+            10,
+            [
+                vec![4],
+                body(constant(0)),
+                body(deliver),
+                body(constant(0)),
+                body(constant(*CONTRACTS.end())),
+            ]
+            .concat(),
+        ));
+        wasm
+    }
+
+    /// What one delivery left of a module that sends `sends`: the lengths
+    /// its outbox holds after it, and the words the delivery failed in
+    /// (none: it did not fail). The module's own export is called, so that
+    /// what the import left is seen as it left it.
+    fn left_by(pages: u32, sends: &[(u32, u32)]) -> (Vec<usize>, Option<String>) {
+        let mut running = Code::load(&engine().unwrap(), "tiny", &sender(pages, 0, sends), None)
+            .unwrap()
+            .start()
+            .unwrap();
+        let failed = running
+            .deliver
+            .call(&mut running.store, (0, 1))
+            .err()
+            .map(|why| why.root_cause().to_string());
+        let left = running.store.data().outbox.iter().map(Vec::len).collect();
+        (left, failed)
+    }
+
+    #[test]
+    fn send_takes_an_envelope_of_exactly_the_most_and_refuses_one_byte_more_before_it_copies_it() {
+        let most = MAX_ENVELOPE as u32;
+        // (A memory of exactly the most.)
+        let pages = most / PAGE;
+        let over = Some("an envelope is at most 34603008 bytes".to_string());
+        assert_eq!(
+            [
+                // Exactly the most: taken.
+                left_by(pages, &[(0, most)]),
+                // One byte more, from a memory that holds it: refused, and
+                // the outbox is as it was, the envelope before it alone.
+                left_by(pages + 1, &[(0, 7), (0, most + 1)]),
+                // One byte more, from a memory that does not hold it: the
+                // same words. So the length is asked BEFORE the copy, which
+                // would have found the range out of the module's memory:
+                left_by(pages, &[(0, most + 1)]),
+                // as it does for a range within the most.
+                left_by(1, &[(0, PAGE + 1)]),
+            ],
+            [
+                (vec![MAX_ENVELOPE], None),
+                (vec![7], over.clone()),
+                (vec![], over),
+                (vec![], Some("out of the module's memory".to_string())),
+            ]
+        );
+    }
+
+    #[test]
+    fn send_takes_the_envelopes_of_one_delivery_up_to_the_most_together_and_refuses_the_one_that_would_pass_it_before_its_copy(
+    ) {
+        let most = MAX_ENVELOPE as u32;
+        // (A memory of exactly an envelope's most.)
+        let (pages, taken) = (most / PAGE, MAX_ENVELOPE);
+        let over = Some(format!(
+            "the envelopes of one delivery are together at most {MAX_DELIVERY} bytes"
+        ));
+        assert_eq!(
+            [
+                // Two envelopes of the most (the same bytes, handed over
+                // twice) are together exactly the most: both taken.
+                left_by(pages, &[(0, most), (0, most)]),
+                // One byte after them: refused, and the outbox is as it was.
+                left_by(pages, &[(0, most), (0, most), (0, 1)]),
+                // One byte before them: the second of the two is refused.
+                // And before its copy: it is within an envelope's most and
+                // is not in the module's memory, which a copy would have
+                // found.
+                left_by(pages, &[(0, 1), (0, most), (1, most)]),
+            ],
+            [
+                (vec![taken, taken], None),
+                (vec![taken, taken], over.clone()),
+                (vec![1, taken], over),
+            ]
+        );
+        assert_eq!(2 * taken, MAX_DELIVERY);
+    }
+
+    #[test]
+    fn a_delivery_whose_send_is_refused_fails_in_the_mosts_words_and_what_it_left_is_not_kept() {
+        let most = MAX_ENVELOPE as u32;
+        let mut running = Code::load(
+            &engine().unwrap(),
+            "tiny",
+            &sender(most / PAGE + 1, 0, &[(0, 7), (0, most + 1)]),
+            None,
+        )
+        .unwrap()
+        .start()
+        .unwrap();
+        let envelope = Envelope {
+            body: vec![1],
+            ..Envelope::default()
+        };
+        let failed = ModuleIo::deliver(&mut running, &envelope)
+            .err()
+            .map(|why| why.root_cause().to_string());
+        assert_eq!(
+            (failed, running.store.data().outbox.len()),
+            (Some("an envelope is at most 34603008 bytes".to_string()), 0)
+        );
+    }
+
+    /// EACH DELIVERY STARTS AT NOTHING. A module that leaves two envelopes
+    /// of the most at each delivery, together exactly a delivery's most,
+    /// is delivered to twice: both deliveries are taken. What the first
+    /// left is not counted against the second.
+    #[test]
+    fn a_second_delivery_at_the_most_is_taken_after_one_at_the_most() {
+        let most = MAX_ENVELOPE as u32;
+        let mut running = Code::load(
+            &engine().unwrap(),
+            "tiny",
+            &sender(most / PAGE, 0, &[(0, most), (0, most)]),
+            None,
+        )
+        .unwrap()
+        .start()
+        .unwrap();
+        let envelope = Envelope {
+            body: vec![1],
+            ..Envelope::default()
+        };
+        let failed: Vec<Option<String>> = (0..2)
+            .map(|_| {
+                ModuleIo::deliver(&mut running, &envelope)
+                    .err()
+                    .map(|why| why.root_cause().to_string())
+            })
+            .collect();
+        assert_eq!(failed, [None, None]);
+    }
+
+    /// A view that asks its app's plugin one thing when it is started, and
+    /// keeps what it is delivered.
+    struct Asks(Rc<RefCell<Vec<Envelope>>>);
+
+    impl ModuleIo for Asks {
+        fn deliver(&mut self, envelope: &Envelope) -> Result<Vec<Envelope>> {
+            self.0.borrow_mut().push(envelope.clone());
+            if envelope.method != LOGIN {
+                return Ok(Vec::new());
+            }
+            Ok(vec![Envelope {
+                instance: envelope.instance,
+                request: 5,
+                to: "tiny".to_string(),
+                method: "anything".to_string(),
+                body: vec![0; 4096],
+                ..Envelope::default()
+            }])
+        }
+        fn contract(&self) -> u32 {
+            *CONTRACTS.end()
+        }
+    }
+
+    #[test]
+    fn a_module_whose_send_is_refused_is_ended_by_the_broker_and_the_call_another_module_has_open_to_it_ends_in_words(
+    ) {
+        let most = MAX_ENVELOPE as u32;
+        // (It sends only where it is delivered more than 2048 bytes: not at
+        // its login, and at the view's call. What it sends begins at its
+        // second page, past everything it was delivered, so those bytes
+        // read as no envelope whoever takes them.)
+        let plugin = Code::load(
+            &engine().unwrap(),
+            "tiny",
+            &sender(most / PAGE + 2, 2048, &[(PAGE, most + 1)]),
+            None,
+        )
+        .unwrap()
+        .start()
+        .unwrap();
+        let mut broker = psibase_broker::Broker::new("alice", "c0ffee");
+        let stopped = |broker: &psibase_broker::Broker| -> Vec<bool> {
+            broker
+                .log
+                .iter()
+                .filter(|line| line.starts_with("tiny stopped: "))
+                .map(|line| line.ends_with("an envelope is at most 34603008 bytes"))
+                .collect()
+        };
+        assert!(broker.add_plugin("tiny", Box::new(plugin)));
+        let at_login = stopped(&broker);
+        let delivered = Rc::new(RefCell::new(Vec::new()));
+        assert!(broker.add_view("tiny", Box::new(Asks(delivered.clone()))));
+        broker.pump();
+        // What the view was answered: to which request, how, in which words.
+        let answered: Vec<(Option<u64>, String, Option<String>)> = delivered
+            .borrow()
+            .iter()
+            .filter(|envelope| envelope.in_reply_to.is_some())
+            .map(|envelope| {
+                (
+                    envelope.in_reply_to,
+                    envelope.method.clone(),
+                    psio::from_pssz::<String>(&envelope.body).ok(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            (at_login, stopped(&broker), answered, broker.open_requests()),
+            (
+                vec![],
+                vec![true],
+                vec![(
+                    Some(5),
+                    ERROR.to_string(),
+                    Some("instance-ended: the module stopped".to_string())
+                )],
+                0
+            )
+        );
     }
 }

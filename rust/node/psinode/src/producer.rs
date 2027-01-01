@@ -215,7 +215,7 @@ pub struct ProductionState {
     pub unrouted: Unrouted,
     /// Rust only: what a node that is not a producer does with what its
     /// services send to the producers (a transaction `r-transact`
-    /// forwards). `None`, as in the C++ and in `psinode-rs`: it is dropped,
+    /// forwards). `None`, as in the C++ and in `psinoder`: it is dropped,
     /// so a transaction pushed to such a node is never applied. A program
     /// that links the node may take them instead
     /// (`run::Embedding::forward_to_producers`).
@@ -929,17 +929,23 @@ impl Node {
             // with no claim states the budget 0 (B1), and one with a claim
             // is refused, for it has no proof and names no block that is
             // held. What the check left is the transaction's when it runs.
-            let (mut checks, checked) =
-                proof_bc.verify_proofs(trx.transaction.bytes(), &trx.proofs, None, None, &[]);
-            match checked {
-                Ok(checked) => bc.proofs_checked(checked),
+            let (mut checks, checked) = proof_bc.verify_proofs(
+                trx.transaction.bytes(),
+                &trx.proofs,
+                None,
+                None,
+                &[],
+                psinode_native::block_context::StatedGas::Held,
+            );
+            let checked = match checked {
+                Ok(checked) => checked,
                 Err(e) => {
                     self.chain.abort_block();
                     // (the refusal is the last trace of the check)
                     return checks.pop().ok_or_else(|| e.to_string());
                 }
-            }
-            let (t, result) = bc.push_transaction(trx, true, true);
+            };
+            let (t, result) = bc.push_transaction_checked(trx, checked, true, true);
             trace = t;
             if let Err(e) = result {
                 self.chain.abort_block();

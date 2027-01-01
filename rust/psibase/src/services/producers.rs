@@ -102,28 +102,18 @@ pub enum Change {
     /// 10: the most UI events one block may emit.
     MaxUiEvents(u32),
     /// 11: an account is frozen. WHAT IS MADE: the accounts service
-    /// takes the account's auth service and gives it the one that
-    /// answers no to everybody (`auth-none`), so no transaction sent as
-    /// the account passes until it is unfrozen. Nothing else of the
-    /// account is touched: code it holds still runs when it is called.
-    /// What is asked after the freeze is the account's auth service,
-    /// and nothing more: a freeze that leaves it with any other than
-    /// `auth-none` is not made ("... was not frozen: somebody still
-    /// acts as it"). A `Freeze` that cannot be made is not ended by
-    /// that: every yes that would carry it is refused, and the
-    /// decision stays open, one of the 32, until its time passes or
-    /// its proposer withdraws it.
+    /// holds the account (`accounts::freeze`). From then on the accounts
+    /// service itself decides for it and answers no to everybody, so no
+    /// transaction sent as the account passes until it is unfrozen,
+    /// whatever its auth service is or is set to meanwhile. Nothing
+    /// else of the account is touched: its auth service and its
+    /// sign-ins stay, and code it holds still runs when it is called. A
+    /// `Freeze` that cannot be made is not ended by that: every yes
+    /// that would carry it is refused, and the decision stays open, one
+    /// of the 32, until its time passes or its proposer withdraws it.
     ///
-    /// AS THINGS ARE, the accounts service still lets an account's auth
-    /// service be set while the account is frozen, and the primary
-    /// account of a numbered sub-account acts as it. So the primary of
-    /// a frozen sub-account can put an auth service back on it, and the
-    /// sub-account sends again while this service still has it as
-    /// frozen. A second `Freeze` of it is then refused in the words
-    /// above; after an `Unfreeze` a new one is made, and can be undone
-    /// the same way. What closes it is `accounts.setAuthServ` refused
-    /// while the account is frozen: a change of the accounts service,
-    /// on a branch of its own that follows this one.
+    /// AS THINGS ARE, the primary account of a numbered sub-account runs
+    /// any action as it unasked (`transact::runAs`), frozen or not.
     Freeze(AccountNumber),
     /// 12: a frozen account is unfrozen.
     Unfreeze(AccountNumber),
@@ -315,7 +305,7 @@ impl Release {
     /// THE ID OF A RELEASE: the SHA-256 of its packing. A vote for a
     /// release is for exactly these bytes.
     pub fn id(&self) -> [u8; 32] {
-        crate::sha256(&psio::to_pssz(self))
+        crate::sha256(&psio::to_pssz(self)).into()
     }
 
     /// Why this is no release the service takes, if it is none. The one

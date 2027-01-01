@@ -94,7 +94,9 @@ namespace LocalService
          std::uint32_t id;
          /// Who made the invite and paid for it
          psibase::AccountNumber inviter;
-         /// The token `fuel` and `gift` are in: the one resources are billed in
+         /// The token `fuel` and `gift` are in: the one resources were
+         /// billed in when the invite was made. 0 where nobody billed then:
+         /// there was no token, and both amounts are 0.
          std::uint32_t token;
          /// What the new account is given as fuel, in the token's smallest unit
          UserService::Quantity fuel;
@@ -150,7 +152,7 @@ namespace LocalService
          /// What an invite made now takes from the inviter's deposit beyond
          /// what it gives: the fuel of the invite's credential, which pays
          /// for the transaction that creates the account. Nothing where
-         /// billing is off.
+         /// billing is off, and where nobody bills.
          UserService::Quantity getGiftCost();
 
          /// The terms of a gift invite and what became of it; nothing for

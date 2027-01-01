@@ -91,7 +91,7 @@ gofractally/psibase#2311.
 
 ## Implementation
 
-- **Transport.** A module of contract 2 (`export! { contract: 2, ... }`,
+- **Transport.** A module of contract 6 (`export! { contract: 6, ... }`,
   `rust/psibase_client_plugin/src/macros.rs`) implements `fn live(query: Vec<u8>) -> Live`.
   `live::serve` sends the next item only when its packed bytes differ from the last;
   `live::open` and `live::watch` open another module's live query (`src/live.rs`). The
@@ -112,8 +112,8 @@ gofractally/psibase#2311.
   (`client-plugin/src/query.rs`). The plugin's call of the same name, which other apps'
   plugins use, answers a name that is no account with an empty profile.
 - **Other apps.** The client plugins of Accounts, AuthDelegate, MultiAuth, Roles,
-  VirtualServer, AppStore, Chat, Contacts, KeyRoots, Psi and Tokens serve live queries too,
-  each with a `tests/live.rs`. The pages of Tokens, VirtualServer, AppStore and Psi have
+  AppStore, Chat, Contacts, KeyRoots, Psi and Tokens serve live queries too,
+  each with a `tests/live.rs`. The pages of Tokens, AppStore and Psi have
   their queries prepared by the build step `psibase_page_queries` (`web-apps.cmake`). The
   pages of Profiles, Home, Contacts, Accounts, MultiAuth and AuthDelegate prepare theirs with
   a Vite plugin of their own (`pql-prepared.vite.ts`). The run time is the workspace package

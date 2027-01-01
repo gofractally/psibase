@@ -89,7 +89,7 @@ const LIVE = "packages/system/Accounts/ui/src/hooks-live.ts";
 const PAGE = "packages/system/Accounts/ui/src/page.ts";
 /** A page talks only to its own app's plugin: so each read of another app is a call the accounts plugin makes. */
 const ONLY_OWN = at("doc/src/specifications/app-architecture/client-plugins.md", ["A view talks only to its own app's client plugin."]);
-const ONE_SLOT = at(ACCOUNTS_HPP, ["struct Account", "PSIO_REFLECT(Account, accountNum, authService, authSequence, txSequence, fullName)"], "the account row: ONE auth service, no owner, no manager");
+const ONE_SLOT = at(ACCOUNTS_HPP, ["struct Account", "PSIO_REFLECT(Account, accountNum, authService, authSequence, txSequence, fullName, state)"], "the account row: ONE auth service, no owner, no manager");
 const SLOTS = "an owner slot and a manager slot on the account";
 const SLOTS_NEEDS =
     "accounts service: two slots on the account row in place of the one `authService`, each naming an account or an auth service (owner: the last word, and the only one that sets either slot; manager: everything else), `setOwner` and `setManager` authorized by the owner, and both in `getAccount`. Transact asks the manager's auth for an account's actions and the owner's for these two. This changes a declared row and action of a system service: ask before a chain is meant to live.";
@@ -186,7 +186,7 @@ export const SPEC: SpecRow[] = [
         where: "inviter of an account, readable by others",
         needs: "An invite service, with a query of the inviter by account. No invite service is in this tree, and the account row keeps no inviter.",
         hooks: ["watchProfile"],
-        evidence: [said("no invite service is in this tree"), at(ACCOUNTS_HPP, ["struct Account", "PSIO_REFLECT(Account, accountNum, authService, authSequence, txSequence, fullName)"], "the account row keeps no inviter")],
+        evidence: [said("no invite service is in this tree"), at(ACCOUNTS_HPP, ["struct Account", "PSIO_REFLECT(Account, accountNum, authService, authSequence, txSequence, fullName, state)"], "the account row keeps no inviter")],
     },
     {
         id: "profile.kind",
@@ -369,13 +369,13 @@ export const SPEC: SpecRow[] = [
         item: "Panel requirement 4: the panel has no sign-in and no keys: it asks Home's frame (the top frame) who the person is and for signing; Accounts neither relays nor sees it",
         class: "h",
         where: "a page inside an app's frame is not answered by Home",
-        needs: "THE MAIN HOST CHANGE. Today Home answers only its DIRECT child frames, a page's library talks to `window.parent`, and the supervisor refuses a frame three deep. To build: (1) Home `main.ts` `pageOfWindow`: also accept a window whose parent is the frame of the app Home is showing, whose origin is `<auth service>.<root>`, when that app is accounts and the service is the auth service of the account shown and producer-controlled (Home checks this itself, by its own query; it takes nothing from Accounts); the session it gives is for that origin, as for any app. (2) common-lib `dock.ts`: a page counts as in the dock only when `ancestorOrigins` is exactly [home]; the panel's case is exactly [accounts, home], and then it posts to `window.top`, never to its parent. (3) supervisor `host/origin.ts` `underDock`: one more ancestor for that case. The roles layer is the one grandchild Home hears today. The shape allowed is exactly Home (top) -> a producer-controlled app -> the fixed panel path of a producer-controlled auth service: nothing deeper, nothing else; the panel never gets a Home, Vault or Supervisor frame of its own (panel.depth).",
+        needs: "THE MAIN HOST CHANGE. Today Home answers only its DIRECT child frames, a page's library talks to `window.parent`, and the supervisor refuses a frame three deep. To build: (1) Home `main.ts` `pageOfWindow`: also accept a window whose parent is the frame of the app Home is showing, whose origin is `<auth service>.<root>`, when that app is accounts and the service is the auth service of the account shown and producer-controlled (Home checks this itself, by its own query; it takes nothing from Accounts); the session it gives is for that origin, as for any app. (2) common-lib `dock.ts`: a page counts as in the dock only when `ancestorOrigins` is exactly [home], or exactly [home, home] (the page in a frame of the dock's own origin under the dock's page); the panel's case is exactly [accounts, home], and then it posts to `window.top`, never to its parent. (3) supervisor `host/origin.ts` `underDock`: one more ancestor for that case. The roles layer is the one grandchild Home hears today. The shape allowed is exactly Home (top) -> a producer-controlled app -> the fixed panel path of a producer-controlled auth service: nothing deeper, nothing else; the panel never gets a Home, Vault or Supervisor frame of its own (panel.depth).",
         hooks: [],
         evidence: [
             at(HOME_MAIN, ["const pageOfWindow", "shown.frame.contentWindow === source", "event.origin !== originOf(page.app, here)"], "the frame's own window, and the origin"),
             at(HOME_MAIN, ["\"ROLES_ASK\"", "submitAsked"], "ROLES_ASK, and ROLES_SUBMIT by way of submitAsked: the one grandchild heard"),
             at("packages/user/Home/ui/src/submit-asked.ts", ["ROLES_SUBMIT", "submitAsked"]),
-            at(DOCK, ["WHEN A PAGE IS \"IN THE DOCK\"", "framedByDock", "above.length === 1", "window.parent.postMessage"], "in the dock: the ancestors are exactly the dock's origin"),
+            at(DOCK, ["WHEN A PAGE IS \"IN THE DOCK\"", "framedByDock", "above.length === 1", "above.length === 2 && above[1] === dockAt", "window.parent.postMessage"], "in the dock: the ancestors are exactly the dock's origin, once or twice"),
             at("packages/user/Supervisor/ui/src/host/origin.ts", ["underDock", "above.length === 2"], "exactly two ancestors"),
             at("packages/user/Supervisor/ui/src/host-entry.ts", ["const accepted", "event.source !== window.parent"]),
         ],
@@ -609,7 +609,7 @@ export const SPEC: SpecRow[] = [
             at("packages/system/AuthDelegate/ui/index.html", ["The page of the account in use at auth-delg"]),
             at("packages/system/AuthAny/plugin/wit/impl.wit", [], "no roles hook"),
             at("packages/system/AuthNone/plugin/wit/impl.wit", [], "no roles hook"),
-            at("packages/system/AuthDyn/plugin/wit/impl.wit", [], "no roles hook"),
+            at("packages/system/AuthDyn/service/Cargo.toml", [], "no plugin, so no roles hook"),
         ],
     },
     {

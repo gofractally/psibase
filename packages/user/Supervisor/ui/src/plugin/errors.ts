@@ -66,7 +66,7 @@ export interface RecoverableErrorPayload {
  * The `code` of the error a plugin is given when its push was answered
  * with status 500: the message is then the node's answer as it was sent
  * (`{ cause, error, text }`), which the legacy `transact` plugin reads
- * (its refusal.rs has the same number).
+ * (its `lib.rs` has the same number).
  */
 export const REFUSED_PUSH = 500;
 

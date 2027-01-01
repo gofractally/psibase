@@ -11,8 +11,8 @@
 //! * `psinode::truncate_block_log` on the same directory: what the log
 //!   holds before and after, the snapshot file before and after (by both
 //!   programs), and both nodes' tools reading the truncated store;
-//! * the command lines of `psinode-rs-create-snapshot` and
-//!   `psinode-rs-truncate-block-log`.
+//! * the command lines of `psinoder-create-snapshot` and
+//!   `psinoder-truncate-block-log`.
 //!
 //! Needs `PSINODE_STORAGE_CPP_CAPTURE=<dir>` (a capture that kept its node
 //! directories: `ci/rust_node_ci.py kept`), `PSINODE_DIFFTEST_CORPUS=<dir>`
@@ -98,7 +98,7 @@ struct Cpp {
 
 fn cpp() -> Option<Cpp> {
     if psinode_difftest::corpus::no_cpp_programs(
-        "the same work by the C++ psitest and its snapshot tools, compared",
+        "the same work by the C++ psitestc and its snapshot tools, compared",
     ) {
         return None;
     }
@@ -107,7 +107,7 @@ fn cpp() -> Option<Cpp> {
         return None;
     };
     let cpp = Cpp {
-        psitest: build.join("psitest"),
+        psitest: build.join("psitestc"),
         create: build.join("share/psibase/wasm/psibase-create-snapshot.wasm"),
         load: build.join("share/psibase/wasm/psibase-load-snapshot.wasm"),
     };
@@ -1247,7 +1247,7 @@ fn without_a_signed_snapshot_no_file_is_made_and_nothing_is_truncated() {
     let target = scratch.path().join("old.snapshot");
     std::fs::write(&target, b"what was there").unwrap();
     let output = run_when_unlocked(|| {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_psinode-rs-create-snapshot"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_psinoder-create-snapshot"));
         command.arg(&dir).arg(&target);
         command
     });
@@ -1271,7 +1271,7 @@ fn without_a_signed_snapshot_no_file_is_made_and_nothing_is_truncated() {
         assert!(text.contains("No verified snapshot available"), "{text}");
     }
     let output = run_when_unlocked(|| {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_psinode-rs-truncate-block-log"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_psinoder-truncate-block-log"));
         command.arg(&dir);
         command
     });
@@ -1281,7 +1281,7 @@ fn without_a_signed_snapshot_no_file_is_made_and_nothing_is_truncated() {
 
 #[test]
 fn the_programs_command_lines() {
-    let create = env!("CARGO_BIN_EXE_psinode-rs-create-snapshot");
+    let create = env!("CARGO_BIN_EXE_psinoder-create-snapshot");
     let run = |program: &str, args: &[&str]| {
         let output = Command::new(program).args(args).output().unwrap();
         assert!(
@@ -1293,7 +1293,7 @@ fn the_programs_command_lines() {
             String::from_utf8_lossy(&output.stderr).into_owned(),
         )
     };
-    let usage = "Usage: psinode-rs-create-snapshot [-b] [-z] DATABASE SNAPSHOT-FILE\n";
+    let usage = "Usage: psinoder-create-snapshot [-b] [-z] DATABASE SNAPSHOT-FILE\n";
     assert_eq!(run(create, &[]), (Some(2), usage.to_string()));
     assert_eq!(run(create, &["only-one"]), (Some(2), usage.to_string()));
     assert_eq!(
@@ -1335,12 +1335,11 @@ fn the_programs_command_lines() {
     assert_eq!(status, Some(1), "{text}");
     assert!(!target.exists());
 
-    let truncate = env!("CARGO_BIN_EXE_psinode-rs-truncate-block-log");
+    let truncate = env!("CARGO_BIN_EXE_psinoder-truncate-block-log");
     let (status, text) = run(truncate, &[]);
     assert_eq!(status, Some(2));
-    assert!(text.starts_with(
-        "Usage: psinode-rs-truncate-block-log [--start BLOCK] [--dry-run] DATABASE\n"
-    ));
+    assert!(text
+        .starts_with("Usage: psinoder-truncate-block-log [--start BLOCK] [--dry-run] DATABASE\n"));
     assert_eq!(run(truncate, &["--start", "x", "db"]).0, Some(2));
     assert_eq!(run(truncate, &["--start"]).0, Some(2));
     assert_eq!(run(truncate, &["--force", "db"]).0, Some(2));
@@ -1356,7 +1355,7 @@ fn the_programs_command_lines() {
         Some(1)
     );
 
-    let verify = env!("CARGO_BIN_EXE_psinode-rs-verify-store");
+    let verify = env!("CARGO_BIN_EXE_psinoder-verify-store");
     assert_eq!(run(verify, &[]).0, Some(2));
     assert_eq!(
         run(
@@ -1374,7 +1373,7 @@ fn the_program_writes_the_file_and_gzip_inflates_to_it() {
     let scratch = tempfile::tempdir().unwrap();
     let dir = node_copy(&kept, "a", scratch.path());
     let expected = rs_create(&dir, Options::default());
-    let create = env!("CARGO_BIN_EXE_psinode-rs-create-snapshot");
+    let create = env!("CARGO_BIN_EXE_psinoder-create-snapshot");
     let plain = scratch.path().join("plain.snapshot");
     let output = run_when_unlocked(|| {
         let mut command = Command::new(create);
@@ -1478,7 +1477,7 @@ fn the_program_writes_the_file_and_gzip_inflates_to_it() {
 #[test]
 fn a_truncation_killed_in_the_middle_is_finished_by_the_next_run() {
     let Some(kept) = kept() else { return };
-    let program = env!("CARGO_BIN_EXE_psinode-rs-truncate-block-log");
+    let program = env!("CARGO_BIN_EXE_psinoder-truncate-block-log");
     for point in ["row", "state:1", "head"] {
         let scratch = tempfile::tempdir().unwrap();
         let dir = node_copy(&kept, "a", scratch.path());

@@ -214,8 +214,11 @@ account's token. The holder is told in one of three ways, with the same word, `i
   (https://github.com/gofractally/psibase/issues/3381):
   - the token is given up (`POST /logout`, from anywhere): every socket held to it is closed
     then, whether it is subscribed to anything or not;
-  - the account's number moves (its keys are replaced, it is paused or frozen, its auth
-    service is set): a socket that is subscribed to something and was bound under the number
+  - the account's number moves (its keys are replaced, its auth service pauses or freezes
+    it as `auth-sig` does, its auth service is set, the code it runs is changed; a hold by
+    the accounts service, `accounts::freeze`, and its release do not move it, see "What
+    does not end a sign-in"): a socket that is subscribed to something
+    and was bound under the number
     as it was before is closed when the block that moves the number becomes the head. Of that
     block it is sent nothing more from the transaction that moves the number on, whatever it
     says meanwhile; what the block's earlier transactions said went out as they were applied.
@@ -298,8 +301,9 @@ refused also ends the sign-ins made before.
 
 | The account's auth service  | What ends the account's sign-ins                                |
 | --------------------------- | --------------------------------------------------------------- |
-| any                         | `accounts::setAuthServ`, also to the same service; a freeze or  |
-|                             | an unfreeze of the account by the accounts service              |
+| any                         | `accounts::setAuthServ`, also to the same service; a change of  |
+|                             | the code the account itself runs (other code, its first, none   |
+|                             | any more), by whichever action of `setcode`; `accounts::signOut`|
 | `auth-sig`                  | a replaced key (`setActive`; a change of the owner key, when it |
 |                             | is requested; the keys a recovery partner installs); `freeze`;  |
 |                             | a pause, by `pause` or by the request of any change             |
@@ -318,7 +322,9 @@ sign-in made under the new keys in between ends at the second count. Known, and 
 the cost is one more sign-in.
 
 An acceptance of a staged transaction rests on the same number (`staged-tx`), so a freeze or a
-pause of an `auth-sig` account also ends the acceptances that account gave before it.
+pause of an `auth-sig` account also ends the acceptances that account gave before it, and so
+does every other move of the number: a change of the code the account runs ends its sign-ins
+and every answer it gave to a staged transaction before.
 
 **What does not end a sign-in.** A token rests on the number of the account it names and on no
 other account's:
@@ -334,6 +340,11 @@ other account's:
 - The producers' joint account (`producers+3`) is entered by enough of the producers, each
   with its own account's keys. A change of the producers, or of a producer's keys, does not
   move the account's number.
+- A hold of the account by the accounts service (`accounts::freeze`). A hold stops acting,
+  not reading: nothing is sent as the account until `accounts::unfreeze` (code the account
+  runs is not stopped by it: [accounts](accounts.md#an-accounts-owner)), and neither the
+  hold nor its release moves the account's number or changes its auth service, so its
+  sign-ins go on and it takes new ones under the same keys.
 - What an open socket of `x-events` subscribed to under ANOTHER TOKEN OF THE SAME ACCOUNT
   than the one it is held to. A socket is held to one token, its last, and is closed when that
   one ends (above). Where the socket has since been given another token of the account (the
@@ -362,6 +373,66 @@ other account's:
   that is given up closes its sockets there as well.
 - An open connection between two nodes (`x-peers`): the token is looked at once, when the
   connection is made.
+
+## The owner's entry
+
+An account may have an owner, which the accounts service keeps
+([accounts](accounts.md#an-accounts-owner)). `asOwner(action)` runs `action` by the word of
+the owner of its sender, and returns what it returns.
+
+- It is an action of the account, and `action` is sent as the same account.
+- Transact does not ask the account's auth service about it. It asks the accounts service
+  (`accounts::ownerAuth`) with the transaction's claims, which refuses unless the account is
+  not held, is not frozen by its owner, has an owner, and the owner's claim is among them:
+  the same 32 bytes of the hash of its checker's code, and the same key. So the owner's key
+  runs nothing through the entry of an account its owner froze
+  ([accounts](accounts.md#an-accounts-owner), "The owner's freeze").
+- It is refused wherever a service calls it: through `runAs`, inside another `asOwner`, and
+  from a service's own code. Only an action that a transaction lists is an owner's entry.
+- Every other action of the same transaction is checked as ever: an owner's entry lets
+  nothing else through.
+- A sub-account has no owner and so no owner's entry. The owner of its base account acts
+  for it through the base account: `asOwner` of the base account's `runAs`. Not for a held
+  sub-account: `runAs` then asks who decides for it, and the accounts service says no.
+- A sub-account that its base account lets act as it (`accounts::setActAs`) reaches no
+  owner's entry either, the base account's least of all: no action of this service is run
+  on a send of such a sub-account, and it is refused before anybody is asked, in other
+  words than an account with no owner is.
+- The owner gives a sub-account that leave through the entry, `asOwner` of
+  `accounts::setActAs`. The account's auth service is not asked; the SUB-ACCOUNT's auth
+  service still is (`canActAsSys`), by the accounts service inside the action. The owner
+  ends the leave for one sub-account with `asOwner` of `setActAs(.., false, ..)`, and for
+  all of them with `asOwner` of `accounts::signOut` or of `accounts::setAuthServ`; it ends
+  wherever the account's own number moves, so at a change of the account's code and at
+  `accounts::incAuthSeq` too. Taking an owner moves no number and ends none
+  ([accounts](accounts.md#an-accounts-owner)).
+- An owner's entry is judged when its turn comes, by the owner the account has then; the
+  first action of a transaction is also judged before any of it runs. So where a
+  transaction changes an account's owner (`accounts::settle`) and holds an entry of the new
+  owner, the settle goes first
+  ([accounts](accounts.md#an-accounts-owner), "How an owner is changed").
+
+`callFrame()` tells the service that asks what runs in it: with `top`, an action that the
+transaction lists; with `owner`, the action of an owner's entry, and of which account.
+Neither for a call that a service makes, and neither for an action run through `runAs`. For
+an action that a sub-account sent as its base account (`accounts::setActAs`) the answer is
+`top` and no `owner`, and the service sees the base account as the sender: nothing tells it
+that a sub-account sent the action. The answer is by the service that asks and not by the
+call: a service that lets itself be called again while its action runs is answered the same
+in that call, so such a service must not take the answer for its caller's.
+
+So a Rust service does not call `callFrame` itself (a check of the tree's sources holds the
+services of this tree to it: `tools/check-service-handles.py`). It asks the service library,
+`psibase_service::call_frame()`, which gives this answer for the outermost action of the
+service that is running, and neither for an action entered while another action of the
+service runs. For that outermost action the answer is as above: `top` or `owner` where this
+service ran it as an action of a transaction or of an owner's entry, and neither where
+another service called it or it is run through `runAs`. Called raw, `callFrame` answers by
+the service, as above: that is what a C++ service is told, and anything else that calls it
+without the library.
+
+The Rust build of this service has both. The C++ build does not yet
+(`doc/consensus/cpp-follows.md`).
 
 ## The billing service
 

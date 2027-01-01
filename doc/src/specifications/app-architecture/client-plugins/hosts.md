@@ -44,6 +44,34 @@ The **legacy key store** is the supervisor's older `localStorage` store. It once
 signing keys; its sealed records still supply the app's session and query token.
 See [browser signing](browser.md#signing-and-the-legacy-bridge).
 
+### Sealed runs
+
+An app can keep data that only ONE wasm module of its own may read. A plugin calls
+`host::sealed_run(module, method, records, args)`. The host fetches
+`/client/sealed/<module>.wasm` from the asking plugin's own app's site and hands the vault
+the bytes; the vault opens the records with a key made from the account, the network, the
+app and the SHA-256 of those bytes, runs the module in a walled frame, seals what the
+module says to seal, and answers the module's public result. The plugin never holds the
+key or the opened bytes. A changed module opens nothing the old one sealed, and another
+app that serves the same bytes opens nothing this app sealed. The vault approves
+nothing: whether a person lets a package run is the host's to ask.
+
+Code that many apps share is kept once: `host::sealed_run_shared(package, module, hash,
+method, records, args)` runs the module of ANOTHER package's site for the asking plugin's
+app. The module is named by the SHA-256 of its bytes, and the host hands the vault the
+file only if it has that hash. The key is the asking app's, as above. A sealed module may
+also call up to four libraries, each a sealed module that its import names by package,
+name and hash; the host fetches one when the vault says its runner lacks it, by the same
+rule. A library gets no key and no records, and the key stays the calling module's.
+
+Built in both hosts. The interface a sealed module is built to, the key and the checks are
+in `packages/user/Vault/README.md`, "Sealed runs"; `examples/sealed-sum` is a module in
+Rust. In a terminal `psicl` fetches the module's file and its vault process runs it, under
+the same rules and bounds, with the key made of the same vault secret
+(`packages/user/Vault/README.md`, "In a terminal"). A record sealed in a browser opens in a
+terminal that was signed in through the browser, and the other way. A terminal signed in
+with a key file holds no vault secret, and its sealed runs fail `vault-locked`.
+
 ## What an account is called
 
 An account is a 64-bit number. A name that compresses into 55 bits is read back from its

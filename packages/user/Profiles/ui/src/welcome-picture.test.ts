@@ -57,3 +57,10 @@ it("a name that reads back: the address it had; no picture: none is asked for", 
     expect(await pictureOf("tkaghnhqw", { picture: "/avatar/tkaghnhqw", pictureBlock: 0 })).toBe("/avatar/tkaghnhqw");
     expect(await pictureOf("tkaghnhqw", {})).toBeNull();
 });
+
+it.each([
+    ["two slashes at its start, which begin a host", "//host/x"],
+    ["a part that cannot be written as an address: one half of a character pair, alone", "/avatar/\ud800"],
+])("a picture said with text that is no path of one (%s) is not shown: no image, and nothing is thrown", async (_what, picture) => {
+    expect(await pictureOf("alice", { picture, pictureBlock: 7 })).toBeNull();
+});

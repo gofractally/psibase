@@ -5,8 +5,131 @@ use async_graphql::{InputObject, SimpleObject, Union};
 use std::collections::BTreeSet;
 
 // TODO: move
-/// A SHA-256 digest: 32 bytes, hex in JSON (C++ `psibase::Checksum256`).
-pub type Checksum256 = [u8; 32];
+/// A hash of 32 bytes: a SHA-256, and so the id of a block or of a
+/// transaction, the hash of a service's code, the root of a Merkle tree
+/// (C++ `psibase::Checksum256`).
+///
+/// In every binary format, and as a key, it is its 32 bytes, as the array
+/// of 32 bytes is. As text (JSON, plain or I-JSON, and GraphQL written as
+/// text) it is 64 hex digits in a string: capitals when written, either
+/// case when read, and text of any other length is not a value. In a
+/// schema it is the custom type `Checksum256` over those bytes.
+///
+/// It dereferences to the array and converts to and from it.
+#[derive(
+    Default,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::Key,
+    psio::Serde,
+)]
+#[psio(transparent, custom = "Checksum256")]
+pub struct Checksum256(pub [u8; 32]);
+
+impl psio::json::TextForm for Checksum256 {
+    fn to_text(&self, out: &mut String) {
+        psio::to_hex_into(self.0, out);
+    }
+    fn from_text(text: &str) -> Option<Self> {
+        psio::from_hex_array::<32>(text).ok().map(Checksum256)
+    }
+}
+psio::json_text_form!(Checksum256);
+psio::async_graphql_scalar!(Checksum256, "Checksum256", pql);
+
+/// Prints as the array of 32 bytes does.
+impl std::fmt::Debug for Checksum256 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl std::ops::Deref for Checksum256 {
+    type Target = [u8; 32];
+    fn deref(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+impl std::ops::DerefMut for Checksum256 {
+    fn deref_mut(&mut self) -> &mut [u8; 32] {
+        &mut self.0
+    }
+}
+impl From<[u8; 32]> for Checksum256 {
+    fn from(bytes: [u8; 32]) -> Self {
+        Checksum256(bytes)
+    }
+}
+impl From<Checksum256> for [u8; 32] {
+    fn from(hash: Checksum256) -> Self {
+        hash.0
+    }
+}
+/// What a SHA-256 hasher gives (`Sha256::finalize`), as the array takes it.
+impl From<sha2::digest::Output<sha2::Sha256>> for Checksum256 {
+    fn from(digest: sha2::digest::Output<sha2::Sha256>) -> Self {
+        Checksum256(digest.into())
+    }
+}
+impl AsRef<[u8]> for Checksum256 {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+impl AsMut<[u8]> for Checksum256 {
+    fn as_mut(&mut self) -> &mut [u8] {
+        &mut self.0
+    }
+}
+impl std::borrow::Borrow<[u8]> for Checksum256 {
+    fn borrow(&self) -> &[u8] {
+        &self.0
+    }
+}
+impl PartialEq<[u8; 32]> for Checksum256 {
+    fn eq(&self, other: &[u8; 32]) -> bool {
+        self.0 == *other
+    }
+}
+impl PartialEq<Checksum256> for [u8; 32] {
+    fn eq(&self, other: &Checksum256) -> bool {
+        *self == other.0
+    }
+}
+impl TryFrom<&[u8]> for Checksum256 {
+    type Error = std::array::TryFromSliceError;
+    fn try_from(bytes: &[u8]) -> Result<Self, Self::Error> {
+        <[u8; 32]>::try_from(bytes).map(Checksum256)
+    }
+}
+impl TryFrom<Vec<u8>> for Checksum256 {
+    type Error = Vec<u8>;
+    fn try_from(bytes: Vec<u8>) -> Result<Self, Self::Error> {
+        <[u8; 32]>::try_from(bytes).map(Checksum256)
+    }
+}
+impl IntoIterator for Checksum256 {
+    type Item = u8;
+    type IntoIter = std::array::IntoIter<u8, 32>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
+    }
+}
+impl<'a> IntoIterator for &'a Checksum256 {
+    type Item = &'a u8;
+    type IntoIter = std::slice::Iter<'a, u8>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
 
 pub type BlockNum = u32;
 pub type BlockTime = TimePointSec32;
@@ -301,6 +424,30 @@ impl Tapos {
     /// (`SystemService::sequencedLifetimeBlocks`).
     pub const SEQUENCED_LIFETIME_BLOCKS: u32 = 120;
 
+    /// THE SEQUENCE A SIGNER SIGNS for an account: the head block's time
+    /// in seconds, or one above the last it signed for the account
+    /// (`last_signed`; 0: none), whichever is higher. Never 0: the chain
+    /// accepts no sequence that is not above 0. The one rule of every
+    /// signer: a process's memory ([`SequenceMemory`]) and a memory that
+    /// is kept ([`sequence_after_kept`](Self::sequence_after_kept)).
+    pub fn sequence_after(head_seconds: i64, last_signed: u32) -> u32 {
+        let from_head = head_seconds.clamp(1, u32::MAX as i64) as u32;
+        from_head.max(last_signed.saturating_add(1))
+    }
+
+    /// [`sequence_after`](Self::sequence_after) for a memory that is KEPT
+    /// between runs (a browser's storage; `None`: nothing kept). One the
+    /// chain could not hold is not believed: no block accepts a sequence
+    /// more than [`MAX_SEQUENCE_AHEAD`](Self::MAX_SEQUENCE_AHEAD) above
+    /// its time, and time does not go back, so an account's last sequence
+    /// is never further above the head than that. A memory above it is of
+    /// another chain that was served from the same address (a test chain
+    /// started again), and is dropped.
+    pub fn sequence_after_kept(head_seconds: i64, kept: Option<u32>) -> u32 {
+        let held = |last: &u32| (*last as i64) <= head_seconds + Self::MAX_SEQUENCE_AHEAD as i64;
+        Self::sequence_after(head_seconds, kept.filter(held).unwrap_or(0))
+    }
+
     /// The expiration a hash-mode transaction is signed with, given the
     /// time of the head block the signer has just read.
     pub fn hash_expiration(head_time: TimePointSec) -> TimePointSec {
@@ -397,9 +544,8 @@ impl SequenceMemory {
 
     /// The next sequence to sign for `account`, and remembers it.
     pub fn next(&mut self, account: AccountNumber, head_time: TimePointSec) -> u32 {
-        let from_head = head_time.ticks().clamp(1, u32::MAX as i64) as u32;
         let last = self.last.entry(account).or_insert(0);
-        *last = from_head.max(last.saturating_add(1));
+        *last = Tapos::sequence_after(head_time.ticks(), *last);
         *last
     }
 }
@@ -415,6 +561,39 @@ pub fn next_sequence(account: AccountNumber, head_time: TimePointSec) -> u32 {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .next(account, head_time)
+}
+
+/// Whether the node's words say that a sequenced transaction's sequence is
+/// not above its account's last: Accounts' refusal of a trial (the `text`
+/// of the refusal, which Transact passes up as its own), and RTransact's
+/// two answers for one that was waiting
+/// (packages/system/Transact/PUSH-LEVELS.md). The one reader of those
+/// words for every signer in Rust.
+// (Accounts refuses inside Transact's own run of the transaction, so the
+// words reach the pusher as the top-level failure's text only while a
+// callee's text is passed up: the open decision of host-api.md 15.6.)
+pub fn is_sequence_refusal(words: &str) -> bool {
+    words.contains("is not above the last of ")
+        || words.contains("or another of its account with the same sequence, was applied")
+        || words.contains("A later transaction of this account was applied")
+}
+
+/// The account's last sequence, as a refusal for a used sequence names it
+/// (Accounts: `transaction sequence S is not above the last of <account>,
+/// L: ...`): `Some(L)`. `Some(0)` for the refusals of a sequence that do
+/// not name it; `None` where the words are no such refusal
+/// ([`is_sequence_refusal`]).
+pub fn refused_sequence_last(words: &str) -> Option<u32> {
+    if !is_sequence_refusal(words) {
+        return None;
+    }
+    let named = words
+        .split("is not above the last of ")
+        .nth(1)
+        .and_then(|rest| rest.split(", ").nth(1))
+        .and_then(|rest| rest.split(':').next())
+        .and_then(|last| last.trim().parse::<u32>().ok());
+    Some(named.unwrap_or(0))
 }
 
 #[derive(
@@ -987,7 +1166,7 @@ pub fn delta_commit_hash(
     through: BlockNum,
 ) -> Checksum256 {
     let mut bytes = [0u8; 44];
-    bytes[..32].copy_from_slice(set);
+    bytes[..32].copy_from_slice(&set[..]);
     bytes[32..40].copy_from_slice(&producer.value.to_le_bytes());
     bytes[40..].copy_from_slice(&through.to_le_bytes());
     crate::sha256(&bytes)
@@ -1006,7 +1185,7 @@ pub fn delta_commit_signed(
     bytes.extend_from_slice(b"psibase.dcommit\0");
     bytes.extend_from_slice(&producer.value.to_le_bytes());
     bytes.extend_from_slice(&through.to_le_bytes());
-    bytes.extend_from_slice(commit);
+    bytes.extend_from_slice(&commit[..]);
     bytes
 }
 
@@ -1245,16 +1424,16 @@ mod listed_tests {
     /// would take this hash for none.
     fn eight_zeros_then(rest: u8) -> Checksum256 {
         assert_ne!(rest, 0);
-        std::array::from_fn(|i| if i < 8 { 0 } else { rest })
+        Checksum256(std::array::from_fn(|i| if i < 8 { 0 } else { rest }))
     }
 
     /// doc/consensus/claims-build.md, 5.10, test 1.
     #[test]
     fn listed_finds_an_entry_by_its_hash() {
-        let k1: Checksum256 = std::array::from_fn(|i| i as u8 + 1);
-        let r1: Checksum256 = std::array::from_fn(|i| 0x80 + i as u8);
-        let other_vm: Checksum256 = [5; 32];
-        let both_vms: Checksum256 = [6; 32];
+        let k1: Checksum256 = Checksum256(std::array::from_fn(|i| i as u8 + 1));
+        let r1: Checksum256 = Checksum256(std::array::from_fn(|i| 0x80 + i as u8));
+        let other_vm: Checksum256 = [5; 32].into();
+        let both_vms: Checksum256 = [6; 32].into();
         let services = vec![
             entry("verify-k1", k1, 0),
             entry("verify-r1", r1, 0),
@@ -1265,7 +1444,7 @@ mod listed_tests {
             entry("verify-two", both_vms, 1),
             entry("verify-two", both_vms, 0),
             // 32 zero bytes name no code, though an entry has them
-            entry("verify-zero", [0; 32], 0),
+            entry("verify-zero", [0; 32].into(), 0),
             // A hash that begins with eight zero bytes names code
             entry("verify-lead0", eight_zeros_then(0x11), 0),
         ];
@@ -1274,10 +1453,10 @@ mod listed_tests {
         let cases: [(&str, Checksum256, Option<usize>); 10] = [
             ("the first entry's hash", k1, Some(0)),
             ("the second entry's hash", r1, Some(1)),
-            ("a hash no entry has", [9; 32], None),
+            ("a hash no entry has", [9; 32].into(), None),
             ("an entry's first 8 bytes, then others", first_8, None),
             ("an entry's first 31 bytes, then another", first_31, None),
-            ("32 zero bytes", [0; 32], None),
+            ("32 zero bytes", [0; 32].into(), None),
             ("the hash of an entry of another vmType", other_vm, None),
             ("a hash under both kinds of machine", both_vms, Some(4)),
             (
@@ -1329,15 +1508,15 @@ mod listed_tests {
     /// zero bytes, or ends with 31, names code.
     #[test]
     fn a_claim_names_no_code_by_all_32_bytes() {
-        assert!(claim([0; 32]).names_no_code());
+        assert!(claim([0; 32].into()).names_no_code());
         assert!(Claim::default().names_no_code());
-        let last_alone: Checksum256 = std::array::from_fn(|i| (i == 31) as u8);
-        let first_alone: Checksum256 = std::array::from_fn(|i| (i == 0) as u8);
+        let last_alone: Checksum256 = Checksum256(std::array::from_fn(|i| (i == 31) as u8));
+        let first_alone: Checksum256 = Checksum256(std::array::from_fn(|i| (i == 0) as u8));
         for (what, hash) in [
             ("eight zero bytes, then others", eight_zeros_then(0x11)),
             ("31 zero bytes, then one that is not", last_alone),
             ("one byte that is not zero, then 31 that are", first_alone),
-            ("no zero byte", [7; 32]),
+            ("no zero byte", [7; 32].into()),
         ] {
             assert!(!claim(hash).names_no_code(), "{what}");
         }
@@ -1348,11 +1527,11 @@ mod listed_tests {
     /// the record's own list, or names no code.
     #[test]
     fn the_claims_rule_is_the_librarys() {
-        const NONE: Checksum256 = [0; 32];
-        let k1: Checksum256 = std::array::from_fn(|i| i as u8 + 1);
-        let bls: Checksum256 = std::array::from_fn(|i| 0x80 + i as u8);
-        let other_vm: Checksum256 = [5; 32];
-        let unlisted: Checksum256 = [9; 32];
+        const NONE: Checksum256 = Checksum256([0; 32]);
+        let k1: Checksum256 = Checksum256(std::array::from_fn(|i| i as u8 + 1));
+        let bls: Checksum256 = Checksum256(std::array::from_fn(|i| 0x80 + i as u8));
+        let other_vm: Checksum256 = [5; 32].into();
+        let unlisted: Checksum256 = [9; 32].into();
         let lead0 = eight_zeros_then(0x11);
         let lead0_unlisted = eight_zeros_then(0x12);
         let services = vec![
@@ -1499,7 +1678,7 @@ mod listed_tests {
         let hash = |n: u32| -> Checksum256 {
             let mut hash = [0x5a; 32];
             hash[28..].copy_from_slice(&n.to_be_bytes());
-            hash
+            hash.into()
         };
         let producers: Vec<Producer> = (0..PRODUCERS)
             .map(|i| Producer {
@@ -1642,6 +1821,62 @@ mod replay_protection_tests {
             SequenceMemory::new().next(alice, TimePointSec::from_ticks(0)),
             1
         );
+    }
+
+    #[test]
+    fn a_kept_memory_gives_the_heads_time_or_one_above_the_last_signed() {
+        let next = Tapos::sequence_after_kept;
+        assert_eq!(next(1_800_000_000, None), 1_800_000_000);
+        assert_eq!(next(1_800_000_000, Some(0)), 1_800_000_000);
+        assert_eq!(next(1_800_000_000, Some(1_799_999_990)), 1_800_000_000);
+        // A burst within one second of the head runs ahead of it.
+        assert_eq!(next(1_800_000_000, Some(1_800_000_000)), 1_800_000_001);
+        assert_eq!(next(1_800_000_000, Some(1_800_000_007)), 1_800_000_008);
+        // Up to what the chain could hold.
+        assert_eq!(next(1_800_000_000, Some(1_800_003_600)), 1_800_003_601);
+        // Never 0: the chain accepts no sequence that is not above 0.
+        assert_eq!(next(0, None), 1);
+        assert_eq!(next(-5, None), 1);
+    }
+
+    /// THE FAULT: a memory of another chain at this address, whose clock
+    /// was ahead, believed: every sequence signed from it is more than the
+    /// chain allows above the block's time, and each is refused.
+    #[test]
+    fn a_kept_memory_the_chain_could_not_hold_is_dropped() {
+        let next = Tapos::sequence_after_kept;
+        assert_eq!(next(1_800_000_000, Some(1_800_003_601)), 1_800_000_000);
+        assert_eq!(next(1_800_000_000, Some(u32::MAX)), 1_800_000_000);
+        // A process's memory is not kept, and is not dropped: a head that
+        // went back never lowers it (`a_sequence_is_the_head_time_or_one_above_the_last`).
+        assert_eq!(
+            Tapos::sequence_after(1_800_000_000, 1_800_003_601),
+            1_800_003_602
+        );
+    }
+
+    #[test]
+    fn the_nodes_three_refusals_for_a_used_sequence_are_known() {
+        const NAMED: &str = "transaction sequence 1800000000 is not above the last of alice, 1800000009: this or a later transaction of the account was applied";
+        const SAME: &str =
+            "This transaction, or another of its account with the same sequence, was applied.";
+        const LATER: &str = "A later transaction of this account was applied; sign it again.";
+        assert!([NAMED, SAME, LATER].into_iter().all(is_sequence_refusal));
+        // The account's last, where the words name it; 0 where they do not.
+        assert_eq!(
+            [NAMED, SAME, LATER].map(refused_sequence_last),
+            [Some(1_800_000_009), Some(0), Some(0)]
+        );
+        // Not these: nothing is signed again for them.
+        for other in [
+            "transaction has expired",
+            "transaction's reference block is more than 120 blocks old",
+            "Insufficient token balance",
+            "transaction sequence is more than 3600 above the block's time in seconds",
+        ] {
+            assert!(!is_sequence_refusal(other), "{other}");
+            assert_eq!(refused_sequence_last(other), None, "{other}");
+        }
     }
 
     #[test]

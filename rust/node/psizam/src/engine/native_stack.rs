@@ -5,9 +5,7 @@
 //! inaccessible page below it; calls nested inside it (a service calling a
 //! service) are already there and stay there. One stack per thread, kept
 //! between calls. Its size is the caller's: the node's engines are all
-//! given the same, 288 MiB (the C++ maps 256 MiB; the difference is the
-//! room of code version 2's tail calls, which a nested call may need
-//! whatever version the outermost is of).
+//! given the same, 256 MiB, as the C++ maps.
 //!
 //! The stack budget (`max_stack_bytes`) is what ends recursion; this stack
 //! only has to be large enough never to be what runs out first.
@@ -114,7 +112,7 @@ pub(crate) fn on_native_stack<R>(size: usize, f: impl FnOnce() -> R) -> R {
 /// `on_native_stack` for a caller outside this crate that enters wasm
 /// through an engine of its own: `psitest` runs its test module this way, so
 /// that the services the module's host functions call are nested calls and
-/// stay on the stack the module was entered on, as in the C++ `psitest`
+/// stay on the stack the module was entered on, as in the C++ `psitestc`
 /// (`test_module::nativeStackBytes`). Nothing in a node calls this.
 pub fn run_on_native_stack<R>(size: usize, f: impl FnOnce() -> R) -> R {
     on_native_stack(size, f)

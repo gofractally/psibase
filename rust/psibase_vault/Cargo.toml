@@ -29,10 +29,11 @@ hmac = "0.12"
 sha2 = { version = "0.10", default-features = false }
 # The account's key in every app, from its key roots: the same pure Rust.
 psibase_app_keys = { path = "../psibase_app_keys" }
+# An account's name as its number, as every other program computes it: the
+# one codec, linked (a leaf on psio alone, so the module still has no imports).
+psibase_names.workspace = true
 
 [dev-dependencies]
-# An account's name as its number, as every other program computes it: the tests hold the module's own to it.
-psibase_names.workspace = true
 # The compressed P-384 public key of a derived private key (tests/derivation_v3.rs): the version the
 # `psibase` crate signs with.
 p384 = { version = "=0.13.1", default-features = false, features = ["arithmetic"] }

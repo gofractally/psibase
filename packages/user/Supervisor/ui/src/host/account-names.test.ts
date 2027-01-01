@@ -78,7 +78,7 @@ const made = (names = true) => {
     /** `app`'s plugin asks the host, as the broker hands the call on; its answer. */
     const call = async (app: string, method: string, args: unknown, notification = false) => {
         const id = ++last;
-        inner.hostCall({ id, from: app, app, origin: app, root: 0, own: false, notification, confirm: false, method, json: JSON.stringify(args) } as HostCall);
+        inner.hostCall({ id, from: app, app, origin: app, root: 0, own: false, notification, method, json: JSON.stringify(args) } as HostCall);
         for (let i = 0; i < 50 && !replies.some((reply) => reply.id === id); ++i) await turns();
         const reply = replies.find((one) => one.id === id);
         return reply && { method: reply.method, value: JSON.parse(reply.json) as unknown };
@@ -207,12 +207,11 @@ describe("what a resolver keeps (account-resolver.ts)", () => {
         expect([MAX_ACCOUNT_NAMES, NAMES_KEPT]).toEqual([64, 2048]);
         const name = (i: number) => `kept-account-number-${String(i).padStart(4, "0")}`;
         const id = (i: number) => accountNumberFromString(name(i));
-        const spelled = new Map(Array.from({ length: NAMES_KEPT + 1 }, (_, i) => [accountName(id(i)), name(i)]));
+        const spelled = new Map(Array.from({ length: NAMES_KEPT + 1 }, (_, i) => [id(i), name(i)]));
         const sizes: number[] = [];
-        const resolver = accountResolver(async (query) => {
-            const list = JSON.parse(query.slice(query.indexOf("["), query.lastIndexOf("]") + 1)) as string[];
+        const resolver = accountResolver(async (list) => {
             sizes.push(list.length);
-            return list.map((text) => spelled.get(text) ?? null);
+            return list.map((one) => spelled.get(one) ?? null);
         });
         // One more than is kept, 64 at a time.
         for (let from = 0; from <= NAMES_KEPT; from += MAX_ACCOUNT_NAMES) {

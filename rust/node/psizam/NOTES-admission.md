@@ -293,28 +293,19 @@ the member functions of `NativeFunctions`; the two are compared
 C++ signature changes, `host.rs` must change with it**; `live_tables` then
 fails until it does.
 
-### 3.5 The code a claim names (`claim.rs`; no part of the port)
+### 3.5 The code a claim names
 
-One rule here is not the C++ policy's: `admit_for_a_claim` is `admit_with`, and then
-refuses what was admitted if the module holds a float or a vector (the type f32, f64 or
-v128 wherever a value type is written; an operator of floats; any operator of the prefix
-0xFD) or an atomic operator (the prefix 0xFE). The rule and its numbers are
-`doc/consensus/claims.md`, section 7; the engine asks it where a cache of the engines
-that count a claim's gas admits a module (`engine/cache.rs`, `ModuleCache::obtain`).
+It is admitted by `admit_with`, as every code is (`doc/consensus/claims.md`, section 7):
+a cache of the engines that count a claim's gas asks nothing more of a module
+(`engine/cache.rs`, `ModuleCache::obtain`).
 
-The parser is not changed by it. As it reads a module it notes the first of these it
-meets (`Notes`, a field of the parser and of the validator of a body), and nothing in
-the port reads a note. So `admit_with` answers every module as before, and the
-differential test against the C++ is of `admit_with`.
+A shared memory, and a global the module imports, are in no code: the first pass refuses
+both (3.2), and `tests/claim_code.rs` holds it to that.
 
-What the notes do not cover, because no admitted module has it: a shared memory, and a
-global the module imports. The first pass refuses both for every code (3.2), and
-`tests/claim_code.rs` holds it to that.
-
-The rule has a vector file, `doc/consensus/vectors/claim-code.json`, which that test
-file reads (`admission_for_a_claim_follows_the_vectors`). It is not written by this
-crate: `claim_code_vectors.py`, beside it, puts each module together byte by byte and
-takes each verdict from the numbers of the document. The file is one JSON value with
+What such code may hold has a vector file, `doc/consensus/vectors/claim-code.json`,
+which that test file reads (`admission_follows_the_vectors`). It is not written by this
+crate: `claim_code_vectors.py`, beside it, puts each module together byte by byte.
+The file is one JSON value with
 every case on a line of its own, so the test reads it with a line scanner and the crate
 needs no JSON library for it.
 

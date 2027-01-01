@@ -13,7 +13,7 @@
 // WHEN IT ENDS (asked to stop, a signal, a failure, its time limit) it stops the node BY THE PID IT STARTED and
 // removes the run folder, which is a constant (chain-lib.mjs `RUN`); KEEP=1 leaves the folder (never the node).
 //
-//   WALK_TOOLS=<a build-shaped directory: rust/rust-node-target/release/psinode-rs, rust/release/psibase,
+//   WALK_TOOLS=<a build-shaped directory: rust/rust-node-target/release/psinoder, rust/release/psibase,
 //               share/psibase/packages> PLAYWRIGHT=<a directory that holds node_modules/playwright-core>
 //   [LIMIT_HOURS=8] [KEEP=1]
 //       node chain.mjs
@@ -26,8 +26,8 @@ import { CA, CHAIN, HANDOFF, HOST, KEEPER, ONLY_THIS_MACHINE, PORT, PROXY, PROXY
 
 const TOOLS = process.env.WALK_TOOLS;
 const PLAYWRIGHT = process.env.PLAYWRIGHT;
-if (!TOOLS || !fs.existsSync(path.join(TOOLS, "rust/rust-node-target/release/psinode-rs")) || !PLAYWRIGHT || !fs.existsSync(path.join(PLAYWRIGHT, "node_modules/playwright-core"))) {
-    console.error("not started: WALK_TOOLS names a build-shaped directory with psinode-rs, PLAYWRIGHT a directory that holds node_modules/playwright-core (see the top of this file)");
+if (!TOOLS || !fs.existsSync(path.join(TOOLS, "rust/rust-node-target/release/psinoder")) || !PLAYWRIGHT || !fs.existsSync(path.join(PLAYWRIGHT, "node_modules/playwright-core"))) {
+    console.error("not started: WALK_TOOLS names a build-shaped directory with psinoder, PLAYWRIGHT a directory that holds node_modules/playwright-core (see the top of this file)");
     process.exit(2);
 }
 if (fs.existsSync(RUN)) {

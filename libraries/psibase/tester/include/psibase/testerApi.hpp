@@ -122,7 +122,7 @@ namespace psibase::tester::raw
    TESTER_NATIVE(commitSubjective) bool commitSubjective(std::uint32_t chain);
    TESTER_NATIVE(abortSubjective) void abortSubjective(std::uint32_t chain);
 
-   // The chain's vault (rust/node/psinode/VAULT.md, section 9; psitest-rs).
+   // The chain's vault (rust/node/psinode/VAULT.md, section 9; psitestr).
    // A new chain has none, as a node nobody signed in to. Mode 1 makes it
    // the first time and unlocks it as a test node's is (its state says
    // `development`); mode 2 locks it.

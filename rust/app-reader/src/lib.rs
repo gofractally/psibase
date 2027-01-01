@@ -113,6 +113,35 @@
 //! sentence stands in place of the build's, and the dependency stays
 //! where the build writes it.
 //!
+//! `[[install]]`: an install step, an action the app's account sends each
+//! time the app is installed, after its code is set. The table is written
+//! once for each step, at most [`MOST_STEPS`] times, and the steps are
+//! done in the order written. `method` names the action. `service` is the
+//! account it is sent to, the app's own where the key is left out.
+//! `arguments` is a table of the action's arguments by name, where it has
+//! any: a text, a whole number, yes or no, and lists and tables of those,
+//! at most [`MOST_NESTING`] one inside another. A number that is not
+//! whole, a whole number of 2^53 or more either side of nought (a script
+//! that reads `psibase.json` cannot hold one), a date and a time are
+//! refused there:
+//! such an argument is said as a text. A step is at most
+//! [`MOST_STEP_BYTES`] bytes as `psibase.json` says it.
+//! The sender is the app's account in every step and no key names
+//! another, so an app with no account has no step. A step sent to the
+//! app's own account, or to a sub-account of it, is sent to code the app
+//! has: it is refused where no part of the app is that account's code. A
+//! step is done again at the next install: it is written so that doing
+//! it twice changes nothing. A step names its method by name: a `method`
+//! that begins with `#`, which is how a method's number is written, is
+//! refused. Beyond that the reader takes `service` and `method` as texts
+//! that are not empty; that one names an account and the other a method
+//! is held where `psibase.json` is read for a deploy, by the chain's own
+//! rules.
+//!
+//! HOW LONG. A description is at most [`MOST_DESCRIPTION_BYTES`] bytes,
+//! and the `psibase.json` it comes to at most [`MOST_MANIFEST_BYTES`],
+//! which is what the App Store reads of one.
+//!
 //! A key or table that is not known is refused, never passed over.
 //! Nothing here is about tests: an app has tests when its folder has the
 //! file `tests/web.ts`, and a `tests` table or key is refused like any
@@ -159,7 +188,7 @@ use alloc::vec::Vec;
 use core::fmt;
 use core::ops::Range;
 use files::Files;
-use toml_edit::{ImDocument, Item, TableLike};
+use toml_edit::{ImDocument, Item, TableLike, Value};
 
 /// The description's file name, in the project's folder.
 pub const DESCRIPTION: &str = "app.toml";
@@ -209,10 +238,48 @@ impl fmt::Display for Fault {
 
 impl core::error::Error for Fault {}
 
+/// Whether `c` does something where it is printed other than be shown:
+/// it moves the cursor, ends the line or turns the reading order. Such a
+/// character is written as its number wherever the reader writes a text,
+/// in what it says to a person and in `psibase.json`.
+pub(crate) fn moves(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{061c}'
+                | '\u{200e}'
+                | '\u{200f}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2066}'..='\u{2069}'
+        )
+}
+
+/// `text` as a terminal can be given it: a character that [`moves`] is
+/// written as its number (`\u{1b}`).
+pub(crate) fn shown(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        if moves(c) {
+            out.extend(c.escape_unicode());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Whether a script's number says `whole` exactly: under 2^53 either side
+/// of nought.
+pub(crate) fn a_script_says(whole: i64) -> bool {
+    whole.unsigned_abs() < 1 << 53
+}
+
 fn fault<T>(line: Option<usize>, text: impl Into<String>) -> Result<T, Fault> {
     Err(Fault {
         line,
-        text: text.into(),
+        text: shown(&text.into()),
     })
 }
 
@@ -428,6 +495,47 @@ pub struct Dependency {
     pub by_build: bool,
 }
 
+/// The most install steps an app has.
+pub const MOST_STEPS: usize = 16;
+
+/// The most bytes one install step comes to, as `psibase.json` says it.
+pub const MOST_STEP_BYTES: usize = 4096;
+
+/// The most lists and tables, one inside another, among the arguments of
+/// an install step.
+pub const MOST_NESTING: usize = 8;
+
+/// The most bytes a description is.
+pub const MOST_DESCRIPTION_BYTES: usize = 64 * 1024;
+
+/// The most bytes the `psibase.json` of a description comes to. It is
+/// what the App Store reads of one: `MAX_MANIFEST` of
+/// `packages/user/AppStore/query-service/src/listing.rs`, and
+/// `tests/store.rs` holds the two to one number.
+pub const MOST_MANIFEST_BYTES: usize = 16 * 1024;
+
+/// An install step: an action the app's account sends each time the app
+/// is installed. One `[[install]]` table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Step {
+    /// The account the action is sent to.
+    pub service: String,
+    pub method: String,
+    /// The action's arguments by name, in the order written.
+    pub arguments: Vec<(String, Argument)>,
+}
+
+/// A value among a step's arguments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Argument {
+    Text(String),
+    Whole(i64),
+    Bool(bool),
+    List(Vec<Argument>),
+    /// Members by name, in the order written.
+    Table(Vec<(String, Argument)>),
+}
+
 /// An app as its description and its project's files say it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct App {
@@ -452,6 +560,8 @@ pub struct App {
     pub dependencies: Vec<Dependency>,
     /// Which of [`CARRIED`] the project has.
     pub carried: Vec<String>,
+    /// Its install steps, in the order written.
+    pub install: Vec<Step>,
 }
 
 impl App {
@@ -545,6 +655,15 @@ fn read_given<'a>(
     names: impl IntoIterator<Item = &'a str>,
     text_of: Option<&dyn Fn(&str) -> Option<Vec<u8>>>,
 ) -> Result<App, Fault> {
+    if description.len() > MOST_DESCRIPTION_BYTES {
+        return fault(
+            None,
+            format!(
+                "it is {} bytes, and a description is at most {MOST_DESCRIPTION_BYTES}",
+                description.len()
+            ),
+        );
+    }
     let text = core::str::from_utf8(description).map_err(|not| Fault {
         line: Some(lines_before(&description[..not.valid_up_to()]) + 1),
         text: "it is not UTF-8 text".to_string(),
@@ -554,6 +673,7 @@ fn read_given<'a>(
         files: &files,
         text_of,
         text,
+        breaks: text.match_indices('\n').map(|(at, _)| at).collect(),
         used: Vec::new(),
     }
     .read()
@@ -610,11 +730,22 @@ struct Built {
 /// A table's key as it was read: the value, and its line.
 type Written<T> = Option<(T, Option<usize>)>;
 
+/// An install step as it was read: the service where it names one, the
+/// method, the arguments, and its line.
+type WrittenStep = (
+    Option<String>,
+    String,
+    Vec<(String, Argument)>,
+    Option<usize>,
+);
+
 struct Reader<'a> {
     files: &'a Files<'a>,
     /// None: there is no text to ask for.
     text_of: Option<&'a dyn Fn(&str) -> Option<Vec<u8>>>,
     text: &'a str,
+    /// Where each line of `text` ends.
+    breaks: Vec<usize>,
     /// A table's `uses`: the part or module, the line, the names.
     used: Vec<(User, Option<usize>, Vec<String>)>,
 }
@@ -629,7 +760,8 @@ const LIBRARY_INSTEAD: &str = "Write the handle of the library's archive, as `ps
 
 /// The tables and keys of a description, as a fault names them.
 const SAYS: &str = "account, name, [service], [query], [index.N], [validate], [nodelocal], \
-                    [plugin], [cli], [pages], [module.NAME], [lib.NAME], [dependencies]";
+                    [plugin], [cli], [pages], [module.NAME], [lib.NAME], [dependencies], \
+                    [[install]]";
 
 impl Reader<'_> {
     fn read(mut self) -> Result<App, Fault> {
@@ -644,6 +776,7 @@ impl Reader<'_> {
         let mut tables = Vec::new();
         let mut pages = None;
         let mut written = Vec::new();
+        let mut steps = Vec::new();
         for (name, item) in root.iter() {
             let line = self.line_of(root, name);
             match name {
@@ -714,6 +847,7 @@ impl Reader<'_> {
                     }
                 }
                 "dependencies" => written = self.dependencies(item, line)?,
+                "install" => steps = self.install(item, line)?,
                 other => {
                     // (what is often looked for here, and where it is)
                     let besides = match other {
@@ -783,6 +917,7 @@ impl Reader<'_> {
                 .filter(|name| self.files.exists(name))
                 .map(|name| name.to_string())
                 .collect(),
+            install: Vec::new(),
         };
         if app.account.is_none() && !app.code().is_empty() {
             return fault(None, "an app with code says which account it runs as: write account = \"...\" at the top");
@@ -807,6 +942,32 @@ impl Reader<'_> {
                     by_build: false,
                 }),
             }
+        }
+        for (service, method, arguments, line) in steps {
+            let Some(account) = &app.account else {
+                return fault(line, "an install step is sent by the app's account, and this app has none: write account = \"...\" at the top");
+            };
+            let step = Step {
+                service: service.unwrap_or_else(|| account.clone()),
+                method,
+                arguments,
+            };
+            let own = step
+                .service
+                .strip_prefix(account.as_str())
+                .filter(|sub| sub.is_empty() || sub.starts_with('+'));
+            if own.is_some_and(|sub| !app.code().iter().any(|(_, of)| of == sub)) {
+                return fault(line, format!("this install step is sent to {}, which is read as an account of this app, and no part of the app is that account's code ([service] is the app's own account, [query] is +1, [index.N] is +<N+1>, [validate] is +255)", step.service));
+            }
+            let bytes = manifest::step_bytes(&step);
+            if bytes > MOST_STEP_BYTES {
+                return fault(line, format!("this install step comes to {bytes} bytes as psibase.json says it, and a step is at most {MOST_STEP_BYTES}"));
+            }
+            app.install.push(step);
+        }
+        let bytes = manifest::manifest(&app).len();
+        if bytes > MOST_MANIFEST_BYTES {
+            return fault(None, format!("the psibase.json of this description comes to {bytes} bytes, and one is at most {MOST_MANIFEST_BYTES}, which is what the App Store reads of it. What makes it long: the pages' policy, the reasons of [dependencies] and the [[install]] steps"));
         }
         Ok(app)
     }
@@ -843,7 +1004,7 @@ impl Reader<'_> {
     // ---- where a thing is in the file ------------------------------------
 
     fn line(&self, span: Option<Range<usize>>) -> Option<usize> {
-        span.map(|span| self.text[..span.start].matches('\n').count() + 1)
+        span.map(|span| self.breaks.partition_point(|at| *at < span.start) + 1)
     }
 
     /// The line `key` of `table` is written on.
@@ -864,15 +1025,15 @@ impl Reader<'_> {
         {
             return Fault {
                 line,
-                text: format!("`{name}` is written twice: an app has one of each part, and a table has each key once. Put everything of it in one place"),
+                text: shown(&format!("`{name}` is written twice: an app has one of each part, and a table has each key once. Put everything of it in one place")),
             };
         }
         Fault {
             line,
-            text: format!(
+            text: shown(&format!(
                 "this is not TOML ({})",
                 message.lines().collect::<Vec<_>>().join("; ")
-            ),
+            )),
         }
     }
 
@@ -1377,6 +1538,143 @@ impl Reader<'_> {
         }
         Ok(out)
     }
+
+    // ---- the install steps -------------------------------------------------
+
+    /// Each step as written: the service where it names one, the method,
+    /// the arguments, and its line.
+    fn install(&self, item: &Item, line: Option<usize>) -> Result<Vec<WrittenStep>, Fault> {
+        let Some(tables) = item.as_array_of_tables() else {
+            return fault(line, "an install step is a table of its own: write [[install]] on a line, once for each step, and its keys under it (method = \"init\")");
+        };
+        let mut out = Vec::new();
+        for table in tables.iter() {
+            let line = self.line(table.span()).or(line);
+            if out.len() == MOST_STEPS {
+                return fault(
+                    line,
+                    format!("an app has at most {MOST_STEPS} install steps, and this is one more"),
+                );
+            }
+            let mut service = None;
+            let mut method = None;
+            let mut arguments = Vec::new();
+            for (key, value) in table.iter() {
+                let line = self.line_of(table, key).or(line);
+                match key {
+                    "method" => {
+                        let name = step_text(value, line, "[[install]] method", "name the action the step sends")?;
+                        // Mirror: `AppManifest::parse` refuses the same
+                        // step (rust/psibase/src/app_folder.rs).
+                        if name.starts_with('#') {
+                            return fault(line, format!("[[install]] method {name:?} begins with `#`, which is how a method's number is written: a step names the action it sends by its name"));
+                        }
+                        method = Some(name);
+                    }
+                    "service" => service = Some(step_text(value, line, "[[install]] service", "name the account the step is sent to, or take the line out and it is the app's own")?),
+                    "arguments" => {
+                        let Some(members) = value.as_table_like() else {
+                            return fault(line, "[[install]] arguments is a table of the action's arguments by name: arguments = { name = \"value\" }");
+                        };
+                        arguments = self.members(members, line, 0)?;
+                    }
+                    "sender" => return fault(line, "[[install]] has no key `sender`: an install step is sent by the app's account and by no other. Take the line out"),
+                    other => return fault(line, format!("[[install]] has no key `{other}`. A step's keys are: method, service, arguments")),
+                }
+            }
+            let Some(method) = method else {
+                return fault(
+                    line,
+                    "[[install]] names the action it sends: method = \"init\"",
+                );
+            };
+            out.push((service, method, arguments, line));
+        }
+        Ok(out)
+    }
+
+    /// The members of a table among a step's arguments, in the order
+    /// written. `inside`: how many lists and tables the table is inside.
+    fn members(
+        &self,
+        table: &dyn TableLike,
+        line: Option<usize>,
+        inside: usize,
+    ) -> Result<Vec<(String, Argument)>, Fault> {
+        let mut out = Vec::new();
+        for (name, item) in table.iter() {
+            let line = self.line_of(table, name).or(line);
+            let argument = match item {
+                Item::Value(value) => self.argument(name, value, line, inside)?,
+                Item::Table(members) => {
+                    may_nest(name, line, inside)?;
+                    Argument::Table(self.members(members, line, inside + 1)?)
+                }
+                Item::ArrayOfTables(tables) => {
+                    may_nest(name, line, inside + 1)?;
+                    Argument::List(
+                        tables
+                            .iter()
+                            .map(|members| {
+                                Ok(Argument::Table(self.members(members, line, inside + 2)?))
+                            })
+                            .collect::<Result<_, Fault>>()?,
+                    )
+                }
+                Item::None => continue,
+            };
+            out.push((name.to_string(), argument));
+        }
+        Ok(out)
+    }
+
+    fn argument(
+        &self,
+        name: &str,
+        value: &Value,
+        line: Option<usize>,
+        inside: usize,
+    ) -> Result<Argument, Fault> {
+        let line = self.line(value.span()).or(line);
+        Ok(match value {
+            Value::String(text) => Argument::Text(text.value().clone()),
+            Value::Integer(whole) if a_script_says(*whole.value()) => {
+                Argument::Whole(*whole.value())
+            }
+            Value::Integer(_) => {
+                return fault(line, format!("[[install]] arguments: `{name}` holds a whole number of 2^53 or more either side of nought, which a script that reads psibase.json cannot hold: write it as a text in quotes"));
+            }
+            Value::Boolean(yes) => Argument::Bool(*yes.value()),
+            Value::Array(values) => {
+                may_nest(name, line, inside)?;
+                Argument::List(
+                    values
+                        .iter()
+                        .map(|value| self.argument(name, value, line, inside + 1))
+                        .collect::<Result<_, Fault>>()?,
+                )
+            }
+            Value::InlineTable(members) => {
+                may_nest(name, line, inside)?;
+                Argument::Table(self.members(members, line, inside + 1)?)
+            }
+            Value::Float(_) => {
+                return fault(line, format!("[[install]] arguments: `{name}` holds a number that is not written as a whole number, which a step does not say as such: write a whole number with no point and no exponent, and any other as a text in quotes"));
+            }
+            Value::Datetime(_) => {
+                return fault(line, format!("[[install]] arguments: `{name}` holds a date or a time, which a step does not say as such: write it as a text in quotes"));
+            }
+        })
+    }
+}
+
+/// A list or table of the argument `name` that is inside `inside` others
+/// is refused where that is deeper than a step's arguments go.
+fn may_nest(name: &str, line: Option<usize>, inside: usize) -> Result<(), Fault> {
+    if inside >= MOST_NESTING {
+        return fault(line, format!("[[install]] arguments: `{name}` holds lists and tables more than {MOST_NESTING} deep"));
+    }
+    Ok(())
 }
 
 /// What the build writes for every app, so that no app repeats it: the
@@ -1465,6 +1763,15 @@ fn bytes_of_a_stack(item: &Item, line: Option<usize>, table: &str) -> Result<u32
     }
 }
 
+/// A step's `method` or `service`: a text that says something.
+fn step_text(item: &Item, line: Option<usize>, what: &str, instead: &str) -> Result<String, Fault> {
+    match item.as_str() {
+        Some("") => fault(line, format!("{what} is empty: {instead}")),
+        Some(text) => Ok(text.to_string()),
+        None => fault(line, format!("{what} is a text in quotes")),
+    }
+}
+
 fn string(item: &Item, line: Option<usize>, what: &str) -> Result<String, Fault> {
     match item.as_str() {
         Some(text) if !text.is_empty() => Ok(text.to_string()),
@@ -1490,5 +1797,32 @@ fn strings(item: &Item, line: Option<usize>, what: &str) -> Result<Vec<String>, 
             line,
             format!("{what} is a list of texts in quotes: [\"one\", \"two\"]"),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::moves;
+    use alloc::format;
+
+    /// THE STEP AT THE MOST HOLDS EVERY CHARACTER THAT `moves` NAMES
+    /// beyond the control characters, written as its number
+    /// (`tests/step-at-the-most/psibase.json`). Another reader of a step
+    /// that keeps a list of its own is held to that file: a character
+    /// added to `moves` is added to the file, and the other reader's test
+    /// of the file then says that its list lacks one.
+    #[test]
+    fn the_step_at_the_most_holds_every_character_that_moves_beyond_the_controls() {
+        const WRITTEN: &str = include_str!("../tests/step-at-the-most/psibase.json");
+        let mut named = 0;
+        for c in ('\0'..=char::MAX).filter(|c| moves(*c) && !c.is_control()) {
+            named += 1;
+            assert!(
+                WRITTEN.contains(&format!("\\u{:04x}", c as u32)),
+                "U+{:04X} is not in the file",
+                c as u32
+            );
+        }
+        assert!(named > 0);
     }
 }

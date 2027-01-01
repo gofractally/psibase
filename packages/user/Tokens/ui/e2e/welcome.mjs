@@ -1,19 +1,25 @@
-// A NEW ACCOUNT'S WELCOME PAYMENT, for every browser suite that signs a
-// person up (gofractally/psibase#2404).
+// A NEW ACCOUNT'S WELCOME PAYMENT, for every browser suite that brings a
+// new account to the wallet (gofractally/psibase#2404).
 //
-// The sign-up accepts nothing for the account it makes. Its 100.0000 of
-// the network's token WAIT, held by `genesis` for it; its own balance is
-// 0.0000 and it has not accepted the token. (Its fuel is held by `vserver`
-// and needs no acceptance: it can act at once.) Before it can pay anybody,
-// deposit with an exchange or open an escrow in that token,
-// the person accepts the token and claims the payment, in the wallet.
+// Nothing is accepted for a new account. A welcome that the command line
+// pays it (chain-cli.mjs `fund`: 100.0000 of the network's token out of the
+// payer's own balance, sent to wait) WAITS, held by the payer for it; its
+// own balance is 0.0000 and it has not accepted the token. (Its fuel is
+// held by the service that bills, where one does, and needs no acceptance:
+// it can act at once.) Before it can pay anybody, deposit with an exchange
+// or open an escrow in that token, the person accepts the token and claims
+// the payment, in the wallet.
 //
 // `welcomeWaits` asserts the first, as the wallet shows it; `claimWelcome`
 // does the second THROUGH THE PAGE, as a person does: no command line.
 // Both act in the page they are given, in which the person is signed in.
 //
 // The token's screen shows its balances in three groups (groups.mjs): the
-// welcome is the row under HELD FOR YOU whose trustee is genesis.
+// welcome is the row under HELD FOR YOU whose trustee is the payer
+// (`from`: `prod` unless the walk had another account pay).
+//
+// `giftIsOwn`, at the end, is of another thing: the gift a sign-up through
+// the pages takes by itself, which the invite app carried.
 import { act, heldFor, rowButton, rowSays } from "./groups.mjs";
 
 /**
@@ -21,9 +27,9 @@ import { act, heldFor, rowButton, rowSays } from "./groups.mjs";
  * the wallet's plugin gives it), the account that issues it, and the name
  * that account gave it. THE ONE PLACE the walks of this folder name any of
  * them. The token is `psi`, issued by the account `psi`: a token whose
- * name is its issuer's account name is called by the name alone. (The
- * account `genesis` is not its issuer: it HOLDS what was issued and
- * releases it, so the welcome waits "from @genesis".)
+ * name is its issuer's account name is called by the name alone. (Who
+ * PAYS a welcome is not its issuer: it is the account whose own balance
+ * the payment comes out of, so the welcome waits "from @" that account.)
  */
 export const NETWORK_TOKEN = "psi";
 export const NETWORK_TOKEN_ISSUER = "psi";
@@ -31,11 +37,13 @@ export const NETWORK_TOKEN_NAME = "psi";
 /** Whether `text` names the network's token: its label as a word of its own (`psi` is also inside `psicl` and `psibase`). */
 export const namesNetworkToken = (text) => new RegExp(`(?<![A-Za-z0-9.#-])${NETWORK_TOKEN}(?![A-Za-z0-9.#-])`).test(text);
 
-/** What a sign-up is sent, as the wallet writes it. */
+/** What a new account is sent, as the wallet writes it. */
 export const WELCOME = "100.0000";
-/** The line the wallet shows wherever the new account's balance of 0 is shown. */
-export const WAITING_LINE = `${WELCOME} waiting from @genesis: accept ${NETWORK_TOKEN}'s terms to claim it`;
-/** What the welcome's row is called: what genesis wrote, and that it waits. */
+/** Who pays a welcome unless the walk names another account: chain-cli.mjs `fund`'s own default. */
+export const WELCOME_FROM = "prod";
+/** The line the wallet shows wherever the new account's balance of 0 is shown; `from`: who paid the welcome. */
+export const waitingLine = (from = WELCOME_FROM) => `${WELCOME} waiting from @${from}: accept ${NETWORK_TOKEN}'s terms to claim it`;
+/** What the welcome's row is called: what its payer wrote (chain-cli.mjs `fund`'s memo), and that it waits. */
 export const WELCOME_ROW = "Welcome · waiting";
 /** What the row's button says to an account that has not accepted the token. */
 export const ACCEPT_TO_CLAIM = `Accept ${NETWORK_TOKEN}'s terms to claim`;
@@ -83,10 +91,18 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
  * BEFORE the person accepts: their own balance of the network's token is
  * 0.0000, they have not accepted it (the wallet offers the acceptance,
  * naming its issuer, with the link to its terms page), and
- * 100.0000 waits from genesis with the memo "Welcome", to be taken only
- * together with the acceptance. Returns the line the wallet shows.
+ * 100.0000 waits from whoever paid it (`from`) with the memo "Welcome", to
+ * be taken only together with the acceptance. Returns the line the wallet
+ * shows.
+ *
+ * `bills` MUST BE SAID: the account the chain names as billing, as the
+ * caller's command line reads it (chain-cli.mjs `cli.billingService()`),
+ * or `null` where the chain says that nobody bills. No account is named
+ * here, and a caller that does not say is not taken to mean "nobody".
  */
-export const welcomeWaits = async (page, { root, psi }) => {
+export const welcomeWaits = async (page, { root, psi, from = WELCOME_FROM, bills }) => {
+    if (bills === undefined) throw new Error("welcomeWaits is not told who bills: give `bills` (chain-cli.mjs cli.billingService()), or null where nobody does");
+    const WAITING_LINE = waitingLine(from);
     await toToken(page, root, psi);
     const main = page.locator("main");
     await main.locator('[data-testid="token-balance"]').getByText("0.0000", { exact: true }).waitFor({ timeout: T });
@@ -102,19 +118,22 @@ export const welcomeWaits = async (page, { root, psi }) => {
     // (The terms address names a token by its own name where it has one.)
     if (terms !== `https://${NETWORK_TOKEN_ISSUER}.${root}/token/${NETWORK_TOKEN_NAME}/terms`) throw new Error(`the link to the token's terms is ${terms}`);
     await panel.getByRole("button", { name: "Accept this token", exact: true }).waitFor({ timeout: T });
-    // What waits: ONE row under HELD FOR YOU, held by genesis, named by
-    // what genesis wrote, the whole of it; its button accepts the token's
+    // What waits: ONE row under HELD FOR YOU, held by its payer, named by
+    // what the payer wrote, the whole of it; its button accepts the token's
     // terms with the claim, and there is no plain Claim.
-    const waiting = heldFor(main, "genesis", { what: "waiting" });
+    const waiting = heldFor(main, from, { what: "waiting" });
     await waiting.first().waitFor({ timeout: T });
     if ((await waiting.count()) !== 1) throw new Error("more than the one payment waits for a new account");
     const says = await rowSays(waiting);
-    if (says.party !== "genesis" || says.name !== WELCOME_ROW || says.figure !== WELCOME) throw new Error(`the welcome's row says ${JSON.stringify(says)}`);
+    if (says.party !== from || says.name !== WELCOME_ROW || says.figure !== WELCOME) throw new Error(`the welcome's row says ${JSON.stringify(says)}`);
     await rowButton(waiting, ACCEPT_TO_CLAIM).waitFor({ timeout: T });
     if (await rowButton(waiting, "Claim").count()) throw new Error("the payment is offered with a plain Claim to an account that has not accepted the token");
-    // And the fuel it can act with, held by the billing service: not its to move.
-    const fuel = heldFor(main, "vserver", { what: "fuel" });
-    await fuel.locator('[data-testid="row-note"]').getByText("only @vserver moves it").waitFor({ timeout: T });
+    // And the fuel it can act with, held by the service that bills (the account the chain names): not its to
+    // move. Where nobody bills there is no fuel, and no such row is looked for.
+    if (bills !== null) {
+        const fuel = heldFor(main, bills, { what: "fuel" });
+        await fuel.locator('[data-testid="row-note"]').getByText(`only @${bills} moves it`).waitFor({ timeout: T });
+    }
     return WAITING_LINE;
 };
 
@@ -127,11 +146,12 @@ export const welcomeWaits = async (page, { root, psi }) => {
  * whether to take the token in automatically from now on: `always`
  * answers yes (what the suites written before this assumed of the
  * network's token: a payment of it lands), otherwise "Just this once".
+ * `from`: who paid the welcome (the row's trustee).
  */
-export const claimWelcome = async (page, { root, psi, always = true }) => {
+export const claimWelcome = async (page, { root, psi, always = true, from = WELCOME_FROM }) => {
     await toToken(page, root, psi);
     const main = page.locator("main");
-    const waiting = heldFor(main, "genesis", { what: "waiting" });
+    const waiting = heldFor(main, from, { what: "waiting" });
     await waiting.first().waitFor({ timeout: T });
     await act(page, waiting, ACCEPT_TO_CLAIM, {
         submit: "Accept token and claim",

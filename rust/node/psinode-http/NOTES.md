@@ -80,7 +80,7 @@ caller with a loop of its own), and `HttpConfig::extra_get` (targets under
 `/native/` that the C++ does not have, looked at after every C++ target:
 the node's status report). `psinode-http-serve` stays as the test binary of
 this crate's own tests; `live/http_diff.py` takes the node's binary with
-`PSINODE_HTTP_RS=<psinode-rs>`.
+`PSINODE_HTTP_RS=<psinoder>`.
 
 ### Why not hyper
 
@@ -343,7 +343,7 @@ directory is new; `p2p-tap`, `ws-relay` and `state-dump.wasm` as
 
 ```sh
 cd rust/node && cargo build --offline -p psinode-http     # the Rust node
-S=$(mktemp -d /tmp/psinode-rs-http-XXXXXX)
+S=$(mktemp -d /tmp/psinoder-http-XXXXXX)
 # from the repository root
 perl -e 'alarm 1750; exec @ARGV' python3 rust/node/psinode-difftest/capture/capture_chain.py \
     --build <home>/psibase-cpp-reference --out $S/cap/out --work $S/cap/work --keep \
@@ -381,7 +381,7 @@ chain (`a.snapshot` and `tap-a.p2pcap`) up to the follower's head with
 `psinode-replay`'s library, running what each block's callbacks posted
 after each block, and serves. It is given the follower's config file and
 options (`--host 1 --host psibase.localhost --p2p`). The numbers below are
-of the capture `/tmp/psinode-rs-http-IIC0vt/cap3` (head block 44; chain:
+of the capture `/tmp/psinoder-http-IIC0vt/cap3` (head block 44; chain:
 `Minimal`, `Explorer`, `AuthSig`, `TokenUsers`, one more package installed,
 transfers, a key rotation, the loop service).
 
@@ -629,7 +629,7 @@ files can be unusable.
    `outcome: "trial_failed"`.)
 5. **A C++ node started on a copy of a cleanly stopped node's database
    directory aborted** (`sal: retain of control block ... whose reference
-   count was zero`), once, on a copy of `/tmp/psinode-rs-exec-cap2/work/single/a`
+   count was zero`), once, on a copy of `/tmp/psinoder-exec-cap2/work/single/a`
    that `create-snapshot` and `psitest` had read. Restarting a stopped
    follower in place works. A node stopped with SIGTERM leaves "database
    was not shut down cleanly". Neither was investigated.
@@ -1361,7 +1361,7 @@ runs** (the nodes got a third of a core to one core; those numbers are
 lower bounds and the two nodes cannot be ranked by them) and 15 to 40
 during the fan-out runs. C++: the frozen reference build
 (`<home>/psibase-cpp-reference`, psinode 0.29.0). Rust:
-`psinode-rs` at `6269d0f27`, release. Both: single producer, a fresh dev
+`psinoder` at `6269d0f27`, release. Both: single producer, a fresh dev
 chain (70 packages) booted as `tps_bench.py` does, `service-threads = 4`
 in the config, `--usage-metering off`. Client: `psibase-sockload`, 4
 threads, over the node's unix socket; it used 0.00 to 0.15 of a core in
@@ -1376,7 +1376,7 @@ Commands (from the repository root):
 ```sh
 (cd rust && cargo build --release --offline -p psibase-load)        # psibase-sockload
 (cd rust/node && cargo build --release --offline -p psinode)
-S="python3 rust/node/psinode-http/live/sock_bench.py --work /tmp/psinode-rs-threads-p0"
+S="python3 rust/node/psinode-http/live/sock_bench.py --work /tmp/psinoder-threads-p0"
 perl -e 'alarm 1500; exec @ARGV' $S --impl rust --label r1 --idle-list 1000,2000,10000,30000,100000
 perl -e 'alarm 1500; exec @ARGV' $S --impl cpp  --label r1 --idle-list 1000,2000,10000,30000,100000
 # per-block events (C++ only: the Rust node has no UI events)
@@ -1517,7 +1517,7 @@ types cross threads and the head is read without a lock.
 
 ### What a request does to the node-local databases today (measured)
 
-`psinode-rs` (phase 1 build, release), a fresh dev chain, one connection,
+`psinoder` (phase 1 build, release), a fresh dev chain, one connection,
 `/native/admin/rs/threads` read before and after 11,114 `GET
 /common/tapos/head` and 5,313 GraphQL queries (`sock_bench.py --do stats`).
 Per request, the same for both kinds:
@@ -1599,7 +1599,7 @@ From the brief and the owner's additions during phase 0:
    `x-admin` does not know in the host configuration document has made the
    services refuse the configuration before, so new options stay out of
    that document (command line and config file only) unless the reference
-   build's `x-admin` is shown to tolerate them; `psinode-rs --help` is
+   build's `x-admin` is shown to tolerate them; `psinoder --help` is
    compared with the reference build's text in a test, which has to list
    the Rust-only options deliberately; and each is a difference from the
    C++ node to record in `doc/rust-node-review-notes.md`.
@@ -1867,10 +1867,10 @@ a block a second throughout; requests over the unix socket from
 ```sh
 (cd rust/node && cargo build --release --offline -p psinode -p psinode-http -p psinode-replay -p psitest)
 (cd rust && cargo build --release --offline -p psibase-load)
-S="python3 rust/node/psinode-http/live/sock_bench.py --cache /tmp/psinode-rs-threads2-cache"
+S="python3 rust/node/psinode-http/live/sock_bench.py --cache /tmp/psinoder-threads2-cache"
 # the curve (one fresh node per row)
-for t in 1 2 4 8 16; do perl -e 'alarm 600; exec @ARGV' $S --work /tmp/psinode-rs-threads2-m1/r$t --impl rust --label r$t --service-threads $t --do get --connections-list 1,64 --get-seconds 8; done
-perl -e 'alarm 600; exec @ARGV' $S --work /tmp/psinode-rs-threads2-m1/c --impl cpp --label c --do get --connections-list 1,64 --get-seconds 8
+for t in 1 2 4 8 16; do perl -e 'alarm 600; exec @ARGV' $S --work /tmp/psinoder-threads2-m1/r$t --impl rust --label r$t --service-threads $t --do get --connections-list 1,64 --get-seconds 8; done
+perl -e 'alarm 600; exec @ARGV' $S --work /tmp/psinoder-threads2-m1/c --impl cpp --label c --do get --connections-list 1,64 --get-seconds 8
 # the same while the node takes transfers; short queries beside long ones; idle sockets
 perl -e 'alarm 800; exec @ARGV' $S --work W --impl rust --service-threads 4 --do getload --connections-list 16 --get-seconds 8 --load-connections 16 --accounts 16
 perl -e 'alarm 800; exec @ARGV' $S --work W --impl rust --service-threads 4 --rs-extra "--query-inline-budget 700" --do budget --connections-list 4 --get-seconds 8
@@ -2253,7 +2253,7 @@ PSINODE_HTTP_TEST_LOCAL=0 cargo test --offline -p psinode-http                  
 # live, against the frozen C++ build
 for t in 4 1 16; do for phase in http peers produce single; do
   PSINODE_RS_EXTRA="--service-threads $t" perl -e 'alarm 1700; exec @ARGV' python3 rust/node/psinode/live/sync_live.py \
-     --build $B --state-dump $SD --psinode-rs $R/psinode-rs --tools $R --time-limit 1450 --phase $phase
+     --build $B --state-dump $SD --psinoder $R/psinoder --tools $R --time-limit 1450 --phase $phase
 done; done
 PSINODE_RS_EXTRA="--service-threads 4" ... --phase kill
 ```
@@ -2284,7 +2284,7 @@ PSINODE_RS_EXTRA="--service-threads 4" ... --phase kill
   that option, and `1` on the C++ follower, which was not. That is the
   option, not an answer; with 1 the phase is as before phase 2 (720 of 726
   equal, the 6 others the known PSSZ error wording).
-* `rust/node/psitest/compare.py`: **25 modules, 180 cases, 180 equal, 0 different** (release `psitest-rs` of this build against the frozen reference; the command of `../psitest/NOTES.md`).
+* `rust/node/psitest/compare.py`: **25 modules, 180 cases, 180 equal, 0 different** (release `psitestr` of this build against the frozen reference; the command of `../psitest/NOTES.md`).
 
 ### 8. Requirements, one by one
 

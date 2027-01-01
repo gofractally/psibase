@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """The history index built on index thread 0 against the one built on the
 chain thread (psinode-native/INDEX-THREADS.md; gofractally/psibase#2405),
-on a live psinode-rs under a load of signed token transfers.
+on a live psinoder under a load of signed token transfers.
 
     python3 rust/node/psinode/live/index_threads_live.py --build <C++ build> \\
-        --psinode-rs <psinode-rs> --load <psibase-load> --work /tmp/psibase-index-<name>
+        --psinoder <psinoder> --load <psibase-load> --work /tmp/psibase-index-<name>
 
 For each way of indexing (`PSINODE_INDEX_THREADS` = off, inline, threads)
 it starts a fresh single producer, boots the dev chain, makes the accounts
@@ -133,7 +133,7 @@ def one(args, mode):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--build', required=True, help='the C++ build tree (share/psibase/packages, rust/release/psibase)')
-    parser.add_argument('--psinode-rs', required=True)
+    parser.add_argument('--psinoder', required=True)
     parser.add_argument('--load', required=True, help='psibase-load')
     parser.add_argument('--work', required=True, help='scratch directory (must not exist or be empty)')
     parser.add_argument('--keep', action='store_true', help='keep the node directories after a run that passed')

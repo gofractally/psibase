@@ -81,18 +81,20 @@ class StandInSharedWorker {
 }
 
 let handle: (event: MessageEvent) => void;
+let create: (typeof import("./frame"))["createClientPluginHost"];
 beforeAll(async () => {
     (window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM.setURL(`https://supervisor.${NETWORK}/host.html`);
     Object.defineProperty(window, "origin", { configurable: true, value: `https://supervisor.${NETWORK}` });
     Object.defineProperty(navigator, "locks", { configurable: true, value: locks });
     (globalThis as unknown as { SharedWorker: unknown }).SharedWorker = StandInSharedWorker;
+    // (The frame's module is loaded here, once, as the other frame tests load it: a test's own time is the test's.)
+    ({ createClientPluginHost: create } = await import("./frame"));
 });
 afterEach(() => workers.clear());
 
 /** A frame of its own for each case (what it knows of its document being left is the frame's, and stays). */
-const frame = async () => {
-    const { createClientPluginHost } = await import("./frame");
-    handle = createClientPluginHost({ identity: async () => ({ user: undefined, token: undefined }), submit: async () => ({ block: 0, floor: 0 }), signOut: async () => true }, Promise.resolve("c0ffee")).handle;
+const frame = () => {
+    handle = create({ identity: async () => ({ user: undefined, token: undefined }), submit: async () => ({ block: 0, floor: 0 }), signOut: async () => true }, Promise.resolve("c0ffee")).handle;
 };
 const page = { postMessage: () => undefined } as unknown as Window;
 const origin = `https://chat.${NETWORK}`;
@@ -105,7 +107,7 @@ const byes = (worker: Worker) => worker.heard.filter((m) => m.t === "bye").lengt
 
 describe("the frame's `bye` to a shared host it lets go", () => {
     it("IS SAID when its last page on that account closes and its document stays in use: the worker is told to end", async () => {
-        await frame();
+        frame();
         post("open");
         await until(() => workers.size === 1 && only().made === 1);
         expect([only().made, byes(only()), only().empty]).toEqual([1, 0, 0]);
@@ -117,7 +119,7 @@ describe("the frame's `bye` to a shared host it lets go", () => {
     });
 
     it("IS NOT SAID once the frame's own document was left (`pagehide`): its lock is freed, the host ends, the worker is NOT told to end", async () => {
-        await frame();
+        frame();
         post("open");
         await until(() => workers.size === 1 && only().made === 1);
         window.dispatchEvent(new Event("pagehide"));

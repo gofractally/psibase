@@ -102,7 +102,7 @@ pub const NODE_REFUSED_CODE: u32 = 8;
 pub const NODE_REFUSED: &str = "node-refused: ";
 /// What the network's resource service says, after an account, of an account that cannot pay for a
 /// transaction it is billed for
-/// (packages/system/VirtualServer/service/src/tx_cache/balance_cache.rs). It says the account as the
+/// (the billing service at `vserver`, which is not of this tree). It says the account as the
 /// text of its number: the name, or `#` and 13 characters for a name that does not fit its number.
 pub const NO_FUEL_WORDS: &str = " has insufficient resource balance";
 /// The kind this plugin's own error begins with where the account's send was refused because the
@@ -413,7 +413,7 @@ pub fn invite_members_proposal(
 /// for a long name a number's text ("sendPreApproved"). They are the same method when the chain's number of
 /// both is the same, which is what is compared here. A name that is none of these is given back as it came.
 pub fn method_name(method: &str) -> String {
-    const KNOWN: [&str; 15] = [
+    const KNOWN: [&str; 16] = [
         "newAccount",
         "inviteMembers",
         "acceptInvite",
@@ -428,6 +428,7 @@ pub fn method_name(method: &str) -> String {
         "setDefiner",
         "refresh",
         "setAuthServ",
+        "claimOwner",
         "runAs",
     ];
     let number = MethodNumber::from(method);
@@ -439,13 +440,28 @@ pub fn method_name(method: &str) -> String {
 
 /// Whether one of these actions changes who controls the account (the
 /// service's own rule: `is_control`).
+///
+/// THE LIST IS A COPY OF THE SERVICE'S (`is_control_pattern` in
+/// `../../service/src/lib.rs`), a service and its names a line, and a name
+/// is an action by its number, as the service takes it. The test
+/// `tests/control_list.rs` reads both and fails where either has a name
+/// the other lacks: a name is added in both places.
 pub fn is_control(actions: &[Act]) -> bool {
+    // control list: begin
+    const LIST: &[(&str, &[&str])] = &[
+        ("auth-multi", &["setRecord", "setDefiner", "inviteMembers"]),
+        ("accounts", &["setAuthServ", "setActAs", "claimOwner"]),
+        ("transact", &["runAs"]),
+        ("auth-delg", &["setOwner"]),
+        ("auth-sig", &["setKeys"]),
+        ("auth-dyn", &["set_mgmt"]),
+    ];
+    // control list: end
     actions.iter().any(|a| {
-        (a.service == SERVICE_NAME
-            && ["setRecord", "setDefiner", "inviteMembers"]
-                .contains(&method_name(&a.method).as_str()))
-            || (a.service == "accounts" && method_name(&a.method) == "setAuthServ")
-            || (a.service == "transact" && method_name(&a.method) == "runAs")
+        let method = MethodNumber::from(a.method.as_str());
+        LIST.iter().any(|(service, names)| {
+            a.service == *service && names.iter().any(|name| method == MethodNumber::from(*name))
+        })
     })
 }
 
@@ -504,7 +520,7 @@ pub fn checker_of(value: &Value) -> Result<Checksum256, String> {
     if hash == [0; 32] {
         return Err(format!("its checker is {ZERO_HASH}"));
     }
-    Ok(hash)
+    Ok(hash.into())
 }
 
 /// A member's key as the query service answers it, if the member is a key: (its checker's hash, its
@@ -1415,7 +1431,7 @@ fn of(needed: u32, approvers: u32) -> String {
 fn rechecked_line(person: &Person, old: &Person) -> Line {
     let code = |who: &Who| {
         who.only_key()
-            .map(|(hash, _)| hex(hash))
+            .map(|(hash, _)| hex(&hash[..]))
             .unwrap_or_default()
     };
     Line {
@@ -1485,7 +1501,7 @@ fn set_record_sections(record: &SetRecord, now: Option<&RecordNow>) -> Vec<Secti
                 .count()
                 > 1 =>
         {
-            format!("{} (checked by code {})", who.name(), hex(hash))
+            format!("{} (checked by code {})", who.name(), hex(&hash[..]))
         }
         _ => who.name(),
     };

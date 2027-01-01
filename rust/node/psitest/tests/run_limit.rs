@@ -1,4 +1,4 @@
-//! `testerCutRuns` (`psitest/src/host.rs`): a limit that a service arms for
+//! `testerCutRuns` (`psitest-chain/src/host.rs`): a limit that a service arms for
 //! a run (the host function `setMaxCpuTime`) ends no run of a test chain
 //! until its test asks for that, and ends it once the test has asked.
 //!
@@ -73,7 +73,7 @@ fn genesis() -> SignedTransaction {
     signed(Transaction {
         tapos: Default::default(),
         actions: vec![Action {
-            rawData: psio::to_pssz(&data).into(),
+            rawData: psio::to_pssz(&data),
             ..Default::default()
         }],
         claims: Vec::new(),
@@ -165,7 +165,7 @@ fn traces(name: &str, text: &str) -> [TransactionTrace; 2] {
         std::process::id()
     ));
     std::fs::write(&path, text).unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_psitest-rs"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_psitestr"))
         .arg(&path)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -173,7 +173,7 @@ fn traces(name: &str, text: &str) -> [TransactionTrace; 2] {
         .env_remove("PSITEST_TIMEOUT")
         .env_remove("PSITEST_DEBUG_MODULE")
         .spawn()
-        .expect("psitest-rs starts");
+        .expect("psitestr starts");
     let mut out = child.stdout.take().unwrap();
     let mut err = child.stderr.take().unwrap();
     let out = std::thread::spawn(move || {
@@ -195,7 +195,7 @@ fn traces(name: &str, text: &str) -> [TransactionTrace; 2] {
             let _ = child.kill();
             let _ = child.wait();
             let _ = std::fs::remove_file(&path);
-            panic!("psitest-rs did not end in 600 s");
+            panic!("psitestr did not end in 600 s");
         }
         std::thread::sleep(Duration::from_millis(20));
     };

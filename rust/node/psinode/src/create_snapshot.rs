@@ -5,7 +5,7 @@
 //! In the C++ this is a wasm program that `psitest` runs (`psibase
 //! create-snapshot [-b] [-z] [-s KEY]... DATABASE SNAPSHOT-FILE`). Here it
 //! is native code against the node's database layer, offered as the binary
-//! `psinode-rs-create-snapshot` (`src/bin/`). It reads what the C++ program
+//! `psinoder-create-snapshot` (`src/bin/`). It reads what the C++ program
 //! reads, in its order, and writes the same bytes but for the rows of the
 //! write-only database (item 2 below), which the C++ program does not
 //! write yet. The file has no time, no host name and nothing unordered in
@@ -83,7 +83,7 @@ fn native<T, E: std::fmt::Display>(result: std::result::Result<T, E>) -> Result<
 /// ignored: a file the operator believes they signed must not be written
 /// without the signature.
 pub const SIGN_REFUSED: &str =
-    "psinode-rs-create-snapshot does not sign: -s/--sign reads a private key from a file on disk, \
+    "psinoder-create-snapshot does not sign: -s/--sign reads a private key from a file on disk, \
 which the Rust node does not do. The snapshot holds the producers' signatures the node collected; \
 to add another, use `psibase create-snapshot -s` of the C++ tools";
 
@@ -816,7 +816,7 @@ mod tests {
                     &writer,
                     &id,
                     &psibase::StateDeltaRef {
-                        id: [7; 32],
+                        id: [7; 32].into(),
                         size: 9
                     }
                 )
@@ -826,8 +826,8 @@ mod tests {
             id,
             state: Some(psibase::SnapshotStateItem {
                 state: StateChecksum {
-                    serviceRoot: [1; 32],
-                    nativeRoot: [2; 32],
+                    serviceRoot: [1; 32].into(),
+                    nativeRoot: [2; 32].into(),
                     eventsRoots: None,
                     headDelta: None,
                 },
@@ -1269,8 +1269,8 @@ mod tests {
         out.write(&SnapshotHeader::VERSION.to_le_bytes()).unwrap();
         out.row(2, &[0, 1, 0], &[9; 5]).unwrap();
         let state = StateChecksum {
-            serviceRoot: [1; 32],
-            nativeRoot: [2; 32],
+            serviceRoot: [1; 32].into(),
+            nativeRoot: [2; 32].into(),
             eventsRoots: None,
             headDelta: None,
         };

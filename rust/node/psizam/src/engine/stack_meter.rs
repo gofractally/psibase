@@ -11,9 +11,14 @@
 //! wrote and admission did not judge is kept from the compiler
 //! (gofractally/psibase#3420): the module is handed on WITHOUT ITS AUTHOR'S
 //! CUSTOM SECTIONS, but for `psizam.execution`, and with the node's own two
-//! after everything it holds. Nothing else about the module changes.
+//! after everything it holds.
+//!
+//! It is also where A TAIL CALL TO A FUNCTION OF ANOTHER TYPE BECOMES A CALL
+//! AND A RETURN (`doc/consensus/tail-calls.md`, section 4;
+//! [`as_calls_and_returns`]): no road to the compiler has one compiled as a
+//! tail call. Nothing else about the module changes.
 
-use wasmparser::{Parser, Payload};
+use wasmparser::{FuncType, Operator, Parser, Payload, TypeRef};
 
 /// One little-endian `u32` per defined function, in order. The compiler
 /// takes the costs of the last section of this name, and refuses a module
@@ -120,21 +125,213 @@ fn without_authors_sections(wasm: &[u8], room: usize) -> Result<Vec<u8>, String>
     Ok(out)
 }
 
-/// Returns `wasm` as the compiler is handed it: without the custom sections
-/// its author wrote but for `psizam.execution` ([`without_authors_sections`]),
-/// with the stack cost of each of its defined functions attached and its
-/// start function deferred (`with_costs(wasm, Some(costs))` of the shim; the
-/// node never compiles an unmetered module).
-pub fn with_costs(wasm: &[u8], costs: &[u32]) -> Result<Vec<u8>, String> {
-    let mut out = without_authors_sections(wasm, costs.len() * 4 + 64)?;
-    // (the functions are counted in what is handed on: a section that is
-    // left out is read by no parser of the engine's, here or in a compiler)
+/// A tail-call instruction: where its opcode is in the module, and where
+/// the byte after its operands is.
+struct TailCall {
+    at: usize,
+    after: usize,
+}
+
+/// A body of the code section that holds a tail call to a function of
+/// another type: where its size is written, where its content begins and
+/// ends, and those tail calls in their order.
+struct Body {
+    size_at: usize,
+    start: usize,
+    end: usize,
+    of_another_type: Vec<TailCall>,
+}
+
+/// What [`with_costs`] reads of the module it hands on.
+struct Read {
+    /// The number of functions the module defines.
+    functions: usize,
+    /// Where the content of the code section begins and ends.
+    code: Option<(usize, usize)>,
+    /// The bodies with a tail call to a function of another type.
+    bodies: Vec<Body>,
+}
+
+/// THE TAIL CALLS TO A FUNCTION OF ANOTHER TYPE, body by body
+/// (`doc/consensus/tail-calls.md`, section 4). A tail call takes the place
+/// of the function that makes it only where the function called has that
+/// function's own type: the same parameters and the same results, each in
+/// the same order, under whatever index the type is written. The arguments
+/// then go where the calling function's own were, and no engine needs room
+/// for more. Every other tail call is a call followed by a return.
+///
+/// The type of the function called is, for `return_call`, that of the
+/// function named, imported or defined, and for `return_call_indirect` the
+/// type the instruction names. Every instruction of every body is read,
+/// reached or not.
+fn read(wasm: &[u8]) -> Result<Read, String> {
+    let said = |e: wasmparser::BinaryReaderError| e.to_string();
+    let place = |at: u64| usize::try_from(at).map_err(|_| "a place is past what a machine holds");
+    let mut types: Vec<FuncType> = Vec::new();
+    // The type index of each function, the imported ones first
+    let mut function_types: Vec<u32> = Vec::new();
     let mut functions = 0usize;
-    for payload in Parser::new(0).parse_all(&out) {
-        if let Payload::FunctionSection(section) = payload.map_err(|e| e.to_string())? {
-            functions += section.count() as usize;
+    let mut code = None;
+    let mut bodies = Vec::new();
+    // The body that is read next: its number among those the module
+    // defines, and where its size is written
+    let (mut number, mut size_at) = (0usize, 0usize);
+    for payload in Parser::new(0).parse_all(wasm) {
+        match payload.map_err(said)? {
+            Payload::TypeSection(section) => {
+                for ty in section.into_iter_err_on_gc_types() {
+                    types.push(ty.map_err(said)?);
+                }
+            }
+            Payload::ImportSection(section) => {
+                for import in section.into_imports() {
+                    if let TypeRef::Func(ty) | TypeRef::FuncExact(ty) = import.map_err(said)?.ty {
+                        function_types.push(ty);
+                    }
+                }
+            }
+            Payload::FunctionSection(section) => {
+                functions += section.count() as usize;
+                for ty in section {
+                    function_types.push(ty.map_err(said)?);
+                }
+            }
+            Payload::CodeSectionStart {
+                unchecked_range, ..
+            } => {
+                let (start, end) = (place(unchecked_range.start)?, place(unchecked_range.end)?);
+                code = Some((start, end));
+                size_at = leb_u32(wasm, start)?.1;
+            }
+            Payload::CodeSectionEntry(body) => {
+                let (start, end) = (place(body.range().start)?, place(body.range().end)?);
+                if leb_u32(wasm, size_at)? != (end - start, start) {
+                    return Err("a function body is not where its size says".to_string());
+                }
+                let type_of = |index: u32| {
+                    types
+                        .get(index as usize)
+                        .ok_or("a type index is out of range")
+                };
+                let type_of_function = |index: usize| {
+                    function_types
+                        .get(index)
+                        .ok_or("a function index is out of range")
+                        .and_then(|ty| type_of(*ty))
+                };
+                let imported = function_types
+                    .len()
+                    .checked_sub(functions)
+                    .ok_or("a function has no type")?;
+                let own = type_of_function(imported + number)?;
+                let mut of_another_type = Vec::new();
+                let mut operators = body.get_operators_reader().map_err(said)?;
+                while !operators.eof() {
+                    let (operator, at) = operators.read_with_offset().map_err(said)?;
+                    let called = match operator {
+                        Operator::ReturnCall { function_index } => {
+                            type_of_function(function_index as usize)?
+                        }
+                        Operator::ReturnCallIndirect { type_index, .. } => type_of(type_index)?,
+                        _ => continue,
+                    };
+                    if called != own {
+                        of_another_type.push(TailCall {
+                            at: place(at)?,
+                            after: place(operators.original_position())?,
+                        });
+                    }
+                }
+                if !of_another_type.is_empty() {
+                    bodies.push(Body {
+                        size_at,
+                        start,
+                        end,
+                        of_another_type,
+                    });
+                }
+                number += 1;
+                size_at = end;
+            }
+            _ => {}
         }
     }
+    Ok(Read {
+        functions,
+        code,
+        bodies,
+    })
+}
+
+/// The module with each tail call of `bodies` written as a call and a
+/// return: `return_call x` as `call x`, `return`; `return_call_indirect y t`
+/// as `call_indirect y t`, `return`. A body that holds one is a byte longer
+/// for each, and its size and the size of the code section say so. Every
+/// other byte of the module is as it was.
+fn as_calls_and_returns(
+    wasm: Vec<u8>,
+    code: Option<(usize, usize)>,
+    bodies: &[Body],
+) -> Result<Vec<u8>, String> {
+    let (Some((content, end)), false) = (code, bodies.is_empty()) else {
+        return Ok(wasm);
+    };
+    // Where the section begins: its id, before its size
+    let mut section = 8;
+    loop {
+        let (size, begins) = leb_u32(&wasm, section + 1)?;
+        if begins == content {
+            break;
+        }
+        section = begins + size;
+    }
+    let mut made = Vec::with_capacity(end - content + 2 * bodies.len());
+    let mut copied = content;
+    for body in bodies {
+        made.extend_from_slice(&wasm[copied..body.size_at]);
+        let mut written = Vec::with_capacity(body.end - body.start + body.of_another_type.len());
+        let mut from = body.start;
+        for call in &body.of_another_type {
+            written.extend_from_slice(&wasm[from..call.at]);
+            written.push(match wasm[call.at] {
+                0x12 => 0x10,
+                0x13 => 0x11,
+                _ => return Err("a tail call is not where it was read".to_string()),
+            });
+            written.extend_from_slice(&wasm[call.at + 1..call.after]);
+            written.push(0x0f);
+            from = call.after;
+        }
+        written.extend_from_slice(&wasm[from..body.end]);
+        leb(written.len(), &mut made);
+        made.extend_from_slice(&written);
+        copied = body.end;
+    }
+    made.extend_from_slice(&wasm[copied..end]);
+    let mut out = Vec::with_capacity(wasm.len() + made.len() - (end - content) + 5);
+    out.extend_from_slice(&wasm[..section]);
+    out.push(10);
+    leb(made.len(), &mut out);
+    out.extend_from_slice(&made);
+    out.extend_from_slice(&wasm[end..]);
+    Ok(out)
+}
+
+/// Returns `wasm` as the compiler is handed it: without the custom sections
+/// its author wrote but for `psizam.execution` ([`without_authors_sections`]),
+/// with each tail call to a function of another type as a call and a return
+/// ([`as_calls_and_returns`]), with the stack cost of each of its defined
+/// functions attached and its start function deferred (`with_costs(wasm,
+/// Some(costs))` of the shim; the node never compiles an unmetered module).
+pub fn with_costs(wasm: &[u8], costs: &[u32]) -> Result<Vec<u8>, String> {
+    let out = without_authors_sections(wasm, costs.len() * 4 + 64)?;
+    // (what is handed on is what is read: a section that is left out is
+    // read by no parser of the engine's, here or in a compiler)
+    let Read {
+        functions,
+        code,
+        bodies,
+    } = read(&out)?;
     if costs.len() != functions {
         return Err(format!(
             "{} stack costs for {} functions",
@@ -142,6 +339,7 @@ pub fn with_costs(wasm: &[u8], costs: &[u32]) -> Result<Vec<u8>, String> {
             functions
         ));
     }
+    let mut out = as_calls_and_returns(out, code, &bodies)?;
     // The host sets budgets as u32; a cost beyond this can never be met.
     if costs.iter().any(|cost| *cost >= 1 << 31) {
         return Err("function stack cost is too large".to_string());
@@ -283,6 +481,129 @@ mod tests {
         let mut name = EMPTY.to_vec();
         name.extend_from_slice(&[0, 2, 5, b'x']);
         assert!(with_costs(&name, &[]).is_err());
+    }
+
+    /// What the compiler is handed of a module, without the node's two
+    /// sections after it.
+    fn handed_on(wasm: &[u8], functions: usize) -> Vec<u8> {
+        let mut out = with_costs(wasm, &vec![16; functions]).unwrap();
+        let node = custom(COSTS_SECTION, &[16, 0, 0, 0].repeat(functions)).len()
+            + custom(DEFER_START_SECTION, &[]).len();
+        out.truncate(out.len() - node);
+        out
+    }
+
+    /// A module of nine functions around one host function of two
+    /// parameters. As an author wrote it: `tail` is `return_call`,
+    /// `tail_indirect` is `return_call_indirect`, and `then` is nothing. As
+    /// the compiler is handed it: `call`, `call_indirect`, and `return`.
+    fn of_two_types(tail: &str, tail_indirect: &str, then: &str) -> Vec<u8> {
+        // (the body of `$long` is 127 bytes as written: its size is of two
+        // bytes once the tail call in it is a call and a return)
+        let nops = "nop ".repeat(119);
+        wat::parse_str(format!(
+            r#"(module
+  (type $unary (func (param i32) (result i32)))
+  (type $unary_again (func (param i32) (result i32)))
+  (type $binary (func (param i32 i32) (result i32)))
+  (import "env" "host" (func $host (type $binary)))
+  (table 1 funcref)
+  (func $same (type $unary)
+    local.get 0
+    return_call $under_another_index)
+  (func $under_another_index (type $unary_again)
+    local.get 0
+    return_call $same)
+  (func $same_as_the_host (type $binary)
+    local.get 0
+    local.get 1
+    return_call $host)
+  (func $same_through_the_table (type $unary)
+    local.get 0
+    i32.const 0
+    return_call_indirect (type $unary_again))
+  (func $another (type $unary)
+    local.get 0
+    local.get 0
+    {tail} $host {then})
+  (func $another_through_the_table (type $binary)
+    local.get 0
+    local.get 1
+    {tail_indirect} (type $unary) {then})
+  (func $twice_and_in_a_block (type $unary)
+    (block (result i64)
+      local.get 0
+      local.get 0
+      {tail} $host {then})
+    drop
+    local.get 0
+    i32.const 0
+    i32.const 0
+    {tail_indirect} (type $binary) {then})
+  (func $never_reached (type $unary)
+    unreachable
+    local.get 0
+    local.get 0
+    {tail} $host {then})
+  (func $long (type $unary)
+    {nops}
+    local.get 0
+    local.get 0
+    {tail} $host {then}))"#
+        ))
+        .unwrap()
+    }
+
+    /// A TAIL CALL TO A FUNCTION OF ANOTHER TYPE IS HANDED ON AS A CALL AND
+    /// A RETURN, AND NO OTHER IS (`doc/consensus/tail-calls.md`, section
+    /// 4). Of the same type, and left as they are: a function of the type
+    /// under the same index and under another index, the host function,
+    /// and the type named for a call through the table. Of another type:
+    /// named and through the table, twice in one body and inside a block,
+    /// where the code is never reached, and in a body whose size takes a
+    /// byte more for it.
+    #[test]
+    fn a_tail_call_to_a_function_of_another_type_is_handed_on_as_a_call_and_a_return() {
+        // (the names an author's tool writes are handed to no compiler)
+        let names_gone = |wasm: Vec<u8>| without_authors_sections(&wasm, 0).unwrap();
+        let written = of_two_types("return_call", "return_call_indirect", "");
+        let handed = names_gone(of_two_types("call", "call_indirect", "return"));
+        assert_eq!(handed.len(), names_gone(written.clone()).len() + 6 + 1);
+        assert_eq!(handed_on(&written, 9), handed);
+        // What holds none of another type is handed on byte for byte
+        assert_eq!(handed_on(&handed, 9), handed);
+    }
+
+    /// The sizes of the code section and of a body may be written longer
+    /// than they need be: what is handed on has each as its number.
+    #[test]
+    fn a_size_written_long_is_read_and_written_as_its_number() {
+        // (func (param i32) return_call 1) (func)
+        let types: &[u8] = &[1, 8, 2, 0x60, 1, 0x7f, 0, 0x60, 0, 0];
+        let functions: &[u8] = &[3, 3, 2, 0, 1];
+        let long = |n: u8| [n | 0x80, 0x80, 0x80, 0x80, 0];
+        let written = [
+            &EMPTY[..],
+            types,
+            functions,
+            &[10],
+            &long(13),
+            &[2],
+            &long(4),
+            &[0, 0x12, 1, 0x0b],
+            &[2, 0, 0x0b],
+        ]
+        .concat();
+        let handed = [
+            &EMPTY[..],
+            types,
+            functions,
+            &[10, 10, 2],
+            &[5, 0, 0x10, 1, 0x0f, 0x0b],
+            &[2, 0, 0x0b],
+        ]
+        .concat();
+        assert_eq!(handed_on(&written, 2), handed);
     }
 
     #[test]

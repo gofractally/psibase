@@ -100,12 +100,12 @@ pub fn block_events(number: u32) -> BlockEvents {
     BlockEvents {
         number,
         count,
-        root: merkle_core::hex(&root),
+        root: merkle_core::hex(&root[..]),
         leaves: leaves
             .into_iter()
             .map(|(emitter, hash)| LeafSeen {
                 emitter,
-                hash: merkle_core::hex(&hash),
+                hash: merkle_core::hex(&hash[..]),
             })
             .collect(),
     }
@@ -136,7 +136,7 @@ pub fn block_events_full(block: u32) -> Vec<EventSeen> {
             emitter: row.emitter,
             key: merkle_core::hex(&row.key),
             value: merkle_core::hex(&row.value),
-            hash: merkle_core::hex(&leaf_hash(&as_leaf(&row))),
+            hash: merkle_core::hex(&leaf_hash(&as_leaf(&row))[..]),
             expires: row.expires,
         })
         .collect()
@@ -179,7 +179,7 @@ pub fn proof_at(
         != HashTable::with_service(merkle::SERVICE)
             .get_index_pk()
             .get(&(block, event))
-            .map_or([0u8; 32], |hash| hash.hash)
+            .map_or([0u8; 32], |hash| hash.hash.into())
     {
         return Err(KEPT.into());
     }
@@ -340,11 +340,11 @@ pub fn identity() -> Result<Identity, String> {
     let consensus = psio::to_pssz(&status.consensus);
     let head = status.head.map(|head| head.header);
     Ok(Identity {
-        chain: merkle_core::hex(&status.chainId),
+        chain: merkle_core::hex(&status.chainId[..]),
         first: first_block()
             .or_else(|| packed_header(2))
             .map_or(String::new(), |bytes| merkle_core::hex(&bytes)),
-        consensus_state: merkle_core::hex(&psibase::sha256(&consensus)),
+        consensus_state: merkle_core::hex(&psibase::sha256(&consensus)[..]),
         consensus: merkle_core::hex(&consensus),
         head: head.as_ref().map_or(0, |head| head.blockNum),
         irreversible: head.as_ref().map_or(0, |head| head.commitNum),
@@ -1038,7 +1038,7 @@ pub fn events_proven(emitter: AccountNumber, keys: &[Vec<u8>]) -> EventsAnswer {
                 leaf_table
                     .get_index_pk()
                     .get(&number)
-                    .map_or([0u8; 32], |row| row.root)
+                    .map_or([0u8; 32].into(), |row| row.root)
             })
             .collect();
         let count = count_in(block);

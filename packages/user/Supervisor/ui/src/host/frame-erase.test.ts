@@ -8,7 +8,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { idbBackground } from "./background-store";
 import { fakeIndexedDb } from "./idb-fake";
 import { idbOutside } from "./outside-store";
-import { HOST_BACKGROUND_DB, HOST_TABLES_DB } from "./storage-keys";
+import { HOST_BACKGROUND_DB, HOST_TABLES_DB, HOST_TABLES_VERSION } from "./storage-keys";
 
 vi.mock("./worker.ts?worker&url", () => ({ default: "worker.js" }));
 vi.mock("./deps", () => ({ makeDeps: async (given: unknown) => given }));
@@ -56,11 +56,12 @@ beforeEach(async () => {
     idb = fakeIndexedDb();
     dock.got.length = 0;
     await new Promise<void>((resolve) => {
-        const open = idb.idb.open(HOST_TABLES_DB, 1);
+        // (As the host keeps a plugin's row: the database at its version, a key's bytes, a row's bytes.)
+        const open = idb.idb.open(HOST_TABLES_DB, HOST_TABLES_VERSION);
         open.onupgradeneeded = () => open.result.createObjectStore("rows");
         open.onsuccess = () => {
             const tx = open.result.transaction("rows", "readwrite");
-            tx.objectStore("rows").put("carol", [CHAIN, "alice", "contacts", "people", "k"]);
+            tx.objectStore("rows").put(new TextEncoder().encode("carol"), [CHAIN, "alice", "contacts", "people", new Uint8Array([0x6b]).buffer]);
             tx.oncomplete = () => resolve();
         };
     });

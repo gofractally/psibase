@@ -15,7 +15,7 @@ a hash. A token goes from one to the other and back, from a terminal.
 | Process | PID in `/tmp/bridge/chains/a/psinode.pid` | PID in `/tmp/bridge/chains/b/psinode.pid` |
 | Chain id | `00000002d1d89a6c44c8a95745d71474f5241666bc48e6a0b3701836548d0de2` | `00000002353017e637e18e29a5e3393a02034c270d5d982a768fff56b222de40` |
 
-Each is one `psinode-rs` node (this tree's build) with one producer
+Each is one `psinoder` node (this tree's build) with one producer
 `prod` that signs, under BFT, booted as DevDefault with Merkle, Relay and
 Bridge. Each chain is registered on the other and each chain's producers
 have endorsed the channel for the other.
@@ -192,7 +192,7 @@ Then, as carol on chain B:
 C call bridge provider '{"chain":"'$ID_A'"}'          # "brga.lvh.me:8831": entered already, and its two hosts allowed
 C call bridge transfer '{"from_chain":"'$ID_A'","seq":N,"body":"'$BODY'"}'   # what the link says, and "state":"ready"
 C call bridge receive  '{"from_chain":"'$ID_A'","seq":N,"body":"'$BODY'"}' --yes
-C call bridge deposits '{}'
+C call bridge deposits '{"page":{"first":20}}'
 C call bridge send '{"token":"3","amount":"1.00","to_chain":"'$ID_A'","receiver":"dave","days":1}' --yes
 C call bridge sent '{"page":{"first":20}}'
 ```

@@ -17,6 +17,7 @@
 
 pub use accounts_client_api as api;
 
+pub mod chain;
 pub mod query;
 
 use api::{ApiHandler, Asking, AskingPages, Chosen, TrustedApp, TrustedPages};
@@ -26,7 +27,8 @@ use psibase::AccountNumber;
 /// one kind this plugin asks about. The chain's own constant.
 pub use psibase::SITE_KIND;
 use psibase_client_plugin::{
-    self as pcp, envelope, host, kind, live::Live, table, Error, Page, Result, Signal, Table,
+    self as pcp, envelope, host, kind, live::Live, table, Error, MethodNumber, Page, Result,
+    Signal, Table,
 };
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use query::Decisions;
@@ -242,6 +244,25 @@ fn wrote(fold: impl FnOnce(&mut Held)) {
     announce();
 }
 
+/// EVERY ROW OF ONE OF THE PLUGIN'S TABLES, page after page. Where a page
+/// ends is the host's to say: at the rows asked for, or sooner (a page has
+/// a most of bytes too). So the end of the table is the page's own word
+/// (`has_next_page`) and never how many rows a page has; the next page is
+/// asked from where this one ended.
+async fn every<R: table::Row + Clone>() -> Result<Vec<R>> {
+    let table = Table::<R>::new();
+    let mut rows = Vec::new();
+    let mut page = Page::first(pcp::page::MAX_PAGE);
+    loop {
+        let read = table.range(page).await?;
+        rows.extend(read.nodes().cloned());
+        if !read.page_info.has_next_page {
+            return Ok(rows);
+        }
+        page = Page::after(pcp::page::MAX_PAGE, read.page_info.end_cursor);
+    }
+}
+
 /// The rows, from memory; read from the host's tables the first time.
 async fn held() -> Result<Held> {
     loop {
@@ -249,32 +270,11 @@ async fn held() -> Result<Held> {
             return Ok(held);
         }
         let at = WRITES.with(Cell::get);
-        let all = Page::first(pcp::page::MAX_PAGE);
         let read = Held {
-            asked: Table::<Asked>::new()
-                .range(all.clone())
-                .await?
-                .nodes()
-                .cloned()
-                .collect(),
-            trusted: Table::<Trusted>::new()
-                .range(all.clone())
-                .await?
-                .nodes()
-                .cloned()
-                .collect(),
-            asked_entry: Table::<AskedEntry>::new()
-                .range(all.clone())
-                .await?
-                .nodes()
-                .cloned()
-                .collect(),
-            trusted_entry: Table::<TrustedEntry>::new()
-                .range(all)
-                .await?
-                .nodes()
-                .cloned()
-                .collect(),
+            asked: every::<Asked>().await?,
+            trusted: every::<Trusted>().await?,
+            asked_entry: every::<AskedEntry>().await?,
+            trusted_entry: every::<TrustedEntry>().await?,
         };
         // (A row written while this was read is in it or not: read again.)
         if WRITES.with(Cell::get) == at {
@@ -443,25 +443,136 @@ fn decisions(held: &Held) -> Decisions {
     }
 }
 
+/// THE ACCOUNTS A RUN OF AN OPEN QUERY NOTED ARE READ, in one request of the
+/// accounts service for all of them (one for each
+/// [`api::live::MAX_AUTH_SERVICES`] where a query names more in several
+/// selections), and what it said is kept as that query's own. A read that
+/// failed, or that answered for another number of accounts than were
+/// asked about, is kept as the failure it is: nothing of it says "no
+/// account has the name".
+async fn read_chain(read: &RefCell<query::Chain>, wanted: &[String]) {
+    for asked in wanted.chunks(api::live::MAX_AUTH_SERVICES) {
+        let said = chain::auth_services(asked).await;
+        let mut kept = read.borrow_mut();
+        match said {
+            Ok(said) if said.auth_services.len() == asked.len() => {
+                // (Of several reads the answer is as of the oldest.)
+                kept.block = match kept.auth_services.is_empty() {
+                    true => said.block,
+                    false => kept.block.min(said.block),
+                };
+                for (name, auth_service) in asked.iter().zip(said.auth_services) {
+                    kept.auth_services.insert(name.clone(), auth_service);
+                }
+            }
+            Ok(said) => {
+                kept.unread = Some(format!(
+                    "the accounts service answered about {} accounts where {} were asked about",
+                    said.auth_services.len(),
+                    asked.len()
+                ));
+                return;
+            }
+            Err(why) => {
+                kept.unread = Some(why.message().to_string());
+                return;
+            }
+        }
+    }
+}
+
+// The most numbers a query's field takes is no more than the host names in
+// one call: "one call of the host for a selection" leans on it, and nothing
+// else ties the interface's bound to the library's.
+const _: () = assert!(api::live::MAX_ACCOUNT_NAMES <= pcp::names::MAX_ACCOUNT_NAMES);
+
+/// THE NUMBERS A RUN OF AN OPEN QUERY NOTED ARE ASKED OF THE HOST what
+/// their accounts are called (`host::account_names`: the one way from a
+/// number to a name), in one call for all of them (one for each
+/// [`api::live::MAX_ACCOUNT_NAMES`] where a query names more in several
+/// selections), and what it said is kept as that query's own.
+///
+/// THE HOST'S WORD IS BELIEVED ONLY WHERE IT IS A NAME OF THE NUMBER ASKED
+/// and not the number's own text: anything else says no name is registered
+/// for the number. A call that failed, or that answered another number of
+/// names than were asked, is kept as the failure it is: nothing of it says
+/// "no name is registered".
+async fn ask_names(read: &RefCell<query::Chain>, wanted: &[AccountNumber]) {
+    for asked in wanted.chunks(api::live::MAX_ACCOUNT_NAMES) {
+        let said = host::account_names(asked.to_vec()).await;
+        let mut kept = read.borrow_mut();
+        let failed = match said {
+            Ok(names) if names.len() == asked.len() => {
+                for (number, name) in asked.iter().zip(names) {
+                    let called = (AccountNumber::from_text(&name) == Some(*number)
+                        && name != number.text())
+                    .then_some(name);
+                    kept.names.insert(*number, called);
+                }
+                continue;
+            }
+            Ok(_) => {
+                "the host answered another number of account names than were asked".to_string()
+            }
+            Err(why) => why.message().to_string(),
+        };
+        // (The field fails for every number that needs the host: the rest
+        // is not asked.)
+        kept.unnamed = Some(failed);
+        return;
+    }
+}
+
 /// One answer of a live query: the query run over what is held, after it
-/// was read if it was not.
-async fn evaluate(query: &[u8]) -> Result<Live> {
+/// was read if it was not; and over what this open query read of the chain
+/// (`read`), after the accounts a first run noted were read and the
+/// numbers it noted were asked of the host.
+async fn evaluate(query: &[u8], read: &RefCell<query::Chain>) -> Result<Live> {
     let user = host::user();
     let decisions = match user.is_empty() {
         true => Decisions::default(),
         false => decisions(&held().await?),
     };
-    let root = query::Root { user, decisions };
-    let answer = psio::graphql::service::answer(&root, query, &psio::graphql::Limits::default());
-    Ok(Live {
-        // (The person's decisions are this device's rows: of no block, and
-        // nothing of them waits for the chain.)
-        block: 0,
-        pending: false,
-        // Every change of the rows is this plugin's own write, said to
-        // every open query as the host confirms it ([`wrote`]).
-        followed: true,
-        answer,
+    let run = || {
+        let root = query::Root::new(user.clone(), decisions.clone(), read.borrow().clone());
+        let answer =
+            psio::graphql::service::answer(&root, query, &psio::graphql::Limits::default());
+        (root, answer)
+    };
+    let (mut root, mut answer) = run();
+    let wanted = root.wanted.take();
+    let wanted_names = root.wanted_names.take();
+    if !wanted.is_empty() || !wanted_names.is_empty() {
+        // (Each asks nobody where the run noted nothing for it.)
+        read_chain(read, &wanted).await;
+        ask_names(read, &wanted_names).await;
+        // (A query names a fixed set of accounts: this run has every one of
+        // them said, or the field fails in the words the read failed with.)
+        (root, answer) = run();
+    }
+    Ok(match root.of_chain.get() {
+        // Nothing but the person's decisions, which are this device's rows:
+        // of no block, and nothing of them waits for the chain. Every
+        // change of the rows is this plugin's own write, said to every open
+        // query as the host confirms it ([`wrote`]).
+        false => Live {
+            block: 0,
+            pending: false,
+            followed: true,
+            answer,
+        },
+        // Something of the chain: as of the block it was read at when the
+        // query was opened. The accounts service says a change of an
+        // account's auth service to that account alone, so nothing tells
+        // the plugin when to read again: the answer is not followed. (Nor
+        // does anything tell it when a number gets a name; the host's word
+        // of names comes with no block, so names alone are of block 0.)
+        true => Live {
+            block: root.chain.block,
+            pending: false,
+            followed: false,
+            answer,
+        },
     })
 }
 
@@ -580,7 +691,7 @@ async fn add_entry_for_app(
     account: &str,
     entry_kind: u8,
     hash: &[u8; 32],
-    method: String,
+    method: MethodNumber,
     data: Vec<u8>,
 ) -> Result<()> {
     // Its transaction, before an approval is used up for it.
@@ -593,12 +704,11 @@ async fn add_entry_for_app(
     let hash = hex(hash);
     let removal = removes(&hash);
     let now = now_seconds();
-    let table = Table::<AskedEntry>::new();
-    let rows = table.range(Page::first(pcp::page::MAX_PAGE)).await?;
+    let rows = every::<AskedEntry>().await?;
     let mut waiting = None;
     // 1. This very request, decided since it was asked.
     for row in rows
-        .nodes()
+        .iter()
         .filter(|row| row.app == app && row.account == account && row.kind == entry_kind)
     {
         // Past, or of another hash (a newer request takes the older one's
@@ -614,7 +724,9 @@ async fn add_entry_for_app(
                 if erase_asked_entry_if(row).await? {
                     // ACCOUNTS' WORD: the person approved exactly this (this app, this account, this kind, this
                     // hash) in accounts' own view, and that approval is now used up. The host signs on it, unasked.
-                    return tx.add_allowed(method, data, host::Allowed::Once).await;
+                    return tx
+                        .add_allowed_for(api::SETCODE, method, data, host::Allowed::Once)
+                        .await;
                 }
             }
             decision::DECLINED => {
@@ -643,7 +755,9 @@ async fn add_entry_for_app(
             erase_asked_entry(&id).await?;
         }
         // ACCOUNTS' WORD: a standing trust of the person's, for this app, this account and this kind, is on record.
-        return tx.add_allowed(method, data, host::Allowed::Standing).await;
+        return tx
+            .add_allowed_for(api::SETCODE, method, data, host::Allowed::Standing)
+            .await;
     }
     // 3. The person decides, in accounts' own view.
     let id = match waiting {
@@ -685,7 +799,7 @@ async fn add_for_app(
     account: &str,
     code: &[u8],
     inflated_size: u32,
-    method: String,
+    method: MethodNumber,
     data: Vec<u8>,
 ) -> Result<()> {
     // Its transaction, before an approval is used up for it.
@@ -697,12 +811,11 @@ async fn add_for_app(
     };
     let code_hash = hex(psibase::sha256(code).as_ref());
     let now = now_seconds();
-    let table = Table::<Asked>::new();
-    let rows = table.range(Page::first(pcp::page::MAX_PAGE)).await?;
+    let rows = every::<Asked>().await?;
     let mut waiting = None;
     // 1. This very request, decided since it was asked.
     for row in rows
-        .nodes()
+        .iter()
         .filter(|row| row.app == app && row.account == account)
     {
         // Past, or of other bytes or another stated size (a newer request
@@ -719,7 +832,9 @@ async fn add_for_app(
                 if erase_asked_if(row).await? {
                     // ACCOUNTS' WORD: the person approved exactly this (this app, this account, these bytes) in
                     // accounts' own view, and that approval is now used up. The host signs on it, unasked.
-                    return tx.add_allowed(method, data, host::Allowed::Once).await;
+                    return tx
+                        .add_allowed_for(api::SETCODE, method, data, host::Allowed::Once)
+                        .await;
                 }
             }
             decision::DECLINED => {
@@ -745,7 +860,9 @@ async fn add_for_app(
         // ACCOUNTS' WORD: a standing trust of the person's, for this app and this account, is on record.
         // (That row is the whole permission: the decision is this plugin's, read from its own table each
         // time, and no host keeps a record of it.)
-        return tx.add_allowed(method, data, host::Allowed::Standing).await;
+        return tx
+            .add_allowed_for(api::SETCODE, method, data, host::Allowed::Standing)
+            .await;
     }
     // 3. The person decides, in accounts' own view.
     let id = match waiting {
@@ -850,14 +967,14 @@ pub fn check_given(inflated_size: u32, code: &[u8]) -> std::result::Result<(), S
     Ok(())
 }
 
-/// `setcode::setCode`: its method's name and its packed arguments. `code`
+/// `setcode::setCode`: its method's number and its packed arguments. `code`
 /// is the code as the chain stores it (one Brotli stream) and
 /// `inflated_size` what it is stated to inflate to: both go in as given.
 fn set_code_action(
     service: AccountNumber,
     inflated_size: u32,
     code: &[u8],
-) -> (&'static str, Vec<u8>) {
+) -> (MethodNumber, Vec<u8>) {
     let data = psio::to_pssz(&setCode {
         service,
         vmType: 0,
@@ -865,30 +982,38 @@ fn set_code_action(
         inflatedSize: inflated_size,
         code: code.to_vec().into(),
     });
-    (<setCode as psio::interface::Method>::NAME, data)
+    (
+        const { MethodNumber::constant(<setCode as psio::interface::Method>::NAME) },
+        data,
+    )
 }
 
-/// `setcode::setEntry`: its method's name and its packed arguments, the
+/// `setcode::setEntry`: its method's number and its packed arguments, the
 /// chain's own struct.
 fn set_entry_action(
     account: AccountNumber,
     entry_kind: u8,
     hash: [u8; 32],
-) -> (&'static str, Vec<u8>) {
+) -> (MethodNumber, Vec<u8>) {
     let data = psio::to_pssz(&setEntry {
         account,
         kind: entry_kind,
-        hash,
+        hash: hash.into(),
     });
-    (<setEntry as psio::interface::Method>::NAME, data)
+    (
+        const { MethodNumber::constant(<setEntry as psio::interface::Method>::NAME) },
+        data,
+    )
 }
 
-/// Accounts' own transaction with the one action; its id.
+/// Accounts' own transaction with the one action; its id, as the view
+/// reads it: the 32 bytes in hex, and no text where the host was told no id.
 async fn send_own(service: AccountNumber, inflated_size: u32, code: Vec<u8>) -> Result<String> {
-    let (name, data) = set_code_action(service, inflated_size, &code);
+    let (method, data) = set_code_action(service, inflated_size, &code);
     let mut transaction = host::transaction();
-    transaction.add_for(api::SETCODE, name, data);
-    Ok(transaction.submit().await?.id)
+    transaction.add_for(api::SETCODE, method, data);
+    let applied = transaction.submit().await?;
+    Ok(applied.id.map(|id| hex(&id)).unwrap_or_default())
 }
 
 /// The file of `handle` (a plain module), whole, read in the host's pieces;
@@ -944,8 +1069,7 @@ impl ApiHandler for Accounts {
         if own {
             return Ok(Some(send_own(service, inflated_size, code).await?));
         }
-        let (name, data) = set_code_action(service, inflated_size, &code);
-        let method = host::fronted_method(api::SETCODE, name);
+        let (method, data) = set_code_action(service, inflated_size, &code);
         add_for_app(&sender, &account, &code, inflated_size, method, data).await?;
         Ok(None)
     }
@@ -1014,7 +1138,10 @@ impl ApiHandler for Accounts {
     async fn live(&self, query: Vec<u8>) -> Result<Live> {
         own_view_only()?;
         let changed = CHANGED.with(Signal::clone);
-        pcp::live::serve(&changed, || evaluate(&query)).await
+        // What THIS open query read of the chain: read when the query first
+        // selects it, and kept for as long as the query is open.
+        let read = RefCell::new(query::Chain::default());
+        pcp::live::serve(&changed, || evaluate(&query, &read)).await
     }
 
     async fn answer_request(&self, id: String, allow: bool, always: bool) -> Result<()> {
@@ -1115,8 +1242,7 @@ impl ApiHandler for Accounts {
                 "An account's pages are published by an app's own plugin while you are on that app's page.",
             ));
         }
-        let (name, data) = set_entry_action(service, entry_kind, hash);
-        let method = host::fronted_method(api::SETCODE, name);
+        let (method, data) = set_entry_action(service, entry_kind, hash);
         add_entry_for_app(&sender, &account, entry_kind, &hash, method, data).await?;
         Ok(None)
     }
@@ -1171,7 +1297,7 @@ async fn answer_entry(row: AskedEntry, allow: bool, always: bool) -> Result<()> 
 }
 
 psibase_client_plugin::export! {
-    contract: 2,
+    contract: 6,
     interfaces: [api::api::Tag],
     tables: [Asked, Trusted, AskedEntry, TrustedEntry],
     dispatch: |m: psibase_client_plugin::Incoming| async move {

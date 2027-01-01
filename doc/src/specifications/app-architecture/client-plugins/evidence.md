@@ -67,7 +67,8 @@ authService }`), is `auth-delg`: that service answers an owner row whether or no
    most 1 MiB together; a claim 1 to 64 bytes (`host::MAX_EVIDENCE`, `MAX_PROOF`,
    `MAX_PROOFS_TOTAL`, `MAX_CLAIM`). **A host's signer may take less, and a plugin author
    should size a proof for the smallest:** in the browser, the [legacy bridge](browser.md#signing-and-the-legacy-bridge)
-   packs the transaction through `transact`, whose `add-evidence` takes a
+   packs the transaction through `transact` (the host that makes the transaction itself
+   keeps the same bound, so that what is served does not depend on who makes it), whose `add-evidence` takes a
    proof of at most **262,144 bytes** (256 KiB) and the claims AND proofs of one
    transaction together at most **1,048,576 bytes** (`open_tx_table.rs`, `add_evidence`;
    `host/consent.ts`, `SIGNER_MAX_PROOF`, `SIGNER_MAX_EVIDENCE_BYTES`). So four proofs of
@@ -103,8 +104,13 @@ authService }`), is `auth-delg`: that service answers an owner row whether or no
   carried. `packages/deprecated/EthBridge/tests/evidence_test.py`, run by hand, publishes an
   ETH bridge deposit with its proof from a client plugin against a node.
 - **Browser host.** `supervisor.wasm` exports `host_lists_verifiers` and `set_verifiers`
-  and hands the host call `verifiers` (`{"app"}`) and a submit's `evidence` to the host
-  as JSON. The host reads the list from the chain with nothing of the plugin's
+  and hands the host call `verifiers` (`{"app"}`) to the host as JSON; a submit's evidence
+  comes inside the transaction's one packed record (`SubmitCall`: each piece's verify
+  service by its account's number, the claim and the proof as bytes, and for each piece
+  the number of the app whose plugin attached it), and the list goes back to
+  `set_verifiers` as one packed record too (`Verifiers`: each account by its number, or
+  the record's word that the list could not be read, which is not an empty list).
+  The host reads the list from the chain with nothing of the plugin's
   (`host/verifiers.ts`, the terminal's rule and requests: `accounts` `getAccount`,
   `auth-delg` `owner`, `packages` `installed`, the auth services and the owners now)
   and answers the broker. The signing check reads it again at each of its three places (the

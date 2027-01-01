@@ -111,7 +111,7 @@ impl Link {
         let mut b = [0; 41];
         b[..8].copy_from_slice(&self.prefix.to_be_bytes());
         b[8] = self.len;
-        b[9..].copy_from_slice(&self.hash);
+        b[9..].copy_from_slice(&self.hash[..]);
         b
     }
     fn parent(k: [Link; 2]) -> Result<Link> {
@@ -594,7 +594,7 @@ mod tests {
     fn site(account: u64) -> Deployment {
         Deployment {
             account,
-            site: [1; 32],
+            site: [1; 32].into(),
             ..Default::default()
         }
     }
@@ -705,7 +705,7 @@ mod tests {
         set(
             &mut tree,
             Deployment {
-                code: [9; 32],
+                code: [9; 32].into(),
                 ..site(a)
             },
         );
@@ -754,7 +754,7 @@ mod tests {
                 Link {
                     prefix: a.value,
                     len: 64,
-                    hash: [0; 32],
+                    hash: [0; 32].into(),
                 }
                 .key()
                 .to_vec(),
@@ -855,15 +855,15 @@ mod tests {
     fn a_row_of_a_delta_is_held_to_its_form() {
         let extended = Leaf {
             account: 0x700,
-            site: [1; 32],
-            code: [2; 32],
+            site: [1; 32].into(),
+            code: [2; 32].into(),
             vm: [0, 1],
-            further: vec![(2, [3; 32]), (7, [4; 32])],
+            further: vec![(2, [3; 32].into()), (7, [4; 32].into())],
         };
         let key = Link {
             prefix: 0x700,
             len: 64,
-            hash: [0; 32],
+            hash: [0; 32].into(),
         }
         .key();
         let row = extended.row();
@@ -900,7 +900,7 @@ mod tests {
             Link {
                 prefix: account,
                 len: 64,
-                hash: [0; 32],
+                hash: [0; 32].into(),
             }
             .key()
         };
@@ -951,7 +951,7 @@ mod tests {
         let old = Memory::default();
         let was = install(&old, [a(1), a(3), a(8)].into_iter());
         let further = Leaf {
-            further: vec![(2, [5; 32])],
+            further: vec![(2, [5; 32].into())],
             ..Leaf::from(site(a(3)))
         };
         let put = |db: &Memory, leaf: Option<&Leaf>| {
@@ -986,7 +986,7 @@ mod tests {
         put(
             &other,
             Some(&Leaf {
-                further: vec![(2, [6; 32])],
+                further: vec![(2, [6; 32].into())],
                 ..further.clone()
             }),
         );
@@ -1009,12 +1009,12 @@ mod tests {
         );
         let new = old.clone();
         let moved = Deployment {
-            code: [7; 32],
+            code: [7; 32].into(),
             vm: [1, 2],
             ..site(a(9))
         };
         let code_only = Deployment {
-            code: [8; 32],
+            code: [8; 32].into(),
             ..clear(1 << 63)
         };
         let now = edit(
@@ -1188,7 +1188,7 @@ mod tests {
             .len();
         let new = old.clone();
         let d = Deployment {
-            site: [11; 32],
+            site: [11; 32].into(),
             ..site(key)
         };
         let now = edit(&new, [d]);

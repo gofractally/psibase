@@ -24,22 +24,23 @@ import type { HostCall } from "./broker";
 import { KIND_UI } from "./codec";
 import { type Channel, ClientHost, type HostDeps, toHex } from "./host";
 import { memorySubscribed } from "./subscribed";
+import { channelOf } from "../test/named";
 
 const turns = () => new Promise((r) => setTimeout(r, 5));
 
-/** A smallest client plugin (wasm-module.test.ts): memory, alloc, deliver, schema, _initialize. */
+/** A smallest client plugin (wasm-module.test.ts): memory, alloc, deliver, schema, contract (it says 6), _initialize. */
 const smallest = (): Uint8Array => {
     const text = (s: string) => [s.length, ...new TextEncoder().encode(s)];
     const section = (id: number, body: number[]) => [id, body.length, ...body];
     const exported = (name: string, kind: number, index: number) => [...text(name), kind, index];
-    const exports = [exported("memory", 2, 0), exported("alloc", 0, 1), exported("deliver", 0, 2), exported("schema", 0, 3), exported("_initialize", 0, 4)];
+    const exports = [exported("memory", 2, 0), exported("alloc", 0, 1), exported("deliver", 0, 2), exported("schema", 0, 3), exported("contract", 0, 0), exported("_initialize", 0, 4)];
     return Uint8Array.from([
         0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
         ...section(1, [4, 0x60, 0, 1, 0x7f, 0x60, 1, 0x7f, 1, 0x7f, 0x60, 2, 0x7f, 0x7f, 0, 0x60, 0, 0]),
         ...section(3, [5, 0, 1, 2, 1, 3]),
         ...section(5, [1, 0, 1]),
         ...section(7, [exports.length, ...exports.flat()]),
-        ...section(10, [5, ...[4, 0, 0x41, 1, 0x0b], ...[4, 0, 0x41, 0, 0x0b], ...[2, 0, 0x0b], ...[4, 0, 0x41, 0, 0x0b], ...[2, 0, 0x0b]]),
+        ...section(10, [5, ...[4, 0, 0x41, 6, 0x0b], ...[4, 0, 0x41, 0, 0x0b], ...[2, 0, 0x0b], ...[4, 0, 0x41, 0, 0x0b], ...[2, 0, 0x0b]]),
     ]);
 };
 
@@ -91,7 +92,7 @@ const made = () => {
     /** The plugin of `app` makes a host call, of its own accord. */
     const call = (app: string, method: string, args: unknown) => {
         const id = ++last;
-        inner.hostCall({ id, from: app, app, origin: app, root: 0, notification: false, confirm: false, method, json: JSON.stringify(args) } as unknown as HostCall);
+        inner.hostCall({ id, from: app, app, origin: app, root: 0, notification: false, method, json: JSON.stringify(args) } as unknown as HostCall);
         return id;
     };
     /** The node says `message` on the socket. */
@@ -101,7 +102,7 @@ const made = () => {
         sockets[sockets.length - 1].onmessage!({ data });
     };
     /** A page of `app`. */
-    const page = (app: string): Channel => ({ app, page: true, send: () => undefined });
+    const page = (app: string): Channel => channelOf({ app, page: true, send: () => undefined });
     return { host, call, said, page, sockets, replies };
 };
 

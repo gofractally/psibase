@@ -20,7 +20,8 @@ import { resolve } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { recordRequest, requestsRequest } from "../auth-record";
+import { recordRequest } from "../../../../Vault/ui/src/auth-record";
+import { requestsRequest } from "../auth-requests";
 import { type DeviceEntry, type KeysNow, fetchRecord, keptKeyReplaced, loadDevice, loginProvingKey, recheckDevice, rememberPresentKey, replaceKeyHere } from "./device";
 
 const DEVICE_KEY = "psibase.accounts.v1";

@@ -9,6 +9,8 @@
 //     PLAYWRIGHT_CORE=<a directory that holds node_modules/playwright-core> (else: where this is run)
 //     LIMIT=<ms> (420000)      the walk ends at its limit, saying where it was
 //     SHOTS=<a directory>      pictures of the approval, where given
+//     NETWORK_TOKEN_ID=<number>  the network's token, NEEDED: the walk pays in it and reads its fuel
+//                              (chain-cli.mjs; no service of the chain is asked which token it is)
 //
 // A chain booted by tools/apps-demo/demo-chain.sh (the wallet, sign-up, billing on). The person is a new account
 // with a passkey (in WebKit a software one: Vault/e2e/soft-passkey.mjs, as Home's safari-walk.mjs; Playwright's
@@ -333,11 +335,18 @@ const newToken = (issuer) => {
     cli.push([{ sender: issuer, service: "tokens", method: "mint", data: { token_id: id, amount: { value: 1_000_000 }, memo: "for a walk" } }]);
     return id;
 };
-/** The person's fuel as the billing service says it, in the smallest unit of the network's token. */
+/**
+ * The person's fuel as the billing service says it, in the smallest unit of the network's token. WHICH ACCOUNT
+ * THAT IS, THE CHAIN SAYS (chain-cli.mjs `billingService`): none is named here. (The question asked of it,
+ * `userResources`, is the billing app's own: another service that bills answers it or this step fails,
+ * saying what it answered.)
+ */
 const fuelOf = async () => {
     check(bearer, `no request of this browser's pages carried ${A}'s token: the billing service cannot be asked`);
+    const bills = cli.billingService();
+    check(bills, "the chain says that nobody bills: there is no fuel to read");
     const asker = await pw.request.newContext({ ignoreHTTPSErrors: true });
-    const r = await asker.post(`${originOf("vserver")}/graphql`, {
+    const r = await asker.post(`${originOf(bills)}/graphql`, {
         headers: { "Content-Type": "application/graphql", Authorization: `Bearer ${bearer}` },
         data: `query { userResources(account: ${JSON.stringify(A)}) { balanceUnits } }`,
     });
@@ -391,7 +400,7 @@ try {
         await press(page.locator('#welcome [data-do="sign-in"]:visible').first());
         await through(A);
         PSI = cli.networkToken();
-        check(PSI, "the chain has no network token: it was not booted by demo-chain.sh");
+        check(PSI, "no token is named as the network's: set NETWORK_TOKEN_ID to its number (chain-cli.mjs)");
         cli.account(S1);
         cli.account(S2);
         CAT = newToken(S1);

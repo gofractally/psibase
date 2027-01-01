@@ -782,7 +782,7 @@ impl BlockSignatureInfo {
     pub fn new(blockId: &Checksum256) -> Self {
         let mut data = [0u8; 36];
         data[..4].copy_from_slice(&[0x00, 0xce, 0xa8, b'B']);
-        data[4..].copy_from_slice(blockId);
+        data[4..].copy_from_slice(&blockId[..]);
         BlockSignatureInfo { data }
     }
 }
@@ -828,7 +828,7 @@ mod tests {
 
     #[test]
     fn signature_preimage() {
-        let info = BlockSignatureInfo::new(&[0x11; 32]);
+        let info = BlockSignatureInfo::new(&[0x11; 32].into());
         assert_eq!(&info.data[..4], b"\x00\xce\xa8B");
         assert_eq!(&info.data[4..], &[0x11; 32]);
     }
@@ -866,13 +866,13 @@ mod tests {
                 previousDelta: (mask & 4 != 0).then(crate::StateDeltaRef::default),
                 deltaSet: (mask & 8 != 0).then(|| crate::DeltaSetRef {
                     through: 15,
-                    id: [5; 32],
+                    id: [5; 32].into(),
                 }),
                 ..Default::default()
             };
             let old = psio::to_pssz(&header);
             let old_id = block_id(&header);
-            header.deploymentRoot = Some([0; 32]);
+            header.deploymentRoot = Some([0; 32].into());
             let bytes = psio::to_pssz(&header);
             assert_eq!(bytes[0], 172);
             let decoded: BlockHeader = crate::exact_pssz(&bytes).unwrap();
@@ -891,7 +891,7 @@ mod tests {
             let id = packed_header_block_id(&bytes).unwrap();
             assert_eq!(id, block_id(&without));
             assert_ne!(id, old_id);
-            header.deploymentRoot = Some([1; 32]);
+            header.deploymentRoot = Some([1; 32].into());
             assert_ne!(id, block_id(&header));
             header.deploymentRoot = None;
             assert_eq!(old, psio::to_pssz(&header));
@@ -1053,7 +1053,7 @@ mod tests {
             let inside = crate::packed_signed_block_header_bytes(&signed).unwrap();
             assert_eq!(hex(inside), case["header"].as_str().unwrap());
             assert_eq!(
-                hex(&crate::packed_header_block_id(inside).unwrap()),
+                hex(&crate::packed_header_block_id(inside).unwrap()[..]),
                 case["id"].as_str().unwrap()
             );
         }
@@ -1236,15 +1236,15 @@ mod tests {
             (true, true, true),
         ] {
             let header = BlockHeader {
-                previous: [1; 32],
+                previous: [1; 32].into(),
                 blockNum: 9,
                 time: crate::BlockTime::from_ticks(77),
                 producer: crate::AccountNumber::from(5u64),
                 term: 3,
                 commitNum: 8,
-                consensusState: [2; 32],
-                trxHash: [3; 32],
-                eventMerkleRoot: [4; 32],
+                consensusState: [2; 32].into(),
+                trxHash: [3; 32].into(),
+                eventMerkleRoot: [4; 32].into(),
                 newConsensus: consensus.then(crate::Consensus::default),
                 authCode: code.then(|| {
                     vec![crate::BlockHeaderCode {
@@ -1254,7 +1254,7 @@ mod tests {
                     }]
                 }),
                 previousDelta: delta.then(|| crate::StateDeltaRef {
-                    id: [5; 32],
+                    id: [5; 32].into(),
                     size: 99,
                 }),
                 deltaSet: None,
@@ -1282,22 +1282,22 @@ mod tests {
     #[test]
     fn an_empty_body_has_no_root() {
         let empty: Checksum256 = sha256(&[]);
-        let hashes = BlockHashes::new([7; 32]);
+        let hashes = BlockHashes::new([7; 32].into());
         assert_eq!(hashes.execution_root(), None);
         assert_eq!(hashes.proof_hash(), empty);
         assert_eq!(execution_root(&Block::default()), Ok(None));
         assert_eq!(proof_hash(&[]), empty);
-        assert_eq!(hashes.trx_hash(), sha256(&empty));
+        assert_eq!(hashes.trx_hash(), sha256(&empty[..]));
         // The header's hash is over the block's `proofHash` member, as it
         // is, with or without the proofs section.
         let block = Block {
             proofHash: empty,
             ..Default::default()
         };
-        assert_eq!(trx_hash(&block), Some(sha256(&empty)));
+        assert_eq!(trx_hash(&block), Some(sha256(&empty[..])));
         assert_eq!(
             trx_hash(&Block::default()),
-            Some(sha256(&Checksum256::default()))
+            Some(sha256(&Checksum256::default()[..]))
         );
     }
 
@@ -1308,17 +1308,17 @@ mod tests {
             proofs: vec![vec![9], vec![]],
             subjectiveData: Some(vec![vec![7, 7]]),
         };
-        let previous: Checksum256 = [0x5a; 32];
+        let previous: Checksum256 = [0x5a; 32].into();
         let mut hashes = BlockHashes::new(previous);
         hashes.push(&trx);
         // One transaction: its leaf is the root, as it is.
         let id = sha256(&[1, 2, 3]);
         let subjective = sha256(&[1, 0, 0, 0, 2, 0, 0, 0, 7, 7]);
-        let leaf = sha256(&[&[0][..], &id, &subjective].concat());
+        let leaf = sha256(&[&[0][..], &id[..], &subjective[..]].concat());
         let proof = sha256(&[2, 0, 0, 0, 1, 0, 0, 0, 9, 0, 0, 0, 0]);
         assert_eq!(hashes.execution_root(), Some(TreeHash::Leaf(leaf)));
         assert_eq!(hashes.proof_hash(), proof);
-        assert_eq!(hashes.trx_hash(), sha256(&[&leaf[..], &proof].concat()));
+        assert_eq!(hashes.trx_hash(), sha256(&[&leaf[..], &proof[..]].concat()));
         // The id is the caller's where the caller has it.
         let mut by_id = BlockHashes::new(previous);
         by_id.push_transaction_id(&id, &[vec![7, 7]]);
@@ -1330,10 +1330,10 @@ mod tests {
         let node = sha256(
             &[
                 &[1][..],
-                &previous,
+                &previous[..],
                 &[1, 0, 0, 0, 0, 0, 0, 0],
-                &leaf,
-                &sha256(&[2, 4, 5]),
+                &leaf[..],
+                &sha256(&[2, 4, 5])[..],
             ]
             .concat(),
         );
@@ -1573,7 +1573,7 @@ mod tests {
                 rawData: n.to_le_bytes().repeat(40).into(),
             }],
             claims: vec![crate::Claim {
-                verifier: [13; 32],
+                verifier: [13; 32].into(),
                 rawData: vec![7; 33].into(),
             }],
         };
@@ -1649,7 +1649,7 @@ mod tests {
                     rawData: n.to_le_bytes().repeat(40).into(),
                 }],
                 claims: vec![crate::Claim {
-                    verifier: [13; 32],
+                    verifier: [13; 32].into(),
                     rawData: vec![7; 33].into(),
                 }],
             })

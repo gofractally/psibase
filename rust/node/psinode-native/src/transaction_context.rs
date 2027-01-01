@@ -1027,7 +1027,7 @@ impl TransactionContext {
                 let account = CodeRow {
                     codeNum: service.service,
                     flags: service.flags,
-                    codeHash: [0u8; 32],
+                    codeHash: [0u8; 32].into(),
                     vmType: 0,
                     vmVersion: 0,
                 };
@@ -1458,7 +1458,19 @@ impl TransactionContext {
                     psibase::claim_gas::Refusal::UnderSetup.to_string(),
                 )
             })?;
-            Ok((Named::Hash(hash), limits, most, ClaimDraws::of(pair)))
+            // The count is this node's own (claims.md, section 7): a node
+            // holds the call to it where it builds the block, and a block
+            // that is applied makes the call to its answer.
+            if self.block_context.is_producing.get() {
+                Ok((Named::Hash(hash), limits, most, ClaimDraws::of(pair)))
+            } else {
+                Ok((
+                    Named::Hash(hash),
+                    limits,
+                    crate::block_context::GAS_NOT_HELD,
+                    ClaimDraws::NOTHING,
+                ))
+            }
         });
         let (ac, result) = match limits {
             Err(e) => (ac, Err(e)),
@@ -1918,7 +1930,7 @@ impl TransactionContext {
         // (as exec_serve prepares: the node's own bound, not a consensus count)
         self.prepare(nt::TRANSACTION_WASM_CONFIG_TABLE, ServiceCount::Node)?;
         let options = vm_options(&self.imp.wasm_config.borrow().vmOptions);
-        let key = psizam::engine::CodeKey::new(*hash, &options, vm_version);
+        let key = psizam::engine::CodeKey::new((*hash).into(), &options, vm_version);
         let cache = &self.block_context.system_context.wasm_cache;
         if cache.get(&key).is_some() || cache.defers() {
             // (`defers` marks the run as one for another thread; this is

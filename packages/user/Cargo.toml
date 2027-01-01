@@ -3,7 +3,6 @@ resolver = "2"
 members = [
     "Branding",
     "Branding/service",
-    "Branding/plugin",
     "BrotliSvc",
     "BrotliSvc/service",
     "KeyRoots",
@@ -15,7 +14,6 @@ members = [
     "Profiles",
     "Profiles/core",
     "Profiles/service",
-    "Profiles/plugin",
     "Profiles/query-service",
     "Merkle",
     "Merkle/core",
@@ -70,7 +68,6 @@ members = [
     "Registry",
     "Registry/service",
     "Registry/query",
-    "Registry/plugin",
     "EventWire",
     "ClientPicture",
     "ClientStateAudit",
@@ -98,6 +95,7 @@ members = [
     "Nft/client-plugin/api",
     "Sites/client-plugin",
     "Sites/client-plugin/api",
+    "Supervisor/transaction-maker",
     "Profiles/client-plugin",
     "Profiles/client-plugin/api",
     "Profiles/cli-view",
@@ -119,7 +117,6 @@ members = [
     "AppStore/client-plugin/api",
     "Nft",
     "Nft/service",
-    "Nft/plugin",
     "Nft/query-service",
     "Bridge",
     "Bridge/core",
@@ -130,6 +127,8 @@ members = [
     "Bridge/cli-view",
     "Bridge/test",
     "Bridge/test/relay",
+    "Explorer/client-plugin",
+    "Explorer/client-plugin/api",
 ]
 
 exclude = [
@@ -137,7 +136,6 @@ exclude = [
     "Aes/plugin",
     "Base64/plugin",
     "ClientData/plugin",
-    "Explorer/plugin",
     "Host/plugin/accounts",
     "Host/plugin/auth",
     "Host/plugin/login",
@@ -151,10 +149,7 @@ exclude = [
     "Host/LoginPrompt/plugin",
     "Kdf/plugin",
     "KvTests/plugin",
-    "Sites/plugin",
-    "Packages/plugin",
     "Permissions/plugin",
-    "Config/plugin",
 ]
 
 [workspace.package]

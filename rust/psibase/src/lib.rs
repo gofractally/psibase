@@ -1,3 +1,16 @@
+//! The library of psibase.
+//!
+//! The SDK is a part of this library, named by a compile switch. Built with
+//! `--cfg psibase_sdk` the library holds what a service or a plugin links:
+//! the calls of the host, the types they carry, and the interfaces of the
+//! services every chain boots with. With `--cfg psibase_sdk_tester` as well
+//! it also holds the chain a test of a service runs on. Built with neither,
+//! the library is whole.
+//!
+//! `sdk/guest.txt` (beside `Cargo.toml`) lists both parts, and
+//! `tools/check-guest-sdk.py` holds the list to the marks in this file and
+//! in `services/mod.rs`, and names each part by a digest of its sources.
+
 mod account_number;
 mod action_template;
 mod actions;
@@ -7,7 +20,9 @@ pub mod app_profile;
 mod auth;
 mod block;
 mod block_id;
+#[cfg(any(not(psibase_sdk), psibase_sdk_tester))]
 mod block_store;
+#[cfg(any(not(psibase_sdk), psibase_sdk_tester))]
 mod boot;
 mod checkers;
 mod claims;
@@ -16,6 +31,7 @@ pub mod cli;
 mod crypto;
 mod db;
 mod depgraph;
+#[cfg(not(psibase_sdk))]
 pub mod deployments;
 /// The format of the Files app (`ipfs`): content ids, file trees, folders.
 /// THE SAME SOURCE FILE as the crate `ipfs-core` (`packages/user/Ipfs/core`),
@@ -50,10 +66,13 @@ mod native_tables;
 mod package;
 mod package_handle;
 mod plugin_error;
+#[cfg(not(psibase_sdk))]
+pub mod refusal;
 #[cfg(not(target_family = "wasm"))]
 mod rpc;
 mod scan_result;
 mod schema;
+#[cfg(not(psibase_sdk))]
 pub mod secret_text;
 pub mod semver;
 mod serve_http;
@@ -62,19 +81,24 @@ mod service_entry;
 pub mod services;
 mod sha256;
 mod site_files;
+#[cfg(not(psibase_sdk))]
 pub mod snapshot;
 mod table;
+#[cfg(any(not(psibase_sdk), psibase_sdk_tester))]
 pub mod tester;
+#[cfg(any(not(psibase_sdk), psibase_sdk_tester))]
 pub mod tester_raw;
 mod time;
 mod to_key;
 mod trace;
+#[cfg(any(not(psibase_sdk), psibase_sdk_tester))]
 mod transaction_builder;
 mod transaction_tree;
 mod trust;
 mod ui_events;
 mod verifier;
 mod web_services;
+#[cfg(not(psibase_sdk))]
 mod wif;
 
 pub use account_number::*;
@@ -83,7 +107,9 @@ pub use actions::*;
 pub use auth::*;
 pub use block::*;
 pub use block_id::*;
+#[cfg(any(not(psibase_sdk), psibase_sdk_tester))]
 pub use block_store::*;
+#[cfg(any(not(psibase_sdk), psibase_sdk_tester))]
 pub use boot::*;
 pub use checkers::*;
 pub use claims::*;
@@ -107,6 +133,8 @@ pub use native_tables::*;
 pub use package::*;
 pub use package_handle::*;
 pub use paste;
+#[cfg(not(psibase_sdk))]
+pub use refusal::{PushRefusal, PushRefusalError};
 #[cfg(not(target_family = "wasm"))]
 pub use rpc::*;
 pub use scan_result::*;
@@ -120,15 +148,18 @@ pub use sha256::*;
 pub use site_files::{files_stored, files_tiers};
 pub use site_files::{publish_actions, remove_site_actions, SitePlan, UploadSize, SITE_TIER};
 pub use table::*;
+#[cfg(any(not(psibase_sdk), psibase_sdk_tester))]
 pub use tester::*;
 pub use time::*;
 pub use to_key::*;
 pub use trace::*;
+#[cfg(any(not(psibase_sdk), psibase_sdk_tester))]
 pub use transaction_builder::*;
 pub use transaction_tree::*;
 pub use ui_events::*;
 pub use verifier::*;
 pub use web_services::*;
+#[cfg(not(psibase_sdk))]
 pub use wif::*;
 
 // For what the service macro generates into crates that do not name `psio`

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Configuration changes, restart and shutdown through x-admin, against a
-running `psinode-rs` (rust/node/psinode/ADMIN-CONFIG.md; gofractally/psibase#2389).
+running `psinoder` (rust/node/psinode/ADMIN-CONFIG.md; gofractally/psibase#2389).
 
 One node, no chain: x-admin serves `/config` and `/shutdown` on a node that
 has not booted. The node listens on a unix socket in its scratch directory
@@ -9,13 +9,13 @@ development CA's certificate for psibase.localhost; nothing is served over
 plain HTTP on a port), where nobody is the administrator without a passkey
 session.
 
-  admin_config_live.py --build <C++ build tree> --psinode-rs <binary>
+  admin_config_live.py --build <C++ build tree> --psinoder <binary>
                        --work <scratch directory> --out <report directory>
 
 What it does, and checks after each step:
 
   1. Starts the node on a config file with a comment, options that are not
-     part of the host configuration (usage-window, ui-events, a psinode-rs
+     part of the host configuration (usage-window, ui-events, a psinoder
      thread option) and a key nobody knows.
        - it starts (the unknown key is a warning in the log, not a stop).
   2. GET /config, then PUT /config with `http_timeout` changed, the console
@@ -74,7 +74,7 @@ import socket_paths  # noqa: E402
 
 HOST = 'x-admin.psibase.localhost'
 
-CONFIG = '''# psinode-rs: the config file of the admin-config live test
+CONFIG = '''# psinoder: the config file of the admin-config live test
 p2p      = off
 host     = psibase.localhost
 # kept: a comment of the operator, above an option the document does not hold
@@ -105,7 +105,7 @@ filename = node-file.log
 '''
 
 # Lines that no step may change.
-KEPT = ['# psinode-rs: the config file of the admin-config live test',
+KEPT = ['# psinoder: the config file of the admin-config live test',
         'host     = psibase.localhost',
         '# kept: a comment of the operator, above an option the document does not hold',
         'usage-window = 1800',
@@ -242,7 +242,7 @@ class Test:
         # stays the administrator; over TCP nobody is, without a session.
         env['PSIBASE_ADMIN_ENROLL_PASSWORD'] = ENROLL_PASSWORD
         with open(self.log_path, 'w') as log:
-            argv = [self.args.psinode_rs, self.dir, '--insecure-test-mode', '-l', self.sock] + tls_listener(self.port)
+            argv = [self.args.psinoder, self.dir, '--insecure-test-mode', '-l', self.sock] + tls_listener(self.port)
             if self.args.artifacts:
                 # An option of the command line that no rewrite puts into
                 # the file: the restart must keep it.
@@ -296,7 +296,7 @@ class Test:
         env.pop('PSIBASE_ADMIN_ENROLL_PASSWORD', None)
         # (without --insecure-test-mode: a test node's vault says
         # `development`, and x-admin starts such a node on a TCP listener)
-        argv = [self.args.psinode_rs, directory, '-l', os.path.join(self.args.work, 's3')] + tls_listener(free_port())
+        argv = [self.args.psinoder, directory, '-l', os.path.join(self.args.work, 's3')] + tls_listener(free_port())
         if self.args.artifacts:
             argv += ['--artifacts', self.args.artifacts]
         try:
@@ -438,7 +438,7 @@ class Test:
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--build', required=True, help='a C++ build tree (share/psibase/packages: the node-local services)')
-    parser.add_argument('--psinode-rs', required=True)
+    parser.add_argument('--psinoder', required=True)
     parser.add_argument('--work', required=True, help='scratch directory (short: it holds unix sockets)')
     parser.add_argument('--out', required=True, help='where the node log and the report go')
     parser.add_argument('--keep', action='store_true', help='keep the node directories after a run that passed')

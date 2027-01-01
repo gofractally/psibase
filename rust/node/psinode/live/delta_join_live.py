@@ -53,7 +53,7 @@ are on one chain with one producer, e and f boot chains of their own):
      node started again on the same directory follows or produces, and
      the two have one state
 
-  delta_join_live.py --build <cmake build dir> --psinode-rs <binary> --work <empty dir> [--phases a,b,c,d,e,f,s]
+  delta_join_live.py --build <cmake build dir> --psinoder <binary> --work <empty dir> [--phases a,b,c,d,e,f,s]
 
 The build directory gives `rust/release/psibase` and
 `share/psibase/packages`. Nothing listens on TCP: every node is reached
@@ -81,7 +81,7 @@ SPAN = FAN_OUT ** LOWEST_LEVEL
 
 
 class Node(PlainNode):
-    """A psinode-rs in its directory; `extra` are more arguments of every
+    """A psinoder in its directory; `extra` are more arguments of every
     start."""
 
     def __init__(self, live, name, producer=False, peers=(), extra=()):
@@ -89,12 +89,12 @@ class Node(PlainNode):
         self.live = live
         self.extra = list(extra)
         self.env = dict(live.env)
-        self.log_path = os.path.join(self.dir, 'psinode-rs.log')
+        self.log_path = os.path.join(self.dir, 'psinoder.log')
         self._api = None
 
     def spawn(self, extra=(), env=None, peers=None):
         """Starts the process and does not wait for it."""
-        argv = [self.args.psinode_rs, self.dir, '--insecure-test-mode', '-l', self.socket, '--host', 'psibase.localhost', '--p2p',
+        argv = [self.args.psinoder, self.dir, '--insecure-test-mode', '-l', self.socket, '--host', 'psibase.localhost', '--p2p',
                 '--reconnect-seconds', '1', '--artifacts', os.path.join(self.live.args.work, 'artifacts')]
         if self.producer:
             argv += ['-p', self.name]
@@ -172,6 +172,18 @@ class Live:
         self.transfers = [0]
         self.load_target = None
         self.times = []
+        # PHASE A WAITS FOR A BASE THAT MOVED, AND WHETHER IT MOVES IN TIME DEPENDS ON
+        # WHAT THIS LIST INSTALLS. Booted with an Explorer that named only the four
+        # packages its page needs, a's base stayed at block 3 and the wait ended at
+        # its limit; with a billing package named here beside the three it passed
+        # (gofractally/psibase#3646; three boots on one build). The base has no
+        # billing package, and Explorer's list names all it named but that one:
+        # this phase is not yet run on such a chain
+        # (tools/basesdk/untested-in-the-base.txt). The rule that moves a base is
+        # step 3 of psinode-native/src/state_delta_set.rs: the merged deltas beside
+        # it hold at least half its bytes. So what the packages store after block 3,
+        # against what is stored by then, is where to look first; no run has shown
+        # that this is the cause.
         self.packages = ['Minimal', 'Explorer', 'TestUsers']
         # phase s: the places of PSINODE_RS_STORE_FAULT that were reached
         self.reached = []
@@ -191,7 +203,7 @@ class Live:
         """A new directory for the nodes of a chain."""
         work = os.path.join(self.args.work, name)
         os.makedirs(work)
-        self.chain_args = argparse.Namespace(work=work, psinode_rs=self.args.psinode_rs, build=self.args.build)
+        self.chain_args = argparse.Namespace(work=work, psinoder=self.args.psinoder, build=self.args.build)
 
     def node(self, name, **kw):
         node = Node(self, name, **kw)
@@ -860,7 +872,7 @@ JOIN_UNFINISHED = 'this database holds a join by deltas that did not finish: sta
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--build', required=True)
-    parser.add_argument('--psinode-rs', required=True)
+    parser.add_argument('--psinoder', required=True)
     parser.add_argument('--work', required=True)
     parser.add_argument('--keep', action='store_true', help='keep the node directories after a run that passed')
     parser.add_argument('--phases', default='a,b,c,d,e,f,s')
@@ -871,7 +883,7 @@ def main():
     parser.add_argument('--rate', type=int, default=3000000)
     args = parser.parse_args()
     args.build = os.path.abspath(args.build)
-    args.psinode_rs = os.path.abspath(args.psinode_rs)
+    args.psinoder = os.path.abspath(args.psinoder)
     args.work = os.path.abspath(args.work)
     os.makedirs(args.work, exist_ok=True)
     if os.listdir(args.work):

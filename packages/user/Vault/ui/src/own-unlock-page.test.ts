@@ -19,8 +19,10 @@
 // THE PAGE ITSELF IS RUN: passkey/page.ts and its own modules, loaded by an address of its own, over the stand-in for
 // the browser's database that the vault's tests share, one tab's storage, a played document (with the form a secret
 // key is typed in, as the page's script makes it), a played device (its one passkey answers the input it is asked
-// with 32 bytes of its own, and says the account it is for where the row has it say one) and the node's answers for
-// the chain's id and for the account's record.
+// with 32 bytes of its own, and says the account it is for where the row has it say one), the node's answer for the
+// chain's id, and the account's record as the page's one reader of it ends (cli-login/chain-record.ts `readRecord`,
+// stood in for here; what the node's answers come to there is held on the service's own bytes in
+// cli-login/chain-record.test.ts).
 import { bytesToHex } from "@noble/hashes/utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -79,7 +81,7 @@ interface Made {
 }
 
 /**
- * What the node answers of alice's record: it refuses the read, not knowing this browser; it fails; it has no key
+ * How the read of alice's record ends: the node refuses it, not knowing this browser; it fails; it has no key
  * record for the name; or her two keys with their numbers.
  */
 type Node = "refuses" | "fails" | "no key record" | { owner: KeySpec; active: KeySpec };
@@ -98,6 +100,19 @@ let node: Node | Node[];
 let says: string | undefined;
 /** How many pages this tab has opened. */
 let loads: number;
+
+vi.mock("./cli-login/chain-record", async (original) => {
+    const real = await original<typeof import("./cli-login/chain-record")>();
+    const readRecord: typeof real.readRecord = async () => {
+        ++chainAsked;
+        const now = Array.isArray(node) ? node[Math.min(chainAsked, node.length) - 1] : node;
+        if (now === "refuses") throw new real.NotSignedIn();
+        if (now === "fails") throw new Error("the account could not be read");
+        if (now === "no key record") return undefined;
+        return { state: "normal", owner: { key: now.owner.key, seq: BigInt(now.owner.seq) }, active: { key: now.active.key, seq: BigInt(now.active.seq) } };
+    };
+    return { ...real, readRecord };
+});
 
 const played = (): Played => {
     const el: Played = {
@@ -181,11 +196,7 @@ beforeEach(() => {
     );
     vi.stubGlobal("fetch", async (url: string) => {
         if (url === "/common/chainid") return new Response(JSON.stringify(bytesToHex(CHAIN)));
-        if (url !== "/proxy/auth-sig/graphql") return new Response("", { status: 404 });
-        ++chainAsked;
-        const now = Array.isArray(node) ? node[Math.min(chainAsked, node.length) - 1] : node;
-        if (now === "refuses" || now === "fails") return new Response("", { status: now === "refuses" ? 401 : 503 });
-        return new Response(JSON.stringify({ data: { account: now === "no key record" ? null : { state: "Normal", ...now } } }));
+        return new Response("", { status: 404 });
     });
 });
 afterEach(() => {

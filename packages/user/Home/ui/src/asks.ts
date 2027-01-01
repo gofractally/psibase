@@ -22,6 +22,8 @@ export const KEY_ROOTS_APP = "key-roots";
 export const HOSTS_APP = "hosts";
 /** The role registry's app: the one whose client plugin the dock asks which accounts an account may act as. */
 export const REGISTRY_APP = "roles";
+/** The accounts app: the one whose client plugin the dock asks whom an account's signing is done by, and what an account given by its number is called. */
+export const ACCOUNTS_APP = "accounts";
 
 /**
  * WHICH APPS' PLUGINS THE DOCK'S OWN QUESTIONS MAY GO TO, with what the dock's page knows of `app` (main.ts hands
@@ -29,14 +31,17 @@ export const REGISTRY_APP = "roles";
  * - `listed`: an app the store lists (the store itself).
  * - `dock`: the dock itself, whose own plugin keeps its settings file.
  * - `onStack`: an auth service on the stack of roles in use, listened to for a change of members.
- * AND FOUR OF THE NETWORK'S OWN, LISTED IN THE STORE OR NOT, each made by a package of the base: the Hosts registry
+ * AND FIVE OF THE NETWORK'S OWN, LISTED IN THE STORE OR NOT, each made by a package of the base: the Hosts registry
  * (the question about a host is put only after the registry is read, and a network whose store does not list Hosts
  * must not thereby answer every such question "not registered"), the key directory (the account's own panel), the
- * role registry (the Roles section) and profiles (where an account that is sent to is reached).
+ * role registry (the Roles section), profiles (where an account that is sent to is reached) and accounts (whom an
+ * account's signing is done by: its auth service; and what an account given by its number is called).
+ * OF ACCOUNTS THE DOCK ONLY READS: its two uses of that plugin are live queries (hooks-live.ts `authServices`,
+ * `accountNames`), and a live query is never a press (carry.ts `live`).
  * NO OTHER APP BY ITS NAME: an app the store does not list is not asked, whatever it is called.
  */
 export const dockMayAsk = (app: string, known: { listed: boolean; dock: boolean; onStack: boolean }): boolean =>
-    known.listed || known.dock || app === HOSTS_APP || app === KEY_ROOTS_APP || app === REGISTRY_APP || app === PROFILE_APP || known.onStack;
+    known.listed || known.dock || app === HOSTS_APP || app === KEY_ROOTS_APP || app === REGISTRY_APP || app === PROFILE_APP || app === ACCOUNTS_APP || known.onStack;
 
 /** Whether Home may ask anything of another app: only for an account that is signed in. Not for a visitor, and not before it is known. */
 export const mayAskApps = (who: Who): who is string => typeof who === "string" && who.length > 0;

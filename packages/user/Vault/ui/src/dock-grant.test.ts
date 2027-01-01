@@ -4,18 +4,21 @@
 //
 // The store is the real one over a stand-in for the browser's database (each `browser()` is one place: the vault's
 // own storage, or the frame's storage under some top-level page). The keys are made by the real functions from a
-// passkey's secret; the chain's word on the account's signing key is the node's answer at /proxy/auth-sig/graphql.
+// passkey's secret; the chain's word on the account's signing key is what the vault's one reader of the account's
+// record gives (cli-login/chain-record.ts `readRecord`, stood in for here: what the node's answers come to there is
+// held on the service's own bytes in cli-login/chain-record.test.ts).
 import { secp256k1 } from "@noble/curves/secp256k1";
 import { bytesToHex, randomBytes, utf8ToBytes } from "@noble/hashes/utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { accountName } from "../../../../shared-ui/lib/account-codec.ts";
-import { fakeIndexedDBOver, fakeJar } from "./browser.testkit";
+import { CLOCK_MS, FIRST_EPOCH, RAISED_FIRST, fakeIndexedDBOver, fakeJar } from "./browser.testkit";
 import { accountNumber, serviceSecret, settingsKey } from "./derive";
 import { decodeGrant } from "./enter/grant";
-import { type PrivateKey, publicPem } from "./keystore-codec";
+import { type PrivateKey, publicSpki } from "./keystore-codec";
 import { rootFrom, vaultSecretOf, vaultWrapKey } from "./passkey/account-keys";
 import { openVault } from "./vault.testkit";
+import { overWire } from "./wire.testkit";
 
 const CHAIN = new Uint8Array(32).fill(7);
 const hex = bytesToHex;
@@ -37,10 +40,28 @@ const passkey = (secret: number, account: string) => {
     return { root, key: vaultWrapKey(CHAIN, root, n), p: vaultSecretOf(CHAIN, root, n), credentialId: new Uint8Array(16).fill(secret) };
 };
 
-/** What the node answers about the account's keys: a record naming this signing key, a status, or a failure. */
-let chainSays: { active: PrivateKey } | { status: number } | "unreachable";
+/**
+ * How the read of the account's record ends: a record naming this signing key; the chain has no such account; the
+ * node refuses the read, not knowing this browser; the node fails; or it is not reached.
+ */
+let chainSays: { active: PrivateKey } | "no such account" | "refused" | "failed" | "unreachable";
 let chainAsked = 0;
 const signing = (): PrivateKey => ({ curve: "k1", secret: randomBytes(32) });
+
+vi.mock("./cli-login/chain-record", async (original) => {
+    const real = await original<typeof import("./cli-login/chain-record")>();
+    const readRecord: typeof real.readRecord = async () => {
+        ++chainAsked;
+        if (chainSays === "unreachable") throw new TypeError("Failed to fetch");
+        if (chainSays === "refused") throw new real.NotSignedIn();
+        if (chainSays === "failed") throw new Error("the account could not be read");
+        if (chainSays === "no such account") return undefined;
+        // (The key as the record gives it: the hex of its DER bytes.)
+        const key = hex(publicSpki(chainSays.active));
+        return { state: "normal", owner: { key, seq: 0n }, active: { key, seq: 0n } };
+    };
+    return { ...real, readRecord };
+});
 
 let session: typeof import("./session");
 let store: typeof import("./store");
@@ -50,12 +71,7 @@ const load = async (own: boolean) => {
     vi.resetModules();
     vi.stubGlobal("fetch", async (url: string) => {
         if (url === "/common/chainid") return new Response(JSON.stringify(hex(CHAIN)));
-        if (url !== "/proxy/auth-sig/graphql") return new Response("", { status: 404 });
-        ++chainAsked;
-        if (chainSays === "unreachable") throw new TypeError("Failed to fetch");
-        if ("status" in chainSays) return new Response("", { status: chainSays.status });
-        const key = publicPem(chainSays.active);
-        return new Response(JSON.stringify({ data: { account: { state: "Normal", owner: { key, seq: "0" }, active: { key, seq: "0" } } } }));
+        return new Response("", { status: 404 });
     });
     const w: Record<string, unknown> = {};
     w.top = own ? w : {};
@@ -115,7 +131,10 @@ const placed = async (k: ReturnType<typeof passkey>, app: string, withP: boolean
     });
     return { place, key };
 };
-const asked = (request: Record<string, unknown>, epochs: Record<string, number> = { bob: 3 }) => answer("host", "host", request as never, epochs);
+/** (The message carries bytes; what is written and compared here is their hex: wire.testkit.ts.) */
+const asked = (request: Record<string, unknown>, epochs: Record<string, number> = { bob: 3 }) => overWire((sent) => answer("host", "host", sent as never, epochs))(request);
+/** The same asked where the vault's own storage answers (no epochs are handed there). */
+const askedOwn = (request: Record<string, unknown>) => overWire((sent) => answer("host", "host", sent as never))(request);
 const apart = { code: "not-here", detail: { partition: true } };
 const grantRow = (place: ReturnType<typeof browser>, account = "bob") => place.rows.get(`grant:${hex(CHAIN)}:${account}`);
 
@@ -156,7 +175,11 @@ describe("who is given P: the grant the vault's own page makes (enter/make-grant
 });
 
 describe("the vault's own record that an app was given an account (enter/make-grant.ts; gofractally/psibase#3208)", () => {
-    /** The vault's own storage with bob's vault open and a signing key kept, the cookies of its host, and the making of a grant for a frame's request. */
+    /**
+     * The vault's own storage with bob's vault open and a signing key kept, the cookies of its host, and the making of a
+     * grant for a frame's request. BOB HAD NO EPOCH: the keep begins it at the clock, which these set (`CLOCK_MS`), so
+     * it is `FIRST_EPOCH`; the sign-out after it leaves `RAISED_FIRST`.
+     */
     const own = async () => {
         const place = browser();
         place.use();
@@ -164,6 +187,7 @@ describe("the vault's own record that an app was given an account (enter/make-gr
         // (The host's cookies: the jar the vault's tests share, browser.testkit.ts.)
         const jar = fakeJar();
         vi.stubGlobal("document", jar.document());
+        vi.spyOn(Date, "now").mockReturnValue(CLOCK_MS);
         /** The account's signing key kept at its present epoch, as its passkey keeps it (passkey/ops.ts `keepActiveKey`); `at`: at that epoch instead, or with none. */
         const keep = async (at?: number | "none") =>
             (await import("./keystore")).keepAccountKey("bob", signing(), at === "none" ? undefined : (at ?? (await import("./enter/epoch")).presentEpoch("bob")));
@@ -182,11 +206,11 @@ describe("the vault's own record that an app was given an account (enter/make-gr
         return { place, jar, give, keep, record };
     };
     const signOut = async () => (await import("./enter/epoch")).raiseEpoch("bob");
-    it("says the EPOCH THE GRANT WAS MADE AT, for that app and no other: the account's first is 1", async () => {
+    it("says the EPOCH THE GRANT WAS MADE AT, for that app and no other: the account's first is the clock's number", async () => {
         const { give, record } = await own();
         expect(record("tokens")).toBeUndefined();
         await give("tokens");
-        expect(record("tokens")?.epoch).toBe(1);
+        expect(record("tokens")?.epoch).toBe(FIRST_EPOCH);
         expect(record("notes")).toBeUndefined();
     });
     it("after the account was signed out of this browser (its epoch raised) the record still says the epoch that no longer stands, until a grant is made again, with the key its passkey has put here since: then the new one, under the same partition secret", async () => {
@@ -194,14 +218,14 @@ describe("the vault's own record that an app was given an account (enter/make-gr
         await give("tokens");
         const secret = hex(record("tokens")!.secret);
         await signOut();
-        expect(jar.value("__Host-VE-bob")).toBe("2");
-        expect(record("tokens")?.epoch).toBe(1);
+        expect(jar.value("__Host-VE-bob")).toBe(String(RAISED_FIRST));
+        expect(record("tokens")?.epoch).toBe(FIRST_EPOCH);
         await keep();
         await give("notes");
-        expect(record("tokens")?.epoch).toBe(1);
-        expect(record("notes")?.epoch).toBe(2);
+        expect(record("tokens")?.epoch).toBe(FIRST_EPOCH);
+        expect(record("notes")?.epoch).toBe(RAISED_FIRST);
         await give("tokens");
-        expect(record("tokens")?.epoch).toBe(2);
+        expect(record("tokens")?.epoch).toBe(RAISED_FIRST);
         expect(hex(record("tokens")!.secret)).toBe(secret);
     });
     it("a grant that COULD NOT BE MADE is not recorded as given: a first one leaves a record with no epoch, a later one leaves the epoch of the grant that was made", async () => {
@@ -210,11 +234,11 @@ describe("the vault's own record that an app was given an account (enter/make-gr
         expect(record("tokens")).toBeDefined();
         expect(record("tokens")).not.toHaveProperty("epoch");
         await give("tokens");
-        expect(record("tokens")?.epoch).toBe(1);
+        expect(record("tokens")?.epoch).toBe(FIRST_EPOCH);
         await signOut();
         await keep();
         await expect(give("tokens", true)).rejects.toThrow();
-        expect(record("tokens")?.epoch).toBe(1);
+        expect(record("tokens")?.epoch).toBe(FIRST_EPOCH);
     });
 
     // A PAGE DECIDES THAT A GRANT MAY BE MADE, MAY SHOW A QUESTION FOR MINUTES, AND MAKES IT AFTER THE ANSWER. What
@@ -225,7 +249,7 @@ describe("the vault's own record that an app was given an account (enter/make-gr
         await signOut();
         await expect(give("tokens")).rejects.toThrow("no signing key for bob that stands");
         await expect(give("notes")).rejects.toThrow("no signing key for bob that stands");
-        expect(record("tokens")?.epoch).toBe(1);
+        expect(record("tokens")?.epoch).toBe(FIRST_EPOCH);
         expect(record("notes")).toBeUndefined();
     });
     it("nor with a key that was kept with NO epoch, nor where the account's epoch CANNOT BE READ now: and the epoch is not made anew for the asking", async () => {
@@ -249,18 +273,89 @@ describe("the vault's own record that an app was given an account (enter/make-gr
         };
         const grant = await (await give("tokens")).opened();
         expect(landed).toBeGreaterThan(0);
-        expect(jar.value("__Host-VE-bob")).toBe("2");
-        expect(grant.epoch).toBe(1);
-        expect(record("tokens")?.epoch).toBe(1);
+        expect(jar.value("__Host-VE-bob")).toBe(String(RAISED_FIRST));
+        expect(grant.epoch).toBe(FIRST_EPOCH);
+        expect(record("tokens")?.epoch).toBe(FIRST_EPOCH);
         // (Under the app's pages, with the account's epoch as it reads there now: enter/kept.ts.)
         browser().use();
         await load(false);
         const kept = await import("./enter/kept");
         await kept.keepGrant(grant);
-        expect(await kept.grantOf(hex(CHAIN), "bob", { bob: 2 })).toBeUndefined();
+        expect(await kept.grantOf(hex(CHAIN), "bob", { bob: RAISED_FIRST })).toBeUndefined();
         // (One made at the epoch that stands is kept and answered from.)
-        await kept.keepGrant({ ...grant, epoch: 2 });
-        expect((await kept.grantOf(hex(CHAIN), "bob", { bob: 2 }))?.app).toBe("tokens");
+        await kept.keepGrant({ ...grant, epoch: RAISED_FIRST });
+        expect((await kept.grantOf(hex(CHAIN), "bob", { bob: RAISED_FIRST }))?.app).toBe("tokens");
+    });
+
+    it("BOB'S EPOCH IS BEGUN ANEW, ITS COOKIE BEING GONE (enter/epoch.ts; gofractally/psibase#3454), whatever epoch his key and the record of an app were kept at, UNDER THE ONE THAT IS BEGUN OR ABOVE IT: the epoch begun is the clock's, by an asking of his present epoch and by a raise. The record then says an epoch that is not his present one, so the sign-in page's note does not decide there (enter/again.ts `noteDecides`), and no grant is made with the key from before (keystore.ts `keptStands`: a key stands only at the very epoch it was kept at). Before the cookie went the note decided", async () => {
+        const COOKIE = "__Host-VE-bob";
+        const { noteDecides } = await import("./enter/again");
+        const { epochs, presentEpoch, raiseEpoch } = await import("./enter/epoch");
+        /**
+         * The epoch bob has as his key is kept and the app is given him, each with how it came to be. UNDER THE ONE
+         * THE CLOCK BEGINS ANEW: a small number, written by hand; one begun at the clock an hour before and raised
+         * three times. ABOVE IT: one begun while the clock was an hour ahead (it was set back since); one begun at
+         * this very second and raised three times (the raises outran the clock's seconds).
+         */
+        const BEFORE: [name: string, epoch: number, come: (jar: ReturnType<typeof fakeJar>) => void][] = [
+            ...[1, 2, 7].map((small): [string, number, (jar: ReturnType<typeof fakeJar>) => void] => [`${small}, a small number`, small, (jar) => jar.rewrite(COOKIE, String(small))]),
+            [
+                "one begun at the clock an hour before and raised three times",
+                FIRST_EPOCH - 3595,
+                (jar) => {
+                    jar.remove(COOKIE);
+                    vi.spyOn(Date, "now").mockReturnValue(CLOCK_MS - 3_600_000);
+                    presentEpoch("bob");
+                    for (let raise = 0; raise < 3; ++raise) raiseEpoch("bob");
+                },
+            ],
+            [
+                "one begun while the clock was an hour ahead",
+                FIRST_EPOCH + 3600,
+                (jar) => {
+                    jar.remove(COOKIE);
+                    vi.spyOn(Date, "now").mockReturnValue(CLOCK_MS + 3_600_000);
+                    presentEpoch("bob");
+                },
+            ],
+            [
+                "one begun at this very second and raised three times",
+                FIRST_EPOCH + 5,
+                (jar) => {
+                    jar.remove(COOKIE);
+                    presentEpoch("bob");
+                    for (let raise = 0; raise < 3; ++raise) raiseEpoch("bob");
+                },
+            ],
+        ];
+        const ANEW = [
+            ["asked", () => void presentEpoch("bob"), FIRST_EPOCH],
+            ["raised", () => void raiseEpoch("bob"), RAISED_FIRST],
+        ] as const;
+        const said: unknown[] = [];
+        for (const [name, , come] of BEFORE)
+            for (const [anew, begin] of ANEW) {
+                const { jar, give, keep, record } = await own();
+                come(jar);
+                await keep();
+                await give("tokens");
+                /** Whether the note decides, all else being so: the page's own copy was whole, and the address carries a mark. */
+                const decides = () => noteDecides({ withoutPasskey: true, given: record("tokens"), epoch: epochs().bob, mark: "A".repeat(22) });
+                const before = { given: record("tokens")?.epoch, decides: decides() };
+                jar.remove(COOKIE);
+                vi.spyOn(Date, "now").mockReturnValue(CLOCK_MS);
+                begin();
+                const made = await give("notes").then(
+                    () => "made",
+                    (e: unknown) => (e instanceof Error ? e.message : String(e)),
+                );
+                said.push({ name, anew, before, epochNow: jar.value(COOKIE), decides: decides(), made });
+            }
+        expect(said).toEqual(
+            BEFORE.flatMap(([name, then]) =>
+                ANEW.map(([anew, , begun]) => ({ name, anew, before: { given: then, decides: true }, epochNow: String(begun), decides: false, made: "This browser's vault has no signing key for bob that stands." })),
+            ),
+        );
     });
 });
 
@@ -270,7 +365,7 @@ describe("under the dock's pages, where the browser keeps the vault's own storag
         browser().use();
         await open(k, "bob");
         const own = [];
-        for (const ask of asks("bob")) own.push(await answer("host", "host", ask as never));
+        for (const ask of asks("bob")) own.push(await askedOwn(ask));
         expect(own.length).toBe(7);
         at(T0 + 60);
         const { key } = await placed(k, "home", true);
@@ -285,7 +380,7 @@ describe("under the dock's pages, where the browser keeps the vault's own storag
         const own = browser();
         own.use();
         await open(k, "bob");
-        const sealedOwn = (await answer("host", "host", { op: "ks/seal", account: "bob", app: "chat", name: "seed", data } as never)) as { sealed: string };
+        const sealedOwn = (await askedOwn({ op: "ks/seal", account: "bob", app: "chat", name: "seed", data })) as { sealed: string };
         at(T0 + 60);
         const { key } = await placed(k, "home", true);
         chainSays = { active: key };
@@ -297,7 +392,7 @@ describe("under the dock's pages, where the browser keeps the vault's own storag
         own.use();
         await load(true);
         await open(k, "bob");
-        expect(await answer("host", "host", { op: "ks/open", account: "bob", app: "chat", name: "seed", sealed: sealedThere.sealed } as never)).toEqual({ data });
+        expect(await askedOwn({ op: "ks/open", account: "bob", app: "chat", name: "seed", sealed: sealedThere.sealed })).toEqual({ data });
     });
     it("NOT under another app's pages, and not under the dock's where its grant has no P: another app's data is not sealed or opened there (`no-key`)", async () => {
         const k = passkey(0x2a, "bob");
@@ -433,6 +528,16 @@ describe("WHEN IT GOES: the dock's grant, and P with it", () => {
             expect(await asked({ op: "ks/left", app: "home", account: "bob" }, { bob: 4, carol: 3 })).toEqual({ dropped: 0, forgot: "bob" });
             expect(grantRow(kept.place, "carol")).toBeDefined();
         });
+        it("THE DOCK'S Log out THAT NAMES WHAT IS NO ACCOUNT'S NAME, under the dock's pages in storage kept apart: it is refused, and it is done as the dock's Log out that names nobody: a grant that carries P is gone, one without it stays", async () => {
+            at(T0 + 60);
+            const request = { op: "ks/left", app: "home", account: "Not A Name" };
+            const withP = await placed(passkey(0x2b, "carol"), "home", true, "carol");
+            await expect(asked(request, { carol: 3 })).rejects.toMatchObject({ code: "invalid-input" });
+            expect(grantRow(withP.place, "carol")).toBeUndefined();
+            const plain = await placed(passkey(0x2b, "carol"), "home", false, "carol");
+            await expect(asked(request, { carol: 3 })).rejects.toMatchObject({ code: "invalid-input" });
+            expect(grantRow(plain.place, "carol")).toBeDefined();
+        });
         it("A COPY OF THE SIGNING KEY KEPT APART (under the sign-in page, where the page that signed out could not reach) signs nothing once the account's epoch has moved, or cannot be read: it is deleted; another account's, and a key kept without an epoch, sign as before", async () => {
             browser().use();
             await load(false);
@@ -561,6 +666,32 @@ describe("WHEN IT GOES: the dock's grant, and P with it", () => {
         await expect(asked(roots, {})).rejects.toMatchObject(apart);
         expect(grantRow(again.place)).toBeUndefined();
     });
+    it("THE ACCOUNT'S EPOCH IS UNDER THE ONE THE GRANT WAS MADE AT (the epoch's cookie went and the epoch was begun anew under it; or the cookie is of an older state than this storage): nothing is answered and the grant is deleted, as where the epoch moved on. A grant stands only at the very epoch it was made at (enter/kept.ts `usable`), and there it is answered from", async () => {
+        const k = passkey(0x2a, "bob");
+        at(T0 + 60);
+        const { place, key } = await placed(k, "home", true);
+        chainSays = { active: key };
+        const atItsEpoch = Object.keys((await asked(roots, { bob: 3 })) as object).includes("enc");
+        const under = await asked(roots, { bob: 2 }).then(
+            () => "answered",
+            (e: unknown) => (e as { code?: unknown }).code,
+        );
+        expect({ atItsEpoch, under, kept: grantRow(place) !== undefined }).toEqual({ atItsEpoch: true, under: "not-here", kept: false });
+    });
+    it("A GRANT'S RECORD THAT SAYS NO EPOCH, WHILE THE ACCOUNT'S EPOCH CANNOT BE READ: nothing is answered and the grant is deleted. None is no epoch a grant stands at (enter/kept.ts `usable`). THE RECORD IS WRITTEN BY HAND HERE: a grant is always kept with the epoch it was made at (`keepGrant`), and the one placed says 3 until its epoch is taken out of it", async () => {
+        const k = passkey(0x2a, "bob");
+        at(T0 + 60);
+        const { place, key } = await placed(k, "home", true);
+        chainSays = { active: key };
+        const id = `grant:${hex(CHAIN)}:bob`;
+        const { epoch: keptAt, ...noEpoch } = place.rows.get(id) as { epoch: number };
+        place.rows.set(id, noEpoch);
+        const unread = await asked(roots, {}).then(
+            () => "answered",
+            (e: unknown) => (e as { code?: unknown }).code,
+        );
+        expect({ keptAt, unread, kept: grantRow(place) !== undefined }).toEqual({ keptAt: 3, unread: "not-here", kept: false });
+    });
     it("and by a frame of the vault's as it starts under the page (`dropFallenApart`), with nothing asked: a grant that still stands is left; in the vault's own storage nothing is looked at", async () => {
         const k = passkey(0x2a, "bob");
         at(T0 + 60);
@@ -609,14 +740,14 @@ describe("WHEN IT GOES: the dock's grant, and P with it", () => {
         const k = passkey(0x2a, "bob");
         at(T0 + 60);
         const { place } = await placed(k, "home", true);
-        vi.stubGlobal("fetch", async (url: string) => new Response(JSON.stringify(url === "/common/chainid" ? hex(CHAIN) : { data: { account: null } })));
+        chainSays = "no such account";
         await expect(asked(roots)).rejects.toMatchObject(apart);
         expect(grantRow(place)).toBeUndefined();
     });
     it("WHERE THE CHAIN CANNOT BE ASKED nothing is answered from the grant (it is not taken on trust), and the grant stays for when it can", async () => {
         const k = passkey(0x2a, "bob");
         at(T0 + 60);
-        for (const failure of ["unreachable", { status: 401 }, { status: 500 }] as const) {
+        for (const failure of ["unreachable", "refused", "failed"] as const) {
             const { place, key } = await placed(k, "home", true);
             chainSays = failure;
             for (const ask of asks("bob")) await expect(asked(ask), String(ask.op)).rejects.toMatchObject(apart);

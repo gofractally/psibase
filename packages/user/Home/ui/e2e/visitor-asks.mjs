@@ -3,7 +3,9 @@
 // browser asks for is answered here, from memory:
 //
 //   home.<made-up network>        the dock's page as its build left it (`dist/`: index.html for `/` and `/@<app>/…`, and
-//                                 its files); `/common/whoami` answers who this walk says is signed in; no worker
+//                                 its files); `/common/whoami` answers who this walk says is signed in;
+//                                 `/common/chainid` answers the made-up chain's id as a node does (the id as a line
+//                                 of JSON, to anybody, never out of a cache); no worker
 //   <any app>.<made-up network>   a made-up app's page that carries THE LIBRARY'S OWN ACCOUNT MODULE as its build left
 //                                 it (common-lib `dist/account.js`, served as `/common/account.js`):
 //                                   `/`      for somebody only: told that nobody is signed in, it asks for sign-in by
@@ -15,8 +17,14 @@
 //                                 but for the vault's `/enter.html`, which answers a round's request as the vault does
 //
 // SO WHAT IS WALKED IS HOME'S PAGE AND THE LIBRARY, AS BUILT, and nothing else is real: who is signed in is this
-// walk's word, an account's list of apps is a copy the walk leaves on the device (empty), and the one app framed for an
-// account is the store's own name, which the dock frames before the store has answered (there is no store here).
+// walk's word, and so is the chain's id. AN ACCOUNT'S LIST OF APPS is this device's copy of the account's settings,
+// left by the walk before the dock's page is loaded as a visit before would have left it (the account's own list in
+// it: empty), under the name the dock files it by on this chain (filed.mjs). The dock reads what a device kept only
+// with the chain's id, and takes the account's apps for known only with a list to draw. THE ACCOUNT'S SETTINGS FILE
+// IS NEVER READ HERE (there is no supervisor to read it through: an empty page), so the list stays the device's copy
+// for the whole walk and the dock frames no app FROM it. The one app framed for an account is the store's own name:
+// one of the dock's own two, in nobody's list, which wait for no reading (arrive.ts `waitsForList`); the dock frames
+// it before the store has answered (there is no store here).
 //
 //   node e2e/visitor-asks.mjs <chromium|webkit> [the built page's folder] [a folder for pictures | none]
 //
@@ -30,7 +38,8 @@
 // EVERY CHECK HERE IS TURNED RED BY A FAULT PLANTED IN THE DOCK'S PAGE: visitor-asks-faults.mjs plants them and says
 // which fault turns which check red. What the walk only stands on is no check (the steps' `need`).
 //
-// WHAT THIS CANNOT SHOW: the network's own sign-in page, signing in and coming back to the place as the account, and
+// WHAT THIS CANNOT SHOW: an app of the account's own list framed once its settings file has been read (the reading
+// never ends here); the network's own sign-in page, signing in and coming back to the place as the account, and
 // an app's real page asking (visitor-asks-node.mjs, on a chain: there the asking is one press on Invite's own
 // "Sign in", because no app on head asks by itself; an asking with nobody's press is shown only here); the node
 // sending a frame to the sign-in page (visitor-taken.mjs, on a chain); a browser that shows the dock's page again as
@@ -44,6 +53,7 @@ import { fileURLToPath } from "node:url";
 
 import { accountNumber } from "../../../../shared-ui/lib/account-codec.ts";
 import { hashedName, kindOf, readableName } from "../../../Tokens/ui/e2e/names.mjs";
+import { filed } from "./filed.mjs";
 import { account, behind, ears, notKnownYet, planted, pressed, startsNothing, unpressed } from "./visitor-asks-steps.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -75,6 +85,11 @@ const NETWORK = "walk.test";
 const originOf = (app) => `https://${app}.${NETWORK}`;
 const HOME = originOf("home");
 const signIn = (url) => url.host === `supervisor.${NETWORK}` && url.pathname === "/sign-in.html";
+/**
+ * The made-up chain's id: 32 bytes, said as 64 hex letters. (In capitals here: the dock takes either and files what it
+ * keeps by the small ones, src/by-network.ts `chainIdOf`, and filed.mjs names an item the same way.)
+ */
+const CHAIN_ID = "5A".repeat(32);
 /** A made-up app, which no network has: the dock names no app for a visitor. And the store's own name, for an account. */
 const APP = "asks7";
 const STORE = "appstore";
@@ -152,8 +167,6 @@ const open = async (browser, { width, height, who = null, unanswered = false, ta
     const answer = unanswered ? hold("whoami") : undefined;
     let said = null;
     await ears(context, heard);
-    // (An account's list of apps, as this device kept it from a visit before: empty. There is no store to ask.)
-    if (who) await context.addInitScript((name) => void (window.location.host.startsWith("home.") && window.top === window && localStorage.setItem("home.dock.v1", JSON.stringify({ [name]: [] }))), who);
     await context.route("**/*", async (route) => {
         const url = new URL(route.request().url());
         const name = url.host.split(".")[0];
@@ -170,6 +183,8 @@ const open = async (browser, { width, height, who = null, unanswered = false, ta
                 await holds.get("whoami");
                 return route.fulfill({ status: 200, contentType: "application/json", headers: { "cache-control": "no-store" }, body: JSON.stringify({ account: who }) });
             }
+            // (As a node answers it, CommonApi: the id as JSON, to anybody, and never out of a cache.)
+            if (url.pathname === "/common/chainid") return route.fulfill({ status: 200, contentType: "application/json", headers: { "cache-control": "no-store", "access-control-allow-origin": "*" }, body: JSON.stringify(CHAIN_ID) });
             if (url.pathname === "/" || url.pathname.startsWith("/@")) return html(readFileSync(path.join(dist, "index.html")));
             const file = path.join(dist, path.normalize(url.pathname));
             // (No worker on this network: the page goes on without one.)
@@ -197,6 +212,13 @@ const open = async (browser, { width, height, who = null, unanswered = false, ta
     // (A press or a wait of a step that cannot hold ends in fifteen seconds, not in Playwright's thirty.)
     tab.setDefaultTimeout(15000);
     tab.on("pageerror", (error) => errors.push(`a script of a page threw: ${String(error.message).slice(0, 200)}`));
+    // THIS DEVICE'S COPY OF THE ACCOUNT'S SETTINGS, as a visit before left it (common-lib settings.ts `Cached`), with
+    // the account's own list of apps in it: empty. Written at an address of the dock's host that runs no script,
+    // before the dock's page is loaded, under the name the dock files it by on this chain. There is no store to ask.
+    if (who) {
+        await tab.goto(`${HOME}/common/chainid`);
+        await tab.evaluate(([name, text]) => localStorage.setItem(name, text), [await filed(tab, `home.settings.v1.${who}`), JSON.stringify({ v: 1, at: Date.now(), values: { apps: [] } })]);
+    }
     const t = {
         page: tab,
         engine,

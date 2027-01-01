@@ -19,8 +19,31 @@ use psibase_client_plugin::host::Applied;
 use psibase_client_plugin::rt::{self, testing as broker};
 use psibase_client_plugin::stamp::{Stamp, Stamped};
 use psibase_client_plugin::store::Store;
-use psibase_client_plugin::{Connection, Page};
+use psibase_client_plugin::{account, method, AccountNumber, Connection, MethodNumber, Page};
 use std::collections::BTreeMap;
+
+/// What an action is called: the service the plugin names for it (none:
+/// the file store's own) and its method.
+type Called = (Option<AccountNumber>, MethodNumber);
+
+// The file store's own actions.
+const PUT_CHUNKS: Called = (None, method!("putChunks"));
+const MK_NODE: Called = (None, method!("mkNode"));
+const SET_PATH: Called = (None, method!("setPath"));
+const FOLLOW_ENTRY: Called = (None, method!("followEntry"));
+const PUT_FOLDER: Called = (None, method!("putFolder"));
+const CP: Called = (None, method!("cp"));
+const MKDIR: Called = (None, method!("mkdir"));
+const MV: Called = (None, method!("mv"));
+const UNPIN: Called = (None, method!("unpin"));
+const UNHOLD: Called = (None, method!("unhold"));
+/// setcode's action, which the Accounts app's plugin adds as its front.
+const SET_ENTRY: Called = (Some(account!("setcode")), method!("setEntry"));
+
+/// The id this host states of its `n`-th transaction.
+fn tx_id(n: usize) -> [u8; 32] {
+    [n as u8; 32]
+}
 
 const VIEW: &str = "ipfs/view";
 const EMPTY_FOLDER: &str = "bafybeiczsscdsbs7ffqz55asqdf3smv6klcw3gofszvwlyarci47bgf354";
@@ -45,8 +68,8 @@ struct Host {
     put_folders: BTreeMap<Digest, Vec<(String, Cid)>>,
     /// How many entries each `putFolder` carried.
     folder_puts: Vec<usize>,
-    /// Every transaction the plugin had the host submit: its actions' names.
-    submitted: Vec<Vec<String>>,
+    /// Every transaction the plugin had the host submit: what its actions are called.
+    submitted: Vec<Vec<Called>>,
     /// The chunks whose bytes are replicated, not objective.
     replicated: std::collections::BTreeSet<Digest>,
     /// How many chunks each `putChunks` carried.
@@ -434,7 +457,7 @@ impl Host {
     /// Applies a transaction as the service would. An error: the chain's refusal.
     fn apply(&mut self, actions: &[psibase_client_plugin::host::Action]) -> Result<(), String> {
         self.submitted
-            .push(actions.iter().map(|a| a.method.clone()).collect());
+            .push(actions.iter().map(|a| (a.service, a.method)).collect());
         if let Some(left) = self.fail_after.as_mut() {
             if *left == 0 {
                 self.fail_after = None;
@@ -443,23 +466,23 @@ impl Host {
             *left -= 1;
         }
         for action in actions {
-            match action.method.as_str() {
-                "putChunks" => {
+            match (action.service, action.method) {
+                PUT_CHUNKS => {
                     let (chunks, tier): (Vec<ipfs::ChunkIn>, u8) =
                         psio::from_pssz(&action.data).unwrap();
                     assert!(chunks.len() <= 2, "at most 2 chunks in a transaction");
                     self.put.push(chunks.len());
                     for chunk in chunks {
                         assert_eq!(core::sha256(&chunk.data), chunk.hash);
-                        if tier == 1 && !self.chunks.contains_key(&chunk.hash) {
-                            self.replicated.insert(chunk.hash);
+                        if tier == 1 && !self.chunks.contains_key(&*chunk.hash) {
+                            self.replicated.insert(chunk.hash.into());
                         } else if tier == 0 {
-                            self.replicated.remove(&chunk.hash);
+                            self.replicated.remove(&*chunk.hash);
                         }
-                        self.chunks.insert(chunk.hash, chunk.data);
+                        self.chunks.insert(chunk.hash.into(), chunk.data);
                     }
                 }
-                "mkNode" => {
+                MK_NODE => {
                     let (hash, depth, children): ([u8; 32], u8, Vec<[u8; 32]>) =
                         psio::from_pssz(&action.data).unwrap();
                     assert_eq!(depth, 1);
@@ -469,7 +492,7 @@ impl Host {
                     );
                     self.nodes.insert(hash, children);
                 }
-                "setPath" => {
+                SET_PATH => {
                     let (path, id): (String, String) = psio::from_pssz(&action.data).unwrap();
                     let cid = Cid::parse(&id).unwrap();
                     if !self.has(&cid) {
@@ -483,11 +506,11 @@ impl Host {
                 }
                 // (Added by the Accounts app's plugin, played in `serve`:
                 // setcode's action, here with the hash as its data.)
-                "setcode.setEntry" => {
+                SET_ENTRY => {
                     let hash: Digest = action.data.clone().try_into().unwrap();
                     self.entry = (hash != [0; 32]).then_some(hash);
                 }
-                "followEntry" => {
+                FOLLOW_ENTRY => {
                     let (account,): (psibase::AccountNumber,) =
                         psio::from_pssz(&action.data).unwrap();
                     assert_eq!(account.value, self.owner);
@@ -502,7 +525,7 @@ impl Host {
                     }
                     self.published = self.entry;
                 }
-                "putFolder" => {
+                PUT_FOLDER => {
                     let (entries,): (Vec<ipfs::EntryIn>,) = psio::from_pssz(&action.data).unwrap();
                     self.folder_puts.push(entries.len());
                     let mut list = Vec::new();
@@ -523,18 +546,18 @@ impl Host {
                             .collect(),
                     );
                 }
-                "cp" => {
+                CP => {
                     let (from, to): (String, String) = psio::from_pssz(&action.data).unwrap();
                     let Some(file) = self.files.get(&from).cloned() else {
                         return Err("chain: nothing is at that path".to_string());
                     };
                     self.files.insert(to, file);
                 }
-                "mkdir" => {
+                MKDIR => {
                     let (path,): (String,) = psio::from_pssz(&action.data).unwrap();
                     self.folders.push(path);
                 }
-                "mv" => {
+                MV => {
                     let (from_folder, from_name, to_folder, to_name): (
                         String,
                         String,
@@ -552,14 +575,14 @@ impl Host {
                     }
                     self.files.insert(join(&to_folder, &to_name), file);
                 }
-                "unpin" => {
+                UNPIN => {
                     let (path,): (String,) = psio::from_pssz(&action.data).unwrap();
                     if self.files.remove(&path).is_none() {
                         return Err("chain: nothing is at that path".to_string());
                     }
                 }
-                "unhold" => {}
-                other => panic!("the plugin submitted {other}"),
+                UNHOLD => {}
+                (service, method) => panic!("the plugin submitted {method} of {service:?}"),
             }
         }
         self.block += 1;
@@ -635,7 +658,7 @@ impl Host {
                         let actions = self.open.remove(&a.handle).expect("an open transaction");
                         match self.apply(&actions) {
                             Ok(()) => psio::to_pssz(&Applied {
-                                id: format!("tx{}", self.submitted.len()),
+                                id: Some(tx_id(self.submitted.len())),
                                 block: Some(Stamp {
                                     number: self.block,
                                     id: String::new(),
@@ -655,15 +678,15 @@ impl Host {
                     }
                     "table_get" => {
                         let a: args::table_get = psio::from_pssz(&envelope.body).unwrap();
-                        psio::to_pssz(&self.store.get(&a.table, &a.key))
+                        psio::to_pssz(&self.store.get(&a.table, &a.key).unwrap())
                     }
-                    "table_range" => {
-                        let a: args::table_range = psio::from_pssz(&envelope.body).unwrap();
-                        psio::to_pssz(&self.store.range(&a.table, &a.page).unwrap())
+                    "table_scan" => {
+                        let a: args::table_scan = psio::from_pssz(&envelope.body).unwrap();
+                        psio::to_pssz(&self.store.scan(&a.table, &a.page).unwrap())
                     }
                     "table_apply" => {
                         let a: args::table_apply = psio::from_pssz(&envelope.body).unwrap();
-                        psio::to_pssz(&self.store.apply(&a.writes))
+                        psio::to_pssz(&self.store.apply(&a.writes).unwrap())
                     }
                     "read" | "read_at" => {
                         let request = if envelope.method == "read" {
@@ -707,7 +730,7 @@ impl Host {
                         let a: args::submit = psio::from_pssz(&envelope.body).unwrap();
                         match self.apply(&a.actions) {
                             Ok(()) => psio::to_pssz(&Applied {
-                                id: format!("tx{}", self.submitted.len()),
+                                id: Some(tx_id(self.submitted.len())),
                                 block: Some(Stamp {
                                     number: self.block,
                                     id: String::new(),
@@ -824,8 +847,9 @@ impl Host {
                     .next_back()
                     .expect("the plugin that asks has a transaction open")
                     .push(psibase_client_plugin::host::Action {
-                        method: "setcode.setEntry".to_string(),
+                        method: SET_ENTRY.1,
                         data: asked.hash.clone(),
+                        service: SET_ENTRY.0,
                     });
                 broker::reply(plugin, request, OK, psio::to_pssz(&Option::<String>::None));
             }
@@ -1096,7 +1120,7 @@ fn a_file_that_compresses_is_stored_compressed_and_comes_back_as_it_was() {
     );
     // It is put by the name of the IPFS form, and is the file `app.js`.
     let set = host.submitted.last().unwrap();
-    assert_eq!(set, &vec!["mkNode".to_string(), "setPath".to_string()]);
+    assert_eq!(set, &vec![MK_NODE, SET_PATH]);
     assert_eq!(
         host.files["/app.js"],
         (upload.handle.clone(), stored.len() as u64)
@@ -1129,7 +1153,7 @@ fn a_file_that_compresses_is_stored_compressed_and_comes_back_as_it_was() {
     host.send(&again.id, &file).unwrap();
     assert_eq!(
         (host.put.clone(), &host.submitted[before..]),
-        (vec![2], &[vec!["setPath".to_string()]][..])
+        (vec![2], &[vec![SET_PATH]][..])
     );
 
     // A DOWNLOAD BY NAME hands out the file itself: the chunks, in order, decompressed.
@@ -1315,10 +1339,7 @@ fn an_upload_that_failed_is_continued_from_what_was_stored_and_its_handle_is_the
     // Continued: only the 4 chunks that are not stored (two transactions) are sent, then the node and the link in one transaction.
     host.send(&upload.id, &file).unwrap();
     assert_eq!(host.put, vec![2, 2, 2], "what was stored is not sent again");
-    assert_eq!(
-        host.submitted.last().unwrap(),
-        &vec!["mkNode".to_string(), "setPath".to_string()]
-    );
+    assert_eq!(host.submitted.last().unwrap(), &vec![MK_NODE, SET_PATH]);
     assert_eq!(
         host.files["/big.zip"],
         (FILE_ID.to_string(), FILE_SIZE as u64)
@@ -1345,7 +1366,7 @@ fn an_upload_that_failed_is_continued_from_what_was_stored_and_its_handle_is_the
     let before = host.submitted.len();
     host.send(&again.id, &file).unwrap();
     assert_eq!(host.put, vec![2, 2, 2]);
-    assert_eq!(&host.submitted[before..], &[vec!["setPath".to_string()]]);
+    assert_eq!(&host.submitted[before..], &[vec![SET_PATH]]);
 
     // Bytes that are not the file that was hashed are not sent.
     let other = host.hashed("/other.bin", &core::pattern(CHUNK + 9), "");
@@ -1490,7 +1511,7 @@ fn folders_moves_and_unpins_are_one_transaction_each_and_the_folder_is_read_agai
         "move_to",
         psio::to_pssz(&("/b.txt".to_string(), "/site/index.txt".to_string())),
     );
-    assert_eq!(host.submitted.last().unwrap(), &vec!["mv".to_string()]);
+    assert_eq!(host.submitted.last().unwrap(), &vec![MV]);
     assert_eq!(
         host.entries()
             .iter()
@@ -1635,7 +1656,7 @@ fn a_tree_is_published_by_sending_each_folder_once_and_switching_in_the_last_act
             .submitted
             .iter()
             .flatten()
-            .any(|method| method == "setPath" && host.files.len() > 1),
+            .any(|called| *called == SET_PATH && host.files.len() > 1),
         "a file with no path is put nowhere"
     );
     assert_eq!(
@@ -1671,17 +1692,7 @@ fn a_tree_is_published_by_sending_each_folder_once_and_switching_in_the_last_act
     assert_eq!(host.submitted.len(), before + 1);
     assert_eq!(
         host.submitted.last().unwrap(),
-        &vec![
-            "putFolder",
-            "putFolder",
-            "putFolder",
-            "putFolder",
-            "putFolder",
-            "setPath"
-        ]
-        .iter()
-        .map(|m| m.to_string())
-        .collect::<Vec<_>>()
+        &vec![PUT_FOLDER, PUT_FOLDER, PUT_FOLDER, PUT_FOLDER, PUT_FOLDER, SET_PATH]
     );
     assert_eq!(
         host.folder_puts,
@@ -1973,13 +1984,13 @@ fn a_chosen_folder_goes_in_whole_in_one_switch_and_a_folder_can_become_a_folder(
         .unwrap();
     host.work();
     // The folder's files were stored with no path; the folder was put at its place by ONE last action.
-    let sent: Vec<String> = host.submitted[before..].iter().flatten().cloned().collect();
+    let sent: Vec<Called> = host.submitted[before..].iter().flatten().copied().collect();
     assert_eq!(
-        sent.iter().filter(|action| *action == "setPath").count(),
+        sent.iter().filter(|action| **action == SET_PATH).count(),
         2,
         "{sent:?}"
     );
-    assert_eq!(sent.last().map(String::as_str), Some("setPath"));
+    assert_eq!(sent.last(), Some(&SET_PATH));
     assert_eq!(
         host.files.keys().map(String::as_str).collect::<Vec<_>>(),
         ["/notes.txt", "/shots/2026/b.png", "/shots/a.png"]
@@ -2768,13 +2779,10 @@ fn publishing_the_site_is_one_transaction_the_accounts_entry_then_the_stores_fol
     let id = publish_site(&mut host, &kept).unwrap();
     assert_eq!(
         host.submitted[sent..],
-        [vec![
-            "setcode.setEntry".to_string(),
-            "followEntry".to_string()
-        ]],
+        [vec![SET_ENTRY, FOLLOW_ENTRY]],
         "one transaction: the entry, then the follow"
     );
-    assert_eq!(id, format!("tx{}", host.submitted.len()));
+    assert_eq!(id, psio::to_hex_lower(tx_id(host.submitted.len())));
     assert_eq!((host.opened, host.dropped, host.open.len()), (1, 0, 0));
     // What Accounts was asked: this account, its pages, the folder's
     // hash, in the transaction that was then sent.
@@ -2988,13 +2996,10 @@ fn a_question_the_person_takes_time_over_is_waited_for_and_the_same_call_publish
     let id: String = psio::from_pssz(&host.accounts_answers(call).unwrap()).unwrap();
     assert_eq!(
         host.submitted[sent..],
-        [vec![
-            "setcode.setEntry".to_string(),
-            "followEntry".to_string()
-        ]],
+        [vec![SET_ENTRY, FOLLOW_ENTRY]],
         "one transaction: the entry, then the follow"
     );
-    assert_eq!(id, format!("tx{}", host.submitted.len()));
+    assert_eq!(id, psio::to_hex_lower(tx_id(host.submitted.len())));
     let now = seen(&host);
     assert_eq!(
         (now.1, now.2, now.3, now.4),
@@ -3078,10 +3083,7 @@ fn an_account_whose_name_is_hashed_is_handed_to_accounts_as_the_text_of_its_numb
         // of this host's: `apply` holds its account to the one signed in).
         assert_eq!(
             host.submitted[sent..],
-            [vec![
-                "setcode.setEntry".to_string(),
-                "followEntry".to_string()
-            ]],
+            [vec![SET_ENTRY, FOLLOW_ENTRY]],
             "{user}"
         );
         assert_eq!(

@@ -6,26 +6,33 @@
 // public key, a signature or derived bytes; never a private key, a
 // sub-seed or V.
 import { sha256 } from "@noble/hashes/sha256";
-import { bytesToHex, hexToBytes } from "@noble/hashes/utils";
+import { bytesToHex } from "@noble/hashes/utils";
 import { createBase58check } from "@scure/base";
 
 import { ERASABLE, IMPORTED, type KeyRef, Keys, VaultError } from "./core";
 import { type Epochs, grantOf, wipeGrant } from "./enter/kept";
 import { requestForNoKey } from "./enter/request";
 import { signedTicket } from "./enter/ticket";
-import { accountNumber } from "./derive";
-import { type KeyStoreOp, keyStoreOp } from "./keystore";
+import { accountNumber, nameFault, pathFault, suiteFault } from "./derive";
+import { type KeyStoreOp, bytesOf, keyStoreOp } from "./keystore";
+import { WALLET_FIELDS } from "./keystore-wire";
 import { chainId, createErasable, keysOf, ownStateOf, ticketFor } from "./session";
 import * as store from "./store";
 
+/** A key under one of the caller's own sub-seeds, as a request names it. A tweak (32) and the expected key (33) are BYTES, each a Uint8Array of exactly its size. */
 interface WireRef {
     seed: string;
     suite: KeyRef["suite"];
     path: number[];
-    tweak?: string;
-    expected?: string;
+    tweak?: Uint8Array;
+    expected?: Uint8Array;
 }
 
+/**
+ * What the vault is asked. WHAT IS BYTES CROSSES AS BYTES (keystore-wire.ts, `WALLET_FIELDS` for the three requests
+ * about an app's own keys): a digest, a message, a tweak, the expected key, each a Uint8Array of exactly its size,
+ * and so do the public key and the signatures answered. Text where bytes belong is refused, never converted.
+ */
 export type Op =
     | { op: "status" }
     | { op: "public-key"; key: WireRef }
@@ -34,8 +41,8 @@ export type Op =
           op: "sign";
           /** Signed in order; all or none. */
           items: (
-              | { kind: "ecdsa"; key: WireRef; digest: string }
-              | { kind: "schnorr"; key: WireRef; message: string }
+              | { kind: "ecdsa"; key: WireRef; digest: Uint8Array }
+              | { kind: "schnorr"; key: WireRef; message: Uint8Array }
           )[];
       }
     /** Asks that the vault's own page show one of the caller's phrases. */
@@ -62,13 +69,73 @@ const MAX_ITEMS = 256;
 /** What `ks/own` carries: what a wallet asks about its own sub-seeds' keys. Nothing that hands out a secret, makes or destroys a sub-seed, or is the host's own. */
 const OWN_OPS = ["status", "extended-public", "sign", "list-imported", "export-ticket", "import-ticket"];
 
-const refOf = (wire: WireRef): KeyRef => ({
-    seed: wire.seed,
-    suite: wire.suite,
-    path: wire.path,
-    tweak: wire.tweak === undefined ? undefined : hexToBytes(wire.tweak),
-    expected: wire.expected === undefined ? undefined : hexToBytes(wire.expected),
-});
+/** The table of keystore-wire.ts: which member of a wallet's request is bytes, and of which size. */
+const ITEM = WALLET_FIELDS.sign.request.items.of.of;
+/** Whether `value` can have members at all: what a key and a signing item are read from. */
+const hasMembers = (value: unknown): boolean => typeof value === "object" && value !== null;
+/**
+ * The key a request names. ITS BYTES ARE READ AS BYTES, by the key store's one reader (keystore.ts `bytesOf`): text
+ * is refused in words and never converted, each is held to its size, and each is a new array of its own. A REQUEST
+ * THAT NAMES NO KEY IS REFUSED HERE, in these words: none, what has no members, or a key whose sub-seed's name is no
+ * text (so `{}` and `[]`). A key is named by its sub-seed first: where that name is no text, no grant is opened and
+ * the vault's keys are not made.
+ *
+ * AND WHAT NAMES A KEY IS HELD TO ITS RULES HERE, each refused `invalid-input` in the sentence the rule has where a
+ * key is made (derive.ts): the sub-seed's name is 1 to 32 bytes, the suite is one of the two words, and the path is a
+ * list of at most 32 numbers of 32 bits. So none of these gets as far as a grant or the vault's keys.
+ * (AN IMPORTED PHRASE'S NAME IS NOT HELD TO THE NAME'S RULE: no sub-seed is made from it. It is looked up as it is
+ * written, among names that were taken by their length as text, at most 32, which may be more than 32 bytes:
+ * session.ts `importPhrase`.)
+ */
+const refOf = (wire: WireRef): KeyRef => {
+    if (!hasMembers(wire) || typeof wire.seed !== "string") throw new VaultError("invalid-input", "the key is not named");
+    const fault = (wire.seed.startsWith(IMPORTED) ? undefined : nameFault(wire.seed)) ?? suiteFault(wire.suite) ?? pathFault(wire.path);
+    if (fault !== undefined) throw new VaultError("invalid-input", fault);
+    return {
+        seed: wire.seed,
+        suite: wire.suite,
+        path: wire.path,
+        tweak: wire.tweak === undefined ? undefined : bytesOf(ITEM.key.of.tweak, wire.tweak),
+        expected: wire.expected === undefined ? undefined : bytesOf(ITEM.key.of.expected, wire.expected),
+    };
+};
+
+/** THE TWO KINDS OF A SIGNING ITEM: what `kind` says of an item, by which what it signs is read (a digest or a message). */
+const KINDS = ["ecdsa", "schnorr"] as const;
+/** WHY `kind` IS NO KIND OF A SIGNING ITEM; nothing where it is one. THE ONE RULE AND ITS ONE SENTENCE. */
+const kindFault = (kind: unknown): string | undefined => ((KINDS as readonly unknown[]).includes(kind) ? undefined : "an item's kind is ecdsa or schnorr");
+
+/**
+ * A WALLET'S REQUEST WITH EVERY BYTE MEMBER READ: the key's, and what each item signs. `answer` does this BEFORE a
+ * grant is opened or the vault's keys are made, so a request that is not well formed reaches no key. Any other
+ * request holds no bytes and comes back as it is.
+ *
+ * AN ITEM'S `kind` IS ONE OF THE TWO WORDS (`KINDS`): any other, and none, is refused here as `invalid-input`, before
+ * the item's key and what it signs are read. No word is read as the other kind.
+ */
+const readOf = (request: Op): Op => {
+    switch (request.op) {
+        case "public-key":
+        case "extended-public":
+            return { ...request, key: refOf(request.key) };
+        case "sign":
+            if (!Array.isArray(request.items) || request.items.length > MAX_ITEMS)
+                throw new VaultError("invalid-input", `at most ${MAX_ITEMS} signatures at once`);
+            return {
+                ...request,
+                items: request.items.map((item) => {
+                    if (!hasMembers(item)) throw new VaultError("invalid-input", "an item names its key and what it signs");
+                    const fault = kindFault(item.kind);
+                    if (fault !== undefined) throw new VaultError("invalid-input", fault);
+                    return item.kind === "ecdsa"
+                        ? { kind: "ecdsa" as const, key: refOf(item.key), digest: bytesOf(ITEM.digest, item.digest) }
+                        : { kind: "schnorr" as const, key: refOf(item.key), message: bytesOf(ITEM.message, item.message) };
+                }),
+            };
+        default:
+            return request;
+    }
+};
 
 /** The words for "nothing of this account is kept under this app's pages": the one who asked can have the visitor taken to where it is placed. */
 const notPlaced = async (account: string) => {
@@ -115,8 +182,8 @@ export const answer = async (service: string, account: string, request: Op, epoc
         if (typeof inner?.op !== "string" || !OWN_OPS.includes(inner.op)) throw new VaultError("invalid-input", "not a request about an app's own keys");
         // Answered as to the app itself: the same code, the same keys.
         const said = await answer(app, String(request.account), inner, epochs);
-        // (Bytes: the extended key's 78, not their text.)
-        if (inner.op === "extended-public") return { key: bytesToHex(createBase58check(sha256).decode((said as { extendedPublic: string }).extendedPublic)) };
+        // (The extended key as its 78 bytes, a Uint8Array: what its standard text stands for, less the text's check.)
+        if (inner.op === "extended-public") return { key: createBase58check(sha256).decode((said as { extendedPublic: string }).extendedPublic) };
         return said;
     }
 
@@ -129,6 +196,9 @@ export const answer = async (service: string, account: string, request: Op, epoc
         if (service !== "host") throw new VaultError("invalid-input", "not a request an app can make");
         return keyStoreOp(request as KeyStoreOp, epochs);
     }
+
+    // (A wallet's bytes are read here, before any key: `readOf`.)
+    const asked = readOf(request);
 
     if (!direct) {
         const grant = await grantOf(await chainHex(), account, epochs);
@@ -155,7 +225,7 @@ export const answer = async (service: string, account: string, request: Op, epoc
             return withKeys(
                 Keys.forService(grant.app, grant.serviceSecret, { chainId: grant.chainId, account }, prefixed(grant.imported), prefixed(grant.erasable)),
                 service,
-                request,
+                asked,
             );
         } finally {
             grant.signingKey.secret.fill(0);
@@ -183,9 +253,11 @@ export const answer = async (service: string, account: string, request: Op, epoc
     }
 
     if (request.op === "create-erasable") {
-        if (typeof request.seed !== "string" || !request.seed.startsWith(ERASABLE) || request.seed.length > 32)
+        if (typeof request.seed !== "string" || !request.seed.startsWith(ERASABLE))
             throw new VaultError("invalid-input", `an erasable sub-seed's name starts with ${ERASABLE}`);
         try {
+            // (Its maker holds the name to a sub-seed name's one rule before it looks at the vault, and that rule's
+            // sentence is answered here as `invalid-input`: session.ts `createErasable`.)
             await createErasable(account, service, request.seed);
         } catch (e) {
             const message = e instanceof Error ? e.message : String(e);
@@ -196,7 +268,7 @@ export const answer = async (service: string, account: string, request: Op, epoc
 
     const keys = await keysOf(account);
     if (!keys) throw new VaultError("locked", "the vault is locked");
-    return withKeys(keys, service, request);
+    return withKeys(keys, service, asked);
 };
 
 const checkTicket = (request: { op: string; seed: string }) => {
@@ -208,26 +280,22 @@ const checkTicket = (request: { op: string; seed: string }) => {
         throw new VaultError("invalid-input", "only an erasable sub-seed can be destroyed");
 };
 
-/** What is done with a service's keys, wherever they came from. */
+/**
+ * What is done with a service's keys, wherever they came from. `request`: as `readOf` read it. A public key (33
+ * bytes) and each signature (64) are answered as BYTES; the extended key as its standard text.
+ */
 const withKeys = (keys: Keys, service: string, request: Op): unknown => {
     switch (request.op) {
         case "public-key":
-            return { publicKey: bytesToHex(keys.publicKey(service, refOf(request.key))) };
+            return { publicKey: keys.publicKey(service, request.key) };
         case "extended-public":
-            return { extendedPublic: keys.extendedPublic(service, refOf(request.key)) };
-        case "sign": {
-            if (!Array.isArray(request.items) || request.items.length > MAX_ITEMS)
-                throw new VaultError("invalid-input", `at most ${MAX_ITEMS} signatures at once`);
+            return { extendedPublic: keys.extendedPublic(service, request.key) };
+        case "sign":
             return {
                 signatures: request.items.map((item) =>
-                    bytesToHex(
-                        item.kind === "ecdsa"
-                            ? keys.signEcdsaDigest(service, refOf(item.key), hexToBytes(item.digest))
-                            : keys.signSchnorr(service, refOf(item.key), hexToBytes(item.message)),
-                    ),
+                    item.kind === "ecdsa" ? keys.signEcdsaDigest(service, item.key, item.digest) : keys.signSchnorr(service, item.key, item.message),
                 ),
             };
-        }
         case "list-erasable":
             return { names: keys.listErasable(service) };
         case "list-imported":

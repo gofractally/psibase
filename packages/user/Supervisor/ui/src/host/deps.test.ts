@@ -42,7 +42,7 @@ const made = async (status: number, challenges: string | null = null, token: str
         chain: "c0ffee",
         session: 1,
         sibling: (app, path) => `https://${app}.example${path}`,
-        submit: async () => ({ id: "", block: 0, floor: 0 }),
+        submit: async () => ({ block: 0, floor: 0 }),
         refused,
         outside: () => Promise.reject(new Error("no outside request in this test")),
         log: () => undefined,
@@ -74,7 +74,7 @@ describe("an app's client plugin is asked for (`loadPlugin`)", () => {
             chain: "c0ffee",
             session: 1,
             sibling: (app: string, path: string) => `https://${app}.example${path}`,
-            submit: async () => ({ id: "", block: 0, floor: 0 }),
+            submit: async () => ({ block: 0, floor: 0 }),
             outside: () => Promise.reject(new Error("no outside request in this test")),
             log: () => undefined,
         } as Environment);
@@ -122,6 +122,24 @@ describe("an app's client plugin is asked for (`loadPlugin`)", () => {
     });
 });
 
+describe("an app's sealed module is asked for (`sealedModule`)", () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    it("with the user's token, at the app's own host under `/client/sealed/`; its bytes are handed on", async () => {
+        const { deps, asked, refused } = await made(200);
+        expect(await deps.sealedModule!("shop", "amounts")).toEqual(FILE);
+        expect(asked).toEqual([{ url: "https://shop.example/client/sealed/amounts.wasm", authorization: "Bearer a-token" }]);
+        expect(refused).not.toHaveBeenCalled();
+    });
+    it("ONLY `404` says the app has no such module; the node's sign is a refusal; any other answer fails and says the status", async () => {
+        expect(await (await made(404)).deps.sealedModule!("shop", "amounts")).toBeUndefined();
+        const passedOver = await made(200, SIGN);
+        expect(await failed(passedOver.deps.sealedModule!("shop", "amounts"), passedOver.refused)).toEqual({ words: NOT_SIGNED_IN, asked: 1 });
+        const busy = await made(503);
+        expect(await failed(busy.deps.sealedModule!("shop", "amounts"), busy.refused)).toEqual({ words: "refused: the node did not give shop's sealed module (503)", asked: 0 });
+    });
+});
+
 describe("an app's client plugin is asked for AGAIN (`pluginAgain`, gofractally/psibase#2705)", () => {
     afterEach(() => vi.unstubAllGlobals());
 
@@ -143,7 +161,7 @@ describe("an app's client plugin is asked for AGAIN (`pluginAgain`, gofractally/
             chain: "c0ffee",
             session: 1,
             sibling: (app, path) => `https://${app}.example${path}`,
-            submit: async () => ({ id: "", block: 0, floor: 0 }),
+            submit: async () => ({ block: 0, floor: 0 }),
             refused,
             outside: () => Promise.reject(new Error("no outside request in this test")),
             log: () => undefined,
@@ -248,7 +266,7 @@ describe("a query says the block it wants to be answered at or after (gofractall
             chain: "c0ffee",
             session: 1,
             sibling: (app, path) => `https://${app}.example${path}`,
-            submit: async () => ({ id: "", block: 0, floor: 0 }),
+            submit: async () => ({ block: 0, floor: 0 }),
             outside: () => Promise.reject(new Error("no outside request in this test")),
             log: () => undefined,
         } as Environment);
@@ -300,7 +318,7 @@ describe("room for a Wasm memory (room.ts; gofractally/psibase#3153)", () => {
             chain: "c0ffee",
             session: 1,
             sibling: (app: string, path: string) => `https://${app}.example${path}`,
-            submit: async () => ({ id: "", block: 0, floor: 0 }),
+            submit: async () => ({ block: 0, floor: 0 }),
             outside: () => Promise.reject(new Error("no outside request in this test")),
             log: () => undefined,
             ...(makeRoom ? { makeRoom } : {}),

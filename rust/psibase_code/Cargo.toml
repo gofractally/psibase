@@ -11,6 +11,8 @@ license.workspace = true
 # No workspace-hack here (rust/.config/hakari.toml): the C++ node links this
 # crate, through psibase_code_c, and must get the decoder and nothing else.
 [dependencies]
-brotli = "7.0.0"
+# The encoder's version is part of the name src/lib.rs gives its bytes
+# (code_compressor): exactly this version.
+brotli = "=7.0.0"
 # The decoder is part of the chain's rules (src/lib.rs): exactly this version.
 brotli-decompressor = "=4.0.3"

@@ -3,8 +3,9 @@
 // In Chromium with virtual passkeys, against a running node whose sign-up
 // service uses either the development provider or a stand-in provider with
 // a page (#login, #approve). With signin-lib.mjs beside it: the visitor, the
-// steps and the way through a sign-up are the library's. (And names.mjs, as a
-// link to the tree's, where this is run from a flat copy: see the names below.)
+// steps and the way through a sign-up are the library's. (And names.mjs and
+// storage-keys.ts, each as a link to the tree's, where this is run from a flat
+// copy: see where each is imported below.)
 //
 //   PSIBASE_HOST=<host> NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem APP=profiles \
 //   node sign-in-flow.mjs <port> [nameA] [nameB] [nameC]
@@ -63,7 +64,17 @@ import {
 // and of a name that is stored hashed the subject is `#` and thirteen characters, never the name: of names drawn at
 // random about one in four is such a name. In the tree the coder is taken from where it is; run from a flat copy,
 // names.mjs is beside this script AS A LINK to the tree's file (not a copy: it reads the tree's coder).
-const { readableName } = await import("../../../Tokens/ui/e2e/names.mjs").catch(() => import("./names.mjs"));
+/**
+ * THE FILE BESIDE THE SCRIPT IS TAKEN ONLY WHERE THE TREE'S IS NOT THERE (the import's own code for a module that is
+ * not found): any other failure of the first import is thrown as it came. With every failure taken for that code, a
+ * file that is there and could not be read as a module was reported as a file missing beside the script.
+ * (A file that names.mjs imports itself, where not found, gives that same code: the one beside is tried then too.
+ * storage-keys.ts, the other file taken so below, imports nothing.)
+ */
+const notThere = (e) => {
+    if (e?.code !== "ERR_MODULE_NOT_FOUND") throw e;
+};
+const { readableName } = await import("../../../Tokens/ui/e2e/names.mjs").catch((e) => (notThere(e), import("./names.mjs")));
 const A = process.argv[3] ?? readableName("fa1");
 const B = process.argv[4] ?? readableName("fb1");
 const C = process.argv[5] ?? readableName("fc1");
@@ -132,6 +143,12 @@ const DEV_PROVIDER = await (async () => {
     return (status.providers ?? []).every((p) => p.name === "dev");
 })();
 
+// THE DATABASE OF THE CLIENT PLUGINS' TABLES, ITS VERSION AND ITS ONE STORE, as the host names them: the host's own
+// constants (src/host/storage-keys.ts, which imports nothing), handed into the page as values. In the tree the file is
+// taken from where it is; run from a flat copy, storage-keys.ts is beside this script AS A LINK to the tree's file, as
+// names.mjs is (and taken only where the tree's is not there: `notThere`).
+const { HOST_TABLES_DB, HOST_TABLES_VERSION, HOST_TABLES_ROWS } = await import("../src/host/storage-keys.ts").catch((e) => (notThere(e), import("./storage-keys.ts")));
+
 const signOutEverywhere = async (p) => {
     await p.page.goto(`${SIGN_IN}?step=manage&app=${app}&path=/`);
     await p.page.waitForSelector("#btn-forget:not([hidden])", { timeout: T });
@@ -141,40 +158,45 @@ const signOutEverywhere = async (p) => {
     // REMOVES KEYS, NOT DATA: the old record of who was signed in goes (`forgetHostSession`), and
     // what the apps saved on the device, the client plugins' tables, is LEFT, with the row in it
     // (erasing it is the person's own act: "Erase what this browser kept" in Home's settings).
-    await p.page.evaluate(() => new Promise((resolve, reject) => {
+    await p.page.evaluate(([tables, version, rows]) => new Promise((resolve, reject) => {
         localStorage.setItem("psibase.client-host.identity.v1", JSON.stringify({ wallet: { user: "somebody", token: "t" } }));
-        const open = indexedDB.open("psibase-client-plugin-tables", 1);
-        open.onupgradeneeded = () => open.result.createObjectStore("rows");
+        // (THE STEP IS A COPY of the host's, `upgradeHostTables` (the store made where it lacks, emptied below version
+        // 2): it runs inside the page, where only text and values reach. The row is as the host keeps one: [chain id,
+        // user, app, table, the key's bytes] and the row's bytes.)
+        const open = indexedDB.open(tables, version);
+        open.onupgradeneeded = (event) => (!open.result.objectStoreNames.contains(rows) ? open.result.createObjectStore(rows) : event.oldVersion < 2 ? open.transaction.objectStore(rows).clear() : undefined);
         open.onerror = () => reject(open.error);
         open.onsuccess = () => {
             const db = open.result;
-            const tx = db.transaction("rows", "readwrite");
-            tx.objectStore("rows").put(new Uint8Array([1]), ["chain", "somebody", "wallet", "watched", "k"]);
+            const tx = db.transaction(rows, "readwrite");
+            tx.objectStore(rows).put(new Uint8Array([1]), ["chain", "somebody", "wallet", "watched", new Uint8Array([0x6b]).buffer]);
             tx.oncomplete = () => { db.close(); resolve(); };
             tx.onerror = () => reject(tx.error);
         };
-    }));
+    }), [HOST_TABLES_DB, HOST_TABLES_VERSION, HOST_TABLES_ROWS]);
     await p.page.click("#btn-forget");
     await welcome(p.page);
-    const left = await p.page.evaluate(async () => {
+    const left = await p.page.evaluate(async ([tables, version, rows]) => {
         const kept = (await indexedDB.databases()).map((d) => d.name);
         // (The row put there above, read back: the database is there, and so is what was in it.)
-        const row = !kept.includes("psibase-client-plugin-tables")
+        const row = !kept.includes(tables)
             ? undefined
             : await new Promise((resolve, reject) => {
-                  const open = indexedDB.open("psibase-client-plugin-tables", 1);
+                  const open = indexedDB.open(tables, version);
+                  // (THE STEP, A COPY as above: every opener of the database runs it, also one that expects to find the database made.)
+                  open.onupgradeneeded = (event) => (!open.result.objectStoreNames.contains(rows) ? open.result.createObjectStore(rows) : event.oldVersion < 2 ? open.transaction.objectStore(rows).clear() : undefined);
                   open.onerror = () => reject(open.error);
                   open.onsuccess = () => {
                       const db = open.result;
-                      const got = db.transaction("rows", "readonly").objectStore("rows").get(["chain", "somebody", "wallet", "watched", "k"]);
+                      const got = db.transaction(rows, "readonly").objectStore(rows).get(["chain", "somebody", "wallet", "watched", new Uint8Array([0x6b]).buffer]);
                       got.onsuccess = () => (db.close(), resolve(got.result ? Array.from(got.result) : null));
                       got.onerror = () => (db.close(), reject(got.error));
                   };
               });
         return { item: localStorage.getItem("psibase.client-host.identity.v1"), kept, row };
-    });
+    }, [HOST_TABLES_DB, HOST_TABLES_VERSION, HOST_TABLES_ROWS]);
     check(left.item === null, "signing out left the client-plugin host's old record of who was signed in");
-    check(left.kept.includes("psibase-client-plugin-tables") && JSON.stringify(left.row) === "[1]", `signing out removed what the apps saved on this device: the databases left are ${left.kept.join(", ")}; the row reads ${JSON.stringify(left.row)}`);
+    check(left.kept.includes(HOST_TABLES_DB) && JSON.stringify(left.row) === "[1]", `signing out removed what the apps saved on this device: the databases left are ${left.kept.join(", ")}; the row reads ${JSON.stringify(left.row)}`);
 };
 
 // ====================================================== with a secret (PRF)

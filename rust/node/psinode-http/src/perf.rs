@@ -1614,7 +1614,7 @@ mod macos_tests {
     #[test]
     fn memory_is_classified() {
         let temp = tempfile::Builder::new()
-            .prefix("psinode-rs-perf")
+            .prefix("psinoder-perf")
             .tempdir_in("/tmp")
             .unwrap();
         let db = temp.path().join("db");
@@ -1893,13 +1893,13 @@ mod procfs_tests {
     /// the fields of each mapping cut down to a few and the addresses of
     /// the engine's mappings chosen for the test.
     const SMAPS: &str = "\
-55d0c8a00000-55d0c8e00000 r--p 00000000 fd:01 1310790                    /usr/local/bin/psinode-rs
+55d0c8a00000-55d0c8e00000 r--p 00000000 fd:01 1310790                    /usr/local/bin/psinoder
 Size:               4096 kB
 KernelPageSize:        4 kB
 Rss:                3072 kB
 Pss:                3072 kB
 VmFlags: rd mr mw me sd
-55d0c8e00000-55d0c9c00000 r-xp 00400000 fd:01 1310790                    /usr/local/bin/psinode-rs
+55d0c8e00000-55d0c9c00000 r-xp 00400000 fd:01 1310790                    /usr/local/bin/psinoder
 Size:              14336 kB
 Rss:                9000 kB
 VmFlags: rd ex mr mw me sd
@@ -2251,7 +2251,7 @@ mod linux_tests {
             return;
         }
         let temp = tempfile::Builder::new()
-            .prefix("psinode-rs-perf")
+            .prefix("psinoder-perf")
             .tempdir_in("/tmp")
             .unwrap();
         let db = temp.path().join("db");

@@ -271,7 +271,7 @@ pub fn forged(mut proof: DeltaSetProof, how: &str) -> DeltaSetProof {
             }
         }
         "other-set" => {
-            let other = psibase::sha256(&proof.reveal.id);
+            let other = psibase::sha256(&proof.reveal.id[..]);
             if let Some(mut header) = proof
                 .reveal
                 .headers

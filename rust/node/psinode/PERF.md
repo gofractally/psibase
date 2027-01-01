@@ -1,4 +1,4 @@
-# Token transfers per second: `psinode-rs` and the C++ `psinode`
+# Token transfers per second: `psinoder` and the C++ `psinodec`
 
 Measured 2026-12-02 on one machine (Apple M5 Max, 18 cores, 128 GB, macOS
 26.3.1), Rust node at `34c7969e9`, C++ node the frozen reference build
@@ -18,7 +18,7 @@ As the single producer of a fresh dev chain, pushed signed `tokens::credit`
 transfers over 16 keep-alive connections, counted from the blocks, 60 s per
 run, four runs each, alternating:
 
-| | C++ `psinode` | Rust `psinode-rs` |
+| | C++ `psinodec` | Rust `psinoder` |
 |---|---|---|
 | transfers included in blocks per second, median (range) | **433** (260 to 521) | **341** (299 to 386) |
 | node CPU per included transfer, user + system | 5.5 ms (4.7 to 5.6) | 2.9 ms (2.6 to 3.2) |
@@ -193,7 +193,7 @@ the C++ these are different threads; profile of the C++ node under this load
 On the main thread, of its busy time: `ForkDb::pushTransaction` 80.8 %,
 `callOnTransaction` (inside it) 26.5 %, `callNextTransaction` 16.1 %.
 
-In `psinode-rs` all of it is the one loop of `run.rs` ("Threads" in
+In `psinoder` all of it is the one loop of `run.rs` ("Threads" in
 NOTES.md): its main thread was on CPU in 11,710 of 11,738 samples, the
 process 1.05 cores. So the C++ ceiling is its block thread, about 2.4 ms per
 transfer (90 % busy at the 369 per second of the profiled run), and the Rust
@@ -240,7 +240,7 @@ CPU per transfer). Its production overhead is entirely the ingestion path.
 
 ## The block timer is starved (a defect this found)
 
-Under load `psinode-rs` produces a block every 3.9 to 5.5 s, not every
+Under load `psinoder` produces a block every 3.9 to 5.5 s, not every
 second (idle, or with one connection: 1.00 s). `on_deadline` takes 0.1 % of
 the thread, so the timer is not slow, it is not called. In `run.rs` the
 deadline arm of the loop's `select!` is a new `sleep_until(node.next_deadline())`
@@ -328,7 +328,7 @@ measured again.
 
 ## After T32 phase 2 (2026-12-03): queries off the node thread
 
-`psinode-rs` now serves read requests on `service-threads` service threads
+`psinoder` now serves read requests on `service-threads` service threads
 and query workers (`../psinode-http/NOTES.md`, "Phase 2 as built"); a
 pushed transaction still executes whole on the node thread. The same
 measurement, the two nodes alternating (`service-threads = 4`), is in

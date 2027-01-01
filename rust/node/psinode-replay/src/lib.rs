@@ -24,6 +24,7 @@ use psibase::{
 use psinode_difftest::{capture, snapshot_file::SnapshotFile};
 use psinode_native::block_context::BlockContext;
 use psinode_native::block_context::EmittedEvent;
+use psinode_native::block_context::StatedGas;
 use psinode_native::db::{ConstRevisionPtr, Database, SharedDatabase, WriterPtr};
 use psinode_native::fork_db::{build_state_checksum, execute_block, BlockHeaderState};
 use psinode_native::system_context::SystemContext;
@@ -48,7 +49,7 @@ pub fn show(value: &[u8]) -> String {
         format!(
             "{} bytes, sha256 {}, starts {}",
             value.len(),
-            hex(&psibase::sha256(value)),
+            hex(&psibase::sha256(value)[..]),
             hex(&value[..48])
         )
     }
@@ -284,7 +285,7 @@ impl Chain {
                         if *known != m.state {
                             return Err(format!(
                                 "{name}: two signed state checksums for block {}",
-                                hex(&m.blockId)
+                                hex(&m.blockId[..])
                             ));
                         }
                     }
@@ -701,8 +702,14 @@ fn speculate(
         verify_bc
             .start(time, Default::default(), 0, 0)
             .map_err(|e| e.to_string())?;
-        let (traces, result) =
-            verify_bc.verify_proofs(trx.transaction.bytes(), &trx.proofs, None, None, &[]);
+        let (traces, result) = verify_bc.verify_proofs(
+            trx.transaction.bytes(),
+            &trx.proofs,
+            None,
+            None,
+            &[],
+            StatedGas::Held,
+        );
         match result {
             Ok(checked) => checked,
             // Refused at the node's own door, before it was queued: the
@@ -727,8 +734,7 @@ fn speculate(
         .map_err(|e| e.to_string())?;
     bc.call_start_block()
         .map_err(|e| format!("startBlock: {e}"))?;
-    bc.proofs_checked(checked);
-    let (trace, _) = bc.exec(&shared, true, false);
+    let (trace, _) = bc.exec(&shared, Some(checked), true, false);
     Ok(trace)
 }
 
@@ -826,14 +832,14 @@ fn describe(trx: &psio::pssz::Nested<psibase::Transaction>) -> String {
     match psio::from_pssz::<psibase::Transaction>(trx.bytes()) {
         Ok(t) => format!(
             "{} [{}]",
-            &hex(&id)[..16],
+            &hex(&id[..])[..16],
             t.actions
                 .iter()
                 .map(|a| format!("{}::{} by {}", a.service, a.method, a.sender))
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
-        Err(_) => hex(&id)[..16].to_string(),
+        Err(_) => hex(&id[..])[..16].to_string(),
     }
 }
 
@@ -961,7 +967,7 @@ pub fn replay(chain: &Chain, options: &Options) -> Result<Report, String> {
             None => report
                 .trace_report
                 .skipped
-                .push(format!("{}: the capture has no head for it", hex(&id))),
+                .push(format!("{}: the capture has no head for it", hex(&id[..]))),
         }
     }
     report.trace_report.recorded += applied_by_id.len() as u64;
@@ -1058,8 +1064,8 @@ pub fn replay(chain: &Chain, options: &Options) -> Result<Report, String> {
                     what: format!(
                         "block {} names {} as its previous; this block is {}",
                         num + 1,
-                        hex(&next.block.header.previous),
-                        hex(&expected_id)
+                        hex(&next.block.header.previous[..]),
+                        hex(&expected_id[..])
                     ),
                 });
                 break;
@@ -1082,19 +1088,19 @@ pub fn replay(chain: &Chain, options: &Options) -> Result<Report, String> {
                     Some(roots) => {
                         format!(
                             "{} {} {}",
-                            hex(&roots.events1),
-                            hex(&roots.events2),
-                            hex(&roots.events3)
+                            hex(&roots.events1[..]),
+                            hex(&roots.events2[..]),
+                            hex(&roots.events3[..])
                         )
                     }
                 };
                 checksum_differs = Some(format!(
                     "state checksum differs: service C++ {} / here {}; native C++ {} / here {}; \
                      events 1 to 3 C++ {} / here {}",
-                    hex(&expected.serviceRoot),
-                    hex(&actual.serviceRoot),
-                    hex(&expected.nativeRoot),
-                    hex(&actual.nativeRoot),
+                    hex(&expected.serviceRoot[..]),
+                    hex(&actual.serviceRoot[..]),
+                    hex(&expected.nativeRoot[..]),
+                    hex(&actual.nativeRoot[..]),
                     events(expected),
                     events(&actual)
                 ));
@@ -1281,7 +1287,7 @@ mod tests {
             let run = recorded_run(&recorded("", "", method, &data)).expect("a recorded run");
             assert_eq!(
                 run,
-                psibase::action_by_hash(&code, method.parse().unwrap(), b"the arguments")
+                psibase::action_by_hash(&code.into(), method.parse().unwrap(), b"the arguments")
             );
             assert!(claims_run(&run), "{method}, of code named by its hash");
         }

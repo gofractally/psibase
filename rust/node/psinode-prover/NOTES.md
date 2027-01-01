@@ -173,15 +173,15 @@ PSINODE_PROVER_SOFTHSM_MODULE=/opt/homebrew/lib/softhsm/libsofthsm2.so \
 # (`softhsm2-util`, libsofthsm2.so) for the parts that use them.
 cargo build -p psinode-prover --features pkcs11 -p psinode-difftest
 perl -e 'alarm 880; exec @ARGV' python3 psinode-prover/capture/prover_check.py \
-    --build <home>/psibase-cpp-reference --out /tmp/psinode-rs-prover-out
+    --build <home>/psibase-cpp-reference --out /tmp/psinoder-prover-out
 
 # Refresh the stored fixtures from that run:
-cp /tmp/psinode-rs-prover-out/{keys.json,prover-check.json} psinode-prover/fixtures/
-target/debug/p2p-dump reduce /tmp/psinode-rs-prover-out/tap-a.p2pcap \
+cp /tmp/psinoder-prover-out/{keys.json,prover-check.json} psinode-prover/fixtures/
+target/debug/p2p-dump reduce /tmp/psinoder-prover-out/tap-a.p2pcap \
     psinode-prover/fixtures/tap-a.reduced.p2pcap.gz --max 65536
 ```
 
-A refresh from the Rust node (`--psinode-rs <psinode-rs> --tools <dir>
+A refresh from the Rust node (`--psinoder <psinoder> --tools <dir>
 --scenario main`, last made 2026-12-17) replaces `keys.json` and the tap
 only: `fixtures/prover-check.json` stays the record of the C++ run of
 2026-12-02, which `tests/cpp_keys.rs` reads (the four encodings the C++ node
@@ -198,7 +198,7 @@ which has lints of its own that are errors; it is not this crate's.)
 feature; build with the feature again before running the check, or its
 SoftHSM part fails ("built without the pkcs11 feature").
 
-The check makes a new `/tmp/psinode-rs-prover-*` directory, starts nodes
+The check makes a new `/tmp/psinoder-prover-*` directory, starts nodes
 that listen only on unix sockets inside it, kills every child by PID, and
 fails if a process naming the directory is left. It gives its nodes
 `http-timeout = 120` instead of the harness's 4: on a busy machine `psibase
@@ -375,7 +375,7 @@ by the node after a restart.
 
 ## In the node (branch `rust-node-produce`, plan T23)
 
-Nothing in this crate changed. `psinode-rs` now signs with the
+Nothing in this crate changed. `psinoder` now signs with the
 `CompoundProver` of its `--key` options: blocks, state checkpoints and the
 consensus messages of CFT and BFT (`../psinode/src/producer.rs`,
 `NodeProver`; the fork database wraps it in its own `CheckedProver`, the

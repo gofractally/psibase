@@ -702,10 +702,10 @@ Consumers found, by what they read:
 |---|---|---|
 | block log rows as `Block` | `packages/user/Explorer/src/Explorer.cpp` (`blockLog()`, `BlockQuery::transactions`, the transaction search) | yes: read the stored form (section 11), then the sections; `proofs` null without the section |
 | the same, in a test | `packages/user/Explorer/test/Explorer-test.cpp`, `packages/psibase_tests/test/test_subjective.cpp` (`kvGet<Block>` then `pushBlock`), `packages/psibase_tests/test/test_service_count.cpp` | rebuilt against the new `block.hpp`; `test_service_count` reads `transactions[i]` |
-| Explorer's GraphQL | `packages/user/Explorer/plugin/src/block_log.rs` (`trxMerkleRoot`, `transactions { ... proofs }`), `ui/src/lib/types.ts`, `ui/src/pages/block-detail.tsx`, `ui/src/components/{blocks-table,global-search}.tsx`, `ui/src/store/live-chain.ts` | the header member's name; the rest only if the GraphQL shape changes |
+| Explorer's GraphQL | `packages/user/Explorer/client-plugin/src/service.rs` (the query texts), `ui/src/lib/types.ts`, `ui/src/pages/block-detail.tsx`, `ui/src/components/{blocks-table,global-search}.tsx`, `ui/src/store/live-chain.ts` | the header member's name; the rest only if the GraphQL shape changes |
 | Explorer's plugin, from another package | `packages/deprecated/Homepage/plugin/explorer`, `packages/deprecated/Homepage/ui/src/hooks/use-explorer-chain.ts` | follows Explorer |
-| block log rows as bytes | `packages/system/Db/src/Db.cpp`, `packages/system/VirtualServer/service/src/tests/differential.rs` | no: they pass on the stored row, and whoever reads it reads section 11. (Since this was written `Db.cpp` reads headers out of the rows itself, `blockHeader` and `blockHeaders`, and must change: `header-v2.md`, section 8) |
-| `SignedTransaction` only | `rust/psibase/src/tester.rs`, `rust/node/psitest/src/host.rs`, `packages/system/Transact` plugins, `packages/user/Supervisor/ui/src/host/transaction.ts`, service tests under `packages/` | no |
+| block log rows as bytes | `packages/system/Db/src/Db.cpp`; and, until its package left the tree (gofractally/psibase#3698), a test of the billing service, which stood at `packages/system/VirtualServer/service/src/tests/differential.rs` | no: they pass on the stored row, and whoever reads it reads section 11. (Since this was written `Db.cpp` reads headers out of the rows itself, `blockHeader` and `blockHeaders`, and must change: `header-v2.md`, section 8) |
+| `SignedTransaction` only | `rust/psibase/src/tester.rs`, `rust/node/psitest-chain/src/host.rs`, `packages/system/Transact` plugins, `packages/user/Supervisor/ui/src/host/transaction.ts`, service tests under `packages/` | no |
 | `BlockHeader.trxMerkleRoot` by name | none among the services; `rust/psibase` (`BlockHeader`, renamed here) | the C++ `block.hpp` |
 
 `packages/user/BtcWallet` reads no psibase block: its `transactions()` are
@@ -1107,7 +1107,7 @@ Rust node; each must hold in the C++ node too.
 | The state checksum (`StateChecksum`, `on_state_checksum`, the snapshot signatures) | the roots of the service and native databases (0 and 2) only | the block log is not in it; nothing to do |
 | `BlockMessage`, `BlockHeaderMessage`, snapshot messages between peers | `SignedBlock` | PSSZ (section 1); the node inflates the row and packs the block (`ForkDb::get`) |
 | A snapshot file (`psibase create-snapshot`, with or without `--blocks`) | rows of the block log | **the PSSZ of the `Block`, as before**: the writer inflates each row (`create_snapshot.rs`, `write_db` and `header_only`), the loader stores each block in its own form (`load_snapshot.rs`). A file is the same bytes whichever node wrote it. |
-| `psinode-rs --dump-state` with database 3 | rows of the block log | the PSSZ of the `Block` (`status.rs`); the default dump is databases 0 and 2 |
+| `psinoder --dump-state` with database 3 | rows of the block log | the PSSZ of the `Block` (`status.rs`); the default dump is databases 0 and 2 |
 | `truncate-block-log` | whether a row holds more than its header | compares blocks, not rows |
 | State deltas | the writes to the `service` and `native` databases | the block log is in no delta (`header-v2.md`, section 5); the rewriting of a row is not a write a delta sees |
 

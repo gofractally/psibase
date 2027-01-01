@@ -1,4 +1,4 @@
-# The key roots plugin's live fields
+# The Key Directory plugin's live fields
 
 `key-roots`'s client plugin answers two fields as live queries, for the
 account's panel in Home: the keys that changed (Home's notice in the user
@@ -14,10 +14,11 @@ else: the request's sender is `key-roots/view` (`is_own_view`, the rule
 `changed_keys`, `adopt_key` and `dismiss_key` have always had). Home's dock
 asks as that view. An app's plugin, an app's view and another app are
 refused with "only the account's own panel opens a live query of the key
-roots directory"; nothing is read or subscribed to for them.
+directory"; nothing is read or subscribed to for them.
 
 `adopt_key(account, app, now)` and `dismiss_key(account, app, now)` are
-unchanged: calls of the same view, each a press of the person.
+unchanged: calls of the same view, each a press of the person. With nobody
+signed in both fail as `not-signed-in`, before a table is read.
 
 `key_of(account, app)` and `review_key(account, app)` are for THE APP
 ITSELF and for the directory's own view. `app` must be the app whose plugin
@@ -32,7 +33,22 @@ answer) is told to no other app's plugin, no other app's plugin makes the
 device remember anything there, and no plugin has the person asked about a
 key in another app's name.
 
-THE ACCOUNT'S OWN KEY is one row for every app (`AccountKey`): an app
+`key_reply(account, app, ask, answer)` is for the app itself and nobody
+else: THE DIRECTORY'S OWN VIEW IS REFUSED THERE WHATEVER APP IT NAMES,
+`key-roots` among them (the app its own address reads as), in the words
+any caller is refused in that does not hand over for its own app, and no
+vault is asked anything for it.
+
+IN `key_of`, `review_key` AND `key_reply` WHO MAY ASK IS SAID BEFORE
+WHETHER SOMEBODY IS SIGNED IN. With nobody signed in, a plugin that names
+another app than its own is refused in the words it is refused with when
+somebody is (`key_reply`'s are "an app hands over what came in its own
+messages: the app is the one whose plugin calls"), AND SO IS ONE THAT
+HANDS OVER A TEXT THAT IS NO APP'S NAME: it is not told that the text is
+no name. One that names its own app fails as `not-signed-in`, before the
+account's text is read to its number.
+
+THE ACCOUNT'S OWN KEY is one row for every app (`AccountKeyByNumber`): an app
 asking about its own app is answered `changed` where that key changed, and
 `review_key` asks the person about it, whichever app finds it. So that the
 one row tells an app nothing more, `key_of` answers an app's plugin or view
@@ -42,6 +58,141 @@ alone.
 
 `roots_of` is open to every plugin: it reads the chain and says nothing of
 this device.
+
+## An account's two texts
+
+`key_of`, `key_reply`, `review_key`, `adopt_key`, `dismiss_key` and
+`roots_of` take an account as EITHER OF ITS TEXTS: its name, or the text of
+its number (for a hashed account `#` and 13 characters, which is not a
+name; a readable account has the one text). Both are one account: what the
+device remembers of it is found under either, an answer names the account
+by the text it was asked under (`KeyOf.account`, `Entry.account`), and the
+panel's list says it by its NAME. Refused, as before: what is no account's
+text, and a numbered account (`name+3`). An APP is named by its name alone,
+and a text that is no app's name is refused by every call that takes an
+app. THE DIRECTORY'S OWN VIEW is told "... is not an app's name" by the
+four calls in which it may name an app (`key_of`, `review_key`,
+`adopt_key`, `dismiss_key`), where the call reads the text; `key_reply`,
+which is no call of the view's, refuses it in its own words ("Who may
+ask") whatever is in the app's place, and does not say that the text is
+no name. AN APP'S PLUGIN is refused already by who may ask ("Who may
+ask"): in `key_of`, `review_key` and `key_reply` by the rule that the app
+is its own, and `adopt_key` and `dismiss_key` are that view's alone.
+A call reads every text it was handed before it asks anybody: one that is
+refused for a text has not had the host asked what an account is called.
+The empty text in the app's place is the account's own key, in `adopt_key`
+and `dismiss_key` alone (the second answers false for it: a key the chain
+holds cannot be dismissed).
+
+A text is read to its number once, where the call hands it over, and the
+number is what is handed on. A NAME is needed for three things: the
+directory's service (its queries take a registered name and no other
+text), the host's vault calls (`key_ask`, `key_answer`, `key_answer_open`:
+the host reads the account's published key by the name), and what a person
+is shown.
+
+- A NAME that is handed over is taken as the account's name, and the host
+  is not asked about it. The service refuses a hashed name that is not the
+  registered spelling, in the call that answers about it: that refusal is
+  the one guard against a second spelling of a hashed number.
+- FOR THE TEXT OF A NUMBER the host says the name (`host::account_names`),
+  in one call for a list: all the texts of one `roots_of`, and every page
+  of noted keys where the list of changed keys is made. A name it says is
+  believed only where it is a name of that number. An answer that is not
+  one name for each number asked is refused ("the host answered another
+  number of account names than were asked"), and no name of it is read.
+  With nobody signed in the call fails as `not-signed-in` before the host
+  is asked.
+- A NUMBER THE HOST HAS NO NAME FOR (nobody registered it, or the host has
+  no such call): the directory takes a name, so it is not asked, and NO
+  WORD IS MADE IN ITS PLACE. `key_of`, `review_key` and `adopt_key` FAIL,
+  with "the host could not say what the account `#...` is called" (the
+  text they were asked under); or, for the account's own key with nothing
+  remembered of the account, `adopt_key` answers false: there is nothing
+  to adopt, which is found by the number before a name is needed. Nobody
+  is asked for a name there, the directory is not asked and the person is
+  not: one row of the device's own table is read (`AccountKeyByNumber`).
+  No table is written, and nothing is held for the list
+  of changed keys. The vault's calls are handed an account's
+  name or are not made: `key_reply` answers none for such an account. A
+  noted key of such an account is left as it is when the list is made,
+  and is not listed. A NOTE IS ERASED ONLY BY WHAT THE DIRECTORY ANSWERED
+  about its account, or by the person's own adoption.
+- `roots_of` IS ANOTHER MATTER and answers as before. It answers a list:
+  an entry asked under the text of a number the host has no name for says
+  `no-account`, the directory is not asked about it, and the other entries
+  are answered all the same. That is the entry's answer and nobody's word
+  on a key: `roots_of` notes, holds and erases nothing on the device.
+
+## The tables on the device
+
+Every key member that names an account is the account's NUMBER, 8 bytes
+(`AccountNumber`), never a text of it. An app is an account and is its
+number too. A row about the account's own published key holds the number 0
+in the app's place (`NO_APP`: no account has it).
+
+| table | key | the row |
+|---|---|---|
+| `AccountKeyByNumber` | account | the account's published key in use |
+| `AppKeyByNumber` | account, app | the account's row in the app, in use |
+| `ChangedKeyByNumber` | account, app or 0 | a key found changed, not yet answered |
+| `AskedByNumber` | app | how many keys the app made the device remember |
+| `AnswerByNumber` | account, app | the account's own answer in use |
+| `DifferingAnswerByNumber` | account, app | an answer that differs, shown |
+| `DismissedAnswerByNumber` | account, app | the last answer dismissed |
+| `AskByNumber` | account, app | the ask made for the account |
+
+These tables were kept before under the names `AccountKey`, `AppKey`,
+`ChangedKey`, `AskedBy`, `Answer`, `DifferingAnswer`, `DismissedAnswer` and
+`Ask`, with a text in the key. No code reads, turns or removes a row under
+one of those names: a host's store that is not emptied by a version step
+keeps the old rows, unread.
+
+SO ON A DEVICE THAT RAN THE PLUGIN BEFORE, EVERYTHING IT HELD STARTS ANEW,
+and the person is asked nothing about it. That is all of the following:
+
+- WHAT IT REMEMBERED of other accounts' keys. The key an account has
+  published now is used as a first contact, and so is its row in an app.
+- A CHANGED KEY THE PERSON HAD NOT YET ANSWERED ABOUT. The note is not
+  listed, and the key the chain holds now is used.
+- A CHANGED KEY THE PERSON REFUSED ("Do not use the new key"), the
+  account's own or its row in an app. The refusal wrote nothing: it was
+  the remembered key and its note, and both are old rows. The key the
+  chain holds now is used.
+- AN ACCOUNT'S OWN ANSWER THAT WAS THE KEY IN USE, where the app has no
+  published row (nothing dismissed, nothing that differed). It is no
+  longer used: `key_of` answers the first-contact child, with a new ask
+  where one is made (THE ASKS, below), until the account answers again.
+- AN ACCOUNT'S OWN ANSWER THE PERSON DISMISSED. Where the app has no
+  published row, `key_of` answers the first-contact child, with a new ask
+  where one is made (THE ASKS, below); when the account answers that ask
+  with the key that was dismissed, that key is the key in use.
+- AN ANSWER THAT DIFFERED AND WAS SHOWN, not yet chosen. `key_of` answered
+  `changed` with no key while it waited. Where the app has no published
+  row, it answers the first-contact child now, and the account's next
+  answer is used as in the case before. Where the app has a published
+  row, it answers that row and no ask is made, so no answer of the
+  account's is taken there (one is taken only for an ask this device
+  made).
+- THE ASKS. The old ones are not sent again. A new ask is made in an old
+  one's place where ALL OF THIS HOLDS: an app's plugin or view asks
+  `key_of` about its own app, for another account than the signed-in one;
+  the answer is the first-contact child; the app is under its bound of
+  what one app makes the device remember; and the vault makes an ask, for
+  the published key the plugin read (the host reads the key for itself).
+  Where one of these does not hold THE FIRST TIME (the device holds no
+  ask it made for the account in the app yet), the answer has no ask. An
+  ask that was made is kept: while the account's published key is the one
+  it was made for, an answer that has an ask has that one, the vault is
+  not asked again, and the app's count does not matter to it. ONCE THE
+  ACCOUNT'S PUBLISHED KEY IS ANOTHER and the answer is the first-contact
+  child again (the person adopted the new key), an ask is made anew as
+  the first was, BUT FOR THE BOUND: the app's count does not matter to
+  it and does not go up, and the new ask is kept in the earlier one's
+  place. (The directory's own view, which asks about any app, is given
+  no ask.)
+- THE COUNTS of what each app made the device remember: an app that was
+  said to be full is no longer said so.
 
 ## The schema
 

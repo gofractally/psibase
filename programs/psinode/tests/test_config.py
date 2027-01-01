@@ -134,7 +134,7 @@ class TestConfig(unittest.TestCase):
         config = admin.get_config()
         config['loggers']['shell'] = {'type': 'pipe', 'filter': 'Severity >= info', 'format': '{Message}',
                                       'command': 'touch %s; cat > /dev/null' % marker}
-        rust = 'psinode-rs' in os.path.basename(a.executable)
+        rust = 'psinoder' in os.path.basename(a.executable)
         with admin.put('/config', json=config) as reply:
             if rust:
                 self.assertEqual(reply.status_code, 403)

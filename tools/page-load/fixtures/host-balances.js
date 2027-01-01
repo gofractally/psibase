@@ -20,6 +20,9 @@ tokens.on("balance_changed", ({ balance }) => {
     rows.set(balance.token.id, balance);
     draw();
 });
+// More balances changed in one step than the plugin tells one by one (64): it says so once and
+// names none. Nothing here can be applied: the page is read again.
+tokens.on("many_balances_changed", () => read().catch(() => undefined));
 tokens.onState((s) => {
     document.getElementById("state").textContent =
         s.status === "live" ? `live as ${s.user || "a guest"}` : `${s.status}${s.reason ? ": " + s.reason : ""}`;

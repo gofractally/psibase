@@ -87,7 +87,7 @@ export interface Scope {
     account: string;
 }
 
-const K = (key: Uint8Array, what: string, scope: Scope, kind: number, ...fields: Uint8Array[]) =>
+export const K = (key: Uint8Array, what: string, scope: Scope, kind: number, ...fields: Uint8Array[]) =>
     hmac(
         sha256,
         need(key, 32, what),
@@ -100,10 +100,20 @@ const K = (key: Uint8Array, what: string, scope: Scope, kind: number, ...fields:
         ),
     );
 
+/**
+ * WHY `name` IS NO NAME OF A SUB-SEED MADE FROM V (`fixedSubSeed`, `erasableSubSeed`); nothing where it is one: 1 to
+ * `MAX_NAME` bytes. THE ONE RULE AND ITS ONE SENTENCE, for where a sub-seed is made (`named`) and for where a request
+ * that names one is read (answer.ts `refOf`).
+ */
+export const nameFault = (name: string): string | undefined => {
+    const length = utf8ToBytes(name).length;
+    return length === 0 || length > MAX_NAME ? `a sub-seed's name is 1 to ${MAX_NAME} bytes` : undefined;
+};
+
 const named = (name: string) => {
+    const fault = nameFault(name);
+    if (fault) throw new Error(fault);
     const bytes = utf8ToBytes(name);
-    if (bytes.length === 0 || bytes.length > MAX_NAME)
-        throw new Error(`a sub-seed's name is 1 to ${MAX_NAME} bytes`);
     return concatBytes(Uint8Array.of(bytes.length), bytes);
 };
 
@@ -146,14 +156,36 @@ export const settingsKey = (vs: Uint8Array, scope: Scope, service: string) =>
 
 // ---------------------------------------------------------------- suites
 
-export type Suite = "bip39-bip32-k1-v1" | "slip10-p256-v1";
+export const SUITES = ["bip39-bip32-k1-v1", "slip10-p256-v1"] as const;
+export type Suite = (typeof SUITES)[number];
+
+/**
+ * WHY `suite` IS NO SUITE; nothing where it is one of the two words. EACH SENTENCE IS TRUE OF WHAT CAME: what names
+ * none (no text, or an empty one) is told that a key names its suite; any other text that is neither of the two is
+ * named as it came (one blank is such a text, and a text of any length is named whole). THE ONE RULE AND ITS
+ * SENTENCES, for where a request's key is read (answer.ts `refOf`) and for where a key is made (core.ts `secret`).
+ */
+export const suiteFault = (suite: unknown): string | undefined => {
+    if (typeof suite !== "string" || suite === "") return "a key names its suite";
+    return (SUITES as readonly string[]).includes(suite) ? undefined : `unsupported suite ${suite}`;
+};
+
+/**
+ * WHY `path` IS NO PATH; nothing where it is one: a list of at most `MAX_PATH` components, each a whole number from 0
+ * to 2^32 - 1. THE ONE RULE AND ITS SENTENCES, for where a key is derived (`checkPath`) and for where a request that
+ * names one is read (answer.ts `refOf`). EACH SENTENCE IS TRUE OF WHAT CAME: what is no list (text and nothing among
+ * them) is told that a path is one, and only a list is told how many components it may have.
+ */
+export const pathFault = (path: unknown): string | undefined => {
+    if (!Array.isArray(path)) return "a path is a list of whole numbers";
+    if (path.length > MAX_PATH) return `a path has at most ${MAX_PATH} components`;
+    for (const step of path) if (!Number.isInteger(step) || step < 0 || step > 0xffffffff) return "a path component is a 32-bit number";
+    return undefined;
+};
 
 const checkPath = (path: number[]) => {
-    if (!Array.isArray(path) || path.length > MAX_PATH)
-        throw new Error(`a path has at most ${MAX_PATH} components`);
-    for (const step of path)
-        if (!Number.isInteger(step) || step < 0 || step > 0xffffffff)
-            throw new Error("a path component is a 32-bit number");
+    const fault = pathFault(path);
+    if (fault) throw new Error(fault);
 };
 
 /** The 24 words a `bip39-bip32-k1-v1` sub-seed is. */

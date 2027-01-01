@@ -322,7 +322,7 @@ fn an_execution_that_is_not_committed_publishes_nothing_ever() {
 
     // Executed, successfully, and not committed (no caller does this
     // today): the transaction emitted an event, and none is left
-    let (trace, result) = bc.exec(&Rc::new(transaction(1)), true, false);
+    let (trace, result) = bc.exec(&Rc::new(transaction(1)), None, true, false);
     result.unwrap_or_else(|e| panic!("{e}\n{trace}"));
     assert!(bc.events.borrow().is_empty());
     assert_eq!(stream.sent.transactions.load(Ordering::Relaxed), 0);
@@ -351,9 +351,9 @@ fn an_execution_that_is_not_committed_publishes_nothing_ever() {
     // Again between two committed ones, and one that fails (a transaction
     // the block cannot take is not this test's; a failed one takes its
     // events back by itself)
-    let (_, result) = bc.exec(&Rc::new(transaction(3)), true, false);
+    let (_, result) = bc.exec(&Rc::new(transaction(3)), None, true, false);
     result.unwrap();
-    let (_, result) = bc.exec(&Rc::new(transaction(4)), true, false);
+    let (_, result) = bc.exec(&Rc::new(transaction(4)), None, true, false);
     result.unwrap();
     applied(&bc, transaction(5));
     assert_eq!(bc.events.borrow().len(), 3);

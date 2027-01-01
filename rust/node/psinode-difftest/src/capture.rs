@@ -79,7 +79,7 @@ impl Record {
     pub fn elide(&self) -> Record {
         let mut payload = Vec::with_capacity(37);
         payload.extend_from_slice(&(self.payload.len() as u32).to_le_bytes());
-        payload.extend_from_slice(&psibase::sha256(&self.payload));
+        payload.extend_from_slice(&psibase::sha256(&self.payload)[..]);
         payload.push(self.payload.first().copied().unwrap_or(0));
         Record {
             kind: Kind::Elided,

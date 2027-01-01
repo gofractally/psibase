@@ -16,6 +16,7 @@ pub mod tables {
     pub const DEFAULT_FREEZE_SECONDS: u32 = 7 * 24 * 60 * 60;
 
     #[table(name = "AuthTable", index = 0)]
+    #[allow(non_snake_case)]
     #[derive(
         Debug,
         Clone,
@@ -96,6 +97,7 @@ pub mod tables {
     }
 
     #[table(name = "RecoveryTable", index = 1)]
+    #[allow(non_snake_case)]
     #[derive(
         Debug,
         Clone,
@@ -339,11 +341,83 @@ pub mod service {
     // (A pattern is put to isAuthSys only. checkAuthSys is asked about an
     // action that is sent, or, for a login, about no action at all: that
     // is not a pattern.)
+    //
+    // THE RECORD ANOTHER AUTH SERVICE WILL GO BY NEEDS THE OWNER KEY
+    // (gofractally/psibase#3661). THE RULE: an action by which an auth
+    // service takes or replaces, on the sender's word alone, the record
+    // it will go by for an account that is not under it, is a control
+    // action in every other auth service's list. An action that asks a
+    // key of the record already in wait is not. On this list by it:
+    // `auth-multi`'s `setRecord` and `setDefiner` (the members, or who
+    // answers them), `auth-dyn`'s `set_mgmt` (the manager) and, from
+    // before, `auth-delg`'s `setOwner` (the owner). Sent with the active
+    // key, each would write who has the account from the moment it is
+    // moved there by a `setAuthServ` that does not write that record in
+    // the same transaction. NOT ON IT: `auth-any`'s `setHost`. The rule is
+    // about a record that decides, in a block, whom the account answers
+    // to, and `auth-any`'s bytes decide nothing there.
+    //
+    // (The rule's second sentence is why another auth service's list has
+    // `setKeys` of this service and not the seven other actions that
+    // change the sender's own record here: each of those asks an owner
+    // key of the record in wait. And a record in wait has a second maker:
+    // the one an account left at a service when it went to another. A
+    // move back puts it in force again with nothing more asked at that
+    // service; the move is `setAuthServ`, which is on this list.)
+    //
+    // THE LIST GOES BY SERVICE AND METHOD, and does not read whose record
+    // an action writes. So an account under this service that is the
+    // definer or the manager of ANOTHER account needs its owner key to
+    // send `setDefiner` or `set_mgmt` for it: handing on who decides for
+    // another account is the owner key's for a definer or a manager too.
+    // (`setRecord` is taken from the account itself alone.)
+    //
+    // NOR DOES IT READ AS WHOM AN ACTION IS SENT: it is this service's
+    // answer wherever it is asked about its account, and on four roads
+    // that is about an action sent as ANOTHER account: (a) a shared
+    // account's own transaction, signed with its members' keys, is put by
+    // `auth-multi` to the auth service of each member that is an account,
+    // one key at a time; (b) a member so asked may itself be a shared
+    // account; (c) what an account under `auth-delg` sends is put to its
+    // owner's auth service; (d) what is sent as an account under the
+    // producers service is put to each producer's auth service. On (a),
+    // (c) and (d) the member, the owner or the producer that is under
+    // this service counts by its owner key alone for an action of this
+    // list, as it always did for `setAuthServ`: on (a), for the shared
+    // account's `setRecord` and `setDefiner` and for `auth-dyn`'s
+    // `set_mgmt`, while `inviteMembers`, which is not on this list, still
+    // takes its active key. (On (b) the member answers by `auth-multi`'s
+    // list.) ROAD (a) IS TIGHTER THAN THE ROAD OF A PROPOSAL, which this
+    // list does not reach: `auth-multi`'s `approve` reads no claim and is
+    // on no list, so by a proposal, or by `inviteMembers` and
+    // `acceptInvite` and then the new members' own keys, members' ACTIVE
+    // keys carry a change of control of the shared account.
+    //
+    // THE LIST BINDS WHO MANAGES AN ACCOUNT: its keys, and a sub-account
+    // that acts as it. IT DOES NOT BIND THE ACCOUNT'S OWNER: the key the
+    // accounts service keeps for an account that has one
+    // (`accounts::ownerOf`; no key of the record kept here). The owner's
+    // entry, `transact::asOwner`, runs an action as the account on that
+    // key's word. For an action of a transaction that is `asOwner`, the
+    // check of its sender (`check_auth` in
+    // `packages/system/Transact/service-rs/src/state.rs`) asks
+    // `accounts::ownerAuth` with the transaction's claims, and asks no
+    // auth service. So this service is not asked about what an owner
+    // sends through the entry, an action of this list or any other.
+    // What an action asks by itself when it runs, it asks there too:
+    // the seven actions that change the record here ask an owner key of
+    // the record. And taking an owner (`accounts::claimOwner`) is on the
+    // list: the active key gives the account none.
+    //
+    // THE LIST IS READ BY THE TESTS, between the two lines that mark it:
+    // an arm a service, and the names of its actions in quotes. A name
+    // that is added here needs its case there.
     fn is_control_pattern(action: &ServiceMethod) -> bool {
         if action.service.value == 0 {
             return true;
         }
         let any = action.method.value == 0;
+        // control list: begin
         if action.service == get_service() {
             return any
                 || [
@@ -359,8 +433,12 @@ pub mod service {
                 .iter()
                 .any(|name| action.method == method(name));
         }
+        // (`setActAs`: who may act as the account is who controls it)
         if action.service == ACCOUNTS {
-            return any || action.method == method("setAuthServ");
+            return any
+                || ["setAuthServ", "setActAs", "claimOwner"]
+                    .iter()
+                    .any(|name| action.method == method(name));
         }
         if action.service == TRANSACT {
             return any || action.method == method("runAs");
@@ -370,6 +448,16 @@ pub mod service {
         if action.service == account!("auth-delg") {
             return any || action.method == method("setOwner");
         }
+        if action.service == account!("auth-multi") {
+            return any
+                || ["setRecord", "setDefiner"]
+                    .iter()
+                    .any(|name| action.method == method(name));
+        }
+        if action.service == account!("auth-dyn") {
+            return any || action.method == method("set_mgmt");
+        }
+        // control list: end
         false
     }
 

@@ -7,8 +7,10 @@ use psibase::{AccountNumber, Caller, MethodNumber, ServiceCaller, ServiceWrapper
 
 use crate::service::Wrapper;
 
-pub fn get_auth_service(sender: AccountNumber) -> Option<AccountNumber> {
-    Accounts::call().getAccount(sender).map(|a| a.authService)
+pub fn get_decider(sender: AccountNumber) -> Option<AccountNumber> {
+    Accounts::call()
+        .exists(sender)
+        .then(|| Accounts::call().decider(sender))
 }
 
 fn auth_caller(auth_service: AccountNumber) -> ServiceCaller {
@@ -77,7 +79,7 @@ pub fn standing_behind(account: AccountNumber) -> Vec<AccountNumber> {
     let mut found: Vec<AccountNumber> = Vec::new();
     let mut pending = vec![account];
     while let Some(next) = pending.pop() {
-        let Some(auth_service) = get_auth_service(next) else {
+        let Some(auth_service) = get_decider(next) else {
             continue;
         };
         for delegate in get_delegations(&auth_caller(auth_service), next, None) {
@@ -210,7 +212,7 @@ fn resolve_authorizations(
             continue;
         }
 
-        let Some(auth_service) = get_auth_service(account) else {
+        let Some(auth_service) = get_decider(account) else {
             // An account with no auth service can never become authorized.
             failed.insert(account);
             continue;
@@ -308,7 +310,7 @@ fn check_delegation_auth(
         own_word,
     };
 
-    let Some(auth_service) = get_auth_service(user) else {
+    let Some(auth_service) = get_decider(user) else {
         return false;
     };
     let caller = auth_caller(auth_service);
@@ -344,7 +346,9 @@ pub struct StagedTxPolicy {
 }
 impl StagedTxPolicy {
     pub fn new(user: AccountNumber) -> Option<Self> {
-        get_auth_service(user).map(|_| StagedTxPolicy { user })
+        Accounts::call()
+            .exists(user)
+            .then_some(StagedTxPolicy { user })
     }
 
     pub fn does_auth(&self, accepters: Vec<AccountNumber>, method: ServiceMethod) -> bool {

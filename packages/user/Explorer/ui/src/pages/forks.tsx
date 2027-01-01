@@ -4,7 +4,7 @@ import { Link } from "react-router-dom";
 import { formatClock, formatNumber } from "@/lib/format";
 import { useLiveChain } from "@/store/use-live-chain";
 
-import { AccountLink } from "@/components/account-link";
+import { AccountName } from "@/components/account-name";
 import { EmptyState } from "@/components/empty-state";
 import { Hash } from "@/components/hash";
 import { PageHeader, Panel } from "@/components/page-header";
@@ -152,7 +152,7 @@ const BranchBlock = ({
 }) => (
     <div className="flex flex-wrap items-center gap-2">
         <Hash value={id} head={8} tail={6} />
-        <AccountLink name={producer} />
+        <AccountName name={producer} />
         <span className="text-muted-foreground font-mono text-xs">
             {formatClock(time)}
         </span>

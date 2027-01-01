@@ -1,4 +1,4 @@
-//! `psitest-rs`: the psibase chain-scenario test host
+//! `psitestr`: the psibase chain-scenario test host
 //! (`programs/psitest/main.cpp`) on the Rust node's execution code.
 //!
 //! It runs a test module (wasm, WASI preview 1) on its own engine
@@ -6,20 +6,19 @@
 //! finish blocks, push transactions, run actions, make HTTP requests
 //! against a chain's services and read any database (`host.rs`). The
 //! services of a chain run on the node's service engine, through the node's
-//! contexts, exactly as in `psinode-rs`.
+//! contexts, exactly as in `psinoder`.
 //!
 //! Command line, environment, exit status and messages are the C++ tool's;
 //! `NOTES.md` lists what differs.
 
-mod chain;
 mod engine;
 mod host;
 mod logger;
 mod state;
 mod wasi;
 
-use chain::Shared;
-use state::{Fail, State};
+use psitest_chain::chain::Shared;
+use state::{Fail, State, TesterState};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -217,6 +216,7 @@ fn run(wasm: &str, args: Vec<String>, options: &RunOptions) -> Result<(), Failur
         wasm_cache: psinode_native::vm_engine::WasmCache::new(128, service_artifacts)
             .map_err(|e| Failure::Std(e.what()))?,
         watchdog_manager: Arc::new(psinode_native::watchdog::WatchdogManager::new()),
+        artifact_directory: engine::artifact_directory,
     });
 
     let interrupt = Arc::new(AtomicBool::new(false));
@@ -232,14 +232,13 @@ fn run(wasm: &str, args: Vec<String>, options: &RunOptions) -> Result<(), Failur
             .build(),
         interrupt: interrupt.clone(),
         args,
-        timing: options.timing,
         files: wasi::initial_files(),
-        sockets: Vec::new(),
-        chains: Vec::new(),
-        remove_on_failure: Vec::new(),
-        shared,
-        result_key: Vec::new(),
-        result_value: Vec::new(),
+        tester: TesterState::new(
+            shared,
+            options.timing,
+            wasi::write_stdout,
+            wasi::write_stderr,
+        ),
     };
     let mut store = Store::new(&engine, state);
     store.limiter(|s| &mut s.limits);
@@ -303,12 +302,11 @@ fn run(wasm: &str, args: Vec<String>, options: &RunOptions) -> Result<(), Failur
     };
     // The chains go before the engine's caches (C++: `state` is destroyed
     // when `run` returns).
-    store.data_mut().sockets.clear();
-    store.data_mut().chains.clear();
+    store.data_mut().tester.close();
     // removeOnFailure: success is the start function returning, or
     // proc_exit(0).
     if !matches!(result, Ok(()) | Err(Failure::Exit(0))) {
-        state::remove_what_was_made(&store.data().remove_on_failure);
+        store.data().tester.remove_what_was_made();
     }
     result
 }
@@ -432,7 +430,7 @@ fn real_main() -> i32 {
     if show_version {
         // The engines are part of what a test result means: say which.
         err(&format!(
-            "psitest-rs {}\ntest module engine: {} ({})\nservice engine: wasmtime\n",
+            "psitestr {}\ntest module engine: {} ({})\nservice engine: wasmtime\n",
             env!("CARGO_PKG_VERSION"),
             engine::ENGINE_NAME,
             psizam::engine::build_identity()

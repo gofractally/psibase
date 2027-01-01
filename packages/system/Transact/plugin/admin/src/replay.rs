@@ -1,10 +1,11 @@
 //! Replay protection as this signer applies it (gofractally/psibase#2512):
-//! which of the two modes a transaction is signed in, the sequence of a
-//! sequenced one, and which of the node's refusals say that the sequence
-//! was used; and the header of either mode and what its proofs are over
-//! (gofractally/psibase#3275). Nothing here calls the host: `types.rs`
-//! reads the head and keeps the memory, `lib.rs` decides what the person
-//! is told.
+//! which of the two modes a transaction is signed in, and the header of
+//! either mode and what its proofs are over (gofractally/psibase#3275).
+//! The sequence of a sequenced one, and which of the node's refusals say
+//! that a sequence was used, are the library's, as every signer's in Rust
+//! (`psibase::Tapos::sequence_after_kept`, `psibase::is_sequence_refusal`).
+//! Nothing here calls the host: `types.rs` reads the head and keeps the
+//! memory, `lib.rs` decides what the person is told.
 
 use psibase::{SigningHead, Tapos};
 
@@ -31,7 +32,7 @@ pub fn header(
         return Some((head.hash_tapos_for(claims)?, None));
     };
     let budget = head.signature_budget(claims)?;
-    let sequence = next_sequence(head.headTime.ticks(), last_signed);
+    let sequence = Tapos::sequence_after_kept(head.headTime.ticks(), last_signed);
     signed(sequence);
     Some((
         Tapos {
@@ -51,44 +52,7 @@ pub fn header(
 /// header that names another is refused by every node, so none is made.
 pub fn proof_input(head: &SigningHead, packed: &[u8]) -> Option<[u8; 32]> {
     head.bytes_to_sign(packed)
-        .map(|bytes| psibase::sha256(&bytes))
-}
-
-/// A sequence may be at most this far above the block's time in seconds
-/// (`SystemService::maxSequenceAhead`).
-pub const MAX_SEQUENCE_AHEAD: i64 = 3600;
-
-/// The sequence to sign: `max(the head block's time in seconds, the last
-/// one signed for the account + 1)`.
-///
-/// `last_signed` is this browser's memory. One that the chain could not
-/// hold is not believed: no block accepts a sequence more than
-/// `MAX_SEQUENCE_AHEAD` above its time, and time does not go back, so the
-/// account's last sequence is never further above the head than that. A
-/// memory above it is of another chain that was served from this address
-/// (a test chain started again), and is dropped.
-pub fn next_sequence(head_seconds: i64, last_signed: Option<u32>) -> u32 {
-    let from_head = head_seconds.clamp(1, u32::MAX as i64) as u32;
-    match last_signed {
-        Some(last) if (last as i64) <= head_seconds + MAX_SEQUENCE_AHEAD => {
-            from_head.max(last.saturating_add(1))
-        }
-        _ => from_head,
-    }
-}
-
-/// Whether the node's words say that a sequenced transaction's sequence is
-/// not above its account's last: Accounts' refusal of a trial (HTTP 500:
-/// the `text` of the refusal, `txSequenceUsed`, which Transact passes up
-/// as its own), and RTransact's two answers for one that was waiting
-/// (PUSH-LEVELS.md).
-// (Accounts refuses inside Transact's own run of the transaction, so the
-// words reach the pusher as the top-level failure's text only while a
-// callee's text is passed up: the open decision of host-api.md 15.6.)
-pub fn is_sequence_refusal(text: &str) -> bool {
-    text.contains("is not above the last of ")
-        || text.contains("or another of its account with the same sequence, was applied")
-        || text.contains("A later transaction of this account was applied")
+        .map(|bytes| psibase::sha256(&bytes).into())
 }
 
 /// SEQUENCED where the first action is sent by the account this browser is
@@ -127,65 +91,6 @@ mod tests {
 
     fn sequenced(first_sender: &str, signed_in: Option<&str>) -> bool {
         sequenced_account(first_sender, signed_in).is_some()
-    }
-
-    #[test]
-    fn the_sequence_is_the_heads_time_or_one_above_the_last_signed() {
-        assert_eq!(next_sequence(1_800_000_000, None), 1_800_000_000);
-        assert_eq!(next_sequence(1_800_000_000, Some(0)), 1_800_000_000);
-        assert_eq!(
-            next_sequence(1_800_000_000, Some(1_799_999_990)),
-            1_800_000_000
-        );
-        // A burst within one second of the head runs ahead of it.
-        assert_eq!(
-            next_sequence(1_800_000_000, Some(1_800_000_000)),
-            1_800_000_001
-        );
-        assert_eq!(
-            next_sequence(1_800_000_000, Some(1_800_000_007)),
-            1_800_000_008
-        );
-        // Up to what the chain could hold.
-        assert_eq!(
-            next_sequence(1_800_000_000, Some(1_800_003_600)),
-            1_800_003_601
-        );
-        // Never 0: the chain accepts no sequence that is not above 0.
-        assert_eq!(next_sequence(0, None), 1);
-        assert_eq!(next_sequence(-5, None), 1);
-    }
-
-    #[test]
-    fn a_memory_the_chain_could_not_hold_is_dropped() {
-        // Another chain at this address, whose clock was ahead.
-        assert_eq!(
-            next_sequence(1_800_000_000, Some(1_800_003_601)),
-            1_800_000_000
-        );
-        assert_eq!(next_sequence(1_800_000_000, Some(u32::MAX)), 1_800_000_000);
-    }
-
-    #[test]
-    fn the_nodes_three_refusals_for_a_used_sequence_are_known() {
-        assert!(is_sequence_refusal(
-            "transaction sequence 1800000000 is not above the last of alice, 1800000000: this or a later transaction of the account was applied"
-        ));
-        assert!(is_sequence_refusal(
-            "This transaction, or another of its account with the same sequence, was applied."
-        ));
-        assert!(is_sequence_refusal(
-            "A later transaction of this account was applied; sign it again."
-        ));
-        // Not these: nothing is signed again for them.
-        assert!(!is_sequence_refusal("transaction has expired"));
-        assert!(!is_sequence_refusal(
-            "transaction's reference block is more than 120 blocks old"
-        ));
-        assert!(!is_sequence_refusal("Insufficient token balance"));
-        assert!(!is_sequence_refusal(
-            "transaction sequence is more than 3600 above the block's time in seconds"
-        ));
     }
 
     #[test]
@@ -313,6 +218,12 @@ mod tests {
                 },
                 Some(1_800_000_000)
             ))
+        );
+        // A remembered sequence the chain could not hold: the head's time.
+        assert_eq!(
+            header(&head(), 2, Some(Some(1_800_003_601)), |_| ())
+                .and_then(|(_, sequence)| sequence),
+            Some(1_800_000_000)
         );
     }
 

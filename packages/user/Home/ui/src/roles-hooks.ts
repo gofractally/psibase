@@ -1,7 +1,8 @@
 // THE ONE HOOKS MODULE OF ROLES. Everything Home knows of roles (shared accounts: who may use an account, at what
 // level, what waits, what a send in a role becomes) it asks HERE and nowhere else, and this module asks THE CHAIN:
-// the role registry and the accounts service, through the dock's own host. (roles-story.ts answers the same
-// interface with a made-up story, for the unit tests.)
+// the role registry and the accounts app, each through its own client plugin (the dock's hooks: `connectRoles`,
+// `connectAuths`), and the owners' service through the dock's own host (`asked`). (roles-story.ts answers
+// the same interface with a made-up story, for the unit tests.)
 //
 // Every shape is a schema type: account names, enums, counts, times. No JSON text, no hex.
 //
@@ -9,7 +10,7 @@
 // whichever the accounts service says that is (`authServiceOf`). The names below are the dummy story's data.
 import { accountNamePattern, appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 import { accountNumberFromString } from "../../../CommonApi/common/packages/common-lib/src/account-number";
-import { type Who, throughHome } from "./asks";
+import { type Who, mayAskApps, throughHome } from "./asks";
 import type { Watch } from "./hooks";
 import { type RoleKey, type WorkingState, couldNotAsk, roleKeysOf, roleUse } from "./roles-core";
 import { asked as firstOf } from "./watch";
@@ -371,23 +372,24 @@ const LEVELS: ReadonlySet<string> = new Set(["none", "view", "propose", "approve
  * an account, then its owners) gives each its own: a node that answers slowly over a chain of owners is still
  * answered, and one that takes a request and never answers ends that request, and so the question.
  */
-const CHAIN_ASK_MS = 10_000;
+export const CHAIN_ASK_MS = 10_000;
 /**
- * A query service asked in GraphQL text through the dock's own host, FOR the signed-in account (asks.ts: there is no
- * address to ask at for a visitor, or before it is known who is there). Resolves ONLY WITH AN ANSWER. Where it could
- * not be asked (nobody known to ask for; the node refused or said nothing readable) it REJECTS (roles-core.ts
- * `couldNotAsk`): that is never "asked, and there is none". A NODE THAT TOOK THE REQUEST AND DID NOT ANSWER IN TIME
- * (`CHAIN_ASK_MS`) could not be asked either: the request is ended, and this fails with the request's own failure, as
- * it does where the connection was refused. No request waits without an end, and nothing is looked at again by a
- * clock meanwhile.
+ * THE OWNERS' SERVICE (`OWNED_AUTH`) asked in GraphQL text through the dock's own host, FOR the signed-in account
+ * (asks.ts: there is no address to ask at for a visitor, or before it is known who is there). IT IS THE ONE QUESTION
+ * OF THIS MODULE THAT THE PAGE STILL SENDS ITSELF, and it is of that one service: no other service's name can be
+ * put into it. Resolves ONLY WITH AN ANSWER. Where it could not be asked (nobody known to ask for; the node refused
+ * or said nothing readable) it REJECTS (roles-core.ts `couldNotAsk`): that is never "asked, and there is none". A
+ * NODE THAT TOOK THE REQUEST AND DID NOT ANSWER IN TIME (`CHAIN_ASK_MS`) could not be asked either: the request is
+ * ended, and this fails with the request's own failure, as it does where the connection was refused. No request
+ * waits without an end, and nothing is looked at again by a clock meanwhile.
  */
-const asked = async (service: string, query: string): Promise<Record<string, unknown>> => {
-    const at = throughHome(person(), service, "/graphql");
+const asked = async (query: string): Promise<Record<string, unknown>> => {
+    const at = throughHome(person(), OWNED_AUTH, "/graphql");
     if (!at) throw couldNotAsk("who is signed in is not known");
     const reply = await fetch(at, { method: "POST", headers: { "Content-Type": "application/graphql" }, body: query, cache: "no-store", signal: AbortSignal.timeout(CHAIN_ASK_MS) });
-    if (!reply.ok) throw couldNotAsk(`${service} answered ${reply.status}`);
+    if (!reply.ok) throw couldNotAsk(`${OWNED_AUTH} answered ${reply.status}`);
     const data = ((await reply.json()) as { data?: unknown }).data;
-    if (!data || typeof data !== "object") throw couldNotAsk(`${service} gave no answer`);
+    if (!data || typeof data !== "object") throw couldNotAsk(`${OWNED_AUTH} gave no answer`);
     return data as Record<string, unknown>;
 };
 /** One row of the registry's answer, read strictly: anything that is not the shape is no row. */
@@ -419,6 +421,28 @@ let person: () => Who = () => undefined;
 export const connectRoles = (rolesOf: typeof registry, who: () => Who): void => {
     registry = rolesOf;
     person = who;
+};
+/** Whom each of some accounts has its signing done by, watched (hooks.ts `authServices`), given by main.ts: the one hooks module of the dock's answers it. */
+let auths: (accounts: readonly string[]) => Watch<readonly (string | null)[]> = () => (onItem) => (onItem({ pending: false, followed: false, error: { reason: "no supervisor yet", retry: () => undefined } }), () => undefined);
+export const connectAuths = (authServices: typeof auths): void => void (auths = authServices);
+/**
+ * THE AUTH SERVICE OF EACH OF `accounts`, ASKED OF THE ACCOUNTS APP'S OWN CLIENT PLUGIN, as its view (the way the dock
+ * reads the registry: hooks-live.ts `authServices`), FOR the signed-in account: for a visitor, and before it is known
+ * who is there, nothing is asked. THE PAGE SENDS NO REQUEST FOR IT: the plugin asks the chain, once for all the
+ * names, when its query is opened. The answer as it is at the moment it is asked for: the first the watch hands.
+ * Resolves ONLY WITH AN ANSWER, one entry for each name in the order given; null: no account has the name. HOWEVER
+ * IT FAILS (no supervisor yet, the dock may not ask, the plugin's failure or the field's, what was asked for changed
+ * under it, a list that is not one entry a name) IT COULD NOT BE ASKED (roles-core.ts `couldNotAsk`, with the words
+ * it came with): that is never "asked, and there is none".
+ * THE TIME IS THE REQUEST'S OWN (`CHAIN_ASK_MS`, handed to the first answer): one opened query is one request of the
+ * node by the plugin's host, and that request has no end of its own. Not answered in time: the query is let go of,
+ * and it could not be asked. Nothing asks again by itself.
+ */
+const authsAsked = async (accounts: readonly string[]): Promise<readonly (string | null)[]> => {
+    if (!mayAskApps(person())) throw couldNotAsk("who is signed in is not known");
+    const said = await firstOf(auths(accounts), AbortSignal.timeout(CHAIN_ASK_MS)).catch((why: unknown) => Promise.reject(couldNotAsk(String((why as Error | null)?.message ?? why))));
+    if (said.length !== accounts.length) throw couldNotAsk("accounts gave no answer");
+    return said;
 };
 /** The dock's two requests of the supervisor's frame for a send in a role (carry.ts `roles`), given by main.ts. */
 let request: (action: "roles-wrap" | "roles-send" | "roles-use" | "roles-render" | "roles-working", payload: object) => Promise<unknown> = () => Promise.reject(new Error("no supervisor yet"));
@@ -468,42 +492,44 @@ export const roles: RolesHooks = {
     waitingCount: async (person, role) => (await roles.rolesOf(person)).find((r) => r.account === role)?.waiting ?? 0,
     // (A display name is a profile's; until the dock reads profiles for roles, the account's own name.)
     nameOf: (account) => account,
+    // WHOM THE ACCOUNT'S SIGNING IS DONE BY, of the accounts app's own client plugin (`authsAsked`). What is no
+    // account's name is asked of nobody; the service answered is held to an app's name.
     authServiceOf: async (account) => {
         if (!ACCOUNT.test(account)) return undefined;
-        const named = ((await asked("accounts", `{ getAccount(accountName: "${account}") { authService } }`)).getAccount as { authService?: unknown } | null | undefined)?.authService;
+        const [named] = await authsAsked([account]);
         return typeof named === "string" && SERVICE.test(named) ? named : undefined;
     },
     standingOf: (account) =>
         standingAsked(account, roles.authServiceOf, async (of) => {
             // (An account's name as the chain writes one, an owner's included: nothing else is put into a question.)
             if (!isOwnedName(of)) return undefined;
-            const said = await asked(OWNED_AUTH, `{ owner(account: "${of}") { owner } ownerAuth(account: "${of}") }`);
+            const said = await asked(`{ owner(account: "${of}") { owner } ownerAuth(account: "${of}") }`);
             const owner = (said.owner as { owner?: unknown } | null | undefined)?.owner;
             const auth = said.ownerAuth;
             return typeof owner === "string" && isOwnedName(owner) && typeof auth === "string" && SERVICE.test(auth) ? { owner, auth } : undefined;
         }),
-    // THE SAME TWO QUESTIONS AS `standingOf`, EACH PUT ONCE FOR EVERY ACCOUNT IT IS ABOUT (one request of the accounts
-    // service for all the names; one of the owners' service for each owner above them), every part under a name of
-    // its own in the one request. A NAME, AND AN OWNER THE CHAIN ANSWERS, IS HELD TO THE SAME FORM as there: nothing
-    // else is put into a question. (An auth service's name is put into none: it is only compared with the two the
-    // rule knows.)
+    // THE SAME TWO QUESTIONS AS `standingOf`, EACH PUT ONCE FOR EVERY ACCOUNT IT IS ABOUT (one live query of the
+    // accounts app's plugin for all the names, `authsAsked`; one request of the owners' service for each owner above
+    // them, every part under a name of its own in the one request). A NAME, AND AN OWNER THE CHAIN ANSWERS, IS HELD
+    // TO THE SAME FORM as there: nothing else is put into a question. (An auth service's name is put into none: it
+    // is only compared with the two the rule knows.)
     startingGrid: (names) =>
         startingAsked(
             names.filter((name) => ACCOUNT.test(name)),
             async (accounts) => {
-                const said = await asked("accounts", `{ ${accounts.map((account, i) => `a${i}: getAccount(accountName: "${account}") { authService }`).join(" ")} }`);
-                const auths = new Map<string, string>();
+                const said = await authsAsked(accounts);
+                const found = new Map<string, string>();
                 accounts.forEach((account, i) => {
-                    const named = (said[`a${i}`] as { authService?: unknown } | null | undefined)?.authService;
-                    if (typeof named === "string") auths.set(account, named);
+                    const named = said[i];
+                    if (typeof named === "string") found.set(account, named);
                 });
-                return auths;
+                return found;
             },
             // (Every account asked about here is a name that was held to an account's form above, or an owner that
             // was held to an owner's below.)
             async (accounts) => {
                 const owners = new Map<string, { owner: string; auth: string }>();
-                const said = await asked(OWNED_AUTH, `{ ${accounts.map((account, i) => `o${i}: owner(account: "${account}") { owner } a${i}: ownerAuth(account: "${account}")`).join(" ")} }`);
+                const said = await asked(`{ ${accounts.map((account, i) => `o${i}: owner(account: "${account}") { owner } a${i}: ownerAuth(account: "${account}")`).join(" ")} }`);
                 accounts.forEach((account, i) => {
                     const owner = (said[`o${i}`] as { owner?: unknown } | null | undefined)?.owner;
                     const auth = said[`a${i}`];

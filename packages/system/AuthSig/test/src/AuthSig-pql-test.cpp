@@ -826,29 +826,29 @@ namespace
    // a replaced owner key under a third. They are the three hashes of
    // `codes` in doc/consensus/vectors/code-hash.json, whole (the three
    // that checkers.json gives its default checkers).
-   const Checksum256 ownerHash = {
+   const Checksum256 ownerHash = {{
        0x93, 0xa4, 0x4b, 0xbb, 0x96, 0xc7, 0x51, 0x21,
        0x8e, 0x4c, 0x00, 0xd4, 0x79, 0xe4, 0xc1, 0x43,
        0x58, 0x12, 0x2a, 0x38, 0x9a, 0xcc, 0xa1, 0x62,
-       0x05, 0xb1, 0xe4, 0xd0, 0xdc, 0x5f, 0x94, 0x76};
-   const Checksum256 activeHash = {
+       0x05, 0xb1, 0xe4, 0xd0, 0xdc, 0x5f, 0x94, 0x76}};
+   const Checksum256 activeHash = {{
        0x98, 0xa7, 0x9e, 0x4e, 0xef, 0x21, 0x5b, 0x72,
        0x9d, 0x0f, 0x55, 0x43, 0xa5, 0xac, 0x04, 0x39,
        0x47, 0x66, 0xdd, 0x44, 0xf1, 0xea, 0xd4, 0x1a,
-       0xc1, 0x72, 0x84, 0x02, 0x18, 0xec, 0x82, 0x11};
-   const Checksum256 priorHash = {
+       0xc1, 0x72, 0x84, 0x02, 0x18, 0xec, 0x82, 0x11}};
+   const Checksum256 priorHash = {{
        0x19, 0x1c, 0x49, 0xb6, 0x48, 0x64, 0xb6, 0xba,
        0xe3, 0x7c, 0x2a, 0x7f, 0xbb, 0x02, 0x51, 0x43,
        0x1b, 0x9f, 0x43, 0x0d, 0x6b, 0x72, 0x96, 0x97,
-       0xef, 0x69, 0x0b, 0x03, 0x68, 0x98, 0xe7, 0xad};
+       0xef, 0x69, 0x0b, 0x03, 0x68, 0x98, 0xe7, 0xad}};
    // A made-up hash whose hex is decimal digits only: 12 34 56 78 90 12 34
    // 56, four times over. Cut short and written as text, it would read as
    // an account's name.
-   const Checksum256 digitsHash = {
+   const Checksum256 digitsHash = {{
        0x12, 0x34, 0x56, 0x78, 0x90, 0x12, 0x34, 0x56,
        0x12, 0x34, 0x56, 0x78, 0x90, 0x12, 0x34, 0x56,
        0x12, 0x34, 0x56, 0x78, 0x90, 0x12, 0x34, 0x56,
-       0x12, 0x34, 0x56, 0x78, 0x90, 0x12, 0x34, 0x56};
+       0x12, 0x34, 0x56, 0x78, 0x90, 0x12, 0x34, 0x56}};
 
    std::span<const char> bytesOf(const Checksum256& hash)
    {
@@ -1238,8 +1238,8 @@ TEST_CASE("auth-sig answers key as its PEM text at /graphql and as its bytes at 
 // and nothing of the shared table.
 //
 // The shared table has twins that write a key the same way: in Rust
-// `psibase::schema_handlers()`, in JavaScript the browser host's table and
-// the Config page's. An id is put into all of them together or into none.
+// `psibase::schema_handlers()`, in JavaScript the browser host's table. An
+// id is put into all of them together or into none.
 // Fails when a handler for `SubjectPublicKeyInfo` is put into the shared
 // table alone (to give `/graphql` its PEM there, or for any other reason):
 // the key then comes out of it as PEM text and the id is found in it.
@@ -1330,6 +1330,30 @@ TEST_CASE("auth-sig's /graphql over HTTP answers a text as the service's own tex
    const auto& ownKey = at(ownResponse, {"data", "account", "owner", "key"});
    REQUIRE(ownKey.as_string() != nullptr);
    CHECK(*ownKey.as_string() == pemOf(someKey(0x11, 0x12)));
+   CHECK(psio::to_ijson(at(nodeResponse, {"data"})) == psio::to_ijson(at(ownResponse, {"data"})));
+}
+
+TEST_CASE("auth-sig's /graphql over HTTP answers checker as its 64 hex digits, as the own text door does")
+{
+   Fixture f;
+   f.store(aliceRow(f.bob));
+
+   const std::string_view query =
+       "query { account(name: \"alice\") { owner { key seq checker } active { checker } "
+       "priorOwners { checker } } }";
+
+   auto own  = f.ownText(query);
+   auto node = f.nodeText(query);
+   INFO("the service's own text door: " << text(own));
+   INFO("/graphql over HTTP:           " << text(node));
+   REQUIRE(node.status == HttpStatus::ok);
+   auto ownResponse  = parse(text(own));
+   auto nodeResponse = parse(text(node));
+   CHECK(!hasErrors(ownResponse));
+   CHECK(!hasErrors(nodeResponse));
+   const auto& checker = at(nodeResponse, {"data", "account", "owner", "checker"});
+   REQUIRE(checker.as_string() != nullptr);
+   CHECK(*checker.as_string() == hex(bytesOf(ownerHash), true));
    CHECK(psio::to_ijson(at(nodeResponse, {"data"})) == psio::to_ijson(at(ownResponse, {"data"})));
 }
 

@@ -320,6 +320,20 @@ describe("your picture", () => {
         expect(other.picture()).toBe("/avatar/tkaghnhqw?v=7");
     });
 
+    it.each([
+        ["two slashes at its start, which begin a host", "//host/x"],
+        ["a part that cannot be written as an address: one half of a character pair, alone", "/avatar/\ud800"],
+    ])("a picture said with text that is no path of one (%s): the letter and no image, and nothing is thrown", (_what, picture) => {
+        const p = open({ mine: { ...ALICE, picture, pictureBlock: 7 } });
+        expect([p.picture(), p.root.querySelector("#letter")?.textContent]).toEqual([null, "A"]);
+    });
+
+    it("a picture that was shown, and the answer then says it with text that is no path of one: the letter stands where the picture was", () => {
+        const p = open({ mine: { ...ALICE, picture: "/avatar/alice", pictureBlock: 7 } });
+        p.dummy.changedElsewhere({ picture: "//host/x", pictureBlock: 8 });
+        expect([p.picture(), p.root.querySelector("#letter")?.textContent]).toEqual([null, "A"]);
+    });
+
     it("the picture of a second open page changes with it", async () => {
         const dummy = makeDummy({ mine: ALICE, pick: async () => PICTURE });
         const first = page(dummy);

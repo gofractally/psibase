@@ -44,6 +44,7 @@ import {
 import { type SignedRow, type SignedStore, browserSigned, memorySigned, merged, packedProof, proofOf, rowOf } from "./signed-rows";
 import { memorySubscribed } from "./subscribed";
 import { packSignedTransaction, packTransaction } from "./transaction";
+import { named } from "../test/named";
 
 type Proves = { name: string; transactionId: string; blockId: string; packed: string; place: number; leaves: number; subjective: string[]; siblings: string; proofHash: string; header: string; headerBlockNum: number; subjectiveHash: string };
 /**
@@ -103,7 +104,7 @@ const TAPOS = { expiration: 1_800_000_000n, flags: 0, refBlockIndex: 7, claimBud
 /** A signed transaction with one action for each sender named: its id, and what is sent. */
 const signedBy = (...senders: string[]) => {
     const tx = packTransaction(
-        senders.map((sender) => ({ sender, service: "tokens", method: "transfer", data: Uint8Array.of(1, 2, 3) })),
+        named(senders.map((sender) => ({ sender, service: "tokens", method: "transfer", data: Uint8Array.of(1, 2, 3) }))),
         TAPOS,
         [],
     );
@@ -449,7 +450,7 @@ describe("a push's reply that writes a hash in upper case (as the node's JSON wr
 
 /** The n-th transaction of `sender`: each has its own id. */
 const nth = (n: number, sender = "alice") => {
-    const tx = packTransaction([{ sender, service: "tokens", method: "transfer", data: Uint8Array.of(n) }], TAPOS, []);
+    const tx = packTransaction(named([{ sender, service: "tokens", method: "transfer", data: Uint8Array.of(n) }]), TAPOS, []);
     return { id: hex(sha256(tx)), bytes: packSignedTransaction(tx, [Uint8Array.of(4, 5, 6)]) };
 };
 /** Its row, named "n<n>" and sent at 1000 + n: a higher n is a newer row. `reply`: the node's answer to the push, given the id. */

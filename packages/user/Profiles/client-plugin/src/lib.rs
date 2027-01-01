@@ -40,7 +40,7 @@ use api::{ApiHandler, Profile, Words};
 use picture::{Change, PictureChange, Reads};
 use psibase::AccountNumber;
 use psibase_client_plugin::{
-    self as pcp, envelope, host, kind, live::Live, table, Batch, Error, Page, Result, Table,
+    self as pcp, envelope, host, kind, live::Live, method, table, Batch, Error, Page, Result, Table,
 };
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use query::{Caller, Decisions};
@@ -233,6 +233,25 @@ async fn put_asked(row: &Asked) -> Result<()> {
     Ok(())
 }
 
+/// EVERY ROW OF ONE OF THE PLUGIN'S TABLES, page after page. Where a page
+/// ends is the host's to say: at the rows asked for, or sooner (a page has
+/// a most of bytes too). So the end of the table is the page's own word
+/// (`has_next_page`) and never how many rows a page has; the next page is
+/// asked from where this one ended.
+async fn every<R: table::Row + Clone>() -> Result<Vec<R>> {
+    let table = Table::<R>::new();
+    let mut rows = Vec::new();
+    let mut page = Page::first(pcp::page::MAX_PAGE);
+    loop {
+        let read = table.range(page).await?;
+        rows.extend(read.nodes().cloned());
+        if !read.page_info.has_next_page {
+            return Ok(rows);
+        }
+        page = Page::after(pcp::page::MAX_PAGE, read.page_info.end_cursor);
+    }
+}
+
 /// The user's decisions: from memory; read from the plugin's rows the first
 /// time, and never again.
 async fn decisions() -> Result<Decisions> {
@@ -241,26 +260,10 @@ async fn decisions() -> Result<Decisions> {
             return Ok(held);
         }
         let at = WRITES.with(Cell::get);
-        let all = Page::first(pcp::page::MAX_PAGE);
         let read = Decisions {
-            granted: Table::<Permission>::new()
-                .range(all.clone())
-                .await?
-                .nodes()
-                .map(granted)
-                .collect(),
-            declined: Table::<Declined>::new()
-                .range(all.clone())
-                .await?
-                .nodes()
-                .map(refused)
-                .collect(),
-            asked: Table::<Asked>::new()
-                .range(all)
-                .await?
-                .nodes()
-                .map(asking)
-                .collect(),
+            granted: every::<Permission>().await?.iter().map(granted).collect(),
+            declined: every::<Declined>().await?.iter().map(refused).collect(),
+            asked: every::<Asked>().await?.iter().map(asking).collect(),
         };
         // (A row written while this was read is in it or not: read again.)
         if WRITES.with(Cell::get) == at {
@@ -402,13 +405,8 @@ async fn request_of(app: &str, origin: &str, account: &str, why: Option<&str>) -
         }
         return Ok(id);
     }
-    let waiting = Table::<Asked>::new()
-        .range(Page::first(pcp::page::MAX_PAGE))
-        .await?;
-    let on_record = waiting
-        .nodes()
-        .find(|row| app_key(&row.app) == key)
-        .cloned();
+    let waiting = every::<Asked>().await?;
+    let on_record = waiting.iter().find(|row| app_key(&row.app) == key).cloned();
     if let (Some(row), Some(why)) = (&on_record, why) {
         if row.why.is_none() {
             put_asked(&Asked {
@@ -530,6 +528,12 @@ async fn allowed(app: &str, origin: &str, account: &str, why: Option<&str>) -> R
     ))
 }
 
+/// A transaction's id as a view shows it: hex, and nothing where the host
+/// states none.
+fn id_text(applied: &host::Applied) -> String {
+    applied.id.map(psio::to_hex_lower).unwrap_or_default()
+}
+
 /// The user's own picture, set: one transaction of the service's
 /// `uploadAvatar`. Its id. What is not one of the four kinds of picture, is
 /// empty or is over the size is refused before anything is sent.
@@ -542,7 +546,10 @@ async fn put_picture(user: &str, image: Vec<u8>, content_type: String) -> Result
     }
     let mut transaction = host::transaction();
     // The service's `uploadAvatar(image, contentType)`.
-    transaction.add("uploadAvatar", psio::to_pssz(&(image.clone(), kind)));
+    transaction.add(
+        method!("uploadAvatar"),
+        psio::to_pssz(&(image.clone(), kind)),
+    );
     let change = picture::begin(Change {
         picture: Some(PictureChange::Set {
             content_type,
@@ -560,7 +567,7 @@ async fn put_picture(user: &str, image: Vec<u8>, content_type: String) -> Result
     // What is held of the user now has a picture, at the one address
     // the service serves it from; the rest is as it was.
     picture::confirm(change, user, applied.block.clone());
-    Ok(applied.id)
+    Ok(id_text(&applied))
 }
 
 impl ApiHandler for Profiles {
@@ -591,11 +598,7 @@ impl ApiHandler for Profiles {
                 None => "You have no display name yet".to_string(),
             },
         );
-        let waiting = Table::<Asked>::new()
-            .range(Page::first(pcp::page::MAX_PAGE))
-            .await?
-            .edges
-            .len();
+        let waiting = every::<Asked>().await?.len();
         if waiting > 0 {
             card.notice = format!("{waiting} asking to read profiles: yours to decide");
         }
@@ -717,13 +720,13 @@ impl ApiHandler for Profiles {
         if let Some(words) = &profile {
             // The service's `setProfile(display_name, bio)`.
             transaction.add(
-                "setProfile",
+                method!("setProfile"),
                 psio::to_pssz(&(words.display_name.clone(), words.bio.clone())),
             );
         }
         if let Some(origin) = &provider {
             // The service's `setProvider(origin)`.
-            transaction.add("setProvider", psio::to_pssz(&(origin.clone(),)));
+            transaction.add(method!("setProvider"), psio::to_pssz(&(origin.clone(),)));
         }
         // It shows at once, as not yet confirmed; then as the chain says.
         let change = picture::begin(Change {
@@ -743,7 +746,7 @@ impl ApiHandler for Profiles {
         // what it said, and nothing is read again to learn of it. (The
         // service's event of it says the same, and changes nothing.)
         picture::confirm(change, &user, applied.block.clone());
-        Ok(applied.id)
+        Ok(id_text(&applied))
     }
 
     async fn set_picture(&self, image: Vec<u8>, content_type: String) -> Result<String> {
@@ -799,7 +802,7 @@ impl ApiHandler for Profiles {
         let user = signed_in()?;
         let mut transaction = host::transaction();
         // The service's `removeAvatar()`.
-        transaction.add("removeAvatar", psio::to_pssz(&()));
+        transaction.add(method!("removeAvatar"), psio::to_pssz(&()));
         let change = picture::begin(Change {
             picture: Some(PictureChange::Removed),
             ..Change::default()
@@ -812,7 +815,7 @@ impl ApiHandler for Profiles {
             }
         };
         picture::confirm(change, &user, applied.block.clone());
-        Ok(applied.id)
+        Ok(id_text(&applied))
     }
 
     async fn provider(&self, account: String) -> Result<String> {
@@ -962,7 +965,7 @@ async fn evaluate(query: &[u8], caller: &Caller, reader: &picture::Reader) -> Re
 }
 
 psibase_client_plugin::export! {
-    contract: 2,
+    contract: 6,
     interfaces: [api::api::Tag],
     tables: [Permission, Asked, Declined, Raised],
     dispatch: |m: psibase_client_plugin::Incoming| async move {

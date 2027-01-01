@@ -24,22 +24,23 @@ import { describe, expect, it } from "vitest";
 import type { HostCall } from "./broker";
 import { type Channel, ClientHost, type HostDeps, type Payload, toHex } from "./host";
 import { memorySubscribed } from "./subscribed";
+import { channelOf } from "../test/named";
 
 const turns = () => new Promise((r) => setTimeout(r, 10));
 
-/** A smallest client plugin (wasm-module.test.ts): memory, alloc, deliver, schema, _initialize. */
+/** A smallest client plugin (wasm-module.test.ts): memory, alloc, deliver, schema, contract (it says 6), _initialize. */
 const smallest = (): Uint8Array => {
     const text = (s: string) => [s.length, ...new TextEncoder().encode(s)];
     const section = (id: number, body: number[]) => [id, body.length, ...body];
     const exported = (name: string, kind: number, index: number) => [...text(name), kind, index];
-    const exports = [exported("memory", 2, 0), exported("alloc", 0, 1), exported("deliver", 0, 2), exported("schema", 0, 3), exported("_initialize", 0, 4)];
+    const exports = [exported("memory", 2, 0), exported("alloc", 0, 1), exported("deliver", 0, 2), exported("schema", 0, 3), exported("contract", 0, 0), exported("_initialize", 0, 4)];
     return Uint8Array.from([
         0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
         ...section(1, [4, 0x60, 0, 1, 0x7f, 0x60, 1, 0x7f, 1, 0x7f, 0x60, 2, 0x7f, 0x7f, 0, 0x60, 0, 0]),
         ...section(3, [5, 0, 1, 2, 1, 3]),
         ...section(5, [1, 0, 1]),
         ...section(7, [exports.length, ...exports.flat()]),
-        ...section(10, [5, ...[4, 0, 0x41, 1, 0x0b], ...[4, 0, 0x41, 0, 0x0b], ...[2, 0, 0x0b], ...[4, 0, 0x41, 0, 0x0b], ...[2, 0, 0x0b]]),
+        ...section(10, [5, ...[4, 0, 0x41, 6, 0x0b], ...[4, 0, 0x41, 0, 0x0b], ...[2, 0, 0x0b], ...[4, 0, 0x41, 0, 0x0b], ...[2, 0, 0x0b]]),
     ]);
 };
 
@@ -93,9 +94,10 @@ const made = () => {
             token = "the wallet's second token";
             host.renewed();
         }, 2);
-    const page = (app: string) => {
+    /** A page of `app`; with `shows`, the channel of a frame that shows one stored action of it, as the dock names it on this host. */
+    const page = (app: string, shows: Partial<Channel> = {}) => {
         const said: Payload[] = [];
-        const channel: Channel = { app, send: (payload) => void said.push(payload) };
+        const channel: Channel = channelOf({ app, ...shows, send: (payload) => void said.push(payload) });
         const states = () => said.flatMap((p) => (p.kind === "state" ? [`${p.state.status}${p.state.reason ? `: ${p.state.reason}` : ""}`] : []));
         return { channel, states };
     };
@@ -107,7 +109,6 @@ const made = () => {
             origin: app,
             root: 7,
             notification: false,
-            confirm: false,
             method: "subscribe",
             json: JSON.stringify({ request: { content_type: "application/graphql", body: toHex(new TextEncoder().encode("{ q }")) } }),
         } as unknown as HostCall);
@@ -157,5 +158,37 @@ describe("a token the node retired while the host held it, found out by a third 
         // What the first serving of the third page would have said is not said later either.
         for (const t of h.timers) t.run();
         expect(other.states().some((s) => /stale|not-signed-in/.test(s))).toBe(false);
+    });
+
+    it("A CHANNEL THAT SHOWS ONE STORED ACTION is told what a page is told: one that was live is `starting` while the socket is made again and `live` after; one whose app's plugin was refused with the retired token is served again with the new one", async () => {
+        const h = made();
+        const SHOWS = { shell: "home", ticket: 7n, session: 1 };
+        // 1. the wallet's page, live, its plugin following its service; and a frame that shows a stored action of the shop, live.
+        const wallet = h.page("tokens");
+        const shop = h.page("echo", SHOWS);
+        h.host.attach(wallet.channel);
+        h.host.attach(shop.channel);
+        await turns();
+        h.subscribe("tokens");
+        h.connections[0].onopen({});
+        h.connections[0].onmessage({ data: new ArrayBuffer(1) });
+        const before = shop.states().length;
+        // 2. the token is retired; 3. a frame that shows a stored action of a third app, whose plugin is asked for with it.
+        h.retire();
+        const other = h.page("echob", { ...SHOWS, ticket: 8n });
+        h.host.attach(other.channel);
+        await turns();
+        h.connections[1].onopen({});
+        h.connections[1].onmessage({ data: new ArrayBuffer(1) });
+        expect([shop.states().slice(0, before), shop.states().slice(before)]).toEqual([
+            ["starting", "live"],
+            ["starting", "live"],
+        ]);
+        // (What the first serving of the third app's frame would have said, were it not served again, is said when its time is up.)
+        for (const t of h.timers) t.run();
+        expect([h.asked.slice(-2), other.states()]).toEqual([
+            ["echob with the wallet's first token", "echob with the wallet's second token"],
+            ["starting", "starting", "starting", "live"],
+        ]);
     });
 });

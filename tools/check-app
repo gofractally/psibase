@@ -7,8 +7,8 @@
 #   builds    <path>/build.sh makes <name>.app/, the folder to deploy
 #   tests     <path>/build.sh test
 #   deploys   a FRESH chain is booted (tools/apps-demo/demo-chain.sh), the
-#             app's account is made and given fuel, the folder is uploaded
-#             and deployed in one transaction, and the app's host answers
+#             app's account is made, the folder is uploaded and deployed
+#             in one transaction, and the app's host answers
 #             (200, or 401 where the node asks who is asking)
 #   walk      <path>/tests/walk.sh: one walk as a first-time user, on the
 #             app's own host: in a browser for an app with a page, from
@@ -153,7 +153,6 @@ deploy() {
 }
 deploy_folder() { # <account> <folder>
     P create -i "$1" || return 1
-    bash "$REPO/tools/apps-demo/fuel.sh" "$BUILD" "$CHAIN" "$1" || return 1
     P files upload "$2" -S "$1" || return 1
     P files deploy "$2" -S "$1" || return 1
 }

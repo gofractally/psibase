@@ -2,7 +2,7 @@
 //! and JSON on the status endpoint) and the state dump.
 //!
 //! The dump is the file format of `psinode-difftest`'s `state-dump` tool
-//! (which the C++ `psitest` runs over a C++ node's directory): the snapshot
+//! (which the C++ `psitestc` runs over a C++ node's directory): the snapshot
 //! file header, then every row as `db u32, key size u32, key, value size
 //! u32, value`, little-endian, the databases in the order given. Two dumps
 //! of the same databases at the same block are equal byte for byte exactly
@@ -197,7 +197,7 @@ impl Status {
         };
         format!(
             concat!(
-                "{{\"implementation\":\"psinode-rs\",",
+                "{{\"implementation\":\"psinoder\",",
                 "\"head\":{{\"blockNum\":{},\"id\":\"{}\"}},",
                 "\"irreversible\":{{\"blockNum\":{},\"id\":\"{}\"}},",
                 "\"term\":{},\"termAhead\":{},\"blockStartFailure\":{},\"blockNotExecuted\":{},\"algorithm\":{},\"producers\":{},",
@@ -333,7 +333,8 @@ pub fn dump_state(
                 log_rows.1 += u64::from(parts[..2].iter().any(|p| p.0 == psibase::PART_DEFLATE));
                 log_rows.2 += kv.value.len() as u64;
                 rows_hash =
-                    psibase::sha256(&[&rows_hash[..], &psibase::sha256(&kv.value)[..]].concat());
+                    psibase::sha256(&[&rows_hash[..], &psibase::sha256(&kv.value)[..]].concat())
+                        .into();
                 log_rows.3 += block.len() as u64;
                 block
             } else {

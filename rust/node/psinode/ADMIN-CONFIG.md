@@ -1,7 +1,7 @@
 # Configuration changes, restart and shutdown through x-admin
 
 What the admin pages (`packages/local/XAdmin`, gofractally/psibase#2395) ask
-of a node, how the C++ `psinode` answers, and what `psinode-rs` does
+of a node, how the C++ `psinodec` answers, and what `psinoder` does
 (`src/admin_config.rs`; gofractally/psibase#2389, gap 2). Where the two
 differ on purpose it says **Rust:**.
 
@@ -56,7 +56,7 @@ both and then fails (plan table: "`http_timeout: -1` and a huge
 
 **Rust: what a document may not set.** A `pipe` logger runs its command
 with `/bin/sh -c` as the node's user, and a `file` logger writes where it
-is told. In `psinode-rs` both are the operator's, set in the config file
+is told. In `psinoder` both are the operator's, set in the config file
 or on the command line. A document written by a service is refused
 (`admin_config::refuse_over_http`) if it has a pipe logger the node does
 not run under that name or with another command, or a file logger the
@@ -94,7 +94,7 @@ answers 302). The live phase asserts all of this.
 **Where it runs (Rust).** The check runs on the thread that executes
 x-admin's write (it reads the document, touches no file). The apply (the
 file with its flushes, the loggers) runs on a thread of its own,
-`psinode-rs-config`, not on the node thread that applies blocks; a restart
+`psinoder-config`, not on the node thread that applies blocks; a restart
 waits for it. The producer name is taken by the node thread from a flag.
 One thing is still paid by whoever logs: `logging::configure` drops the
 replaced loggers while it holds the log's lock, and stopping a replaced
@@ -139,7 +139,7 @@ editor in both nodes: `libraries/psibase/native/src/ConfigFile.cpp`,
   node starts (`key`, `mount`, `database-*`, `usage-*`, `ui-events`,
   `transaction-traces`, `proof-timeout-ms`, `max-websockets`,
   `socket-lag-budget`, `consensus-record-wait-*`, `health-*`, the thread
-  options of psinode-rs, ...), and **keys nobody knows**. The order of the
+  options of psinoder, ...), and **keys nobody knows**. The order of the
   file does not change.
 
   This is the fix of the first rewrite fault, in both nodes
@@ -208,7 +208,7 @@ with rather than with a file that does not have the change.
 
 Not reloaded live, in either node. `listen` is written to the config file
 and the listeners are opened from it at the next start; the admin page
-says "Changing ports requires a restart". In `psinode-rs` the place for a
+says "Changing ports requires a restart". In `psinoder` the place for a
 live reload is one function, `admin_config::reload_listeners`, which today
 logs what a restart will do. It is left there because the HTTP server's
 sockets, sessions and timers are being moved off the block thread
@@ -238,7 +238,7 @@ handle_request.rs` (`handle_native_request`); test
 `native_endpoints_need_x_admin_to_say_so` in
 `psinode-http/tests/robustness.rs`.
 
-## Where it is in psinode-rs
+## Where it is in psinoder
 
 | | |
 |---|---|
@@ -260,7 +260,7 @@ handle_request.rs` (`handle_native_request`); test
   the two faults and a restart against a running node. It takes
   `--psinode`, so the same file runs against either node.
 * `live/admin_config_live.py` (ctest `rust-node-live-admin-config`): a
-  running `psinode-rs`, a logger and a setting changed, a refused
+  running `psinoder`, a logger and a setting changed, a refused
   document, a restart, a shutdown.
 
 ## The node-local packages follow the build

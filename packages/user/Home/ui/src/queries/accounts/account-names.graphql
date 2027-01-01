@@ -1,0 +1,1 @@
+query($accounts: [AccountNumber!]!) { accountNames(accounts: $accounts) }

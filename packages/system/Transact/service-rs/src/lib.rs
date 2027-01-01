@@ -1,7 +1,7 @@
 //! The `transact` service: every transaction of the chain passes through
 //! it. The Rust form of `../../src/Transact.cpp` (the query service,
 //! RTransact.cpp, is not here): the same tables, rows, order of checks and
-//! of calls, and texts.
+//! of calls, and texts, except what that file marks `TODO(cpp-catch-up)`.
 //!
 //! RELIED ON, as the C++ does: one instance of this service for a whole
 //! transaction and a new one for the next. The statics below (the status
@@ -11,6 +11,8 @@
 #![allow(non_snake_case, static_mut_refs)]
 
 mod auth;
+#[cfg(target_family = "wasm")]
+mod heap;
 mod state;
 
 #[psibase::service_tables]
@@ -265,7 +267,7 @@ pub mod service {
     use crate::tables::*;
     use crate::AuthTarget;
     use psibase::services::events;
-    use psibase::services::transact::Gateway;
+    use psibase::services::transact::{CallFrame, Gateway};
     use psibase::*;
 
     const WRONG_SENDER: &str = "Wrong sender";
@@ -675,10 +677,10 @@ pub mod service {
 
         // (No status row: no check of authority.)
         if transact_status.is_some_and(|status| status.enforceAuth) {
-            let auth_service = accounts().getAuthOf(action.sender);
-            if requester != auth_service
+            let decider = accounts().decider(action.sender);
+            if requester != decider
                 && requester != action.sender
-                && requester != action.sender.base()
+                && (requester != action.sender.base() || decider == services::accounts::SERVICE)
             {
                 let matched =
                     run_as_matches(action.sender, requester, action.service, action.method);
@@ -698,11 +700,44 @@ pub mod service {
         for allowed in &allowedActions {
             run_as_count(action.sender, action.service, allowed, 1);
         }
+        let outer = set_frame(None);
         let result = call_action(&action);
+        set_frame(outer);
         for allowed in &allowedActions {
             run_as_count(action.sender, action.service, allowed, -1);
         }
         result
+    }
+
+    #[action]
+    fn asOwner(action: Action) -> Vec<u8> {
+        let _entered = enter();
+        check(
+            take_owner_entry(),
+            "asOwner is an action of a transaction itself: no service calls it",
+        );
+        crate::state::recurse();
+        check(
+            action.sender == get_sender(),
+            "asOwner: the action is sent as the account that sends asOwner",
+        );
+        set_frame(Some(Frame {
+            service: action.service,
+            owner: Some(action.sender),
+        }));
+        call_action(&action)
+    }
+
+    #[action]
+    fn callFrame() -> CallFrame {
+        let _entered = enter();
+        match frame() {
+            Some(frame) if frame.service == get_sender() => CallFrame {
+                top: frame.owner.is_none(),
+                owner: frame.owner,
+            },
+            _ => CallFrame::default(),
+        }
     }
 
     #[action]
@@ -751,7 +786,7 @@ pub mod service {
         check(!in_transaction(), "Cannot reenter execTrx");
         let sender = get_sender();
         check(
-            sender.value == 0 || sender == account!("r-transact"),
+            sender.value == 0 || sender == account!("transact+1"),
             WRONG_SENDER,
         );
         crate::state::recurse();
@@ -953,14 +988,15 @@ pub mod service {
 #[cfg(target_family = "wasm")]
 #[no_mangle]
 pub unsafe extern "C" fn processTransaction(args: *mut u8, args_len: u32) {
+    use psibase::ProcessTransactionArgsPsszAccessors as _;
     let packed = Vec::from_raw_parts(args, args_len as usize, args_len as usize);
-    let Ok(args) = psio::from_pssz::<psibase::ProcessTransactionArgs>(&packed) else {
+    let Ok(args) = psio::PsszView::<psibase::ProcessTransactionArgs>::new(&packed) else {
         psibase::abort_message("invalid arguments of processTransaction")
     };
     // The result of this call is the result of the transaction.
     // NO GATEWAY: a block's transaction is asked about as it always was,
     // on every node the same.
-    let results = state::process_transaction(args.transaction.bytes(), false, None);
+    let results = state::process_transaction(args.transaction().bytes(), false, None);
     // Only here, where a block's transactions are applied: execTrx is a
     // trial run, which is in no block and may not emit.
     service::announce_applied();

@@ -53,9 +53,10 @@ what modules log. A key is P-256 (a PEM file) or secp256k1 (a PEM file, or a
 file holding WIF): the two curves the chain's signature service accepts.
 `$PSICL_MODULE_CHECK_MS` is how often a running module is compared with what
 its app has now (a minute; a changed one is started again).
-`$PSICL_FUEL_APP` names the app whose client plugin is asked, before a
-transaction is signed, to keep the payer's fuel up (default `vserver`, the
-network's resource service; empty: nobody is asked). For tests,
+Which app's client plugin is asked, before a transaction is signed, to keep
+the payer's fuel up is the chain's answer and no variable's: psicl asks
+`transact` which account bills (`billingService`) when a session's first
+transaction needs it (names none: nobody is asked). For tests,
 `$PSICL_BREAK_QUERY=<service>:<n>` sends that service's next `n`
 subscriptions with a query it does not answer.
 psicl does not start while a variable that begins `CLPSI_` is set: it says of
@@ -148,6 +149,8 @@ another network; psicl itself calls, there, only that network's own
 | `events.rs` | the one event socket (`x-events`): queries answered at a block and followed by events; reset, gap, 1013, 1008, 1012 and reconnecting; the node's close for the rule between two apps' hosts, after which the socket rests; the chain's head for tapos |
 | `node.rs` | HTTP (sign-in, queries, push, an app's files) and the WebSocket, over TLS or a unix socket |
 | `vaultd.rs` | the vault as its own security domain: `psicl vault serve`, a process that runs `vault.wasm` (`../psibase_vault`: no imports at all) and keeps the key files; and psicl's side of the unix socket to it |
+| `sealed_modules.rs` | a plugin's `sealed_run` and `sealed_run_shared`: the module's file from its app's site, or from another package's by the hash of its bytes; the vault process asked; and the browser host's words for what it said |
+| `sealed_run.rs` | in the vault process: a sealed module run under wasmtime on the records `vault.wasm` opened, and what it answers sealed |
 | `screen.rs` | what is on the terminal: psicl's frame around the view's region, questions, the reserved colour |
 | `tui.rs` | the terminal itself (crossterm), and the headless mode |
 | `reflect.rs` | `call`, `describe` (`--typescript`: the types a web view is checked with), `session`: a plugin with no view, by its schema |
@@ -158,24 +161,27 @@ another network; psicl itself calls, there, only that network's own
 ## Build
 
 ```sh
-rust/psicl/dev-build.sh            # psicl + the tokens modules + the echo test plugin -> /tmp/psicl-dev
+rust/psicl/dev-build.sh            # psicl and vault.wasm beside it, in cargo's target; the modules it is tried with -> $TMPDIR/psicl-dev (/tmp/psicl-dev where TMPDIR is not set)
 ```
 
-(`TARGET` chooses where cargo builds; the tree needs `external/psio`.)
+(`TARGET` chooses where cargo builds, by default `build/psicl-dev-target` in
+the tree; the tree needs `external/psio`.)
 
-On this line (the base) `dev-build.sh` cannot run as it is: it builds the
-modules of `www` and `contacts`, and this tree has no such crates. Its head
-says so, and when it is turned.
+`dev-build.sh` builds only crates this tree has, and this tree has no crates
+of `www` or `contacts`: no module of either is in what it lays out. Its head
+lists what it lays out, and names the scripts under `tests/` that this does
+not serve.
 
 ## Test
 
 ```sh
 # Every native test of the client side, in two workspaces:
 cd rust && cargo test -p psicl -p psibase_client_plugin -p psibase_broker -p psibase_vault    # the screen, the vault's process, the runtime, the broker, the vault
+# Three of psicl's tests load the vault's module as the build makes it (one of them over the vault process's socket), and say "NOT RUN" without it:
+#   PSICL_VAULT_WASM=<target>/wasm32-unknown-unknown/<profile>/psibase_vault.wasm   (cargo build -p psibase_vault --target wasm32-unknown-unknown)
 # Under packages/ a native test NEEDS the host as its target: packages/.cargo/config.toml
 # builds for wasm by default, and without --target the tests are built as wasm and do not run.
 cd packages/user && cargo test -p tokens-client-plugin -p tokens-cli-view --target "$(rustc -vV | sed -n 's/host: //p')"   # the plugin and the view against a scripted host
-cd packages/system/VirtualServer/client-plugin && cargo test --target "$(rustc -vV | sed -n 's/host: //p')"   # the fuel plugin's rule (a workspace of its own)
 rust/psicl/tests/wallet_test.py [--tcp]                    # against a real node; see its header
 rust/psicl/tests/pty_test.py                               # the interactive terminal in a real pseudo-terminal, against a real node; see its header
 ```
@@ -187,6 +193,11 @@ modules of `www` (the home screen they wait for is its view), an account
 `genesis` that funds the accounts they make, and, for the count of
 `landing_many_apps.py`, the view of `contacts`. The head of each says which;
 none was turned by reading. What follows describes them as they are on head.
+
+A terminal's vault and a browser's on each other's sealed records
+(`sealed_run`): `packages/user/Vault/e2e/sealed-run.mjs` with
+`SEALED_RUN_TERMINAL`, run by hand. `packages/user/Vault/README.md`, "What
+is tested", says what it runs and what it leaves out.
 
 `wallet_test.py` boots a chain from `$PSICL_NODE` (psinode, the `psibase`
 tool, the packages), makes and funds two accounts, and checks the runtime
@@ -305,7 +316,52 @@ runs it in a separate process (`psicl vault serve`, started when a key is
 first needed, found beside the binary or by `$PSICL_VAULT_WASM`) that owns
 the key files and listens on `~/.psicl/vault.sock` (0600; the peer's user
 is checked, and that its program is this psicl, which stops only a casual
-script). The process stays, like an agent, until `psicl vault stop`.
+script). The process stays, like an agent, until `psicl vault stop`,
+which waits for the process's answer as long as every request does
+(30 s): where none has come by then it ends with status 1 and says that
+whether the process ended is not known. A home has one: the process
+holds a lock on `~/.psicl/vault.process.lock` (0600) from its start as
+long as it serves, and one that is started while something else holds
+the lock says so in one line and ends. What holds it may be a vault
+process of the home that runs, is starting or is ending, or a psicl
+looking at the lock at that moment: a vault process that is started
+while a psicl looks at the lock ends too, and the command that needed
+it is run again. The line itself says to run the command again and,
+if it ends the same way, that `psicl vault status` says what answers
+at the home's socket. Where nothing answers at the socket and the lock
+is held, `psicl vault stop`, `vault lock` and `vault status` say so:
+what may hold the lock (a vault process that is starting or ending,
+one that runs without its socket, another program), that no new vault
+process of this psicl can serve the home while it is held, to do it
+again in a moment, and where it says the same, to end the process
+that holds the file. `stop` and `lock` end with status 1 there, and
+`lock` does not say that the vault is locked; `status` prints the line
+and ends with status 0; `reset` stops first, so it fails the same way
+and drops nothing. `vault stop` says that the process ended once that
+process has let the lock go; after the stop of a vault process of an
+older psicl, a command that follows can say once that the lock is
+held. Where nothing answers and the lock could not be looked at (its
+file cannot be opened, for another reason than that there is none, or
+the lock is refused for another reason than that it is held), the four
+say that in one sentence, with the failure in the system's words, and
+that whether a vault process holds a key open is not known: `stop`,
+`lock` and `reset` end with status 1 and `status` prints it; nothing is
+said to be locked and nothing is dropped. With the lock free, or no
+lock's file, `stop` and `status` say that no vault process runs, `lock`
+that the vault is locked, and `reset` drops the vault's password; a
+vault process that holds no lock (one of a psicl made before there was
+a lock, or one whose start was given none) and whose socket's file is
+gone is not seen by them.
+
+The process runs the module only if it is this psicl's. The module answers
+which vault it is (its export `form`: `psibase_vault::FORM`, written in that
+crate and nowhere else), psicl is built with the same constant, and it is
+the number the process gives for itself in every answer. A module that
+answers another number, or has no `form`, is refused as it is loaded, before
+the socket is bound: the words name both numbers (or "none") and say to
+build the module from the sources psicl is built from, or to name the right
+file in `$PSICL_VAULT_WASM`. A psicl that started the process says the same
+words.
 
 **The vault is locked** (`src/lock.rs`; `packages/user/KeyRoots/APP-KEYS-DESIGN.md`,
 section 3A). The process starts LOCKED and locks again when nothing was
@@ -337,6 +393,22 @@ module asked (no argument names an app); psicl asks its vault process; and
 what goes back is a box's secret, a signature, a public key, or the sealed
 or opened bytes. psicl's own shell (Settings) is the terminal's dock: it
 may have data sealed as `home`, and as no other app.
+
+**Sealed runs** (`src/sealed_modules.rs`, `src/sealed_run.rs`;
+`packages/user/Vault/README.md`, "Sealed runs"). A plugin's `sealed_run`
+names a wasm module of its own app's site, and `sealed_run_shared` one of
+another package's by the SHA-256 of its bytes. psicl fetches the file, names
+the app (the broker's stamp) and the hash of the bytes it fetched to the
+vault process, and sends the bytes when the vault process asks. The vault
+process holds the bytes to the hash, has `vault.wasm` open the records under
+the key of that account, that app and that hash, runs the module on them
+under wasmtime, and has `vault.wasm` seal what the module answers. The
+plugin gets sealed records and the module's result, never the key or the
+opened bytes. The key is made of the account's vault secret, so it needs a
+sign-in through the browser, and a record is the browser's byte for byte:
+what either vault sealed the other opens. A locked vault runs nothing. A
+run takes at most 10 seconds, and the vault process answers nothing else
+meanwhile.
 
 While it is unlocked a key is unlocked once and signs for every psicl of
 the user after that. A key's passphrase is typed into psicl's own question
@@ -501,8 +573,9 @@ request waits in the other app.
 
 `psicl` with no app opens its home screen: the apps that have a terminal
 view (asked of each candidate's site: those named with `--dev`, and
-tokens, ipfs, vserver, accounts, auth-sig; the chain keeps no list of such
-apps yet), and the accounts whose keys the vault holds. Any other app is
+tokens, ipfs, accounts, auth-sig; the chain keeps no list of such apps
+yet, and no name is fixed here for the account that bills), and the
+accounts whose keys the vault holds. Any other app is
 opened by naming it (`psicl <app>`), or listed where it is named with
 `--dev`: that is the road meanwhile. A row reads the name a person knows
 the app by, where the one list of names has one
@@ -553,11 +626,97 @@ same call is asked when a terminal is there). A subscription's end has one too:
 asked again (30 to 60 s, spread) is psicl's, for every plugin; a plugin
 subscribes again at once and is answered when the node can be asked.
 
+## How a command's run ends
+
+A command (`psicl call`, `psicl <app> <command>`) that waits for its
+plugin while a subscription of its own is on hold, with nothing on its way
+that could bring the answer, ends at once in a failure of the kind
+`not-live` (`not-live: updates of <app> are on hold …`).
+
+The run's exit status says what is known of the transactions that were
+sent while the command ran:
+
+- `0`: the command was answered.
+- `1`: the command failed; no transaction sent while it ran is known to
+  be applied, and none has an outcome that is not known.
+- `3`: the command failed, and a transaction sent while it ran (by the
+  command, or by a plugin of its own accord) was applied. Its block is
+  said (`psicl: applied in block N`; of one a plugin sent of its own
+  accord the line names the app) and written down for the next command,
+  as after a success.
+- `4`: the command failed, and the outcome of a transaction sent while it
+  ran is not known; none is known to be applied. Look before sending it
+  again.
+
+Where one was applied and the outcome of another is not known the status
+is `3` and both are said. A transaction that another view's request sent
+never counts. Whatever the failure was (the end at the hold, the plugin's
+own failure, the request's time), the status is by this rule. `2` is no
+command's: a line psicl does not take as its own, or a sign-in that no
+browser reached in time.
+
+What a run says of an applied transaction is a line of the error stream
+that begins `psicl: applied in block N`. A command says it whether it was
+answered or failed, in three forms:
+
+- `psicl: applied in block N`, the bare line: a transaction of the
+  command's own was applied, and N is the block it is in.
+- `psicl: applied in block N: of the 3 transactions this command sent, 1
+  was applied (the newest in this block)`: the same line where the command
+  sent several. After the colon it counts them; N is the block of the
+  newest that was applied.
+- `psicl: applied in block N: a transaction <app> sent of its own accord
+  while this command ran`: a line more, one for each app whose plugin
+  sent one of its own accord. Where several of that app's were applied it
+  reads `…: the newest of 2 applied transactions <app> sent of its own
+  accord while this command ran`. It is not the command's line, and it is
+  said also where no transaction of the command's own was applied.
+
+The command's own line comes before any app's. Whoever reads the block
+of the command's own transaction takes the line that is bare or goes on
+with `: of the`, and the number before any colon.
+
+In `psicl session` the `error` line of a `call` says the same of the
+transactions sent while that call ran, beside `error`:
+`"transaction":"applied","block":N` where one was applied, and
+`"transaction":"unknown-outcome"` where none is known to be applied and
+the outcome of one is not known. An `ok` line says neither.
+
+`psicl send` ends by this rule too, by the transactions that were sent
+while it ran on the network it leaves from. A send that fails ends `1`,
+`3` or `4` and its run says the same lines. That is so whether it fails
+in words of its own or after "Sent …", where the transfer was not
+delivered on the other network although an account is signed in there,
+or its number could not be read, or nobody is signed in there and no
+link could be made for it: that one ends `3`, since the send was
+applied. Where the delivery's call was refused on the other network, the
+send's line says "It was not received on …" only where no transaction
+that was sent there while it ran is known to be applied and none has an
+outcome that is not known (where that call ended at the hold: "No answer
+came on …, so it waits there."). Where one was applied there, or the
+outcome of one is not known, the line says that it is not known whether
+the transfer was received there. Each of these ends `3`. Where a call
+the delivery makes before that one ended at the hold, the line says that
+no answer came ("No answer came on this network, so it waits on …." of
+the network the send leaves from; "No answer came on …, so it waits
+there." of the other) and none of the hold's words: `--details` shows
+them. A refusal of the send itself is said after "Nothing was sent: "
+only where the status is `1`, and in its own words alone otherwise. Where
+that refusal is the end at the hold and the status is `3` or `4`, the
+hold's words are not said (`--details` shows them): the send says "No
+answer came on this network, so the send was not finished from here.",
+and its run says an unknown outcome as after any other failure. A
+send that comes to its end (it arrived; or nobody is signed in on the
+other network, psicl said so before it asked, and the link is printed)
+ends `0` and says none of those lines, and no send writes a block down
+for the next command.
+
 ## JSON (`call`, `session`, `describe --typescript`)
 
 psio's interoperable form: bytes are one string of hex digits, a 64-bit
-integer is a string of digits (a number is accepted where it fits), an
-absent optional is `null`. A file goes in as hex (an icon: at most 32 KiB,
+integer is a number while it fits 2^53 - 1 and a string of its digits
+beyond (either is read, a number only while it fits), an absent optional
+is `null`. A file goes in as hex (an icon: at most 32 KiB,
 the method's own limit); in the terminal view the user names a path and
 psicl reads it.
 
@@ -651,42 +810,62 @@ the request the opener was serving.
 - **`host.ask` still carries two decisions about an app's data**: tokens'
   `request_permission` and `balances_of_user`. They are to become the same
   redirect to the wallet's own view that profiles uses.
-- **Fuel is refilled only where `vserver` has a client plugin.** Before a
-  transaction is signed the broker asks the fuel app's plugin (see `Fuel`
-  in the design page). The `VirtualServer` package serves that plugin
-  (`/client/client-plugin.wasm`, and the terminal view `/cli/cli.wasm`)
-  from `vserver`'s site; `--dev vserver=<dir>` names a directory in its
-  place. Where the site's answer is about the file and gives no module
-  (404, or any status but 401, 403 and 5xx; a file that is no module),
-  psicl logs once that fuel is not kept up and asks nobody again in that
-  run. Where the fetch got no answer about the file (the sign-in not
-  taken, 401 or 403, 5xx, the node not reached) psicl logs that once and
-  asks again at each transaction. What the plugins add leads the
-  transaction; where it holds an account-control service's action, none
-  of it does and the log names the service. A chain of the `Minimal` set
-  installs no `VirtualServer` and bills nothing. Where a network bills
-  and fuel is not kept up, an account that only ever uses psicl runs dry
-  in the end (its transactions then fail with the kind `out-of-fuel`).
+- **Fuel is refilled only where the account that bills has a client
+  plugin.** Before a transaction is signed the broker asks the fuel app's
+  plugin (see `Fuel` in the design page). WHICH APP THAT IS, IS THE
+  CHAIN'S ANSWER: psicl names none, and asks `transact`'s query service
+  (`billingService`) when a transaction first needs it. The answer is
+  kept for the life of the process that runs the broker (a terminal's
+  own, or the user's broker process): while it lives, a change of the
+  chain's answer is not read. Where the chain names nobody, nobody is
+  asked and nothing is said. WHERE THE READ FAILS (the node refuses, or
+  does not answer within the 8 s the broker waits; the answer has errors,
+  lacks the field, or holds no account's name) A PERSON SEES NOTHING: no
+  line on the screen and none on the terminal. The transaction goes on
+  with nobody asked for fuel, and the next transaction asks the chain
+  again. The one line is the broker's, once a process, in the file
+  `$PSICL_LOG` names (nowhere where that is not set): "fuel is not kept
+  up while the host cannot say who bills: it is asked again at each
+  transaction". The plugin is fetched from the site of the account the
+  chain names (`/client/client-plugin.wasm`); `--dev <account>=<dir>`
+  names a directory in its place. Where the site's answer is about the
+  file and gives no module (404, or any status but 401, 403 and 5xx; a
+  file that is no module), psicl logs once that fuel is not kept up and
+  asks nobody again in that run. Where the fetch got no answer about the
+  file (the sign-in not taken, 401 or 403, 5xx, the node not reached)
+  psicl logs that once and asks again at each transaction. What the
+  plugins add leads the transaction; where it holds an account-control
+  service's action, none of it does and the log names the service.
+  Where a network bills and fuel is not kept up, an account that only
+  ever uses psicl runs dry in the end (its transactions then fail with
+  the kind `out-of-fuel`).
 - **No hash to ask the node for**: a module is fetched each start; `cache/`
   only keeps what ran.
 - Sign-in is by a key in the vault; the hand-off from a browser is not built.
 
 ## Where this has been run
 
-**The terminal client has so far been run on macOS only** (arm64). Nothing in it is
-written for macOS alone: the peer's uid is asked through tokio's `UnixStream::peer_cred`
-(`SO_PEERCRED` on Linux, `getpeereid` on macOS: `tokio/src/net/unix/ucred.rs`), the
-file modes and `symlink_metadata` are std's, `getuid` / `setsid` / `dup2` are POSIX, and
-`pty_test.py` waits for a process with a pidfd where there is no kqueue. But none of it
-has been built or run on Linux yet, and psicl is not in the CMake build. (Remove this
-paragraph when a Linux run is in.) On an x86 Linux server, from the repository's root,
+**The terminal client's live drivers (`wallet_test.py`, `pty_test.py`,
+`landing_many_apps.py`) have so far been run on macOS only** (arm64). What is written for
+macOS alone has its other beside it: who a peer's program is (`vaultd.rs`: `LOCAL_PEERPID`
+there, `SO_PEERCRED` and `/proc/<pid>/exe` on Linux), where a key's passphrase is kept
+(`keep.rs`: the Keychain there, a file elsewhere) and what opens a browser (`signin.rs`:
+`open` there, `xdg-open` elsewhere). Of the rest: the peer's uid is asked through tokio's
+`UnixStream::peer_cred` (`SO_PEERCRED` on Linux, `getpeereid` on macOS:
+`tokio/src/net/unix/ucred.rs`), the file modes and `symlink_metadata` are std's, `getuid` /
+`setsid` / `dup2` are POSIX, and `pty_test.py` waits for a process with a pidfd where
+there is no kqueue. psicl is in the CMake build: the `rust` step of the top CMakeLists.txt
+builds it with `psibase` (one cargo command) and puts `vault.wasm` beside them, and ctest's
+`rs-test-terminal` runs its tests with those of the crates the keys and names come from.
+That unit entry runs in the Linux build; the live drivers have not run there. (Remove this
+paragraph when they have.) On an x86 Linux server, from the repository's root,
 with `external/psio` present (the CMake configure fetches it) and the rust targets
 `wasm32-unknown-unknown` and `wasm32-wasip1` installed:
 
 ```
 cargo build --release --manifest-path rust/Cargo.toml -p psicl          # no features
 cargo test  --release --manifest-path rust/Cargo.toml -p psicl -p psibase_client_plugin -p psibase_broker -p psibase_vault
-TARGET=$PWD/build-psicl rust/psicl/dev-build.sh /tmp/psicl-dev          # psicl, vault.wasm beside it, and the modules the tests load
+TARGET=$PWD/build-psicl rust/psicl/dev-build.sh /tmp/psicl-dev          # psicl, vault.wasm beside it, and the modules it lays out (none of `www`)
 # Against a node. $NODE holds ./psinode, ./rust/release/psibase and ./share/psibase/packages
 # (a build directory of this repository has them); --tcp needs PSIBASE_CA, the directory of
 # the certificate authority tools/page-load/boot-chain.sh is given. No display is needed: the pty
@@ -701,8 +880,8 @@ PSICL_PORT=8777 PSICL_CHAIN=/tmp/psicl-test-chain PSICL_PRIVATE=1 python3 rust/p
 (`pty_test.py` uses `ps -o tty=`, `ps -o stat=` and `pgrep -P`, which procps has; Python 3.9
 or later for `os.pidfd_open`.)
 
-(On this line, the base, `dev-build.sh` and the two scripts of that block cannot run: see
-"Test".)
+(On this line, the base, the two scripts of that block cannot run: see "Test". Both refuse
+to start without the two modules of `www`, and `dev-build.sh` makes none here.)
 
 ## The broker process (stage 1 of "the terminal's host is a process of its own")
 

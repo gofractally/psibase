@@ -248,9 +248,10 @@ pub struct PushReply {
     #[serde(default)]
     pub error: Option<String>,
     /// A failed trial: the refusal, the same object a push answered with
-    /// status 500 has as its body (refusal.rs). Absent otherwise.
+    /// status 500 has as its body, as it came: read by the library's one
+    /// reader (`psibase::refusal::Refusal::of_value`). Absent otherwise.
     #[serde(default)]
-    pub refusal: Option<crate::refusal::Answer>,
+    pub refusal: Option<serde_json::Value>,
 }
 
 impl PushReply {
@@ -349,7 +350,7 @@ mod tests {
             panic!("the vector has two claims")
         };
         let claims = transaction_claims(
-            Some(handed(&key.verifier, &key.rawData)),
+            Some(handed(&key.verifier[..], &key.rawData)),
             &[],
             &[(evidence.clone(), vec![1, 2, 3])],
         )
@@ -374,6 +375,40 @@ mod tests {
             )),
             [8, 33].map(|length| Err(packed_claim::not_a_hash(length)))
         );
+    }
+
+    /// THE FAULT: a failed trial's `refusal` read by a reader of this
+    /// plugin's own, or not kept: who refused, which action and the bytes
+    /// would be lost, or read otherwise than a status 500's body is.
+    #[test]
+    fn a_failed_trials_refusal_goes_to_the_librarys_reader_as_it_came() {
+        use psibase::refusal::Refusal;
+        let id = "ab".repeat(32);
+        let object = format!(
+            r#"{{"cause":"service","error":{{"trxId":"{id}","actionIndex":1,"service":"tokens","method":"transfer","bytes":"696e73756666696369656e742062616c616e6365"}},"text":"insufficient balance"}}"#
+        );
+        let reply: PushReply = serde_json::from_str(&format!(
+            r#"{{"level":"none","outcome":"trial_failed","id":"{id}","error":"insufficient balance","refusal":{object}}}"#
+        ))
+        .unwrap();
+        let read = Refusal::of_value(reply.refusal.unwrap()).unwrap();
+        assert_eq!(read, Refusal::read(&object).unwrap());
+        assert_eq!(
+            (
+                read.action_index,
+                read.service.as_deref(),
+                read.text.as_str()
+            ),
+            (Some(1), Some("tokens"), "insufficient balance")
+        );
+        // The trial passed: the member is absent, or null.
+        for rest in ["", r#","refusal":null"#] {
+            let reply: PushReply = serde_json::from_str(&format!(
+                r#"{{"level":"block","outcome":"ok","id":"{id}"{rest}}}"#
+            ))
+            .unwrap();
+            assert!(reply.refusal.is_none());
+        }
     }
 
     /// THE FAULT: a claim's checker written to the log as an account's name

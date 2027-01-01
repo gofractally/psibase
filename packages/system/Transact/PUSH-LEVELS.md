@@ -139,9 +139,10 @@ The definition is `doc/consensus/host-api.md`, section 16: the members,
 the type (one for JSON and for the packed reply; it is stated there and
 not here), and what each member holds. This section says where the object
 appears on this wire and gives the answers. It is written by RTransact in
-ONE place (`makePushRefusal`) and read by one reader in each client
-(common-lib `refusal.ts`, the `transact` plugin's `refusal.rs`,
-psicl's `refusal.rs`), so that changing it is cheap.
+ONE place (`makePushRefusal`) and read by one reader in each language
+(common-lib `refusal.ts` for the browser's hosts and pages; the library's
+`psibase::refusal` for every client in Rust: psicl and the `transact`
+plugin), so that changing it is cheap.
 
 ```
 { "cause": "service" | "node",

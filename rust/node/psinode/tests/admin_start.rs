@@ -1,4 +1,4 @@
-//! The binary `psinode-rs` under x-admin's start rules
+//! The binary `psinoder` under x-admin's start rules
 //! (gofractally/psibase#2395). The rules are the service's, not the node's:
 //! a node starts only with an admin passkey or with a one-time password to
 //! enrol one in `PSIBASE_ADMIN_ENROLL_PASSWORD`, on a UNIX socket as on a
@@ -45,7 +45,7 @@ fn install() -> Option<(tempfile::TempDir, PathBuf)> {
         return None;
     };
     let dir = tempfile::Builder::new()
-        .prefix("psinode-rs-adm")
+        .prefix("psinoder-adm")
         .tempdir_in("/tmp")
         .unwrap();
     let prefix = dir.path().join("prefix");
@@ -53,8 +53,8 @@ fn install() -> Option<(tempfile::TempDir, PathBuf)> {
     std::fs::create_dir_all(prefix.join("share/psibase")).unwrap();
     std::fs::write(prefix.join("share/psibase/config.in"), LOGGER).unwrap();
     std::os::unix::fs::symlink(&packages, prefix.join("share/psibase/packages")).unwrap();
-    let binary = prefix.join("bin/psinode-rs");
-    std::fs::copy(env!("CARGO_BIN_EXE_psinode-rs"), &binary).unwrap();
+    let binary = prefix.join("bin/psinoder");
+    std::fs::copy(env!("CARGO_BIN_EXE_psinoder"), &binary).unwrap();
     Some((dir, binary))
 }
 

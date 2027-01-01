@@ -1,0 +1,1 @@
+query { merkleEventBlocks(maxBlocks: 5000) { blocks { blockNum id time producer eventMerkleRoot } scanned { first last hasOlder } } }

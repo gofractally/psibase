@@ -20,6 +20,13 @@ use crate::{
 #[cfg(target_family = "wasm")]
 use crate::{MicroSeconds, PackageList};
 
+/// Where this test run keeps the code of modules between runs: the folder
+/// `cargo psibase test` names. No other program is handed one.
+#[cfg(target_family = "wasm")]
+fn code_store() -> Option<PathBuf> {
+    std::env::var_os("CARGO_PSIBASE_CODE_STORE").map(PathBuf::from)
+}
+
 /// The last result of the tester's own module (`tester_raw`), which keeps
 /// the forms it had: `size` bytes of it.
 fn get_result_bytes(size: u32) -> Vec<u8> {
@@ -151,7 +158,7 @@ impl Chain {
     /// clock, so with it a test would fail whenever its machine is busy
     /// enough. A test of the cut itself asks for it, for its own chain
     /// (a fork starts without it), and is then on the clock by its own
-    /// choice. psitest-rs only.
+    /// choice. psitestr only.
     pub fn cut_runs(&self, on: bool) {
         unsafe { tester_raw::testerCutRuns(self.chain_handle, on as u32) }
     }
@@ -159,7 +166,7 @@ impl Chain {
     /// Makes this chain's node vault (the first time) and unlocks it
     /// with the tester's fixed secret, so that a node-local service that
     /// keeps its keys in the vault can be tested. A new chain has no
-    /// vault, as a node nobody signed in to. psitest-rs only.
+    /// vault, as a node nobody signed in to. psitestr only.
     pub fn unlock_vault(&self) {
         unsafe { tester_raw::testerVault(self.chain_handle, 1) }
     }
@@ -167,7 +174,7 @@ impl Chain {
     /// Sets a typed secret of this chain's node vault (what an admin sets
     /// on a node), under its whole label, `<service>.<name>`; an empty
     /// value takes it away. The vault is one `unlock_vault` made.
-    /// psitest-rs only.
+    /// psitestr only.
     pub fn set_vault_secret(&self, label: &str, value: &[u8]) {
         unsafe {
             tester_raw::testerVaultSecret(
@@ -180,7 +187,7 @@ impl Chain {
         }
     }
 
-    /// Locks this chain's node vault. psitest-rs only.
+    /// Locks this chain's node vault. psitestr only.
     pub fn lock_vault(&self) {
         unsafe { tester_raw::testerVault(self.chain_handle, 2) }
     }
@@ -274,6 +281,11 @@ impl Chain {
     pub fn boot_with<R: PackageRegistry>(&self, reg: &R, services: &[String]) -> Result<(), Error> {
         let essential = EssentialServices::with_key(&None);
         let mut services = block_on(reg.resolve(services, false, &essential))?;
+        if let Some(folder) = code_store() {
+            for package in &mut services {
+                package.keep_code_in(&folder);
+            }
+        }
 
         const COMPRESSION_LEVEL: u32 = 4;
         let (boot_tx, subsequent_tx) = create_boot_transactions(
@@ -1196,9 +1208,13 @@ impl Chain {
         // groups `store_site` gives: the switch of a site is one group,
         // which the builder does not cut.
         let mut sites: Vec<Vec<Vec<Action>>> = Vec::new();
+        let store = code_store();
         for op in packages {
             match op {
                 PackageOpFull::Install(mut package) => {
+                    if let Some(folder) = &store {
+                        package.keep_code_in(folder);
+                    }
                     let mut builder = TransactionBuilder::new(TARGET_SIZE, |actions| Ok(actions));
                     builder.set_label(format!(
                         "Installing {}-{}",

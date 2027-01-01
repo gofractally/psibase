@@ -13,14 +13,20 @@
 #
 # WHEN: a change that touches rust/psicl, rust/psibase_client_plugin, an
 # app's cli-view or an app's client-plugin runs these three WHOLE before it
-# lands (they are in no default test pattern: `ctest -L live`, or this
-# script). A change to what the terminal shows broke most of them unseen
-# once, because nothing ran them.
+# lands. THIS SCRIPT, CALLED BY HAND, IS WHAT RUNS THEM: no ctest entry
+# calls it and no test pattern names the three (rust/CMakeLists.txt says
+# why there is none, and that one returns under the label `live`). A change
+# to what the terminal shows broke most of them unseen once, because
+# nothing ran them.
+# ON A TREE THAT HAS NO www CRATES THE THREE CANNOT RUN: wallet_test.py and
+# pty_test.py refuse to start without www's two modules, landing_many_apps.py
+# is given www's view, and rust/psicl/dev-build.sh, which this script builds
+# with, lays out no module of www.
 #
 # <tools-dir>    what a chain is booted from: rust/release/psibase,
-#                share/psibase/packages and the Rust node, as `psinode-rs`
+#                share/psibase/packages and the Rust node, as `psinoder`
 #                there or where a build directory has it
-#                (rust/rust-node-target/release/psinode-rs). PSINODE_BIN
+#                (rust/rust-node-target/release/psinoder). PSINODE_BIN
 #                names another. It is started as a TEST NODE
 #                (--insecure-test-mode, its vault unlocked with no passkey:
 #                tools/page-load/boot-chain.sh does it), which only the
@@ -120,11 +126,11 @@ case "$WORK" in *_*|*[[:space:]]*) echo "$WORK has a \`_\` or a blank in it: a d
 PSIBASE="$TOOLS/rust/release/psibase"
 [ -x "$PSIBASE" ] && [ -d "$TOOLS/share/psibase/packages" ] || { echo "no rust/release/psibase or no share/psibase/packages in $TOOLS" >&2; exit 2; }
 if [ -z "${PSINODE_BIN:-}" ]; then
-    for node in "$TOOLS/psinode-rs" "$TOOLS/rust/rust-node-target/release/psinode-rs"; do
+    for node in "$TOOLS/psinoder" "$TOOLS/rust/rust-node-target/release/psinoder"; do
         if [ -x "$node" ]; then PSINODE_BIN=$node; break; fi
     done
 fi
-[ -n "${PSINODE_BIN:-}" ] && [ -x "$PSINODE_BIN" ] || { echo "no node in $TOOLS (psinode-rs or rust/rust-node-target/release/psinode-rs) and PSINODE_BIN names none" >&2; exit 2; }
+[ -n "${PSINODE_BIN:-}" ] && [ -x "$PSINODE_BIN" ] || { echo "no node in $TOOLS (psinoder or rust/rust-node-target/release/psinoder) and PSINODE_BIN names none" >&2; exit 2; }
 export PSINODE_BIN
 export PSINODE_RS_PREFIX=${PSINODE_RS_PREFIX:-$TOOLS}
 HOST=${PSIBASE_HOST:-psibase.localhost}
@@ -170,7 +176,7 @@ fi
 export PSIBASE_CA
 echo "tools:   $TOOLS   node: $PSINODE_BIN"
 
-# psicl, the vault's module and the modules `--dev` names: one build.
+# psicl, the vault's module and this tree's modules that `--dev` names: one build.
 TARGET=${PSICL_TARGET:-$WORK/target}
 APPS="$WORK/apps"
 echo "build:   rust/psicl/dev-build.sh into $APPS (cargo in $TARGET), log $WORK/logs/dev-build.log"

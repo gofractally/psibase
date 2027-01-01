@@ -209,7 +209,7 @@ impl Checkers {
                 .into_iter()
                 .map(|entry| Checker {
                     account: AccountNumber::new(entry.account),
-                    code_hash: entry.code_hash,
+                    code_hash: entry.code_hash.into(),
                 })
                 .collect(),
         ))

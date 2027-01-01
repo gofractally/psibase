@@ -3,7 +3,7 @@
 //! that leaves the Rust constant behind fails here.
 //!
 //! * `libraries/psibase/common/include/psibase/version.hpp`: the
-//!   `PSIBASE_VERSION_MAJOR`, `_MINOR` and `_PATCH` the C++ `psinode`
+//!   `PSIBASE_VERSION_MAJOR`, `_MINOR` and `_PATCH` the C++ `psinodec`
 //!   prints for `--version` and sends as its host version;
 //! * the top-level `CMakeLists.txt`: `set(PSIBASE_VERSION <major>.<minor>)`,
 //!   the version of the packages (`${PSIBASE_VERSION}.0`).

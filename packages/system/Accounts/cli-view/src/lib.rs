@@ -229,7 +229,7 @@ impl ViewHandler for View {
 }
 
 psibase_client_plugin::export! {
-    contract: 2,
+    contract: 6,
     interfaces: [],
     tables: [],
     dispatch: |m: pcp::Incoming| async move {

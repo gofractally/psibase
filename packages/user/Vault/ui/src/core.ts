@@ -27,6 +27,7 @@ import {
     phraseOf,
     slip10P256Derive,
     slip10P256Master,
+    suiteFault,
 } from "./derive";
 
 export interface KeyRef {
@@ -232,7 +233,10 @@ export class Keys {
             secret = slip10P256Derive(master, ref.path).key;
             publicKey = p256.getPublicKey(secret, true);
         } else {
-            throw new VaultError("unsupported-suite", `unsupported suite ${String(ref.suite)}`);
+            // THE RULE'S OWN SENTENCE (derive.ts `suiteFault`): what names no suite is told that a key names one,
+            // and is not called a word. (A word the rule knows and no key is made for here would be named.) No
+            // request comes this far: its key's suite is judged first, by the same rule (answer.ts `refOf`).
+            throw new VaultError("unsupported-suite", suiteFault(ref.suite) ?? `unsupported suite ${String(ref.suite)}`);
         }
         if (ref.expected && !same(ref.expected, publicKey))
             throw new VaultError(

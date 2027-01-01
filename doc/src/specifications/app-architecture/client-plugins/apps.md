@@ -84,19 +84,25 @@ amount_units, memo)` (the mirror of `deposit_into`: out of what the CALLING app 
 ## Dock
 
 - **The dock is one bar (`packages/user/Home`, its README decisions 3, 4, 17 to 20).**
-  The dock's bar is the only bar around an app: the network (a button that opens the account's
-  favourite apps), which app is open, the account with its fuel as a line under the name. It shows
+  The dock's bar is the only bar around an app: the network (a button that opens the list of the
+  open apps, each with its close), which app is open, the account's name. It shows
   only what the dock and the supervisor know; an app has no way to put anything in it, and draws no
   header of its own in its frame (Forum is the example; `packages/user/Supervisor/DOCK-APPS.md`
   section 3). Everything the bar opens, the dock's notes and another app's approval page hang from
-  under the bar. The bar's two figures (fuel in percent, the balance of the billing token) are
-  read through the one supervisor from the apps that own them, on channels the dock opens AS THOSE
-  APPS' VIEWS (`vserver`: `fuel()`; `tokens`: `token`, `balances`), which the owner confirmed as
+  under the bar. The account's fuel and its balance are NOT in the bar, nor in the account's panel,
+  and the dock asks no app for them. What the dock does show that another app owns (the accounts
+  the person may act as, which `roles` answers, are one) is read through the one supervisor from
+  the app that owns it, on a channel the dock opens AS THAT APP'S VIEW, which the owner confirmed as
   the rule: a bundled app may act as a view of another app where the query permission is granted,
   because it only reports what the source app says; an app that is not bundled needs that grant.
-  No change to the supervisor. A change of the dock's account loads every app's frame anew at the
-  same address. NOT BUILT: the notifications bell (its data is undecided); favourites kept
-  anywhere but on the device; Files, Contacts and Resources dropping their own header in a frame.
+  That rule needs no change to the supervisor. A change of the dock's account loads every app's
+  frame anew at the same address. A transaction that goes out as the account PULSES THE ACCOUNT'S BUTTON for one
+  second, and nothing else is drawn for it: every frame of the supervisor's that pushes a
+  transaction under the dock says one word to the dock's page (`TRANSACTION_SENT`, with no app, no
+  account and nothing of the transaction in it; `packages/user/Supervisor/ui/src/host/sent-word.ts`).
+  It is a notice that a transaction was handed to the network, not a record of one (Home's README,
+  "The rules it keeps"). NOT BUILT: the notifications bell (its data is undecided); favourites kept
+  anywhere but on the device; Files and Contacts dropping their own header in a frame.
 
 ## Contacts
 
@@ -116,8 +122,8 @@ amount_units, memo)` (the mirror of `deposit_into`: out of what the CALLING app 
   `clientPlugin()`) is built, with `/approve.html` and `/welcome.html`; the layout mock is
   `packages/user/Contacts/ui/MOCK.md`. _Not built:_ a way for an app's page in a browser to send the
   user to Contacts for a `pick` and back (the general gap of `present` across apps'
-  pages; see [consent](browser-status.md#consent)); carrying over the legacy Profiles plugin's list (a client plugin cannot
-  read the legacy store).
+  pages; see [consent](browser-status.md#consent)); carrying over the list the legacy Profiles plugin kept (that plugin
+  is no longer in the tree, and a client plugin cannot read the legacy store).
 
 ## Forum
 

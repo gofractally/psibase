@@ -592,11 +592,11 @@ fn attach_vault(options: &Options, system_context: &SystemContext) -> Result<(),
 /// is checked natively. The claim each prover is asked by names code that
 /// is no chain's: a prover answers for its key under any code.
 pub fn check_keys(options: &Options) -> Result<usize, String> {
-    let data = b"psinode-rs key check";
+    let data = b"psinoder key check";
     let keys = options.held_keys();
     for key in &keys {
         let claim = psibase::Claim {
-            verifier: psibase::sha256(b"psinode-rs key check: no chain, any code"),
+            verifier: psibase::sha256(b"psinoder key check: no chain, any code"),
             rawData: key.rawData.clone(),
         };
         let proof = options
@@ -774,10 +774,11 @@ async fn event_loop(
     subsystems: Vec<Box<dyn Subsystem>>,
     mut http: Option<crate::http::Http>,
     storage_full: &crate::storage_full::Watch,
+    made_without_key: bool,
 ) -> Result<Exit, String> {
     let config = PeerManagerConfig {
         connector: ConnectorConfig {
-            hosts: vec!["psinode-rs".to_string()],
+            hosts: vec!["psinoder".to_string()],
             link: LinkConfig {
                 outbox_capacity: OUTBOX_CAPACITY,
                 ..LinkConfig::default()
@@ -888,7 +889,22 @@ async fn event_loop(
         let changed = vault_changed.clone();
         vault_gate.on_change(move || changed.notify_one());
     }
-    let mut no_key = vault_gate.closed();
+    // THE LOOP STARTS FROM WHAT THE NODE WAS MADE AS, not from what the
+    // gate says now: the node was made nobody or with its name by one
+    // reading of the gate (`run_with`), and a sign-in can land between
+    // that reading and this line (the HTTP server answers from
+    // `http.start` above). The loop read the gate a second time here:
+    // after such a sign-in it remembered "the node has its key" of a node
+    // that was made nobody, no turn ever saw a difference, and the node
+    // never took its name (gofractally/psibase#3474;
+    // tests/unlock_before_loop.rs). A difference from what the node was
+    // made as is a change like any later one, and the gate told nobody
+    // of it (the listener was hung only now): the loop is told here, so
+    // its first wait ends at once and the turn's end acts on it.
+    let mut no_key = made_without_key;
+    if vault_gate.closed() != no_key {
+        vault_changed.notify_one();
+    }
     let mut wanted_producer = settings.producer;
     // The node's own timers (`Node::poll_timers`).
     let mut timers = tokio::time::interval(Duration::from_millis(200));
@@ -1746,7 +1762,8 @@ fn run_node(
     // T23: the producer's name and keys before `load_producers`
     // (`main.cpp:1949-1959`).
     // A node that has no key yet has no producer's name either: the
-    // loop gives it the name when the vault is unlocked.
+    // loop gives it the name when the vault is unlocked. What is read
+    // here is what the loop starts from (`event_loop`, `made_without_key`).
     let no_key = chain.system_context().vault_gate.closed();
     let mut node = Node::new_producer(
         chain,
@@ -1784,7 +1801,7 @@ fn run_node(
     // the scheduler (measured: 81 s for 2.3 MB while the node was syncing).
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(LINK_THREADS)
-        .thread_name("psinode-rs-link")
+        .thread_name("psinoder-link")
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?;
@@ -1794,6 +1811,7 @@ fn run_node(
         subsystems,
         http,
         storage_full,
+        no_key,
     ))?;
     // The runtime goes first (the link's tasks, the subsystems'), then the
     // node, which closes the store.

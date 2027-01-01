@@ -192,8 +192,7 @@ impl AuthState {
             self.vertices[at].queued = false;
             if self.vertices[at].refs > 0 {
                 if self.vertices[at].auth_service.value == 0 {
-                    self.vertices[at].auth_service =
-                        accounts().getAuthOf(self.vertices[at].account);
+                    self.vertices[at].auth_service = accounts().decider(self.vertices[at].account);
                     self.get_delegates(at);
                 }
                 self.check_auth(at);

@@ -1,6 +1,6 @@
 [package]
 name = "tokens-error-enum-shim"
-description = "Stands in for psibase_plugin where only its ErrorEnum derive is named (the legacy plugin's errors.rs, included by path)"
+description = "Stands in for psibase_plugin where only its ErrorEnum derive is named (the client plugin's errors.rs, which the legacy plugin includes by path)"
 version = "0.29.0"
 edition = "2021"
 publish = false

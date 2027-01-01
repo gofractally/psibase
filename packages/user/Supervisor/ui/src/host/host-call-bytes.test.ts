@@ -9,6 +9,7 @@ import { type Beside, CALL_BYTES_MAX, CALL_BYTES_MAX_VALUES, isBeside, transferO
 import type { Outcome, Outside } from "./broker";
 import { type Channel, ClientHost, type HostDeps, type Payload } from "./host";
 import { DOCK_APP } from "./origin";
+import { channelOf } from "../test/named";
 
 const turns = () => new Promise((r) => setTimeout(r, 0));
 const none = (more: Partial<Outcome> = {}): Outcome => ({ error: null, request: 0, hostCalls: [], outside: [], log: [], nextDeadline: 0, ...more });
@@ -36,7 +37,7 @@ const made = (docked = false) => {
     inner.broker = broker;
     const page = (app: string) => {
         const got: Payload[] = [];
-        const channel: Channel = { app, send: (payload) => void got.push(payload), ...(docked ? { shell: DOCK_APP } : {}) } as Channel;
+        const channel: Channel = channelOf({ app, send: (payload) => void got.push(payload), ...(docked ? { shell: DOCK_APP } : {}) });
         inner.plugins.set(app, Promise.resolve(true));
         inner.channels.add(channel);
         return { channel, got };
@@ -65,7 +66,8 @@ describe("the byte values of a page's call (host.ts `call`)", () => {
         const reply = shop.got[0] as Extract<Payload, { kind: "reply"; ok: true }>;
         expect(reply).toEqual({ kind: "reply", id: 3, ok: true, json: `{"image":"${back.marker}00000000"}`, beside: back });
         expect(reply.beside!.bytes[0]).toBeInstanceOf(Uint8Array);
-        expect(transferOfBeside(reply.beside)).toEqual([back.bytes[0].buffer]);
+        // (THAT buffer and no other: `toEqual` finds any two ArrayBuffers equal.)
+        expect(transferOfBeside(reply.beside).map((handed) => handed === back.bytes[0].buffer)).toEqual([true]);
     });
 
     it("a call without byte values is the call it was, and its reply has nothing beside it", async () => {

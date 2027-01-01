@@ -1,7 +1,7 @@
 //! `psinode-http-serve`: a node that serves HTTP and produces nothing.
 //!
 //! The test binary of this crate (the node binary is another task's). It
-//! takes the command line of the C++ `psinode` (`psinode-http-serve
+//! takes the command line of the C++ `psinodec` (`psinode-http-serve
 //! <database> -l <socket> --host <name> ...`), so that the host
 //! configuration the services read is the one a C++ node started the same
 //! way publishes, and these environment variables of its own:

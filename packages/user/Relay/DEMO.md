@@ -8,13 +8,12 @@ their blocks to each other, and carry a message each way.
 | | Chain A | Chain B |
 |---|---|---|
 | Address | `https://rlya.lvh.me:8827` (`HOST_A`, `PORT_A`) | `https://rlyb.lvh.me:8829` (`HOST_B`, `PORT_B`) |
-| Node | one `psinode-rs`, producer `prod` | the same |
+| Node | one `psinoder`, producer `prod` | the same |
 | Signing | A secp256k1 block key made at start: the node holds it (`--key`), the chain is booted with it (`--block-key`) | the same, another key |
 | Consensus | BFT with the one producer (set after boot: a chain begins crash-tolerant, and is proven to another only under BFT) | the same |
 | Packages | DevDefault, Merkle, Relay, RelayTest | the same |
 | Range length | 8 blocks (`RANGE`), so a message's checkpoint comes within seconds | the same |
-| Accounts | `prod` (the producer; it holds the treasury); `carrier` (accepts any sender: it signs nothing; it has fuel) | the same |
-| Billing | On, as DevDefault boots it: a transaction is paid for by the sender of its first action | the same |
+| Accounts | `prod` (the producer; it holds the treasury); `carrier` (accepts any sender: it signs nothing) | the same |
 
 TLS is the developer CA of `PSIBASE_CA` (default `~/.psibase-dev-ca-lvh`),
 which signs names under `lvh.me`.
@@ -106,7 +105,15 @@ accounts, and on these chains the one producer's account, `prod`, is on
 auth-any (they are booted without an account key), so the transaction
 needs no signature:
 
-(The command is under [Fuel](#fuel): billing changes how it begins.)
+```sh
+cd $BUILD && echo '[{"sender":"prod","service":"relay","method":"chainId","data":{}},
+  {"sender":"producers+3","service":"relay","method":"endorse","data":{"channel":"<hex>"}}]' |
+    rust/release/psibase push -a http://rlyb.lvh.me/ --proxy unix:$WORK/b/socket -
+```
+
+It begins with an action of `prod` that changes nothing: the scripts here
+send every transaction of the chain's own accounts (`merkle`, `producers`,
+`producers+3`) that way.
 
 ## Accounts and signing
 
@@ -132,23 +139,7 @@ curl -sS --cacert ~/.psibase-dev-ca-lvh/ca.pem https://merkle.rlya.lvh.me:8827/g
 
 ## Fuel
 
-Billing is on. An account pays for the transactions whose first action it
-sends, so a new account needs fuel before it can send or carry:
-
-```sh
-cd $BUILD && rust/release/psibase create -a http://rlya.lvh.me/ --proxy unix:$WORK/a/socket -i alice
-packages/user/Relay/live/fuel.sh $BUILD $WORK/a rlya.lvh.me alice
-```
-
-The chain's own accounts (`merkle`, `producers`, `producers+3`) hold no
-fuel: a transaction of theirs begins with an action of `prod` that changes
-nothing, `{"sender":"prod","service":"relay","method":"chainId","data":{}}`. So the endorsement above, as it is run:
-
-```sh
-cd $BUILD && echo '[{"sender":"prod","service":"relay","method":"chainId","data":{}},
-  {"sender":"producers+3","service":"relay","method":"endorse","data":{"channel":"<hex>"}}]' |
-    rust/release/psibase push -a http://rlyb.lvh.me/ --proxy unix:$WORK/b/socket -
-```
+A chain of this tree names no billing service, so an account needs no fuel.
 
 ## Stop and restart
 

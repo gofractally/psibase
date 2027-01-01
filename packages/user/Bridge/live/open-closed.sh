@@ -64,7 +64,7 @@ CA=$PSIBASE_CA/ca.pem
 PORT_OPEN=${PORT_OPEN:-8841}; PORT_CLOSED=${PORT_CLOSED:-8843}
 OPEN=open.localhost; CLOSED=closed.localhost
 PSIBASE=$BUILD/rust/release/psibase
-NODE=${PSINODE_BIN:-$BUILD/rust/rust-node-target/release/psinode-rs}
+NODE=${PSINODE_BIN:-$BUILD/rust/rust-node-target/release/psinoder}
 CARRY=${CARRY:-$BUILD/carrier-target/aarch64-apple-darwin/release/carry}
 [ -f "$CA" ] || { echo "no developer certificate authority at $PSIBASE_CA" >&2; exit 1; }
 
@@ -182,8 +182,13 @@ echo "== sign-up is opened on both"
 signup() { # dir host port
     local dir=$1 host=$2 port=$3
     # (The account the sign-up service invites new accounts as, funded from
-    # the treasury: tools/signup/open-signup.sh, gofractally/psibase#2532.)
-    (cd "$BUILD" && bash "$HERE/../../../../tools/signup/open-signup.sh" "$dir/socket" "$host" "$PSIBASE" -a "http://$host/" --proxy "unix:$dir/socket") \
+    # the treasury where the chain bills: tools/signup/open-signup.sh,
+    # gofractally/psibase#2532.)
+    # (With the development provider, asked for in so many words. No billing
+    # service is named: the script asks each chain who bills, and where
+    # nobody does it pays nothing. `prod` holds the treasury.)
+    (cd "$BUILD" && bash "$HERE/../../../../tools/signup/open-signup.sh" --from prod --dev-provider \
+        "$dir/socket" "$host" "$PSIBASE" -a "http://$host/" --proxy "unix:$dir/socket") \
         > "$dir/signup-open.log" 2>&1 || echo "opening sign-up on $host failed; see $dir/signup-open.log" >&2
     curl -sS --cacert "$CA" "https://x-signup.$host:$port/status" | python3 -c "import json,sys; s=json.load(sys.stdin); print('  $host: sign-up', 'open' if s.get('open') else 'NOT open')"
 }

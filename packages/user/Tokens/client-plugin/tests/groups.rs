@@ -334,6 +334,119 @@ fn fuel_says_what_is_credit_and_what_waits_in_the_escrow() {
     assert!(other.groups().held_for_you.rows.is_empty());
 }
 
+/// WHO BILLS IS THE NETWORK'S TO SAY: `show` names no account, and words
+/// as fuel what THE ACCOUNT ITS ROWS' ANSWER NAMES holds under the fuel
+/// kind, and nothing else. The fault this catches: an account written
+/// into the wallet again (the base's `vserver`), which would call the
+/// base's escrow "Fuel" on a network that bills through another account,
+/// and call that network's fuel "Holding · type 31".
+#[test]
+fn fuel_is_what_the_account_the_network_names_holds_and_nothing_else() {
+    let kind = tokens_client_plugin::logic::FUEL_KIND;
+    let holding = format!("Holding · type {kind}");
+    let rows = |g: &api::Groups| -> Vec<(String, String, String, bool)> {
+        g.held_for_you
+            .rows
+            .iter()
+            .map(|r| {
+                (
+                    r.party.clone(),
+                    r.name.clone(),
+                    r.figure.clone(),
+                    r.what == row::FUEL,
+                )
+            })
+            .collect()
+    };
+    let row = |party: &str, name: &str, figure: &str, fuel: bool| {
+        (
+            party.to_string(),
+            name.to_string(),
+            figure.to_string(),
+            fuel,
+        )
+    };
+
+    // A network that names `fuel`: its escrow is the fuel, with the
+    // credit it said; `vserver`'s escrow of the same kind is a holding
+    // as any other app's.
+    let g = the("a network that names another billing service: fuel is").groups();
+    assert_eq!(
+        rows(&g),
+        [
+            row("fuel", "Fuel", "122.4500", true),
+            row("vserver", &holding, "0.3000", false)
+        ]
+    );
+    assert_eq!(g.held_for_you.total, "122.7500");
+    let fuel = row_of(&g.held_for_you, "fuel");
+    assert_eq!(fuel.note, "only @fuel moves it");
+    assert_eq!(fuel.detail[0], "122.0000 is your credit with @fuel, which your transactions are charged to; 0.4500 waits in its escrow to be taken into the credit.");
+    assert_eq!(fuel.names, ["fuel"]);
+    assert_eq!(labels(&fuel.actions), ["Add fuel"]);
+    let add = &fuel.actions[0].draft;
+    assert_eq!(
+        (
+            add.kind.as_str(),
+            add.option.as_str(),
+            add.to.trustee.as_str(),
+            add.to.beneficiary.as_str()
+        ),
+        (kind::BETWEEN, between::FUEL, "fuel", ME)
+    );
+    let base = row_of(&g.held_for_you, "vserver");
+    assert!(
+        base.detail.iter().all(|said| !said.contains("credit")),
+        "nothing of a credit is said of an escrow that is not the fuel: {:?}",
+        base.detail
+    );
+    assert!(
+        base.actions.iter().all(|a| a.draft.option != between::FUEL),
+        "{:?}",
+        labels(&base.actions)
+    );
+
+    // The same network, the escrow taken whole into the credit: there is
+    // no row at the token service, and the row the credit is shown in is
+    // the NAMED account's.
+    let g = the("a network that names another billing service, all of the fuel credit").groups();
+    assert_eq!(rows(&g), [row("fuel", "Fuel", "122.4500", true)]);
+    let fuel = row_of(&g.held_for_you, "fuel");
+    assert_eq!(
+        fuel.detail[0],
+        "All of it is your credit with @fuel, which your transactions are charged to."
+    );
+    assert_eq!(
+        (
+            fuel.address.trustee.as_str(),
+            fuel.address.beneficiary.as_str(),
+            fuel.address.kind
+        ),
+        ("fuel", ME, kind)
+    );
+
+    // A network that names none: nothing is fuel. The escrow is a
+    // holding, and a credit a page was told of is shown nowhere.
+    let g = the("a network where nobody bills").groups();
+    assert_eq!(rows(&g), [row("vserver", &holding, "0.3000", false)]);
+    assert_eq!(g.held_for_you.total, "0.3000");
+
+    // THE SAME ROWS, READ ON A NETWORK THAT NAMES THE OTHER ACCOUNT: which
+    // of the two escrows is the fuel follows the network's answer alone.
+    let turned = Case {
+        bills: group_cases::VSERVER_BILLS,
+        ..the("a network that names another billing service: fuel is")
+    };
+    assert_eq!(
+        rows(&turned.groups()),
+        [
+            row("fuel", &holding, "0.4500", false),
+            // (The credit that was said, and what waits in THIS escrow.)
+            row("vserver", "Fuel", "122.3000", true)
+        ]
+    );
+}
+
 #[test]
 fn an_apps_holding_offers_what_its_terms_allow_this_user() {
     let g = the("what apps hold for the account").groups();

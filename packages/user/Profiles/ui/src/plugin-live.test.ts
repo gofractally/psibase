@@ -52,8 +52,8 @@ const setState = (state: State, session = false) => {
  * What a browser makes of a picture's address on this app's host: the path the node is asked for, as the node reads
  * it; what follows `?`; and what the browser keeps to itself and never sends (from `#` on).
  */
-const asked = (src: string) => {
-    const url = new URL(src, "https://profiles.example");
+const asked = (src: string | undefined) => {
+    const url = new URL(src ?? "", "https://profiles.example");
     return { path: decodeURIComponent(url.pathname), version: url.search, kept: url.hash };
 };
 const heard = <T>() => {
@@ -197,10 +197,42 @@ describe("what the person does is a call of the plugin", () => {
         expect(hooks.pictureSrc("/avatar/tkaghnhqw", 42)).toBe("/avatar/tkaghnhqw?v=42");
     });
 
+    it("a `?` in a part of the path is asked for as part of it: it begins no query, and the block is the address's one query", () => {
+        expect(asked(hooks.pictureSrc("/avatar/a?b", 42))).toEqual({ path: "/avatar/a?b", version: "?v=42", kept: "" });
+    });
+
+    it.each([
+        ["two slashes at its start, which begin a host", "//host/x"],
+        ["an address with a scheme", "https://evil.example/x"],
+    ])("text that is no path of a picture (%s) has no address", (_what, picture) => {
+        expect(hooks.pictureSrc(picture, 42)).toBeUndefined();
+    });
+
     it("says what the session says", () => {
         lib.state = { status: "stale", user: "alice", reason: "" };
         expect(hooks.session()).toEqual({ ready: true, user: "alice", notice: "What is shown may be behind: the connection is being made again." });
         lib.state = { status: "starting", user: "", reason: "" };
         expect(hooks.session()).toEqual({ ready: false, user: "", notice: "" });
+    });
+
+    // The host's state "not live" comes with its reason in words, or with none. The host's sentences for a hold have
+    // a colon of their own, so the page puts a reason in brackets after its own words, and says its own words alone
+    // where the host gives none.
+    it("WHILE THE HOST SAYS THAT IT IS NOT LIVE: what is shown is not being kept current, with the host's reason in brackets: each of the host's two sentences for a hold as it is; and with nothing after it where the host gives no reason (an empty one, or none at all)", () => {
+        const said = (state: State) => {
+            lib.state = state;
+            return hooks.session().notice;
+        };
+        expect([
+            said({ status: "not live", user: "alice", reason: "updates are on hold: act here after a short wait" }),
+            said({ status: "not live", user: "alice", reason: "updates are on hold: they were asked for again and again with no action here in between; act here after a short wait" }),
+            said({ status: "not live", user: "alice", reason: "" }),
+            said({ status: "not live", user: "alice" } as State),
+        ]).toEqual([
+            "What is shown is not being kept current (updates are on hold: act here after a short wait).",
+            "What is shown is not being kept current (updates are on hold: they were asked for again and again with no action here in between; act here after a short wait).",
+            "What is shown is not being kept current.",
+            "What is shown is not being kept current.",
+        ]);
     });
 });

@@ -3,14 +3,17 @@
 //
 // The store is the real one over a stand-in for the browser's database (each `browser()` is another device); the
 // keys are made by the real functions from a passkey's secret (its PRF output), as passkey/ops.ts makes them.
-import { bytesToHex } from "@noble/hashes/utils";
+import { bytesToHex, hexToBytes } from "@noble/hashes/utils";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { boundedBytes, fixedBytes, optional, record, u8 } from "../../../../../external/psio/js/src/types";
 import { fakeIndexedDBOver } from "./browser.testkit";
 import { portableWrapKey, serviceSecret, settingsKey, stateKey } from "./derive";
 import { rootFrom, vaultSecretOf, vaultWrapKey } from "./passkey/account-keys";
 import { accountNumber } from "./derive";
+import { MAX_SEAL, SEAL_TAG, VaultEnvelope } from "./sealed-data";
 import { openVault } from "./vault.testkit";
+import { overWire } from "./wire.testkit";
 
 const CHAIN = new Uint8Array(32).fill(7);
 
@@ -202,17 +205,57 @@ describe("an app's data is sealed and opened in the vault, and no key is handed 
         vi.stubGlobal("window", w);
         answer = (await import("./answer")).answer;
     });
-    const seal = async (account: string, app: string, name: string, data: string, as = "host") => ((await answer(as, account, { op: "ks/seal", account, app, name, data: hex(data) } as never)) as { sealed: string }).sealed;
-    const unseal = async (account: string, app: string, name: string, sealed: string, as = "host") => text(((await answer(as, account, { op: "ks/open", account, app, name, sealed } as never)) as { data: string }).data);
+    /** (The message carries the data and the sealed block as bytes; what is written and compared here is their hex: wire.testkit.ts.) */
+    const ks = <T>(as: string, account: string, request: Record<string, unknown>) => overWire<T>((sent) => answer(as, account, sent as never))(request);
+    const seal = async (account: string, app: string, name: string, data: string, as = "host") => (await ks<{ sealed: string }>(as, account, { op: "ks/seal", account, app, name, data: hex(data) })).sealed;
+    const unseal = async (account: string, app: string, name: string, sealed: string, as = "host") => text((await ks<{ data: string }>(as, account, { op: "ks/open", account, app, name, sealed })).data);
 
-    it("what is sealed opens again, says nothing of itself, and is sealed anew each time", async () => {
+    // A SEALED BLOCK IS ONE PACKED RECORD (sealed-data.ts). What a test makes of a block it makes as the vault does:
+    // read by the record, written by the record (or by a record of another shape, for a block the vault must refuse).
+    type Block = { version: number; nonce: Uint8Array; ciphertext: Uint8Array };
+    const read = (sealed: string): Block => VaultEnvelope.decode(hexToBytes(sealed), { rejectUnknown: true });
+    /** The block `sealed`, with some of its members made others. */
+    const altered = (sealed: string, change: Partial<Block>) => bytesToHex(VaultEnvelope.encode({ ...read(sealed), ...change }));
+    const flipped = (bytes: Uint8Array, at: number) => Uint8Array.from(bytes, (b, i) => (i === at ? b ^ 1 : b));
+    /** The same members as a writer whose nonce is of another size packs them, and as one that has a member more. */
+    const nonceOf = (length: number) => record("VaultEnvelope", { version: u8, nonce: fixedBytes(length), ciphertext: boundedBytes(MAX_SEAL + SEAL_TAG) });
+    const OneMore = record("VaultEnvelope", { version: u8, nonce: fixedBytes(12), ciphertext: boundedBytes(MAX_SEAL + SEAL_TAG), more: optional(u8) });
+    /** How an opening ended: "opened", or the words of the refusal. */
+    const opening = (sealed: string, name = "preferences") =>
+        unseal("alice", "home", name, sealed).then(
+            () => "opened",
+            (e: Error) => e.message,
+        );
+    const openings = async (blocks: Record<string, string>) => {
+        const said: Record<string, string> = {};
+        for (const [what, sealed] of Object.entries(blocks)) said[what] = await opening(sealed);
+        return said;
+    };
+    const each = (blocks: Record<string, string>, words: string) => Object.fromEntries(Object.keys(blocks).map((what) => [what, words]));
+    const NOT_SEALED = "That is not sealed data of this vault's.";
+    const CHANGED = "That was not sealed for this app and account, or it was changed.";
+
+    it("what is sealed opens again; it is ONE PACKED RECORD (version 1, a nonce of 12 bytes, the ciphertext with its tag of 16), says nothing of itself, and is sealed anew each time", async () => {
         browser().use();
         await open(passkey(0x2a, "alice"), "alice");
-        const sealed = await seal("alice", "home", "preferences", '{"appearance":"dark"}');
+        const plain = '{"appearance":"dark"}';
+        const sealed = await seal("alice", "home", "preferences", plain);
         expect(text(sealed)).not.toContain("appearance");
-        expect(Object.keys(JSON.parse(text(sealed)))).toEqual(["v", "alg", "nonce", "data"]);
-        expect(await unseal("alice", "home", "preferences", sealed)).toBe('{"appearance":"dark"}');
-        expect(await seal("alice", "home", "preferences", '{"appearance":"dark"}')).not.toBe(sealed);
+        const block = read(sealed);
+        expect([block.version, block.nonce.length, block.ciphertext.length]).toEqual([1, 12, plain.length + 16]);
+        // (The record's bytes and no others: read and written again, it is the block.)
+        expect(bytesToHex(VaultEnvelope.encodeChecked(block))).toBe(sealed);
+        expect(await unseal("alice", "home", "preferences", sealed)).toBe(plain);
+        const again = await seal("alice", "home", "preferences", plain);
+        expect(again).not.toBe(sealed);
+        expect(bytesToHex(read(again).nonce)).not.toBe(bytesToHex(block.nonce));
+    });
+    it("nothing at all is sealed too: the block's ciphertext is then the tag alone, and it opens to nothing", async () => {
+        browser().use();
+        await open(passkey(0x2a, "alice"), "alice");
+        const sealed = await seal("alice", "home", "preferences", "");
+        expect(read(sealed).ciphertext.length).toBe(16);
+        expect(await unseal("alice", "home", "preferences", sealed)).toBe("");
     });
     it("another device with the same passkey opens it", async () => {
         const [a, b] = [browser(), browser()];
@@ -233,15 +276,41 @@ describe("an app's data is sealed and opened in the vault, and no key is handed 
         await expect(unseal("alice", "home", "other", sealed)).rejects.toThrow(/not sealed for this app and account/);
         await expect(unseal("bob", "home", "preferences", sealed)).rejects.toThrow(/not sealed for this app and account/);
     });
-    it("what was changed is refused", async () => {
+    it("what was changed is refused: a bit of the ciphertext, a bit of the tag, a bit of the nonce, and a byte added after the block", async () => {
         browser().use();
         await open(passkey(0x2a, "alice"), "alice");
-        const file = JSON.parse(text(await seal("alice", "home", "preferences", "light")));
-        const flipped = { ...file, data: (file.data[0] === "0" ? "1" : "0") + file.data.slice(1) };
-        await expect(unseal("alice", "home", "preferences", hex(JSON.stringify(flipped)))).rejects.toThrow(/was changed/);
-        await expect(unseal("alice", "home", "preferences", hex(JSON.stringify({ ...file, nonce: "00".repeat(12) })))).rejects.toThrow(/was changed/);
-        await expect(unseal("alice", "home", "preferences", hex("{}"))).rejects.toThrow(/not sealed data/);
-        await expect(unseal("alice", "home", "preferences", hex("not json"))).rejects.toThrow(/not sealed data/);
+        const sealed = await seal("alice", "home", "preferences", "light");
+        const { nonce, ciphertext } = read(sealed);
+        const blocks = {
+            "a bit of the ciphertext": altered(sealed, { ciphertext: flipped(ciphertext, 0) }),
+            "a bit of the tag": altered(sealed, { ciphertext: flipped(ciphertext, ciphertext.length - 1) }),
+            "a bit of the nonce": altered(sealed, { nonce: flipped(nonce, 0) }),
+            // (The record's last member runs to the block's end: a byte after the block is one more of the ciphertext.)
+            "a byte added after the block": sealed + "00",
+        };
+        expect(await openings(blocks)).toEqual(each(blocks, CHANGED));
+        // (The block as it was sealed still opens: what is refused above is the change.)
+        expect(await opening(sealed)).toBe("opened");
+    });
+    it("what is not the record is refused as no sealed data, in words that say nothing of the block: no bytes, other bytes, a nonce and a ciphertext written as JSON text, another version, a nonce of 11 or of 13 bytes, a ciphertext shorter than its tag, a member more", async () => {
+        browser().use();
+        await open(passkey(0x2a, "alice"), "alice");
+        const sealed = await seal("alice", "home", "preferences", "light");
+        const block = read(sealed);
+        const blocks = {
+            "no bytes": "",
+            "other bytes": "c1".repeat(40),
+            "the nonce and the ciphertext as JSON text": hex(JSON.stringify({ v: 1, alg: "A256GCM", nonce: bytesToHex(block.nonce), data: bytesToHex(block.ciphertext) })),
+            "version 2": altered(sealed, { version: 2 }),
+            "version 0": altered(sealed, { version: 0 }),
+            "a nonce of 11 bytes": bytesToHex(nonceOf(11).encode({ ...block, nonce: block.nonce.subarray(0, 11) })),
+            "a nonce of 13 bytes": bytesToHex(nonceOf(13).encode({ ...block, nonce: Uint8Array.of(...block.nonce, 0) })),
+            "a ciphertext of 15 bytes": altered(sealed, { ciphertext: block.ciphertext.subarray(0, 15) }),
+            "no ciphertext": altered(sealed, { ciphertext: new Uint8Array() }),
+            "a member more": bytesToHex(OneMore.encode({ ...block, more: 7 })),
+        };
+        expect(await openings(blocks)).toEqual(each(blocks, NOT_SEALED));
+        expect(await opening(sealed)).toBe("opened");
     });
     it("only Supervisor's host may ask: an app's plugin (any other service) is refused, whatever app it names", async () => {
         browser().use();
@@ -268,6 +337,55 @@ describe("an app's data is sealed and opened in the vault, and no key is handed 
         await expect(seal("alice", "home", "../x", "light")).rejects.toThrow(/not a name/);
         await expect(seal("alice", "Not An App", "preferences", "light")).rejects.toThrow();
         const big = "00".repeat(session.MAX_SEAL + 1);
-        await expect(answer("host", "alice", { op: "ks/seal", account: "alice", app: "home", name: "preferences", data: big } as never)).rejects.toThrow(/more than is sealed at once/);
+        await expect(ks("host", "alice", { op: "ks/seal", account: "alice", app: "home", name: "preferences", data: big })).rejects.toThrow(/more than is sealed at once/);
+    });
+    it("what is refused for its size or its name is refused BEFORE THE APP'S KEY IS MADE: data of one byte more than is sealed, a block of one byte more than a block is, a name that is none; the vault's secret is not read for it and no key is made", async () => {
+        browser().use();
+        await open(passkey(0x2a, "alice"), "alice");
+        const whose = { account: "alice", app: "home", name: "preferences" };
+        // (What makes the app's key, and what reads the vault's secret for it: keystore.ts `appKey`.)
+        const [made, recalled] = [vi.spyOn(session, "settingsKeyOf"), vi.spyOn(store, "recallOwn")];
+        const counted = () => ({ "keys made": made.mock.calls.length, "the secret read": recalled.mock.calls.length });
+        const ending = (request: Record<string, unknown>) =>
+            ks("host", "alice", request).then(
+                () => "answered",
+                (e: Error) => e.message,
+            );
+        expect({
+            "data of one byte more": await ending({ op: "ks/seal", ...whose, data: "00".repeat(session.MAX_SEAL + 1) }),
+            "a block of one byte more": await ending({ op: "ks/open", ...whose, sealed: "00".repeat(session.MAX_SEALED + 1) }),
+            "a name that is none, to seal": await ending({ op: "ks/seal", ...whose, name: "../x", data: hex("light") }),
+            "a name that is none, to open": await ending({ op: "ks/open", ...whose, name: "../x", sealed: hex("light") }),
+        }).toEqual({
+            "data of one byte more": "That is more than is sealed at once.",
+            "a block of one byte more": "That is more than is sealed at once.",
+            "a name that is none, to seal": "That is not a name for sealed data.",
+            "a name that is none, to open": "That is not a name for sealed data.",
+        });
+        expect(counted()).toEqual({ "keys made": 0, "the secret read": 0 });
+        // (The watch is on what makes the key: for what is within the most, the secret is read and the key made, once.)
+        await seal("alice", "home", "preferences", "light");
+        expect(counted()).toEqual({ "keys made": 1, "the secret read": 1 });
+        // (The same rule where the two are called with a key in hand, by whoever calls them: session.ts.)
+        const key = new Uint8Array(32).fill(9);
+        const said = (call: Promise<Uint8Array>) =>
+            call.then(
+                () => "done",
+                (e: Error) => e.message,
+            );
+        expect({
+            "data of one byte more": await said(session.sealBytes(key, "alice", "home", "preferences", new Uint8Array(session.MAX_SEAL + 1))),
+            "a block of one byte more": await said(session.openBytes(key, "alice", "home", "preferences", new Uint8Array(session.MAX_SEALED + 1))),
+        }).toEqual({ "data of one byte more": "That is more than is sealed at once.", "a block of one byte more": "That is more than is sealed at once." });
+    });
+    it("THE MOST: 256 KiB is sealed, to a block of the most bytes a block is (the largest record: 262,181), and opens again; a block of one byte more is refused for its size", async () => {
+        browser().use();
+        await open(passkey(0x2a, "alice"), "alice");
+        const most = "5a".repeat(session.MAX_SEAL);
+        const whose = { account: "alice", app: "home", name: "preferences" };
+        const { sealed } = await ks<{ sealed: string }>("host", "alice", { op: "ks/seal", ...whose, data: most });
+        expect([session.MAX_SEALED, sealed.length / 2]).toEqual([262_181, 262_181]);
+        expect((await ks<{ data: string }>("host", "alice", { op: "ks/open", ...whose, sealed })).data === most).toBe(true);
+        expect(await opening(sealed + "00")).toBe("That is more than is sealed at once.");
     });
 });

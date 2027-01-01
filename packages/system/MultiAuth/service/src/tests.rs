@@ -5,7 +5,11 @@
 
 mod billing;
 mod demo;
+mod frozen_address;
 mod invites;
+mod owner;
+mod owner_change;
+mod owner_freeze;
 mod queries;
 mod site;
 mod story;
@@ -73,12 +77,35 @@ pub fn sign(key: &SigningKey, digest: &[u8]) -> Vec<u8> {
 /// Pushes `actions` as one transaction signed with `keys` (and carrying
 /// their claims): with none, UNSIGNED, with no claim at all.
 pub fn push(chain: &Chain, actions: Vec<Action>, keys: &[&SigningKey]) -> TransactionTrace {
+    let claims = keys.iter().map(|k| claim(chain, k)).collect();
+    push_claimed(chain, actions, claims, keys)
+}
+
+/// `push`, with the claim of each key as given, in the keys' order: for a
+/// key whose claim names other code than its type's checker holds now.
+pub fn push_claimed(
+    chain: &Chain,
+    actions: Vec<Action>,
+    claims: Vec<Claim>,
+    keys: &[&SigningKey],
+) -> TransactionTrace {
     // (A new block: the same actions pushed again are another transaction.)
     chain.start_block();
+    push_in_block(chain, actions, claims, keys)
+}
+
+/// `push_claimed` in the block that is being built: for two transactions
+/// of one block.
+pub fn push_in_block(
+    chain: &Chain,
+    actions: Vec<Action>,
+    claims: Vec<Claim>,
+    keys: &[&SigningKey],
+) -> TransactionTrace {
     let mut tx = Transaction {
         tapos: Default::default(),
         actions,
-        claims: keys.iter().map(|k| claim(chain, k)).collect(),
+        claims,
     };
     chain.fill_tapos(&mut tx, 2);
     // (A claim names code by its hash here, and no need goes by a hash:
@@ -462,6 +489,145 @@ fn direct_needs_the_keys_of_n_distinct_approvers(
     // any two, and with a stranger's key beside them
     ok(push(&chain, vec![mint(BOARD, 502)], &[&d, &b, &c]));
     assert_eq!(issuer_of(&chain, 502), Some(BOARD));
+    Ok(())
+}
+
+// A HELD MEMBER'S KEY IS NO APPROVAL. While the accounts service holds a
+// member that is an account (`accounts::freeze`), the service asks who
+// decides for the member, which is the accounts service, and that says
+// no: the member's key counts for nothing, the other members carry what
+// they carry without it, and once the member is released its key counts
+// again. FAULT: the member's auth service is asked whatever the hold (a
+// held account still acts for the accounts it is a member of).
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn a_held_members_key_is_no_approval(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let [a, b, c, _] = four_keyed(&chain);
+    role(&chain, BOARD, &[ALICE, BOB, CAROL], 2);
+    let no = no_authority(BOARD);
+    let accounts_service = || accounts::Wrapper::pack_from(accounts::SERVICE);
+
+    ok(push(
+        &chain,
+        vec![accounts_service().freeze(vec![ALICE], None)],
+        &[],
+    ));
+    refused(push(&chain, vec![mint(BOARD, 511)], &[&a, &b]), &no);
+    assert_eq!(issuer_of(&chain, 511), None);
+    // the two others, and with the held member's key beside theirs
+    ok(push(&chain, vec![mint(BOARD, 511)], &[&b, &c]));
+    ok(push(&chain, vec![mint(BOARD, 512)], &[&a, &b, &c]));
+    assert_eq!(issuer_of(&chain, 512), Some(BOARD));
+
+    ok(push(
+        &chain,
+        vec![accounts_service().unfreeze(vec![ALICE], None)],
+        &[],
+    ));
+    ok(push(&chain, vec![mint(BOARD, 513)], &[&a, &b]));
+    assert_eq!(issuer_of(&chain, 513), Some(BOARD));
+    Ok(())
+}
+
+// THE APPROVAL A MEMBER GAVE DOES NOT COUNT WHILE THE MEMBER IS HELD. Two
+// of three: alice proposes and bob approves, so the proposal has what it
+// needs. Bob is then held (`accounts::freeze`): the count is one of two,
+// and the send is refused to the account and to a member. Nothing is
+// deleted: the proposal holds both approvals, and once bob is released
+// it is sent as it stands. FAULT: an approval counted as it was stored,
+// whatever became of the member since (a thief approves first; the hold
+// that follows denies it nothing).
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn a_held_members_approval_does_not_count_until_its_release(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    board_of_three(&chain);
+    let accounts_service = || accounts::Wrapper::pack_from(accounts::SERVICE);
+    let id = propose(&chain, ALICE, BOARD, vec![mint(BOARD, 521)]);
+    assert!(Wrapper::push_from(&chain, BOB).approve(id).get()?);
+
+    ok(push(
+        &chain,
+        vec![accounts_service().freeze(vec![BOB], None)],
+        &[],
+    ));
+    refused(send(&chain, BOARD, id), &no_authority(BOARD));
+    refused(send(&chain, ALICE, id), &not_approved(1, 2));
+    assert_eq!(issuer_of(&chain, 521), None);
+    assert_eq!(
+        stored(&chain, id)
+            .unwrap()
+            .approvals
+            .iter()
+            .map(|a| a.member)
+            .collect::<Vec<_>>(),
+        vec![ALICE, BOB]
+    );
+
+    ok(push(
+        &chain,
+        vec![accounts_service().unfreeze(vec![BOB], None)],
+        &[],
+    ));
+    ok(send(&chain, BOARD, id));
+    assert_eq!(issuer_of(&chain, 521), Some(BOARD));
+    Ok(())
+}
+
+// AND NEITHER DOES ITS ACCEPTANCE OF A STAGED TRANSACTION. A team that
+// needs one: alice accepts what is staged as the team, and is then held.
+// The staged transaction is not run: the staged-transaction service asks,
+// of each accepter it reaches, who decides for the account, and for a
+// held account that is the accounts service, which says no. Nothing is
+// deleted: once alice is released her acceptance runs it. FAULT: an
+// acceptance counted as it was stored, whatever became of the account
+// that gave it.
+#[psibase::test_case(packages(
+    "MultiAuth",
+    "TestDefiner",
+    "AuthSig",
+    "AuthDelegate",
+    "Nft",
+    "StagedTx"
+))]
+fn a_held_members_acceptance_of_a_staged_transaction_does_not_count(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    use psibase::services::staged_tx;
+    for name in [ALICE, BOB, ASKER] {
+        open_account(&chain, name);
+    }
+    let team = account!("oneteam");
+    role(&chain, team, &[ALICE, BOB], 1);
+    let accounts_service = || accounts::Wrapper::pack_from(accounts::SERVICE);
+
+    chain.start_block();
+    let id = staged_tx::Wrapper::push_from(&chain, ASKER)
+        .propose(vec![mint(team, 531)], false)
+        .get()?;
+    let txid = staged_tx::Wrapper::push(&chain)
+        .get_staged_tx(id)
+        .get()?
+        .txid;
+    staged_tx::Wrapper::push_from(&chain, ALICE)
+        .accept(id, txid.clone())
+        .get()?;
+    let execute = || staged_tx::Wrapper::push_from(&chain, ASKER).execute(id, txid.clone());
+
+    ok(push(
+        &chain,
+        vec![accounts_service().freeze(vec![ALICE], None)],
+        &[],
+    ));
+    execute().match_error(&format!("Authorization for {team} failed"))?;
+    assert_eq!(issuer_of(&chain, 531), None);
+
+    ok(push(
+        &chain,
+        vec![accounts_service().unfreeze(vec![ALICE], None)],
+        &[],
+    ));
+    execute().get()?;
+    assert_eq!(issuer_of(&chain, 531), Some(team));
     Ok(())
 }
 
