@@ -92,7 +92,7 @@ SAID_OF_A_FILE = {
 # below goes up. Raising one is a change to the check, and is reviewed as one.
 # It is the ceiling of OWN_LIST, the list beside the check, and of no other: a list given with --known
 # is another tree's.
-CEILING = {PAGES: 43, PLUGINS: 42, DOORS: 5}
+CEILING = {PAGES: 43, PLUGINS: 39, DOORS: 5}
 OWN_LIST = os.path.join(os.path.dirname(os.path.abspath(__file__)), "direct-graphql", "known.txt")
 
 # ----------------------------------------------------------------------------------------------------

@@ -66,8 +66,6 @@ packages/system/VirtualServer/plugin/src/query.rs 4
 packages/user/Branding/plugin/src/lib.rs 1
 # packages/user/Host (an old plugin)
 packages/user/Host/plugin/http/src/lib.rs 2
-# packages/user/Packages (an old plugin)
-packages/user/Packages/plugin/src/lib.rs 3
 # packages/user/Tokens (an old plugin)
 packages/user/Tokens/plugin/src/plugin.rs 20
 # rust/psibase_plugin (the old plugin library)
