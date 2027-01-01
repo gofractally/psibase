@@ -42,6 +42,7 @@
 // nothing and shows nothing; what it keeps, it keeps in this origin's
 // storage, which no app's script reads.
 import { forPost } from "../keystore-wire";
+import { inviteRelay } from "../passkey/invite-round";
 import * as store from "../store";
 import { isAppName, keysFor, leaveOtk, take } from "../transit";
 import { decodeGrant } from "./grant";
@@ -182,6 +183,7 @@ const collect = async (app: string): Promise<object> => {
 
 /** One answer for each question: a second message with an id that was answered is ignored. */
 const answered = new Set<string>();
+const relay = inviteRelay();
 
 window.addEventListener("message", (event: MessageEvent) => {
     if (window.parent === window || event.source !== window.parent || window.parent !== window.top) return;
@@ -191,6 +193,15 @@ window.addEventListener("message", (event: MessageEvent) => {
     if (above && (above.length !== 1 || above[0] !== event.origin)) return;
     const message = event.data as { v?: unknown; id?: unknown; type?: unknown; grant?: unknown } | null;
     if (!message || message.v !== 1 || typeof message.id !== "string" || message.id.length > 64) return;
+    if (app === "home" && message.type === "enter/invite") {
+        if (answered.has(message.id)) return;
+        answered.add(message.id);
+        const origin = event.origin;
+        void relay(event.data, () => begin(app))
+            .catch(() => ({ type: "enter/failed" }))
+            .then((answer) => window.parent.postMessage(forPost({ v: 1, id: message.id, ...answer }), origin));
+        return;
+    }
     if (message.type !== "enter/begin" && message.type !== "enter/finish" && message.type !== "enter/collect") return;
     const id = `${message.type}\n${message.id}`;
     if (answered.has(id)) return;

@@ -1258,6 +1258,43 @@
                     stroke-dashoffset: 0;
                 }
             }
+            #signin:not(:has(.si-view:not([hidden]))),
+            #signin:has(#view-working:not([hidden]) #working-detail:empty) {
+                --progress-bg: #fafbf9;
+                --progress-ink: #142629;
+                background: var(--progress-bg);
+            }
+            @media (prefers-color-scheme: dark) {
+                #signin:not(:has(.si-view:not([hidden]))),
+                #signin:has(#view-working:not([hidden]) #working-detail:empty) {
+                    --progress-bg: #0f191b;
+                    --progress-ink: #f4f7f6;
+                }
+            }
+            #signin:not(:has(.si-view:not([hidden]))) :is(.si-backdrop, .si-shell) { visibility: hidden; }
+            #signin #view-working:has(#working-detail:empty) {
+                position: fixed;
+                inset: 0;
+                z-index: 10;
+                padding: 0;
+                display: flex;
+                flex-direction: column;
+                justify-content: center;
+                align-items: center;
+                gap: 16px;
+                background: var(--progress-bg);
+                color: var(--progress-ink);
+            }
+            #signin #view-working:has(#working-detail:empty)[hidden] { display: none; }
+            #signin #view-working:has(#working-detail:empty) .si-spinner {
+                width: 32px;
+                height: 32px;
+                box-sizing: border-box;
+                border-color: #d7dfdc;
+                border-top-color: #ffac32;
+            }
+            #signin #view-working:has(#working-detail:empty) h2 { margin: 0; font: 500 16px/24px system-ui; color: inherit; }
+            #signin #working-detail:empty { display: none; }
         </style>
     </head>
     <body id="signin">

@@ -19,6 +19,7 @@
         <script type="module" src="/src/enter/page.ts"></script>
     </head>
     <body>
+        <div id="wait" role="status"></div>
         <main>
             <div class="brand">
                 <div class="lock" aria-hidden="true">
@@ -26,9 +27,8 @@
                 </div>
                 <div class="brand-text"><span class="brand-name">Vault</span><span class="brand-host" id="brand-host"></span></div>
             </div>
-            <h1 id="title">One moment</h1>
+            <h1 id="title"></h1>
             <p class="who" id="who"></p>
-            <div class="spinner" id="busy" aria-hidden="true" hidden></div>
             <p id="lede"></p>
             <p class="notice" id="notice" role="alert" hidden></p>
             <button class="primary" id="act" hidden></button>

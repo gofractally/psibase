@@ -23,10 +23,7 @@
 // The key and the secret are kept for this tab (sessionStorage, by ticket)
 // until the visitor has gone: a reload asks for the same invite again, and
 // makes no second one.
-import { $, api, hostLine, inviteErrorWords, notice, providerErrorWords, root, rootName, TICKET } from "./common.js";
-
-const query = new URLSearchParams(location.search);
-const ticket = query.get("ticket");
+import { $, api, hostLine, inviteErrorWords, notice, root, rootName, showUnsupported, supportsAccount, TICKET } from "./common.js";
 
 const b64url = (bytes) =>
     btoa(String.fromCharCode(...bytes))
@@ -57,70 +54,64 @@ const make = async () => {
     };
 };
 
-const KEPT = `invite:${ticket}`;
 /** This tab's key for this ticket: the one made before, or a new one. */
-const keyOfTab = async () => {
+const keyOfTab = async (ticket) => {
+    const keptAt = `invite:${ticket}`;
     try {
-        const kept = JSON.parse(sessionStorage.getItem(KEPT) ?? "null");
+        const kept = JSON.parse(sessionStorage.getItem(keptAt) ?? "null");
         if (kept && typeof kept.fingerprint === "string" && typeof kept.sealed === "string" && typeof kept.secret === "string") return kept;
     } catch {
         // Not kept, or not readable: a new one.
     }
     const made = await make();
     try {
-        sessionStorage.setItem(KEPT, JSON.stringify(made));
+        sessionStorage.setItem(keptAt, JSON.stringify(made));
     } catch {
         // A browser that keeps nothing: a reload makes another invite.
     }
     return made;
 };
 
-const over = (text, startAgain = true) => {
-    $("lede").textContent = text;
-    $("leave").hidden = !startAgain;
-};
-
-const ask = async () => {
-    $("again").hidden = true;
-    notice();
-    const key = await keyOfTab();
-    let made;
-    try {
-        made = await api("/invite", { ticket, fingerprint: key.fingerprint, sealed: key.sealed });
-    } catch (e) {
-        notice(inviteErrorWords(e.code, e.message, rootName));
-        // Asking again is of use where the network did not confirm in time or could not be reached; not where it refused.
-        const again = e.code === "not-confirmed" || e.status === undefined || e.status >= 500;
-        $("again").hidden = !again || e.code === "closed";
+export const finishSignup = async (ticket) => {
+    if (!supportsAccount()) return showUnsupported();
+    if (typeof ticket !== "string" || !TICKET.test(ticket)) {
+        $("signup").hidden = false;
+        $("lede").textContent = "This page is reached from creating an account.";
         $("leave").hidden = false;
-        $("lede").textContent = "";
         return;
     }
-    if (typeof made.address !== "string" || !/^[0-9a-z]{1,7}$/.test(made.address)) {
-        notice("Something went wrong. Try again.");
-        $("again").hidden = false;
-        return;
-    }
-    $("lede").textContent = "Your invitation is ready.";
-    // (In place of this page: Back from the invitation is not to ask for a second one.)
-    location.replace(`${location.protocol}//invite.${root}/i/${made.address}#${key.secret}`);
+
+    let key;
+    const attempt = async () => {
+        $("again").hidden = true;
+        if ($("providers")?.hidden || !$("providers")) $("signup").hidden = true;
+        notice();
+        $("signup").setAttribute("aria-busy", "true");
+        try {
+            const info = await api("/ticket/info", { ticket });
+            if (info?.state !== "verified") return location.replace("/");
+            key ??= await keyOfTab(ticket);
+            const made = await api("/invite", { ticket, fingerprint: key.fingerprint, sealed: key.sealed });
+            if (typeof made?.address !== "string" || !/^[0-9a-z]{1,7}$/.test(made.address)) throw new Error();
+            location.replace(`${location.protocol}//invite.${root}/i/${made.address}#${key.secret}`);
+        } catch (e) {
+            $("signup").removeAttribute("aria-busy");
+            $("signup").hidden = false;
+            if ($("providers")) $("providers").hidden = true;
+            $("leave").textContent = "Start again";
+            $("leave").href = "/";
+            $("leave").hidden = false;
+            const expired = e.status === 404 || e.status === 410;
+            notice(inviteErrorWords(expired ? "ticket-expired" : e.code, e.message, rootName));
+            const retryable = e.code === "not-confirmed" || e.status === undefined || e.status >= 500;
+            $("again").hidden = !retryable || e.code === "closed";
+        }
+    };
+    $("again").onclick = attempt;
+    await attempt();
 };
 
-const start = async () => {
+if (globalThis.location?.pathname === "/ready") {
     $("host").textContent = hostLine(rootName);
-    $("again").addEventListener("click", () => void ask());
-    if (!ticket || !TICKET.test(ticket)) return over("This page is reached from creating an account.", false);
-    let info;
-    try {
-        info = await api("/ticket/info", { ticket });
-    } catch (e) {
-        // (A ticket counts only in the browser it was issued to.)
-        return over(e.code === "other-browser" ? providerErrorWords("other-browser") : e.status === 404 || e.status === 410 ? "This sign-up ran out of time. Start again." : e.message);
-    }
-    if (info.state !== "verified") return location.replace("/");
-    const from = typeof info.provider === "string" && info.provider ? ` on ${info.provider}` : "";
-    $("lede").textContent = `You're verified as ${typeof info.handle === "string" && info.handle ? info.handle : "a person"}${from}. Making your invitation to ${rootName}…`;
-    await ask();
-};
-
-void start();
+    void finishSignup(new URLSearchParams(location.search).get("ticket"));
+}

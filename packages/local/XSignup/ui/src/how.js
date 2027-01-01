@@ -31,12 +31,8 @@
 //                           or null for a provider that has none (it
 //                           answered at once).
 //
-// The provider sends the visitor back to this host, which sends them to
-// `/ready?ticket=<ticket>`; a provider with no page is skipped and this page
-// goes there itself. The ticket is the service's own name for this sign-up:
-// it is in the address of this host's pages only, and the pages send no
-// referrer.
-import { $, api, appAddress, appName, beginErrorWords, createsAccounts, hostLine, localPath, noAccountsWords, notice, providerErrorWords, root, rootName, signInAddress } from "./common.js";
+import { $, api, appAddress, appName, beginErrorWords, createsAccounts, hostLine, localPath, noAccountsWords, notice, providerErrorWords, root, rootName, showUnsupported, signInAddress, supportsAccount, TICKET } from "./common.js";
+import { finishSignup } from "./ready.js";
 
 const query = new URLSearchParams(location.search);
 const app = appName(query.get("app"));
@@ -65,10 +61,14 @@ const start = async () => {
     }
     // "Not now": back to the app the visitor came from, or to the network.
     $("leave").href = app ? appAddress(app, path) : `${location.protocol}//${root}/`;
+    if (!supportsAccount()) return showUnsupported();
     let status;
     try {
         status = await api("/status");
     } catch (e) {
+        document.title = $("title").textContent = "Could not check sign-up";
+        $("again").hidden = false;
+        $("again").onclick = () => location.reload();
         return notice(e.message);
     }
     if (!createsAccounts(status)) {
@@ -89,8 +89,7 @@ const start = async () => {
     }
     document.title = "Create an account";
     $("title").textContent = "Create an account";
-    $("steps").hidden = false;
-    $("lede").textContent = `An account on ${rootName} works in every app. ${offered(status)} First, show that you are a person, one of these ways:`;
+    $("lede").textContent = `An account on ${rootName} works in every app. ${offered(status)}`;
     for (const provider of status.providers) {
         if (typeof provider?.name !== "string" || typeof provider.label !== "string") continue;
         const button = document.createElement("button");
@@ -100,12 +99,20 @@ const start = async () => {
         button.onclick = async () => {
             notice();
             for (const each of $("providers").querySelectorAll("button")) each.disabled = true;
+            button.setAttribute("aria-busy", "true");
             try {
                 const begun = await api("/begin", next === undefined ? { provider: provider.name } : { provider: provider.name, next });
-                if (typeof begun.ticket !== "string") throw new Error("Something went wrong. Try again.");
-                // (In place of this page: Back from the provider or the invitation is not to begin a second sign-up.)
-                location.replace(typeof begun.url === "string" && begun.url ? begun.url : `/ready?${new URLSearchParams({ ticket: begun.ticket })}`);
+                if (typeof begun.ticket !== "string" || !TICKET.test(begun.ticket)) throw new Error("Could not start sign-up. Try again.");
+                if (typeof begun.url === "string" && begun.url) return location.replace(begun.url);
+                const resume = `/ready?${new URLSearchParams({ ticket: begun.ticket })}`;
+                try {
+                    history.replaceState(null, "", resume);
+                } catch {
+                    return location.replace(resume);
+                }
+                return finishSignup(begun.ticket);
             } catch (e) {
+                button.removeAttribute("aria-busy");
                 for (const each of $("providers").querySelectorAll("button")) each.disabled = false;
                 notice(beginErrorWords(e.status, e.message, rootName));
             }
@@ -114,4 +121,6 @@ const start = async () => {
     }
 };
 
-void start();
+void start().finally(() => {
+    $("signup").hidden = false;
+});

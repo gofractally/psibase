@@ -17,6 +17,7 @@ stack-size = 16384
 [dependencies]
 psio = { path = "../../../../external/psio/rust/psio" }
 psibase = { path = "../../../../rust/psibase", version = "0.29.0" }
+psibase_name_price = { path = "../../../../rust/psibase_name_price" }
 psibase_service = { path = "../../../../rust/psibase_service", version = "0.29.0" }
 psibase_macros = { path = "../../../../rust/psibase_macros", version = "0.29.0" }
 serde = { version = "1.0.208", features = ["derive"] }

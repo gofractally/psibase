@@ -211,7 +211,8 @@ export const goesStraightBack = (quiet: boolean, session: boolean): boolean => q
  * passes at the end of every sign-up where storage is kept apart. It says only that it goes on. `host`: the app's
  * host, where the address names an app; with none, no line.
  */
-export const passingWords = (arrival: boolean, host?: string): [heading: string, line: string] => [arrival ? "One moment" : "Welcome back", host ? `Opening ${host}` : ""];
+export const passingWords = (arrival: boolean, host?: string): [heading: string, line: string] =>
+    arrival ? [host?.startsWith("home.") ? "Opening Home…" : "Signing in…", ""] : ["Welcome back", host ? `Opening ${host}` : ""];
 
 // ------------------------------------------------------------------ rule 7
 

@@ -66,9 +66,9 @@ describe("whether the note is left in the round that takes up an arrival (`leave
 
 // (gofractally/psibase#3413. WHICH round it is, the page says from what its load took up: main.ts `begin`, which no test can load.)
 describe("the words of the passing screen, while a visit that is signed in already goes on to the app (`passingWords`)", () => {
-    it('in the round that takes up an arrival of the account at the app: "One moment", and where it goes. Nobody comes back there: the person signed up a moment ago', () => {
+    it('in the round that takes up an arrival of the account at the app: a single progress label. Nobody comes back there: the person signed up a moment ago', () => {
         // FAULT (the screen says "Welcome back" in every round, as before #3413): red here.
-        expect(passingWords(true, "home.psibase.localhost")).toEqual(["One moment", "Opening home.psibase.localhost"]);
+        expect(passingWords(true, "home.psibase.localhost")).toEqual(["Opening Home…", ""]);
     });
     it('in any other round: "Welcome back", as ever', () => {
         // FAULT (the screen says "One moment" in every round): red here.

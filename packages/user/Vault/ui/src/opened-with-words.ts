@@ -75,12 +75,6 @@ export const backupFileWords = {
     notCheckable: "This vault cannot be checked against a backup file here. Nothing was changed. The file can restore it in another browser.",
 };
 
-/** While an account is being made (passkey.html `wait`; passkey/page.ts `waiting`). Said of a passkey. */
-export const signUpWords = {
-    /** What to do once in, and which of the two brings back what if the passkey is lost. */
-    onceIn: "Once you are in, choose a recovery partner and save a backup file of your vault. If the passkey is ever lost, the partner brings back the account, and only the file brings back the vault.",
-};
-
 /** The vault's unlock on the passkey page (passkey/page.ts `openVault`). */
 export const unlockWords = (byKey: boolean) => {
     const it = openedWith(byKey);

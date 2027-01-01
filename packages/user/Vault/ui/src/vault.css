@@ -134,25 +134,30 @@ details p { font-size: 13.5px; margin: 8px 0 0; }
 #why p { overflow-wrap: anywhere; }
 pre.key { margin: 6px 0 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; color: var(--ink); font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; word-break: break-all; user-select: all; }
 
-/* What another host says on the vault's page: always in a box of its own, named. */
-.said {
-    margin: 1rem 0 0;
-    padding: 0.6rem 0.8rem;
-    border-left: 3px solid currentColor;
-    opacity: 0.85;
-    font-size: 0.9rem;
-    overflow-wrap: anywhere;
+body:has(> #wait:not([hidden])) { background: #fafbf9; color: #142629; min-height: 100dvh; }
+#wait:not([hidden]) + main { display: none; }
+#wait {
+    text-align: center;
+    font: 500 16px/24px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    min-height: 72px;
 }
-.said-by {
+#wait::before {
+    content: "";
     display: block;
-    font-size: 0.75rem;
-    text-transform: none;
-    opacity: 0.7;
-    margin-bottom: 0.2rem;
+    box-sizing: border-box;
+    width: 32px;
+    height: 32px;
+    margin: 0 auto 16px;
+    border-radius: 50%;
+    border: 3px solid #d7dfdc;
+    border-top-color: #ffac32;
+    animation: spin 0.9s linear infinite;
 }
-ul.safe li {
-    margin-bottom: 0.4rem;
+@media (prefers-color-scheme: dark) {
+    body:has(> #wait:not([hidden])) { background: #0f191b; color: #f4f7f6; }
+    #wait::before { border-color: #344445; border-top-color: #ffac32; }
 }
+@media (prefers-reduced-motion: reduce) { #wait::before { animation: none; } }
 
 /* Another way than a passkey (passkey.html, src/passkey/secret-key.ts): the small link, with room to press it, and
    the field a key is typed in. */

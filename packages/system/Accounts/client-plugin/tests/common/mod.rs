@@ -36,6 +36,7 @@ pub const OTHER_MODULE: &[u8] = b"\0asm\x01\0\0\0\x01\x04\x01\x60\0\0\0\x02\x01a
 pub struct Host {
     pub store: Store,
     /// `tx_add_allowed` as it came: (handle, actions, how).
+    pub proposed: Vec<(u64, Vec<Action>)>,
     pub allowed: Vec<(u64, Vec<Action>, u8)>,
     /// What the broker answers `tx_callers`: the transaction the plugin
     /// that asks has open (none: it opened none).
@@ -143,6 +144,11 @@ impl Host {
                         (OK, psio::to_pssz(&self.store.apply(&a.writes).unwrap()))
                     }
                     "tx_callers" => (OK, psio::to_pssz(&self.asker_opened)),
+                    "tx_add" => {
+                        let a: args::tx_add = psio::from_pssz(&envelope.body).unwrap();
+                        self.proposed.push((a.handle, a.actions));
+                        (OK, Vec::new())
+                    }
                     "tx_add_allowed" => {
                         let a: args::tx_add_allowed = psio::from_pssz(&envelope.body).unwrap();
                         self.allowed.push((a.handle, a.actions, a.how));

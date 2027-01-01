@@ -180,6 +180,10 @@ pub const CHOOSE_TITLE: &str = "Choose the program";
 interface! {
     pub trait Api = "accounts" {
         fn login(user: String, service: String, chain: String);
+
+        /// Propose a new numbered subaccount authenticated by the calling service.
+        /// Only joins an open transaction. Never changes an existing account.
+        fn propose_child(slot: u8, label: String);
         /// Replaces the program of `account` with `code` (the chain's
         /// `setcode::setCode`, default VM type and version): `code` is the
         /// code as the chain stores it (one Brotli stream) and

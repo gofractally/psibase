@@ -5,6 +5,8 @@
 //! `../../src/Accounts.cpp`; what it lacks of this one is listed at its top
 //! (`TODO(cpp-catch-up)`).
 
+mod market;
+
 #[psibase::service_tables]
 #[allow(non_snake_case)]
 pub mod tables {
@@ -89,6 +91,22 @@ pub mod tables {
             self.account
         }
     }
+    // 3 and 4 are raw spelling and subaccount indexes. A single primary
+    // key holds the eight bounded bands. No scan or history on a quote.
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct NameMarket {
+        pub token: u32,
+        pub base: u64,
+        pub bands: [crate::market::Band; 8],
+    }
 }
 
 /// The UI events (`Accounts.hpp`, `AuthSeqMoved`).
@@ -153,8 +171,9 @@ pub mod ui {
 pub mod service {
     use crate::tables::*;
     use psibase::services::accounts::{
-        NewAccountMode, Owner, Ownership, Recovery, Request, ACTS_AS_PRIMARY, HELD, OWNER_CHANGED,
-        OWNER_CLAIMED, OWNER_CREATED, REQUEST_CANCELLED, REQUEST_OWNER_CHANGE, REQUEST_SETTLED,
+        NameQuote, NewAccountMode, Owner, Ownership, Recovery, Request, ACTS_AS_PRIMARY, HELD,
+        OWNER_CHANGED, OWNER_CLAIMED, OWNER_CREATED, REQUEST_CANCELLED, REQUEST_OWNER_CHANGE,
+        REQUEST_SETTLED,
     };
     use psibase::services::transact::auth_interface::AuthWrapper;
     use psibase::services::transact::ServiceMethod;
@@ -371,6 +390,53 @@ pub mod service {
             .unwrap();
     }
 
+    // Paid approvals are consumed once, are bound to the full spelling
+    // (including hashed names), and live only for this transaction.
+    static mut PAID_NAMES: Vec<String> = Vec::new();
+    #[allow(static_mut_refs)]
+    fn paid_names() -> &'static mut Vec<String> {
+        unsafe { &mut PAID_NAMES }
+    }
+
+    #[action]
+    fn openNames(token: u32, base: u64, starts: Vec<u64>, targets: Vec<u32>, periods: Vec<u32>) {
+        check(
+            get_sender() == SERVICE,
+            "only accounts opens the name market",
+        );
+        crate::market::open(token, base, starts, targets, periods);
+    }
+
+    #[action]
+    fn nameQuote(name: String) -> NameQuote {
+        crate::market::quote(&name)
+    }
+
+    #[action]
+    fn giftMinimum() -> u64 {
+        crate::market::least()
+    }
+
+    #[action]
+    fn buyName(name: String, most: u64) -> u64 {
+        let account =
+            AccountNumber::from_exact(&name).unwrap_or_else(|_| abort_message("invalid name"));
+        check(
+            !account.is_subaccount()
+                && account.value != 0
+                && !name.starts_with("x-")
+                && is_account_name(&name),
+            "invalid primary name",
+        );
+        check(
+            !exists(account) && !paid_names().contains(&name),
+            "name taken or already paid",
+        );
+        let amount = crate::market::buy(&name, most);
+        paid_names().push(name);
+        amount
+    }
+
     #[action]
     fn preapproveAcc(name: AccountNumber) {
         if name.is_subaccount() {
@@ -468,7 +534,8 @@ pub mod service {
                     !str_name.starts_with("x-"),
                     "The 'x-' account prefix is reserved for infrastructure providers",
                 );
-                if str_name.len() < MIN_ALLOWED_ACCOUNT_LENGTH {
+                if str_name.len() < MIN_ALLOWED_ACCOUNT_LENGTH && !paid_names().contains(&str_name)
+                {
                     abort_message(&format!(
                         "account name must be at least {} characters: {}",
                         MIN_ALLOWED_ACCOUNT_LENGTH, str_name
@@ -509,6 +576,15 @@ pub mod service {
             }
             return false;
         }
+        if !name.is_subaccount() && !str_name.starts_with("x-") && crate::market::enabled() {
+            let paid = paid_names();
+            let i = paid
+                .iter()
+                .position(|s| s == &str_name)
+                .unwrap_or_else(|| abort_message("name payment required"));
+            paid.swap_remove(i);
+        }
+
         check(authService != SERVICE, NOT_AN_AUTH_SERVICE);
         check(
             account_index.get(&authService).is_some(),

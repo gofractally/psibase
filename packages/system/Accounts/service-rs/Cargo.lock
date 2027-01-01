@@ -15,6 +15,7 @@ dependencies = [
  "async-graphql",
  "psibase",
  "psibase_macros",
+ "psibase_name_price",
  "psibase_service",
  "psio",
  "serde",
@@ -2129,6 +2130,14 @@ version = "0.29.0"
 dependencies = [
  "psibase-macros-derive",
  "psibase-rust-workspace-hack",
+]
+
+[[package]]
+name = "psibase_name_price"
+version = "0.29.0"
+dependencies = [
+ "psibase-rust-workspace-hack",
+ "psibase_names",
 ]
 
 [[package]]

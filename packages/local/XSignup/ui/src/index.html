@@ -12,19 +12,16 @@
         <script type="module" src="/how.js"></script>
     </head>
     <body>
-        <main>
-            <ol class="steps" id="steps" hidden>
-                <li class="now">Verify</li>
-                <li>Invitation</li>
-                <li>Account</li>
-            </ol>
+        <main id="signup" hidden>
             <h1 id="title"></h1>
             <p class="host" id="host"></p>
             <p id="lede"></p>
             <p class="notice" id="notice" role="alert" hidden></p>
             <div id="providers"></div>
+            <button class="primary" id="again" type="button" hidden>Try again</button>
             <p id="login-row" hidden><a id="login" href="/">Log in</a></p>
             <p><a id="leave" href="/">Not now</a></p>
         </main>
+        <p class="progress" role="status">Starting sign-up…</p>
     </body>
 </html>

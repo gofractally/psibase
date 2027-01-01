@@ -9,6 +9,7 @@ members = [
     "psibase",
     "psibase-cli",
     "psibase_code",
+    "psibase_name_price",
     "psibase_code_c",
     "psibase_checker_list",
     "psibase_macros",

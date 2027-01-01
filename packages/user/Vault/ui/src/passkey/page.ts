@@ -17,14 +17,14 @@
 //        A SIGN-UP, which is always with an invite (invite.ts;
 //        gofractally/psibase#2532: every new account enters by one, the
 //        node's own sign-up service included, which only makes the invite).
-//        In a window the invite service's own page opened: the passkey,
+//        In this tab or a window the Invite page opened: the passkey,
 //        the vault and the keys are made; the app's keys are sealed to the
 //        one-time key the vault's frame under the app's page left with the
 //        node (transit.ts `otk`); the account's sign-in for the app is
-//        signed. The window that opened this one is told the name and the
-//        two public keys and creates the account with the invite's
-//        credential. Then the sealed keys and the sign-in are left for
-//        the app, that window is told so, and the visitor goes there.
+//        signed. Home relays the public pair to its Invite frame, which
+//        submits the creation. A one-use confirmation lets Vault publish
+//        the sealed keys and sign-in only after creation. Older standalone
+//        pages use the opener channel for the same exchange.
 //        Nothing is signed for the account once it exists. Nothing of the
 //        invite comes here, and a window opened by anybody else is told
 //        nothing.
@@ -80,6 +80,7 @@ import { put, putFor, putOwnLogin, waitingOtk } from "../transit";
 import { sealedGrantFor } from "../enter/make-grant";
 import { LOGIN_SECONDS, type FinaliseCode, type Outcome, asksAgain, createAccount, signedLogin } from "./signup";
 import { type Channel, inviteAddress, inviteOrigin, openChannel, readOutcome } from "./invite";
+import { type Pending, authorized, resume, round, suspend } from "./invite-round";
 import { askCheckers, askHead, cannotSignHere, headReader, noNewPasskey } from "./signing";
 import { appOnTheWay } from "./app";
 import { carried } from "./held";
@@ -100,12 +101,16 @@ import {
     unlockWith,
 } from "./passkey";
 import { WORDS as KEY_WORDS, gatedForm, keyScreenWords, passkeyOrKey, secretKeyForm } from "./secret-key";
-import { notOpenedTitle, ownUnlockNotAsked, ownUnlockSays, signUpWords, unlockWords } from "../opened-with-words";
+import { notOpenedTitle, ownUnlockNotAsked, ownUnlockSays, unlockWords } from "../opened-with-words";
 import { type Asked, wayAsked } from "./way-asked";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const query = new URLSearchParams(location.search);
 const what = query.get("do");
+// Only the fragment carries the opaque ticket back to Home. Each top-level
+// Vault document removes it before starting any operation.
+const handoff = what === "invite" && (/^#(?:join|done)=/.test(location.hash)) ? location.hash.slice(1) : undefined;
+if (handoff) history.replaceState(null, "", location.pathname + location.search);
 const account = query.get("account") ?? "";
 const ACCOUNT_NAME = accountNamePattern;
 const rootName = rootHost().replace(/:\d+$/, "");
@@ -120,7 +125,7 @@ const back = ((): URL | undefined => {
         // The vault's own page that gives an app's pages their keys asks for
         // the passkey here too, and is come back to (enter/page.ts).
         if (what === "get" && url.origin === location.origin && url.pathname === "/grant.html") return url;
-        // A sign-up with an invite is opened by that invite's own page, in a window of its own.
+        // Only this network’s invitation preview can identify the invite.
         if (what === "invite") return inviteAddress(url.href, root, location.protocol);
         return url.host === `supervisor.${root}` && url.pathname === "/sign-in.html" ? url : undefined;
     } catch {
@@ -147,6 +152,16 @@ const screen = (title: string, lede: string, busy = false) => {
     $("why").hidden = true;
 };
 
+const progress = (message: string) => {
+    const wait = $("wait");
+    if (!wait.hidden && wait.textContent === message) return;
+    screen("", "");
+    wait.textContent = message;
+    wait.hidden = false;
+};
+
+const makingKeys = () => (what === "invite" ? progress("Creating account…") : screen("One moment", "Making your keys.", true));
+
 /** Under the screen's words: what the chain said, behind "Details" (closed), as text. */
 const showWhy = (detail: string | undefined) => {
     const why = $<HTMLDetailsElement>("why");
@@ -158,6 +173,12 @@ const showWhy = (detail: string | undefined) => {
 /** One button, and optionally a way out. Resolves when the button is pressed. */
 const button = (label: string, cancel?: () => void) =>
     new Promise<void>((resolve) => {
+        // A browser can refuse the automatic request until a real touch.
+        // The progress overlay must give way to that control, including on Safari.
+        if (!$("wait").hidden) {
+            $("wait").hidden = true;
+            $("title").textContent = what === "invite" ? "Set up your passkey" : label;
+        }
         const act = $<HTMLButtonElement>("act");
         act.textContent = label;
         act.hidden = false;
@@ -232,7 +253,7 @@ onPasskeyWithoutSecret(async (evidence) => {
                     e.preventDefault();
                     key.type = "password";
                     submittedToPasswordManager(key);
-                    screen("One moment", "Making your keys.", true);
+                    makingKeys();
                     resolve();
                 };
                 form.hidden = false;
@@ -257,7 +278,7 @@ onPasskeyWithoutSecret(async (evidence) => {
                     (text) => whyNotPassword(text, name.value || "this passkey", name.value || location.hostname),
                     (text) => {
                         submittedToPasswordManager(input);
-                        screen("One moment", "Making your keys.", true);
+                        makingKeys();
                         resolve(text);
                     },
                 );
@@ -270,11 +291,17 @@ onPasskeyWithoutSecret(async (evidence) => {
 
 // --------------------------------------------------------------- leaving
 
-/** The window that opened a sign-up with an invite: the invite service's page, or nothing. */
-const inviter: Channel | undefined = what === "invite" && back ? openChannel(inviteOrigin(rootHost(), location.protocol)) : undefined;
-
-/** A sign-up with an invite that ends without an account: the invite's page is told why, and this window goes. */
+// Existing invitation pages can still open Vault. Home's single-tab route
+// requires an independent one-time authorization instead.
+const inviter = what === "invite" && back && !handoff ? openChannel(inviteOrigin(rootHost(), location.protocol)) : undefined;
+const returnHome = (step: "finish" | "retry", code = "") => {
+    if (!back || !handoff) return;
+    const token = handoff.slice(handoff.indexOf("=") + 1);
+    const suffix = code && /^[a-z-]{1,32}$/.test(code) ? "." + code : "";
+    location.replace(`https://home.${rootHost()}/@invite${back.pathname}#${step}=${token}${suffix}`);
+};
 const endInvite = (code: string) => {
+    if (handoff) return returnHome("retry", code);
     inviter?.tell("failed", { code });
     window.close();
     // (A browser that does not close it: the visitor is told where to go on. One sentence for every code: what can
@@ -410,7 +437,7 @@ const askSecretKey = () =>
             (secret) => {
                 const field = form?.querySelector<HTMLInputElement>("#sk-field");
                 if (field) submittedToPasswordManager(field);
-                screen("One moment", "Making your keys.", true);
+                makingKeys();
                 resolve(secret);
             },
             () => {
@@ -493,7 +520,7 @@ const create = async () => {
         false,
         userId,
     );
-    screen("One moment", "Making your keys.", true);
+    makingKeys();
     const unlocked = await got.unlock();
     if (isNew) {
         // A NEW ACCOUNT'S PASSKEY PAGE HANDS NOTHING ON UNLESS ITS VAULT WAS MADE IN THIS VISIT. The vault is made with
@@ -559,22 +586,6 @@ const backWith = (code: string) => {
     location.replace(back.href);
 };
 
-/**
- * The words the vault has for the visitor while the account is made, and,
- * apart from them and marked as another host's, what the sign-up service
- * says (`say` in the address, then each status line of its answer).
- */
-const waiting = (name: string, host: string, said: string) => {
-    screen(`Creating ${name}`, "Your keys are made. The network is creating the account.", true);
-    $("said-by").textContent = `${host} says:`;
-    $("said").textContent = said;
-    $("said-box").hidden = !said;
-    // (What is said there is said of a passkey. Its last line is set here: opened-with-words.ts `signUpWords`.)
-    $("wait-after").textContent = signUpWords.onceIn;
-    $("wait-passkey").hidden = keyUsed;
-    $("wait").hidden = false;
-};
-
 /** Tells the password manager that a passkey made here opens nothing, where the browser has a way to. True if it was told. */
 const dropPasskey = async (credentialId: string): Promise<boolean> => {
     if (!canDiscardPasskey()) return false;
@@ -587,17 +598,25 @@ const dropPasskey = async (credentialId: string): Promise<boolean> => {
  * window that opened this one, the invite's own page, which is asked where
  * the sign-up stands and told the keys.
  */
-const signUp = async (via: Channel) => {
+const signUp = async (via?: Channel) => {
     // (The app, as the one place that reads it gives it: app.ts.)
     const app = appOnTheWay(query.get("app"));
     const path = query.get("path") ?? "/";
     if (!app || !path.startsWith("/") || path.startsWith("//")) return stuck("Nothing to do here", "This page is reached from signing up.");
-    const tellHost = back?.hostname ?? "";
     /** Who creates the account: asked where the sign-up stands (`body` without keys), or told the keys. */
     const finaliseWith = async (body: { name?: string; owner?: unknown; active?: unknown }): Promise<Outcome> =>
-        readOutcome(await via.ask(body.name ? "create" : "standing", { ...body, name: account }));
-    const appEntry = (arrived: boolean) =>
-        `${location.protocol}//${app}.${rootHost()}/common/enter?${new URLSearchParams({ path, ...(arrived ? { arrived: "1" } : {}) })}`;
+        readOutcome(await via!.ask(body.name ? "create" : "standing", { ...body, name: account }));
+    const current = handoff ? await round(location.href + "#" + handoff.replace(/^done=/, "join=")) : undefined;
+    if (current && handoff?.startsWith("done=")) {
+        const { state, created } = await resume(current);
+        if (!created) {
+            await forgetAccountKey(account).catch(() => undefined);
+            if (!state.manual) await dropPasskey(state.credentialId);
+            return endInvite("refused");
+        }
+        return completeSignup(app, path, state, await waitingOtk(app));
+    }
+    if (current && !(await authorized(current))) return stuck("Invitation expired", "Open the original invitation and try again.");
     $("who").textContent = `For ${account} on ${rootName}`;
 
     // NO PASSKEY ON AN ADDRESS ALONE. A passkey made for a name takes the place of the one a passkey manager keeps
@@ -606,9 +625,11 @@ const signUp = async (via: Channel) => {
     // (A name that is held here ends the round as every other refusal of it does, `endInvite`: the invitation's page
     // is told, and what can be done about the name is that page's to say. This window keeps no sentence of its own.)
     if (await heldHere()) return endInvite("held-here");
-    const standing = await finaliseWith({});
-    // (The invite's page says whether the invite is open and the name free; anything else is its to show.)
-    if (standing.created || standing.code !== "not-confirmed") return endInvite(standing.created ? "refused" : standing.code);
+    // In the same tab Invite already checked standing before requesting the one-use authorization.
+    if (via) {
+        const standing = await finaliseWith({});
+        if (standing.created || standing.code !== "not-confirmed") return endInvite(standing.created ? "refused" : standing.code);
+    }
     // AND THIS NETWORK MUST BE ABLE TO CHECK THE ACCOUNT'S KEY AT ALL (signing.ts `cannotSignHere`): where this host's
     // list of the code that checks a key cannot be read, or has no entry for the key's type, no passkey and no vault
     // is made, and the invite's page says why. A check only: nothing it read is kept, and each signing below reads
@@ -625,8 +646,7 @@ const signUp = async (via: Channel) => {
     const waited = await waitingOtk(app);
     const request = decodeRequest(waited.request ?? query.get("enter"));
 
-    const creating = () => screen("Creating your passkey", "Follow the prompt from your device.", true);
-    creating();
+    const creating = () => progress("Creating account…");
     const chain = bytesToHex(await fetchChainId());
     const userId = userIdFor(account, chain, false);
     // (What the making of the vault below holds itself to, read BEFORE the device is asked: ops.ts `unlockBegins`.)
@@ -644,7 +664,7 @@ const signUp = async (via: Channel) => {
         if (e instanceof Cancelled) return backWith("cancelled");
         throw e;
     }
-    screen("One moment", "Making your keys.", true);
+    makingKeys();
     const unlocked = await got.unlock();
     let sealed: { message: string; key: string } | undefined;
     let login: string;
@@ -685,10 +705,26 @@ const signUp = async (via: Channel) => {
         unlocked.wipe();
     }
     const signedAt = Date.now();
-
-    // The invite's page is told the public keys, and this page waits.
+    const pending: Pending = { signedAt, login, sealed, credentialId, manual: keyUsed, madeAt: vault.madeAt };
+    if (current) {
+        pending.guest = await guest();
+        await suspend(current, keys, pending);
+        return returnHome("finish");
+    }
+    async function guest() {
+        try {
+            const exp = Math.floor(Date.now() / 1000) + 110;
+            const named: unknown = await fetch("/common/rootdomain", { cache: "no-store" }).then((r) => (r.ok ? r.json() : undefined));
+            if (typeof named === "string" && named)
+                return ownLoginText({ account, key: guestKey, exp, sig: signText(`psibase guest login\n${named}\n${exp}`, guestSecret), credentialId }, keyUsed ? "key" : "passkey");
+        } catch {
+            return undefined;
+        } finally {
+            guestSecret.fill(0);
+        }
+    }
     const ask = async (body: { name?: string; owner?: unknown; active?: unknown }) => {
-        waiting(account, tellHost, "");
+        progress("Creating account…");
         return finaliseWith(body);
     };
     // (A lost connection: the invite's page is asked where the sign-up stands. Asking again for a creation the
@@ -731,7 +767,7 @@ const signUp = async (via: Channel) => {
     }
 
     // The account exists, with this passkey's keys: the vault is its own. WHO SAYS SO HERE IS THE INVITATION'S PAGE,
-    // and no other window can: an answer is taken only from the window that opened this one, sent from the invitation
+    // and no other window can: an answer is taken only from the authorized Invite window, sent from the invitation
     // service's origin on this network, and only for a question this page put (invite.ts `openChannel`). The question
     // carried this visit's name and its two public keys; where its answer did not arrive, the one that follows asks
     // where the sign-up of that name stands (signup.ts `createAccount`). THE CHAIN IS NOT ASKED HERE: that the account
@@ -740,9 +776,17 @@ const signUp = async (via: Channel) => {
     // locked, or a later sign-up of the name made it anew while this page waited for the account), nothing is marked
     // here. A vault that is still this passkey's then becomes the account's own where the passkey is used for it and
     // the chain names its key (ops.ts `openOwnWith`).
-    screen("One moment", `Taking you to ${app}.${rootName} as ${account}.`, true);
-    if (vault.madeAt !== undefined)
-        await store.confirm(await idOf(account), vault.madeAt).catch((e: unknown) => {
+    pending.guest = await guest();
+    return completeSignup(app, path, pending, waited, via);
+};
+
+async function completeSignup(app: string, path: string, pending: Pending, waited: Awaited<ReturnType<typeof waitingOtk>>, via?: Channel) {
+    const { signedAt, login, sealed, madeAt, guest } = pending;
+    const appEntry = (arrived: boolean) =>
+        `${location.protocol}//${app}.${rootHost()}/common/enter?${new URLSearchParams({ path, ...(arrived ? { arrived: "1" } : {}) })}`;
+    progress(app === "home" ? "Opening Home…" : `Opening ${app}…`);
+    if (madeAt !== undefined)
+        await store.confirm(await idOf(account), madeAt).catch((e: unknown) => {
             if (!(e instanceof store.LockedMeanwhile)) throw e;
         });
     // What waits for the app's pages: the sealed keys with their sealed
@@ -757,25 +801,10 @@ const signUp = async (via: Channel) => {
     const loginLeft = fresh && (await putFor("login", app, `${account}.${login}`));
     // THE INVITE'S PAGE IS TOLD, once, that this window's part is over (`done`): after the account exists it is asked
     // nothing, and it is told only when the keys and the sign-in are left for the app (or could not be).
-    via.tell("done");
-    // FOR THE SUPERVISOR: a guest login signed by the passkey's guest key, as its sign-in pages make one where the
-    // passkey is used: public material and one signature, good for two minutes (the node takes none that ends
-    // later). The supervisor's frame at the app exchanges it for the guest's session, which names no account: its
-    // own requests and the network-wide visitor identity go under that, never under an account. With which
-    // passkey made the account, for the supervisor's record of it: its id, AND WHICH KIND OF ID THAT IS, a passkey's
-    // or what stands in for one where the secret key was typed here (own-login.ts: six words, the kind the last).
-    try {
-        const exp = Math.floor(Date.now() / 1000) + 110;
-        const named: unknown = await fetch("/common/rootdomain", { cache: "no-store" }).then((r) => (r.ok ? r.json() : undefined));
-        if (typeof named === "string" && named)
-            await putOwnLogin(ownLoginText({ account, key: guestKey, exp, sig: signText(`psibase guest login\n${named}\n${exp}`, guestSecret), credentialId }, keyUsed ? "key" : "passkey"));
-    } catch (e) {
-        console.warn("The guest login was not left for the supervisor:", e);
-    } finally {
-        guestSecret.fill(0);
-    }
+    via?.tell("done");
+    if (guest) await putOwnLogin(guest).catch(() => false);
     location.replace(appEntry(keysLeft && loginLeft));
-};
+}
 
 const withExisting = async () => {
     // (No passkey is named to the device where the key is asked for, nor where this vault's record says the account's
@@ -788,7 +817,7 @@ const withExisting = async () => {
         (signal) => readPasskey(credential ? fromB64Url(credential) : undefined, false, undefined, signal),
         query.get("ask") === "1",
     );
-    screen("One moment", "Making your keys.", true);
+    makingKeys();
     const described = await holdAndDescribe(await got.unlock(), { passwordUsed });
     await leaveWith(described.handle);
 };
@@ -997,13 +1026,14 @@ const start = async () => {
     // A PASSKEY IS MADE, USED FOR ANOTHER PAGE, OR A KEY SHOWN ONLY ON THE WORD OF WHOEVER SENT THE VISITOR, AND ONLY
     // FOR THIS VERY ADDRESS (intent.ts): an address alone, which any page can send a visitor to, does none of it, and
     // neither does one that differs in any parameter from the one the note was made of. The note is taken first,
-    // whatever comes of it. (A sign-up has its own word: the window that opened this one, the invite's page, `signUp`.)
+    // whatever comes of it. Sign-up uses its own authorization in signUp.
     if (what !== null && NOTED.has(what) && !(await takeIntent(query)))
         return stuck("Nothing to do here", "This page is reached from signing in, when a passkey is to be made or used. Go back and try again.");
     try {
         if (what === "create" && ACCOUNT_NAME.test(account)) await create();
         else if (what === "invite" && ACCOUNT_NAME.test(account)) {
-            if (!inviter) return stuck("Nothing to do here", "This page is reached from an invitation. Open your invitation's link and start there.");
+            if (!inviter && !(handoff && back && query.get("app") === "home" && window === top))
+                return stuck("Nothing to do here", "This page is reached from an invitation. Open your invitation's link and start there.");
             await signUp(inviter);
         }
         else if (what === "get") await withExisting();

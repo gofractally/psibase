@@ -133,7 +133,9 @@ const back = ((): URL | undefined => {
 const screen = (title: string, lede: string, busy = false) => {
     $("title").textContent = title;
     $("lede").textContent = lede;
-    $("busy").hidden = !busy;
+    const wait = $("wait");
+    if (busy && !wait.textContent) wait.textContent = app === "home" ? "Opening Home…" : `Opening ${app}…`;
+    wait.hidden = !busy;
     $("notice").hidden = true;
     $("act").hidden = true;
     $("cancel").hidden = true;

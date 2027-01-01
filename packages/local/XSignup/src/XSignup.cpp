@@ -88,11 +88,6 @@ namespace
    // signature checks one identity can ask for to one every thirty seconds.
    constexpr std::uint32_t maxListWritesPerWindow = 20;
    constexpr auto          listWriteWindow        = std::chrono::minutes(10);
-   // The accounts service refuses a shorter name to an ordinary sender
-   // (MIN_ALLOWED_ACCOUNT_LENGTH in Accounts.cpp). No name market is built
-   // that could sell one: gofractally/psibase#2784 asks for it.
-   constexpr std::size_t minAccountNameLength = 8;
-
    // A ticket lives this long after the last step of its sign-up.
    constexpr auto ticketTtl = std::chrono::minutes(60);
    // How long the transaction that makes an invite stays valid, counted as
@@ -1309,8 +1304,10 @@ namespace
    // accounts, or nothing if it can.
    std::optional<std::string> nameShapeProblem(std::string_view text)
    {
-      if (text.size() < minAccountNameLength)
-         return "Names need at least " + std::to_string(minAccountNameLength) + " characters.";
+      // This legacy availability endpoint only checks spelling and existence.
+      // Accounts prices short handles and Invite checks the gift against it.
+      if (text.empty())
+         return "Choose a name.";
       if (text.size() > 24)
          return "Names can have at most 24 characters.";
       if (!isAccountName(text) || text.front() < 'a' || text.front() > 'z' || text.starts_with("x-"))
@@ -1757,6 +1754,39 @@ namespace
                                          Tokens::TransferFlags{}, Tokens::Terms{}}));
    }
 
+   // This host signs the setup with its own primary account, atomically
+   // with its first hostInvite. Never adopt a preexisting numbered child.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wundefined-internal"
+   struct SubNames
+   {
+      std::optional<AccountNumber> getSub(AccountNumber parent, std::string label);
+   };
+#pragma clang diagnostic pop
+   PSIO_REFLECT(SubNames, method(getSub, parent, attr(label, utf8)))
+
+   void prepareInvitations(std::vector<Action>& actions, AccountNumber inviter)
+   {
+      check(!inviter.subaccount(), "Configure a primary account for invitations");
+      if (Actor<SubNames>{getReceiver(), Accounts::service}.getSub(inviter, "invites"))
+         return;  // Invite checks the authority and label at issue and redemption.
+      for (uint32_t n = 1; n <= AccountNumber::subaccountMask; ++n)
+      {
+         AccountNumber child{inviter, static_cast<AccountNumber::Subaccount>(n)};
+         if (to<Accounts>().getAccount(child))
+            continue;
+         actions.push_back(actionAs(inviter, Accounts::service, "newAccount",
+                                    psio::to_pssz(std::tuple{child, Invite::service,
+                                                             NewAccountMode::requireNew})));
+         actions.push_back(actionAs(inviter, Accounts::service, "setSubName",
+                                    psio::to_pssz(std::tuple{child, std::string{"invites"}})));
+         return;
+      }
+      abortMessage("No free subaccount for invitations");
+   }
+
+
+
    // THE TRANSACTION THAT MAKES AN INVITE, as the inviting account:
    //
    //   invite.openDeposits           the deposit's place exists
@@ -1791,6 +1821,7 @@ namespace
                                      std::uint32_t                       refundToken)
    {
       std::vector<Action> actions;
+      prepareInvitations(actions, inviter);
       if (terms.billed())
          actions.push_back(
              actionAs(inviter, Invite::service, "openDeposits", psio::to_pssz(std::tuple{})));
@@ -3605,13 +3636,17 @@ namespace
          // Where nobody bills there is no token to accept
          if (!terms->billed())
             return refused(nobodyBillsAccept);
-         if (!submitAsInviter(
-                 {actionAs(config.inviter, Tokens::service, "accept",
-                           psio::to_pssz(std::tuple{terms->token})),
-                  actionAs(config.inviter, Tokens::service, "setState",
-                           psio::to_pssz(std::tuple{terms->token,
-                                                    std::uint8_t{Tokens::State::accept}}))},
-                 why))
+         // Prepare the named child once, before opening a billed provider.
+         // Simultaneous first visitors must not both try to create the same
+         // requireNew account. Keep the issue-time check for unbilled hosts.
+         std::vector<Action> actions;
+         prepareInvitations(actions, config.inviter);
+         actions.push_back(actionAs(config.inviter, Tokens::service, "accept",
+                                    psio::to_pssz(std::tuple{terms->token})));
+         actions.push_back(actionAs(
+             config.inviter, Tokens::service, "setState",
+             psio::to_pssz(std::tuple{terms->token, std::uint8_t{Tokens::State::accept}})));
+         if (!submitAsInviter(std::move(actions), why))
             return refused(vaultWords(why));
          return HttpReply{.headers = std::move(headers)};
       }

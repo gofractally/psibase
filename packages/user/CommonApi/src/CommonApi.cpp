@@ -324,29 +324,29 @@ namespace SystemService
 html, body { height: 100%; margin: 0; }
 body {
   font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  background: #fafafa; color: #18181b;
+  background: #fafbf9; color: #142629;
   display: flex; align-items: center; justify-content: center;
 }
 main { max-width: 26rem; padding: 1.5rem; text-align: center; }
-#status { margin: 0; font-size: 1.0625rem; }
+#status { margin: 0; font-weight: 500; }
 #status:empty { display: none; }
 #ways { margin: 1rem 0 0; font-size: 0.9375rem; color: #52525b; }
 a { color: #2563eb; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 a:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; border-radius: 2px; }
 .mark {
-  width: 1.75rem; height: 1.75rem; margin: 0 auto 1rem; border-radius: 50%;
-  border: 3px solid #d4d4d8; border-top-color: #2563eb;
+  box-sizing: border-box; width: 32px; height: 32px; margin: 0 auto 16px; border-radius: 50%;
+  border: 3px solid #d7dfdc; border-top-color: #ffac32;
   animation: turn 0.9s linear infinite;
 }
 main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: none; }
 @keyframes turn { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .mark { animation-duration: 3s; } }
+@media (prefers-reduced-motion: reduce) { .mark { animation: none; } }
 @media (prefers-color-scheme: dark) {
-  body { background: #09090b; color: #fafafa; }
+  body { background: #0f191b; color: #f4f7f6; }
   #ways { color: #a1a1aa; }
   a { color: #60a5fa; }
   a:focus-visible { outline-color: #60a5fa; }
-  .mark { border-color: #3f3f46; border-top-color: #60a5fa; }
+  .mark { border-color: #344445; border-top-color: #ffac32; }
 }
 )css";
 
@@ -448,11 +448,12 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
     });
 
   const status = document.getElementById("status");
-  // Nothing is shown for a moment; then one line, so that a slow frame is
-  // not a blank page.
-  const slow = setTimeout(() => {
-    status.textContent = "Signing in\u2026";
+  const opening = d.app === "home" ? "Opening Home\u2026" : "Opening " + d.app + "\u2026";
+  const signup = new URLSearchParams(location.search).get("signup") === "1";
+  const slow = returning ? undefined : setTimeout(() => {
+    status.textContent = signup ? "Starting sign-up\u2026" : "Signing in\u2026";
   }, 1000);
+  if (returning) status.textContent = opening;
 
   // Reached on the returning page only, where the vault's frame, asked to
   // finish, said neither that the key is kept nor that none was needed: it
@@ -525,7 +526,7 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
   const arrive = async () => {
     history.replaceState(null, "", location.pathname + "?path=" + encodeURIComponent(d.path));
     clearTimeout(slow);
-    status.textContent = "Finishing sign-in\u2026";
+    status.textContent = opening;
     // (Whatever the vault's frame found: where no keys waited, the app's own
     // pages have the visitor fetch them, signed in by then.)
     await ask({ type: "enter/collect" }, 10000);
@@ -539,7 +540,6 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
         enterApp();
         return;
       }
-      status.textContent = "Signing in\u2026";
     }
     if (!returning) {
       // Making a key pair is local work: a frame that is loaded and has

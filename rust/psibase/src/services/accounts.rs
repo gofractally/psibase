@@ -3,6 +3,26 @@
 use crate::{AccountNumber, Claim};
 
 pub const MIN_ALLOWED_ACCOUNT_LENGTH: u8 = 8;
+/// A quote in the sale token's smallest units. Token 0 means the schedule
+/// has not been activated. A quote does not reserve a name or its price.
+#[derive(
+    Debug,
+    Default,
+    Clone,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct NameQuote {
+    pub token: u32,
+    pub price: u64,
+    pub leastGift: u64,
+    pub base: u64,
+    pub until: u64,
+}
+
 // TODO: tables
 #[derive(
     Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde,
@@ -325,6 +345,26 @@ mod service {
 
     #[action]
     fn init() {
+        unimplemented!()
+    }
+
+    #[action]
+    fn openNames(token: u32, base: u64, starts: Vec<u64>, targets: Vec<u32>, periods: Vec<u32>) {
+        unimplemented!()
+    }
+
+    #[action]
+    fn nameQuote(name: String) -> NameQuote {
+        unimplemented!()
+    }
+
+    #[action]
+    fn giftMinimum() -> u64 {
+        unimplemented!()
+    }
+
+    #[action]
+    fn buyName(name: String, most: u64) -> u64 {
         unimplemented!()
     }
 

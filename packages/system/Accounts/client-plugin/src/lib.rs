@@ -921,6 +921,35 @@ async fn read_chosen(handle: u64) -> Result<Vec<u8>> {
 struct Accounts;
 
 impl ApiHandler for Accounts {
+    async fn propose_child(&self, slot: u8, label: String) -> Result<()> {
+        use psibase::services::accounts::{NewAccountMode, Wrapper};
+        use psibase::ServiceWrapper;
+        let caller = host::sender();
+        if caller != host::origin() || caller == host::service() || envelope::is_view(&caller) {
+            return Err(Error::new("Only the foreground app's plugin may propose a subaccount"));
+        }
+        let primary = AccountNumber::from_exact(&host::user())
+            .map_err(|_| Error::new("Sign in to a primary account"))?;
+        let auth = AccountNumber::from_text(&caller)
+            .ok_or_else(|| Error::new("Unknown caller"))?;
+        if primary.value == 0 || primary.is_subaccount() || slot == 0 || label.is_empty() {
+            return Err(Error::new("Expected a primary, an unused slot and a label"));
+        }
+        let child = AccountNumber::from_text(&format!("{primary}+{slot}"))
+            .ok_or_else(|| Error::new("Invalid subaccount"))?;
+        let tx = host::join_callers_transaction().await?;
+        // Ordinary additions require the broker's transaction review. A free
+        // slot or label taken since the read aborts the complete transaction.
+        let pack = Wrapper::pack();
+        for action in [
+            pack.newAccount(child, auth, NewAccountMode::RequireNew),
+            pack.setSubName(child, label),
+        ] {
+            tx.add(action.method, action.rawData.to_vec()).await?;
+        }
+        Ok(())
+    }
+
     async fn login(&self, _user: String, _service: String, _chain: String) -> Result<()> {
         // Another person's rows are other rows: nothing held is theirs.
         HELD.with(|h| *h.borrow_mut() = None);

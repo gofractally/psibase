@@ -17,6 +17,7 @@ mod name_encoder;
 
 pub use account::*;
 pub use account_number::*;
+pub use name_encoder::model_weight;
 pub use method_number::*;
 
 /// An account's number from its name, MADE AT COMPILE TIME:

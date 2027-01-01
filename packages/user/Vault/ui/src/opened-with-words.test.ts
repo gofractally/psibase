@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 
 import { describe, expect, it } from "vitest";
 
-import { type ChainSaid, backupFileWords, enterNotOpened, enterNotRead, notMadeWords, ownUnlockSays, signUpWords, unlockWords, vaultPageWords } from "./opened-with-words";
+import { type ChainSaid, backupFileWords, enterNotOpened, enterNotRead, notMadeWords, ownUnlockSays, unlockWords, vaultPageWords } from "./opened-with-words";
 
 const page = vaultPageWords;
 const unlock = unlockWords;
@@ -320,13 +320,5 @@ describe("what is said of a backup file that is given on the vault's own page: e
         ],
     ])("%s", (_what, said, words) => {
         expect(said()).toBe(words);
-    });
-});
-
-describe("what the vault says while an account is being made", () => {
-    it("ONCE IN: a recovery partner and a backup file, and which of the two brings back what if the passkey is lost", () => {
-        expect(signUpWords.onceIn).toBe(
-            "Once you are in, choose a recovery partner and save a backup file of your vault. If the passkey is ever lost, the partner brings back the account, and only the file brings back the vault.",
-        );
     });
 });

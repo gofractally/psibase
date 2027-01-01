@@ -13,6 +13,17 @@ export const appName = (value) => (typeof value === "string" && APP.test(value) 
 /** A page within a host, or "/". */
 export const localPath = (value) => (typeof value === "string" && value.startsWith("/") && !value.startsWith("//") && !value.includes("\\") ? value : "/");
 
+// Keep in step with Supervisor/ui/src/host/one-host.ts. Check before the host funds an invite.
+export const supportsAccount = (scope = globalThis) => typeof scope.SharedWorker !== "undefined" && !!scope.navigator?.locks?.request;
+
+export const showUnsupported = () => {
+    $("signup").hidden = false;
+    document.title = $("title").textContent = "This browser can't sign in yet";
+    $("lede").textContent = "It cannot keep your open tabs in step. Update your browser. If this page opened inside another app, open it in your browser instead.";
+    $("leave").textContent = "Back";
+    $("leave").hidden = false;
+};
+
 export const TICKET = /^[A-Za-z0-9_-]{16,128}$/;
 
 const PLAIN = "Something went wrong. Try again.";
