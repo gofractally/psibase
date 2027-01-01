@@ -1381,6 +1381,19 @@ describe.skipIf(!built)("a call the dock marked as a read, through the real supe
         h.host.end();
     });
 
+    it("AN APP'S DATA IS NEITHER SEALED NOR OPENED inside a call the dock marked: each of the two calls is refused by the broker in the mark's words, before anything of it is read, and this host is handed none; with a press behind the call the broker reads the call and says what its arguments lack", async () => {
+        const h = await docked();
+        const names = ["app_seal", "app_open"];
+        // (The board's `tries` makes each with a body of no bytes: no name, and nothing to seal or to open.)
+        const read = [await h.marked(names[0]), await h.marked(names[1])];
+        const press = [await h.pressed(names[0]), await h.pressed(names[1]), h.handed.filter((one) => names.includes(one))];
+        expect([read, press]).toEqual([
+            names.map((name) => [refused(name), []]),
+            [...names.map((name) => `host: ${name}: bad arguments: pssz: record header truncated`), []],
+        ]);
+        h.host.end();
+    });
+
     // A TASK OF THE PLUGIN'S OWN, WHICH NAMES NO REQUEST IT SERVES (the board's `tries_apart`: the task opens a
     // transaction, the host call `tx_open`; `after` says when). What the call the dock marked started is held as that
     // call is, whenever the task acts: also once the call is answered, and at the answer to a pause this host gave it.

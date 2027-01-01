@@ -656,7 +656,8 @@ and in everything it calls on the way:
   write into your folder of the person's files are refused, on every
   branch of the host's check.
 - NO KEY OF THE PERSON'S IS USED: `app_decap`, `app_sign`, `app_publish`,
-  every `vault_*` call, and an answer to a key ask (`key_answer`).
+  `app_seal`, `app_open`, every `vault_*` call, and an answer to a key ask
+  (`key_answer`).
 - NO OUTSIDE HOST IS REACHED (`outside`).
 - NOBODY IS SHOWN OR ASKED ANYTHING: `present`, `ask`, `background_ask`.
   Another app's plugin that needs the person's approval on the way answers

@@ -10299,7 +10299,7 @@ mod tests {
     ];
 
     /// The host calls a chain is refused under either mark, written out.
-    const REFUSED_UNDER_EITHER: [&str; 32] = [
+    const REFUSED_UNDER_EITHER: [&str; 34] = [
         "submit",
         "submit_with",
         "submit_under",
@@ -10313,6 +10313,8 @@ mod tests {
         "app_decap",
         "app_sign",
         "app_publish",
+        "app_seal",
+        "app_open",
         "sealed_run",
         "sealed_run_shared",
         "vault_status",
@@ -10334,10 +10336,9 @@ mod tests {
         "finish_file",
     ];
 
-    /// The five a call that shows a stored action is refused beside, and
+    /// The three a call that shows a stored action is refused beside, and
     /// the dock's own read is not.
-    const REFUSED_UNDER_A_SHOW: [&str; 5] =
-        ["dismiss", "dismiss_to", "wake_at", "app_seal", "app_open"];
+    const REFUSED_UNDER_A_SHOW: [&str; 3] = ["dismiss", "dismiss_to", "wake_at"];
 
     /// Of all those, the calls the broker reads nothing of: outside a
     /// chain that only reads, each is handed to the host as it came.
@@ -10473,7 +10474,7 @@ mod tests {
     /// each of the two marks: the plugin the page asked is answered to
     /// each, after the call's own name, the mark's words; no host is
     /// handed one; each is counted. A call that shows a stored action is
-    /// refused five calls beside the dock's own read's.
+    /// refused three calls beside the dock's own read's.
     #[test]
     fn a_chain_that_only_reads_is_refused_each_call_of_the_table_in_the_marks_words() {
         for (mark, words) in MARKS {
@@ -10490,7 +10491,7 @@ mod tests {
                     at.broker.counters.refused - before
                 ),
                 (
-                    if mark == OnlyReads::Show { 37 } else { 32 },
+                    if mark == OnlyReads::Show { 37 } else { 34 },
                     Vec::<String>::new(),
                     names
                         .iter()
@@ -10581,8 +10582,8 @@ mod tests {
     /// public keys, the making and the opening of an ask and which stored
     /// action a call shows are the broker's to look at as they are in any
     /// chain, and none is answered that it may only read. Under the
-    /// dock's own read that holds for the five calls a show is refused
-    /// too, and two of them are handed to the host as they came.
+    /// dock's own read that holds for the three calls a show is refused
+    /// beside, and two of them are handed to the host as they came.
     #[test]
     fn a_chain_that_only_reads_is_not_refused_what_the_table_lets_through() {
         const HANDED: [&str; 12] = [
@@ -10621,6 +10622,56 @@ mod tests {
                 "{mark:?}"
             );
         }
+    }
+
+    /// UNDER THE DOCK'S OWN READ AN APP'S DATA IS NEITHER SEALED NOR
+    /// OPENED: both use the person's key, and nobody pressed anything. The
+    /// plugin the dock asked makes the two calls for the marked request,
+    /// each with a name and bytes that a sealing has: each is refused in
+    /// the dock's words, no host is handed one, and each is counted. THE
+    /// CONTROL, in the same entry: the same two calls for the request
+    /// nobody marked are handed to the host, and the broker says of each
+    /// whose data it is, as ever.
+    #[test]
+    fn under_the_docks_own_read_an_apps_data_is_neither_sealed_nor_opened() {
+        let (mark, words) = MARKS[0];
+        let mut at = a_marked_chain(mark);
+        let before = at.broker.counters.refused;
+        for (local, method, serving) in [
+            (5, APP_SEAL, at.serving),
+            (6, APP_OPEN, at.serving),
+            (7, APP_SEAL, at.serving_plain),
+            (8, APP_OPEN, at.serving_plain),
+        ] {
+            at.tokens.send_next(Envelope {
+                on_behalf_of: Some(serving),
+                ..sealing(local, method, "settings", b"x")
+            });
+        }
+        let calls = poke(&mut at.broker, "tokens");
+        let whose: Vec<(String, bool)> = calls
+            .iter()
+            .filter_map(|call| at.broker.app_seals(call.id).ok())
+            .map(|asked| (asked.app, asked.open))
+            .collect();
+        assert_eq!(
+            (
+                mark,
+                methods(&calls),
+                heard(&at.tokens, 5),
+                heard(&at.tokens, 6),
+                at.broker.counters.refused - before,
+                whose,
+            ),
+            (
+                OnlyReads::Dock,
+                vec![APP_SEAL, APP_OPEN],
+                may_only_read(APP_SEAL, words),
+                may_only_read(APP_OPEN, words),
+                2,
+                vec![("tokens".to_string(), false), ("tokens".to_string(), true)],
+            )
+        );
     }
 
     /// EACH HOST CALL OF THE PLUGIN LIBRARY, MADE UNDER EACH MARK, with

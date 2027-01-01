@@ -75,14 +75,15 @@ impl OnlyReads {
 ///   - a transaction, every call of one (nothing is signed, and none is
 ///     opened, added to, proved for or dropped);
 ///   - a use of the person's private keys: a secret opened, a signature, a
-///     key queued to be published, a sealed module run, the vault's own
-///     keys and phrases, and the vault's answer to an ask;
+///     key queued to be published, an app's data sealed or opened, a
+///     sealed module run, the vault's own keys and phrases, and the vault's
+///     answer to an ask;
 ///   - a host outside the network;
 ///   - anybody shown or asked anything: a view put before the person, a
 ///     question, the question whether an app may send in the background,
 ///     a show of stored actions, and the file chooser with the four calls
 ///     that read and write by a chosen file.
-const UNDER_EITHER: [&str; 32] = [
+const UNDER_EITHER: [&str; 34] = [
     "submit",
     "submit_with",
     "submit_under",
@@ -96,6 +97,8 @@ const UNDER_EITHER: [&str; 32] = [
     "app_decap",
     "app_sign",
     "app_publish",
+    "app_seal",
+    "app_open",
     "sealed_run",
     "sealed_run_shared",
     "vault_status",
@@ -120,11 +123,15 @@ const UNDER_EITHER: [&str; 32] = [
 /// WHAT A CALL THAT SHOWS A STORED ACTION IS REFUSED BESIDE: the plugin
 /// library's sentence for such a call is what a plugin's author reads, and
 /// the table refuses what that sentence names. Nothing is done from a
-/// show, so no presentation is ended from it either; a wake is how a
-/// plugin does something later; and sealing and opening an app's data
-/// uses the person's key. (The dock's own read is let through all five,
-/// as it was before this table.)
-const UNDER_A_SHOW: [&str; 5] = ["dismiss", "dismiss_to", "wake_at", "app_seal", "app_open"];
+/// show, so no presentation is ended from it either; and a wake is how a
+/// plugin does something later. (The dock's own read is let through all
+/// three, for none of them is what ONLY READS MEANS rules out. What each
+/// does, it does under the dock's own read too: a decision that is made
+/// ends its presentation; where the person goes back to is told only to
+/// a page at the app's own address, which the dock's own channel is not;
+/// and a wake replaces the one wake its app has, while what the plugin
+/// does when it comes is held as the read is.)
+const UNDER_A_SHOW: [&str; 3] = ["dismiss", "dismiss_to", "wake_at"];
 
 /// WHAT IS NOT REFUSED UNDER EITHER MARK, written out as the other two
 /// lists are: a read (`query`, `read`, `read_at`, `subscribe`), a pause,
@@ -184,7 +191,7 @@ fn written(method: &str) -> Option<Written> {
 
 /// Whether the host call `method` is refused to a module that is held to
 /// `mark`. Refused: every name NOT WRITTEN in [`NOT_REFUSED`] (and, under
-/// the dock's own read, not one of the five of [`UNDER_A_SHOW`]). A NAME
+/// the dock's own read, not one of the three of [`UNDER_A_SHOW`]). A NAME
 /// NO LIST HAS IS REFUSED: a host call that is new to the plugin library,
 /// or that a module makes by a name of its own, is refused under either
 /// mark until it is written into a list here.
