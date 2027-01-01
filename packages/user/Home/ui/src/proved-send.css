@@ -9,4 +9,5 @@
 #proved-send button { margin-top: 6px; border: 1px solid var(--line); border-radius: 10px; min-height: 44px;
   width: 100%; background: var(--hi); color: inherit; font-weight: 600; cursor: pointer; }
 #proved-send [data-proof="once"] { background: var(--acc); color: var(--on-acc); }
-#proved-send button:focus-visible { outline: 2px solid var(--acc); }
+#proved-send summary { cursor: pointer; color: var(--acc); font-weight: 600; padding-block: .5rem; }
+#proved-send summary:focus-visible, #proved-send button:focus-visible { outline: 2px solid var(--acc); }

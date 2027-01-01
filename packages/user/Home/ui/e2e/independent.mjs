@@ -34,6 +34,12 @@ export async function independent(page, frame, user, signed) {
         const dialog = page.locator("#proved-send");
         await dialog.waitFor({timeout: 5000});
         assert.ok((await dialog.textContent()).includes("@"+app));
+        assert.match(await dialog.locator("h2").innerText(), /outside key/);
+        const more = dialog.locator("details");
+        assert.equal(await more.locator("p").first().isVisible(), false);
+        await more.locator("summary").click();
+        assert.match(await more.innerText(), /Supervisor.*Vault.*client plugins/);
+        await more.locator("summary").click();
         assert.match(await dialog.locator("li").innerText(), /@accounts · getAccount/i);
         await dialog.locator('[data-proof="'+decision+'"]').click();
         return result();

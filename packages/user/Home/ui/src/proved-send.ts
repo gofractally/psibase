@@ -87,17 +87,23 @@ function confirmProof(scope: Scope, actions: string[], signal: AbortSignal): Pro
             dialog.append(item);
             return item;
         }
-        add("small", `Home · @${scope.person}`);
-        add("h2", `Allow @${scope.app} to sign and submit on its own?`).id = "proved-title";
-        add("p", "This app supplied a signed transaction. It may hold private keys and skip Vault’s usual review. Sending can spend funds or Fuel.");
-        add("p", "Home will record the submission in Activity. This permission gives the app no Vault keys.");
+        add("small", `Home · @${scope.person} · Request from @${scope.app}`);
+        add("h2", "This app has signed a transaction using an outside key.").id = "proved-title";
+        const more = add("details", "");
+        const summary = document.createElement("summary");
+        summary.textContent = "Learn more";
+        more.append(summary);
+        const explanation = document.createElement("p");
+        explanation.textContent = "Normally, Supervisor builds a transaction and Vault signs it after the client plugins check that each action is permitted. This app built and signed the transaction outside those checks. Supervisor doesn’t know who controls the signing key.";
+        const trust = document.createElement("p");
+        trust.textContent = "Trust lets this open app send further signed transactions without asking. Revoke it in Settings → Apps. The app gets no Vault keys. You can check submissions in Activity.";
+        more.append(explanation, trust);
         const list = add("ul", "");
         for (const action of actions) {
             const row = document.createElement("li");
             row.textContent = action;
             list.append(row);
         }
-        add("p", "Trust applies to this open app only. Revoke it in Settings → Apps.");
         const timer = window.setTimeout(cancel, 60000);
         function cancel() { finish(); }
         function finish(answer?: Decision) {
