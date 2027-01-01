@@ -3996,11 +3996,20 @@ pub mod events {
     /// `liveness_changed`.
     ///
     /// NOT COUNTED HERE, because they are said before the step and not by
-    /// it: the `notice`s of a block (one for each thing in it that
-    /// concerns the user: no most is set for them), and the
-    /// `issued_changed` for a token the user created and the one for a
-    /// token that was removed (once each).
+    /// it: the `notice`s of the events the step applies, which have a
+    /// most of their own (`MAX_OF_A_KIND` of them and one that counts the
+    /// rest: 65), and the `issued_changed` for a token the user created
+    /// and the one for a token that was removed (once each). With those:
+    /// [`MOST_OF_AN_UPDATE`].
     pub const MOST_OF_A_STEP: usize = 3 * MAX_OF_A_KIND + 4;
+
+    /// THE MOST EVENTS SAID FOR ONE BLOCK'S EVENTS, as one update of the
+    /// wallet's subscription brings them (a node that sends a block's
+    /// events in several messages makes each an update, and a step, of
+    /// its own): the notices (`MAX_OF_A_KIND` and the one that counts the
+    /// rest), the two `issued_changed` said before the step, and the step
+    /// ([`MOST_OF_A_STEP`]). 65 + 2 + 196 = 263.
+    pub const MOST_OF_AN_UPDATE: usize = MAX_OF_A_KIND + 1 + 2 + MOST_OF_A_STEP;
 
     interface! {
         /// What the plugin tells its views. A view applies an event to the
@@ -4011,8 +4020,9 @@ pub mod events {
         /// (if a movement that names the user was taken), `token_changed`
         /// for each token, `balance_changed` for each balance,
         /// `escrow_changed` for each token, then `synced(block)` last.
-        /// A `notice` for a block comes before that step. The other
-        /// events have no fixed place among these.
+        /// A `notice` for a block comes before that step: at most
+        /// `MAX_OF_A_KIND` of them, and then one that counts the rest.
+        /// The other events have no fixed place among these.
         ///
         /// A STEP SAYS AT MOST `MOST_OF_A_STEP` EVENTS. Where more than
         /// `MAX_OF_A_KIND` tokens changed in it, `many_tokens_changed`
@@ -4094,6 +4104,13 @@ pub mod events {
             /// where there is one, as in "You received 2.5000 psi from
             /// bob: hi". A client shows it on its frame when this app is
             /// in the background. It changes nothing a view shows.
+            ///
+            /// AT MOST `MAX_OF_A_KIND` ARE SAID FOR ONE BLOCK'S EVENTS, in
+            /// the order they have. Where the events gave more, one more
+            /// `notice` follows them and counts those that were not
+            /// said: "and 586 more in this block: the history has them".
+            /// Every notice is of a transfer the user is a party of, and
+            /// `history` lists each of those.
             fn notice(text: String);
             /// The liveness changed its state (news stopped, came back, the
             /// stream ended): the new line. Not sent for every block.

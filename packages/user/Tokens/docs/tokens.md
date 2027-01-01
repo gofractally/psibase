@@ -8252,8 +8252,8 @@ one message of a block's events). The events of one step come in this order: `hi
 the wallet took a movement that names the user); `token_changed` for each token that is new or
 changed; `balance_changed` for each line that is new or changed, then for each line that is gone;
 `escrow_changed` for each token whose waiting transfers or held rows changed; and `synced(block)`
-last. A `notice` for a block is sent before that step. A step that changes nothing sends only
-`synced`.
+last. A `notice` for a block is sent before that step: at most 64 of them, and then one that
+counts the rest. A step that changes nothing sends only `synced`.
 
 **The most of a step.** A step says at most 64 single events of a kind (`events::MAX_OF_A_KIND`,
 `packages/user/Tokens/client-plugin/api/src/lib.rs`). Where the details of more than 64 tokens
@@ -8266,9 +8266,10 @@ step. So a step sends at most 196 events (`events::MOST_OF_A_STEP`: three kinds 
 `issued_changed`, `history_changed`, `synced` and `liveness_changed` once each), whatever
 changed. The reason: whoever carries the events to a view may refuse to begin more than a set
 number for one view at a time, and an event that is not carried is not sent again. Not counted in
-that figure, because they are sent before the step: the `notice`s of a block, one for each thing
-in it that concerns the user, for which no most is set; and the `issued_changed` for a token the
-user created and the one for a token that was removed. The code gives no order for `issued_changed`, `request_changed`, `permission_changed`,
+that figure, because they are sent before the step: the `notice`s of the events the step applies,
+at most 64 and then one that counts the rest (65); and the `issued_changed` for a token the user
+created and the one for a token that was removed. With those, what is sent for one message of a
+block's events is at most 263 events (`events::MOST_OF_AN_UPDATE`: 65 + 2 + 196). The code gives no order for `issued_changed`, `request_changed`, `permission_changed`,
 `decisions_changed` and `liveness_changed` relative to these, except that `liveness_changed`, when
 a step causes it, follows that step's `synced`. A node may send a block's events in several
 messages; each message is one step.
@@ -8386,11 +8387,11 @@ counted together). No `balance_changed` is sent in that step. Up to 64, each lin
 - Ordering: where the step's `balance_changed` events would be: after its `token_changed`, before
   its `escrow_changed`.
 
-Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:4043`;
+Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:4053`;
 `packages/user/Tokens/client-plugin/src/state.rs:847`; tests
 `more_balances_than_the_most_in_one_block_are_one_event_and_the_other_kinds_are_said_as_before`
 and `lines_that_went_are_counted_with_lines_that_changed`,
-`packages/user/Tokens/client-plugin/tests/wallet.rs:6950`, `:7008`
+`packages/user/Tokens/client-plugin/tests/wallet.rs:6955`, `:7014`
 
 ##### `escrow_changed` (plugin event)
 
@@ -8429,10 +8430,10 @@ step, sends `escrow_changed` for each token of its rows as before.)
 - Ordering: where the step's `escrow_changed` events would be: after its balances, before
   `synced`.
 
-Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:4055`;
+Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:4065`;
 `packages/user/Tokens/client-plugin/src/state.rs:870`; test
 `escrows_of_more_tokens_than_the_most_in_one_block_are_one_event`,
-`packages/user/Tokens/client-plugin/tests/wallet.rs:7041`
+`packages/user/Tokens/client-plugin/tests/wallet.rs:7047`
 
 ##### `token_changed` (plugin event)
 
@@ -8468,10 +8469,10 @@ as `token_changed` and this event is not.
 - Ordering: where the step's `token_changed` events would be: after its `history_changed`, before
   its balances.
 
-Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:4065`;
+Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:4075`;
 `packages/user/Tokens/client-plugin/src/state.rs:838`; test
 `the_first_answer_says_each_token_and_each_balance_up_to_the_most_of_a_kind_and_one_event_a_kind_past_it`,
-`packages/user/Tokens/client-plugin/tests/wallet.rs:6898`
+`packages/user/Tokens/client-plugin/tests/wallet.rs:6903`
 
 ##### `request_changed` (plugin event)
 
@@ -8583,15 +8584,22 @@ received ("You received 2.5000 psi from bob"), a payment of the user's accepted 
 taking from an address of the user's. Where the movement has a memo the text is "<sentence>:
 <memo>".
 
+At most 64 notices (`events::MAX_OF_A_KIND`) are sent for one message of a block's events, in the
+order the events have. Where the events gave more, one more `notice` follows them and counts
+those that were not sent: "and 586 more in this block: the history has them". Every notice is of
+a transfer the user is a party of, and `history` lists each of those.
+
 - Fields: `text` the sentence.
 - A view should: nothing; the host shows it on its frame when the wallet is in the background. It
   changes nothing a view shows.
 - Ordering: before the step that applies the same block's events.
 
-Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:3059`;
-`packages/user/Tokens/client-plugin/src/state.rs:810`;
-`packages/user/Tokens/plugin/src/logic.rs:1909`; test
-`packages/user/Tokens/client-plugin/tests/wallet.rs:177`
+Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:4114`;
+`packages/user/Tokens/client-plugin/src/state.rs:1038`;
+`packages/user/Tokens/plugin/src/logic.rs:2032`; tests
+`events_change_the_tables_and_say_so` and
+`the_notices_of_a_block_are_said_up_to_the_most_and_one_more_counts_the_rest`,
+`packages/user/Tokens/client-plugin/tests/wallet.rs:189`, `:7190`
 
 ##### `liveness_changed` (plugin event)
 

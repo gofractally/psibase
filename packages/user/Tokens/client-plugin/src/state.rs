@@ -947,6 +947,14 @@ async fn watch_list() -> Result<Vec<u32>> {
     Ok(logic::watch_list(&ids)?)
 }
 
+/// THE NOTICE THAT STANDS FOR THE NOTICES THAT WERE NOT SAID: `n` of them,
+/// past the most of one block's events (`events::MAX_OF_A_KIND`). The
+/// text of a notice like any other, with nothing before it: a notice is
+/// one text, and none has a title of its own.
+fn more_notices(n: usize) -> String {
+    format!("and {n} more in this block: the history has them")
+}
+
 /// One subscription, from its query's answer to its end. Returns why it
 /// ended. `answered` is set once the query was answered.
 async fn follow(answered: &mut bool) -> Result<String> {
@@ -1020,12 +1028,23 @@ async fn follow(answered: &mut bool) -> Result<String> {
                     })
                 })
                 .await?;
-                for notice in told {
+                // THE MOST OF THEM (`events::MAX_OF_A_KIND`): that many are
+                // said, in the order they have; where these events gave
+                // more, ONE more notice says how many were not said. Each
+                // notice is of a transfer the user is a party of, and the
+                // history lists every one of those
+                // (`tokens_core::log::accounts`; `history` leaves none
+                // out): the last notice says where the rest are.
+                let more = told.len().saturating_sub(events::MAX_OF_A_KIND);
+                for notice in told.into_iter().take(events::MAX_OF_A_KIND) {
                     emit().notice(if notice.text.is_empty() {
                         notice.title
                     } else {
                         format!("{}: {}", notice.title, notice.text)
                     });
+                }
+                if more != 0 {
+                    emit().notice(more_notices(more));
                 }
                 // A token the user created is in the list of the tokens
                 // they issue from now on: the service says who created it

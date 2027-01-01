@@ -6870,6 +6870,11 @@ fn count_of(sent: &[Envelope], event: &str) -> usize {
 
 /// bob pays alice 2.5000 of `token` (the transfer `n` of its second).
 fn paid(token: u32, n: u64) -> Event {
+    paid_of(token, n, 25000)
+}
+
+/// bob pays alice `units` of `token` (the transfer `n` of its second).
+fn paid_of(token: u32, n: u64, units: u64) -> Event {
     let (alice, bob) = (account("alice"), account("bob"));
     Event::Transferred {
         token,
@@ -6877,7 +6882,7 @@ fn paid(token: u32, n: u64) -> Event {
         from: Addr::own(bob),
         from_terms: 0,
         to: Addr::own(alice),
-        amount: 25000,
+        amount: units,
         to_terms: 0,
         flags: 0,
         memo: String::new(),
@@ -6975,7 +6980,8 @@ fn more_balances_than_the_most_in_one_block_are_one_event_and_the_other_kinds_ar
     events.extend([settings(1, 24), settings(2, 24)]);
     let out = block(subscription, 42, events);
     assert_eq!(counts(&out), [0, 1, 2, 0]);
-    // (Before the step, a notice for each payment: no most is set for those.)
+    // (Before the step, the notices of the payments: the most of them and
+    // one that counts the rest, tested for itself below.)
     let step: Vec<&str> = events_of(&out)
         .into_iter()
         .filter(|event| *event != "notice")
@@ -7156,12 +7162,126 @@ fn a_step_that_changes_several_of_the_users_issued_tokens_says_so_once() {
     );
 }
 
+/// The texts of the notices among what was said, in the order said.
+fn notices_said(sent: &[Envelope]) -> Vec<String> {
+    sent.iter()
+        .filter(|e| e.to == VIEWS && e.method == "notice")
+        .map(|e| {
+            psio::from_pssz::<api::events::api::args::notice>(&e.body)
+                .unwrap()
+                .text
+        })
+        .collect()
+}
+
+/// Units of a token of four places, as the wallet writes them.
+fn written(units: u64) -> String {
+    format!("{}.{:04}", units / 10_000, units % 10_000)
+}
+
+/// THE NOTICES OF ONE BLOCK'S EVENTS HAVE THE MOST OF A KIND TOO: that
+/// many are said, in the order the events have, and where the events
+/// gave more ONE more notice counts those that were not said. They come
+/// before the step, whose own events follow them as before. (The fault
+/// this catches: a notice for each of a block's payments however many,
+/// so that whoever carries the events to a view carries those and not
+/// the step's `synced`.)
+#[test]
+fn the_notices_of_a_block_are_said_up_to_the_most_and_one_more_counts_the_rest() {
+    // bob pays alice: the payment k is k units, in the token `token(k)`.
+    let payments = |n: u64, token: &dyn Fn(u64) -> u32| -> Vec<Event> {
+        (1..=n).map(|k| paid_of(token(k), k, k)).collect()
+    };
+    // What the notice of the payment k says: bob's payments are told in
+    // the order they were made.
+    let told = |k: u64, token: u32| format!("You received {} psi.t{token} from bob", written(k));
+    let most = MOST as u64;
+    let after = |out: &[Envelope], notices: usize| -> Vec<String> {
+        let events = events_of(out);
+        assert!(
+            events[..notices].iter().all(|event| *event == "notice"),
+            "{events:?}"
+        );
+        events[notices..].iter().map(|e| e.to_string()).collect()
+    };
+
+    // Exactly the most, one in each of as many tokens: each is said, and
+    // no notice counts anything. Then the step: each line, as before.
+    fresh(|| {
+        let subscription = start();
+        answer_with(subscription, 40, &wallet_of_tokens(MOST + 1));
+        let out = block(subscription, 41, payments(most, &|k| k as u32));
+        let said: Vec<String> = (1..=most).map(|k| told(k, k as u32)).collect();
+        assert_eq!(notices_said(&out), said);
+        let mut step = vec!["history_changed".to_string()];
+        step.extend((0..most).map(|_| "balance_changed".to_string()));
+        step.push("synced".to_string());
+        assert_eq!(after(&out, MOST as usize), step);
+    });
+
+    // One more: the most are said, and one more notice says that one was
+    // not. The step's own events follow: here the one event for the
+    // balances, which are one more than the most too.
+    fresh(|| {
+        let subscription = start();
+        answer_with(subscription, 40, &wallet_of_tokens(MOST + 1));
+        let out = block(subscription, 41, payments(most + 1, &|k| k as u32));
+        let mut said: Vec<String> = (1..=most).map(|k| told(k, k as u32)).collect();
+        said.push("and 1 more in this block: the history has them".to_string());
+        assert_eq!(notices_said(&out), said);
+        assert_eq!(
+            after(&out, MOST as usize + 1),
+            ["history_changed", "many_balances_changed", "synced"]
+        );
+    });
+
+    // Far more: ten payments in each of one token more than the most.
+    // The same number of notices as for one more, the first of the block
+    // in their order, and the count of the rest.
+    let subscription = start();
+    answer_with(subscription, 40, &wallet_of_tokens(MOST + 1));
+    let tokens = most + 1;
+    let token = move |k: u64| ((k - 1) % tokens) as u32 + 1;
+    let out = block(subscription, 41, payments(10 * tokens, &token));
+    let mut said: Vec<String> = (1..=most).map(|k| told(k, token(k))).collect();
+    said.push(format!(
+        "and {} more in this block: the history has them",
+        10 * tokens - most
+    ));
+    assert_eq!(
+        said.last().unwrap(),
+        "and 586 more in this block: the history has them"
+    );
+    assert_eq!(notices_said(&out), said);
+    assert_eq!(
+        after(&out, MOST as usize + 1),
+        ["history_changed", "many_balances_changed", "synced"]
+    );
+    // What was not told one by one was taken all the same: every line
+    // holds its ten payments (the payments k of the token t are t, t + 65
+    // and so on: ten times t and 65 times 45 units more than before).
+    let held = balances_held();
+    let amounts: Vec<(u32, String)> = held
+        .edges
+        .iter()
+        .map(|e| (e.node.token.id, e.node.amount.clone()))
+        .collect();
+    let expected: Vec<(u32, String)> = (1..=tokens)
+        .map(|t| (t as u32, written(1_000_000 + 10 * t + tokens * 45)))
+        .collect();
+    assert_eq!(amounts, expected);
+}
+
 /// THE MOST OF A STEP IS FAR UNDER WHAT IS CARRIED TO ONE VIEW AT A TIME.
 /// The broker of the contract line begins at most 4096 messages for one
 /// address in one pass (its `broker::MAX_IN_A_PASS`) and does not deliver
 /// one more notification. That figure is in no file of this tree: it is
 /// written here, and where the two trees are one this constant is that
 /// one's name.
+///
+/// AND SO IS THE MOST OF ONE UPDATE: the step with what is said before it
+/// for the same events (the notices, at most the most of a kind and one
+/// that counts the rest; `issued_changed` twice).
 #[test]
 fn the_most_one_step_says_is_far_under_what_is_carried_to_one_view_at_a_time() {
     const CARRIED_IN_A_PASS: usize = 4096;
@@ -7169,12 +7289,18 @@ fn the_most_one_step_says_is_far_under_what_is_carried_to_one_view_at_a_time() {
     assert_eq!(most, 3 * MOST as usize + 4);
     // Far under: a sixteenth at most.
     assert!(most * 16 <= CARRIED_IN_A_PASS, "{most}");
+    // With the notices and the two before the step: a fifteenth at most.
+    // (Not a sixteenth: 16 times 263 is 4208.)
+    let whole = api::events::MOST_OF_AN_UPDATE;
+    assert_eq!(whole, most + (MOST as usize + 1) + 2);
+    assert!(whole * 15 <= CARRIED_IN_A_PASS, "{whole}");
 
     // A step in which each of the three kinds is at its most and every
     // event that is said once is said (but the liveness, whose state
     // changes in no step played here): alice issues the tokens, sends
     // carol 1.0000 of each of the most of them to wait, and the settings
-    // of each of those change.
+    // of each of those change. And bob pays alice twice in each of those
+    // tokens: twice the most of notices are due.
     let said = |out: &[Envelope]| out.iter().filter(|e| e.to == VIEWS).count();
     let subscription = start();
     answer_with(
@@ -7189,9 +7315,12 @@ fn the_most_one_step_says_is_far_under_what_is_carried_to_one_view_at_a_time() {
             .chain((1..=n).map(|token| waits(token, "alice", "carol", tag + token as u64, 10_000)))
             .collect()
     };
-    let out = block(subscription, 41, step(MOST, 16, 0x100));
+    let mut events = step(MOST, 16, 0x100);
+    events.extend((1..=2 * MOST).map(|n| paid((n - 1) % MOST + 1, n as u64)));
+    let out = block(subscription, 41, events);
     assert_eq!(
         [
+            "notice",
             "issued_changed",
             "history_changed",
             "token_changed",
@@ -7200,10 +7329,30 @@ fn the_most_one_step_says_is_far_under_what_is_carried_to_one_view_at_a_time() {
             "synced"
         ]
         .map(|event| count_of(&out, event)),
-        [1, 1, MOST as usize, MOST as usize, MOST as usize, 1]
+        [
+            MOST as usize + 1,
+            1,
+            1,
+            MOST as usize,
+            MOST as usize,
+            MOST as usize,
+            1
+        ]
     );
-    assert_eq!(said(&out), 3 * MOST as usize + 3);
-    assert!(said(&out) <= most);
+    // The notices first, the one that counts the rest last of them; then
+    // the step, which is within its own most.
+    let notices = notices_said(&out);
+    assert!(events_of(&out)[..notices.len()]
+        .iter()
+        .all(|event| *event == "notice"));
+    assert_eq!(
+        notices.last().unwrap(),
+        &format!("and {MOST} more in this block: the history has them")
+    );
+    assert_eq!(said(&out) - notices.len(), 3 * MOST as usize + 3);
+    assert!(said(&out) - notices.len() <= most);
+    assert_eq!(said(&out), 4 * MOST as usize + 4);
+    assert!(said(&out) <= whole);
 
     // And one in which each kind is one over its most says six.
     let out = block(subscription, 42, step(MOST + 1, 24, 0x1000));
