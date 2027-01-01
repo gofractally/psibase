@@ -1961,6 +1961,10 @@ pub struct Terminal {
     /// until the terminal acts on them. (Of one app at most
     /// [`MOST_QUEUED`] presentations are queued, and a request once.)
     pub presentations: VecDeque<Presentation>,
+    /// The requests whose presentation is over, until the terminal acts
+    /// on them: decided (its plugin's `dismiss`), or ended with nothing
+    /// decided ([`Driver::presentation_undecided`]). One that is
+    /// presented for this terminal anew leaves this list.
     pub dismissed: VecDeque<Presentation>,
     /// Apps whose client plugin was started again because it changed
     /// (`true`), or whose view is to be (`false`): until the terminal
@@ -2925,8 +2929,7 @@ impl Driver {
                 self.decide(Some(seat), question, Answer::Gone);
             }
             for presentation in terminal.presentations {
-                self.broker
-                    .presentation_undecided(&presentation.app, &presentation.request);
+                self.presentation_undecided(&presentation.app, &presentation.request);
             }
         }
         // Its views, where this process runs them, are over with it.
@@ -2934,6 +2937,35 @@ impl Driver {
             views.end_seat(seat);
         }
         self.settle();
+    }
+
+    /// A PRESENTATION ENDS WITH NOTHING DECIDED, FOR EVERY TERMINAL: the
+    /// one door for it in this client. (The view could not be shown, or
+    /// its person left it, or it was queued and the home key or the
+    /// terminal's leaving ended it, or its `present` was refused.)
+    ///
+    /// THE BROKER HAS ONE RECORD FOR A REQUEST OF AN APP, whichever
+    /// terminal's view asked and however many askings wait for it: ended
+    /// here, every one of them is answered with its plugin's refusal as
+    /// it was (the broker's `presentation_undecided`). So no terminal is
+    /// left with it: IT LEAVES EVERY TERMINAL'S QUEUE, and every terminal
+    /// that shows views for a decision is told that it ended
+    /// ([`Terminal::dismissed`]): the one that shows a view for it leaves
+    /// that view at its next turn, and its person is where they were. A
+    /// terminal that shows no such view is told nothing: it has no turn
+    /// that would take it.
+    pub fn presentation_undecided(&mut self, app: &str, request: &str) {
+        self.broker.presentation_undecided(app, request);
+        let presenting = self.terminals.values_mut();
+        for terminal in presenting.filter(|terminal| terminal.can_present) {
+            let queue = &mut terminal.presentations;
+            queue.retain(|queued| queued.app != app || queued.request != request);
+            terminal.dismissed.push_back(Presentation {
+                app: app.to_string(),
+                request: request.to_string(),
+                ..Presentation::default()
+            });
+        }
     }
 
     /// THE HOME'S SESSION FILE IS READ HERE, AND ON NO CLOCK: whoever
@@ -4554,9 +4586,10 @@ impl Driver {
                     // whenever they open it. (Never shown: a caller that
                     // was parked for it already is answered with the
                     // plugin's refusal as it was; nothing is delivered to
-                    // the plugin a second time.)
-                    self.broker
-                        .presentation_undecided(&presentation.app, &presentation.request);
+                    // the plugin a second time.) Ended for every terminal:
+                    // another one that holds it queued, or shows a view
+                    // for it, is not left with it.
+                    self.presentation_undecided(&presentation.app, &presentation.request);
                     return Err(anyhow!(
                         "{}",
                         psibase_client_plugin::Error::needs_user(
@@ -4571,8 +4604,19 @@ impl Driver {
                 // for it, and it is shown once. (So the app's most is not
                 // asked of it: a refusal would end that record, and with
                 // it the one that is queued.)
+                // PRESENTED FOR THIS TERMINAL NOW, IT IS NO LONGER ONE THAT
+                // ENDED THERE: what the terminal was told of an end of
+                // this request, and has not acted on yet, was an end of
+                // the record before this one. (Kept, the terminal's turn
+                // passes over the queued one where it shows a view for
+                // the request already, and then leaves that view: the
+                // asking waits for a view that is not shown.)
+                let terminal = self.terminal(seat);
+                terminal.dismissed.retain(|ended| {
+                    ended.app != presentation.app || ended.request != presentation.request
+                });
                 if !queued {
-                    self.terminal(seat).presentations.push_back(presentation);
+                    terminal.presentations.push_back(presentation);
                 }
                 // The request of a view at the root of this waits for the
                 // user now. The broker tells its members (`held`) and

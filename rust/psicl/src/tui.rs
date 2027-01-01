@@ -814,9 +814,7 @@ impl App {
                 .contains(&(presentation.app.clone(), presentation.request.clone()))
             {
                 // The user walked away from this one: it waits in its app.
-                driver
-                    .broker
-                    .presentation_undecided(&presentation.app, &presentation.request);
+                driver.presentation_undecided(&presentation.app, &presentation.request);
                 driver.settle();
                 continue;
             }
@@ -840,15 +838,15 @@ impl App {
                         presentation.app
                     ));
                     self.front = back;
-                    driver
-                        .broker
-                        .presentation_undecided(&presentation.app, &presentation.request);
+                    driver.presentation_undecided(&presentation.app, &presentation.request);
                     driver.settle();
                 }
             }
         }
         self.taking = meanwhile;
-        // The decision is made: back to where the user was.
+        // The decision is made, or the request ended with nothing decided
+        // (at another terminal too: it is over for every one): back to
+        // where the user was. It is not among those this user left.
         while let Some(done) = driver.terminal(self.seat).dismissed.pop_front() {
             if self.presenting.as_ref().map_or(false, |(p, _)| {
                 p.app == done.app && p.request == done.request
@@ -892,9 +890,7 @@ impl App {
             while self.left.len() > LEFT_MOST {
                 self.left.pop_front();
             }
-            driver
-                .broker
-                .presentation_undecided(&presentation.app, &presentation.request);
+            driver.presentation_undecided(&presentation.app, &presentation.request);
             driver.settle();
         }
     }
@@ -1083,8 +1079,10 @@ impl App {
                 // is ended as the one that is shown is: the caller that
                 // needed the decision has the plugin's refusal as it was,
                 // and the plugin is asked nothing more. What another app
-                // has queued stays and comes up in its turn; what is
-                // queued for another terminal is not looked at. NOTHING
+                // has queued stays and comes up in its turn. What another
+                // terminal has queued stays too, but for the requests
+                // that end here: such a request is over for every
+                // terminal ([`Driver::presentation_undecided`]). NOTHING
                 // IS KEPT OF WHAT THE KEY ENDS WHILE IT IS QUEUED: it is
                 // not among those the user left (the one that was shown
                 // is, as any the user leaves), so it is shown when its
@@ -1096,9 +1094,7 @@ impl App {
                 self.leave_presentation(driver);
                 for queued in std::mem::take(&mut driver.terminal(self.seat).presentations) {
                     if queued.app == app {
-                        driver
-                            .broker
-                            .presentation_undecided(&queued.app, &queued.request);
+                        driver.presentation_undecided(&queued.app, &queued.request);
                     } else {
                         driver.terminal(self.seat).presentations.push_back(queued);
                     }
@@ -4404,6 +4400,328 @@ mod tests {
                 vec![format!("shop r{next}")],
                 is_queued()
             )
+        );
+    }
+
+    // -----------------------------------------------------------------
+    // One request that two terminals wait for
+
+    /// alice at TWO terminals of one broker process, each with the views
+    /// of `shop` and of the app [`ASKS`] open, `shop` in front. The app's
+    /// two views are played ([`Fake`]); its plugin is one that has the
+    /// person decide ([`presents_and_refuses`]). A request it is asked
+    /// for by its name it names so for every asking: THE BROKER HAS ONE
+    /// RECORD FOR IT, whichever terminal's view asked. With the driver:
+    /// the home, the two screens, and the app's two views.
+    fn at_two_terminals_of_an_app_that_has_the_person_decide(
+        name: &str,
+    ) -> (Driver, crate::driver::tests::OwnHome, [App; 2], [Fake; 2]) {
+        let (mut driver, _plugin, home) = a_driver(name, true);
+        let plugin = presents_and_refuses(Default::default());
+        assert!(driver.broker.add_plugin(ASKS, plugin));
+        let views = [Fake::default(), Fake::default()];
+        let listed = vec!["shop".to_string(), ASKS.to_string()];
+        let apps = [1, 2].map(|seat| {
+            driver.attach(seat, None, None, crate::keep::Kept::Nothing, 0);
+            driver.open_view(seat, "shop", Box::new(Fake::default()));
+            let view = views[seat as usize - 1].clone();
+            driver.open_view(seat, ASKS, Box::new(view));
+            let (due, size) = (KeyTrial::Due, (100, 24));
+            let network = "psibase.test";
+            let mut app = App::new(&mut driver, seat, false, listed.clone(), due, network, size);
+            app.open = listed.clone();
+            app.front = Some("shop".to_string());
+            app.settle(&mut driver);
+            app
+        });
+        (driver, home, apps, views)
+    }
+
+    /// `seat`'s view of the app asks its plugin for the decision
+    /// `request` (the view's asking `number`), with no key of the
+    /// person's. The plugin has the app's view presented for it at that
+    /// terminal and refuses the asking as the person's to decide first:
+    /// the broker keeps the asking while the presentation is open. (No
+    /// terminal has a turn here: what is queued stays queued.)
+    fn asks_for(driver: &mut Driver, view: &Fake, seat: u64, request: &str, number: u64) {
+        let named = psio::to_pssz(&(request.to_string(),));
+        view.will_send(ASKS, number, "decide", &named);
+        driver.tell_view(seat, ASKS, "poke", vec![]);
+        driver.settle();
+    }
+
+    /// What a played view's asking `number` was answered: each answer's
+    /// kind and its words. (The broker's word that it is held is none.)
+    fn answers_to(view: &Fake, number: u64) -> Vec<(String, String)> {
+        let answers = view.replies(number).into_iter();
+        answers
+            .filter(|(kind, _)| kind != psibase_client_plugin::envelope::HELD)
+            .map(|(kind, body)| (kind, psio::from_pssz::<String>(&body).unwrap_or_default()))
+            .collect()
+    }
+
+    /// What a terminal has of the app's requests: what is queued for it
+    /// now; and AFTER ITS NEXT TURN, made here, the presentation it
+    /// shows, how often its view of the app was told to present, and
+    /// where its person is.
+    type Has = (Vec<String>, Option<String>, usize, Option<String>);
+
+    fn has_after_its_turn(driver: &mut Driver, app: &mut App, view: &Fake) -> Has {
+        let queued = crate::driver::tests::queued_at(driver, app.seat);
+        app.settle(driver);
+        let told = view.got().into_iter();
+        let told = told.filter(|told| told.in_reply_to.is_none() && told.method == "present");
+        (queued, shown(app), told.count(), app.front.clone())
+    }
+
+    /// NOTHING OF IT: none queued, none shown, the person in `shop` where
+    /// they were; and the view was told to present `told` times, before.
+    fn nothing_of_it(told: usize) -> Has {
+        (Vec::new(), None, told, Some("shop".to_string()))
+    }
+
+    /// The presentation of the app's request `r1`, as a case names it.
+    fn r1() -> String {
+        format!("{ASKS} r1")
+    }
+
+    /// A REQUEST THAT TWO TERMINALS SHOW LEAVES BOTH WHERE THE PERSON
+    /// LEAVES IT AT ONE. The app's view at each terminal asks for the
+    /// decision `r1`, and its plugin names that one request for both
+    /// askings: the broker has one record for it, and each terminal
+    /// shows the app's view for it. THE HOME KEY AT TERMINAL 1 ends it
+    /// undecided: the record is gone, and both askings are answered with
+    /// the plugin's refusal. AT TERMINAL 2'S NEXT TURN its view is no
+    /// longer shown for a request whose record is gone: nothing is
+    /// queued and nothing is shown there, its view is told nothing more,
+    /// and its person is where they were, in `shop`.
+    ///
+    /// FAULTS CAUGHT: a terminal that leaves the presentation it shows
+    /// ending it in the broker alone (another terminal goes on showing
+    /// the view, for a decision nobody waits for); the other terminals'
+    /// screens not told of an end.
+    #[test]
+    fn a_request_two_terminals_show_leaves_both_where_the_person_leaves_it_at_one() {
+        let (mut driver, _home, [mut one, mut two], [first, second]) =
+            at_two_terminals_of_an_app_that_has_the_person_decide("tui-one-request-shown");
+        asks_for(&mut driver, &first, 1, "r1", 1);
+        asks_for(&mut driver, &second, 2, "r1", 1);
+        one.settle(&mut driver);
+        two.settle(&mut driver);
+        let both = (shown(&one), shown(&two));
+        // THE HOME KEY AT TERMINAL 1, and terminal 2's next turn.
+        press(&mut one, &mut driver, &["F1"]);
+        let there = has_after_its_turn(&mut driver, &mut two, &second);
+        assert_eq!(
+            (both, answers_to(&second, 1), there),
+            (
+                (Some(r1()), Some(r1())),
+                vec![refused("r1")],
+                nothing_of_it(1)
+            )
+        );
+    }
+
+    /// A REQUEST THE HOME KEY ENDS WHILE IT IS QUEUED LEAVES THE QUEUE OF
+    /// ANOTHER TERMINAL TOO. Terminal 1 shows the app's view for `r0`,
+    /// and `r1` is queued behind it there. Terminal 2 has `r1` queued
+    /// too: its view asked for the same decision, and the broker has one
+    /// record for it. THE HOME KEY AT TERMINAL 1 ends both of terminal
+    /// 1's, and with `r1` the asking of terminal 2's view is answered.
+    /// NOTHING IS QUEUED AT TERMINAL 2 after the key, and at its next
+    /// turn its view is not told to present: its person is where they
+    /// were, in `shop`.
+    ///
+    /// FAULTS CAUGHT: the home key ending what is queued in the broker
+    /// alone (the request stays in the queue of another terminal and
+    /// comes up there, for a decision nobody waits for); the other
+    /// terminals' queues not looked at where one ends.
+    #[test]
+    fn a_request_the_home_key_ends_while_it_is_queued_leaves_the_queue_of_another_terminal_too() {
+        use crate::driver::tests::queued_at;
+        let (mut driver, _home, [mut one, mut two], [first, second]) =
+            at_two_terminals_of_an_app_that_has_the_person_decide("tui-one-request-queued");
+        asks_for(&mut driver, &first, 1, "r0", 1);
+        one.settle(&mut driver);
+        asks_for(&mut driver, &first, 1, "r1", 2);
+        asks_for(&mut driver, &second, 2, "r1", 1);
+        let before = (shown(&one), queued_at(&driver, 1), queued_at(&driver, 2));
+        // THE HOME KEY AT TERMINAL 1, and terminal 2's next turn.
+        press(&mut one, &mut driver, &["F1"]);
+        let there = has_after_its_turn(&mut driver, &mut two, &second);
+        assert_eq!(
+            (before, answers_to(&second, 1), there),
+            (
+                (Some(format!("{ASKS} r0")), vec![r1()], vec![r1()]),
+                vec![refused("r1")],
+                nothing_of_it(0)
+            )
+        );
+    }
+
+    /// A REQUEST ONE TERMINAL'S PERSON LEFT, ENDED THERE AGAIN WHEN IT
+    /// COMES UP AGAIN, LEAVES THE SCREEN OF ANOTHER TERMINAL THAT SHOWS
+    /// IT. Terminal 1's person left `r1` (the home key). Terminal 2's
+    /// view asks for it, and terminal 2 shows it. Terminal 1's view asks
+    /// for it again: at terminal 1 it is one the person left, so its turn
+    /// ends it again and shows nothing. The record is gone with that, and
+    /// terminal 2's asking is answered: AT TERMINAL 2'S NEXT TURN its
+    /// view is no longer shown, and its person is in `shop`.
+    ///
+    /// FAULT CAUGHT: a terminal ending a request its person left in the
+    /// broker alone.
+    #[test]
+    fn a_request_ended_again_where_its_person_left_it_leaves_the_screen_of_another_terminal() {
+        let (mut driver, _home, [mut one, mut two], [first, second]) =
+            at_two_terminals_of_an_app_that_has_the_person_decide("tui-one-request-left");
+        asks_for(&mut driver, &first, 1, "r1", 1);
+        one.settle(&mut driver);
+        press(&mut one, &mut driver, &["F1"]);
+        // TERMINAL 2 SHOWS IT; terminal 1's view asks for it again.
+        asks_for(&mut driver, &second, 2, "r1", 1);
+        two.settle(&mut driver);
+        let shows = shown(&two);
+        asks_for(&mut driver, &first, 1, "r1", 2);
+        one.settle(&mut driver);
+        let there = has_after_its_turn(&mut driver, &mut two, &second);
+        assert_eq!(
+            (shows, shown(&one), answers_to(&second, 1), there),
+            (Some(r1()), None, vec![refused("r1")], nothing_of_it(1))
+        );
+    }
+
+    /// A REQUEST ONE TERMINAL CANNOT SHOW LEAVES THE SCREEN OF ANOTHER
+    /// TERMINAL THAT SHOWS IT. Terminal 2 shows the app's view for `r1`.
+    /// Terminal 1 has the app's view not open and nothing to start it
+    /// from; its view (played, under the driver) asks for `r1`, and
+    /// terminal 1's turn ends the presentation it cannot show. The record
+    /// is gone with that, and terminal 2's asking is answered: AT
+    /// TERMINAL 2'S NEXT TURN its view is no longer shown, and its person
+    /// is in `shop`.
+    ///
+    /// FAULT CAUGHT: a terminal ending a presentation it cannot show in
+    /// the broker alone.
+    #[test]
+    fn a_request_one_terminal_cannot_show_leaves_the_screen_of_another_terminal() {
+        let (mut driver, _home, [mut one, mut two], [first, second]) =
+            at_two_terminals_of_an_app_that_has_the_person_decide("tui-one-request-unshown");
+        one.open.retain(|open| open != ASKS);
+        asks_for(&mut driver, &second, 2, "r1", 1);
+        two.settle(&mut driver);
+        let shows = shown(&two);
+        asks_for(&mut driver, &first, 1, "r1", 1);
+        one.settle(&mut driver);
+        let here = (shown(&one), one.front.clone());
+        let there = has_after_its_turn(&mut driver, &mut two, &second);
+        assert_eq!(
+            (shows, here, answers_to(&second, 1), there),
+            (
+                Some(r1()),
+                (None, Some("shop".to_string())),
+                vec![refused("r1")],
+                nothing_of_it(1)
+            )
+        );
+    }
+
+    /// A REQUEST QUEUED FOR A TERMINAL THAT LEAVES LEAVES THE SCREEN OF
+    /// ANOTHER TERMINAL THAT SHOWS IT. Terminal 2 shows the app's view
+    /// for `r1`; terminal 1's view asked for it too, and it is queued
+    /// there. TERMINAL 1 LEAVES (the broker process goes on without it):
+    /// what was queued for it is ended. The record is gone with that, and
+    /// terminal 2's asking is answered: AT TERMINAL 2'S NEXT TURN its
+    /// view is no longer shown, and its person is in `shop`.
+    ///
+    /// FAULT CAUGHT: what is queued for a terminal that leaves ended in
+    /// the broker alone.
+    #[test]
+    fn a_request_queued_for_a_terminal_that_leaves_leaves_the_screen_of_another_terminal() {
+        use crate::driver::tests::queued_at;
+        let (mut driver, _home, [one, mut two], [first, second]) =
+            at_two_terminals_of_an_app_that_has_the_person_decide("tui-one-request-gone");
+        asks_for(&mut driver, &second, 2, "r1", 1);
+        two.settle(&mut driver);
+        asks_for(&mut driver, &first, 1, "r1", 1);
+        let before = (shown(&two), queued_at(&driver, 1));
+        // TERMINAL 1 LEAVES.
+        one.leave(&mut driver);
+        let there = has_after_its_turn(&mut driver, &mut two, &second);
+        assert_eq!(
+            (before, answers_to(&second, 1), there),
+            (
+                (Some(r1()), vec![r1()]),
+                vec![refused("r1")],
+                nothing_of_it(1)
+            )
+        );
+    }
+
+    /// A REQUEST THAT IS REFUSED FOR ONE TERMINAL LEAVES THE SCREEN OF
+    /// ANOTHER TERMINAL THAT SHOWS IT. Terminal 2 shows the app's view
+    /// for `r1`. Terminal 1 is one that shows no view for a decision (as
+    /// a command's is); its view asks for `r1`, and the plugin's
+    /// `present` is refused: nobody is there to be shown it. The request
+    /// is ended undecided with that refusal: the record is gone, and both
+    /// askings are answered. AT TERMINAL 2'S NEXT TURN its view is no
+    /// longer shown, and its person is in `shop`. AND NOTHING OF IT IS
+    /// KEPT FOR THE TERMINAL THAT SHOWS NO VIEW: it has no turn that
+    /// would take it.
+    ///
+    /// FAULTS CAUGHT: the refusal of a `present` ending the request in
+    /// the broker alone; an end told to a terminal that shows no view
+    /// (its list grows for as long as it is there).
+    #[test]
+    fn a_request_refused_for_one_terminal_leaves_the_screen_of_another_terminal() {
+        let (mut driver, _home, [_one, mut two], [first, second]) =
+            at_two_terminals_of_an_app_that_has_the_person_decide("tui-one-request-refused");
+        asks_for(&mut driver, &second, 2, "r1", 1);
+        two.settle(&mut driver);
+        let shows = shown(&two);
+        driver.terminal(1).can_present = false;
+        asks_for(&mut driver, &first, 1, "r1", 1);
+        let both = (answers_to(&first, 1), answers_to(&second, 1));
+        let there = has_after_its_turn(&mut driver, &mut two, &second);
+        assert_eq!(
+            (shows, both, there, driver.term(1).dismissed.len()),
+            (
+                Some(r1()),
+                (vec![refused("r1")], vec![refused("r1")]),
+                nothing_of_it(1),
+                0
+            )
+        );
+    }
+
+    /// A REQUEST THAT IS PRESENTED ANEW FOR A TERMINAL BEFORE ITS TURN
+    /// STAYS ON ITS SCREEN. Both terminals show the app's view for `r1`,
+    /// and THE HOME KEY AT TERMINAL 1 ends it: terminal 2's asking is
+    /// answered. BEFORE TERMINAL 2 HAS ITS TURN its view asks for `r1`
+    /// again (as a view does that asks again when it is refused), and
+    /// the plugin has the view presented for it anew: a record is open
+    /// again, and the second asking waits for it. AT TERMINAL 2'S TURN
+    /// the view it shows stays: it stands for the request that is open
+    /// now, and the end that came before is no end of that one.
+    ///
+    /// FAULT CAUGHT: an end kept for a terminal past the moment the same
+    /// request is presented for it anew (its turn passes over the queued
+    /// one, which it shows already, and then leaves the view: the new
+    /// asking waits with nothing shown).
+    #[test]
+    fn a_request_presented_anew_for_a_terminal_before_its_turn_stays_on_its_screen() {
+        let (mut driver, _home, [mut one, mut two], [first, second]) =
+            at_two_terminals_of_an_app_that_has_the_person_decide("tui-one-request-anew");
+        asks_for(&mut driver, &first, 1, "r1", 1);
+        asks_for(&mut driver, &second, 2, "r1", 1);
+        one.settle(&mut driver);
+        two.settle(&mut driver);
+        // THE HOME KEY AT TERMINAL 1; terminal 2's view asks again before terminal 2's turn.
+        press(&mut one, &mut driver, &["F1"]);
+        asks_for(&mut driver, &second, 2, "r1", 2);
+        two.settle(&mut driver);
+        let (ended, waits) = (answers_to(&second, 1), answers_to(&second, 2));
+        assert_eq!(
+            (ended, shown(&two), two.front.as_deref(), waits),
+            (vec![refused("r1")], Some(r1()), Some(ASKS), Vec::new())
         );
     }
 

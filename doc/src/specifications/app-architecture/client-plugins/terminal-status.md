@@ -40,6 +40,14 @@ The terminal is `rust/psicl`. Its `Command` enum in `src/main.rs` includes `open
   fills it would have every other app's presentation refused there. It counts what is queued now:
   what the terminal took, and what was ended, makes room. A request that is presented again while
   it is queued is queued once.
+- A request of an app has one record in the broker, whichever terminal's view asked for it and
+  however many callers wait for it. Ended with nothing decided at one terminal of a broker
+  process (its person left the view or pressed the home key there, the view could not be shown,
+  the terminal left, or the plugin's `present` was refused), it is over at every terminal of that
+  process (`Driver::presentation_undecided` in `rust/psicl/src/driver.rs`): each caller that
+  waited is answered with the plugin's refusal as it was, the request leaves every terminal's
+  queue, and a terminal that shows the app's view for it goes back to where its person was. It
+  is not remembered there as one that person left. Presented anew, it is shown as any other.
 
 - The vault takes both curves the chain's signature service accepts: P-256 (PEM) and secp256k1
   (PEM or WIF), keeping a secp256k1 public key's point in the form the key says; `psicl key
