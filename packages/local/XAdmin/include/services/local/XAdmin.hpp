@@ -175,20 +175,25 @@ namespace LocalService
    /// A token the admin page presents to the node's other local services
    /// (`Authorization: Bearer padm.<token>`). The token is not kept: `id`
    /// is the SHA-256 of it, in hex. `session` is the id of the admin
-   /// session it was issued to, or empty if the caller had none.
+   /// session it was issued to, or empty where the caller was an admin by
+   /// no such session. `account` is the chain account it was issued to,
+   /// where the caller was an admin by its sign-in as that account and by
+   /// nothing else: the token is then good only while the account is an
+   /// admin of the node.
    struct AdminTokenRow
    {
-      std::string  id;
-      std::string  session;
-      std::int64_t expires = 0;
-      std::int64_t created = 0;
-      PSIO_REFLECT(AdminTokenRow, id, session, expires, created)
+      std::string                           id;
+      std::string                           session;
+      std::int64_t                          expires = 0;
+      std::int64_t                          created = 0;
+      std::optional<psibase::AccountNumber> account;
+      PSIO_REFLECT(AdminTokenRow, id, session, expires, created, account)
    };
    using AdminTokenTable = psibase::Table<AdminTokenRow, &AdminTokenRow::id>;
    PSIO_REFLECT_TYPENAME(AdminTokenTable)
 
    /// A chain login token for the account x-admin that an admin session
-   /// was given (GET /admin_login), so that it can be retired with the
+   /// was given (POST /admin_login), so that it can be retired with the
    /// session. `id` is the token's own id and `exp` its expiry in seconds
    /// since 1970, as r-transact gave them.
    struct AdminChainTokenRow
@@ -246,7 +251,9 @@ namespace LocalService
                                                 AdminRunTable,
                                                 HandoverRequestTable,
                                                 AdminDevTriesTable>;
-      /// Returns true if the account or the remote end of socket is a node admin
+      /// Returns true if the account or the remote end of socket is a node
+      /// admin. An account on the node's list that its owner froze
+      /// (`accounts::ownerFreeze`) is not one.
       bool isAdmin(std::optional<psibase::AccountNumber>          account,
                    std::optional<std::int32_t>                    socket,
                    std::vector<std::optional<psibase::IPAddress>> forwardedFor);

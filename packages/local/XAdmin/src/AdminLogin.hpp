@@ -62,6 +62,8 @@ namespace LocalService::AdminLogin
    /// of where it is from are not.
    bool authorizes(const psibase::HttpRequest& req);
 
+   std::optional<std::string> authorizingSession(const psibase::HttpRequest& req);
+
    /// Whether a request whose authority is a cookie (which a browser adds
    /// by itself to what any page of this network asks) may act on it,
    /// whatever its method: on the admin host, the rule of `authorizes`
@@ -75,7 +77,8 @@ namespace LocalService::AdminLogin
    /// on it: it is for a host of the node other than the admin host, and
    /// its Origin is the admin host's own origin. On the admin host a token
    /// is nothing.
-   bool tokenAuthorizes(const psibase::HttpRequest& req);
+   bool tokenAuthorizes(const psibase::HttpRequest&                        req,
+                        const std::function<bool(psibase::AccountNumber)>& isNodeAdmin);
 
    /// The admin session a request carries, if it is a live one
    struct Session
@@ -133,8 +136,15 @@ namespace LocalService::AdminLogin
    /// {"error": message}, never kept, readable by no other origin
    psibase::HttpReply refusal(psibase::HttpStatus status, std::string_view message);
 
+   struct AdminBy
+   {
+      std::string                           session;
+      std::optional<psibase::AccountNumber> account;
+   };
+
    /// The routes under /admin-login/. `authorized` says whether the request
    /// passes x-admin's admin check; it is asked only by the state route.
    std::optional<psibase::HttpReply> serve(const psibase::HttpRequest&  req,
-                                           const std::function<bool()>& authorized);
+                                           const std::function<bool()>& authorized,
+                                           const std::function<std::optional<AdminBy>()>& adminBy);
 }  // namespace LocalService::AdminLogin

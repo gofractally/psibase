@@ -881,3 +881,53 @@ fn the_live_plugins_table_call_over_a_most_is_answered_the_words_and_no_host_is_
         )
     );
 }
+
+/// One pass: the host calls that came up, by name, and what came out for
+/// the live queries.
+fn passed(broker: &mut Broker, live: &mut LiveCalls) -> (Vec<String>, Vec<(u64, LiveOut)>) {
+    let handed = broker.pump().into_iter().map(|call| call.method).collect();
+    let mut out = Vec::new();
+    for message in broker.take_outside() {
+        if let Some(what) = live.out(broker, &message) {
+            out.push((message.in_reply_to.unwrap_or(0), what));
+        }
+    }
+    (handed, out)
+}
+
+/// A LIVE QUERY THAT ONLY READS, asked of the live plugin by its own page
+/// with the host's word for it (`LiveCalls::open_reads`): the host call
+/// the plugin makes while it evaluates is refused in the mark's words, at
+/// its first answer and at a later one, and no host is handed it. The
+/// same query opened without the word has its call handed to the host.
+#[test]
+fn the_live_plugins_call_in_a_live_query_that_only_reads_is_refused_at_each_answer() {
+    use psibase_broker::show::OnlyReads;
+    const REFUSED: &str = "host: outside: this call may only read: the dock asked for itself, with no press of the person behind it";
+    let mut broker = Broker::new("alice", "c0ffee");
+    assert!(broker.add_plugin(
+        "board",
+        module(live_board::__dispatcher, live_board::__CONTRACT)
+    ));
+    assert!(broker.pump().is_empty());
+    let mut live = LiveCalls::default();
+    let query = b"try outside";
+    let marked = live
+        .open_reads(&mut broker, "board", query, OnlyReads::Dock)
+        .unwrap();
+    let first = passed(&mut broker, &mut live);
+    // What the board reads changes: the query is evaluated again.
+    page_asks(&mut broker, "board", "write", &("second".to_string(),));
+    let later = passed(&mut broker, &mut live);
+    live.open(&mut broker, "board", query).unwrap();
+    let plain = passed(&mut broker, &mut live);
+    let told = |text: &str| format!("{REFUSED}{text}").into_bytes();
+    assert_eq!(
+        (first, later, plain),
+        (
+            (Vec::new(), vec![(marked, item(1, &told("first")))]),
+            (Vec::new(), vec![(marked, item(2, &told("second")))]),
+            (vec!["outside".to_string()], Vec::new()),
+        )
+    );
+}

@@ -8,7 +8,7 @@ The HTTP API allows access to `x-admin` for scripts and UIs. Most APIs use JSON 
 | `PUT`  | `/services/*`                | Sets the wasm for a local service                                                       |
 | `GET`  | `/admin_accounts`            | Returns a JSON list of all on-chain accounts that are authorized to administer the node |
 | `POST` | `/admin_accounts`            | Adds or removes the account from the set of administrator accounts for the node.        |
-| `GET`  | `/admin_login`               | Returns a token to authenticate as `x-admin` to other services.                         |
+| `POST` | `/admin_login`               | Returns a token to authenticate as `x-admin` to other services.                         |
 | `GET`  | `/native/admin/status`       | Returns status conditions currently affecting the server                                |
 | `POST` | `/shutdown`                  | Stops or restarts the server                                                            |
 | `POST` | `/native/admin/push_boot`    | Begins booting the chain                                                                |
@@ -34,7 +34,7 @@ The [x-peers](../../default-apps/x-peers.md#http-endpoints) service also provide
 
 `GET` `/admin_accounts` returns a JSON list of all on-chain accounts that are authorized to administer the node.
 
-`POST` to `/admin_accounts` adds or removes an account from the list of administrators.
+`POST` to `/admin_accounts` adds or removes an account from the list of administrators. An account on the list that its owner froze (`accounts::ownerFreeze`) stays on it and is no admin at any request while it is frozen; the short-lived token the admin page was given for it ends with the freeze. What it did as an admin before stays (an account it appointed, a setting it changed, code it set with `PUT /services/*`, a key it had the node make or import with `POST /native/admin/keys`), and a stream it opened at `/native/admin/log`, `/native/admin/rs/state-delta-stream` or `/native/admin/health/stream` goes on until the connection closes. So does a token of `POST /admin_login` that it took before: given to a request with no passkey session, that token names `x-admin` and no account and lasts 30 days, and nothing at the node ends it sooner. It still reads `transact`'s `/stats` and the events service's `/sql`. It changes no setting as long as `x-admin` is not on this list: the list takes any name, and with `x-admin` on it the token passes the admin check as that account.
 
 | Field     | Type    | Description                                    |
 |-----------|---------|------------------------------------------------|

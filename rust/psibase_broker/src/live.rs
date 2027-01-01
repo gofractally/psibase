@@ -12,6 +12,7 @@
 //! This is plain Rust so that it is tested natively; the wasm exports wrap it.
 
 use crate::broker::{valid_app, Broker, Outside};
+use crate::show::OnlyReads;
 use psibase_client_plugin::envelope::{view_address, ERROR, NEXT};
 use psibase_client_plugin::live::{Live, METHOD};
 use psibase_client_plugin::CONTRACT_STREAMS;
@@ -29,6 +30,16 @@ pub enum LiveOut {
     End(Option<String>),
 }
 
+/// What a live query is opened under.
+enum Under {
+    /// Nothing: the view's own query, as ever.
+    Nothing,
+    /// The host's word that it only reads, and why.
+    Reads(OnlyReads),
+    /// The ticket of the stored action it shows.
+    Ticket(u64),
+}
+
 /// The live queries pages have open: whose view asked, by the number
 /// `open` gave.
 #[derive(Default)]
@@ -39,7 +50,20 @@ impl LiveCalls {
     /// plugin. The number its answers carry (`Outside::in_reply_to`), or
     /// why it is not opened.
     pub fn open(&mut self, broker: &mut Broker, app: &str, query: &[u8]) -> Result<u64, String> {
-        self.open_under(broker, app, query, None)
+        self.open_under(broker, app, query, Under::Nothing)
+    }
+
+    /// [`LiveCalls::open`], FOR A QUERY THAT ONLY READS, and `mark` says
+    /// why ([`Broker::request_as_reads`]): said with the query, and held
+    /// for as long as it is open.
+    pub fn open_reads(
+        &mut self,
+        broker: &mut Broker,
+        app: &str,
+        query: &[u8],
+        mark: OnlyReads,
+    ) -> Result<u64, String> {
+        self.open_under(broker, app, query, Under::Reads(mark))
     }
 
     /// [`LiveCalls::open`], IN THE CALL THAT SHOWS ONE STORED ACTION:
@@ -53,7 +77,7 @@ impl LiveCalls {
         query: &[u8],
         ticket: u64,
     ) -> Result<u64, String> {
-        self.open_under(broker, app, query, Some(ticket))
+        self.open_under(broker, app, query, Under::Ticket(ticket))
     }
 
     fn open_under(
@@ -61,7 +85,7 @@ impl LiveCalls {
         broker: &mut Broker,
         app: &str,
         query: &[u8],
-        ticket: Option<u64>,
+        under: Under,
     ) -> Result<u64, String> {
         if !valid_app(app) {
             return Err(format!("{app:?} is not an account's name"));
@@ -81,9 +105,10 @@ impl LiveCalls {
             ));
         }
         let (view, body) = (view_address(app), psio::to_pssz(&(query.to_vec(),)));
-        let request = match ticket {
-            None => broker.request_as(&view, app, METHOD, body),
-            Some(ticket) => broker.request_as_for_ticket(&view, app, METHOD, body, ticket),
+        let request = match under {
+            Under::Nothing => broker.request_as(&view, app, METHOD, body),
+            Under::Reads(mark) => broker.request_as_reads(&view, app, METHOD, body, mark),
+            Under::Ticket(ticket) => broker.request_as_for_ticket(&view, app, METHOD, body, ticket),
         };
         self.0.insert(request, app.to_string());
         Ok(request)
