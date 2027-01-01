@@ -321,7 +321,7 @@ which waits for the process's answer as long as every request does
 (30 s): where none has come by then it ends with status 1 and says that
 whether the process ended is not known. A home has one: the process
 holds a lock on `~/.psicl/vault.process.lock` (0600) from its start as
-long as it lives, and one that is started while another holds it (one
+long as it serves, and one that is started while another holds it (one
 that runs, is starting, or is ending) says so in one line and ends.
 Where nothing answers at the socket although a process holds the lock,
 that process has to be ended before a new one of this psicl can serve.
@@ -332,13 +332,13 @@ without its socket, another program), to do it again in a moment, and
 where it says the same, to end the process that holds the file. `stop`
 and `lock` end with status 1 there, and `lock` does not say that the
 vault is locked; `status` prints the line and ends with status 0;
-`reset` stops first, so it fails the same way and drops nothing. A
-process that answered a `vault stop` holds the lock until it has ended:
-for that moment a `vault` command that follows the stop can read the
-same of its home, and done again once that process is gone it finds
-none. Where nothing answers and the lock could not be looked at (its
-file cannot be opened, for another reason than that there is none, or
-the lock is refused for another reason than that it is held), the four
+`reset` stops first, so it fails the same way and drops nothing.
+`vault stop` says that the process ended once that process has let the
+lock go; after the stop of a vault process of an older psicl, a command
+that follows can say once that the lock is held. Where nothing answers
+and the lock could not be looked at (its file cannot be opened, for
+another reason than that there is none, or the lock is refused for
+another reason than that it is held), the four
 say that in one sentence, with the failure in the system's words, and
 that whether a vault process holds a key open is not known: `stop`,
 `lock` and `reset` end with status 1 and `status` prints it; nothing is
