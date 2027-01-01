@@ -71,7 +71,7 @@ import { type Acting, type NotConfirmed, actingOf, hostKey, readOf, stackVerdict
 import { markOf, viewOf } from "./shell";
 import { type VaultSaid, sealAnswer, sealWhose } from "./seal";
 import { askTicket, ticketWhose } from "./intro-ticket";
-import { type KeyRow, rootsWhose } from "./publish-roots";
+import { type KeyRow, type PressedRow, keyRowsFailed, rootsWhose } from "./publish-roots";
 import { type SessionRead, readSession } from "./session-reader";
 import { browserEnv } from "./token-reader";
 import workerUrl from "./worker.ts?worker&url";
@@ -161,11 +161,11 @@ export type Legacy = {
      */
     learn?(account: string, token: () => Promise<string | undefined>): void;
     /**
-     * `account`'s OWN published keys, an app each (./publish-roots.ts `keyRowsAsked`); with `remove` and THE PERSON'S
-     * PRESS in the dock's panel, that app's row is removed first (one transaction). Called for the dock's `key-rows`
-     * request and for nothing else. Optional.
+     * `account`'s OWN published keys, an app each (./publish-roots.ts `keyRowsAsked`); with `row` and THE PERSON'S
+     * PRESS in the dock's panel, what that row's button said is done first, while the row is as the press says it
+     * showed (`row.shown`). Called for the dock's `key-rows` request and for nothing else. Optional.
      */
-    keyRows?(account: string, token: () => Promise<string | undefined>, remove: string | undefined, press: boolean, marked: boolean): Promise<KeyRow[]>;
+    keyRows?(account: string, token: () => Promise<string | undefined>, row: PressedRow | undefined, press: boolean, marked: boolean): Promise<KeyRow[]>;
 };
 
 type Page = {
@@ -788,10 +788,13 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             const whose = rootsWhose(app, page.channel, page.host ? page.user : undefined, request);
             if (!whose.ok) return post({ kind: "key-rows", id: request.id, ok: false, code: whose.code, message: whose.message });
             if (!legacy.keyRows) return post({ kind: "key-rows", id: request.id, ok: false, code: "unavailable", message: "this frame does not read published keys" });
-            const remove = typeof request.remove === "string" ? request.remove : undefined;
-            const said = await legacy.keyRows(whose.account, tokenOf(page.origin, whose.account), remove, whose.press, request.marked === true).then(
+            // (The row the request names goes with what it showed when it was pressed: `rootsWhose` reads both.)
+            const said = await legacy.keyRows(whose.account, tokenOf(page.origin, whose.account), whose.row, whose.press, request.marked === true).then(
                 (rows) => ({ ok: true as const, rows }),
-                (e: unknown) => ({ ok: false as const, code: "unavailable" as const, message: String((e as Error)?.message ?? e).slice(0, 200) }),
+                // (The failure's words, and its code: `changed` where the press was refused because the list changed,
+                // `not-known` where a Remove's outcome is not known, `hold-stands` where its hold could not be taken
+                // back. What a failure carries as its cause goes to the console: `keyRowsFailed`.)
+                (e: unknown) => ({ ok: false as const, ...keyRowsFailed(e) }),
             );
             if (page.closed || page.user !== whose.account) return;
             return post({ kind: "key-rows", id: request.id, ...said });

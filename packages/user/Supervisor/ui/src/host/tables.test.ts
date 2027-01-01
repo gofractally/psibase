@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { fakeIndexedDb, fakeKeyRange } from "./idb-fake";
 import { HOST_TABLES_DB } from "./storage-keys";
-import { BytesMap, MAX_PAGE_BYTES, compareBytes, createTableStore, equalBytes, indexedDbBackend, memoryBackend, pageOf, type Connection, type Page, type Write } from "./tables";
+import { BytesMap, MAX_PAGE_BYTES, OpenHeldUp, compareBytes, createTableStore, equalBytes, indexedDbBackend, memoryBackend, pageOf, type Connection, type Page, type Write } from "./tables";
 
 const bytes = (...n: number[]) => new Uint8Array(n);
 const rows = (n: number): [Uint8Array, Uint8Array][] =>
@@ -594,7 +594,7 @@ describe("IndexedDB binary tables", () => {
     // AN OPEN THAT IS HELD UP: the database is at an older version, and another connection to it has not closed yet. A
     // browser says `blocked` to such an open and goes on waiting; it ends the open only when that connection closes.
     // THE WORDS SAY WHAT IS KNOWN THEN (still open elsewhere in this browser: where is not known, nor whether it will
-    // close) AND WHAT A PERSON CAN DO, both steps in their order. They name the thing as a person knows it.
+    // close) AND WHAT A PERSON CAN DO, the steps in their order. They name the thing as a person knows it.
     // On the tests' fake of IndexedDB (idb-fake.ts `holdUp`, `connections`).
     it("an open that is held up fails in words that say what is known and what to do, at once, for its call and for one that comes while it is held up, with no second open; the connection that arrives later is closed, and the next call opens the database anew", async () => {
         const { backend, fake } = device();
@@ -625,9 +625,26 @@ describe("IndexedDB binary tables", () => {
         await turns();
         const arrived = [fake.version(HOST_TABLES_DB), fake.connections(HOST_TABLES_DB), opens.mock.calls.length];
         const after = await t.put([[bytes(1), bytes(2)]]).then(() => t.get(bytes(1))).catch((e: Error) => e.message);
-        const words = "what the apps saved on this device could not be opened: it is still open elsewhere in this browser, usually in another tab (close the other tabs, then try again)";
+        const words = "what the apps saved on this device could not be opened: it is still open elsewhere in this browser (close the other tabs of this network and load this page again, then try again)";
         expect([heldUp, arrived, after, opens.mock.calls.length, fake.connections(HOST_TABLES_DB)]).toEqual([
             [[words, words], 1, 1, 1], [2, 0, 1], bytes(2), 2, 1,
         ]);
+    });
+
+    // THAT FAILURE IS OF A KIND OF ITS OWN (`OpenHeldUp`): a caller of the host's tells it by what it is, without
+    // reading its words. TO WHOEVER DOES NOT ASK IT IS AN ERROR LIKE ANY OTHER: what it says of itself as a text is
+    // "Error: " and its words, as of a plain one (a plugin's table call is handed the words alone: host.ts).
+    it("the failure of an open that is held up is of its own kind, and an Error like any other in what it says of itself", async () => {
+        const { backend, fake } = device();
+        // A database as version 1 had it, and a connection to it that stays open.
+        await new Promise<IDBDatabase>((resolve, reject) => {
+            const open = fake.idb.open(HOST_TABLES_DB, 1);
+            open.onupgradeneeded = () => open.result.createObjectStore("rows");
+            open.onerror = () => reject(open.error);
+            open.onsuccess = () => resolve(open.result);
+        });
+        fake.holdUp(HOST_TABLES_DB);
+        const failed: unknown = await backend("app", "T").get(bytes(1)).catch((e: unknown) => e);
+        expect([failed instanceof OpenHeldUp, failed instanceof Error, String(failed)]).toEqual([true, true, `Error: ${(failed as Error).message}`]);
     });
 });

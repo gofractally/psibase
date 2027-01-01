@@ -7,13 +7,15 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { sha256 } from "@noble/hashes/sha256";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { recordRequest } from "../auth-record";
 import type { AppKeyRequest, AppKeySaid } from "./app-keys";
 import { fakeIndexedDb, fakeKeyRange } from "./idb-fake";
-import { ACCOUNT_MARK, MARKS_TABLE, MAX_ACTIONS, OTHER_PASSKEY, PENDING, PUBLISHED, type PublishKind, Publications, REMOVED, ROOTS_MARK_KEY, accountFailedKey, markBytes, markKey, removedMark, rootsFailedKey } from "./publications";
+import { ACCOUNT_MARK, MARKS_TABLE, MARK_FOR_MS, MAX_ACTIONS, OTHER_PASSKEY, PENDING, PUBLISHED, type PublishKind, Publications, REMOVED, ROOTS_MARK_KEY, accountFailedKey, markBytes, markKey, removedMark, rootsFailedKey } from "./publications";
+import { keyRowsFailed } from "./publish-roots";
 import { rootsDoors } from "./publish-roots-doors";
+import { setFold } from "./signed-log";
 import { HOST_OWN_APP, HOST_TABLES_DB, HOST_TABLES_ROWS } from "./storage-keys";
 import { MAX_PAGE, type TableStore, createTableStore, indexedDbBackend } from "./tables";
 import { KEY_EXTENDED, KEY_PLAIN, PUBLISH_ACCOUNT_METHOD, PUBLISH_APP_KEY_METHOD, SET_ROOTS_METHOD, accountNumber, packPublishAppKey } from "./transaction";
@@ -249,13 +251,13 @@ describe("the device's marks of published keys (`hold`, `release`, `held`, `othe
      * in which the host's own telling of a key that is not this device's fails, where it is to fail. `key`: the key
      * the directory holds for an app, of the plain kind, where it is to hold one. `locked`: the vault does not say
      * its keys (its word: `locked`), for as long as that is set. `noRoots`: the directory holds no pair of older
-     * roots for the account, where that is set.
+     * roots for the account, where that is set. `now`: the host's clock, in milliseconds.
      */
     const hostOver = (tables: Pick<TableStore, "get" | "apply">) => {
         const vault: string[] = [];
         const waited: string[] = [];
         const unadded: string[] = [];
-        const world: { firstContact: string; other?: string; key?: string; locked?: boolean; noRoots?: boolean } = { firstContact: FIRST };
+        const world: { firstContact: string; other?: string; key?: string; locked?: boolean; noRoots?: boolean; now: number } = { firstContact: FIRST, now: 1_000_000 };
         const publications = new Publications({
             user: "alice",
             appKeys: async (request: AppKeyRequest): Promise<AppKeySaid> => {
@@ -272,7 +274,7 @@ describe("the device's marks of published keys (`hold`, `release`, `held`, `othe
                     ? { data: { roots: world.noRoots ? { account: "alice", state: "no-roots", roots: null } : { account: "alice", state: "roots", roots: { encRoot: ENC, sigRoot: SIG } } } }
                     : { data: { keysOf: [{ account: "alice", state: "first-contact", kind: world.key === undefined ? 0 : KEY_PLAIN, key: world.key ?? "", firstContact: world.firstContact }] } }),
             tables,
-            now: () => 1_000_000,
+            now: () => world.now,
             other: () => {
                 if (world.other !== undefined) throw new Error(world.other);
             },
@@ -686,6 +688,158 @@ describe("the device's marks of published keys (`hold`, `release`, `held`, `othe
         expect([carried.actions.map((action) => action.method), follows, await h.added("shop")]).toEqual([BOTH, [], BOTH]);
     });
 
+    // NO MARK THE HOST WRITES IS WRITTEN OVER THE PERSON'S REMOVAL (publications.ts `write`; gofractally/psibase#3665).
+    // The host reads an app's mark, asks the vault and the directory, and then marks what the directory holds. THE
+    // DOCK'S DOOR MAY WRITE THE PERSON'S HOLD IN BETWEEN: the mark is then not written, and the call answers as it
+    // does where it reads the removal at its start.
+    /**
+     * `hostOver` a device's store, where THE DOCK'S DOOR WRITES THE HOLD OF shop's KEY INSIDE A CALL OF THE HOST'S,
+     * once, after `race.at` is set. "write": as the host hands its next write of shop's mark to the store (after the
+     * host's last look at the record, before the store's transaction of that write). "look": at the host's second
+     * read of shop's mark from then on (the first is the read at the call's start, the second the look for the
+     * write). `record`: shop's record as the door reads it, and the apps the door lists as held.
+     */
+    const holdLands = () => {
+        const d = device();
+        const store = d.store("alice");
+        const shop = String(markKey("shop"));
+        const race: { at?: "look" | "write"; reads: number } = { reads: 0 };
+        const lands = async (at: "look" | "write", key: Uint8Array) => {
+            if (race.at !== at || String(key) !== shop || (at === "look" && ++race.reads < 2)) return;
+            [race.at, race.reads] = [undefined, 0];
+            await d.doors.hold("alice", "shop");
+        };
+        const h = hostOver({
+            get: async (...read) => (await lands("look", read[2]), store.get(...read)),
+            apply: async (...write) => (await lands("write", write[1][0].key), store.apply(...write)),
+        });
+        const record = async () => [await d.doors.markFor("alice", "shop"), await d.doors.held("alice")];
+        return { d, h, race, record };
+    };
+    /** What the directory holds for shop when the hold lands, and the kind of key the app asks for. */
+    const HOLDINGS: [string, PublishKind, string][] = [
+        ["this device's key of the kind asked for", KEY_PLAIN, PLAIN],
+        ["this device's key of the other kind", KEY_EXTENDED, PLAIN],
+        ["a key this vault does not make", KEY_PLAIN, hexOf(another(PLAIN))],
+    ];
+    const CALLS = ["an ask", "a transaction"] as const;
+    /**
+     * THE CALL IN WHICH THE HOLD LANDS (`at`), the directory holding `key` for shop by then. "an ask": the plugin's
+     * `app_publish(kind)`, with a wish OF THE OTHER KIND queued before it. "a transaction": one of the app's page,
+     * with the wish of `kind` queued before it. Answers how that wish was queued, and what the call answered (the
+     * ask's answer; the methods the transaction was given).
+     */
+    const raced = async (w: ReturnType<typeof holdLands>, by: (typeof CALLS)[number], at: "look" | "write", kind: PublishKind, key: string) => {
+        const queued = await w.h.publications.asked("shop", by === "a transaction" ? kind : kind === KEY_PLAIN ? KEY_EXTENDED : KEY_PLAIN);
+        w.h.world.key = key;
+        w.race.at = at;
+        return [queued, by === "an ask" ? await w.h.publications.asked("shop", kind) : await w.h.added("shop")];
+    };
+    /** What `raced` answers where no mark is written over the removal: the ask is answered `removed`, the transaction is given nothing. */
+    const asAtARemoval = (by: (typeof CALLS)[number]) => [PENDING, by === "an ask" ? REMOVED : []];
+
+    it.each([
+        ...HOLDINGS.flatMap(([holds, kind, key]) => CALLS.map((by) => [by, "write", holds, kind, key] as const)),
+        ...CALLS.map((by) => [by, "look", ...HOLDINGS[0]] as const),
+    ])(
+        "THE DOOR WRITES THE PERSON'S HOLD INSIDE %s OF THE HOST'S, at the host's %s of the app's mark (the directory holds %s): NO MARK IS WRITTEN OVER IT. The record is still the removal and the call answers as at a removal; a day later a new ask is answered `removed` and nothing rides",
+        async (by, at, _holds, kind, key) => {
+            const w = holdLands();
+            const call = await raced(w, by, at, kind, key);
+            const record = await w.record();
+            // THE PERSON'S REMOVE APPLIED (the directory has no row for the app), AND MORE THAN A DAY PASSES: a mark
+            // written in the removal's place would have lapsed by now, and the app's row would be queued and ride.
+            w.h.world.key = undefined;
+            w.h.world.now += MARK_FOR_MS + 1;
+            const later = [await w.h.publications.asked("shop", kind), await w.h.added("shop"), await w.record()];
+            expect([call, record, later]).toEqual([asAtARemoval(by), ["removed", ["shop"]], [REMOVED, [], ["removed", ["shop"]]]]);
+        },
+    );
+
+    it.each(HOLDINGS.flatMap(([holds, kind, key]) => CALLS.map((by) => [by, holds, kind, key] as const)))(
+        "THE WISH AT A HOLD WRITTEN INSIDE %s (the directory held %s) IS WHAT IT IS AT A REMOVAL READ AT THE CALL'S START: the ask drops what was queued before it, and a transaction leaves its queued wish, which rides once the person lets the app publish again",
+        async (by, _holds, kind, key) => {
+            const w = holdLands();
+            const call = await raced(w, by, "write", kind, key);
+            // (The person's Remove applied: the directory has no row for the app. Then "Publish again": the hold is lifted.)
+            w.h.world.key = undefined;
+            await w.d.doors.release("alice", "shop");
+            expect([call, await w.h.added("shop")]).toEqual([asAtARemoval(by), by === "an ask" ? [] : [PUBLISH_APP_KEY_METHOD]]);
+        },
+    );
+
+    it("THE SAME OF THE MARK OF TWO REFUSALS RUNNING (`failed`): the hold written as that mark is handed to the store is not written over; a day later a new ask is answered `removed` and nothing rides", async () => {
+        const w = holdLands();
+        const refused = "chain: the transaction was refused";
+        const queued = await w.h.publications.asked("shop", KEY_PLAIN);
+        // The app's row rides and the chain refuses it; the one transaction that follows goes without it; the one
+        // after carries it again, and the chain refuses that one too.
+        await w.h.publications.failed(await w.h.publications.suffix("shop", 1, true), refused);
+        const follows = await w.h.added("shop");
+        const again = await w.h.publications.suffix("shop", 1, true);
+        w.race.at = "write";
+        await w.h.publications.failed(again, refused);
+        const record = await w.record();
+        w.h.world.now += MARK_FOR_MS + 1;
+        const later = [await w.h.publications.asked("shop", KEY_PLAIN), await w.h.added("shop")];
+        expect([queued, follows, again.actions.map((action) => action.method), record, later]).toEqual([PENDING, [], [PUBLISH_APP_KEY_METHOD], ["removed", ["shop"]], [REMOVED, []]]);
+    });
+
+    it.each([
+        ["`same`", markBytes({ what: "same", kind: KEY_EXTENDED, at: 1 })],
+        ["`other`", markBytes({ what: "other", at: 1 })],
+        ["`failed`", markBytes({ what: "failed", at: 1 })],
+    ])("A RECORD THAT IS NO REMOVAL IS WRITTEN OVER AS BEFORE: an older %s that has lapsed is replaced by the `same` of an ask that finds this device's key", async (_older, older) => {
+        const store = device().store("alice");
+        const h = hostOver(store);
+        await store.apply(HOST_OWN_APP, [{ table: MARKS_TABLE, key: markKey("shop"), value: older, check: false, expect: null }]);
+        // (More than a day after the older mark was written.)
+        h.world.now = MARK_FOR_MS + 2;
+        h.world.key = PLAIN;
+        const answered = await h.publications.asked("shop", KEY_PLAIN);
+        const kept = await store.get(HOST_OWN_APP, MARKS_TABLE, markKey("shop"));
+        expect([answered, kept && hexOf(kept)]).toEqual([PUBLISHED, hexOf(markBytes({ what: "same", kind: KEY_PLAIN, at: MARK_FOR_MS + 2 }))]);
+    });
+
+    it("A STORE THAT TAKES NO WRITE OF A MARK (it answers each time that the record is another): the write is tried three times, each after a look of its own, and the ask is answered as where a mark is not kept", async () => {
+        const store = device().store("alice");
+        const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
+        const tried: string[] = [];
+        const h = hostOver({
+            get: (...read) => (tried.push(`look ${text(read[2])}`), store.get(...read)),
+            apply: async (...write) => (tried.push(`write ${text(write[1][0].key)}`), false),
+        });
+        h.world.key = PLAIN;
+        const answered = await h.publications.asked("shop", KEY_PLAIN);
+        // (The first look is the ask's read at its start; the second serves the first write.)
+        expect([answered, tried.filter((what) => what.endsWith(" row:shop")).map((what) => what.split(" ")[0])]).toEqual([PUBLISHED, ["look", "look", "write", "look", "write", "look", "write"]]);
+    });
+
+    it("THE LOOK FOR A WRITE IS A READ OF A MARK LIKE ANY OTHER: where the look at the older roots' mark fails, the transaction is given nothing and nothing is said (the store's words are logged as a mark's); the next one carries what was due", async () => {
+        // (The older roots' mark: read at the transaction's start, and its SECOND read, the look for its write, fails.)
+        const h = oneUnread("older-roots", 2);
+        // (The directory has no row for the account: its row is due. The older roots there are this vault's: they are to be marked.)
+        h.world.firstContact = "";
+        expect([await h.added("shop"), [...h.waited], [...h.unadded], await h.added("shop")]).toEqual([[], [], [unreadLine(ONE_UNREAD)], [PUBLISH_ACCOUNT_METHOD]]);
+    });
+
+    it("A REFUSAL OF THE CHAIN'S IS TAKEN WITHOUT A FAILURE ALSO WHERE THE LOOK FOR ITS MARK FAILS (`failed` does not reject): no mark is written, and the row is carried by the next transaction", async () => {
+        const store = device().store("alice");
+        let unread = false;
+        const h = hostOver({ get: (...read) => (unread ? Promise.reject(new Error("the tables of this test could not be read")) : store.get(...read)), apply: (...write) => store.apply(...write) });
+        const refused = "chain: the transaction was refused";
+        const queued = await h.publications.asked("shop", KEY_PLAIN);
+        // Refused once; the one transaction that follows goes without the row; the one after carries it and is
+        // refused too, WHILE NO MARK CAN BE READ.
+        await h.publications.failed(await h.publications.suffix("shop", 1, true), refused);
+        const follows = await h.added("shop");
+        const again = await h.publications.suffix("shop", 1, true);
+        unread = true;
+        const taken = await ended(h.publications.failed(again, refused));
+        unread = false;
+        expect([queued, follows, taken, await h.added("shop")]).toEqual([PENDING, [], ["answered", undefined], [PUBLISH_APP_KEY_METHOD]]);
+    });
+
     it("a list is ONE PAGE over the keys of apps' marks: no other row of the table is read for it, and of more marks than a page has, the most a page has and one row more; A NAMED APP'S MARK IS READ BY ITS KEY, one row, past the page as inside it", async () => {
         const d = device();
         // Apps' marks, every second one a removal and the others a key of another passkey; and beside them the
@@ -739,5 +893,98 @@ describe("the device's marks of published keys (`hold`, `release`, `held`, `othe
         const others = [await d.again().held("alice"), d.opens()];
         await d.doors.held("bob");
         expect([calls, one, others, d.opens()]).toEqual([[["shop"], [], false], 1, [[], 1], 2]);
+    });
+});
+
+// THE PUSH OF THE DOOR'S ONE TRANSACTION (a Remove the person pressed), AND WHAT THE NODE'S ANSWER SAYS OF IT
+// (packages/system/Transact/PUSH-LEVELS.md): it applied; THE NODE REFUSED it (it did not apply and will not); or THE
+// OUTCOME IS NOT KNOWN, which the door throws as a failure of a kind of its own and the dock is told under the code
+// `not-known`. (What a press does with each of the three: publish-roots.test.ts.)
+describe("the push of a Remove: what the node's answer says of the transaction (`push`)", () => {
+    // (The log's fold reads the store of the notes: nothing of it is these cases'.)
+    beforeAll(() => setFold(undefined));
+    afterEach(() => vi.unstubAllGlobals());
+    /** What the node answers a push with: a response, or none (the request fails as a request). */
+    type Answer = () => Response | Promise<never>;
+    /** ONE PUSH to a node that answers `answer`, and what came of it: "applied", or what the dock is told of the failure (publish-roots.ts `keyRowsFailed`). */
+    const pushed = async (answer: Answer) => {
+        vi.stubGlobal("fetch", async () => answer());
+        const unasked = async (): Promise<AppKeySaid> => ({ ok: false, code: "invalid-input", message: "not asked here" });
+        return rootsDoors("c0ffee", async () => "a-token", unasked, unasked)
+            .push(Uint8Array.of(1, 2, 3))
+            .then(
+                () => "applied" as const,
+                (e: unknown) => keyRowsFailed(e),
+            );
+    };
+    const json =
+        (reply: unknown, status = 200): Answer =>
+        () =>
+            new Response(JSON.stringify(reply), { status, headers: { "Content-Type": "application/json" } });
+    const plain =
+        (text: string, status: number): Answer =>
+        () =>
+            new Response(text, { status, headers: { "Content-Type": "text/plain" } });
+
+    const APPLIED: [string, Answer][] = [
+        ["in its block", json({ level: "block", outcome: "ok" })],
+        ["in a final block", json({ level: "final", outcome: "ok" })],
+    ];
+    it.each(APPLIED)("APPLIED (status 200, `ok`, %s): the push does not fail", async (_which, answer) => {
+        expect(await pushed(answer)).toBe("applied");
+    });
+
+    /**
+     * THE NODE'S REFUSAL OBJECT, the whole body of its answer with status 500 (PUSH-LEVELS.md, "The refusal object"):
+     * who refused, the statement of what ran, the words. `bytes`: a service's words as hex; for the node its cause's
+     * number, four bytes. `trxId`: the empty string where the node knows no transaction.
+     */
+    const refusal = (cause: "service" | "node", text: string, bytes: string, trxId = "") => ({ cause, error: { trxId, actionIndex: null, service: null, method: null, bytes }, text });
+    const hexOf = (words: string) => Array.from(new TextEncoder().encode(words), (b) => b.toString(16).padStart(2, "0")).join("");
+
+    const REFUSED: [string, Answer, string][] = [
+        ["status 200: the trial failed, and nothing is queued (`trial_failed`)", json({ level: "speculative", outcome: "trial_failed", error: "the trial failed: no fuel" }), "chain: the trial failed: no fuel"],
+        ["status 200: it failed where the node applied it, and is in no block (`failed`)", json({ level: "block", outcome: "failed", error: "the action failed" }), "chain: the action failed"],
+        ["status 200: its time passed, and it is in no block (`expired`)", json({ level: "block", outcome: "expired", error: "the transaction expired" }), "chain: the transaction expired"],
+        [
+            "status 500 and the refusal object, a service its cause and `trxId` the empty string: the push refused in its first look, in the object's `text`",
+            json(refusal("service", "transaction has expired", hexOf("transaction has expired")), 500),
+            "chain: transaction has expired",
+        ],
+        [
+            "status 500 and the refusal object, a service its cause, with the transaction's id: the push service's own refusal",
+            json(refusal("service", "proofs and claims must have same size", hexOf("proofs and claims must have same size"), "ab".repeat(32)), 500),
+            "chain: proofs and claims must have same size",
+        ],
+    ];
+    it.each(REFUSED)("THE NODE REFUSED (%s): a failure like any other, in the node's words", async (_which, answer, told) => {
+        expect(await pushed(answer)).toEqual({ code: "unavailable", message: told });
+    });
+
+    const NOT_KNOWN: [string, Answer, string][] = [
+        ["the request fails as a request: no answer came", () => Promise.reject(new TypeError("the line dropped")), "chain: no answer came from the node: the line dropped"],
+        ["a 200 whose body is no JSON", plain("<html>", 200), "chain: the node answered 200"],
+        ["a 200 with no body", plain("", 200), "chain: the node answered 200"],
+        ["a 2xx that is not 200, with `ok` at a block's level", json({ level: "block", outcome: "ok" }, 202), "chain: the node answered 202"],
+        ["a 502 of something on the way", plain("Bad Gateway", 502), "chain: the node answered 502"],
+        ["the node's own 503, the block was not kept (`lost`)", json({ outcome: "lost", error: "the block was not kept" }, 503), "chain: the block was not kept"],
+        ["the node's own 503, it stopped waiting (`wait_ended`)", json({ outcome: "wait_ended", error: "the node is stopping" }, 503), "chain: the node is stopping"],
+        ["status 500 and WORDS, a body that is no JSON: such an answer says nothing of what became of the transaction", plain("transaction has expired", 500), "chain: the node answered 500"],
+        ["status 500 and the refusal object, THE NODE its cause (a run stopped at its time limit), in the object's `text`", json(refusal("node", "transaction timed out", "01000000"), 500), "chain: transaction timed out"],
+        [
+            "status 500 and a service's refusal object whose words say the transaction is in the chain already (a body the node sends with status 200 only)",
+            json(refusal("service", "duplicate transaction", hexOf("duplicate transaction")), 500),
+            "chain: duplicate transaction",
+        ],
+        ["status 500 and JSON that is not the refusal object (it names no cause), its `error` an object: no words are made of that member", json({ error: { trxId: "" }, text: "transaction has expired" }, 500), "chain: the node answered 500"],
+        ["status 500 and a failed trial as its body (a body the node sends with status 200 only): JSON that is not the refusal object", json({ level: "speculative", outcome: "trial_failed", error: "the trial failed: no fuel" }, 500), "chain: the trial failed: no fuel"],
+        ["status 400 and words (a refusal by its status alone is not counted)", plain("not a transaction", 400), "chain: the node answered 400"],
+        ["`ok` at the level of the trial only", json({ level: "speculative", outcome: "ok" }), "chain: the node answered 200"],
+        ["a failed trial whose words say the transaction is in the chain already", json({ level: "speculative", outcome: "trial_failed", error: "the trial failed: duplicate transaction" }), "chain: the trial failed: duplicate transaction"],
+        ["an outcome that is none of a reply's", json({ level: "block", outcome: "queued" }), "chain: the node answered 200"],
+        ["a reply that says no outcome", json({}), "chain: the node answered 200"],
+    ];
+    it.each(NOT_KNOWN)("THE OUTCOME IS NOT KNOWN (%s): the door's own kind of failure, which the dock is told under the code `not-known`", async (_which, answer, told) => {
+        expect(await pushed(answer)).toEqual({ code: "not-known", message: told });
     });
 });
