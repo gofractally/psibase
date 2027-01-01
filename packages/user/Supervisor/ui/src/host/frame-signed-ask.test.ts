@@ -207,17 +207,18 @@ describe("a page the dock does not carry", () => {
 });
 
 describe("a frame that shows one stored action (the dock's channel `show/<ticket>`)", () => {
-    it("is never asked for either, though the dock names its channel for an app: with no leave its request is answered `no-leave` at once, whatever it says of a press, and nothing is put to the person; a page of the same app that the dock carries is asked for", async () => {
+    // (That its own reading is refused by the frame, and never asked for: frame-show-channel.test.ts.)
+    it("is no page of its app to the dock's Allow: on its channel the Allow names no app, is refused `not-the-dock` and writes no line; on the channel of a page of the same app that the dock carries the same Allow is the leave", async () => {
         const [SHOWS, PAGE] = ["show/7", "shop:1:main"];
-        const asked = (channel: string) => kinds(channel).filter((p) => p.kind === "dock-signed-ask").length;
-        await carry("shop", SHOWS);
-        dock(SHOWS, { action: "signed", id: 1, as: "alice", ask: true });
-        await until(() => answers(SHOWS, 1).length > 0);
-        const shown = [answers(SHOWS, 1).map((p) => ({ asking: p.asking, ok: p.ok, code: p.code })), asked(SHOWS)];
-        // (The difference: the same request of the app's page under the dock waits on the question.)
+        const allow = { action: "signed-allow", app: "shop", asked: { app: "shop", shown_ms: 2400 } };
+        const said = (id: number) => toDock.find((g) => g.message.id === id)?.message;
+        dock(SHOWS, { action: "open", view: "shop" });
         await carry("shop", PAGE);
-        dock(PAGE, { action: "signed", id: 2, as: "alice", ask: true });
-        await until(() => answers(PAGE, 2).length > 0);
-        expect([shown, answers(PAGE, 2), asked(PAGE), asked(SHOWS)]).toEqual([[[{ asking: undefined, ok: false, code: "no-leave" }], 0], [{ kind: "signed", id: 2, asking: true }], 1, 0]);
+        dock(SHOWS, { ...allow, id: 80 });
+        await until(() => said(80) !== undefined);
+        const shown = [{ ok: said(80).ok, why: said(80).why }, await store.reader(CHAIN, "alice", "shop")];
+        dock(PAGE, { ...allow, id: 81 });
+        await until(() => said(81) !== undefined);
+        expect([shown, said(81).ok, (await store.reader(CHAIN, "alice", "shop"))?.allowed]).toEqual([[{ ok: false, why: "not-the-dock" }, undefined], true, true]);
     });
 });
