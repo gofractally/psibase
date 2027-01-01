@@ -278,6 +278,13 @@ export const fakeJar = () => {
          * looks, `names` and `value`, do not call it.)
          */
         reads: undefined as (() => void) | undefined,
+        /**
+         * Called as a document the jar is shown to is about to write a cookie, for a test that has another document
+         * write between a read of one and the write that follows it: what that other leaves is what this write
+         * lands on. A removal is such a write, and so is one the browser then refuses or keeps nothing of. (The
+         * test's own hands, `rewrite` and `remove`, do not call it.)
+         */
+        writes: undefined as (() => void) | undefined,
         /** The names of the cookies that live now. */
         names: (): string[] => [...live().keys()],
         /** The value of a cookie that lives now. */
@@ -296,6 +303,7 @@ export const fakeJar = () => {
                 return [...live()].map(([name, cookie]) => `${name}=${cookie.value}`).join("; ");
             },
             set cookie(text: string) {
+                if (!blind) jar.writes?.();
                 if (jar.refuses === "throws") throw new Error(JAR_THREW);
                 if (blind || jar.refuses === "writes") return;
                 const [pair, ...rest] = text.split(";");
